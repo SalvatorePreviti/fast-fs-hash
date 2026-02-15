@@ -1,0 +1,8 @@
+{
+  "recommendations": [
+    "biomejs.biome",
+    "pflannery.vscode-versionlens",
+    "donjayamanne.githistory",
+    "eamodio.gitlens"
+  ]
+}
