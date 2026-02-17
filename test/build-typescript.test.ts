@@ -21,8 +21,9 @@ describe("TypeScript entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("ts-pkg"));
-    const mod = await import(resolved);
+    assertDefined(await plugin.resolveImport("ts-pkg"));
+    const outfile = plugin.getOutfile("ts-pkg");
+    const mod = await import(outfile);
 
     // Typed function exports
     expect(mod.createConfig("test", 42)).toEqual({ name: "test", value: 42 });
@@ -33,7 +34,7 @@ describe("TypeScript entry points", () => {
     expect(svc.format("hello")).toBe("LOG: hello");
 
     // Valid sourcemap for TypeScript source
-    const map = JSON.parse(readFileSync(`${resolved}.map`, "utf8"));
+    const map = JSON.parse(readFileSync(`${outfile}.map`, "utf8"));
     expect(map.version).toBe(3);
     expect(map.sources.some((s: string) => s.includes("ts-entry.ts"))).toBe(true);
   }, 30_000);
@@ -56,8 +57,8 @@ describe("TSX and React handling", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("react-comp"));
-    const content = readFileSync(resolved, "utf8");
+    assertDefined(await plugin.resolveImport("react-comp"));
+    const content = readFileSync(plugin.getOutfile("react-comp"), "utf8");
     // JSX should be compiled away — no raw JSX in output
     expect(content).not.toContain("<h1");
     // Component functions are exported
@@ -124,19 +125,22 @@ describe("Name preservation", () => {
     plugin.init(TEST_ROOT);
 
     // JS function names
-    const simpleMod = await import(assertDefined(await plugin.resolveImport("simple-pkg")));
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const simpleMod = await import(plugin.getOutfile("simple-pkg"));
     expect(simpleMod.add.name).toBe("add");
     expect(simpleMod.greet.name).toBe("greet");
     expect(simpleMod.multiply.name).toBe("multiply");
     expect(simpleMod.capitalize.name).toBe("capitalize");
 
     // TS class names
-    const tsMod = await import(assertDefined(await plugin.resolveImport("ts-class")));
+    assertDefined(await plugin.resolveImport("ts-class"));
+    const tsMod = await import(plugin.getOutfile("ts-class"));
     expect(tsMod.TypedService.name).toBe("TypedService");
     expect(new tsMod.TypedService("X").constructor.name).toBe("TypedService");
 
     // Barrel-exported class names
-    const barrelMod = await import(assertDefined(await plugin.resolveImport("barrel-pkg")));
+    assertDefined(await plugin.resolveImport("barrel-pkg"));
+    const barrelMod = await import(plugin.getOutfile("barrel-pkg"));
     expect(barrelMod.X.name).toBe("X");
   }, 30_000);
 });
@@ -150,8 +154,9 @@ describe("Sourcemap validation", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
-    const mapFile = `${resolved}.map`;
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const outfile = plugin.getOutfile();
+    const mapFile = `${outfile}.map`;
     expect(existsSync(mapFile)).toBe(true);
 
     const map = JSON.parse(readFileSync(mapFile, "utf8"));

@@ -30,9 +30,9 @@ describe("Callbacks and hooks", () => {
     };
     plugin1.init(TEST_ROOT);
 
-    const resolved1 = assertDefined(await plugin1.resolveImport("simple-pkg"));
+    assertDefined(await plugin1.resolveImport("simple-pkg"));
     expect(transformCalled).toBe(true);
-    expect(existsSync(resolved1)).toBe(true);
+    expect(existsSync(plugin1.getOutfile())).toBe(true);
 
     // transformConfig returning void uses default config
     rmSync(CACHE_DIR, { recursive: true, force: true });
@@ -45,7 +45,8 @@ describe("Callbacks and hooks", () => {
     };
     plugin2.init(TEST_ROOT);
 
-    expect(existsSync(assertDefined(await plugin2.resolveImport("simple-pkg")))).toBe(true);
+    assertDefined(await plugin2.resolveImport("simple-pkg"));
+    expect(existsSync(plugin2.getOutfile())).toBe(true);
   }, 30_000);
 
   it("onBuildStart is called before build with package config", async () => {
@@ -244,7 +245,8 @@ describe("Logger integration", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     const spy = vi.spyOn(plugin.instance.logger, "log");
     plugin.init(TEST_ROOT);
-    expect(existsSync(assertDefined(await plugin.resolveImport("simple-pkg")))).toBe(true);
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    expect(existsSync(plugin.getOutfile())).toBe(true);
     // log is called, but messages are dropped by level filtering
     expect(spy).toHaveBeenCalled();
   }, 30_000);

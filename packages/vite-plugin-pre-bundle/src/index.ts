@@ -6,6 +6,8 @@ export {
   BuildFailedMessage,
   CacheClearedMessage,
   CacheHitMessage,
+  DebugLoadMessage,
+  DebugResolveMessage,
   DuplicateSpecifierMessage,
   type LogLevel,
   type LogMessageKey,
@@ -26,6 +28,7 @@ export type {
   RollupOutput,
   RollupWatcher,
   SourceMapInput,
+  SubpathExportInfo,
   VitePreBundleOptions,
 } from "./types";
 export { formatBytes } from "./utils";

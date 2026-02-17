@@ -1,7 +1,7 @@
 import { formatBytes } from "./utils";
 
 /** Log severity level. */
-export type LogLevel = "info" | "warn" | "error";
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
 /**
  * Union of all log message keys emitted by the plugin.
@@ -15,7 +15,9 @@ export type LogMessageKey =
   | "resolve-failed"
   | "duplicate-specifier"
   | "watch-rebuild"
-  | "watch-rebuild-failed";
+  | "watch-rebuild-failed"
+  | "debug-resolve"
+  | "debug-load";
 
 /**
  * Base interface for all structured log messages emitted by the plugin.
@@ -124,5 +126,31 @@ export class WatchRebuildFailedMessage implements PreBundleLogMessage {
   ) {}
   public toString(): string {
     return `Watch rebuild failed for ${this.packageName}: ${this.error.message}`;
+  }
+}
+
+/** Emitted (at debug level) when an import is resolved to a bundle or virtual proxy. */
+export class DebugResolveMessage implements PreBundleLogMessage {
+  public readonly level = "debug" as const;
+  public readonly key = "debug-resolve" as const;
+  public constructor(
+    public readonly source: string,
+    public readonly resolved: string
+  ) {}
+  public toString(): string {
+    return `resolve ${this.source} → ${this.resolved}`;
+  }
+}
+
+/** Emitted (at debug level) when a bundle or virtual proxy module is loaded. */
+export class DebugLoadMessage implements PreBundleLogMessage {
+  public readonly level = "debug" as const;
+  public readonly key = "debug-load" as const;
+  public constructor(
+    public readonly id: string,
+    public readonly type: "bundle" | "proxy"
+  ) {}
+  public toString(): string {
+    return `load ${this.type}: ${this.id}`;
   }
 }

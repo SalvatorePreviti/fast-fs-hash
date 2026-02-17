@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
-import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from "vite";
+import type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
 import { mergeConfig, build as viteBuild } from "vite";
 import { moveOutputFiles } from "./build-files";
 import { BundledPackage } from "./bundled-package";
@@ -14,6 +14,8 @@ import {
   BuildFailedMessage,
   CacheClearedMessage,
   CacheHitMessage,
+  DebugLoadMessage,
+  DebugResolveMessage,
   DuplicateSpecifierMessage,
   ResolveFailedMessage,
 } from "./messages";
@@ -22,6 +24,7 @@ import type {
   LoadBundleResult,
   PreBundlePackageConfig,
   RollupWatcher,
+  SubpathExportInfo,
   VitePreBundleOptions,
 } from "./types";
 import { _isCI } from "./utils";
@@ -282,7 +285,14 @@ export class VitePreBundle {
 
   /**
    * Intercepts bare and subpath imports matching bundled packages, triggers a
-   * lazy build on first access, and returns the bundle's outfile path.
+   * lazy build on first access, and returns a virtual proxy module ID or the
+   * bundle outfile path.
+   *
+   * When subpath bundling is active (ESM packages with non-false treeshake),
+   * ALL imports — including the main entry — resolve to virtual proxy IDs
+   * (`\0vpb:specifier`). This ensures every consumer gets the same module
+   * identity regardless of which subpath they import.
+   *
    * Returns synchronously when packages are already built (hot path).
    *
    * Called by the Vite `resolveId` hook.
@@ -296,20 +306,45 @@ export class VitePreBundle {
     if (!pkg) {
       return null;
     }
-    const outfile = pkg.outfile;
-    // Hot path: no query/hash suffix (the common case) — avoid string concat and closure.
-    if (source.length === clean.length) {
-      if (pkg.built) {
-        return outfile;
-      }
-      return this.ensureBuilt(pkg).then(() => outfile);
-    }
-    // Preserve ?query / #hash suffix (e.g. ?raw, ?inline, ?url) for downstream Vite plugins.
-    const resolved = outfile + source.slice(clean.length);
+
+    // Determine the resolved ID for this import specifier.
+    const resolved = this._resolveId(pkg, source, clean);
     if (pkg.built) {
+      this.logger.log(new DebugResolveMessage(source, resolved));
       return resolved;
     }
-    return this.ensureBuilt(pkg).then(() => resolved);
+    return this.ensureBuilt(pkg).then(() => {
+      this.logger.log(new DebugResolveMessage(source, resolved));
+      return resolved;
+    });
+  }
+
+  /**
+   * Computes the resolved ID for an import of a bundled package.
+   *
+   * - Bare imports (no query/hash) of ESM packages with subpath exports → virtual proxy ID.
+   * - Imports with query/hash suffix → outfile path with suffix (for Vite's asset pipeline).
+   * - CJS packages without subpath map → outfile path directly.
+   */
+  private _resolveId(pkg: BundledPackage, source: string, clean: string): string {
+    // Only use virtual proxy for bare imports (no query/hash suffix).
+    // Imports with ?raw, ?url, ?worker etc. go to the outfile path
+    // so Vite's asset pipeline can handle them correctly.
+    if (source.length === clean.length) {
+      const subpath = pkg.subpathMap.get(clean);
+      if (subpath) {
+        // Use the canonical specifier (pkg.name-based, not alias-based)
+        return `\0vpb:${subpath.specifier}`;
+      }
+      // Unknown subpath falls back to main entry proxy (if available).
+      // CJS packages without subpath map entries fall through to the outfile path.
+      if (pkg.subpathMap.has(pkg.name)) {
+        return `\0vpb:${pkg.name}`;
+      }
+      return pkg.outfile;
+    }
+    // Preserve ?query / #hash suffix (e.g. ?raw, ?inline, ?url) for downstream Vite plugins.
+    return pkg.outfile + source.slice(clean.length);
   }
 
   /**
@@ -322,10 +357,18 @@ export class VitePreBundle {
     if (this.disabled) {
       return null;
     }
+
+    // Handle virtual subpath proxy modules (e.g., "\0vpb:react/jsx-runtime").
+    if (id.charCodeAt(0) === 0 && id.startsWith("\0vpb:")) {
+      this.logger.log(new DebugLoadMessage(id, "proxy"));
+      return this.loadSubpathProxy(id.slice(5));
+    }
+
     const pkg = this._outfileMap.get(id);
     if (!pkg) {
       return null;
     }
+    this.logger.log(new DebugLoadMessage(id, "bundle"));
     if (pkg.buildPromise) {
       return pkg.buildPromise.then(() => {
         const code = pkg.bundleCode;
@@ -445,6 +488,7 @@ export class VitePreBundle {
 
     if (!useWatch && cache.isValid(pkg, options)) {
       this.logger.log(new CacheHitMessage(pkg.name));
+      cache.loadSubpathMetadata(pkg);
       return;
     }
 
@@ -608,6 +652,14 @@ export class VitePreBundle {
       pkg.resolveOutfile(root, this.cache.dir, this.options.cachePrefix);
       resolved.push(pkg);
     }
+
+    // Discover subpath exports for packages with subpaths enabled (from package.json exports).
+    for (let i = 0, len = resolved.length; i < len; ++i) {
+      if (resolved[i].subpathsEnabled) {
+        this.resolveSubpathExports(resolved[i]);
+      }
+    }
+
     return resolved;
   }
 
@@ -636,9 +688,14 @@ export class VitePreBundle {
     useWatch: boolean,
     tmpDir: string | null
   ): Promise<InlineConfig> {
-    const config = await this.mergeViteConfigs(pkg, options, useWatch, tmpDir);
+    let config = await this.mergeViteConfigs(pkg, options, useWatch, tmpDir);
     if (this.transformConfig) {
-      return (await this.transformConfig(config, pkg)) ?? config;
+      config = (await this.transformConfig(config, pkg)) ?? config;
+    }
+    // Inject subpath bundling plugin when the package has subpath exports or uses a main proxy.
+    // Runs AFTER transformConfig so user customisation is preserved.
+    if (pkg.subpaths.length > 0 || pkg.mainSubpath) {
+      config = this.applySubpathBundling(config, pkg, options.root);
     }
     return config;
   }
@@ -732,6 +789,429 @@ export class VitePreBundle {
       return source.slice(0, qIdx);
     }
     return source.slice(0, hIdx);
+  }
+
+  // ── Subpath export support ─────────────────────────────────────────────
+
+  /**
+   * Discovers subpath exports for a package by reading its `package.json` `exports` field.
+   * Populates {@link BundledPackage.subpaths}, {@link BundledPackage.subpathMap},
+   * and {@link BundledPackage.mainSubpath}.
+   *
+   * The main entry (\".\") is also added as a `SubpathExportInfo` with `isMainEntry: true`
+   * so that all imports (including the main specifier) go through virtual proxies.
+   *
+   * Errors during discovery are silently ignored — the package will still build
+   * without subpath support. Subpath bundling is skipped when `treeshake` is not `false`.
+   *
+   * Override to customise subpath discovery (e.g. add directory scanning for local packages).
+   */
+  protected resolveSubpathExports(pkg: BundledPackage): void {
+    try {
+      this._resolveSubpathExportsCore(pkg);
+    } catch {
+      // Be forgiving — if anything goes wrong, just skip subpath discovery.
+      pkg.subpaths = [];
+      pkg.subpathMap = new Map();
+      pkg.mainSubpath = null;
+    }
+  }
+
+  /** Core implementation of subpath discovery, wrapped by {@link resolveSubpathExports} for error safety. */
+  private _resolveSubpathExportsCore(pkg: BundledPackage): void {
+    const entryPoint = path.isAbsolute(pkg.entryPoint) ? pkg.entryPoint : path.resolve(this.root, pkg.entryPoint);
+
+    // Check if treeshake is explicitly enabled — skip subpath bundling when it is.
+    // Default treeshake is false in our config, so this only triggers when the user
+    // or per-package viteOptions explicitly set treeshake to a truthy value.
+    if (this._isTreeShakeEnabled(pkg)) {
+      return;
+    }
+
+    const pkgJsonPath = this.findPackageJson(entryPoint);
+    if (!pkgJsonPath) {
+      // No package.json found — still create the main entry proxy for consistency.
+      this._addMainEntryOnly(pkg, entryPoint);
+      return;
+    }
+
+    let pkgJson: Record<string, unknown>;
+    try {
+      pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    } catch {
+      this._addMainEntryOnly(pkg, entryPoint);
+      return;
+    }
+
+    const exportsField = pkgJson.exports;
+
+    // Only discover subpath exports for ESM packages.
+    // CJS packages (no "type" or "type": "commonjs") can't be reliably
+    // namespace-imported (export * as) due to CJS-to-ESM conversion issues.
+    if (pkgJson.type !== "module") {
+      return;
+    }
+
+    // If no exports field (or not an object), just set up the main entry proxy.
+    if (!exportsField || typeof exportsField !== "object" || Array.isArray(exportsField)) {
+      this._addMainEntryOnly(pkg, entryPoint);
+      return;
+    }
+
+    const result = this.parseSubpathExports(pkg, exportsField as Record<string, unknown>, entryPoint, pkgJsonPath);
+    pkg.subpaths = result.subpaths;
+    pkg.subpathMap = result.subpathMap;
+    pkg.mainSubpath = result.mainSubpath;
+  }
+
+  /** Adds only the main entry proxy without any subpath exports. */
+  private _addMainEntryOnly(pkg: BundledPackage, entryPoint: string): void {
+    const mainInfo: SubpathExportInfo = {
+      specifier: pkg.name,
+      entryPoint,
+      namespaceKey: "",
+      isMainEntry: true,
+      exportNames: [],
+      hasDefaultExport: false,
+      liveBindingExports: [],
+    };
+    pkg.mainSubpath = mainInfo;
+    pkg.subpathMap = new Map();
+    // Register main entry for all specifiers
+    for (const spec of pkg.specifiers) {
+      pkg.subpathMap.set(spec, mainInfo);
+    }
+  }
+
+  /**
+   * Returns `true` if tree-shaking is explicitly enabled for this package.
+   * Checks per-package viteOptions, shared viteOptions, and the resolved Vite config.
+   */
+  private _isTreeShakeEnabled(pkg: BundledPackage): boolean {
+    // Check per-package rollupOptions
+    const pkgTreeshake =
+      (pkg.config.viteOptions?.build as Record<string, unknown> | undefined)?.rollupOptions &&
+      ((pkg.config.viteOptions?.build as Record<string, unknown>)?.rollupOptions as Record<string, unknown>)?.treeshake;
+    if (pkgTreeshake !== undefined && pkgTreeshake !== null && pkgTreeshake !== false) {
+      return true;
+    }
+    // Check shared viteOptions
+    const sharedTreeshake =
+      (this.options.viteOptions?.build as Record<string, unknown> | undefined)?.rollupOptions &&
+      ((this.options.viteOptions?.build as Record<string, unknown>)?.rollupOptions as Record<string, unknown>)
+        ?.treeshake;
+    if (sharedTreeshake !== undefined && sharedTreeshake !== null && sharedTreeshake !== false) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Parses subpath export entries from a `package.json` `exports` object.
+   * Returns the subpath list, lookup map, and main entry subpath info.
+   * Also adds the main entry (".") as a SubpathExportInfo with `isMainEntry: true`.
+   *
+   * Errors during individual subpath resolution are silently ignored (forgiving mode).
+   */
+  protected parseSubpathExports(
+    pkg: BundledPackage,
+    exportsField: Record<string, unknown>,
+    entryPoint: string,
+    pkgJsonPath: string
+  ): { subpaths: SubpathExportInfo[]; subpathMap: Map<string, SubpathExportInfo>; mainSubpath: SubpathExportInfo } {
+    const subpaths: SubpathExportInfo[] = [];
+    const subpathMap = new Map<string, SubpathExportInfo>();
+    const pkgDir = path.dirname(pkgJsonPath);
+    const specifierBases = pkg.specifiers;
+    let index = 0;
+
+    // Create the main entry subpath info.
+    const mainSubpath: SubpathExportInfo = {
+      specifier: pkg.name,
+      entryPoint,
+      namespaceKey: "",
+      isMainEntry: true,
+      exportNames: [],
+      hasDefaultExport: false,
+      liveBindingExports: [],
+    };
+
+    // Register the main entry for all base specifiers.
+    for (let j = 0, slen = specifierBases.length; j < slen; ++j) {
+      subpathMap.set(specifierBases[j], mainSubpath);
+    }
+
+    for (const [key, value] of Object.entries(exportsField)) {
+      // Skip the main entry "." and "./" — already handled above.
+      if (key === "." || key === "./" || !key.startsWith("./")) {
+        continue;
+      }
+
+      // Skip wildcard patterns — not yet supported.
+      if (key.includes("*")) {
+        continue;
+      }
+
+      try {
+        const target = this.resolveExportTarget(value);
+        if (!target) {
+          continue;
+        }
+
+        const resolvedEntry = path.resolve(pkgDir, target);
+        if (!existsSync(resolvedEntry) || resolvedEntry === entryPoint) {
+          continue;
+        }
+
+        const subpathSuffix = key.slice(2);
+        const info: SubpathExportInfo = {
+          specifier: `${pkg.name}/${subpathSuffix}`,
+          entryPoint: resolvedEntry,
+          namespaceKey: `__vpb$${index++}`,
+          isMainEntry: false,
+          exportNames: [],
+          hasDefaultExport: false,
+          liveBindingExports: [],
+        };
+
+        subpaths.push(info);
+        for (let j = 0, slen = specifierBases.length; j < slen; ++j) {
+          subpathMap.set(`${specifierBases[j]}/${subpathSuffix}`, info);
+        }
+      } catch {}
+    }
+
+    return { subpaths, subpathMap, mainSubpath };
+  }
+
+  /**
+   * Finds the nearest `package.json` by walking up from the given file path.
+   * Override to customise package root detection.
+   */
+  protected findPackageJson(startPath: string): string | null {
+    let dir = path.dirname(startPath);
+    const root = path.parse(dir).root;
+    while (dir.length > root.length) {
+      const candidate = path.join(dir, "package.json");
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+      dir = path.dirname(dir);
+    }
+    return null;
+  }
+
+  /**
+   * Resolves the target path from a `package.json` `exports` field value.
+   * Handles conditional exports by preferring `import` → `default` conditions.
+   * Override to customise condition resolution.
+   */
+  protected resolveExportTarget(value: unknown): string | null {
+    if (typeof value === "string") {
+      return value;
+    }
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>;
+      return this.resolveExportTarget(obj.import) ?? this.resolveExportTarget(obj.default) ?? null;
+    }
+    return null;
+  }
+
+  /**
+   * Returns the in-memory proxy module for a subpath import specifier.
+   * For the main entry (`isMainEntry: true`), generates a `export *` proxy.
+   * For subpaths, generates a namespace-destructuring proxy.
+   */
+  protected loadSubpathProxy(specifier: string): LoadBundleResult | null {
+    const pkg = this.getBundledPackage(specifier);
+    if (!pkg) {
+      return null;
+    }
+    const subpath = pkg.subpathMap.get(specifier);
+    if (!subpath) {
+      return null;
+    }
+    let code = pkg.proxyCache.get(specifier);
+    if (code === undefined) {
+      code = this.generateSubpathProxy(pkg, subpath);
+      pkg.proxyCache.set(specifier, code);
+    }
+    return { code };
+  }
+
+  /**
+   * Generates the proxy module code for a subpath or main entry export.
+   *
+   * For the main entry (`isMainEntry: true`):
+   * Uses `export * from "bundle.mjs"` to re-export all named exports,
+   * and `export { default }` if the entry has a default export. This avoids
+   * needing to track named exports for the main entry.
+   *
+   * For subpath entries:
+   * Uses individual prefixed re-exports (`export { __vpb$N$name as name } from "bundle"`) to
+   * preserve ESM live bindings for mutable exports (`export let`, reassigned `export function`).
+   * Falls back to namespace destructuring for any exports discovered only in buildEnd
+   * (e.g. from `export *` chains not resolved during the transform phase).
+   *
+   * Override to customise proxy generation.
+   */
+  protected generateSubpathProxy(pkg: BundledPackage, subpath: SubpathExportInfo): string {
+    const outfile = JSON.stringify(pkg.outfile);
+
+    if (subpath.isMainEntry) {
+      // Main entry proxy: re-export everything from the bundle.
+      // The bundle's top-level exports ARE the main entry's exports (plus __vpb$ namespaces).
+      const lines: string[] = [];
+      lines.push(`export * from ${outfile};`);
+      if (subpath.hasDefaultExport) {
+        lines.push(`export { default } from ${outfile};`);
+      }
+      return `${lines.join("\n")}\n`;
+    }
+
+    // Subpath proxy: prefer individual prefixed re-exports for live ESM bindings.
+    const lines: string[] = [];
+    const liveSet = new Set(subpath.liveBindingExports);
+    const allNamedExports = subpath.exportNames.filter((n) => n !== "default");
+
+    // Live-binding re-exports: these have individual prefixed exports in the bundle.
+    const liveNamed = allNamedExports.filter((n) => liveSet.has(n));
+    if (liveNamed.length > 0) {
+      lines.push(
+        `export { ${liveNamed.map((n) => `${subpath.namespaceKey}$${n} as ${n}`).join(", ")} } from ${outfile};`
+      );
+    }
+
+    // Default export: live re-export if available, otherwise namespace fallback.
+    if (subpath.hasDefaultExport) {
+      if (liveSet.has("default")) {
+        lines.push(`export { ${subpath.namespaceKey}$default as default } from ${outfile};`);
+      } else {
+        if (!lines.some((l) => l.includes("__ns"))) {
+          lines.push(`import { ${subpath.namespaceKey} as __ns } from ${outfile};`);
+        }
+        lines.push("export default __ns.default;");
+      }
+    }
+
+    // Dead-binding fallback: exports discovered only in buildEnd (e.g. from export * chains)
+    // that were not pre-discovered during transform and thus lack individual prefixed exports.
+    const deadNamed = allNamedExports.filter((n) => !liveSet.has(n));
+    if (deadNamed.length > 0) {
+      if (!lines.some((l) => l.includes("__ns"))) {
+        lines.push(`import { ${subpath.namespaceKey} as __ns } from ${outfile};`);
+      }
+      lines.push(`export const { ${deadNamed.join(", ")} } = __ns;`);
+    }
+
+    return `${lines.join("\n")}\n`;
+  }
+
+  /**
+   * Injects a Rollup plugin into the build config that:
+   * 1. Pre-discovers each subpath's exports via `this.load()` for live-binding support.
+   * 2. Appends individual prefixed re-exports AND `export * as __vpb$N` to the entry.
+   * 3. Collects the authoritative export list in `buildEnd`.
+   *
+   * Individual prefixed re-exports (`export { x as __vpb$N$x }`) create ESM live
+   * bindings — mutable exports (`export let`, reassigned functions) stay in sync.
+   * The namespace `export * as __vpb$N` acts as a fallback for any exports not
+   * discovered during transform (e.g. from `export *` chains).
+   */
+  protected applySubpathBundling(config: InlineConfig, pkg: BundledPackage, root: string): InlineConfig {
+    const entryPoint = path.isAbsolute(pkg.entryPoint) ? pkg.entryPoint : path.resolve(root, pkg.entryPoint);
+    const mainSubpath = pkg.mainSubpath;
+
+    const subpathPlugin: Plugin = {
+      name: "vpb-subpath-bundling",
+
+      // Async transform: pre-discover exports via `this.load()`, then append
+      // individual prefixed re-exports + namespace fallback to the entry code.
+      async transform(this: Rollup.PluginContext, code: string, id: string) {
+        if (id !== entryPoint || pkg.subpaths.length === 0) {
+          return undefined;
+        }
+
+        // Phase 1: eagerly load each subpath module so Rollup parses it
+        // and populates ModuleInfo.exports with directly-declared exports
+        // and named re-exports (export { x } from). Star re-exports
+        // (export * from) may not be fully resolved yet — the namespace
+        // fallback covers those.
+        for (const sub of pkg.subpaths) {
+          try {
+            const loaded = await this.load({ id: sub.entryPoint });
+            if (loaded.exports) {
+              sub.liveBindingExports = [...loaded.exports];
+              if (loaded.hasDefaultExport && !loaded.exports.includes("default")) {
+                sub.liveBindingExports.push("default");
+              }
+            }
+          } catch {
+            // Forgiving — this subpath will use namespace destructuring fallback.
+          }
+        }
+
+        // Phase 2: build the re-export suffix for the entry.
+        const suffixLines: string[] = [];
+        for (const sub of pkg.subpaths) {
+          const entryRef = JSON.stringify(sub.entryPoint);
+
+          // Individual prefixed re-exports for live ESM bindings.
+          const liveNamed = sub.liveBindingExports.filter((n) => n !== "default");
+          if (liveNamed.length > 0) {
+            suffixLines.push(
+              `export { ${liveNamed.map((n) => `${n} as ${sub.namespaceKey}$${n}`).join(", ")} } from ${entryRef};`
+            );
+          }
+          if (sub.liveBindingExports.includes("default")) {
+            suffixLines.push(`export { default as ${sub.namespaceKey}$default } from ${entryRef};`);
+          }
+
+          // Namespace fallback for exports discovered later (export * chains).
+          suffixLines.push(`export * as ${sub.namespaceKey} from ${entryRef};`);
+        }
+
+        if (suffixLines.length === 0) {
+          return undefined;
+        }
+        return { code: `${code}\n${suffixLines.join("\n")}\n`, map: null };
+      },
+
+      // Collect the authoritative export names for all subpaths and the main entry.
+      buildEnd(this: Rollup.PluginContext, error?: Error) {
+        if (error) {
+          return;
+        }
+        for (const sub of pkg.subpaths) {
+          try {
+            const info = this.getModuleInfo(sub.entryPoint);
+            if (info) {
+              sub.exportNames = info.exports ? [...info.exports] : [];
+              sub.hasDefaultExport = info.hasDefaultExport ?? false;
+            }
+          } catch {
+            // Forgiving — skip this entry on error.
+          }
+        }
+        // Collect the main entry's export metadata for its proxy.
+        if (mainSubpath) {
+          try {
+            const info = this.getModuleInfo(entryPoint);
+            if (info) {
+              mainSubpath.hasDefaultExport = info.hasDefaultExport ?? false;
+            }
+          } catch {
+            // Forgiving — proxy will still work, just won't re-export default.
+          }
+        }
+      },
+    };
+
+    const result = { ...config };
+    const plugins: Plugin[] = Array.isArray(config.plugins) ? [...(config.plugins as Plugin[])] : [];
+    plugins.push(subpathPlugin);
+    result.plugins = plugins;
+    return result;
   }
 
   /**

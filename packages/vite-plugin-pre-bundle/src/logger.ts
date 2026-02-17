@@ -3,11 +3,17 @@ import type { PreBundleLogMessage } from "./messages";
 
 export const LOG_PREFIX = "[pre-bundle]";
 
-/** Log level setting: includes {@link LogLevel} values plus `"silent"`. */
-export type PreBundleLogLevel = "info" | "warn" | "error" | "silent";
+/**
+ * Log level setting: includes {@link LogLevel} values plus `"debug"` and `"silent"`.
+ *
+ * The `"debug"` level emits extra diagnostics (e.g. module resolution and loading).
+ * It is **never** auto-enabled — even when Vite is set to `"info"` or lower. Set
+ * it explicitly via `instance.logger.logLevel = "debug"` or override {@link VitePreBundle.createLogger}.
+ */
+export type PreBundleLogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
 /** Numeric precedence for level comparison. Higher = more restrictive. */
-const _levelValues = { info: 0, warn: 1, error: 2, silent: 3 } as const;
+const _levelValues = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 } as const;
 
 /**
  * Logger that dispatches to either Vite's logger (after config resolution)
@@ -23,15 +29,21 @@ export class PreBundleLogHandler {
   /** Active log level. Messages with a lower severity are discarded. */
   public logLevel: PreBundleLogLevel = "info";
 
+  /** Whether debug-level messages are enabled. Must be explicitly set; never auto-detected. */
+  public get debugEnabled(): boolean {
+    return this.logLevel === "debug";
+  }
+
   /** Whether info-level messages are enabled. */
   public get infoEnabled(): boolean {
-    return this.logLevel === "info";
+    const l = this.logLevel;
+    return l === "debug" || l === "info";
   }
 
   /** Whether warn-level messages are enabled. */
   public get warnEnabled(): boolean {
     const l = this.logLevel;
-    return l === "info" || l === "warn";
+    return l === "debug" || l === "info" || l === "warn";
   }
 
   /** Whether error-level messages are enabled. */
@@ -52,7 +64,9 @@ export class PreBundleLogHandler {
     const text = `${LOG_PREFIX} ${msg}`;
     const viteLogger = this._viteLogger;
     if (viteLogger) {
-      viteLogger[msg.level](text, { timestamp: true });
+      // Vite's logger only has info/warn/error — map "debug" to "info".
+      const viteLevel = msg.level === "debug" ? "info" : msg.level;
+      viteLogger[viteLevel](text, { timestamp: true });
       return;
     }
     if (msg.level === "error") {
@@ -64,11 +78,22 @@ export class PreBundleLogHandler {
     }
   }
 
-  /** Upgrade from console to Vite's logger and adopt its log level. */
+  /**
+   * Upgrade from console to Vite's logger and adopt its log level.
+   * Never auto-enables `"debug"` — if Vite is set to a low log level
+   * the plugin adopts `"info"` at most. Set `logLevel = "debug"` explicitly
+   * to enable debug output.
+   */
   public attachViteConfig(cfg: ResolvedConfig): void {
     this._viteLogger = cfg.logger;
-    if (cfg.logLevel) {
-      this.logLevel = cfg.logLevel as PreBundleLogLevel;
+    if (cfg.logLevel && this.logLevel !== "debug") {
+      // Map Vite's log level to ours, but clamp to "info" minimum (never auto-debug)
+      const viteLevel = cfg.logLevel as string;
+      if (viteLevel === "warn" || viteLevel === "error" || viteLevel === "silent") {
+        this.logLevel = viteLevel as PreBundleLogLevel;
+      } else {
+        this.logLevel = "info";
+      }
     }
   }
 }

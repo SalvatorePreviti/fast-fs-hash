@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 
 /** Bump to force fixture regeneration when structure changes. */
-const FIXTURE_VERSION = "9";
+const FIXTURE_VERSION = "11";
 
 export const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures");
 export const SIMPLE_PKG_DIR = path.join(FIXTURES_DIR, "simple-pkg");
@@ -64,6 +64,7 @@ function generateSimplePkg(): void {
           "./data": "./src/data.json",
           "./math": "./src/math.js",
           "./dynamic": "./src/dynamic-entry.js",
+          "./text": "./src/text.js",
         },
       },
       null,
@@ -77,10 +78,11 @@ function generateSimplePkg(): void {
     path.join(src, "index.js"),
     `import { add, multiply } from "./math.js";
 import { greet } from "./greet.js";
-import { capitalize, lowercase } from "./utils.js";
+import { capitalize, lowercase, UTILS_SINGLETON } from "./utils.js";
 import { secret } from "./renamed.js";
+import { GREETING_TEXT } from "./text.js";
 
-export { add, multiply, greet, capitalize, lowercase };
+export { add, multiply, greet, capitalize, lowercase, UTILS_SINGLETON, GREETING_TEXT };
 export { secret as renamedSecret };
 export const VERSION = "1.0.0";
 export default { add, greet, VERSION };
@@ -107,6 +109,9 @@ export function multiply(a, b) { return a * b; }
     path.join(src, "utils.js"),
     `export function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 export function lowercase(s) { return s.toLowerCase(); }
+
+/** Singleton object — used to verify instance identity across subpath imports. */
+export const UTILS_SINGLETON = Object.freeze({ id: "utils-singleton" });
 `,
     "utf8"
   );
@@ -127,6 +132,18 @@ export const DYNAMIC_FLAG = true;
   writeFileSync(
     path.join(src, "data.json"),
     JSON.stringify({ items: [1, 2, 3], label: "test-data", nested: { a: true } }, null, 2),
+    "utf8"
+  );
+
+  // Plain text file used to test text/raw imports via subpath
+  writeFileSync(path.join(src, "hello.txt"), "Hello from a text file!\n", "utf8");
+
+  // Text module that exports the text file content as a string
+  writeFileSync(
+    path.join(src, "text.js"),
+    `export const GREETING_TEXT = "Hello from a text file!";
+export const TEXT_LENGTH = 24;
+`,
     "utf8"
   );
 

@@ -1,5 +1,5 @@
 import { exec } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -76,19 +76,21 @@ async function generateTypeDeclarations() {
         .filter((line) => !line.match(/^(?:import|export)\s.*from\s+["']\.\//))
         .join("\n");
 
-    // Bundle types.d.ts + plugin.d.ts into a single index.d.ts
-    const typesContent = readFileSync(resolve(tmpDir, "types.d.ts"), "utf8");
-    const pluginContent = readFileSync(resolve(tmpDir, "plugin.d.ts"), "utf8");
-    writeFileSync(
-      resolve(distDir, "index.d.ts"),
-      [stripLocalImports(typesContent), stripLocalImports(pluginContent)].join("\n")
-    );
+    // Collect all .d.ts files (except index.d.ts and cjs.d.cts) and bundle into index.d.ts
+    const dtsFiles = readdirSync(tmpDir)
+      .filter((f) => f.endsWith(".d.ts") && f !== "index.d.ts")
+      .sort();
+    const bundledTypes = dtsFiles.map((f) => stripLocalImports(readFileSync(resolve(tmpDir, f), "utf8"))).join("\n");
+    writeFileSync(resolve(distDir, "index.d.ts"), bundledTypes);
 
     // Rewrite cjs.d.cts: replace local module references with ./index
     const cjsContent = readFileSync(resolve(tmpDir, "cjs.d.cts"), "utf8");
     writeFileSync(
       resolve(distDir, "cjs.d.cts"),
-      cjsContent.replaceAll('"./plugin"', '"./index"').replaceAll('"./types"', '"./index"')
+      cjsContent
+        .replaceAll('"./plugin"', '"./index"')
+        .replaceAll('"./vite-pre-bundle"', '"./index"')
+        .replaceAll('"./types"', '"./index"')
     );
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

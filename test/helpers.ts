@@ -26,9 +26,9 @@ export function pkg(name: string, entryPoint?: string): PreBundlePackageConfig {
   return { name, entryPoint: entryPoint ?? `./${name}.js` };
 }
 
-/** Creates a package config pointing at the simple-pkg fixture. */
+/** Creates a package config pointing at the simple-pkg fixture. Subpath support is enabled by default. */
 export function simplePkg(overrides?: Partial<PreBundlePackageConfig>): PreBundlePackageConfig {
-  return { name: "simple-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"), ...overrides };
+  return { name: "simple-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"), subpaths: true, ...overrides };
 }
 
 /**
@@ -64,6 +64,8 @@ export interface TestPlugin {
     | null
     | Promise<{ code: string; map?: SourceMapInput | undefined } | null>;
   dispose(): void;
+  /** Returns the outfile path for the first package (convenience for tests). */
+  getOutfile(packageName?: string): string;
 }
 
 /** Creates a VitePreBundle instance and returns a test-friendly wrapper. */
@@ -87,6 +89,20 @@ export function createPlugin(opts: VitePreBundleOptions): TestPlugin {
     resolveImport: (source) => instance.resolveImport(source),
     loadBundle: (id) => instance.loadBundle(id),
     dispose: () => instance.dispose(),
+    getOutfile: (packageName?) => {
+      const pkgs = instance.packages;
+      if (packageName) {
+        const p = pkgs.find((p) => p.name === packageName);
+        if (!p) {
+          throw new Error(`Package "${packageName}" not found`);
+        }
+        return p.outfile;
+      }
+      if (pkgs.length === 0) {
+        throw new Error("No packages resolved");
+      }
+      return pkgs[0].outfile;
+    },
   };
 }
 

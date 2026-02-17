@@ -19,6 +19,16 @@ interface CacheMetadata {
   viteVersion: string;
   configHash: string;
   inputFiles: Record<string, number>; // relative path (from root) → mtimeMs
+  /** Subpath export metadata for proxy code generation on cache hit. */
+  subpaths?:
+    | Array<{
+        specifier: string;
+        exportNames: string[];
+        liveBindingExports?: string[];
+        hasDefaultExport: boolean;
+        isMainEntry?: boolean;
+      }>
+    | undefined;
 }
 
 /** Options describing the current build environment, used for cache validation. */
@@ -47,7 +57,7 @@ const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-pre-bundl
  */
 export class BundleCache {
   /** Numeric cache format version. Increment this to force cache invalidation on structural changes. */
-  public static readonly CACHE_VERSION: number = 1;
+  public static readonly CACHE_VERSION: number = 4;
 
   /** Plugin package version from package.json. */
   public static readonly PACKAGE_VERSION: string = PACKAGE_VERSION;
@@ -154,6 +164,27 @@ export class BundleCache {
       viteVersion: BundleCache.VITE_VERSION,
       configHash: this.computeConfigHash(pkg, options),
       inputFiles: files,
+      subpaths:
+        pkg.subpaths.length > 0 || pkg.mainSubpath
+          ? [
+              ...(pkg.mainSubpath
+                ? [
+                    {
+                      specifier: pkg.mainSubpath.specifier,
+                      exportNames: pkg.mainSubpath.exportNames,
+                      hasDefaultExport: pkg.mainSubpath.hasDefaultExport,
+                      isMainEntry: true,
+                    },
+                  ]
+                : []),
+              ...pkg.subpaths.map((s) => ({
+                specifier: s.specifier,
+                exportNames: s.exportNames,
+                liveBindingExports: s.liveBindingExports,
+                hasDefaultExport: s.hasDefaultExport,
+              })),
+            ]
+          : undefined,
     };
     try {
       writeFileSync(pkg.outfile + META_SUFFIX, JSON.stringify(meta), "utf8");
@@ -164,6 +195,33 @@ export class BundleCache {
   public deleteMetadata(pkg: BundledPackage): void {
     try {
       rmSync(pkg.outfile + META_SUFFIX, { force: true });
+    } catch {}
+  }
+
+  /**
+   * Loads subpath export metadata from the cache metadata file.
+   * Populates export names and default-export flags on the package's
+   * {@link BundledPackage.subpaths} and {@link BundledPackage.mainSubpath}
+   * entries so proxy code can be generated without rebuilding.
+   */
+  public loadSubpathMetadata(pkg: BundledPackage): void {
+    const metaPath = pkg.outfile + META_SUFFIX;
+    try {
+      const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
+      if (meta.subpaths) {
+        for (const cached of meta.subpaths) {
+          if (cached.isMainEntry && pkg.mainSubpath) {
+            pkg.mainSubpath.hasDefaultExport = cached.hasDefaultExport;
+            continue;
+          }
+          const sub = pkg.subpathMap.get(cached.specifier);
+          if (sub) {
+            sub.exportNames = cached.exportNames;
+            sub.liveBindingExports = cached.liveBindingExports ?? [];
+            sub.hasDefaultExport = cached.hasDefaultExport;
+          }
+        }
+      }
     } catch {}
   }
 
@@ -237,10 +295,18 @@ export class BundleCache {
     hash.update("\0");
     hash.update(config.watch === true ? "watch" : "static");
     hash.update("\0");
+    hash.update(config.subpaths === true ? "subpaths" : "no-subpaths");
+    hash.update("\0");
     // Include viteOptions so different build configs produce different hashes.
     hash.update(safeStringify(options.sharedViteOptions));
     hash.update("\0");
     hash.update(safeStringify(config.viteOptions));
+    hash.update("\0");
+    // Include subpath specifiers so adding/removing subpaths invalidates the cache.
+    for (const sub of pkg.subpaths) {
+      hash.update(`sub:${sub.specifier}:${sub.entryPoint}`);
+      hash.update("\0");
+    }
     return hash.digest("hex").slice(0, 32);
   }
 }

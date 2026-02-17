@@ -4,7 +4,7 @@
   "description": "Pre-bundle packages or folders for faster test, benchmarks and serving",
   "type": "module",
   "module": "./dist/index.mjs",
-  "types": "./dist/index.d.ts",
+  "types": "./index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -17,6 +17,8 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "LICENSE",
+    "index.d.ts",
     "dist/index.mjs",
     "dist/index.d.ts",
     "dist/cjs.cjs",

@@ -10,6 +10,7 @@ import type {
   RollupOutput,
   RollupWatcher,
   SourceMapInput,
+  SubpathExportInfo,
 } from "./types";
 import type { VitePreBundle } from "./vite-pre-bundle";
 
@@ -70,6 +71,25 @@ export class BundledPackage implements PreBundlePackageInfo {
   /** Active Rollup watcher for incremental rebuilds. */
   public watcher: RollupWatcher | null = null;
 
+  /** Resolved subpath exports (populated during package resolution). */
+  public subpaths: SubpathExportInfo[] = [];
+
+  /** Map from subpath import specifier → SubpathExportInfo. */
+  public subpathMap: Map<string, SubpathExportInfo> = new Map();
+
+  /** The main entry SubpathExportInfo — present when subpath bundling is active. */
+  public mainSubpath: SubpathExportInfo | null = null;
+
+  /** Whether subpath export support is enabled for this package. @see PreBundlePackageConfig.subpaths */
+  public readonly subpathsEnabled: boolean;
+
+  /**
+   * In-memory cache of generated proxy module code keyed by import specifier.
+   * Avoids re-generating the same proxy string on every `loadBundle()` call.
+   * Invalidated (cleared) whenever a rebuild completes.
+   */
+  public proxyCache: Map<string, string> = new Map();
+
   // ── Constructor ────────────────────────────────────────────────────
 
   public constructor(owner: VitePreBundle, config: PreBundlePackageConfig) {
@@ -77,6 +97,7 @@ export class BundledPackage implements PreBundlePackageInfo {
     this.config = config;
     this.name = config.name;
     this.entryPoint = config.entryPoint ?? config.name;
+    this.subpathsEnabled = config.subpaths === true;
     this.specifiers = this.buildSpecifiers(config);
   }
 
@@ -271,6 +292,18 @@ export class BundledPackage implements PreBundlePackageInfo {
     this.bundleSize = 0;
     this.moduleCount = 0;
     this.buildTime = 0;
+    // Clear subpath export metadata so it's re-collected on next build
+    for (const sub of this.subpaths) {
+      sub.exportNames = [];
+      sub.hasDefaultExport = false;
+      sub.liveBindingExports = [];
+    }
+    this.proxyCache.clear();
+    const main = this.mainSubpath;
+    if (main) {
+      main.exportNames = [];
+      main.hasDefaultExport = false;
+    }
   }
 
   // ── Protected methods ──────────────────────────────────────────────
@@ -326,6 +359,7 @@ export class BundledPackage implements PreBundlePackageInfo {
       // Clear cached code/map so load() re-reads the rebuilt file from disk
       this.bundleCode = null;
       this.bundleMap = null;
+      this.proxyCache.clear();
       this.watchedFiles = this.collectWatchedFiles();
       const srv = owner.devServer;
       if (srv) {

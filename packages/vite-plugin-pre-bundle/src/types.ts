@@ -20,6 +20,41 @@ export type ExistingRawSourceMap = Rollup.ExistingRawSourceMap;
 /** Sourcemap input accepted by Vite/Rollup's `load()` hook. */
 export type SourceMapInput = Rollup.SourceMapInput;
 
+// ── Subpath export types ─────────────────────────────────────────────────
+
+/**
+ * Metadata for a resolved subpath export of a bundled package.
+ *
+ * Each entry maps a subpath import specifier (e.g., `"react/jsx-runtime"`)
+ * to its resolved entry point and the namespace key used in the bundle.
+ * Export names are populated during the build and used to generate proxy modules.
+ *
+ * The main entry (".") is also represented as a SubpathExportInfo with
+ * {@link isMainEntry} set to `true`. Its proxy uses `export *` from the
+ * bundle rather than namespace destructuring.
+ */
+export interface SubpathExportInfo {
+  /** The full import specifier (e.g., `"react/jsx-runtime"`). */
+  readonly specifier: string;
+  /** Resolved absolute path to the subpath entry point. */
+  readonly entryPoint: string;
+  /** Namespace key in the bundle (e.g., `"__vpb$0"`). `""` for the main entry. */
+  readonly namespaceKey: string;
+  /** Whether this is the main entry point ("."). Main entries use `export *` proxies. */
+  readonly isMainEntry: boolean;
+  /** Named exports discovered during the build. Populated after build completes. */
+  exportNames: string[];
+  /** Whether this subpath has a default export. Populated after build completes. */
+  hasDefaultExport: boolean;
+  /**
+   * Export names that have individual prefixed re-exports in the bundle,
+   * enabling live ESM bindings through `export { ... } from` syntax.
+   * Populated during the build via Rollup's module analysis.
+   * Exports not in this set fall back to namespace destructuring.
+   */
+  liveBindingExports: string[];
+}
+
 // ── Plugin types ─────────────────────────────────────────────────────────
 
 /** Options bag threaded through the build pipeline. */
@@ -126,6 +161,25 @@ export interface PreBundlePackageConfig {
    * Watch mode is auto-detected — this flag is ignored outside of watch mode.
    */
   watch?: boolean | undefined;
+
+  /**
+   * Enable subpath export support for this package.
+   *
+   * When `true`, the plugin discovers subpath exports from the package's
+   * `package.json` `exports` field (e.g. `"./utils"`, `"./math"`) and
+   * generates per-subpath proxy modules with live ESM bindings. This allows
+   * `import { foo } from "pkg/utils"` to resolve to a lightweight proxy
+   * that re-exports from the shared bundle, preserving mutable bindings
+   * (`export let`, reassigned `export function`).
+   *
+   * When `false` (default), subpath imports are **not** resolved to virtual
+   * proxies — they fall through to the main bundle or Vite's normal
+   * resolution. This avoids the cost of eager module analysis during the
+   * Rollup build.
+   *
+   * @default false
+   */
+  subpaths?: boolean | undefined;
 
   /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
   viteOptions?: InlineConfig | undefined;
