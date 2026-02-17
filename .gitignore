@@ -31,6 +31,7 @@ node_modules/
 # Build output
 dist
 packages/*/dist
+docs/api
 
 # Smoke test ephemeral files
 scripts/smoke-test/node_modules/

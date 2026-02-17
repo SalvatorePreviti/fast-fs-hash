@@ -8,7 +8,8 @@
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { build, createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { build, createServer } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VitePreBundle } from "../packages/vite-plugin-pre-bundle/src/index";
 import { simplePkg, TEST_ROOT } from "./helpers";
@@ -47,15 +48,14 @@ describe("Real Vite build lifecycle", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
     pb.onBuildStart = (pkg) => {
       hookLog.push(`start:${pkg.name}`);
     };
-    pb.onBuildEnd = (pkg, result) => {
+    pb.onBuildEnd = (pkg) => {
       hookLog.push(`end:${pkg.name}`);
-      expect(result.bundleSize).toBeGreaterThan(0);
-      expect(result.moduleCount).toBeGreaterThan(0);
+      expect(pkg.bundleSize).toBeGreaterThan(0);
+      expect(pkg.moduleCount).toBeGreaterThan(0);
     };
 
     const result = await build({
@@ -97,7 +97,6 @@ describe("Real Vite build lifecycle", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     // A user alias that shadows "simple-pkg" should be removed by the plugin
@@ -122,7 +121,6 @@ describe("Real Vite build lifecycle", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     await build({
@@ -141,7 +139,6 @@ describe("Real Vite build lifecycle", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     await build({
@@ -166,7 +163,6 @@ describe("Real Vite build lifecycle", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg({ viteOptions: { build: { sourcemap: false } } })],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     await build({
@@ -187,7 +183,6 @@ describe("Real Vite build lifecycle", () => {
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
       disabled: true,
-      logger: null,
     });
 
     // Build an entry that does NOT import simple-pkg so it succeeds even
@@ -209,7 +204,6 @@ describe("Real Vite build lifecycle", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     await build({
@@ -249,7 +243,6 @@ describe("Real Vite dev server", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
     pb.onBuildStart = (pkg) => {
       hookLog.push(`start:${pkg.name}`);
@@ -287,7 +280,6 @@ describe("Real Vite dev server", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg(), { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") }],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     server = await createServer({
@@ -312,7 +304,6 @@ describe("Real Vite dev server", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     server = await createServer({
@@ -332,7 +323,6 @@ describe("Real Vite dev server", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     server = await createServer({
@@ -357,7 +347,6 @@ describe("Real Vite dev server", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     server = await createServer({
@@ -381,7 +370,6 @@ describe("Real Vite dev server", () => {
     const pb = new VitePreBundle({
       packages: [simplePkg()],
       cacheDir: CACHE_DIR,
-      logger: null,
     });
 
     server = await createServer({

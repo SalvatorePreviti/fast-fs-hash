@@ -26,6 +26,10 @@
         "useConsistentMemberAccessibility": {
           "level": "error",
           "options": { "accessibility": "explicit" }
+        },
+        "useImportType": {
+          "level": "error",
+          "options": { "style": "separatedType" }
         }
       },
       "suspicious": {
@@ -46,6 +50,9 @@
       "quoteStyle": "double",
       "semicolons": "always",
       "trailingCommas": "es5"
+    },
+    "parser": {
+      "unsafeParameterDecoratorsEnabled": false
     }
   }
 }

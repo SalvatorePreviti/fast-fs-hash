@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { PreBundleBuildResult } from "../packages/vite-plugin-pre-bundle/src/types";
 import { assertDefined, createPlugin as baseCreatePlugin, resolveViteConfig, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
@@ -22,17 +21,21 @@ describe("Building packages", () => {
 
   it("produces an output file with expected exports", async () => {
     const hookLog: string[] = [];
-    let buildResult: PreBundleBuildResult | undefined;
+    let buildPkg: { buildTime: number; bundleSize: number; moduleCount: number; outfile: string } | undefined;
     const plugin = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin.instance.onBuildStart = (pkg) => {
       hookLog.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg, result) => {
+    plugin.instance.onBuildEnd = (pkg) => {
       hookLog.push(`end:${pkg.name}`);
-      buildResult = result;
+      buildPkg = {
+        buildTime: pkg.buildTime,
+        bundleSize: pkg.bundleSize,
+        moduleCount: pkg.moduleCount,
+        outfile: pkg.outfile,
+      };
     };
     plugin.init(TEST_ROOT);
 
@@ -45,10 +48,10 @@ describe("Building packages", () => {
     expect(content).toContain("greet");
 
     expect(hookLog).toEqual(["start:simple-pkg", "end:simple-pkg"]);
-    const r = assertDefined(buildResult);
+    const r = assertDefined(buildPkg);
     expect(r.bundleSize).toBeGreaterThan(0);
     expect(r.moduleCount).toBeGreaterThan(0);
-    expect(r.elapsed).toBeGreaterThan(0);
+    expect(r.buildTime).toBeGreaterThan(0);
     expect(r.outfile).toBe(resolved);
 
     // dispose tears down without error
@@ -56,7 +59,7 @@ describe("Building packages", () => {
   }, 30_000);
 
   it("produces a sourcemap alongside the bundle", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -66,7 +69,7 @@ describe("Building packages", () => {
   }, 30_000);
 
   it("resolves subpath imports to the same bundle", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const main = await plugin.resolveImport("simple-pkg");
@@ -77,7 +80,7 @@ describe("Building packages", () => {
   }, 30_000);
 
   it("disabled plugin produces no output", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], disabled: true, logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()], disabled: true });
     plugin.init(TEST_ROOT);
 
     expect(await plugin.resolveImport("simple-pkg")).toBeNull();
@@ -85,7 +88,7 @@ describe("Building packages", () => {
   }, 30_000);
 
   it("concurrent resolveId calls share the same build promise", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const results = await Promise.all([
@@ -108,7 +111,6 @@ describe("Build with viteOptions", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
       viteOptions: { build: { minify: true } },
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -119,7 +121,6 @@ describe("Build with viteOptions", () => {
   it("per-package viteOptions (no sourcemap)", async () => {
     const plugin = createPlugin({
       packages: [simplePkg({ viteOptions: { build: { sourcemap: false } } })],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -138,7 +139,6 @@ describe("Multiple packages", () => {
     const hookEvents: string[] = [];
     const plugin = createPlugin({
       packages: [simplePkg(), { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") }],
-      logger: null,
     });
     plugin.instance.onBuildStart = (pkg) => {
       hookEvents.push(`start:${pkg.name}`);
@@ -169,7 +169,6 @@ describe("Aliases", () => {
   it("custom aliases resolve to the bundle; original name does not", async () => {
     const plugin = createPlugin({
       packages: [simplePkg({ aliases: ["my-alias", "another-alias"] })],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -187,13 +186,13 @@ describe("Config inheritance", () => {
 
   it("inherits mode and resolve conditions from host config", async () => {
     // Production mode
-    const plugin1 = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin1 = createPlugin({ packages: [simplePkg()] });
     plugin1.applyResolvedConfig(await resolveViteConfig(TEST_ROOT, "build", { mode: "production" }));
     expect(existsSync(assertDefined(await plugin1.resolveImport("simple-pkg")))).toBe(true);
 
     // Custom resolve conditions
     rmSync(CACHE_DIR, { recursive: true, force: true });
-    const plugin2 = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin2 = createPlugin({ packages: [simplePkg()] });
     plugin2.applyResolvedConfig(
       await resolveViteConfig(TEST_ROOT, "build", { resolve: { conditions: ["node", "import"] } })
     );
@@ -212,7 +211,6 @@ describe("Custom cacheDir", () => {
   it("writes output to custom cache directory", async () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
-      logger: null,
       cacheDir: customCacheDir,
     });
     plugin.init(TEST_ROOT);
@@ -236,7 +234,6 @@ describe("Cache reuse", () => {
     // First build — should actually build
     const plugin1 = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin1.instance.onBuildStart = (pkg) => {
       buildStarts.push(`build1:${pkg.name}`);
@@ -249,7 +246,6 @@ describe("Cache reuse", () => {
     // Second build with same config — should skip (cache hit)
     const plugin2 = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin2.instance.onBuildStart = (pkg) => {
       buildStarts.push(`build2:${pkg.name}`);
@@ -268,7 +264,6 @@ describe("Cache reuse", () => {
     // First build
     const plugin1 = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin1.instance.onBuildStart = (pkg) => {
       buildStarts.push(`build1:${pkg.name}`);
@@ -279,7 +274,6 @@ describe("Cache reuse", () => {
     // Second build with different config (added external) — should rebuild
     const plugin2 = createPlugin({
       packages: [{ ...simplePkg(), external: ["nonexistent-external"] }],
-      logger: null,
     });
     plugin2.instance.onBuildStart = (pkg) => {
       buildStarts.push(`build2:${pkg.name}`);
@@ -300,7 +294,6 @@ describe("Serve mode and server integration", () => {
   it("builds correctly in serve mode (non-watch package)", async () => {
     const plugin = createPlugin({
       packages: [simplePkg()], // watch not set — builds normally even in serve mode
-      logger: null,
     });
     plugin.applyResolvedConfig(await resolveViteConfig(TEST_ROOT, "serve"));
 
@@ -315,7 +308,6 @@ describe("Serve mode and server integration", () => {
   it("dispose tears down all packages in serve mode", async () => {
     const plugin = createPlugin({
       packages: [simplePkg(), { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") }],
-      logger: null,
     });
     plugin.applyResolvedConfig(await resolveViteConfig(TEST_ROOT, "serve"));
 

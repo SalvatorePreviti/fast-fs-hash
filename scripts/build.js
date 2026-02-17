@@ -97,8 +97,15 @@ async function generateTypeDeclarations() {
   console.timeEnd("Generating type declarations...");
 }
 
+async function buildReadmes() {
+  console.time("Building READMEs...");
+  const { pathToFileURL } = await import("node:url");
+  await import(pathToFileURL(resolve(rootDir, "scripts/build-readme.js")).href);
+  console.timeEnd("Building READMEs...");
+}
+
 // Run all build steps
 console.time("Build completed");
-await Promise.all([buildJavaScriptBundle(), buildCjsBundle()]);
+await Promise.all([buildJavaScriptBundle(), buildCjsBundle(), buildReadmes()]);
 await generateTypeDeclarations();
 console.timeEnd("Build completed");

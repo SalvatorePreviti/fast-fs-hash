@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { type ResolvedConfig, version as VITE_VERSION } from "vite";
+import type { InlineConfig, ResolvedConfig } from "vite";
+import { version as VITE_VERSION } from "vite";
 import { version as PACKAGE_VERSION } from "../package.json";
 import type { BundledPackage } from "./bundled-package";
+import { _envTruthy, _isProcessAlive } from "./utils";
 
 // ── Cache metadata ──────────────────────────────────────────────────────────
 
@@ -22,6 +24,7 @@ interface CacheMetadata {
 /** Options describing the current build environment, used for cache validation. */
 export interface CacheOptions {
   root: string;
+  sharedViteOptions: InlineConfig | undefined;
   resolvedConfig: ResolvedConfig | null;
 }
 
@@ -81,7 +84,7 @@ export class BundleCache {
     if (process.argv.includes("--clear-cache")) {
       return true;
     }
-    return BundleCache._envTruthy("VITE_PRE_BUNDLE_CLEAR_CACHE");
+    return _envTruthy("VITE_PRE_BUNDLE_CLEAR_CACHE");
   }
 
   /** Resolves the cache directory for a given project root. */
@@ -102,10 +105,11 @@ export class BundleCache {
     if (!this.enabled) {
       return false;
     }
-    if (!existsSync(pkg.outfile)) {
+    const { outfile } = pkg;
+    if (!existsSync(outfile)) {
       return false;
     }
-    const metaPath = pkg.outfile + META_SUFFIX;
+    const metaPath = outfile + META_SUFFIX;
     try {
       const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
       if (
@@ -163,23 +167,60 @@ export class BundleCache {
     } catch {}
   }
 
+  // ── Public helpers ──────────────────────────────────────────────────────
+
+  /**
+   * Removes stale `.tmp-{pid}-{uid}` directories from the given cache dir.
+   *
+   * A temp dir is stale when the PID embedded in its name is no longer alive.
+   * Only directories are considered — regular files starting with `.tmp-` are
+   * left untouched.
+   * This handles crashes and abnormal exits that skip the `finally` cleanup.
+   */
+  public removeOrphaned(cacheDir: string): void {
+    try {
+      for (const entry of readdirSync(cacheDir)) {
+        if (!entry.startsWith(".tmp-")) {
+          continue;
+        }
+        const fullPath = path.join(cacheDir, entry);
+        try {
+          if (!statSync(fullPath).isDirectory()) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        const afterPrefix = entry.slice(5);
+        const dashIdx = afterPrefix.indexOf("-");
+        const pidStr = dashIdx < 0 ? afterPrefix : afterPrefix.slice(0, dashIdx);
+        const pid = Number.parseInt(pidStr, 10);
+        if (Number.isNaN(pid) || _isProcessAlive(pid)) {
+          continue;
+        }
+        try {
+          rmSync(fullPath, { recursive: true, force: true });
+        } catch {}
+      }
+    } catch {}
+  }
+
   // ── Protected helpers ──────────────────────────────────────────────────
 
   /**
    * Computes a stable hash of the configuration values that affect the build output.
-   * Only hashes reliably serializable primitives — complex objects like InlineConfig
-   * are intentionally excluded because JSON.stringify is fragile for objects
-   * that may contain circular references, Maps, Sets, or functions.
-   * Changes to viteOptions require clearing the cache manually or via `--clear-cache`.
+   * Includes viteOptions (shared and per-package) via a safe JSON serialisation
+   * that strips functions and handles circular references.
    */
   protected computeConfigHash(pkg: BundledPackage, options: CacheOptions): string {
     const hash = createHash("sha256");
+    const { config } = pkg;
     hash.update(pkg.name);
     hash.update("\0");
     hash.update(pkg.entryPoint);
     hash.update("\0");
     // Sort externals for deterministic hashing regardless of declaration order.
-    const externals = pkg.config.external;
+    const externals = config.external;
     if (externals) {
       const sorted = [...externals].sort();
       for (let i = 0, len = sorted.length; i < len; ++i) {
@@ -188,19 +229,45 @@ export class BundleCache {
       }
     }
     hash.update("\0");
-    hash.update(String(options.resolvedConfig?.build?.sourcemap ?? true));
+    const resolvedConfig = options.resolvedConfig;
+    hash.update(String(resolvedConfig?.build?.sourcemap ?? true));
     hash.update("\0");
     // Include mode so dev/prod builds don't collide.
-    hash.update(options.resolvedConfig?.mode ?? "production");
+    hash.update(resolvedConfig?.mode ?? "production");
     hash.update("\0");
-    hash.update(pkg.config.watch === true ? "watch" : "static");
+    hash.update(config.watch === true ? "watch" : "static");
+    hash.update("\0");
+    // Include viteOptions so different build configs produce different hashes.
+    hash.update(safeStringify(options.sharedViteOptions));
+    hash.update("\0");
+    hash.update(safeStringify(config.viteOptions));
     return hash.digest("hex").slice(0, 32);
   }
+}
 
-  // ── Private helpers ─────────────────────────────────────────────────
-
-  private static _envTruthy(name: string): boolean {
-    const val = process.env[name];
-    return val !== undefined && val !== "" && val !== "0" && val !== "false";
+/**
+ * Serialises a value to a stable string for hashing.
+ * Strips functions and silently handles circular references.
+ */
+function safeStringify(value: unknown): string {
+  if (value === undefined || value === null) {
+    return "";
+  }
+  try {
+    const seen = new WeakSet();
+    return JSON.stringify(value, (_key, val) => {
+      if (typeof val === "function") {
+        return undefined;
+      }
+      if (typeof val === "object" && val !== null) {
+        if (seen.has(val)) {
+          return "[Circular]";
+        }
+        seen.add(val);
+      }
+      return val;
+    });
+  } catch {
+    return "";
   }
 }

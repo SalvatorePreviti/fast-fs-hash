@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
 const packageDir = resolve(rootDir, "packages/vite-plugin-pre-bundle");
-const smokeDir = resolve(__dirname, "smoke-test");
+const smokeDir = resolve(rootDir, "smoke-test");
 
 const skipBuild = process.argv.includes("--no-build");
 

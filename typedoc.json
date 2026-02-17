@@ -1,0 +1,17 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": ["packages/vite-plugin-pre-bundle/src/index.ts"],
+  "out": "docs/api",
+  "name": "vite-plugin-pre-bundle",
+  "readme": "packages/vite-plugin-pre-bundle/README.md",
+  "tsconfig": "packages/vite-plugin-pre-bundle/tsconfig.json",
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "includeVersion": true,
+  "githubPages": true,
+  "intentionallyNotExported": ["VitePreBundleRef"],
+  "navigationLinks": {
+    "GitHub": "https://github.com/SalvatorePreviti/vite-plugin-pre-bundle",
+    "npm": "https://www.npmjs.com/package/vite-plugin-pre-bundle"
+  }
+}

@@ -119,6 +119,6 @@ describe("jsdom: plugin-bundled React", () => {
     const el = React.createElement("h1", { className: "test" }, "Hello from React");
     expect(el.type).toBe("h1");
     expect(el.props.className).toBe("test");
-    expect(el.props.children).toBe("Hello from React");
+    expect((el.props as Record<string, unknown>).children).toBe("Hello from React");
   });
 });

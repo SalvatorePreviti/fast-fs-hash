@@ -18,7 +18,6 @@ describe("TypeScript entry points", () => {
   it("bundles TypeScript entries with typed exports, classes, and sourcemap", async () => {
     const plugin = createPlugin({
       packages: [{ name: "ts-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -54,7 +53,6 @@ describe("TSX and React handling", () => {
           external: ["react"],
         },
       ],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -73,7 +71,6 @@ describe("TSX and React handling", () => {
   it("pre-bundles react with subpath imports to same bundle", async () => {
     const plugin = createPlugin({
       packages: [{ name: "react" }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -99,7 +96,6 @@ describe("TSX and React handling", () => {
   it("pre-bundles react-dom from node_modules", async () => {
     const plugin = createPlugin({
       packages: [{ name: "react-dom", external: ["react"] }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -124,7 +120,6 @@ describe("Name preservation", () => {
         { name: "ts-class", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") },
         { name: "barrel-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") },
       ],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -152,7 +147,7 @@ describe("Sourcemap validation", () => {
   });
 
   it("produces valid sourcemaps with sources, content, and mappings", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));

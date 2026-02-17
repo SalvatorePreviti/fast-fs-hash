@@ -1,23 +1,30 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from "vite";
-import { build as viteBuild } from "vite";
-import { type BuildPackageOptions, mergeViteConfigs } from "./build-config";
-import { cleanStaleTempDirs, moveOutputFiles } from "./build-files";
-import { BundledPackage, type RollupWatcher } from "./bundled-package";
+import { mergeConfig, build as viteBuild } from "vite";
+import { moveOutputFiles } from "./build-files";
+import { BundledPackage } from "./bundled-package";
 import { BundleCache } from "./cache";
-import { LOG_PREFIX, PluginLogger } from "./logger";
+import { LOG_PREFIX, PreBundleLogHandler } from "./logger";
+import {
+  BuildCompleteMessage,
+  BuildFailedMessage,
+  CacheClearedMessage,
+  CacheHitMessage,
+  DuplicateSpecifierMessage,
+  ResolveFailedMessage,
+} from "./messages";
 import type {
+  BuildPackageOptions,
   LoadBundleResult,
-  PreBundleBuildResult,
   PreBundlePackageConfig,
-  PreBundlePackageInfo,
+  RollupWatcher,
   VitePreBundleOptions,
 } from "./types";
-import { formatBytes } from "./utils";
+import { _isCI } from "./utils";
 
 /**
  * Pre-bundles specified packages into single ESM files using Vite's library mode.
@@ -63,7 +70,7 @@ export class VitePreBundle {
   private _root = "";
   private _watchMode = false;
   private _resolvedConfig: ResolvedConfig | null = null;
-  private _server: ViteDevServer | null = null;
+  private _isCI: boolean | null = null;
 
   // ── Public properties ──────────────────────────────────────────────────
 
@@ -74,7 +81,25 @@ export class VitePreBundle {
   public readonly disabled: boolean;
 
   /** Logger instance. */
-  public readonly logger: PluginLogger;
+  public readonly logger: PreBundleLogHandler;
+
+  /** The Vite dev server instance, if running inside `vite dev`. */
+  public devServer: ViteDevServer | null = null;
+
+  /** Whether the current environment is a CI environment. */
+  public get CI(): boolean {
+    let result = this._isCI;
+    if (result === null) {
+      result = _isCI();
+      this._isCI = result;
+    }
+    return result;
+  }
+
+  /** Sets whether the current environment is a CI environment. */
+  public set CI(value: boolean | null | undefined) {
+    this._isCI = value ?? null;
+  }
 
   /**
    * Disk cache manager. Controls cache validation, metadata I/O, and clearing.
@@ -116,28 +141,24 @@ export class VitePreBundle {
     return this._resolvedConfig;
   }
 
-  /** The Vite dev server instance, if running inside `vite dev`. */
-  public get server(): ViteDevServer | null {
-    return this._server;
-  }
-
   // ── Constructor ────────────────────────────────────────────────────────
 
   public constructor(options: VitePreBundleOptions) {
     this.options = options;
     this.disabled = options.disabled ?? false;
-    this.logger = new PluginLogger(options.logger);
+    this.logger = this.createLogger();
     this.plugin = this.createVitePlugin();
 
     if (this.disabled) {
       return;
     }
 
-    if (!options.packages?.length) {
+    const pkgConfigs = options.packages;
+    if (!pkgConfigs?.length) {
       throw new Error(`${LOG_PREFIX} "packages" must be a non-empty array.`);
     }
-    for (let i = 0, len = options.packages.length; i < len; ++i) {
-      const pkg = options.packages[i];
+    for (let i = 0, len = pkgConfigs.length; i < len; ++i) {
+      const pkg = pkgConfigs[i];
       if (!pkg.name || typeof pkg.name !== "string") {
         throw new Error(`${LOG_PREFIX} Every package must have a non-empty "name" string.`);
       }
@@ -147,13 +168,17 @@ export class VitePreBundle {
   // ── Optional callbacks (override in subclasses or assign on instances) ─
 
   /** Called before a package build starts. Override to add pre-build logic. */
-  public onBuildStart?(pkg: PreBundlePackageInfo): void | Promise<void>;
+  public onBuildStart?(pkg: BundledPackage): void | Promise<void>;
 
-  /** Called after a package build completes successfully. Override to add post-build logic. */
-  public onBuildEnd?(pkg: PreBundlePackageInfo, result: PreBundleBuildResult): void | Promise<void>;
+  /**
+   * Called after a package build completes successfully.
+   * Build stats are available on the package: {@link BundledPackage.buildTime},
+   * {@link BundledPackage.bundleSize}, {@link BundledPackage.moduleCount}.
+   */
+  public onBuildEnd?(pkg: BundledPackage): void | Promise<void>;
 
   /** Called when a package build fails. Override to add error-handling logic. */
-  public onBuildError?(pkg: PreBundlePackageInfo, error: Error): void | Promise<void>;
+  public onBuildError?(pkg: BundledPackage, error: Error): void | Promise<void>;
 
   /**
    * Called with the merged Vite config just before building a package.
@@ -162,7 +187,7 @@ export class VitePreBundle {
    */
   public transformConfig?(
     config: InlineConfig,
-    pkg: PreBundlePackageInfo
+    pkg: BundledPackage
   ): InlineConfig | undefined | Promise<InlineConfig | undefined>;
 
   // ── Public methods ─────────────────────────────────────────────────────
@@ -236,11 +261,12 @@ export class VitePreBundle {
         : cfg.command === "serve" || cfg.build.watch != null;
 
     // Detect vitest --clearCache, --clear-cache argv, or VITE_PRE_BUNDLE_CLEAR_CACHE env var.
+    const cfgRoot = cfg.root;
     if (testCfg?.clearCache === true || this.cache.shouldClearCache()) {
-      this.clearCache(cfg.root);
+      this.clearCache(cfgRoot);
     }
 
-    this._root = cfg.root;
+    this._root = cfgRoot;
     this.logger.attachViteConfig(cfg);
     this._resolveAllPackages();
   }
@@ -251,7 +277,7 @@ export class VitePreBundle {
    * Called by the Vite `configureServer` hook.
    */
   public attachServer(srv: ViteDevServer): void {
-    this._server = srv;
+    this.devServer = srv;
   }
 
   /**
@@ -265,18 +291,25 @@ export class VitePreBundle {
     if (this.disabled) {
       return null;
     }
-    const qIdx = source.indexOf("?");
-    const clean = qIdx < 0 ? source : source.slice(0, qIdx);
+    const clean = this.stripQueryHash(source);
     const pkg = this.getBundledPackage(clean);
     if (!pkg) {
       return null;
     }
-    // Preserve query suffix (e.g. ?raw, ?inline, ?url) so Vite's downstream plugins handle it.
-    const suffix = qIdx < 0 ? "" : source.slice(qIdx);
-    if (pkg.built) {
-      return pkg.outfile + suffix;
+    const outfile = pkg.outfile;
+    // Hot path: no query/hash suffix (the common case) — avoid string concat and closure.
+    if (source.length === clean.length) {
+      if (pkg.built) {
+        return outfile;
+      }
+      return this.ensureBuilt(pkg).then(() => outfile);
     }
-    return this.ensureBuilt(pkg).then(() => pkg.outfile + suffix);
+    // Preserve ?query / #hash suffix (e.g. ?raw, ?inline, ?url) for downstream Vite plugins.
+    const resolved = outfile + source.slice(clean.length);
+    if (pkg.built) {
+      return resolved;
+    }
+    return this.ensureBuilt(pkg).then(() => resolved);
   }
 
   /**
@@ -294,9 +327,13 @@ export class VitePreBundle {
       return null;
     }
     if (pkg.buildPromise) {
-      return pkg.buildPromise.then(() => (pkg.bundleCode ? { code: pkg.bundleCode, map: pkg.bundleMap } : null));
+      return pkg.buildPromise.then(() => {
+        const code = pkg.bundleCode;
+        return code ? { code, map: pkg.bundleMap } : null;
+      });
     }
-    return pkg.bundleCode ? { code: pkg.bundleCode, map: pkg.bundleMap } : null;
+    const code = pkg.bundleCode;
+    return code ? { code, map: pkg.bundleMap } : null;
   }
 
   /** Matches an import source to a bundled package, handling subpath imports. */
@@ -308,11 +345,15 @@ export class VitePreBundle {
     }
 
     // Extract bare package name for subpath imports (`@scope/pkg/...` or `pkg/...`).
-    if (!source || source[0] === "." || source[0] === "/" || source[0] === "\0") {
+    if (!source) {
+      return undefined;
+    }
+    const firstChar = source[0];
+    if (firstChar === "." || firstChar === "/" || firstChar === "\0") {
       return undefined;
     }
     let end: number;
-    if (source[0] === "@") {
+    if (firstChar === "@") {
       const firstSlash = source.indexOf("/");
       if (firstSlash < 0) {
         return undefined;
@@ -332,20 +373,16 @@ export class VitePreBundle {
    * Marks all packages as dirty so they will be rebuilt on next access.
    * Also invalidates their modules in the dev server's module graph.
    */
-  public invalidateAll(): void {
+  public forceRebuild(): void {
     const pkgs = this.packages;
     for (let i = 0, len = pkgs.length; i < len; ++i) {
-      pkgs[i].markDirty();
+      pkgs[i].forceRebuild();
     }
   }
 
   /** Tears down watchers and disposes all packages. Safe to call multiple times. */
   public dispose(): void {
-    const pkgs = this.packages;
-    const server = this._server;
-    for (let i = 0, len = pkgs.length; i < len; ++i) {
-      const pkg = pkgs[i];
-      pkg.detachWatchers(server);
+    for (const pkg of this.packages) {
       pkg.dispose();
     }
   }
@@ -360,8 +397,9 @@ export class VitePreBundle {
    */
   public clearCache(root?: string): void {
     const r = root ?? (this._root || process.cwd());
-    this.cache.clear(r);
-    this.logger.info?.(`Cache cleared: ${this.cache.resolveDir(r)}`);
+    const cache = this.cache;
+    cache.clear(r);
+    this.logger.log(new CacheClearedMessage(cache.resolveDir(r)));
   }
 
   // ── Protected methods ──────────────────────────────────────────────────
@@ -378,14 +416,14 @@ export class VitePreBundle {
 
     pkg.buildPromise ??= this.buildPackage(pkg).then(
       () => {
-        pkg.built = true;
-        pkg.flushInvalidation();
+        pkg.markBuilt();
       },
       async (err) => {
-        pkg.buildPromise = null;
-        pkg.flushInvalidation();
+        pkg.markBuildFailed();
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.logger.log(new BuildFailedMessage(pkg.name, error));
         try {
-          await this.onBuildError?.(pkg, err instanceof Error ? err : new Error(String(err)));
+          await this.onBuildError?.(pkg, error);
         } catch {}
         throw err;
       }
@@ -403,15 +441,18 @@ export class VitePreBundle {
     };
 
     const useWatch = pkg.config.watch === true && this.watchMode;
+    const cache = this.cache;
 
-    if (!useWatch && this.cache.isValid(pkg, options)) {
-      this.logger.info?.(`Using cached build for ${pkg.name}`);
+    if (!useWatch && cache.isValid(pkg, options)) {
+      this.logger.log(new CacheHitMessage(pkg.name));
       return;
     }
 
-    const cacheDir = path.dirname(pkg.outfile);
+    const pkgName = pkg.name;
+    const outfile = pkg.outfile;
+    const cacheDir = path.dirname(outfile);
     if (!useWatch) {
-      cleanStaleTempDirs(cacheDir);
+      cache.removeOrphaned(cacheDir);
     }
 
     await this.onBuildStart?.(pkg);
@@ -424,7 +465,7 @@ export class VitePreBundle {
     try {
       result = await viteBuild(config);
       if (tmpDir) {
-        moveOutputFiles(tmpDir, cacheDir, path.basename(pkg.outfile));
+        moveOutputFiles(tmpDir, cacheDir, path.basename(outfile));
       }
     } finally {
       if (tmpDir) {
@@ -434,66 +475,32 @@ export class VitePreBundle {
       }
     }
 
-    const elapsed = performance.now() - t0;
+    pkg.buildTime = performance.now() - t0;
 
     if (useWatch && result && typeof result === "object" && "on" in result) {
-      this.setupWatcher(pkg, result as RollupWatcher);
+      pkg.setupWatcher(result as RollupWatcher);
     }
     const inputFiles = pkg.applyBuildResult(result);
     if (useWatch) {
-      this.cache.deleteMetadata(pkg);
+      cache.deleteMetadata(pkg);
     } else {
-      this.cache.writeMetadata(pkg, options, inputFiles);
+      cache.writeMetadata(pkg, options, inputFiles);
     }
 
-    const suffix = useWatch ? " (watching)" : "";
-    this.logger.info?.(
-      `Built ${pkg.name} in ${elapsed.toFixed(0)}ms — ${pkg.moduleCount} modules, ${formatBytes(pkg.bundleSize)}${suffix}`
-    );
+    this.logger.log(new BuildCompleteMessage(pkgName, pkg.buildTime, pkg.moduleCount, pkg.bundleSize, useWatch));
 
-    await this.onBuildEnd?.(pkg, {
-      outfile: pkg.outfile,
-      elapsed,
-      bundleSize: pkg.bundleSize,
-      moduleCount: pkg.moduleCount,
-    });
-  }
-
-  /** Attaches a Rollup watcher to a package and forwards rebuild events. */
-  protected setupWatcher(pkg: BundledPackage, watcher: RollupWatcher): void {
-    pkg.rollupWatcher = watcher;
-    pkg.watchedFiles = this._collectWatchedFiles(pkg);
-
-    const server = this._server;
-    if (server) {
-      pkg.registerWatchers(server);
-    }
-
-    watcher.on("event", (rawEvent: unknown) => {
-      const event = rawEvent as { code: string; error?: Error };
-      if (event.code === "END") {
-        // Clear cached code/map so load() re-reads the rebuilt file from disk
-        pkg.bundleCode = null;
-        pkg.bundleMap = null;
-        pkg.watchedFiles = this._collectWatchedFiles(pkg);
-        const srv = this._server;
-        if (srv) {
-          pkg.registerWatchers(srv);
-        }
-        this.logger.info?.(`Rebuilt ${pkg.name}`);
-      } else if (event.code === "ERROR" && event.error) {
-        this.logger.warn?.(`Watch rebuild failed for ${pkg.name}: ${event.error.message}`);
-      }
-    });
+    await this.onBuildEnd?.(pkg);
   }
 
   // ── Private methods ────────────────────────────────────────────────────
 
   /** Resolves package configs and populates packages, specifierMap, and outfileMap. */
   private _resolveAllPackages(): void {
-    this.packages.length = 0;
-    this.specifierMap.clear();
-    this._outfileMap.clear();
+    const { packages, specifierMap } = this;
+    const outfileMap = this._outfileMap;
+    packages.length = 0;
+    specifierMap.clear();
+    outfileMap.clear();
 
     if (this.disabled) {
       return;
@@ -501,26 +508,24 @@ export class VitePreBundle {
     const resolved = this.resolvePackages(this.options.packages ?? []);
     for (let i = 0, len = resolved.length; i < len; ++i) {
       const pkg = resolved[i];
-      this.packages.push(pkg);
-      this._outfileMap.set(pkg.outfile, pkg);
+      packages.push(pkg);
+      outfileMap.set(pkg.outfile, pkg);
     }
     const specMap = this.buildSpecifierMap(resolved);
     for (const [key, value] of specMap) {
-      this.specifierMap.set(key, value);
+      specifierMap.set(key, value);
     }
-  }
-
-  /** Resolves entry point to an absolute path and returns the watched file set. */
-  private _collectWatchedFiles(pkg: BundledPackage): Set<string> {
-    const files = new Set<string>();
-    const entryAbs = path.resolve(this.root, pkg.entryPoint);
-    if (existsSync(entryAbs)) {
-      files.add(entryAbs);
-    }
-    return files;
   }
 
   // ── Protected factory methods ──────────────────────────────────────────
+
+  /**
+   * Creates the logger instance used by this plugin.
+   * Called once from the constructor — override to provide a custom log handler.
+   */
+  protected createLogger(): PreBundleLogHandler {
+    return new PreBundleLogHandler();
+  }
 
   /**
    * Creates the thin Vite `Plugin` adapter whose hooks delegate to this instance.
@@ -559,10 +564,10 @@ export class VitePreBundle {
   protected createCache(): BundleCache {
     const cacheDir = this.options.cacheDir;
     if (typeof cacheDir === "string") {
-      return new BundleCache(true, cacheDir);
+      return new BundleCache(!this.CI, cacheDir);
     }
     if (cacheDir === undefined) {
-      return new BundleCache(!VitePreBundle.isCI());
+      return new BundleCache(!this.CI);
     }
     return new BundleCache(cacheDir === true);
   }
@@ -572,7 +577,7 @@ export class VitePreBundle {
    * Override in subclasses to provide custom package implementations.
    */
   protected createBundledPackage(config: PreBundlePackageConfig): BundledPackage {
-    return new BundledPackage(config, this);
+    return new BundledPackage(this, config);
   }
 
   /**
@@ -582,23 +587,25 @@ export class VitePreBundle {
    * @returns The resolved packages.
    */
   protected resolvePackages(configs: PreBundlePackageConfig[]): BundledPackage[] {
-    const req = createRequire(path.join(this.root, "_.js"));
+    const root = this.root;
+    const req = createRequire(path.join(root, "_.js"));
     const resolved: BundledPackage[] = [];
 
     for (let i = 0, len = configs.length; i < len; ++i) {
       const cfg = configs[i];
       const pkg = this.createBundledPackage(cfg);
+      const { name } = cfg;
 
       if (!cfg.entryPoint) {
         try {
-          pkg.entryPoint = req.resolve(cfg.name);
+          pkg.entryPoint = req.resolve(name);
         } catch {
-          this.logger.warn(`Could not resolve "${cfg.name}". Provide an explicit "entryPoint". Skipping.`);
+          this.logger.log(new ResolveFailedMessage(name));
           continue;
         }
       }
 
-      pkg.resolveOutfile(this.root, this.cache.dir, this.options.cachePrefix);
+      pkg.resolveOutfile(root, this.cache.dir, this.options.cachePrefix);
       resolved.push(pkg);
     }
     return resolved;
@@ -613,7 +620,7 @@ export class VitePreBundle {
       for (let j = 0, slen = specifiers.length; j < slen; ++j) {
         const specifier = specifiers[j];
         if (map.has(specifier)) {
-          this.logger.warn(`Duplicate specifier "${specifier}" — each must map to exactly one package. Skipping.`);
+          this.logger.log(new DuplicateSpecifierMessage(specifier));
           continue;
         }
         map.set(specifier, pkg);
@@ -629,11 +636,102 @@ export class VitePreBundle {
     useWatch: boolean,
     tmpDir: string | null
   ): Promise<InlineConfig> {
-    const config = await mergeViteConfigs(pkg, options, useWatch, tmpDir);
+    const config = await this.mergeViteConfigs(pkg, options, useWatch, tmpDir);
     if (this.transformConfig) {
       return (await this.transformConfig(config, pkg)) ?? config;
     }
     return config;
+  }
+
+  /** Layers base → inherited → shared → per-package into a final InlineConfig. Override to customise config layering. */
+  protected mergeViteConfigs(
+    pkg: BundledPackage,
+    options: BuildPackageOptions,
+    useWatch: boolean,
+    tmpDir: string | null
+  ): InlineConfig {
+    let config = this.buildBaseConfig(pkg, options, useWatch, tmpDir);
+    if (options.resolvedConfig) {
+      config = mergeConfig(config, this.buildInheritedConfig(options.resolvedConfig));
+    }
+    if (options.sharedViteOptions) {
+      config = mergeConfig(config, options.sharedViteOptions);
+    }
+    if (pkg.config.viteOptions) {
+      config = mergeConfig(config, pkg.config.viteOptions);
+    }
+    return config;
+  }
+
+  /** Builds the base Vite config for a package build. Override to customise the base layer. */
+  protected buildBaseConfig(
+    pkg: BundledPackage,
+    options: BuildPackageOptions,
+    useWatch: boolean,
+    tmpDir: string | null
+  ): InlineConfig {
+    const outfile = pkg.outfile;
+    const basename = path.basename(outfile);
+    const outDir = tmpDir ?? path.dirname(outfile);
+    return {
+      root: options.root,
+      logLevel: "warn",
+      esbuild: {
+        keepNames: true,
+        minifyIdentifiers: false,
+      },
+      build: {
+        lib: {
+          entry: pkg.entryPoint,
+          formats: ["es"],
+          fileName: () => basename,
+        },
+        outDir,
+        emptyOutDir: false,
+        sourcemap: true,
+        minify: "esbuild",
+        rollupOptions: {
+          treeshake: false,
+          external: pkg.config.external ?? [],
+          output: { entryFileNames: basename },
+        },
+        watch: useWatch ? {} : null,
+      },
+    };
+  }
+
+  /**
+   * Extracts safe, non-conflicting options from the host Vite resolved config
+   * to inherit in the internal library-mode build. Override to customise inherited settings.
+   */
+  protected buildInheritedConfig(rc: ResolvedConfig): InlineConfig {
+    const inherited: InlineConfig = { mode: rc.mode };
+    if (rc.define) {
+      inherited.define = rc.define;
+    }
+    const { resolve } = rc;
+    inherited.resolve = {
+      conditions: resolve.conditions,
+      extensions: resolve.extensions,
+      mainFields: resolve.mainFields,
+    };
+    return inherited;
+  }
+
+  /**
+   * Strips query string (`?...`) and/or hash (`#...`) suffixes from an import specifier.
+   * Returns the bare module path. Override to customise specifier normalisation.
+   */
+  protected stripQueryHash(source: string): string {
+    const qIdx = source.indexOf("?");
+    const hIdx = source.indexOf("#");
+    if (qIdx < 0 && hIdx < 0) {
+      return source;
+    }
+    if (qIdx >= 0 && (hIdx < 0 || qIdx < hIdx)) {
+      return source.slice(0, qIdx);
+    }
+    return source.slice(0, hIdx);
   }
 
   /**
@@ -645,45 +743,15 @@ export class VitePreBundle {
     const configs = this.options.packages ?? [];
     for (let i = 0, len = configs.length; i < len; ++i) {
       const cfg = configs[i];
-      if (cfg.aliases?.length) {
-        for (let j = 0, alen = cfg.aliases.length; j < alen; ++j) {
-          managed.add(cfg.aliases[j]);
+      const aliases = cfg.aliases;
+      if (aliases?.length) {
+        for (let j = 0, alen = aliases.length; j < alen; ++j) {
+          managed.add(aliases[j]);
         }
       } else {
         managed.add(cfg.name);
       }
     }
     return managed;
-  }
-
-  // ── Static helpers ─────────────────────────────────────────────────────
-
-  private static _isCI: boolean | null = null;
-
-  /**
-   * Detects common CI environments. Result is cached after the first call.
-   *
-   * Returns `true` when any of these environment variables are set:
-   * - `CI` — standard flag used by GitHub Actions, GitLab CI, Travis, CircleCI, etc.
-   * - `GITHUB_ACTIONS` — GitHub Actions specific.
-   * - `TEAMCITY_VERSION` — TeamCity specific.
-   *
-   * Override in a subclass to customise CI detection.
-   */
-  protected static isCI(): boolean {
-    let result = VitePreBundle._isCI;
-    if (result === null) {
-      result =
-        VitePreBundle._envTruthy("CI") ||
-        VitePreBundle._envTruthy("GITHUB_ACTIONS") ||
-        process.env.TEAMCITY_VERSION !== undefined;
-      VitePreBundle._isCI = result;
-    }
-    return result;
-  }
-
-  private static _envTruthy(name: string): boolean {
-    const val = process.env[name];
-    return val !== undefined && val !== "" && val !== "0" && val !== "false";
   }
 }

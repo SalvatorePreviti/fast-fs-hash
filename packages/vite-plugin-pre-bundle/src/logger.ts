@@ -1,44 +1,74 @@
-import type { ResolvedConfig } from "vite";
-import type { PreBundleLogger } from "./types";
+import type { Logger, ResolvedConfig } from "vite";
+import type { PreBundleLogMessage } from "./messages";
 
 export const LOG_PREFIX = "[pre-bundle]";
 
-const _noop = (): void => {};
+/** Log level setting: includes {@link LogLevel} values plus `"silent"`. */
+export type PreBundleLogLevel = "info" | "warn" | "error" | "silent";
+
+/** Numeric precedence for level comparison. Higher = more restrictive. */
+const _levelValues = { info: 0, warn: 1, error: 2, silent: 3 } as const;
 
 /**
- * Logger with precomputed dispatch — zero branching at call time.
- * Routes to user logger, Vite logger, console, or no-op depending on configuration.
+ * Logger that dispatches to either Vite's logger (after config resolution)
+ * or the console (standalone mode). Messages below the configured
+ * {@link logLevel} are silently dropped.
+ *
+ * After {@link attachViteConfig} is called, the level is automatically
+ * set from the resolved Vite / Vitest config.
  */
-export class PluginLogger {
-  public info: (msg: string) => void;
-  public warn: (msg: string) => void;
-  private _upgradeable: boolean;
+export class PreBundleLogHandler {
+  private _viteLogger: Logger | null = null;
 
-  public constructor(userLogger: PreBundleLogger | false | null | undefined) {
-    if (userLogger === null || userLogger === false) {
-      this.info = _noop;
-      this.warn = _noop;
-      this._upgradeable = false;
-    } else if (userLogger) {
-      const infoFn = userLogger.info;
-      const warnFn = userLogger.warn;
-      this.info = infoFn ? (msg) => infoFn.call(userLogger, msg) : _noop;
-      this.warn = warnFn ? (msg) => warnFn.call(userLogger, msg) : _noop;
-      this._upgradeable = false;
+  /** Active log level. Messages with a lower severity are discarded. */
+  public logLevel: PreBundleLogLevel = "info";
+
+  /** Whether info-level messages are enabled. */
+  public get infoEnabled(): boolean {
+    return this.logLevel === "info";
+  }
+
+  /** Whether warn-level messages are enabled. */
+  public get warnEnabled(): boolean {
+    const l = this.logLevel;
+    return l === "info" || l === "warn";
+  }
+
+  /** Whether error-level messages are enabled. */
+  public get errorEnabled(): boolean {
+    return this.logLevel !== "silent";
+  }
+
+  /** Whether all output is suppressed. */
+  public get silent(): boolean {
+    return this.logLevel === "silent";
+  }
+
+  /** Dispatches a log message to the active backend (Vite logger or console). */
+  public log(msg: PreBundleLogMessage): void {
+    if (_levelValues[this.logLevel] > _levelValues[msg.level]) {
+      return;
+    }
+    const text = `${LOG_PREFIX} ${msg}`;
+    const viteLogger = this._viteLogger;
+    if (viteLogger) {
+      viteLogger[msg.level](text, { timestamp: true });
+      return;
+    }
+    if (msg.level === "error") {
+      console.error(text);
+    } else if (msg.level === "warn") {
+      console.warn(text);
     } else {
-      this.info = (msg) => console.log(`${LOG_PREFIX} ${msg}`);
-      this.warn = (msg) => console.warn(`${LOG_PREFIX} ${msg}`);
-      this._upgradeable = true;
+      console.log(text);
     }
   }
 
-  /** Upgrade from console to Vite's logger after config resolution. */
+  /** Upgrade from console to Vite's logger and adopt its log level. */
   public attachViteConfig(cfg: ResolvedConfig): void {
-    if (!this._upgradeable) {
-      return;
+    this._viteLogger = cfg.logger;
+    if (cfg.logLevel) {
+      this.logLevel = cfg.logLevel as PreBundleLogLevel;
     }
-    const { logger } = cfg;
-    this.info = (msg) => logger.info(`${LOG_PREFIX} ${msg}`, { timestamp: true });
-    this.warn = (msg) => logger.warn(`${LOG_PREFIX} ${msg}`, { timestamp: true });
   }
 }

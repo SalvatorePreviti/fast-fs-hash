@@ -17,8 +17,9 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "typecheck": "tsc -p packages/vite-plugin-pre-bundle/tsconfig.json --noEmit",
-    "smoke-test": "node scripts/smoke-test.js"
+    "typecheck": "tsc -p packages/vite-plugin-pre-bundle/tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && tsc -p test/integration/tsconfig.json --noEmit",
+    "smoke-test": "node scripts/smoke-test.js",
+    "docs": "npx typedoc"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.0",
@@ -33,6 +34,7 @@
     "jsdom": "^28.1.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "typedoc": "^0.28.17",
     "typescript": "^5.9.3",
     "vite": "^7.3.1",
     "vitest": "^4.0.18"

@@ -1,24 +1,25 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
-import type { PreBundlePackageConfig, PreBundlePackageInfo, SourceMapInput } from "./types";
-
-/** Minimal interface for Rollup's watcher object. */
-export interface RollupWatcher {
-  on(event: string, handler: (event: unknown) => void): void;
-  close(): void;
-}
-
-// Forward-declare to avoid circular imports.
-// The actual type is imported lazily at runtime via the `owner` reference.
-interface VitePreBundleRef {
-  readonly server: import("vite").ViteDevServer | null;
-}
+import { WatchRebuildFailedMessage, WatchRebuildMessage } from "./messages";
+import type {
+  OutputAsset,
+  OutputChunk,
+  PreBundlePackageConfig,
+  PreBundlePackageInfo,
+  ProcessChunksResult,
+  RollupOutput,
+  RollupWatcher,
+  SourceMapInput,
+} from "./types";
+import type { VitePreBundle } from "./vite-pre-bundle";
 
 /** Internal state for a resolved, buildable package. */
 export class BundledPackage implements PreBundlePackageInfo {
   // ── Private fields ─────────────────────────────────────────────────
 
-  private _watchChangeHandler: ((path: string) => void) | null = null;
-  private _watchUnlinkHandler: ((path: string) => void) | null = null;
+  private _boundWatchChange: ((path: string) => void) | null = null;
+  private _boundWatchUnlink: ((path: string) => void) | null = null;
+  private _watcherEventHandler: ((event: unknown) => void) | null = null;
   private _needsInvalidation = false;
 
   // ── Public readonly ────────────────────────────────────────────────
@@ -32,7 +33,7 @@ export class BundledPackage implements PreBundlePackageInfo {
    * Gives the package access to the server, logger, and configuration
    * without passing them through every method call.
    */
-  public readonly owner: VitePreBundleRef;
+  public readonly owner: VitePreBundle;
 
   // ── Public mutable ─────────────────────────────────────────────────
 
@@ -54,6 +55,9 @@ export class BundledPackage implements PreBundlePackageInfo {
   /** Number of source modules included in the bundle. Set after a successful build. */
   public moduleCount = 0;
 
+  /** Duration of the last build in milliseconds. Set after a successful build. */
+  public buildTime = 0;
+
   /** Whether at least one successful build has completed. */
   public built = false;
 
@@ -64,13 +68,13 @@ export class BundledPackage implements PreBundlePackageInfo {
   public watchedFiles: Set<string> | null = null;
 
   /** Active Rollup watcher for incremental rebuilds. */
-  public rollupWatcher: RollupWatcher | null = null;
+  public watcher: RollupWatcher | null = null;
 
   // ── Constructor ────────────────────────────────────────────────────
 
-  public constructor(config: PreBundlePackageConfig, owner: VitePreBundleRef) {
-    this.config = config;
+  public constructor(owner: VitePreBundle, config: PreBundlePackageConfig) {
     this.owner = owner;
+    this.config = config;
     this.name = config.name;
     this.entryPoint = config.entryPoint ?? config.name;
     this.specifiers = this.buildSpecifiers(config);
@@ -112,53 +116,81 @@ export class BundledPackage implements PreBundlePackageInfo {
   }
 
   /**
+   * Marks this package as successfully built.
+   * Sets {@link built} to `true` and flushes any deferred invalidation.
+   * Called by the plugin after a build completes.
+   */
+  public markBuilt(): void {
+    this.built = true;
+    this.flushInvalidation();
+  }
+
+  /**
+   * Marks a build as failed, allowing a retry on next access.
+   * Clears the in-flight {@link buildPromise} and flushes deferred invalidation.
+   * Called by the plugin when a build errors.
+   */
+  public markBuildFailed(): void {
+    this.buildPromise = null;
+    this.flushInvalidation();
+  }
+
+  /**
    * Registers file watchers on the dev server for this package.
    * Watched files trigger invalidation on change/unlink.
    * Safe to call multiple times — handlers are attached only once.
    */
   public registerWatchers(server: import("vite").ViteDevServer): void {
     const watcher = server.watcher;
-    if (this.watchedFiles) {
-      for (const file of this.watchedFiles) {
+    const { watchedFiles } = this;
+    if (watchedFiles) {
+      for (const file of watchedFiles) {
         watcher.add(file);
       }
     }
 
-    if (!this._watchChangeHandler) {
-      this._watchChangeHandler = (changedPath: string) => {
-        if (!this.watchedFiles?.has(changedPath)) {
-          return;
-        }
-        this.invalidate();
-      };
-      this._watchUnlinkHandler = (deletedPath: string) => {
-        if (!this.watchedFiles?.has(deletedPath)) {
-          return;
-        }
-        this.watchedFiles.delete(deletedPath);
-        this.invalidate();
-      };
-      watcher.on("change", this._watchChangeHandler);
-      watcher.on("unlink", this._watchUnlinkHandler);
+    let boundChange = this._boundWatchChange;
+    if (!boundChange) {
+      boundChange = this.handleWatchChange.bind(this);
+      this._boundWatchChange = boundChange;
     }
+    let boundUnlink = this._boundWatchUnlink;
+    if (!boundUnlink) {
+      boundUnlink = this.handleWatchUnlink.bind(this);
+      this._boundWatchUnlink = boundUnlink;
+    }
+    watcher.on("change", boundChange);
+    watcher.on("unlink", boundUnlink);
 
     this.invalidate();
   }
 
   /**
-   * Detaches file watchers from the dev server for this package.
-   * Called during {@link dispose} and by the plugin's own dispose method.
+   * Detaches all watchers: dev server file watchers, Rollup watcher event
+   * handler, and closes the Rollup watcher itself.
+   * Called during {@link dispose} and safe to call multiple times.
    */
-  public detachWatchers(server: import("vite").ViteDevServer | null): void {
-    const watcher = server?.watcher;
-    if (watcher && this._watchChangeHandler) {
-      watcher.off("change", this._watchChangeHandler);
-      if (this._watchUnlinkHandler) {
-        watcher.off("unlink", this._watchUnlinkHandler);
+  public detachWatchers(): void {
+    const devWatcher = this.owner.devServer?.watcher;
+    if (devWatcher) {
+      const { _boundWatchChange, _boundWatchUnlink } = this;
+      if (_boundWatchChange) {
+        devWatcher.off("change", _boundWatchChange);
+      }
+      if (_boundWatchUnlink) {
+        devWatcher.off("unlink", _boundWatchUnlink);
       }
     }
-    this._watchChangeHandler = null;
-    this._watchUnlinkHandler = null;
+    const rollupWatcher = this.watcher;
+    if (rollupWatcher) {
+      this.watcher = null;
+      const eventHandler = this._watcherEventHandler;
+      if (eventHandler) {
+        this._watcherEventHandler = null;
+        rollupWatcher.off("event", eventHandler);
+      }
+      rollupWatcher.close();
+    }
   }
 
   /**
@@ -174,9 +206,7 @@ export class BundledPackage implements PreBundlePackageInfo {
     let moduleCount = 0;
     const outputs = Array.isArray(result) ? result : [result];
     for (const rollupOutput of outputs) {
-      const chunks = (
-        rollupOutput as { output?: { type: string; code?: string; map?: unknown; modules?: Record<string, unknown> }[] }
-      ).output;
+      const chunks = (rollupOutput as RollupOutput).output;
       if (chunks) {
         const counts = this.processChunks(chunks, inputFiles);
         bundleSize += counts.size;
@@ -188,32 +218,59 @@ export class BundledPackage implements PreBundlePackageInfo {
     return inputFiles;
   }
 
+  /**
+   * Attaches a Rollup watcher to this package and forwards rebuild events.
+   * On each successful rebuild, clears cached code/map and re-registers
+   * file watchers with the dev server.
+   */
+  public setupWatcher(watcher: RollupWatcher): void {
+    this.watcher = watcher;
+    this.watchedFiles = this.collectWatchedFiles();
+
+    const server = this.owner.devServer;
+    if (server) {
+      this.registerWatchers(server);
+    }
+
+    let watcherEventHandler = this._watcherEventHandler;
+    if (!watcherEventHandler) {
+      watcherEventHandler = this.handleWatcherEvent.bind(this);
+      this._watcherEventHandler = watcherEventHandler;
+    }
+    watcher.on("event", watcherEventHandler);
+  }
+
   /** Tears down watchers and cached state. Safe to call multiple times. */
   public dispose(): void {
     this._needsInvalidation = false;
-    this.detachWatchers(null);
-    if (this.rollupWatcher) {
-      this.rollupWatcher.close();
-      this.rollupWatcher = null;
-    }
-    this.bundleCode = null;
-    this.bundleMap = null;
-    this.bundleSize = 0;
-    this.moduleCount = 0;
+    this.detachWatchers();
+    this.resetBuildState();
     this.watchedFiles = null;
   }
 
   /**
-   * Marks this package as dirty so it will be rebuilt on next access.
-   * Clears cached code and build state, then invalidates the module in the
-   * dev server's module graph so any active consumers receive the new code.
+   * Forces a full rebuild on next access.
+   * Clears cached code, build state, and metrics, then invalidates the module
+   * in the dev server's module graph so any active consumers receive the new code.
    */
-  public markDirty(): void {
+  public forceRebuild(): void {
+    this.resetBuildState();
+    this.invalidate();
+  }
+
+  /**
+   * Resets build-related state so the package appears unbuilt.
+   * Called by {@link forceRebuild} and {@link dispose}.
+   * Override to clear additional custom state.
+   */
+  protected resetBuildState(): void {
     this.built = false;
     this.buildPromise = null;
     this.bundleCode = null;
     this.bundleMap = null;
-    this.invalidate();
+    this.bundleSize = 0;
+    this.moduleCount = 0;
+    this.buildTime = 0;
   }
 
   // ── Protected methods ──────────────────────────────────────────────
@@ -234,39 +291,95 @@ export class BundledPackage implements PreBundlePackageInfo {
     return config.aliases?.length ? [...config.aliases] : [config.name];
   }
 
+  /**
+   * Handles a file change event from the dev server watcher.
+   * Invalidates the package if the changed file is in the watched set.
+   * Override to add custom change handling.
+   */
+  protected handleWatchChange(changedPath: string): void {
+    if (this.watchedFiles?.has(changedPath)) {
+      this.invalidate();
+    }
+  }
+
+  /**
+   * Handles a file unlink event from the dev server watcher.
+   * Removes the file from the watched set and invalidates the package.
+   * Override to add custom unlink handling.
+   */
+  protected handleWatchUnlink(deletedPath: string): void {
+    if (this.watchedFiles?.delete(deletedPath)) {
+      this.invalidate();
+    }
+  }
+
+  /**
+   * Handles Rollup watcher events during watch mode.
+   * Called on each watcher event — clears cached code on successful rebuild
+   * and re-registers file watchers with the dev server.
+   * Override to add custom rebuild behaviour.
+   */
+  protected handleWatcherEvent(rawEvent: unknown): void {
+    const event = rawEvent as { code: string; error?: Error };
+    const owner = this.owner;
+    if (event.code === "END") {
+      // Clear cached code/map so load() re-reads the rebuilt file from disk
+      this.bundleCode = null;
+      this.bundleMap = null;
+      this.watchedFiles = this.collectWatchedFiles();
+      const srv = owner.devServer;
+      if (srv) {
+        this.registerWatchers(srv);
+      }
+      owner.logger.log(new WatchRebuildMessage(this.name));
+    } else if (event.code === "ERROR" && event.error) {
+      owner.logger.log(new WatchRebuildFailedMessage(this.name, event.error));
+    }
+  }
+
+  /**
+   * Resolves the entry point to an absolute path and collects all files
+   * that should be watched for changes. Override to add custom watched files.
+   */
+  protected collectWatchedFiles(): Set<string> {
+    const files = new Set<string>();
+    const entryAbs = path.resolve(this.owner.root, this.entryPoint);
+    if (existsSync(entryAbs)) {
+      files.add(entryAbs);
+    }
+    return files;
+  }
+
   /** Immediately invalidates this module in the server module graph. */
   protected doInvalidate(): void {
-    const server = this.owner.server;
-    if (!server) {
-      return;
-    }
-    const mod = server.moduleGraph.getModuleById(this.outfile);
-    if (mod) {
-      server.moduleGraph.invalidateModule(mod);
+    const moduleGraph = this.owner.devServer?.moduleGraph;
+    if (moduleGraph) {
+      const mod = moduleGraph.getModuleById(this.outfile);
+      if (mod) {
+        moduleGraph.invalidateModule(mod);
+      }
     }
   }
 
   /** Processes output chunks, extracting code/map and collecting input files. */
-  protected processChunks(
-    chunks: { type: string; code?: string; map?: unknown; modules?: Record<string, unknown> }[],
-    inputFiles: string[]
-  ): { size: number; modules: number } {
+  protected processChunks(chunks: (OutputChunk | OutputAsset)[], inputFiles: string[]): ProcessChunksResult {
     let size = 0;
     let modules = 0;
     for (let i = 0, len = chunks.length; i < len; ++i) {
-      const chunk = chunks[i];
-      if (chunk.type !== "chunk") {
+      const outputChunk = chunks[i];
+      if (outputChunk.type !== "chunk") {
         continue;
       }
-      if (chunk.code) {
-        size += chunk.code.length;
+      const { code, map, modules: chunkModules } = outputChunk;
+      if (code) {
+        size += code.length;
         if (this.bundleCode === null) {
-          this.bundleCode = chunk.code;
-          this.bundleMap = (chunk.map as SourceMapInput | null) ?? null;
+          this.bundleCode = code;
+          this.bundleMap = (map as SourceMapInput | null) ?? null;
         }
       }
-      if (chunk.modules) {
-        modules += this.collectInputFiles(chunk.modules, inputFiles);
+      if (chunkModules) {
+        modules += this.collectInputFiles(chunkModules, inputFiles);
       }
     }
     return { size, modules };
@@ -276,8 +389,9 @@ export class BundledPackage implements PreBundlePackageInfo {
   protected collectInputFiles(modules: Record<string, unknown>, inputFiles: string[]): number {
     const keys = Object.keys(modules);
     for (let i = 0, len = keys.length; i < len; ++i) {
-      if (keys[i][0] !== "\0") {
-        inputFiles.push(path.resolve(keys[i]));
+      const key = keys[i];
+      if (key[0] !== "\0") {
+        inputFiles.push(path.resolve(key));
       }
     }
     return keys.length;

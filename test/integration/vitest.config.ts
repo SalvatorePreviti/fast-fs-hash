@@ -25,7 +25,6 @@ export default defineConfig({
         { name: "react" },
       ],
       cacheDir: path.join(FIXTURES_DIR, "integration-cache"),
-      logger: null,
     }).plugin,
   ],
   test: {

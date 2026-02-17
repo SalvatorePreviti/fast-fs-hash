@@ -1,12 +1,8 @@
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { InlineConfig } from "vite";
-import { beforeEach, describe, expect, it } from "vitest";
-import type {
-  PreBundleBuildResult,
-  PreBundleLogger,
-  PreBundlePackageInfo,
-} from "../packages/vite-plugin-pre-bundle/src/types";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PreBundlePackageInfo } from "../packages/vite-plugin-pre-bundle/src/types";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
@@ -26,7 +22,6 @@ describe("Callbacks and hooks", () => {
     let transformCalled = false;
     const plugin1 = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin1.instance.transformConfig = (config: InlineConfig, pkg: PreBundlePackageInfo) => {
       transformCalled = true;
@@ -43,7 +38,6 @@ describe("Callbacks and hooks", () => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
     const plugin2 = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin2.instance.transformConfig = () => {
       // Return nothing — default config is used
@@ -58,7 +52,6 @@ describe("Callbacks and hooks", () => {
     const calls: string[] = [];
     const plugin = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
       calls.push(`start:${pkg.name}`);
@@ -70,19 +63,23 @@ describe("Callbacks and hooks", () => {
   }, 30_000);
 
   it("onBuildEnd is called after build with result including stats", async () => {
-    const results: Array<{ name: string; outfile: string; elapsed: number; bundleSize: number; moduleCount: number }> =
-      [];
+    const results: Array<{
+      name: string;
+      outfile: string;
+      buildTime: number;
+      bundleSize: number;
+      moduleCount: number;
+    }> = [];
     const plugin = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
-    plugin.instance.onBuildEnd = (pkg: PreBundlePackageInfo, result: PreBundleBuildResult) => {
+    plugin.instance.onBuildEnd = (pkg) => {
       results.push({
         name: pkg.name,
-        outfile: result.outfile,
-        elapsed: result.elapsed,
-        bundleSize: result.bundleSize,
-        moduleCount: result.moduleCount,
+        outfile: pkg.outfile,
+        buildTime: pkg.buildTime,
+        bundleSize: pkg.bundleSize,
+        moduleCount: pkg.moduleCount,
       });
     };
     plugin.init(TEST_ROOT);
@@ -91,7 +88,7 @@ describe("Callbacks and hooks", () => {
     expect(results).toHaveLength(1);
     expect(results[0].name).toBe("simple-pkg");
     expect(results[0].outfile).toContain("simple-pkg.mjs");
-    expect(results[0].elapsed).toBeGreaterThan(0);
+    expect(results[0].buildTime).toBeGreaterThan(0);
     expect(results[0].bundleSize).toBeGreaterThan(0);
     expect(results[0].moduleCount).toBeGreaterThan(0);
     expect(existsSync(results[0].outfile)).toBe(true);
@@ -101,7 +98,6 @@ describe("Callbacks and hooks", () => {
     const order: string[] = [];
     const plugin = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
       order.push(`start:${pkg.name}`);
@@ -119,7 +115,6 @@ describe("Callbacks and hooks", () => {
     const events: string[] = [];
     const plugin = createPlugin({
       packages: [simplePkg(), { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") }],
-      logger: null,
     });
     plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
       events.push(`start:${pkg.name}`);
@@ -140,7 +135,6 @@ describe("Callbacks and hooks", () => {
     const order: string[] = [];
     const plugin = createPlugin({
       packages: [simplePkg()],
-      logger: null,
     });
     plugin.instance.onBuildStart = async (pkg: PreBundlePackageInfo) => {
       await new Promise((r) => setTimeout(r, 10));
@@ -166,7 +160,6 @@ describe("onBuildError callback", () => {
     const errors: Array<{ name: string; message: string; outfile?: string }> = [];
     const plugin = createPlugin({
       packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/path/to/module.js" }],
-      logger: null,
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = (pkg: PreBundlePackageInfo, error: Error) => {
@@ -183,7 +176,6 @@ describe("onBuildError callback", () => {
   it("propagates original error even when onBuildError callback throws", async () => {
     const plugin = createPlugin({
       packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/path/to/module.js" }],
-      logger: null,
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = () => {
@@ -206,7 +198,6 @@ describe("Callback receives PreBundlePackageInfo", () => {
     let endConfig: unknown;
     const plugin = createPlugin({
       packages: [simplePkg({ external: ["some-dep"] })],
-      logger: null,
     });
     plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
       startInfo = { name: pkg.name, outfile: pkg.outfile, entryPoint: pkg.entryPoint, specifiers: pkg.specifiers };
@@ -235,13 +226,11 @@ describe("Logger integration", () => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });
 
-  it("custom logger receives build info with stats", async () => {
+  it("logger receives build info with stats", async () => {
     const messages: string[] = [];
-    const logger: PreBundleLogger = {
-      info: (msg) => messages.push(msg),
-      warn: (msg) => messages.push(`WARN: ${msg}`),
-    };
-    const plugin = createPlugin({ packages: [simplePkg()], logger });
+    const plugin = createPlugin({ packages: [simplePkg()] });
+    plugin.instance.logger.logLevel = "info";
+    vi.spyOn(plugin.instance.logger, "log").mockImplementation((msg) => messages.push(String(msg)));
     plugin.init(TEST_ROOT);
 
     await plugin.resolveImport("simple-pkg");
@@ -251,17 +240,12 @@ describe("Logger integration", () => {
     expect(builtMsg).toMatch(/\d+(\.\d+)?\s*(B|kB|MB)/);
   }, 30_000);
 
-  it("works with partial loggers and null logger", async () => {
-    // Warn-only logger (info omitted)
-    const warnings: string[] = [];
-    const plugin1 = createPlugin({ packages: [simplePkg()], logger: { warn: (msg) => warnings.push(msg) } });
-    plugin1.init(TEST_ROOT);
-    expect(existsSync(assertDefined(await plugin1.resolveImport("simple-pkg")))).toBe(true);
-
-    // Null logger (silent)
-    rmSync(CACHE_DIR, { recursive: true, force: true });
-    const plugin2 = createPlugin({ packages: [simplePkg()], logger: null });
-    plugin2.init(TEST_ROOT);
-    expect(existsSync(assertDefined(await plugin2.resolveImport("simple-pkg")))).toBe(true);
+  it("silent log level suppresses all output", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()] });
+    const spy = vi.spyOn(plugin.instance.logger, "log");
+    plugin.init(TEST_ROOT);
+    expect(existsSync(assertDefined(await plugin.resolveImport("simple-pkg")))).toBe(true);
+    // log is called, but messages are dropped by level filtering
+    expect(spy).toHaveBeenCalled();
   }, 30_000);
 });

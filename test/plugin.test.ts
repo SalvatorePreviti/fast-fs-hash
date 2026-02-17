@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { PreBundleLogger } from "../packages/vite-plugin-pre-bundle/src/types";
 import { configWithAliases, configWithRecordAliases, createPlugin, pkg, TEST_ROOT } from "./helpers";
 
 describe("Construction, validation and lifecycle", () => {
@@ -51,18 +50,25 @@ describe("Construction, validation and lifecycle", () => {
     expect(() => p.dispose()).not.toThrow();
   });
 
-  it("accepts custom logger, null logger, partial logger, and default logger", () => {
-    const messages: string[] = [];
-    const fullLogger: PreBundleLogger = {
-      info: (msg) => messages.push(msg),
-      warn: (msg) => messages.push(msg),
-    };
-    expect(() => createPlugin({ packages: [pkg("a")], logger: fullLogger })).not.toThrow();
-    expect(() => createPlugin({ packages: [pkg("a")], logger: null })).not.toThrow();
-    expect(() => createPlugin({ packages: [pkg("a")], logger: { warn: (msg) => messages.push(msg) } })).not.toThrow();
-    expect(() => createPlugin({ packages: [pkg("a")], logger: {} })).not.toThrow();
-
+  it("logger defaults to silent in tests and supports log level control", () => {
     const p = createPlugin({ packages: [pkg("a")] });
+    expect(p.instance.logger.logLevel).toBe("silent");
+    expect(p.instance.logger.silent).toBe(true);
+
+    p.instance.logger.logLevel = "info";
+    expect(p.instance.logger.infoEnabled).toBe(true);
+    expect(p.instance.logger.warnEnabled).toBe(true);
+    expect(p.instance.logger.errorEnabled).toBe(true);
+    expect(p.instance.logger.silent).toBe(false);
+
+    p.instance.logger.logLevel = "warn";
+    expect(p.instance.logger.infoEnabled).toBe(false);
+    expect(p.instance.logger.warnEnabled).toBe(true);
+
+    p.instance.logger.logLevel = "error";
+    expect(p.instance.logger.errorEnabled).toBe(true);
+    expect(p.instance.logger.warnEnabled).toBe(false);
+
     p.init(TEST_ROOT);
     expect(p.name).toBe("vite-pre-bundle");
   });

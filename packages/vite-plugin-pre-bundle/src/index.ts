@@ -1,15 +1,32 @@
-export type { BuildPackageOptions } from "./build-config";
-export { BundledPackage, type RollupWatcher } from "./bundled-package";
+export { BundledPackage } from "./bundled-package";
 export { BundleCache, type CacheOptions } from "./cache";
-export { PluginLogger } from "./logger";
-export { VitePreBundle } from "./plugin";
+export { PreBundleLogHandler, type PreBundleLogLevel } from "./logger";
+export {
+  BuildCompleteMessage,
+  BuildFailedMessage,
+  CacheClearedMessage,
+  CacheHitMessage,
+  DuplicateSpecifierMessage,
+  type LogLevel,
+  type LogMessageKey,
+  type PreBundleLogMessage,
+  ResolveFailedMessage,
+  WatchRebuildFailedMessage,
+  WatchRebuildMessage,
+} from "./messages";
 export type {
+  BuildPackageOptions,
   ExistingRawSourceMap,
   LoadBundleResult,
-  PreBundleBuildResult,
-  PreBundleLogger,
+  OutputAsset,
+  OutputChunk,
   PreBundlePackageConfig,
   PreBundlePackageInfo,
+  ProcessChunksResult,
+  RollupOutput,
+  RollupWatcher,
   SourceMapInput,
   VitePreBundleOptions,
 } from "./types";
+export { formatBytes } from "./utils";
+export { VitePreBundle } from "./vite-pre-bundle";

@@ -1,13 +1,11 @@
-export type { VitePreBundle } from "./plugin";
 export type {
-  PreBundleBuildResult,
-  PreBundleLogger,
   PreBundlePackageConfig,
   PreBundlePackageInfo,
   VitePreBundleOptions,
 } from "./types";
+export type { VitePreBundle } from "./vite-pre-bundle";
 
-let _cached: Promise<typeof import("./index")> | undefined;
+let lib: Promise<typeof import("./index")> | undefined;
 
 /**
  * Dynamically loads the vite-plugin-pre-bundle ESM module.
@@ -15,6 +13,6 @@ let _cached: Promise<typeof import("./index")> | undefined;
  * The result is cached — subsequent calls return the same promise.
  */
 export function getPreBundler(): Promise<typeof import("./index")> {
-  _cached ??= import("./index");
-  return _cached;
+  lib ??= import("./index");
+  return lib;
 }

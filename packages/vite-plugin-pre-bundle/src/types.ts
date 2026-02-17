@@ -1,49 +1,44 @@
-import type { InlineConfig } from "vite";
+import type { InlineConfig, ResolvedConfig, Rollup } from "vite";
 
-/**
- * Sourcemap shape accepted by Vite/Rollup's `load()` hook.
- * Matches Rollup's `ExistingRawSourceMap` plus the union variants
- * it accepts. Defined locally to avoid a direct `rollup` import.
- */
-export interface ExistingRawSourceMap {
-  file?: string | undefined;
-  mappings: string;
-  names: string[];
-  sourceRoot?: string | undefined;
-  sources: string[];
-  sourcesContent?: string[] | undefined;
-  version: number;
-  x_google_ignoreList?: number[] | undefined;
-}
+// ── Re-exported Rollup types (via Vite's `Rollup` namespace) ─────────────
+
+/** Rollup's watcher for incremental rebuilds. */
+export type RollupWatcher = Rollup.RollupWatcher;
+
+/** Rollup's build output containing chunks and assets. */
+export type RollupOutput = Rollup.RollupOutput;
+
+/** A code chunk in the Rollup output. */
+export type OutputChunk = Rollup.OutputChunk;
+
+/** A non-code asset in the Rollup output. */
+export type OutputAsset = Rollup.OutputAsset;
+
+/** Raw sourcemap shape accepted by Rollup/Vite. */
+export type ExistingRawSourceMap = Rollup.ExistingRawSourceMap;
 
 /** Sourcemap input accepted by Vite/Rollup's `load()` hook. */
-export type SourceMapInput = ExistingRawSourceMap | string | null | { mappings: "" };
+export type SourceMapInput = Rollup.SourceMapInput;
+
+// ── Plugin types ─────────────────────────────────────────────────────────
+
+/** Options bag threaded through the build pipeline. */
+export interface BuildPackageOptions {
+  root: string;
+  sharedViteOptions: InlineConfig | undefined;
+  resolvedConfig: ResolvedConfig | null;
+}
+
+/** Result of processing output chunks: total code size and module count. */
+export interface ProcessChunksResult {
+  size: number;
+  modules: number;
+}
 
 /** Return type of {@link VitePreBundle.loadBundle}. */
 export interface LoadBundleResult {
   code: string;
   map?: SourceMapInput | undefined;
-}
-
-/**
- * Logger interface for the pre-bundle plugin.
- * Both methods are optional — omit either to suppress that log level.
- */
-export interface PreBundleLogger {
-  info?(msg: string): void;
-  warn?(msg: string): void;
-}
-
-/** Result passed to the {@link VitePreBundleOptions.onBuildEnd} callback. */
-export interface PreBundleBuildResult {
-  /** Absolute path to the output bundle file. */
-  outfile: string;
-  /** Build duration in milliseconds. */
-  elapsed: number;
-  /** Size of the output bundle file in bytes. */
-  bundleSize: number;
-  /** Number of source modules included in the bundle. */
-  moduleCount: number;
 }
 
 /**
@@ -70,14 +65,6 @@ export interface VitePreBundleOptions {
 
   /** Disable the plugin entirely (pass-through mode). @default false */
   disabled?: boolean | undefined;
-
-  /**
-   * Custom logger for plugin messages.
-   * - When `false` or `null`, all logging is suppressed.
-   * - When omitted, uses Vite's built-in logger (prefixed with `[pre-bundle]`).
-   * - When provided, uses the given logger directly.
-   */
-  logger?: PreBundleLogger | false | null | undefined;
 
   /**
    * Shared Vite build config applied to every bundle.

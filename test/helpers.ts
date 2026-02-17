@@ -1,14 +1,8 @@
 /** Shared test utilities and fixture paths. */
 
 import path from "node:path";
-import {
-  type InlineConfig,
-  type Plugin,
-  type ResolvedConfig,
-  resolveConfig,
-  type UserConfig,
-  type ViteDevServer,
-} from "vite";
+import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from "vite";
+import { resolveConfig } from "vite";
 import { expect } from "vitest";
 import { VitePreBundle } from "../packages/vite-plugin-pre-bundle/src/index";
 import type {
@@ -75,6 +69,7 @@ export interface TestPlugin {
 /** Creates a VitePreBundle instance and returns a test-friendly wrapper. */
 export function createPlugin(opts: VitePreBundleOptions): TestPlugin {
   const instance = new VitePreBundle(opts);
+  instance.logger.logLevel = "silent";
   const vitePlugin = instance.plugin;
   return {
     instance,

@@ -5,13 +5,22 @@ on:
     branches: [build]
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
 jobs:
   publish:
     runs-on: ubuntu-latest
 
-    permissions:
-      contents: read
-      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Verify actor is a repository collaborator
@@ -32,6 +41,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22.x
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
@@ -51,5 +61,20 @@ jobs:
       - name: Smoke test
         run: npm run smoke-test -- --no-build
 
+      - name: Generate API docs
+        run: npx typedoc
+
       - name: Publish to npm
         run: cd packages/vite-plugin-pre-bundle && npm publish --provenance --access public
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload docs artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/api
+
+      - name: Deploy docs to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

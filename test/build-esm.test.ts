@@ -16,7 +16,7 @@ describe("ESM import validation", () => {
   });
 
   it("built bundle is valid ESM with named exports and re-exports", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -37,7 +37,6 @@ describe("External option", () => {
   it("respects external option without failing the build", async () => {
     const plugin = createPlugin({
       packages: [simplePkg({ external: ["nonexistent-dep"] })],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -60,7 +59,6 @@ describe("External packages in bundle output", () => {
           external: ["some-external", "another-dep"],
         },
       ],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -79,7 +77,6 @@ describe("External packages in bundle output", () => {
           external: ["node:path"],
         },
       ],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -99,7 +96,6 @@ describe("JSON imports", () => {
     const jsonEntry = path.join(SIMPLE_PKG_DIR, "src", "data.json");
     const plugin = createPlugin({
       packages: [{ name: "json-data", entryPoint: jsonEntry }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -120,7 +116,6 @@ describe("Dynamic imports", () => {
     const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.js");
     const plugin = createPlugin({
       packages: [{ name: "dynamic-mod", entryPoint: dynEntry }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -140,7 +135,6 @@ describe("Scoped package names", () => {
   it("handles scoped package name and subpath resolution", async () => {
     const plugin = createPlugin({
       packages: [{ name: "@scope/my-lib", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js") }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -159,7 +153,7 @@ describe("Query suffix preservation in resolveId", () => {
   });
 
   it("preserves ?query suffix on the resolved outfile path", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const main = assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -167,11 +161,12 @@ describe("Query suffix preservation in resolveId", () => {
     expect(await plugin.resolveImport("simple-pkg?inline&direct")).toBe(`${main}?inline&direct`);
   }, 30_000);
 
-  it("does not resolve import with #hash (not used by Vite for bare imports)", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+  it("preserves #hash suffix on the resolved outfile path", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    expect(await plugin.resolveImport("simple-pkg#worker")).toBeNull();
+    const main = assertDefined(await plugin.resolveImport("simple-pkg"));
+    expect(await plugin.resolveImport("simple-pkg#worker")).toBe(`${main}#worker`);
   }, 30_000);
 });
 
@@ -183,7 +178,6 @@ describe("Circular dependencies", () => {
   it("bundles modules with circular imports correctly", async () => {
     const plugin = createPlugin({
       packages: [{ name: "circular", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 
@@ -208,7 +202,6 @@ describe("Self-referencing barrel file", () => {
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js"),
         },
       ],
-      logger: null,
     });
     plugin.init(TEST_ROOT);
 

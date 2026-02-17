@@ -15,7 +15,6 @@ module.exports = async () => {
       },
     ],
     cacheDir: false,
-    logger: null,
   });
 
   return {

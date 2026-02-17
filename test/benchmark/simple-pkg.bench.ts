@@ -21,8 +21,8 @@ describe("Small package: isolated worker import (5 modules)", () => {
     cleanCache();
     const plugin = new VitePreBundle({
       packages: [{ name: "simple-pkg", entryPoint: ENTRY }],
-      logger: null,
     });
+    plugin.logger.logLevel = "silent";
     plugin.applyResolvedConfig(fakeResolved(BENCH_ROOT));
     await plugin.resolveImport("simple-pkg");
   });
