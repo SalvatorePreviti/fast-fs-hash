@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import type { PreBundleLogger } from "../packages/vite-plugin-pre-bundle/src/types";
+import { configWithAliases, configWithRecordAliases, createPlugin, pkg, TEST_ROOT } from "./helpers";
+
+describe("Construction, validation and lifecycle", () => {
+  it("has name 'vite-pre-bundle' and enforce 'pre'", () => {
+    const p = createPlugin({ packages: [pkg("a")] });
+    expect(p.name).toBe("vite-pre-bundle");
+    expect(p.enforce).toBe("pre");
+  });
+
+  it("throws on empty packages array", () => {
+    expect(() => createPlugin({ packages: [] })).toThrow('"packages" must be a non-empty array');
+  });
+
+  it("throws when packages is missing", () => {
+    // @ts-expect-error testing runtime validation of missing packages
+    expect(() => createPlugin({})).toThrow('"packages" must be a non-empty array');
+  });
+
+  it("throws when a package has empty name", () => {
+    expect(() => createPlugin({ packages: [{ name: "" }] })).toThrow('non-empty "name" string');
+  });
+
+  it("throws when a package name is not a string", () => {
+    // @ts-expect-error testing runtime validation of wrong type
+    expect(() => createPlugin({ packages: [{ name: 123 }] })).toThrow('non-empty "name" string');
+  });
+
+  it("allows disabled plugin with empty packages", () => {
+    expect(() => createPlugin({ packages: [], disabled: true })).not.toThrow();
+  });
+
+  it("accepts viteOptions at plugin and package level", () => {
+    const p = createPlugin({
+      packages: [{ name: "a", entryPoint: "./a.js", viteOptions: { logLevel: "silent" } }],
+      viteOptions: { build: { minify: true } },
+    });
+    expect(p.name).toBe("vite-pre-bundle");
+  });
+
+  it("resolveId returns null before init", async () => {
+    const p = createPlugin({ packages: [pkg("my-lib")] });
+    expect(await p.resolveImport("my-lib")).toBeNull();
+  });
+
+  it("dispose is safe before and after init", () => {
+    const p = createPlugin({ packages: [pkg("a")] });
+    expect(() => p.dispose()).not.toThrow();
+    p.init(TEST_ROOT);
+    expect(() => p.dispose()).not.toThrow();
+  });
+
+  it("accepts custom logger, null logger, partial logger, and default logger", () => {
+    const messages: string[] = [];
+    const fullLogger: PreBundleLogger = {
+      info: (msg) => messages.push(msg),
+      warn: (msg) => messages.push(msg),
+    };
+    expect(() => createPlugin({ packages: [pkg("a")], logger: fullLogger })).not.toThrow();
+    expect(() => createPlugin({ packages: [pkg("a")], logger: null })).not.toThrow();
+    expect(() => createPlugin({ packages: [pkg("a")], logger: { warn: (msg) => messages.push(msg) } })).not.toThrow();
+    expect(() => createPlugin({ packages: [pkg("a")], logger: {} })).not.toThrow();
+
+    const p = createPlugin({ packages: [pkg("a")] });
+    p.init(TEST_ROOT);
+    expect(p.name).toBe("vite-pre-bundle");
+  });
+
+  it("accepts callback hooks without throwing", () => {
+    const p = createPlugin({
+      packages: [pkg("a")],
+    });
+    p.instance.onBuildStart = () => {};
+    p.instance.onBuildEnd = () => {};
+    p.instance.transformConfig = (config) => config;
+    expect(p.name).toBe("vite-pre-bundle");
+  });
+});
+
+describe("Disabled mode", () => {
+  it("resolveId returns null, config preserves aliases, dispose is safe", async () => {
+    const p = createPlugin({ packages: [pkg("a")], disabled: true });
+
+    expect(await p.resolveImport("a")).toBeNull();
+    expect(await p.resolveImport("unknown")).toBeNull();
+
+    const config = configWithAliases([{ find: "a", replacement: "/x" }]);
+    p.applyUserConfig(config);
+    expect(config.resolve?.alias as unknown as Array<{ find: string }>).toHaveLength(1);
+
+    expect(() => p.dispose()).not.toThrow();
+  });
+});
+
+describe("Config hook (alias stripping via applyUserConfig)", () => {
+  it("strips aliases matching managed package names", () => {
+    const p = createPlugin({ packages: [pkg("my-lib")] });
+    const config = configWithAliases([
+      { find: "my-lib", replacement: "/some/path" },
+      { find: "other", replacement: "/other" },
+    ]);
+    p.applyUserConfig(config);
+    expect(config.resolve?.alias).toEqual([{ find: "other", replacement: "/other" }]);
+  });
+
+  it("strips aliases matching package aliases", () => {
+    const p = createPlugin({
+      packages: [{ name: "pkg", entryPoint: "./a.js", aliases: ["alias-a"] }],
+    });
+    const config = configWithAliases([
+      { find: "alias-a", replacement: "/x" },
+      { find: "keep", replacement: "/z" },
+    ]);
+    p.applyUserConfig(config);
+    expect(config.resolve?.alias).toEqual([{ find: "keep", replacement: "/z" }]);
+  });
+
+  it("preserves regex-based aliases", () => {
+    const p = createPlugin({ packages: [pkg("a")] });
+    const regexAlias = { find: /^@test\//, replacement: "/test" };
+    const config = configWithAliases([regexAlias]);
+    p.applyUserConfig(config);
+    expect(config.resolve?.alias).toContain(regexAlias);
+  });
+
+  it("handles record-style aliases", () => {
+    const p = createPlugin({ packages: [pkg("my-pkg")] });
+    const config = configWithRecordAliases({ "my-pkg": "/replaced", keep: "/keep" });
+    p.applyUserConfig(config);
+    expect(config.resolve?.alias).toEqual([{ find: "keep", replacement: "/keep" }]);
+  });
+
+  it("does not mutate config when no aliases match", () => {
+    const p = createPlugin({ packages: [pkg("a")] });
+    const alias = [{ find: "other", replacement: "/other" }];
+    const config = configWithAliases(alias);
+    p.applyUserConfig(config);
+    expect(config.resolve?.alias).toBe(alias);
+  });
+
+  it("handles missing resolve.alias gracefully", () => {
+    const p = createPlugin({ packages: [pkg("a")] });
+    const config = {};
+    p.applyUserConfig(config);
+    expect(config).toEqual({});
+  });
+});

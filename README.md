@@ -1,63 +1,66 @@
 # vite-plugin-pre-bundle
 
-Pre-bundle packages or folders for faster test, benchmarks and serving.
+A Vite plugin that pre-bundles specified packages into single ESM files using Vite's library mode.
+Designed to speed up Vitest test runs, benchmarks, and dev-server startup by collapsing heavy dependency trees into a single file per package.
+
+See [`packages/vite-plugin-pre-bundle/README.md`](packages/vite-plugin-pre-bundle/README.md) for full usage documentation, API reference, and examples.
 
 ## Development
 
-This is a monorepo project using pnpm workspaces. The distributable package is located in `packages/vite-plugin-pre-bundle`.
+This is a monorepo using npm workspaces. The distributable package is in `packages/vite-plugin-pre-bundle`.
 
 ### Requirements
 
-- Node.js 22 or higher
-- pnpm 9 or higher
+- Node.js ≥ 22.0.0
 
 ### Setup
 
 ```bash
-pnpm install
+npm install
 ```
 
 ### Build
 
 ```bash
-pnpm build
+npm run build
 ```
 
 ### Test
 
 ```bash
-pnpm test
+npm test
+
+# Watch mode
+npm run test:watch
+
+# Benchmarks
+npm run bench
 ```
 
 ### Lint and Format
 
 ```bash
-# Check for issues
-pnpm lint
+# Check and auto-fix
+npm run lint:fix
 
-# Fix issues
-pnpm lint:fix
-
-# Format code
-pnpm format
+# Check only
+npm run lint
 ```
 
 ### Project Structure
 
 ```
-.
 ├── packages/
-│   └── vite-plugin-pre-bundle/  # The distributable package
-│       ├── src/                 # Source code
-│       ├── dist/                # Built output (generated)
+│   └── vite-plugin-pre-bundle/   # Distributable npm package
+│       ├── src/                  # Plugin source (types, plugin, builder, utils)
 │       └── package.json
-├── scripts/                     # Build scripts
-├── biome.json                   # Biome configuration (linting/formatting)
-├── pnpm-workspace.yaml         # pnpm workspace configuration
-└── package.json                # Root package.json with dev dependencies
+├── test/                         # Vitest tests (unit, integration, jsdom, happy-dom, benchmarks)
+├── scripts/                      # Build scripts (esbuild)
+├── biome.json                    # Biome linting/formatting config
+├── vitest.config.ts              # Test configuration
+└── package.json                  # Root workspace with dev dependencies
 ```
 
 ## License
 
-MIT
-
+MIT — Salvatore Previti

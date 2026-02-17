@@ -1,42 +1,55 @@
 name: Publish
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [build]
+  workflow_dispatch: {}
 
-# Disabled for now as we are still in development phase
-# Remove the 'if: false' line to enable this workflow
 jobs:
   publish:
-    if: false
     runs-on: ubuntu-latest
-    
+
     permissions:
       contents: read
       id-token: write
-    
+
     steps:
-      - uses: actions/checkout@v4
-      
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Verify actor is a repository collaborator
+        uses: actions/github-script@v7
         with:
-          version: 9
-      
+          script: |
+            const { owner, repo } = context.repo;
+            const username = context.actor;
+            try {
+              await github.rest.repos.checkCollaborator({ owner, repo, username });
+            } catch (err) {
+              core.setFailed(`User ${username} is not a repository collaborator.`);
+            }
+
+      - uses: actions/checkout@v4
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22.x
-          cache: 'pnpm'
-          registry-url: 'https://registry.npmjs.org'
-      
+
       - name: Install dependencies
-        run: pnpm install
-      
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
       - name: Build
-        run: pnpm build
-      
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: Smoke test
+        run: npm run smoke-test -- --no-build
+
       - name: Publish to npm
         run: cd packages/vite-plugin-pre-bundle && npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

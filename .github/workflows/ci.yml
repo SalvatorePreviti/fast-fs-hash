@@ -2,46 +2,44 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, build]
   pull_request:
-    branches: [main, develop]
+    branches: [main]
 
-# Disabled for now as we are still in development phase
-# Remove the 'if: false' line to enable this workflow
+permissions:
+  contents: read
+
 jobs:
   test:
-    if: false
     runs-on: ubuntu-latest
-    
+
     strategy:
       matrix:
         node-version: [22.x]
-    
+
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      
+
       - name: Setup Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-          cache: 'pnpm'
-      
+          cache: "npm"
+
       - name: Install dependencies
-        run: pnpm install
-      
+        run: npm ci
+
       - name: Lint
-        run: pnpm lint
-      
+        run: npm run lint
+
       - name: Type check
-        run: pnpm typecheck
-      
+        run: npm run typecheck
+
       - name: Build
-        run: pnpm build
-      
+        run: npm run build
+
       - name: Test
-        run: pnpm test
+        run: npm test
+
+      - name: Smoke test
+        run: npm run smoke-test -- --no-build

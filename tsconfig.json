@@ -8,6 +8,7 @@
     "allowJs": false,
     "checkJs": false,
     "strict": true,
+    "exactOptionalPropertyTypes": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,

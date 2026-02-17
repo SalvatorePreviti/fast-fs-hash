@@ -1,0 +1,243 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
+import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+
+const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle-esm");
+
+function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
+  return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
+}
+
+describe("ESM import validation", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("built bundle is valid ESM with named exports and re-exports", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
+    const mod = await import(resolved);
+    expect(mod.add(2, 3)).toBe(5);
+    expect(mod.greet("World")).toBe("Hello, World!");
+    expect(mod.VERSION).toBe("1.0.0");
+    expect(mod.renamedSecret).toBe("hidden-value");
+    expect(mod.multiply(3, 4)).toBe(12);
+  }, 30_000);
+});
+
+describe("External option", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("respects external option without failing the build", async () => {
+    const plugin = createPlugin({
+      packages: [simplePkg({ external: ["nonexistent-dep"] })],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
+    expect(existsSync(resolved)).toBe(true);
+  }, 30_000);
+});
+
+describe("External packages in bundle output", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("user-defined externals are preserved as import statements", async () => {
+    const plugin = createPlugin({
+      packages: [
+        {
+          name: "with-external",
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.js"),
+          external: ["some-external", "another-dep"],
+        },
+      ],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("with-external"));
+    const content = readFileSync(resolved, "utf8");
+    expect(content).toContain("some-external");
+    expect(content).toContain("useSomething");
+  }, 30_000);
+
+  it("node builtins can be externalized", async () => {
+    const plugin = createPlugin({
+      packages: [
+        {
+          name: "node-ext",
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "node-builtin-entry.js"),
+          external: ["node:path"],
+        },
+      ],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("node-ext"));
+    const content = readFileSync(resolved, "utf8");
+    expect(content).toContain("node:path");
+    expect(content).toContain("buildPath");
+  }, 30_000);
+});
+
+describe("JSON imports", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("bundles a JSON entry point correctly", async () => {
+    const jsonEntry = path.join(SIMPLE_PKG_DIR, "src", "data.json");
+    const plugin = createPlugin({
+      packages: [{ name: "json-data", entryPoint: jsonEntry }],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("json-data"));
+    expect(existsSync(resolved)).toBe(true);
+
+    const content = readFileSync(resolved, "utf8");
+    expect(content).toContain("test-data");
+  }, 30_000);
+});
+
+describe("Dynamic imports", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("bundles a module with dynamic import syntax", async () => {
+    const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.js");
+    const plugin = createPlugin({
+      packages: [{ name: "dynamic-mod", entryPoint: dynEntry }],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("dynamic-mod"));
+    expect(existsSync(resolved)).toBe(true);
+
+    const mod = await import(resolved);
+    expect(mod.DYNAMIC_FLAG).toBe(true);
+  }, 30_000);
+});
+
+describe("Scoped package names", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("handles scoped package name and subpath resolution", async () => {
+    const plugin = createPlugin({
+      packages: [{ name: "@scope/my-lib", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js") }],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("@scope/my-lib"));
+    expect(resolved).toContain("scope_my-lib.mjs");
+    expect(existsSync(resolved)).toBe(true);
+
+    const sub = await plugin.resolveImport("@scope/my-lib/deep/path");
+    expect(resolved).toBe(sub);
+  }, 30_000);
+});
+
+describe("Query suffix preservation in resolveId", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("preserves ?query suffix on the resolved outfile path", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    plugin.init(TEST_ROOT);
+
+    const main = assertDefined(await plugin.resolveImport("simple-pkg"));
+    expect(await plugin.resolveImport("simple-pkg?raw")).toBe(`${main}?raw`);
+    expect(await plugin.resolveImport("simple-pkg?inline&direct")).toBe(`${main}?inline&direct`);
+  }, 30_000);
+
+  it("does not resolve import with #hash (not used by Vite for bare imports)", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()], logger: null });
+    plugin.init(TEST_ROOT);
+
+    expect(await plugin.resolveImport("simple-pkg#worker")).toBeNull();
+  }, 30_000);
+});
+
+describe("Circular dependencies", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("bundles modules with circular imports correctly", async () => {
+    const plugin = createPlugin({
+      packages: [{ name: "circular", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("circular"));
+    const mod = await import(resolved);
+    expect(mod.A_VALUE).toBe("from-a");
+    expect(mod.getA()).toBe("from-a");
+    expect(mod.getAB()).toBe("from-a-from-b");
+  }, 30_000);
+});
+
+describe("Self-referencing barrel file", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("preserves class identity across namespace re-exports", async () => {
+    const plugin = createPlugin({
+      packages: [
+        {
+          name: "barrel-pkg",
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js"),
+        },
+      ],
+      logger: null,
+    });
+    plugin.init(TEST_ROOT);
+
+    const resolved = assertDefined(await plugin.resolveImport("barrel-pkg"));
+    const mod = await import(resolved);
+
+    // Named export X is a class
+    expect(typeof mod.X).toBe("function");
+
+    // createX returns an instance of X
+    const instance = mod.createX();
+    expect(instance instanceof mod.X).toBe(true);
+    expect(instance.value).toBe(42);
+
+    // default namespace re-export: same class reference
+    expect(mod.default).toBeDefined();
+    expect(mod.default.X).toBe(mod.X);
+
+    // custom namespace re-export: same class reference
+    expect(mod.custom).toBeDefined();
+    expect(mod.custom.X).toBe(mod.X);
+
+    // instanceof works across namespace paths
+    expect(new mod.default.X() instanceof mod.X).toBe(true);
+    expect(new mod.custom.X() instanceof mod.X).toBe(true);
+    expect(new mod.X() instanceof mod.default.X).toBe(true);
+
+    // createX is also accessible from namespace re-exports
+    expect(mod.default.createX).toBe(mod.createX);
+    expect(mod.custom.createX).toBe(mod.createX);
+  }, 30_000);
+});
