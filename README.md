@@ -220,25 +220,24 @@ Without this, Node.js built-ins are replaced with browser-externalized stubs (th
 
 Each benchmark imports a package inside an isolated Worker thread (simulating [Vitest](https://vitest.dev/)'s fork/thread pool where every test file starts with a cold module cache).
 
-Results from a MacBook (Node.js, Vitest 4.x):
+<!-- BENCHMARKS:START -->
+
+Results from Node.js v22.22.0, Vitest 4.x:
 
 ### Large package (2 000 modules) — 20 isolated test files
 
 | Scenario                | Mean (ms) | Throughput (hz) | Relative         |
 | ----------------------- | --------- | --------------- | ---------------- |
-| **Fused** (single .mjs) | 1 302     | 0.77            | **3.34× faster** |
-| Raw source (multi-file) | 4 343     | 0.23            | baseline         |
+| **Fused** (single .mjs) | 1 397     | 0.72            | **3.44× faster** |
+| Raw source (multi-file) | 4 809     | 0.21            | baseline         |
 
-The plugin collapses 2 000 source modules into one file, cutting per-file cold-start time by **~70 %**.
+The plugin collapses 2 000 source modules into one file, cutting per-file cold-start time by **~71 %**.
 
 ### Small package (5 modules) — isolated worker import
 
-| Scenario                | Mean (ms) | Throughput (hz) | Relative  |
-| ----------------------- | --------- | --------------- | --------- |
-| Fused (single file)     | 12.6      | 79.5            | **1.05×** |
-| Raw source (multi-file) | 13.2      | 75.9            | baseline  |
+_No benchmark data available._
 
-For very small packages the overhead is negligible — fusing a 5-module package is marginally faster.
+<!-- BENCHMARKS:END -->
 
 ## CJS Support
 
@@ -327,20 +326,36 @@ export interface ViteFuseOptions {
   cache?: boolean | undefined;
 
   /**
-   * Custom directory for storing fuse output and cache files.
-   * When omitted, defaults to `node_modules/.cache/vite-fuse` under the
-   * project root.
+   * Custom directory for storing fuse output files (`.mjs`).
+   *
+   * - **Absolute path** — used as-is.
+   * - **Relative path** — resolved from `node_modules/.cache/` under the
+   *   project root. For example, `"my-app"` resolves to
+   *   `<root>/node_modules/.cache/my-app`.
+   * - **Omitted** — defaults to {@link cacheDir} when set, otherwise
+   *   `node_modules/.cache/vite-fuse` under the project root.
+   *
+   * The outFile path doubles as the stable Vite module identifier (even
+   * when {@link writeOutFiles} is `false` and no file exists on disk).
+   *
+   * Use different directories when multiple plugin instances need isolated
+   * output storage (e.g. SSR vs. client builds).
    */
   outDir?: string | undefined;
 
   /**
-   * Optional prefix prepended to cached bundle filenames.
-   * Useful when multiple plugin instances share the same cache directory
-   * to prevent filename collisions.
+   * Custom directory for storing `.fuse` binary cache files.
    *
-   * @example `"my-app-"` → output files like `my-app-lodash-es.mjs`
+   * - **Absolute path** — used as-is.
+   * - **Relative path** — resolved from `node_modules/.cache/` under the
+   *   project root.
+   * - **Omitted** — defaults to {@link outDir} when set, otherwise
+   *   `node_modules/.cache/vite-fuse` under the project root.
+   *
+   * When cache is disabled (`cache: false`), this directory is still used
+   * for resolving cache-clear operations.
    */
-  cachePrefix?: string | undefined;
+  cacheDir?: string | undefined;
 
   /**
    * Write the `.mjs` (and `.mjs.map`) module files to disk alongside the

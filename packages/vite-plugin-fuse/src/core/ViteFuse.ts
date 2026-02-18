@@ -1,28 +1,26 @@
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import type { Plugin, ResolvedConfig, UserConfig, ViteDevServer } from "vite";
-import { FuseCache } from "./cache";
-import { _isCI } from "./env";
-import type { FuseEvent } from "./events";
-import { eventTypes } from "./events";
-import { FusedPackage } from "./fused-package";
-import { FuseLogHandler } from "./logger";
+import { FuseCache } from "../cache/FuseCache";
+import type { FuseEvent } from "../events";
+import { eventTypes } from "../events";
 import {
   buildManagedSpecifierSet,
   matchFusedPackage,
   stripImportSuffix,
   validatePackageConfigs,
-} from "./package-resolver";
-import { _stableStringify } from "./serialize";
-import type { FusePackageConfig, LoadBundleResult, ViteFuseOptions } from "./types";
-
-// ── Virtual module ID constants ──────────────────────────────────────────────
-
-/** @internal Null-byte prefix for all virtual module IDs emitted by vite-fuse. */
-export const _VIRTUAL_PREFIX = "\0vite-fuse:";
+} from "../resolve/package-resolver";
+import type { FusePackageConfig, LoadBundleResult, ViteFuseOptions } from "../types";
+import { detectCI, shouldClearCache } from "../utils/env";
+import { resolveDirectory } from "../utils/fs-utils";
+import { hashValue } from "../utils/serialize";
+import { VIRTUAL_PREFIX } from "../utils/utils";
+import { FusedPackage } from "./FusedPackage";
+import { FuseLogHandler } from "./FuseLogHandler";
 
 /**
  * Fuses specified packages into single ESM files using Vite's library mode.
@@ -59,8 +57,6 @@ export const _VIRTUAL_PREFIX = "\0vite-fuse:";
  * ```
  */
 export class ViteFuse {
-  // ── Private fields ─────────────────────────────────────────────────────
-
   private _managedSpecifiers: ReadonlySet<string> | null = null;
   private _cache: FuseCache | null = null;
   private readonly _outFileMap: Map<string, FusedPackage> = new Map();
@@ -70,8 +66,9 @@ export class ViteFuse {
   private _resolvedConfig: ResolvedConfig | null = null;
   private _optionsHash: string | null = null;
   private _isCI: boolean | null = null;
-
-  // ── Public properties ──────────────────────────────────────────────────
+  private _resolvedOutDir: string | null = null;
+  private _resolvedCacheDir: string | null = null;
+  private _cacheResolved = false;
 
   /** The options passed to the constructor. */
   public readonly options: Readonly<ViteFuseOptions>;
@@ -85,7 +82,9 @@ export class ViteFuse {
   /** Resolved package list. Populated by {@link init}. */
   public readonly packages: FusedPackage[] = [];
 
-  /** Map from import specifier → package. Populated by {@link init}. */
+  /**
+   * Map from import specifier → package. Populated by {@link init}.
+   */
   public readonly specifierMap: Map<string, FusedPackage> = new Map();
 
   /**
@@ -94,18 +93,49 @@ export class ViteFuse {
    */
   public readonly plugin: Plugin;
 
-  // ── Public mutable ─────────────────────────────────────────────────────
-
-  /** The Vite dev server instance, if running inside `vite dev`. */
+  /**
+   * The Vite dev server instance, if running inside `vite dev`.
+   */
   public devServer: ViteDevServer | null = null;
 
-  // ── Public getters / setters ───────────────────────────────────────────
+  public constructor(options: ViteFuseOptions) {
+    this.options = options;
+    this.disabled = options.disabled ?? false;
+    this.logger = this.createLogger();
+    this.plugin = this.createVitePlugin();
+
+    if (!this.disabled) {
+      validatePackageConfigs(options.packages);
+    }
+  }
+
+  // ── Callbacks ────────────────────────────────────────────────────────
+
+  /** Called before a package build starts. */
+  public onBuildStart?(pkg: FusedPackage): void | Promise<void>;
+
+  /**
+   * Called after a package build completes successfully.
+   * Build stats are available on the package via {@link FusedPackage.bundleResult}:
+   * `bundleSize`, `moduleCount`, and via {@link FusedPackage.buildTime}.
+   */
+  public onBuildEnd?(pkg: FusedPackage): void | Promise<void>;
+
+  /** Called when a package build fails. */
+  public onBuildError?(pkg: FusedPackage, error: Error): void | Promise<void>;
+
+  /**
+   * Called for every event emitted by the plugin, including those
+   * routed through a {@link FusedPackage}'s {@link FusedPackage.emit emit}.
+   */
+  public onEvent?(event: FuseEvent): void;
+
+  // ── Getters ──────────────────────────────────────────────────────────
 
   /**
    * Whether debug-level events should be emitted.
    * `true` when the logger is at `"debug"` level or an {@link onEvent} handler
    * is registered; callers check this before constructing debug event objects.
-   * @internal
    */
   public get debugEnabled(): boolean {
     return this.logger.debugEnabled || this.onEvent !== undefined;
@@ -113,7 +143,7 @@ export class ViteFuse {
 
   /** Whether the current environment is a CI environment. */
   public get CI(): boolean {
-    return (this._isCI ??= _isCI());
+    return (this._isCI ??= detectCI());
   }
 
   /** Sets whether the current environment is a CI environment. */
@@ -122,11 +152,47 @@ export class ViteFuse {
   }
 
   /**
-   * Disk cache manager. Controls cache validation, metadata I/O, and clearing.
-   * Created lazily on first access via {@link createCache}.
+   * Disk cache manager, or `null` when caching is disabled.
+   *
+   * Caching is disabled when:
+   * - `cache: false` is set in options
+   * - Auto-detection decides to skip (e.g. CI environment with `cache: undefined`)
+   *
+   * Created lazily on first access via {@link createCache}. Once resolved,
+   * the value (including `null`) is cached for the lifetime of the instance.
    */
-  public get cache(): FuseCache {
-    return (this._cache ??= this.createCache());
+  public get cache(): FuseCache | null {
+    if (!this._cacheResolved) {
+      this._cacheResolved = true;
+      const { cache } = this.options;
+      const enabled = cache === false ? false : cache === true || !this.CI;
+      if (enabled) {
+        this._cache = this.createCache();
+      }
+    }
+    return this._cache;
+  }
+
+  /**
+   * Whether the `.mjs` (and `.mjs.map`) output files are written to disk.
+   *
+   * When `false` (default), outFile paths are virtual and served entirely
+   * through Vite's plugin hooks. When `true`, files are written to
+   * {@link outDir} so they can be imported directly outside Vite.
+   *
+   * The `.fuse` binary cache file is written only when caching is enabled
+   * (i.e. {@link cache} is not `null`).
+   */
+  public get writeOutFiles(): boolean {
+    return this.options.writeOutFiles ?? false;
+  }
+
+  /**
+   * Whether caching is enabled and a `FuseCache` instance is available.
+   * Convenience shorthand for `this.cache !== null`.
+   */
+  public get cacheEnabled(): boolean {
+    return this.cache !== null;
   }
 
   /** Resolved project root. Set by {@link init}. */
@@ -155,39 +221,35 @@ export class ViteFuse {
     return (this._optionsHash ??= this.computeOptionsHash());
   }
 
-  // ── Constructor ────────────────────────────────────────────────────────
-
-  public constructor(options: ViteFuseOptions) {
-    this.options = options;
-    this.disabled = options.disabled ?? false;
-    this.logger = this.createLogger();
-    this.plugin = this.createVitePlugin();
-
-    if (!this.disabled) {
-      validatePackageConfigs(options.packages);
+  /**
+   * Resolves the output directory for `.mjs` files.
+   * Defaults to {@link cacheDir} when only `cacheDir` is specified,
+   * or `node_modules/.cache/vite-fuse` when neither is specified.
+   */
+  public resolveOutDir(root?: string): string {
+    if (this._resolvedOutDir !== null) {
+      return this._resolvedOutDir;
     }
+    const r = root ?? this._root;
+    const { outDir, cacheDir } = this.options;
+    this._resolvedOutDir = resolveDirectory(r, outDir ?? cacheDir);
+    return this._resolvedOutDir;
   }
 
-  // ── Optional callbacks (assign on instances) ─
-
-  /** Called before a package build starts. */
-  public onBuildStart?(pkg: FusedPackage): void | Promise<void>;
-
   /**
-   * Called after a package build completes successfully.
-   * Build stats are available on the package via {@link FusedPackage.bundleResult}:
-   * `bundleSize`, `moduleCount`, and via {@link FusedPackage.buildTime}.
+   * Resolves the cache directory for `.fuse` files.
+   * Defaults to {@link outDir} when only `outDir` is specified,
+   * or `node_modules/.cache/vite-fuse` when neither is specified.
    */
-  public onBuildEnd?(pkg: FusedPackage): void | Promise<void>;
-
-  /** Called when a package build fails. */
-  public onBuildError?(pkg: FusedPackage, error: Error): void | Promise<void>;
-
-  /**
-   * Called for every event emitted by the plugin, including those
-   * routed through a {@link FusedPackage}'s {@link FusedPackage.emit emit}.
-   */
-  public onEvent?(event: FuseEvent): void;
+  public resolveCacheDir(root?: string): string {
+    if (this._resolvedCacheDir !== null) {
+      return this._resolvedCacheDir;
+    }
+    const r = root ?? this._root;
+    const { outDir, cacheDir } = this.options;
+    this._resolvedCacheDir = resolveDirectory(r, cacheDir ?? outDir);
+    return this._resolvedCacheDir;
+  }
 
   /**
    * Emits an owner-level event (not associated with a specific package).
@@ -202,8 +264,6 @@ export class ViteFuse {
     }
     this.onEvent?.(event);
   }
-
-  // ── Public methods ─────────────────────────────────────────────────────
 
   /**
    * Processes the raw user config before Vite resolves it.
@@ -278,21 +338,21 @@ export class ViteFuse {
 
       // Detect vitest --clearCache, --clear-cache argv, or VITE_FUSE_CLEAR_CACHE env var.
       root = cfg.root;
-      if (testCfg?.clearCache === true || this.cache.shouldClearCache()) {
+      if (testCfg?.clearCache === true || shouldClearCache()) {
         this.clearCache(root);
       }
 
       this.logger.attachViteConfig(cfg);
     } else {
       root = rootOrConfig ?? process.cwd();
-      if (this.cache.shouldClearCache()) {
+      if (shouldClearCache()) {
         this.clearCache(root);
       }
     }
 
     this._root = root;
-    this._resolveAllPackages();
-    this._startPrebuild();
+    this.resolvePackages();
+    this.startPrebuild();
   }
 
   /**
@@ -367,8 +427,8 @@ export class ViteFuse {
     }
 
     // Handle virtual subpath proxy modules (e.g., "\0vite-fuse:react/jsx-runtime").
-    if (id.charCodeAt(0) === 0 && id.startsWith(_VIRTUAL_PREFIX)) {
-      const specifier = id.slice(_VIRTUAL_PREFIX.length);
+    if (id.charCodeAt(0) === 0 && id.startsWith(VIRTUAL_PREFIX)) {
+      const specifier = id.slice(VIRTUAL_PREFIX.length);
       const pkg = this.getFusedPackage(specifier);
       if (!pkg) {
         return null;
@@ -387,13 +447,15 @@ export class ViteFuse {
       pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
     }
     if (pkg.buildPromise) {
-      return pkg.buildPromise.then(() => pkg.bundleResult);
+      return pkg.buildPromise.then(() => pkg.bundleResult?.loadResult ?? null);
     }
-    return pkg.bundleResult;
+    return pkg.bundleResult?.loadResult ?? null;
   }
 
   /**
    * Matches an import source to a bundled package, handling subpath imports.
+   * Override to customise specifier matching logic — e.g. to support
+   * custom package resolution strategies or dynamic package registration.
    * @see matchFusedPackage for the default implementation.
    */
   public getFusedPackage(source: string): FusedPackage | undefined {
@@ -445,6 +507,9 @@ export class ViteFuse {
 
   /**
    * Deletes all cached bundle files and metadata.
+   * Works even when caching is disabled (clears the directory that *would*
+   * be used if caching were enabled).
+   *
    * Called automatically when any of these are detected:
    * - vitest `--clearCache` flag
    * - `--clear-cache` in `process.argv`
@@ -453,15 +518,25 @@ export class ViteFuse {
    */
   public clearCache(root?: string): void {
     const r = root ?? (this._root || process.cwd());
-    const cache = this.cache;
-    cache.clear(r);
-    this.emit(new eventTypes.CacheClearedEvent(this, cache.resolveDir(r)));
+    const outDir = this.resolveOutDir(r);
+    try {
+      rmSync(outDir, { recursive: true, force: true });
+    } catch {}
+    const cacheDir = this.resolveCacheDir(r);
+    if (cacheDir !== outDir) {
+      try {
+        rmSync(cacheDir, { recursive: true, force: true });
+      } catch {}
+    }
+    this.emit(new eventTypes.CacheClearedEvent(this, outDir));
   }
 
-  // ── Private methods ─────────────────────────────────────────────────
-
-  /** Resolves package configs and populates packages, specifierMap, and outFileMap. */
-  private _resolveAllPackages(): void {
+  /**
+   * Resolves package configs and populates {@link packages}, {@link specifierMap}, and the
+   * internal outFile map. Called by {@link init} after the project root is set.
+   * Override to customise package resolution order, filtering, or post-processing.
+   */
+  protected resolvePackages(): void {
     const { packages, specifierMap } = this;
     const outFileMap = this._outFileMap;
     packages.length = 0;
@@ -511,8 +586,10 @@ export class ViteFuse {
    *
    * Errors are silently swallowed per-package — a prebuild failure does NOT
    * prevent normal lazy building on first import.
+   *
+   * Override to customise which packages are prebuilt or the concurrency model.
    */
-  private _startPrebuild(): void {
+  protected startPrebuild(): void {
     const globalPrebuild = this.options.prebuildAll === true;
     const eligible = this.packages.filter((pkg) => {
       const pkgPrebuild = pkg.config.prebuild;
@@ -541,8 +618,6 @@ export class ViteFuse {
     }
   }
 
-  // ── Protected methods ──────────────────────────────────────────────────
-
   /**
    * Computes the MD5 hash of all global Vite options that affect every package build.
    * Override to include additional fields or customise how the hash is computed.
@@ -550,32 +625,30 @@ export class ViteFuse {
    */
   protected computeOptionsHash(): string {
     const hash = createHash("md5");
-    hash.update(_stableStringify(this.options.viteOptions));
+    hashValue(hash, this.options.viteOptions);
     const rc = this._resolvedConfig;
     if (rc) {
       // Hash exactly the resolved config fields that buildPackageConfig() inherits.
       // Keep in sync with FusedPackage.buildPackageConfig().
       const { resolve } = rc;
       hash.update("\0");
-      hash.update(
-        _stableStringify({
-          mode: rc.mode,
-          define: rc.define,
-          resolve: {
-            alias: resolve.alias,
-            conditions: resolve.conditions,
-            dedupe: resolve.dedupe,
-            extensions: resolve.extensions,
-            mainFields: resolve.mainFields,
-            preserveSymlinks: resolve.preserveSymlinks,
-          },
-          buildTarget: rc.build?.target,
-          buildCssTarget: rc.build?.cssTarget,
-          buildExternal: rc.build?.rollupOptions?.external,
-          esbuild: rc.esbuild,
-          json: rc.json,
-        })
-      );
+      hashValue(hash, {
+        mode: rc.mode,
+        define: rc.define,
+        resolve: {
+          alias: resolve.alias,
+          conditions: resolve.conditions,
+          dedupe: resolve.dedupe,
+          extensions: resolve.extensions,
+          mainFields: resolve.mainFields,
+          preserveSymlinks: resolve.preserveSymlinks,
+        },
+        buildTarget: rc.build?.target,
+        buildCssTarget: rc.build?.cssTarget,
+        buildExternal: rc.build?.rollupOptions?.external,
+        esbuild: rc.esbuild,
+        json: rc.json,
+      });
     }
     return hash.digest("hex");
   }

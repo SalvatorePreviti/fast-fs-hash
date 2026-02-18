@@ -6,7 +6,7 @@ import { resolveConfig } from "vite";
 import { expect } from "vitest";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
 import type { FusePackageConfig, ViteFuseOptions } from "../packages/vite-plugin-fuse/src/types";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import { CJS_SUBPATH_DIR, SIMPLE_PKG_DIR } from "./setup-fixtures";
 
 /** Root directory for integration test builds. */
 export const TEST_ROOT = path.resolve(import.meta.dirname);
@@ -27,6 +27,17 @@ export function simplePkg(overrides?: Partial<FusePackageConfig>): FusePackageCo
   return {
     name: "simple-pkg",
     entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
+    subpaths: true,
+    subpathsPackageExports: true,
+    ...overrides,
+  };
+}
+
+/** Creates a package config pointing at the cjs-subpath-pkg fixture. Subpath support is enabled by default. */
+export function cjsSubpathPkg(overrides?: Partial<FusePackageConfig>): FusePackageConfig {
+  return {
+    name: "cjs-subpath-pkg",
+    entryPoint: path.join(CJS_SUBPATH_DIR, "index.cjs"),
     subpaths: true,
     subpathsPackageExports: true,
     ...overrides,
@@ -67,8 +78,8 @@ export interface TestPlugin {
   dispose(): void;
   /** Returns the outFile path for the first package (convenience for tests). */
   getOutFile(packageName?: string): string;
-  /** Returns the .fuse cache file path for a package. */
-  getCacheFile(packageName?: string): string;
+  /** Returns the .fuse cache file path for a package, or `null` when caching is disabled. */
+  getCacheFile(packageName?: string): string | null;
   /** Returns the bundle code from memory for a package. */
   getCode(packageName?: string): string;
 }
@@ -77,6 +88,7 @@ export interface TestPlugin {
 export function createPlugin(opts: ViteFuseOptions): TestPlugin {
   const instance = new ViteFuse(opts);
   instance.logger.logLevel = "silent";
+  instance.CI = false;
   const vitePlugin = instance.plugin;
   return {
     instance,
@@ -113,7 +125,7 @@ export function createPlugin(opts: ViteFuseOptions): TestPlugin {
       if (!p) {
         throw new Error(packageName ? `Package "${packageName}" not found` : "No packages resolved");
       }
-      return instance.cache.getCacheFile(p);
+      return p.cacheFile;
     },
     getCode: (packageName?) => {
       const pkgs = instance.packages;
@@ -121,7 +133,7 @@ export function createPlugin(opts: ViteFuseOptions): TestPlugin {
       if (!p) {
         throw new Error(packageName ? `Package "${packageName}" not found` : "No packages resolved");
       }
-      return p.bundleResult?.code ?? "";
+      return p.bundleResult?.loadResult.code ?? "";
     },
   };
 }

@@ -5,8 +5,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { InlineConfig } from "vite";
-import type { SubpathExportInfo } from "./types";
-import { _isIdentifier } from "./utils";
+import type { SubpathExportInfo } from "../types";
+import { isIdentifier } from "../utils/utils";
 
 /**
  * Finds the nearest `package.json` by walking up from the given file path.
@@ -39,7 +39,10 @@ export function resolveExportTarget(value: unknown): string | null {
   }
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const obj = value as Record<string, unknown>;
-    return resolveExportTarget(obj.import) ?? resolveExportTarget(obj.default) ?? null;
+    // Prefer import → require → default for broadest coverage (ESM + CJS).
+    return (
+      resolveExportTarget(obj.import) ?? resolveExportTarget(obj.require) ?? resolveExportTarget(obj.default) ?? null
+    );
   }
   return null;
 }
@@ -55,7 +58,7 @@ export function hasTreeShake(opts: InlineConfig | undefined): boolean {
   return treeshake != null && treeshake !== false;
 }
 /** Splits export names into live-binding and dead-binding (namespace fallback) groups. */
-function _classifyExports(subpath: SubpathExportInfo): {
+function classifyExports(subpath: SubpathExportInfo): {
   liveNamed: string[];
   deadNamed: string[];
   liveSet: ReadonlySet<string>;
@@ -64,41 +67,33 @@ function _classifyExports(subpath: SubpathExportInfo): {
   const liveNamed: string[] = [];
   const deadNamed: string[] = [];
   for (const name of subpath.exportNames) {
-    if (name !== "default" && _isIdentifier(name)) {
+    if (name !== "default" && isIdentifier(name)) {
       (liveSet.has(name) ? liveNamed : deadNamed).push(name);
     }
   }
   return { liveNamed, deadNamed, liveSet };
 }
 
-/** Joins an array of strings with ", " separator without allocating a temporary array. */
-function _commaJoin(items: readonly string[], start: number, end: number): string {
-  let result = items[start];
-  for (let i = start + 1; i < end; i++) {
-    result += `, ${items[i]}`;
-  }
-  return result;
-}
-
 /** Builds proxy module code for a non-main-entry subpath export. */
-function _buildSubpathProxyCode(outfile: string, subpath: SubpathExportInfo): string {
-  const { liveNamed, deadNamed, liveSet } = _classifyExports(subpath);
+function buildSubpathProxyCode(outfile: string, subpath: SubpathExportInfo): string {
+  const { liveNamed, deadNamed, liveSet } = classifyExports(subpath);
+  const nsKey = subpath.namespaceKey;
   let code = "";
   let hasNsImport = false;
 
   if (liveNamed.length > 0) {
-    const renamed: string[] = [];
-    for (const n of liveNamed) {
-      renamed.push(`${subpath.namespaceKey}$${n} as ${n}`);
+    let items = nsKey + "$" + liveNamed[0] + " as " + liveNamed[0];
+    for (let i = 1, len = liveNamed.length; i < len; ++i) {
+      items += ", " + nsKey + "$" + liveNamed[i] + " as " + liveNamed[i];
     }
-    code += `export { ${_commaJoin(renamed, 0, renamed.length)} } from ${outfile};\n`;
+    code += "export { " + items + " } from " + outfile + ";\n";
   }
 
   if (subpath.hasDefaultExport) {
     if (liveSet.has("default")) {
-      code += `export { ${subpath.namespaceKey}$default as default } from ${outfile};\n`;
+      code += "export { " + nsKey + "$default as default } from " + outfile + ";\n";
     } else {
-      code += `import { ${subpath.namespaceKey} as __ns } from ${outfile};\n`;
+      code += "import { " + nsKey + " as __ns } from " + outfile + ";\n";
       hasNsImport = true;
       code += "export default __ns.default;\n";
     }
@@ -106,9 +101,13 @@ function _buildSubpathProxyCode(outfile: string, subpath: SubpathExportInfo): st
 
   if (deadNamed.length > 0) {
     if (!hasNsImport) {
-      code += `import { ${subpath.namespaceKey} as __ns } from ${outfile};\n`;
+      code += "import { " + nsKey + " as __ns } from " + outfile + ";\n";
     }
-    code += `export const { ${_commaJoin(deadNamed, 0, deadNamed.length)} } = __ns;\n`;
+    let items = deadNamed[0];
+    for (let i = 1, len = deadNamed.length; i < len; ++i) {
+      items += ", " + deadNamed[i];
+    }
+    code += "export const { " + items + " } = __ns;\n";
   }
 
   return code;
@@ -138,9 +137,9 @@ export function generateSubpathProxyCode(
 ): string {
   const outfile = JSON.stringify(outfilePath);
   if (isMainEntry) {
-    return _buildMainEntryProxyCode(outfile, subpath);
+    return buildMainEntryProxyCode(outfile, subpath);
   }
-  return _buildSubpathProxyCode(outfile, subpath);
+  return buildSubpathProxyCode(outfile, subpath);
 }
 
 /**
@@ -148,24 +147,29 @@ export function generateSubpathProxyCode(
  * Uses explicit named exports to avoid leaking internal __vf$ re-export symbols.
  * Falls back to `export *` when exportNames is empty (before buildEnd populates it).
  */
-function _buildMainEntryProxyCode(outfile: string, subpath: SubpathExportInfo): string {
+function buildMainEntryProxyCode(outfile: string, subpath: SubpathExportInfo): string {
   // Filter out "default" and internal __vf$ symbols from the public exports.
-  const publicNames: string[] = [];
-  for (const name of subpath.exportNames) {
-    if (name !== "default" && !name.startsWith("__vf$") && _isIdentifier(name)) {
-      publicNames.push(name);
+  const exportNames = subpath.exportNames;
+  let names = "";
+  for (let i = 0, len = exportNames.length; i < len; ++i) {
+    const name = exportNames[i];
+    if (name !== "default" && !name.startsWith("__vf$") && isIdentifier(name)) {
+      if (names.length > 0) {
+        names += ", ";
+      }
+      names += name;
     }
   }
 
   let code = "";
-  if (publicNames.length > 0) {
-    code = `export { ${_commaJoin(publicNames, 0, publicNames.length)} } from ${outfile};\n`;
-  } else if (subpath.exportNames.length === 0) {
+  if (names.length > 0) {
+    code = "export { " + names + " } from " + outfile + ";\n";
+  } else if (exportNames.length === 0) {
     // exportNames not yet populated (e.g. error recovery) — fall back to export *
-    code = `export * from ${outfile};\n`;
+    code = "export * from " + outfile + ";\n";
   }
   if (subpath.hasDefaultExport) {
-    code += `export { default } from ${outfile};\n`;
+    code += "export { default } from " + outfile + ";\n";
   }
   return code;
 }

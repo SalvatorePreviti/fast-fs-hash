@@ -78,10 +78,10 @@ describe("Real Vite build lifecycle", () => {
     expect(pb.watchMode).toBe(false);
 
     // resolveId + load fired during the build — bundle exists
-    const cacheFile = path.join(CACHE_DIR, "simple-pkg.fuse");
+    const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
     expect(existsSync(cacheFile)).toBe(true);
 
-    const content = pb.packages[0].bundleResult?.code ?? "";
+    const content = pb.packages[0].bundleResult?.loadResult.code ?? "";
     expect(content).toContain("add");
     expect(content).toContain("greet");
 
@@ -119,7 +119,7 @@ describe("Real Vite build lifecycle", () => {
       build: { write: false, rollupOptions: { input: ENTRY_FILE } },
     });
 
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(true);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(true);
   }, 30_000);
 
   it("config hook strips record-style aliases", async () => {
@@ -137,7 +137,7 @@ describe("Real Vite build lifecycle", () => {
       build: { write: false, rollupOptions: { input: ENTRY_FILE } },
     });
 
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(true);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(true);
   }, 30_000);
 
   it("produces sourcemap by default", async () => {
@@ -154,10 +154,10 @@ describe("Real Vite build lifecycle", () => {
       build: { write: false, rollupOptions: { input: ENTRY_FILE } },
     });
 
-    const cacheFile = path.join(CACHE_DIR, "simple-pkg.fuse");
+    const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
     expect(existsSync(cacheFile)).toBe(true);
 
-    const rawMap = pb.packages[0].bundleResult?.map;
+    const rawMap = pb.packages[0].bundleResult?.loadResult.map;
     expect(rawMap).toBeTruthy();
     const map = typeof rawMap === "string" ? JSON.parse(rawMap) : rawMap;
     expect(map.version).toBe(3);
@@ -178,9 +178,9 @@ describe("Real Vite build lifecycle", () => {
       build: { write: false, rollupOptions: { input: ENTRY_FILE } },
     });
 
-    const cacheFile = path.join(CACHE_DIR, "simple-pkg.fuse");
+    const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
     expect(existsSync(cacheFile)).toBe(true);
-    expect(pb.packages[0].bundleResult?.map).toBeFalsy();
+    expect(pb.packages[0].bundleResult?.loadResult.map).toBeFalsy();
   }, 30_000);
 
   it("disabled plugin does not interfere with build", async () => {
@@ -202,7 +202,7 @@ describe("Real Vite build lifecycle", () => {
       build: { write: false, rollupOptions: { input: ENTRY_FILE } },
     });
 
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(false);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(false);
   }, 30_000);
 
   it("inherits mode from real Vite build config", async () => {
@@ -221,7 +221,7 @@ describe("Real Vite build lifecycle", () => {
     });
 
     expect(pb.resolvedConfig?.mode).toBe("production");
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(true);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(true);
   }, 30_000);
 });
 

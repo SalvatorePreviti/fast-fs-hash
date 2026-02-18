@@ -1,5 +1,5 @@
 import type { Logger, ResolvedConfig } from "vite";
-import type { FuseEvent } from "./events";
+import type { FuseEvent } from "../events";
 
 export const LOG_PREFIX = "[fuse]";
 
@@ -13,7 +13,7 @@ export const LOG_PREFIX = "[fuse]";
 export type FuseLogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
 /** Numeric precedence for level comparison. Higher = more restrictive. */
-const _levelValues = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 } as const;
+const LEVEL_VALUES = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 } as const;
 
 /**
  * Logger that dispatches to either Vite's logger (after config resolution)
@@ -63,7 +63,7 @@ export class FuseLogHandler {
       return;
     }
     const effectiveLogLevel = this.logLevel;
-    if (_levelValues[effectiveLogLevel] > _levelValues[level]) {
+    if (LEVEL_VALUES[effectiveLogLevel] > LEVEL_VALUES[level]) {
       return;
     }
     const text = `${LOG_PREFIX} ${event}`;
@@ -88,6 +88,7 @@ export class FuseLogHandler {
    * Never auto-enables `"debug"` — if Vite is set to a low log level
    * the plugin adopts `"info"` at most. Set `logLevel = "debug"` explicitly
    * to enable debug output.
+   * @internal
    */
   public attachViteConfig(cfg: ResolvedConfig): void {
     this._viteLogger = cfg.logger;

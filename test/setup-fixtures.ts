@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 
 /** Bump to force fixture regeneration when structure changes. */
-const FIXTURE_VERSION = "13";
+const FIXTURE_VERSION = "15";
 
 export const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures");
 export const SIMPLE_PKG_DIR = path.join(FIXTURES_DIR, "simple-pkg");
@@ -22,6 +22,7 @@ export const CHUNKY_PKG_DIR = path.join(FIXTURES_DIR, "chunky-pkg");
 export const CHUNKY_MODULE_COUNT = 2000;
 export const CJS_PKG_A_DIR = path.join(FIXTURES_DIR, "cjs-pkg-a");
 export const CJS_PKG_B_DIR = path.join(FIXTURES_DIR, "cjs-pkg-b");
+export const CJS_SUBPATH_DIR = path.join(FIXTURES_DIR, "cjs-subpath-pkg");
 
 /** Path to the pre-built chunky-pkg bundle for benchmark comparison. */
 export const CHUNKY_PKG_BUNDLE = path.join(FIXTURES_DIR, "chunky-pkg-bundle", "chunky-pkg.mjs");
@@ -34,6 +35,12 @@ export const BENCH_BUNDLE_DIR = path.join(FIXTURES_DIR, "bench-bundle");
 
 /** Number of test files generated for the multi-file benchmark. */
 export const BENCH_TEST_FILE_COUNT = 100;
+
+/** Directory containing benchmark vitest test files that import the raw 2000-module source (no plugin). */
+export const BENCH_VITEST_RAW_DIR = path.join(FIXTURES_DIR, "bench-vitest-raw");
+
+/** Directory containing benchmark vitest test files that import chunky-pkg by name (plugin resolves). */
+export const BENCH_VITEST_PLUGIN_DIR = path.join(FIXTURES_DIR, "bench-vitest-plugin");
 
 function fixturesAreValid(): boolean {
   const versionFile = path.join(FIXTURES_DIR, ".version");
@@ -341,6 +348,66 @@ module.exports = { multiply, dirnameExists, resolveFromDir };
   );
 }
 
+/**
+ * Generates a CJS fixture package with an exports field containing subpaths.
+ * Used to verify that CJS packages with conditional exports are handled correctly.
+ */
+function generateCjsSubpathFixture(): void {
+  const dir = CJS_SUBPATH_DIR;
+  mkdirSync(dir, { recursive: true });
+
+  writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify(
+      {
+        name: "cjs-subpath-pkg",
+        version: "1.0.0",
+        main: "./index.cjs",
+        exports: {
+          ".": { require: "./index.cjs", default: "./index.cjs" },
+          "./math": { require: "./math.cjs", default: "./math.cjs" },
+          "./strings": { require: "./strings.cjs", default: "./strings.cjs" },
+        },
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+
+  writeFileSync(
+    path.join(dir, "index.cjs"),
+    `const { add, multiply } = require("./math.cjs");
+const { capitalize, lowercase } = require("./strings.cjs");
+
+const VERSION = "2.0.0";
+
+module.exports = { add, multiply, capitalize, lowercase, VERSION };
+`,
+    "utf8"
+  );
+
+  writeFileSync(
+    path.join(dir, "math.cjs"),
+    `function add(a, b) { return a + b; }
+function multiply(a, b) { return a * b; }
+
+module.exports = { add, multiply };
+`,
+    "utf8"
+  );
+
+  writeFileSync(
+    path.join(dir, "strings.cjs"),
+    `function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+function lowercase(s) { return s.toLowerCase(); }
+
+module.exports = { capitalize, lowercase };
+`,
+    "utf8"
+  );
+}
+
 /** Computes unique dependency indices for module `i` using a fan-out pattern (÷2, ÷3, ÷5). */
 function computeModuleDeps(i: number): number[] {
   const deps: number[] = [];
@@ -478,6 +545,43 @@ async function buildChunkyPkgBundle(): Promise<void> {
   });
 }
 
+/**
+ * Generates N vitest test files for real vitest-run benchmarks.
+ *
+ * - `bench-vitest-raw/`:   imports from the raw 2000-module source by relative path (no plugin).
+ * - `bench-vitest-plugin/`: imports `chunky-pkg` by name (plugin resolves it at test time).
+ *
+ * Each file contains a single `test()` call with a trivial assertion so vitest
+ * treats it as a real test.  With `isolate: true` (the default) each file runs
+ * in its own worker, producing the same per-file cold-start cost as a real project.
+ */
+function generateBenchVitestFiles(): void {
+  mkdirSync(BENCH_VITEST_RAW_DIR, { recursive: true });
+  mkdirSync(BENCH_VITEST_PLUGIN_DIR, { recursive: true });
+
+  const rawEntry = path.join(CHUNKY_PKG_DIR, "src", "index.js");
+  const rawRelative = path.relative(BENCH_VITEST_RAW_DIR, rawEntry);
+
+  for (let i = 0, len = BENCH_TEST_FILE_COUNT; i < len; ++i) {
+    const modIdx = i % CHUNKY_MODULE_COUNT;
+    const importNames = `compute_${modIdx}, DATA_${modIdx}`;
+
+    // bench-vitest-raw: imports from the raw 2000-module source
+    writeFileSync(
+      path.join(BENCH_VITEST_RAW_DIR, `test_${i}.test.mjs`),
+      `import { test, expect } from "vitest";\nimport { ${importNames} } from ${JSON.stringify(`./${rawRelative}`)};\ntest("chunky-pkg raw ${i}", () => { expect(compute_${modIdx}(${i})).toBeDefined(); expect(DATA_${modIdx}).toBeDefined(); });\n`,
+      "utf8"
+    );
+
+    // bench-vitest-plugin: imports chunky-pkg by name (plugin resolves)
+    writeFileSync(
+      path.join(BENCH_VITEST_PLUGIN_DIR, `test_${i}.test.mjs`),
+      `import { test, expect } from "vitest";\nimport { ${importNames} } from "chunky-pkg";\ntest("chunky-pkg fused ${i}", () => { expect(compute_${modIdx}(${i})).toBeDefined(); expect(DATA_${modIdx}).toBeDefined(); });\n`,
+      "utf8"
+    );
+  }
+}
+
 export async function setup(): Promise<void> {
   if (fixturesAreValid()) {
     return;
@@ -485,8 +589,10 @@ export async function setup(): Promise<void> {
   rmSync(FIXTURES_DIR, { recursive: true, force: true });
   generateSimplePkg();
   generateCjsFixtures();
+  generateCjsSubpathFixture();
   generateChunkyPkg();
   await buildChunkyPkgBundle();
   generateBenchTestFiles();
+  generateBenchVitestFiles();
   writeFileSync(path.join(FIXTURES_DIR, ".version"), FIXTURE_VERSION, "utf8");
 }

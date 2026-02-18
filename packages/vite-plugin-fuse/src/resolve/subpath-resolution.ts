@@ -3,16 +3,14 @@
  * pattern matching in `package.json` `exports` fields.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { eventTypes } from "./events";
-import type { FusedPackage } from "./fused-package";
-import type { FusedPackageSubpaths } from "./fused-package-subpaths";
-import { resolveExportTarget } from "./subpath-exports";
-import type { SubpathExportInfo } from "./types";
-
-/** @internal Null-byte prefix for all virtual module IDs emitted by vite-fuse. */
-const _VIRTUAL_PREFIX = "\0vite-fuse:";
+import type { FusedPackage } from "../core/FusedPackage";
+import { FusedPackageSubpaths } from "../core/FusedPackageSubpaths";
+import { eventTypes } from "../events";
+import type { SubpathExportInfo } from "../types";
+import { VIRTUAL_PREFIX } from "../utils/utils";
+import { findNearestPackageJson, hasTreeShake, resolveExportTarget } from "./subpath-exports";
 
 /** Creates a SubpathExportInfo, pushes it into subpaths, and registers it in subpathMap for all specifiers. Returns the next index. */
 export function registerSubpath(
@@ -24,30 +22,28 @@ export function registerSubpath(
   subpaths: SubpathExportInfo[],
   subpathMap: Map<string, SubpathExportInfo>
 ): number {
-  const specifier = `${name}/${subpathSuffix}`;
+  const specifier = name + "/" + subpathSuffix;
   const info: SubpathExportInfo = {
     specifier,
-    virtualId: `${_VIRTUAL_PREFIX}${specifier}`,
+    virtualId: VIRTUAL_PREFIX + specifier,
     entryPoint: resolvedEntry,
-    namespaceKey: `__vf$${index}`,
+    namespaceKey: "__vf$" + index,
     exportNames: [],
     hasDefaultExport: false,
     liveBindingExports: [],
   };
   subpaths.push(info);
   for (let j = 0, slen = specifiers.length; j < slen; ++j) {
-    subpathMap.set(`${specifiers[j]}/${subpathSuffix}`, info);
+    subpathMap.set(specifiers[j] + "/" + subpathSuffix, info);
   }
   return index + 1;
 }
-
-// ── Wildcard subpath resolution ─────────────────────────────────────────────
 
 /**
  * Resolves a single filesystem entry against a wildcard target suffix.
  * Returns the matched wildcard value and resolved path, or `null`.
  */
-function _matchWildcardEntry(
+function matchWildcardEntry(
   name: string,
   targetAfter: string,
   scanDir: string
@@ -127,15 +123,13 @@ export function resolveWildcardPattern(
 
   const results: { subpathSuffix: string; resolvedEntry: string }[] = [];
   for (let d = 0, dlen = entries.length; d < dlen; ++d) {
-    const match = _matchWildcardEntry(entries[d], targetAfter, scanDir);
+    const match = matchWildcardEntry(entries[d], targetAfter, scanDir);
     if (match && match.path !== entryPoint) {
       results.push({ subpathSuffix: keyPrefix + match.wildcard + keySuffix, resolvedEntry: match.path });
     }
   }
   return results.length > 0 ? results : null;
 }
-
-// ── Exports field parsing ───────────────────────────────────────────────
 
 /**
  * Populates a {@link FusedPackageSubpaths} with only the main entry proxy.
@@ -144,7 +138,7 @@ export function resolveWildcardPattern(
 export function populateMainEntryOnly(pkg: FusedPackage, si: FusedPackageSubpaths, entryPoint: string): void {
   const info: SubpathExportInfo = {
     specifier: pkg.name,
-    virtualId: `${_VIRTUAL_PREFIX}${pkg.name}`,
+    virtualId: VIRTUAL_PREFIX + pkg.name,
     entryPoint,
     namespaceKey: "",
     exportNames: [],
@@ -183,7 +177,7 @@ export function parseExportsField(
   // Create the main entry subpath info.
   const mainSubpath: SubpathExportInfo = {
     specifier: name,
-    virtualId: `${_VIRTUAL_PREFIX}${name}`,
+    virtualId: VIRTUAL_PREFIX + name,
     entryPoint,
     namespaceKey: "",
     exportNames: [],
@@ -242,4 +236,57 @@ export function parseExportsField(
 
   si.subpaths = subpaths;
   si.subpathMap = subpathMap;
+}
+
+/**
+ * Discovers and wires up subpath exports for a package.
+ * Sets `pkg.subpathInfo` when subpaths are configured.
+ * @internal
+ */
+export function resolveSubpathsCore(pkg: FusedPackage): void {
+  const subpathsCfg = pkg.config.subpaths;
+  if (subpathsCfg !== true && !(Array.isArray(subpathsCfg) && subpathsCfg.length > 0)) {
+    return;
+  }
+
+  const entryPoint = pkg.resolvedEntryPoint;
+
+  // Skip subpath bundling when tree-shaking is explicitly enabled.
+  if (hasTreeShake(pkg.config.viteOptions) || hasTreeShake(pkg.owner.options.viteOptions)) {
+    return;
+  }
+
+  const subpathFilter = Array.isArray(subpathsCfg) ? new Set(subpathsCfg) : null;
+  const si = new FusedPackageSubpaths(pkg, subpathFilter);
+  pkg.subpathInfo = si;
+
+  // When subpaths is true but subpathsPackageExports is not enabled,
+  // only set up the main entry proxy without reading the exports field.
+  if (subpathsCfg === true && !pkg.config.subpathsPackageExports) {
+    populateMainEntryOnly(pkg, si, entryPoint);
+    return;
+  }
+
+  const pkgJsonPath = findNearestPackageJson(entryPoint);
+  if (!pkgJsonPath) {
+    populateMainEntryOnly(pkg, si, entryPoint);
+    return;
+  }
+
+  let pkgJson: Record<string, unknown>;
+  try {
+    pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+  } catch (err) {
+    pkg.emit(new eventTypes.PackageJsonParseFailedEvent(pkg.owner, pkg, pkgJsonPath, err));
+    populateMainEntryOnly(pkg, si, entryPoint);
+    return;
+  }
+
+  const exportsField = pkgJson.exports;
+  if (!exportsField || typeof exportsField !== "object" || Array.isArray(exportsField)) {
+    populateMainEntryOnly(pkg, si, entryPoint);
+    return;
+  }
+
+  parseExportsField(pkg, si, exportsField as Record<string, unknown>, entryPoint, path.dirname(pkgJsonPath));
 }

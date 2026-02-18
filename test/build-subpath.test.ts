@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { assertDefined, createPlugin, simplePkg, TEST_ROOT } from "./helpers";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import { assertDefined, cjsSubpathPkg, createPlugin, simplePkg, TEST_ROOT } from "./helpers";
+import { CJS_SUBPATH_DIR, SIMPLE_PKG_DIR } from "./setup-fixtures";
 
 const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-subpath");
 
@@ -494,4 +494,166 @@ describe("Packages without exports field", () => {
     const sub = await plugin.resolveImport("no-exports-pkg/something");
     expect(main).toBe(sub);
   }, 30_000);
+});
+
+const CJS_CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-cjs-subpath");
+
+describe("CJS subpath exports", () => {
+  beforeAll(() => {
+    rmSync(CJS_CACHE_DIR, { recursive: true, force: true });
+    expect(existsSync(path.join(CJS_SUBPATH_DIR, "index.cjs"))).toBe(true);
+    expect(existsSync(path.join(CJS_SUBPATH_DIR, "math.cjs"))).toBe(true);
+    expect(existsSync(path.join(CJS_SUBPATH_DIR, "strings.cjs"))).toBe(true);
+  });
+
+  beforeEach(() => {
+    rmSync(CJS_CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("discovers subpath exports from CJS package with exports field", () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    const pkg = plugin.instance.packages[0];
+    expect(pkg).toBeDefined();
+    expect(pkg.subpathInfo?.subpaths.length).toBeGreaterThan(1);
+
+    const specifiers = pkg.subpathInfo?.subpaths.map((s) => s.specifier);
+    expect(specifiers).toContain("cjs-subpath-pkg/math");
+    expect(specifiers).toContain("cjs-subpath-pkg/strings");
+  });
+
+  it("resolves CJS subpath imports to virtual proxy IDs", async () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    const main = assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
+    const math = assertDefined(await plugin.resolveImport("cjs-subpath-pkg/math"));
+    const strings = assertDefined(await plugin.resolveImport("cjs-subpath-pkg/strings"));
+
+    expect(main).toBe("\0vite-fuse:cjs-subpath-pkg");
+    expect(math).toBe("\0vite-fuse:cjs-subpath-pkg/math");
+    expect(strings).toBe("\0vite-fuse:cjs-subpath-pkg/strings");
+  }, 30_000);
+
+  it("builds CJS package and produces valid bundle code", async () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
+    const code = plugin.getCode();
+
+    // Bundle should contain the actual function implementations
+    expect(code).toContain("add");
+    expect(code).toContain("multiply");
+    expect(code).toContain("capitalize");
+    expect(code).toContain("lowercase");
+  }, 30_000);
+
+  it("loadBundle returns proxy code for CJS subpath IDs", async () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
+    const outfile = plugin.getOutFile();
+
+    // CJS subpath proxies re-export __require (the CJS module wrapper)
+    const mathResult = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
+    expect(mathResult.code).toContain(outfile);
+    expect(mathResult.code).toContain("__require");
+
+    const strResult = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/strings"));
+    expect(strResult.code).toContain(outfile);
+    expect(strResult.code).toContain("__require");
+  }, 30_000);
+
+  it("CJS subpath proxy produces valid ESM re-export code", async () => {
+    const plugin = createPlugin({
+      outDir: CJS_CACHE_DIR,
+      writeOutFiles: true,
+      packages: [cjsSubpathPkg()],
+    });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
+    const mathProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
+
+    // CJS subpath proxy re-exports __require from the main bundle
+    expect(mathProxy.code).toMatch(/^export\s*\{/);
+    expect(mathProxy.code).toContain("__require");
+    expect(mathProxy.code).toContain(plugin.getOutFile());
+
+    // The main bundle itself should contain the CJS function implementations
+    const bundleCode = plugin.getCode();
+    expect(bundleCode).toContain("add");
+    expect(bundleCode).toContain("multiply");
+  }, 30_000);
+
+  it("CJS main entry bundle contains expected code", async () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
+
+    // The bundle itself should contain the CJS implementations
+    const code = plugin.getCode();
+    expect(code).toContain("add");
+    expect(code).toContain("multiply");
+    expect(code).toContain("capitalize");
+    expect(code).toContain("lowercase");
+    expect(code).toContain("VERSION");
+  }, 30_000);
+
+  it("unknown CJS subpath falls back to main virtual proxy", async () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    const main = assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
+    const unknown = await plugin.resolveImport("cjs-subpath-pkg/nonexistent");
+
+    expect(unknown).toBe(main);
+    expect(main).toBe("\0vite-fuse:cjs-subpath-pkg");
+  }, 30_000);
+
+  it("CJS subpath metadata is restored from cache on second run", async () => {
+    // First run: build and cache
+    const plugin1 = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin1.init(TEST_ROOT);
+
+    await plugin1.resolveImport("cjs-subpath-pkg");
+    const pkg1 = plugin1.instance.packages[0];
+    const mathSub1 = assertDefined(pkg1.subpathInfo?.subpathMap.get("cjs-subpath-pkg/math"));
+    expect(mathSub1.exportNames.length).toBeGreaterThan(0);
+
+    const firstExports = [...mathSub1.exportNames];
+    const firstDefault = mathSub1.hasDefaultExport;
+    plugin1.dispose();
+
+    // Second run: should hit cache and restore subpath metadata
+    const plugin2 = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin2.init(TEST_ROOT);
+
+    await plugin2.resolveImport("cjs-subpath-pkg");
+    const pkg2 = plugin2.instance.packages[0];
+    const mathSub2 = assertDefined(pkg2.subpathInfo?.subpathMap.get("cjs-subpath-pkg/math"));
+
+    expect(mathSub2.exportNames).toEqual(firstExports);
+    expect(mathSub2.hasDefaultExport).toBe(firstDefault);
+
+    const proxyResult = assertDefined(await plugin2.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
+    expect(proxyResult.code).toContain("__require");
+    plugin2.dispose();
+  }, 60_000);
+
+  it("CJS package with conditional require/default exports uses require target", () => {
+    const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+    plugin.init(TEST_ROOT);
+
+    const pkg = plugin.instance.packages[0];
+    // The exports field uses { require: "./math.cjs", default: "./math.cjs" }
+    // resolveExportTarget should pick up the require or default target
+    const mathSub = pkg.subpathInfo?.subpathMap.get("cjs-subpath-pkg/math");
+    expect(mathSub).toBeDefined();
+    expect(mathSub?.entryPoint).toContain("math.cjs");
+  });
 });

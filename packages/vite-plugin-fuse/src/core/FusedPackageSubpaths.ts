@@ -1,8 +1,8 @@
 import type { Plugin, Rollup } from "vite";
-import { eventTypes } from "./events";
-import type { FusedPackage } from "./fused-package";
-import type { SubpathExportInfo } from "./types";
-import { _isIdentifier } from "./utils";
+import { eventTypes } from "../events";
+import type { LoadBundleResult, SubpathExportInfo } from "../types";
+import { isIdentifier } from "../utils/utils";
+import type { FusedPackage } from "./FusedPackage";
 
 /**
  * Manages subpath export state and the Rollup bundling plugin for a package.
@@ -25,10 +25,14 @@ export class FusedPackageSubpaths {
   /** The bundled package this instance operates on. */
   public readonly pkg: FusedPackage;
 
-  /** Resolved subpath exports, including the main entry (populated during package resolution). */
+  /**
+   * Resolved subpath exports, including the main entry (populated during package resolution).
+   */
   public subpaths: SubpathExportInfo[] = [];
 
-  /** Map from subpath import specifier → SubpathExportInfo. */
+  /**
+   * Map from subpath import specifier → SubpathExportInfo.
+   */
   public subpathMap: Map<string, SubpathExportInfo> = new Map();
 
   /**
@@ -42,9 +46,11 @@ export class FusedPackageSubpaths {
    * Avoids re-generating and re-allocating objects on every `loadBundle()` call.
    * Cleared whenever a watch-mode rebuild completes.
    */
-  public proxyCache: Map<string, { code: string }> = new Map();
+  public proxyCache: Map<string, LoadBundleResult> = new Map();
 
-  /** The Vite/Rollup `Plugin` object whose hooks delegate to this instance. */
+  /**
+   * The Vite/Rollup `Plugin` object whose hooks delegate to this instance.
+   */
   public readonly plugin: Plugin;
 
   public constructor(pkg: FusedPackage, subpathFilter: ReadonlySet<string> | null) {
@@ -99,7 +105,7 @@ export class FusedPackageSubpaths {
     if (suffix.length === 0) {
       return undefined;
     }
-    return { code: `${code}\n${suffix}`, map: null };
+    return { code: code + "\n" + suffix, map: null };
   }
 
   /** BuildEnd hook: collects authoritative export metadata for all subpaths and the main entry. */
@@ -125,22 +131,20 @@ export class FusedPackageSubpaths {
     if (len <= 1) {
       return;
     }
-    const promises: Promise<void>[] = [];
+    const promises = new Array<Promise<void>>(len - 1);
     for (let i = 1; i < len; ++i) {
       const sub = subpaths[i];
-      promises.push(
-        ctx.load({ id: sub.entryPoint }).then(
-          (loaded) => {
-            const exports = loaded.exports;
-            if (exports) {
-              sub.liveBindingExports =
-                loaded.hasDefaultExport && !exports.includes("default") ? exports.concat("default") : exports.slice();
-            }
-          },
-          (err) => {
-            this.pkg.emit(new eventTypes.SubpathPreloadFailedEvent(this.pkg.owner, this.pkg, sub.specifier, err));
+      promises[i - 1] = ctx.load({ id: sub.entryPoint }).then(
+        (loaded) => {
+          const exports = loaded.exports;
+          if (exports) {
+            sub.liveBindingExports =
+              loaded.hasDefaultExport && !exports.includes("default") ? exports.concat("default") : exports.slice();
           }
-        )
+        },
+        (err) => {
+          this.pkg.emit(new eventTypes.SubpathPreloadFailedEvent(this.pkg.owner, this.pkg, sub.specifier, err));
+        }
       );
     }
     await Promise.all(promises);
@@ -149,28 +153,31 @@ export class FusedPackageSubpaths {
   /** Builds re-export suffix lines for a single subpath entry point. Returns concatenated lines. */
   protected buildReexportLines(sub: SubpathExportInfo): string {
     const entryRef = JSON.stringify(sub.entryPoint);
+    const nsKey = sub.namespaceKey;
     let result = "";
 
     let liveNamedExports = "";
     let hasLiveDefault = false;
-    for (const n of sub.liveBindingExports) {
+    const bindings = sub.liveBindingExports;
+    for (let i = 0, len = bindings.length; i < len; ++i) {
+      const n = bindings[i];
       if (n === "default") {
         hasLiveDefault = true;
-      } else if (_isIdentifier(n)) {
+      } else if (isIdentifier(n)) {
         if (liveNamedExports.length > 0) {
           liveNamedExports += ", ";
         }
-        liveNamedExports += `${n} as ${sub.namespaceKey}$${n}`;
+        liveNamedExports += n + " as " + nsKey + "$" + n;
       }
     }
 
     if (liveNamedExports.length > 0) {
-      result += `export { ${liveNamedExports} } from ${entryRef};\n`;
+      result += "export { " + liveNamedExports + " } from " + entryRef + ";\n";
     }
     if (hasLiveDefault) {
-      result += `export { default as ${sub.namespaceKey}$default } from ${entryRef};\n`;
+      result += "export { default as " + nsKey + "$default } from " + entryRef + ";\n";
     }
-    result += `export * as ${sub.namespaceKey} from ${entryRef};\n`;
+    result += "export * as " + nsKey + " from " + entryRef + ";\n";
 
     return result;
   }
@@ -184,7 +191,7 @@ export class FusedPackageSubpaths {
       const info = ctx.getModuleInfo(moduleId);
       if (info) {
         return {
-          exportNames: info.exports ? [...info.exports] : [],
+          exportNames: info.exports ? info.exports.slice() : [],
           hasDefaultExport: info.hasDefaultExport ?? false,
         };
       }

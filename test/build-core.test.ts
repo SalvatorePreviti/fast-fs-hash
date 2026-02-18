@@ -72,7 +72,7 @@ describe("Building packages", () => {
     expect(existsSync(plugin.getCacheFile())).toBe(true);
     // Sourcemap is now embedded in the .fuse binary cache file
     const pkg = plugin.instance.packages[0];
-    expect(pkg.bundleResult?.map).toBeTruthy();
+    expect(pkg.bundleResult?.loadResult.map).toBeTruthy();
   }, 30_000);
 
   it("resolves subpath imports to virtual proxy or main proxy for unknown subpaths", async () => {
@@ -98,7 +98,7 @@ describe("Building packages", () => {
     plugin.init(TEST_ROOT);
 
     expect(await plugin.resolveImport("simple-pkg")).toBeNull();
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(false);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(false);
   }, 30_000);
 
   it("concurrent resolveId calls share the same build promise", async () => {
@@ -255,8 +255,8 @@ describe("cache: false (in-memory builds)", () => {
     // Bundle result should be available in memory
     const pkg = plugin.instance.packages[0];
     expect(pkg.bundleResult).not.toBeNull();
-    expect(pkg.bundleResult?.code).toContain("add");
-    expect(pkg.bundleResult?.code).toContain("greet");
+    expect(pkg.bundleResult?.loadResult.code).toContain("add");
+    expect(pkg.bundleResult?.loadResult.code).toContain("greet");
     expect(pkg.bundleResult?.bundleSize).toBeGreaterThan(0);
     expect(pkg.bundleResult?.moduleCount).toBeGreaterThan(0);
     expect(pkg.buildTime).toBeGreaterThan(0);
@@ -317,7 +317,7 @@ describe("Custom outDir", () => {
     expect(cacheFile).toContain("vite-fuse-custom");
     expect(existsSync(cacheFile)).toBe(true);
     // Default cache should not exist
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(false);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(false);
   }, 30_000);
 });
 

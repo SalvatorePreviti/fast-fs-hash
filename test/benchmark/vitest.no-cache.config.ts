@@ -1,0 +1,32 @@
+/**
+ * Vitest config for benchmark: plugin with cache disabled.
+ * The fuse plugin bundles chunky-pkg on every run (no disk cache).
+ * Each test file runs in an isolated worker (`isolate: true`, the default).
+ */
+
+import path from "node:path";
+import { ViteFuse } from "vite-plugin-fuse";
+import { defineConfig } from "vitest/config";
+import { CHUNKY_PKG_DIR } from "../setup-fixtures";
+
+export default defineConfig({
+  plugins: [
+    new ViteFuse({
+      packages: [
+        {
+          name: "chunky-pkg",
+          subpaths: false,
+          entryPoint: path.join(CHUNKY_PKG_DIR, "src", "index.js"),
+        },
+      ],
+      cache: false,
+    }).plugin,
+  ],
+  test: {
+    include: ["test/fixtures/bench-vitest-plugin/**/*.test.mjs"],
+    isolate: true,
+    watch: false,
+    reporters: ["default"],
+    globalSetup: ["test/setup-fixtures.ts"],
+  },
+});

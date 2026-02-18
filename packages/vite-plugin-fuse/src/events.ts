@@ -1,6 +1,7 @@
-import type { FusedPackage } from "./fused-package";
-import { _errorMessage, formatBytes } from "./utils";
-import type { ViteFuse } from "./vite-fuse";
+import type { FusedPackage } from "./core/FusedPackage";
+import type { ViteFuse } from "./core/ViteFuse";
+import { formatBytes } from "./utils/fs-utils";
+import { errorMessage } from "./utils/utils";
 
 /** Discriminated union of all event types for type-safe `switch(event.key)`. Derived automatically from {@link eventTypes}. */
 export type FuseEventUnion = InstanceType<(typeof eventTypes)[keyof typeof eventTypes]>;
@@ -179,7 +180,7 @@ class CallbackErrorEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `${this.callbackName} callback threw for ${this.pkg.name}: ${_errorMessage(this.error)}`;
+    return `${this.callbackName} callback threw for ${this.pkg.name}: ${errorMessage(this.error)}`;
   }
 }
 
@@ -196,7 +197,7 @@ class SubpathDiscoveryFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Subpath export discovery failed for ${this.pkg.name}: ${_errorMessage(this.error)}. Subpath bundling disabled for this package.`;
+    return `Subpath export discovery failed for ${this.pkg.name}: ${errorMessage(this.error)}. Subpath bundling disabled for this package.`;
   }
 }
 
@@ -214,7 +215,7 @@ class PackageJsonParseFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Failed to parse ${this.filePath} for ${this.pkg.name}: ${_errorMessage(this.error)}. Using main entry only.`;
+    return `Failed to parse ${this.filePath} for ${this.pkg.name}: ${errorMessage(this.error)}. Using main entry only.`;
   }
 }
 
@@ -304,7 +305,7 @@ class CacheWriteFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Failed to write cache metadata for ${this.pkg.name} to ${this.filePath}: ${_errorMessage(this.error)}`;
+    return `Failed to write cache metadata for ${this.pkg.name} to ${this.filePath}: ${errorMessage(this.error)}`;
   }
 }
 
@@ -321,7 +322,7 @@ class CacheLoadFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Failed to load cached subpath metadata for ${this.pkg.name}: ${_errorMessage(this.error)}`;
+    return `Failed to load cached subpath metadata for ${this.pkg.name}: ${errorMessage(this.error)}`;
   }
 }
 
@@ -339,7 +340,7 @@ class ExportsFieldParseFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Failed to parse exports field entry "${this.entryKey}" for ${this.pkg.name}: ${_errorMessage(this.error)}`;
+    return `Failed to parse exports field entry "${this.entryKey}" for ${this.pkg.name}: ${errorMessage(this.error)}`;
   }
 }
 
@@ -357,7 +358,7 @@ class SubpathPreloadFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Failed to preload exports for subpath ${this.specifier}: ${_errorMessage(this.error)}. Using namespace destructuring fallback.`;
+    return `Failed to preload exports for subpath ${this.specifier}: ${errorMessage(this.error)}. Using namespace destructuring fallback.`;
   }
 }
 
@@ -375,7 +376,7 @@ class ExportMetadataFailedEvent implements FusePackageEvent {
     return this.pkg.name;
   }
   public toString(): string {
-    return `Failed to collect export metadata for module ${this.moduleId}: ${_errorMessage(this.error)}`;
+    return `Failed to collect export metadata for module ${this.moduleId}: ${errorMessage(this.error)}`;
   }
 }
 

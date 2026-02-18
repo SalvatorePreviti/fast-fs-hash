@@ -1,7 +1,7 @@
 /**
  * Builds README.md files.
  *
- * 1. Extracts the ViteFuseOptions and FusePackageConfig interfaces from configuration-types.ts
+ * 1. Extracts the ViteFuseOptions and FusePackageConfig interfaces from types.ts
  *    and writes them as TypeScript code blocks into README.md between
  *    <!-- API:START --> / <!-- API:END -->.
  * 2. Copies everything before <!-- PACKAGE:END --> to the package README.md.
@@ -15,7 +15,7 @@ import prettier from "prettier";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
 
-const TYPES_FILE = resolve(rootDir, "packages/vite-plugin-fuse/src/configuration-types.ts");
+const TYPES_FILE = resolve(rootDir, "packages/vite-plugin-fuse/src/types.ts");
 const ROOT_README = resolve(rootDir, "README.md");
 const PKG_README = resolve(rootDir, "packages/vite-plugin-fuse/README.md");
 
@@ -51,7 +51,7 @@ function extractInterface(source, name) {
   const declPattern = new RegExp(`export\\s+interface\\s+${name}\\s*\\{`);
   const declMatch = source.match(declPattern);
   if (!declMatch) {
-    throw new Error(`Interface "${name}" not found in configuration-types.ts`);
+    throw new Error(`Interface "${name}" not found in types.ts`);
   }
 
   // Walk backwards from the declaration to find the immediately preceding JSDoc
@@ -80,7 +80,7 @@ function extractInterface(source, name) {
   return source.slice(start, i + 1).trim();
 }
 
-// ── Step 1: Extract interfaces from configuration-types.ts ───────────────
+// ── Step 1: Extract interfaces from types.ts ───────────────
 
 const source = readFileSync(TYPES_FILE, "utf8");
 

@@ -89,7 +89,7 @@ async function generateTypeDeclarations() {
       resolve(distDir, "cjs.d.cts"),
       cjsContent
         .replaceAll('"./plugin"', '"./index"')
-        .replaceAll('"./vite-fuse"', '"./index"')
+        .replaceAll('"./core/ViteFuse"', '"./index"')
         .replaceAll('"./types"', '"./index"')
     );
   } finally {

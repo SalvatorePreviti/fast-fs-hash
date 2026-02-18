@@ -24,6 +24,7 @@
         "noUnusedVariables": "error"
       },
       "style": {
+        "useTemplate": "off",
         "useCollapsedElseIf": "error",
         "useBlockStatements": "error",
         "useConsistentMemberAccessibility": {
