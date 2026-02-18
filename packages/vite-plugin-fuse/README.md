@@ -343,6 +343,22 @@ export interface ViteFuseOptions {
   cachePrefix?: string | undefined;
 
   /**
+   * Write the `.mjs` (and `.mjs.map`) module files to disk alongside the
+   * binary `.fuse` cache file.
+   *
+   * When `false` (default), only the `.fuse` binary is written; the
+   * `.mjs` outFile path is virtual and served entirely through Vite's
+   * plugin hooks (`resolveId` → `load`). This is faster and produces
+   * fewer disk writes.
+   *
+   * Enable this when external tooling, dynamic `import()`, or `require()`
+   * needs to read the bundle file directly outside of Vite's pipeline.
+   *
+   * @default false
+   */
+  writeOutFiles?: boolean | undefined;
+
+  /**
    * Eagerly build all packages at initialization instead of lazily on first import.
    *
    * When `true`, a background prebuild of every package starts immediately

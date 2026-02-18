@@ -1,58 +1,16 @@
-import {
-  closeSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { version as VITE_VERSION } from "vite";
 import { version as PACKAGE_VERSION } from "../package.json";
 import { _envTruthy, _isProcessAlive } from "./env";
 import { eventTypes } from "./events";
+import { readFuseFile, readFuseMetadata, writeFuseFile } from "./fuse-format";
 import type { FusedPackage } from "./fused-package";
 import { _encodeMtime } from "./serialize";
 import type { BuildPackageOptions } from "./types";
 import { _noop } from "./utils";
 import type { ViteFuse } from "./vite-fuse";
-
-// ── Binary format ───────────────────────────────────────────────────────────
-
-/**
- * Binary `.fuse` cache file layout:
- *
- * ```
- * ┌────────────────────────────────────┐
- * │ Header (32 bytes, fixed)           │
- * │  [0..3]   Magic  0x45535546 "FUSE" │
- * │  [4..7]   Metadata length (u32 LE) │
- * │  [8..11]  Code length     (u32 LE) │
- * │  [12..15] Map length      (u32 LE) │
- * │  [16..31] Reserved (zeroed)        │
- * ├────────────────────────────────────┤
- * │ Metadata  (UTF-8 JSON)             │
- * ├────────────────────────────────────┤
- * │ Code      (UTF-8)                  │
- * ├────────────────────────────────────┤
- * │ Map       (UTF-8, may be empty)    │
- * └────────────────────────────────────┘
- * ```
- *
- * Validation reads only the header + metadata (~1-2 KB).
- * Full load reads code + map sections on cache hit.
- */
-
-/** Magic bytes: "FUSE" as uint32 LE. */
-const MAGIC = 0x45535546;
-
-/** Fixed header size in bytes. */
-const HEADER_SIZE = 32;
 
 // ── Cache metadata ──────────────────────────────────────────────────────────
 
@@ -144,6 +102,16 @@ export class FuseCache {
    */
   public readonly cachePrefix: string;
 
+  /**
+   * When `true`, the `.mjs` (and `.mjs.map`) output files are written to
+   * disk alongside the `.fuse` cache file. This allows direct `import()` /
+   * `require()` of the outFile path outside Vite's plugin pipeline.
+   *
+   * Read from {@link ViteFuseOptions.writeOutFiles} at construction time.
+   * @default false
+   */
+  public readonly writeOutFiles: boolean;
+
   // ── Private fields ──────────────────────────────────────────────────
 
   private _shouldClearCache: boolean | null = null;
@@ -160,7 +128,7 @@ export class FuseCache {
   public constructor(owner: ViteFuse) {
     this.owner = owner;
     this.cachePrefix = owner.options.cachePrefix ?? "";
-    const { cache, outDir } = owner.options;
+    const { cache, outDir, writeOutFiles } = owner.options;
     if (cache === false) {
       this.enabled = false;
     } else {
@@ -168,6 +136,7 @@ export class FuseCache {
       this.enabled = cache === true || !owner.CI;
     }
     this.customDir = outDir;
+    this.writeOutFiles = writeOutFiles ?? false;
   }
 
   // ── Public methods ──────────────────────────────────────────────────
@@ -230,30 +199,9 @@ export class FuseCache {
     if (!this.enabled) {
       return null;
     }
-    const cachePath = this.getCacheFile(pkg);
-    let fd: number | undefined;
     try {
-      fd = openSync(cachePath, "r");
-
-      // Read the fixed 32-byte header.
-      const header = Buffer.alloc(HEADER_SIZE);
-      if (readSync(fd, header, 0, HEADER_SIZE, 0) < HEADER_SIZE) {
-        return null;
-      }
-      if (header.readUInt32LE(0) !== MAGIC) {
-        return null;
-      }
-      const metaLen = header.readUInt32LE(4);
-      if (metaLen === 0 || metaLen > 4 * 1024 * 1024) {
-        return null; // sanity: metadata should never exceed 4 MB
-      }
-
-      // Read the metadata section (immediately after the header).
-      const metaBuf = Buffer.alloc(metaLen);
-      if (readSync(fd, metaBuf, 0, metaLen, HEADER_SIZE) < metaLen) {
-        return null;
-      }
-      const meta: CacheMetadata = JSON.parse(metaBuf.toString("utf8"));
+      const { metadata } = readFuseMetadata(this.getCacheFile(pkg));
+      const meta: CacheMetadata = JSON.parse(metadata);
 
       if (meta.version !== VERSION_KEY) {
         return null;
@@ -278,10 +226,6 @@ export class FuseCache {
       return meta;
     } catch {
       return null;
-    } finally {
-      if (fd !== undefined) {
-        closeSync(fd);
-      }
     }
   }
 
@@ -298,17 +242,7 @@ export class FuseCache {
       return; // already in memory
     }
     try {
-      const cachePath = this.getCacheFile(pkg);
-      const buf = readFileSync(cachePath);
-      if (buf.length < HEADER_SIZE) {
-        return;
-      }
-      const metaLen = buf.readUInt32LE(4);
-      const codeLen = buf.readUInt32LE(8);
-      const mapLen = buf.readUInt32LE(12);
-      const codeOffset = HEADER_SIZE + metaLen;
-      const code = buf.toString("utf8", codeOffset, codeOffset + codeLen);
-      const map = mapLen > 0 ? buf.toString("utf8", codeOffset + codeLen, codeOffset + codeLen + mapLen) : null;
+      const { code, map } = readFuseFile(this.getCacheFile(pkg));
       pkg.bundleResult = {
         code,
         map,
@@ -388,47 +322,40 @@ export class FuseCache {
       moduleCount: br.moduleCount,
     };
 
-    // Serialise each section to buffers.
-    const metaBuf = Buffer.from(JSON.stringify(meta), "utf8");
-    const codeBuf = Buffer.from(br.code, "utf8");
     const mapStr = br.map ? (typeof br.map === "string" ? br.map : JSON.stringify(br.map)) : null;
-    const mapBuf = mapStr ? Buffer.from(mapStr, "utf8") : null;
 
-    // Build the binary file: header + metadata + code + map.
-    const totalSize = HEADER_SIZE + metaBuf.length + codeBuf.length + (mapBuf?.length ?? 0);
-    const buf = Buffer.alloc(totalSize);
-
-    // Header
-    buf.writeUInt32LE(MAGIC, 0);
-    buf.writeUInt32LE(metaBuf.length, 4);
-    buf.writeUInt32LE(codeBuf.length, 8);
-    buf.writeUInt32LE(mapBuf?.length ?? 0, 12);
-    // [16..31] remain zeroed (reserved)
-
-    // Body
-    metaBuf.copy(buf, HEADER_SIZE);
-    codeBuf.copy(buf, HEADER_SIZE + metaBuf.length);
-    if (mapBuf) {
-      mapBuf.copy(buf, HEADER_SIZE + metaBuf.length + codeBuf.length);
-    }
-
-    // Atomic write: temp file → rename.
     const cachePath = this.getCacheFile(pkg);
     try {
-      mkdirSync(path.dirname(cachePath), { recursive: true });
-      const tmpPath = `${cachePath}.tmp-${process.pid}`;
-      writeFileSync(tmpPath, buf);
-      renameSync(tmpPath, cachePath);
+      writeFuseFile(cachePath, JSON.stringify(meta), br.code, mapStr);
     } catch (err) {
       pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cachePath, err));
     }
+
+    // Optionally write the .mjs (and .mjs.map) files so the outFile path
+    // can be imported directly outside of Vite's plugin pipeline.
+    if (this.writeOutFiles) {
+      try {
+        writeFileSync(pkg.outFile, br.code);
+        if (mapStr) {
+          writeFileSync(`${pkg.outFile}.map`, mapStr);
+        }
+      } catch {
+        // Best-effort — the .fuse file is the canonical cache.
+      }
+    }
   }
 
-  /** Deletes the `.fuse` cache file for a package (used when entering watch mode). */
+  /** Deletes the `.fuse` cache file (and `.mjs`/`.mjs.map` when {@link writeOutFiles} is `true`). */
   public deleteBundle(pkg: FusedPackage): void {
     try {
       rmSync(this.getCacheFile(pkg), { force: true });
     } catch {}
+    if (this.writeOutFiles) {
+      try {
+        rmSync(pkg.outFile, { force: true });
+        rmSync(`${pkg.outFile}.map`, { force: true });
+      } catch {}
+    }
   }
 
   /**

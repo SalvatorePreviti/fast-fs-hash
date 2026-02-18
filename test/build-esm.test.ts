@@ -7,7 +7,7 @@ import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-esm");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, ...opts });
 }
 
 describe("ESM import validation", () => {

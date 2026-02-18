@@ -378,6 +378,7 @@ describe("Real Vite dev server", () => {
     const pb = new ViteFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
+      writeOutFiles: true,
     });
 
     server = await createServer({

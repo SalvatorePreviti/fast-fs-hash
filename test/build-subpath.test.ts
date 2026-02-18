@@ -153,7 +153,7 @@ describe("Subpath proxy code generation", () => {
   }, 30_000);
 
   it("proxy code is syntactically valid ESM", async () => {
-    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -190,7 +190,7 @@ describe("Subpath instance equality", () => {
   });
 
   it("shared bindings have identical references across main and subpath", async () => {
-    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -220,7 +220,7 @@ describe("Subpath instance equality", () => {
   }, 30_000);
 
   it("math subpath shares function identity with main entry", async () => {
-    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -262,7 +262,7 @@ describe("Subpath live bindings", () => {
   });
 
   it("mutable let binding reflects updates through the proxy", async () => {
-    const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -360,7 +360,7 @@ describe("Subpath bundle content", () => {
   }, 30_000);
 
   it("main entry default export is preserved", async () => {
-    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));

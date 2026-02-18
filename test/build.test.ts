@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertDefined, createPlugin, resolveViteConfig, simplePkg, TEST_ROOT } from "./helpers";
@@ -61,9 +61,9 @@ describe("Building packages", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    const mapFile = `${outfile}.map`;
-    expect(existsSync(mapFile)).toBe(true);
-    expect(JSON.parse(readFileSync(mapFile, "utf8")).version).toBe(3);
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
+    expect(map.version).toBe(3);
   }, 30_000);
 
   it("resolves subpath imports to virtual proxy or main proxy for unknown subpaths", async () => {
@@ -139,7 +139,8 @@ describe("Build with viteOptions", () => {
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
     expect(existsSync(plugin.getCacheFile())).toBe(true);
-    expect(existsSync(`${outfile}.map`)).toBe(false);
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    expect(result.map).toBeFalsy();
   }, 30_000);
 });
 
@@ -204,7 +205,7 @@ describe("ESM import validation", () => {
   });
 
   it("built bundle is valid ESM with named exports", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()] });
+    const plugin = createPlugin({ packages: [simplePkg()], writeOutFiles: true });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -215,7 +216,7 @@ describe("ESM import validation", () => {
   }, 30_000);
 
   it("bundle includes re-exported renamed symbols", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()] });
+    const plugin = createPlugin({ packages: [simplePkg()], writeOutFiles: true });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -224,7 +225,7 @@ describe("ESM import validation", () => {
   }, 30_000);
 
   it("bundle includes multiply (non-barrel-only export from math)", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()] });
+    const plugin = createPlugin({ packages: [simplePkg()], writeOutFiles: true });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -278,6 +279,7 @@ describe("Dynamic imports", () => {
     const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.js");
     const plugin = createPlugin({
       packages: [{ name: "dynamic-mod", subpaths: false, entryPoint: dynEntry }],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -650,6 +652,7 @@ describe("Self-referencing barrel file", () => {
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js"),
         },
       ],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -691,6 +694,7 @@ describe("TypeScript entry points", () => {
   it("bundles a .ts entry with typed exports", async () => {
     const plugin = createPlugin({
       packages: [{ name: "ts-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -703,6 +707,7 @@ describe("TypeScript entry points", () => {
   it("bundles a TypeScript class with methods", async () => {
     const plugin = createPlugin({
       packages: [{ name: "ts-class", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -746,13 +751,16 @@ describe("TSX and React handling", () => {
   it("fuses react from node_modules", async () => {
     const plugin = createPlugin({
       packages: [{ name: "react", subpaths: false }],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("react"));
-    expect(existsSync(resolved)).toBe(true);
+    expect(existsSync(plugin.getCacheFile("react"))).toBe(true);
 
-    const mod = await import(resolved);
+    const mod = await import(plugin.getOutFile("react"));
+    // Ensure resolveImport returned a valid ID
+    expect(resolved).toBeTruthy();
     // React is CJS-based; after bundling, exports may be on default or as named re-exports.
     const React = mod.default ?? mod;
     expect(React.createElement).toBeTypeOf("function");
@@ -769,7 +777,9 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("react-dom"));
-    expect(existsSync(resolved)).toBe(true);
+    expect(existsSync(plugin.getCacheFile("react-dom"))).toBe(true);
+    // Ensure resolveImport returned a valid ID
+    expect(resolved).toBeTruthy();
     const content = plugin.getCode("react-dom");
     expect(content.length).toBeGreaterThan(0);
     // react should be external in the bundle
@@ -800,6 +810,7 @@ describe("Circular dependencies", () => {
   it("bundles modules with circular imports correctly", async () => {
     const plugin = createPlugin({
       packages: [{ name: "circular", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -817,7 +828,7 @@ describe("Name preservation", () => {
   });
 
   it("preserves named function identity in the bundle", async () => {
-    const plugin = createPlugin({ packages: [simplePkg()] });
+    const plugin = createPlugin({ packages: [simplePkg()], writeOutFiles: true });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -831,6 +842,7 @@ describe("Name preservation", () => {
   it("preserves TypeScript class name identity", async () => {
     const plugin = createPlugin({
       packages: [{ name: "ts-class", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -846,6 +858,7 @@ describe("Name preservation", () => {
       packages: [
         { name: "barrel-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") },
       ],
+      writeOutFiles: true,
     });
     plugin.init(TEST_ROOT);
 
@@ -1094,6 +1107,7 @@ describe("Serve mode and server integration", () => {
   it("builds correctly in serve mode (non-watch package)", async () => {
     const plugin = createPlugin({
       packages: [simplePkg()], // watch not set — builds normally even in serve mode
+      writeOutFiles: true,
     });
     plugin.init(await resolveViteConfig(TEST_ROOT, "serve"));
 

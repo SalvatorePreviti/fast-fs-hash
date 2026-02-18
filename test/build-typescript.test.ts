@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
@@ -7,7 +7,7 @@ import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-typescript");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, ...opts });
 }
 
 describe("TypeScript entry points", () => {
@@ -38,7 +38,8 @@ describe("TypeScript entry points", () => {
     expect(svc.format("hello")).toBe("LOG: hello");
 
     // Valid sourcemap for TypeScript source
-    const map = JSON.parse(readFileSync(`${outfile}.map`, "utf8"));
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(map.version).toBe(3);
     expect(map.sources.some((s: string) => s.includes("ts-entry.ts"))).toBe(true);
   }, 30_000);
@@ -162,10 +163,10 @@ describe("Sourcemap validation", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    const mapFile = `${outfile}.map`;
-    expect(existsSync(mapFile)).toBe(true);
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    expect(result.map).toBeTruthy();
 
-    const map = JSON.parse(readFileSync(mapFile, "utf8"));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(map.version).toBe(3);
 
     // Sources reference original file paths

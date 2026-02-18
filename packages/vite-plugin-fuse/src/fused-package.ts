@@ -432,7 +432,15 @@ export class FusedPackage implements FusePackageInfo {
   public dispose(): void {
     this._needsInvalidation = false;
     this.detachWatchers();
-    this.resetBuildState();
+    // Preserve bundleResult so consumers can still read the output after
+    // dispose (e.g. Vite's closeBundle fires dispose before tests inspect
+    // the result). Reset only the build-promise and transient state.
+    this.built = false;
+    this.buildPromise = null;
+    this.buildTime = 0;
+    this._configHash = null;
+    this._resolvedEntryPoint = null;
+    this._resolvedEntryPoints = null;
     this.watchedFiles = null;
   }
 
@@ -886,19 +894,38 @@ export class FusedPackage implements FusePackageInfo {
         const keys = Object.keys(chunkModules);
         modules += keys.length;
         if (inputFiles) {
-          for (let j = 0, klen = keys.length; j < klen; ++j) {
-            const key = keys[j];
-            if (key[0] !== "\0") {
-              inputFiles.push(path.resolve(key));
-            }
-          }
+          this._collectInputFiles(inputFiles, keys);
         }
       }
     }
     if (inputFiles) {
-      inputFiles.sort();
+      this._deduplicateSorted(inputFiles);
     }
     return { code: firstCode, map: firstMap, size, modules, inputFiles };
+  }
+
+  /** Collects resolved non-virtual input file paths, stripping query suffixes (e.g. `?commonjs-entry`). */
+  private _collectInputFiles(out: string[], keys: string[]): void {
+    for (let j = 0, len = keys.length; j < len; ++j) {
+      let key = keys[j];
+      if (key[0] !== "\0") {
+        const qmark = key.indexOf("?");
+        if (qmark >= 0) {
+          key = key.slice(0, qmark);
+        }
+        out.push(path.resolve(key));
+      }
+    }
+  }
+
+  /** Sorts and removes consecutive duplicates in-place. */
+  private _deduplicateSorted(arr: string[]): void {
+    arr.sort();
+    for (let i = arr.length - 1; i > 0; --i) {
+      if (arr[i] === arr[i - 1]) {
+        arr.splice(i, 1);
+      }
+    }
   }
 
   // ── Build config ────────────────────────────────────────────────────

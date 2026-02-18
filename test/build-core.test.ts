@@ -226,10 +226,12 @@ describe("Config inheritance", () => {
 
 describe("cache: false (in-memory builds)", () => {
   const inMemoryCacheDir = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-inmemory");
+  const defaultCacheDir = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse");
 
   beforeEach(() => {
     rmSync(inMemoryCacheDir, { recursive: true, force: true });
     rmSync(CACHE_DIR, { recursive: true, force: true });
+    rmSync(defaultCacheDir, { recursive: true, force: true });
   });
 
   it("produces valid bundle code without writing any files to disk", async () => {
