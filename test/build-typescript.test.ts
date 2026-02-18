@@ -7,7 +7,7 @@ import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-typescript");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
 }
 
 describe("TypeScript entry points", () => {
@@ -63,7 +63,7 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("react-comp"));
-    const content = readFileSync(plugin.getOutFile("react-comp"), "utf8");
+    const content = plugin.getCode("react-comp");
     // JSX should be compiled away — no raw JSX in output
     expect(content).not.toContain("<h1");
     // Component functions are exported
@@ -81,7 +81,7 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("react"));
-    expect(existsSync(resolved)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
     const mod = await import(resolved);
     // React is CJS-based; after bundling, exports may be on default or as named re-exports.
@@ -106,8 +106,9 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("react-dom"));
-    expect(existsSync(resolved)).toBe(true);
-    const content = readFileSync(resolved, "utf8");
+    expect(resolved).toBeTruthy();
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    const content = plugin.getCode("react-dom");
     expect(content.length).toBeGreaterThan(0);
     // react should be external in the bundle
     expect(content).toContain("react");

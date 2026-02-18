@@ -8,7 +8,7 @@ import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-callbacks");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
 }
 
 describe("Callbacks and hooks", () => {
@@ -63,7 +63,7 @@ describe("Callbacks and hooks", () => {
     expect(results[0].buildTime).toBeGreaterThan(0);
     expect(results[0].bundleSize).toBeGreaterThan(0);
     expect(results[0].moduleCount).toBeGreaterThan(0);
-    expect(existsSync(results[0].outFile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 
   it("onBuildStart and onBuildEnd fire in correct order", async () => {
@@ -220,7 +220,7 @@ describe("Logger integration", () => {
     const spy = vi.spyOn(plugin.instance.logger, "log");
     plugin.init(TEST_ROOT);
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
     // log is called, but messages are dropped by level filtering
     expect(spy).toHaveBeenCalled();
   }, 30_000);

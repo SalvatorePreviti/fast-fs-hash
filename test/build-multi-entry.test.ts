@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { eventTypes, FuseEvent } from "../packages/vite-plugin-fuse/src/index";
@@ -23,7 +23,7 @@ describe("Multiple entry points", () => {
     const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
     const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "multi-entry",
@@ -37,10 +37,9 @@ describe("Multiple entry points", () => {
     const resolved = assertDefined(await plugin.resolveImport("multi-entry"));
     expect(typeof resolved).toBe("string");
 
-    const outfile = plugin.getOutFile();
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode();
     // Exports from math.js
     expect(content).toContain("add");
     expect(content).toContain("multiply");
@@ -52,7 +51,7 @@ describe("Multiple entry points", () => {
   it("single-element array behaves like a string entryPoint", async () => {
     const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "single-array",
@@ -66,10 +65,9 @@ describe("Multiple entry points", () => {
     const resolved = assertDefined(await plugin.resolveImport("single-array"));
     expect(typeof resolved).toBe("string");
 
-    const outfile = plugin.getOutFile();
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode();
     expect(content).toContain("add");
     expect(content).toContain("multiply");
   }, 30_000);
@@ -78,7 +76,7 @@ describe("Multiple entry points", () => {
     const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
     const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "ep-order",
@@ -100,7 +98,7 @@ describe("Multiple entry points", () => {
     const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
     const textEntry = path.join(SIMPLE_PKG_DIR, "src", "text.js");
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "triple-entry",
@@ -113,8 +111,7 @@ describe("Multiple entry points", () => {
 
     assertDefined(await plugin.resolveImport("triple-entry"));
 
-    const outfile = plugin.getOutFile();
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode();
     // From math.js
     expect(content).toContain("add");
     // From utils.js
@@ -133,7 +130,7 @@ describe("Multiple entry points", () => {
     type ConflictingExportEvent = InstanceType<typeof eventTypes.ConflictingExportEvent>;
     const conflictMessages: ConflictingExportEvent[] = [];
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "conflict-pkg",
@@ -173,7 +170,7 @@ describe("Multiple entry points", () => {
     const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
     const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "multi-sub",
@@ -191,8 +188,7 @@ describe("Multiple entry points", () => {
     const sub = await plugin.resolveImport("multi-sub/something");
     expect(sub).toBe(main);
 
-    const outfile = plugin.getOutFile();
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode();
     expect(content).toContain("add");
     expect(content).toContain("capitalize");
   }, 30_000);
@@ -205,7 +201,7 @@ describe("subpathsPackageExports option", () => {
 
   it("subpaths: true without subpathsPackageExports creates only main entry proxy", () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [simplePkg({ subpathsPackageExports: false })],
     });
     plugin.init(TEST_ROOT);
@@ -220,7 +216,7 @@ describe("subpathsPackageExports option", () => {
 
   it("subpaths: true without subpathsPackageExports resolves unknown subpaths to main", async () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [simplePkg({ subpathsPackageExports: false })],
     });
     plugin.init(TEST_ROOT);
@@ -236,7 +232,7 @@ describe("subpathsPackageExports option", () => {
 
   it("subpaths: true with subpathsPackageExports: true discovers subpath exports", () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [simplePkg({ subpathsPackageExports: true })],
     });
     plugin.init(TEST_ROOT);
@@ -254,7 +250,7 @@ describe("subpathsPackageExports option", () => {
 
   it("subpaths: string[] always reads exports field regardless of subpathsPackageExports", async () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         simplePkg({
           subpaths: ["utils", "math"],
@@ -281,7 +277,7 @@ describe("subpathsPackageExports option", () => {
 
   it("subpaths: false ignores subpathsPackageExports entirely", () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         simplePkg({
           subpaths: false,
@@ -299,7 +295,7 @@ describe("subpathsPackageExports option", () => {
 
   it("subpathsPackageExports defaults to false when omitted", () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "simple-pkg",

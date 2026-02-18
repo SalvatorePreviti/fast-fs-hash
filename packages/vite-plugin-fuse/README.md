@@ -318,15 +318,20 @@ export interface ViteFuseOptions {
 
   /**
    * Controls disk caching of build outputs.
-   * - `string` — custom directory for storing built bundles.
-   * - `true` — enable caching in the default directory
-   *   (`node_modules/.cache/vite-fuse` under the project root).
+   * - `true` — enable caching.
    * - `false` — disable disk caching entirely; bundles are built in-memory
    *   with no disk I/O and always rebuilt on each run.
    * - `undefined` (default) — auto-detect: enabled locally, **disabled in CI**
    *   (GitHub Actions, TeamCity, or any environment with `CI=true`).
    */
-  cacheDir?: string | boolean | undefined;
+  cache?: boolean | undefined;
+
+  /**
+   * Custom directory for storing fuse output and cache files.
+   * When omitted, defaults to `node_modules/.cache/vite-fuse` under the
+   * project root.
+   */
+  outDir?: string | undefined;
 
   /**
    * Optional prefix prepended to cached bundle filenames.

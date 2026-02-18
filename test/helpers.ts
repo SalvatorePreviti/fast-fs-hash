@@ -67,6 +67,10 @@ export interface TestPlugin {
   dispose(): void;
   /** Returns the outFile path for the first package (convenience for tests). */
   getOutFile(packageName?: string): string;
+  /** Returns the .fuse cache file path for a package. */
+  getCacheFile(packageName?: string): string;
+  /** Returns the bundle code from memory for a package. */
+  getCode(packageName?: string): string;
 }
 
 /** Creates a ViteFuse instance and returns a test-friendly wrapper. */
@@ -102,6 +106,22 @@ export function createPlugin(opts: ViteFuseOptions): TestPlugin {
         throw new Error("No packages resolved");
       }
       return pkgs[0].outFile;
+    },
+    getCacheFile: (packageName?) => {
+      const pkgs = instance.packages;
+      const p = packageName ? pkgs.find((p) => p.name === packageName) : pkgs[0];
+      if (!p) {
+        throw new Error(packageName ? `Package "${packageName}" not found` : "No packages resolved");
+      }
+      return instance.cache.getCacheFile(p);
+    },
+    getCode: (packageName?) => {
+      const pkgs = instance.packages;
+      const p = packageName ? pkgs.find((p) => p.name === packageName) : pkgs[0];
+      if (!p) {
+        throw new Error(packageName ? `Package "${packageName}" not found` : "No packages resolved");
+      }
+      return p.bundleResult?.code ?? "";
     },
   };
 }

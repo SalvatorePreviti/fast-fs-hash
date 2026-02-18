@@ -14,7 +14,7 @@ module.exports = async () => {
         entryPoint: path.join(libDir, "index.js"),
       },
     ],
-    cacheDir: false,
+    cache: false,
   });
 
   return {

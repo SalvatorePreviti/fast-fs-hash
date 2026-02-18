@@ -328,6 +328,13 @@ export class ViteFuse {
     const clean = stripImportSuffix(source);
     const pkg = this.getFusedPackage(clean);
     if (!pkg) {
+      // Handle outFile paths: subpath proxy modules reference the outFile
+      // path directly (e.g., `export * from '/path/to/simple-pkg.mjs'`).
+      // Since the outFile is virtual (no file on disk), we must resolve it
+      // explicitly so Rollup doesn't fail with a missing-file error.
+      if (this._outFileMap.has(clean)) {
+        return source;
+      }
       return null;
     }
 

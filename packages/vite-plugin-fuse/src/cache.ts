@@ -1,4 +1,15 @@
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { version as VITE_VERSION } from "vite";
@@ -11,10 +22,42 @@ import type { BuildPackageOptions } from "./types";
 import { _noop } from "./utils";
 import type { ViteFuse } from "./vite-fuse";
 
+// ── Binary format ───────────────────────────────────────────────────────────
+
+/**
+ * Binary `.fuse` cache file layout:
+ *
+ * ```
+ * ┌────────────────────────────────────┐
+ * │ Header (32 bytes, fixed)           │
+ * │  [0..3]   Magic  0x45535546 "FUSE" │
+ * │  [4..7]   Metadata length (u32 LE) │
+ * │  [8..11]  Code length     (u32 LE) │
+ * │  [12..15] Map length      (u32 LE) │
+ * │  [16..31] Reserved (zeroed)        │
+ * ├────────────────────────────────────┤
+ * │ Metadata  (UTF-8 JSON)             │
+ * ├────────────────────────────────────┤
+ * │ Code      (UTF-8)                  │
+ * ├────────────────────────────────────┤
+ * │ Map       (UTF-8, may be empty)    │
+ * └────────────────────────────────────┘
+ * ```
+ *
+ * Validation reads only the header + metadata (~1-2 KB).
+ * Full load reads code + map sections on cache hit.
+ */
+
+/** Magic bytes: "FUSE" as uint32 LE. */
+const MAGIC = 0x45535546;
+
+/** Fixed header size in bytes. */
+const HEADER_SIZE = 32;
+
 // ── Cache metadata ──────────────────────────────────────────────────────────
 
 /**
- * Cache metadata format using named properties for readability and extensibility.
+ * Cache metadata stored in the `.fuse` file's metadata section.
  *
  * - `version`: `"cacheVersion:packageVersion:viteVersion"`
  * - `configHash`: MD5 hash of the package's build-affecting configuration.
@@ -53,9 +96,6 @@ interface CacheSubpathExportEntry extends CacheMainEntry {
 
 type CacheSubpathEntry = CacheMainEntry | CacheSubpathExportEntry;
 
-/** Options describing the current build environment, used for cache validation. */
-const META_SUFFIX = ".meta.json";
-
 const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 
 /**
@@ -66,16 +106,19 @@ const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 const _locks = new Map<string, Promise<void>>();
 
 /** Numeric cache format version. Increment to force cache invalidation on structural changes. */
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 
 /** Combined version key for cache validation: `"cacheVersion:packageVersion:viteVersion"`. */
 const VERSION_KEY = `${CACHE_VERSION}:${PACKAGE_VERSION}:${VITE_VERSION}`;
 
 /**
- * Manages disk caching of fused output files.
- * * Handles cache validation via content hashing and file modification times,
- * metadata I/O (subpath exports, build stats), and stale temp-directory cleanup.
- * * Instantiate via the plugin's {@link ViteFuse.createCache} method, or standalone:
+ * Manages disk caching of fused output bundles in a single binary `.fuse` file.
+ *
+ * Each package's cache is a single file containing a binary header, JSON metadata,
+ * bundle code, and sourcemap. Validation reads only the small header + metadata
+ * section; code and map are loaded only on cache hit.
+ *
+ * Instantiate via the plugin's {@link ViteFuse.createCache} method, or standalone:
  * ```ts
  * const fuse = new ViteFuse({ packages: [...] });
  * const cache = new FuseCache(fuse);
@@ -86,7 +129,7 @@ export class FuseCache {
   public readonly enabled: boolean;
 
   /**
-   * Custom cache directory from options, or `undefined` to use the default
+   * Custom output directory from options, or `undefined` to use the default
    * (`node_modules/.cache/vite-fuse` under the project root).
    * Use {@link resolveDir} to get the final absolute path.
    */
@@ -105,33 +148,38 @@ export class FuseCache {
 
   private _shouldClearCache: boolean | null = null;
 
-  /** Cached resolved cache directory. @internal */
+  /** Cached resolved output directory. @internal */
   private _resolvedDir: string | null = null;
 
   // ── Constructor ─────────────────────────────────────────────────────
 
   /**
-   * @param owner The owning ViteFuse instance. Used to read `options.cacheDir`,
-   *   detect CI, and emit structured events.
+   * @param owner The owning ViteFuse instance. Used to read `options.cache`,
+   *   `options.outDir`, detect CI, and emit structured events.
    */
   public constructor(owner: ViteFuse) {
     this.owner = owner;
     this.cachePrefix = owner.options.cachePrefix ?? "";
-    const cacheDir = owner.options.cacheDir;
-    if (typeof cacheDir === "string") {
-      this.enabled = true;
-      this.customDir = cacheDir;
-    } else if (cacheDir === false) {
+    const { cache, outDir } = owner.options;
+    if (cache === false) {
       this.enabled = false;
-      this.customDir = undefined;
     } else {
       // true → forced on; undefined → auto (enabled when not CI)
-      this.enabled = cacheDir === true || !owner.CI;
-      this.customDir = undefined;
+      this.enabled = cache === true || !owner.CI;
     }
+    this.customDir = outDir;
   }
 
   // ── Public methods ──────────────────────────────────────────────────
+
+  /**
+   * Returns the `.fuse` cache file path for a package.
+   * Derived from {@link FusedPackage.outFile} by replacing the `.mjs`
+   * extension with `.fuse`.
+   */
+  public getCacheFile(pkg: FusedPackage): string {
+    return `${pkg.outFile.slice(0, -4)}.fuse`;
+  }
 
   /**
    * Returns `true` if the cached output for a package is still valid.
@@ -154,14 +202,14 @@ export class FuseCache {
   }
 
   /**
-   * Resolves the cache directory for a given project root.
+   * Resolves the output directory for a given project root.
    * The result is cached after the first call.
    */
   public resolveDir(root: string): string {
     return (this._resolvedDir ??= this.customDir ?? path.join(root, DEFAULT_CACHE_SUBDIR));
   }
 
-  /** Removes the entire cache directory. */
+  /** Removes the entire output directory. */
   public clear(root: string): void {
     const dir = this.resolveDir(root);
     try {
@@ -170,28 +218,47 @@ export class FuseCache {
   }
 
   /**
-   * Validates the cached output for a package and returns the parsed metadata on hit.
-   * Returns `null` if the cache is invalid or disabled.
-   * Validates the cache version, config hash, output file existence, and
+   * Validates the cached `.fuse` file for a package and returns the parsed
+   * metadata on hit. Returns `null` if the cache is invalid or disabled.
+   *
+   * Reads only the 32-byte binary header and the small metadata section —
+   * the potentially large code and map sections are **not** read during
+   * validation. Checks the magic bytes, cache version, config hash, and
    * modification times + sizes of all input files.
    */
   public validate(pkg: FusedPackage, options: BuildPackageOptions): CacheMetadata | null {
     if (!this.enabled) {
       return null;
     }
-    const metaPath = pkg.outFile + META_SUFFIX;
+    const cachePath = this.getCacheFile(pkg);
+    let fd: number | undefined;
     try {
-      const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
+      fd = openSync(cachePath, "r");
+
+      // Read the fixed 32-byte header.
+      const header = Buffer.alloc(HEADER_SIZE);
+      if (readSync(fd, header, 0, HEADER_SIZE, 0) < HEADER_SIZE) {
+        return null;
+      }
+      if (header.readUInt32LE(0) !== MAGIC) {
+        return null;
+      }
+      const metaLen = header.readUInt32LE(4);
+      if (metaLen === 0 || metaLen > 4 * 1024 * 1024) {
+        return null; // sanity: metadata should never exceed 4 MB
+      }
+
+      // Read the metadata section (immediately after the header).
+      const metaBuf = Buffer.alloc(metaLen);
+      if (readSync(fd, metaBuf, 0, metaLen, HEADER_SIZE) < metaLen) {
+        return null;
+      }
+      const meta: CacheMetadata = JSON.parse(metaBuf.toString("utf8"));
+
       if (meta.version !== VERSION_KEY) {
         return null;
       }
       if (meta.configHash !== pkg.resolveConfigHash()) {
-        return null;
-      }
-      // Verify the bundle file itself still exists on disk.
-      try {
-        statSync(pkg.outFile);
-      } catch {
         return null;
       }
       const inputFiles = meta.inputFiles;
@@ -211,32 +278,83 @@ export class FuseCache {
       return meta;
     } catch {
       return null;
+    } finally {
+      if (fd !== undefined) {
+        closeSync(fd);
+      }
     }
   }
 
   /**
-   * Writes cache metadata alongside the output file.
-   * Stores input file modification times, subpath export metadata, and build stats
-   * so that subsequent runs can validate and restore the cache without rebuilding.
+   * Loads bundle code and map from the `.fuse` cache file into
+   * {@link FusedPackage.bundleResult}.
+   *
+   * Reads the full file and extracts the code and map sections using
+   * offsets from the binary header. Called after a successful
+   * {@link validate} to populate the in-memory bundle.
    */
-  public writeMetadata(pkg: FusedPackage, options: BuildPackageOptions, inputFiles: string[]): void {
+  public loadBundle(pkg: FusedPackage, meta: CacheMetadata): void {
+    if (pkg.bundleResult !== null) {
+      return; // already in memory
+    }
+    try {
+      const cachePath = this.getCacheFile(pkg);
+      const buf = readFileSync(cachePath);
+      if (buf.length < HEADER_SIZE) {
+        return;
+      }
+      const metaLen = buf.readUInt32LE(4);
+      const codeLen = buf.readUInt32LE(8);
+      const mapLen = buf.readUInt32LE(12);
+      const codeOffset = HEADER_SIZE + metaLen;
+      const code = buf.toString("utf8", codeOffset, codeOffset + codeLen);
+      const map = mapLen > 0 ? buf.toString("utf8", codeOffset + codeLen, codeOffset + codeLen + mapLen) : null;
+      pkg.bundleResult = {
+        code,
+        map,
+        bundleSize: meta.bundleSize,
+        moduleCount: meta.moduleCount,
+        inputFiles: null,
+      };
+    } catch {
+      // If we can't read, leave null — Vite will fall back to a fresh build.
+    }
+  }
+
+  /**
+   * Writes the bundle as a single binary `.fuse` file.
+   *
+   * Serialises the metadata JSON, bundle code, and sourcemap into a single
+   * buffer with a 32-byte binary header, then writes it atomically via a
+   * temp file + rename.
+   */
+  public writeBundle(pkg: FusedPackage, options: BuildPackageOptions): void {
     if (!this.enabled) {
       return;
     }
+    const br = pkg.bundleResult;
+    if (!br) {
+      return;
+    }
+
+    // Build input-file metadata with mtime + size for cache validation.
+    const rawInputFiles = br.inputFiles ?? [];
     const files: CacheInputFile[] = [];
-    for (let i = 0, len = inputFiles.length; i < len; ++i) {
+    for (let i = 0, len = rawInputFiles.length; i < len; ++i) {
       try {
-        const st = statSync(inputFiles[i]);
+        const st = statSync(rawInputFiles[i]);
         files.push({
-          path: path.relative(options.root, inputFiles[i]),
+          path: path.relative(options.root, rawInputFiles[i]),
           mtime: _encodeMtime(st.mtimeMs),
           size: st.size,
         });
       } catch {
-        pkg.emit(new eventTypes.CacheStatFailedEvent(pkg.owner, pkg, inputFiles[i]));
+        pkg.emit(new eventTypes.CacheStatFailedEvent(pkg.owner, pkg, rawInputFiles[i]));
         return;
       }
     }
+
+    // Build subpath entries for cache restoration.
     const si = pkg.subpathInfo;
     let subpathEntries: CacheSubpathEntry[] | null = null;
     if (si && si.subpaths.length > 0) {
@@ -260,44 +378,69 @@ export class FuseCache {
         });
       }
     }
-    const br = pkg.bundleResult;
+
     const meta: CacheMetadata = {
       version: VERSION_KEY,
       configHash: pkg.resolveConfigHash(),
       inputFiles: files,
       subpaths: subpathEntries,
-      bundleSize: br?.bundleSize ?? 0,
-      moduleCount: br?.moduleCount ?? 0,
+      bundleSize: br.bundleSize,
+      moduleCount: br.moduleCount,
     };
+
+    // Serialise each section to buffers.
+    const metaBuf = Buffer.from(JSON.stringify(meta), "utf8");
+    const codeBuf = Buffer.from(br.code, "utf8");
+    const mapStr = br.map ? (typeof br.map === "string" ? br.map : JSON.stringify(br.map)) : null;
+    const mapBuf = mapStr ? Buffer.from(mapStr, "utf8") : null;
+
+    // Build the binary file: header + metadata + code + map.
+    const totalSize = HEADER_SIZE + metaBuf.length + codeBuf.length + (mapBuf?.length ?? 0);
+    const buf = Buffer.alloc(totalSize);
+
+    // Header
+    buf.writeUInt32LE(MAGIC, 0);
+    buf.writeUInt32LE(metaBuf.length, 4);
+    buf.writeUInt32LE(codeBuf.length, 8);
+    buf.writeUInt32LE(mapBuf?.length ?? 0, 12);
+    // [16..31] remain zeroed (reserved)
+
+    // Body
+    metaBuf.copy(buf, HEADER_SIZE);
+    codeBuf.copy(buf, HEADER_SIZE + metaBuf.length);
+    if (mapBuf) {
+      mapBuf.copy(buf, HEADER_SIZE + metaBuf.length + codeBuf.length);
+    }
+
+    // Atomic write: temp file → rename.
+    const cachePath = this.getCacheFile(pkg);
     try {
-      writeFileSync(pkg.outFile + META_SUFFIX, JSON.stringify(meta), "utf8");
+      mkdirSync(path.dirname(cachePath), { recursive: true });
+      const tmpPath = `${cachePath}.tmp-${process.pid}`;
+      writeFileSync(tmpPath, buf);
+      renameSync(tmpPath, cachePath);
     } catch (err) {
-      pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, pkg.outFile + META_SUFFIX, err));
+      pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cachePath, err));
     }
   }
 
-  /** Deletes the metadata file for a package (used when entering watch mode). */
-  public deleteMetadata(pkg: FusedPackage): void {
+  /** Deletes the `.fuse` cache file for a package (used when entering watch mode). */
+  public deleteBundle(pkg: FusedPackage): void {
     try {
-      rmSync(pkg.outFile + META_SUFFIX, { force: true });
+      rmSync(this.getCacheFile(pkg), { force: true });
     } catch {}
   }
 
   /**
-   * Loads subpath export metadata from a pre-parsed cache metadata object or from disk.
+   * Loads subpath export metadata from a pre-parsed cache metadata object.
    * Populates export names, default-export flags, and build stats on the package's
    * subpath entries so proxy code can be generated without rebuilding.
    *
    * @param pkg The package whose metadata should be restored.
-   * @param meta Pre-parsed metadata from {@link validate}. When omitted, the metadata
-   *   file is read from disk (backward-compatible path).
+   * @param meta Pre-parsed metadata from {@link validate}.
    */
-  public loadSubpathMetadata(pkg: FusedPackage, meta?: CacheMetadata | null): void {
+  public loadSubpathMetadata(pkg: FusedPackage, meta: CacheMetadata): void {
     try {
-      if (!meta) {
-        const metaPath = pkg.outFile + META_SUFFIX;
-        meta = JSON.parse(readFileSync(metaPath, "utf8")) as CacheMetadata;
-      }
       // Restore build stats (bundleSize, moduleCount) so cache-hit logs include them.
       const br = pkg.bundleResult;
       if (br) {
@@ -377,28 +520,26 @@ export class FuseCache {
   }
 
   /**
-   * Removes stale `.tmp-{pid}-{uid}` directories from the given cache dir.
+   * Removes stale temporary files from the given output directory.
    *
-   * A temp dir is stale when the PID embedded in its name is no longer alive.
-   * Only directories are considered — regular files starting with `.tmp-` are
-   * left untouched.
-   * This handles crashes and abnormal exits that skip the `finally` cleanup.
+   * A temp file (e.g. `pkg.fuse.tmp-12345`) is stale when the PID
+   * embedded in its name is no longer alive.
+   * This handles crashes and abnormal exits that skip the atomic-write cleanup.
    */
   public removeOrphaned(cacheDir: string): void {
     try {
-      for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !entry.name.startsWith(".tmp-")) {
+      for (const entry of readdirSync(cacheDir)) {
+        const tmpIdx = entry.lastIndexOf(".tmp-");
+        if (tmpIdx < 0) {
           continue;
         }
-        const afterPrefix = entry.name.slice(5);
-        const dashIdx = afterPrefix.indexOf("-");
-        const pidStr = dashIdx < 0 ? afterPrefix : afterPrefix.slice(0, dashIdx);
+        const pidStr = entry.slice(tmpIdx + 5);
         const pid = Number.parseInt(pidStr, 10);
         if (Number.isNaN(pid) || _isProcessAlive(pid)) {
           continue;
         }
         try {
-          rmSync(path.join(cacheDir, entry.name), { recursive: true, force: true });
+          rmSync(path.join(cacheDir, entry), { force: true });
         } catch {}
       }
     } catch {}

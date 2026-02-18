@@ -11,7 +11,7 @@ const preBundler = new ViteFuse({
       entryPoint: path.join(libDir, "index.js"),
     },
   ],
-  cacheDir: false,
+  cache: false,
 });
 
 export default defineConfig({

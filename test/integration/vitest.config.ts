@@ -40,7 +40,7 @@ export default defineConfig({
           platform: "node",
         },
       ],
-      cacheDir: path.join(FIXTURES_DIR, "integration-cache"),
+      outDir: path.join(FIXTURES_DIR, "integration-cache"),
     }).plugin,
   ],
   test: {

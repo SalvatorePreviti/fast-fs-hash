@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin, simplePkg, TEST_ROOT } from "./helpers";
@@ -18,7 +18,7 @@ describe("Subpath export resolution", () => {
   });
 
   it("discovers subpath exports from package.json exports field", () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const pkg = plugin.instance.packages[0];
@@ -33,7 +33,7 @@ describe("Subpath export resolution", () => {
   });
 
   it("resolves all imports (including main) to virtual proxy IDs", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const main = assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -47,12 +47,12 @@ describe("Subpath export resolution", () => {
     expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
     expect(math).toBe("\0vite-fuse:simple-pkg/math");
 
-    // The outfile still exists on disk
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    // The cache file still exists on disk
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 
   it("resolves unknown subpath imports to the main virtual proxy (fallback)", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const main = await plugin.resolveImport("simple-pkg");
@@ -64,7 +64,7 @@ describe("Subpath export resolution", () => {
   }, 30_000);
 
   it("concurrent subpath resolves share the same build promise", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     const results = await Promise.all([
@@ -90,7 +90,7 @@ describe("Subpath proxy code generation", () => {
   });
 
   it("loadBundle returns proxy code for virtual subpath IDs", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     // Trigger build
@@ -109,7 +109,7 @@ describe("Subpath proxy code generation", () => {
   }, 30_000);
 
   it("main entry proxy uses explicit exports and does not leak __vf$ symbols", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -133,7 +133,7 @@ describe("Subpath proxy code generation", () => {
   }, 30_000);
 
   it("loadBundle returns proxy code for math subpath", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     await plugin.resolveImport("simple-pkg");
@@ -144,7 +144,7 @@ describe("Subpath proxy code generation", () => {
   }, 30_000);
 
   it("loadBundle returns null for unknown virtual IDs", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     await plugin.resolveImport("simple-pkg");
@@ -153,7 +153,7 @@ describe("Subpath proxy code generation", () => {
   }, 30_000);
 
   it("proxy code is syntactically valid ESM", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -190,7 +190,7 @@ describe("Subpath instance equality", () => {
   });
 
   it("shared bindings have identical references across main and subpath", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -220,7 +220,7 @@ describe("Subpath instance equality", () => {
   }, 30_000);
 
   it("math subpath shares function identity with main entry", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -262,7 +262,7 @@ describe("Subpath live bindings", () => {
   });
 
   it("mutable let binding reflects updates through the proxy", async () => {
-    const plugin = createPlugin({ cacheDir: LIVE_CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -299,7 +299,7 @@ describe("Subpath live bindings", () => {
   }, 30_000);
 
   it("proxy uses individual prefixed re-exports for live binding support", async () => {
-    const plugin = createPlugin({ cacheDir: LIVE_CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -319,7 +319,7 @@ describe("Subpath live bindings", () => {
   it("subpaths disabled: imports fall through to outfile, no virtual proxies", async () => {
     // Explicitly disable subpaths — should not register any subpath exports
     const plugin = createPlugin({
-      cacheDir: LIVE_CACHE_DIR,
+      outDir: LIVE_CACHE_DIR,
       packages: [simplePkg({ subpaths: false })],
     });
     plugin.init(TEST_ROOT);
@@ -344,12 +344,11 @@ describe("Subpath bundle content", () => {
   });
 
   it("bundle file includes namespace exports for subpaths", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutFile();
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode();
 
     // Bundle should contain namespace exports for subpaths
     expect(content).toContain("__vf$");
@@ -361,7 +360,7 @@ describe("Subpath bundle content", () => {
   }, 30_000);
 
   it("main entry default export is preserved", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -383,7 +382,7 @@ describe("Subpath with cache", () => {
 
   it("subpath metadata is restored from cache on second run", async () => {
     // First run: builds and caches
-    const plugin1 = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin1 = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin1.init(TEST_ROOT);
 
     await plugin1.resolveImport("simple-pkg");
@@ -397,7 +396,7 @@ describe("Subpath with cache", () => {
     plugin1.dispose();
 
     // Second run: should hit cache and restore subpath metadata
-    const plugin2 = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin2 = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin2.init(TEST_ROOT);
 
     await plugin2.resolveImport("simple-pkg");
@@ -421,7 +420,7 @@ describe("Subpath with aliases", () => {
 
   it("subpath exports use the alias name, not the original package name", async () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [simplePkg({ aliases: ["my-alias"] })],
     });
     plugin.init(TEST_ROOT);
@@ -447,7 +446,7 @@ describe("Subpath with scoped packages", () => {
 
   it("scoped packages support subpath exports", async () => {
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [
         {
           name: "@scope/my-lib",
@@ -482,7 +481,7 @@ describe("Packages without exports field", () => {
     // Use a direct entry point — the package.json exists (from simple-pkg) but the name doesn't match
     // Since it's ESM, the main entry proxy is still created
     const plugin = createPlugin({
-      cacheDir: CACHE_DIR,
+      outDir: CACHE_DIR,
       packages: [{ name: "no-exports-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js"), subpaths: true }],
     });
     plugin.init(TEST_ROOT);

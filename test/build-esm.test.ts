@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
@@ -7,7 +7,7 @@ import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-esm");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
 }
 
 describe("ESM import validation", () => {
@@ -45,7 +45,7 @@ describe("External option", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 });
 
@@ -68,7 +68,7 @@ describe("External packages in bundle output", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("with-external"));
-    const content = readFileSync(plugin.getOutFile("with-external"), "utf8");
+    const content = plugin.getCode("with-external");
     expect(content).toContain("some-external");
     expect(content).toContain("useSomething");
   }, 30_000);
@@ -87,7 +87,7 @@ describe("External packages in bundle output", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("node-ext"));
-    const content = readFileSync(plugin.getOutFile("node-ext"), "utf8");
+    const content = plugin.getCode("node-ext");
     expect(content).toContain("node:path");
     expect(content).toContain("buildPath");
   }, 30_000);
@@ -106,10 +106,9 @@ describe("JSON imports", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("json-data"));
-    const outfile = plugin.getOutFile("json-data");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode("json-data");
     expect(content).toContain("test-data");
   }, 30_000);
 });
@@ -127,10 +126,9 @@ describe("Dynamic imports", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("dynamic-mod"));
-    const outfile = plugin.getOutFile("dynamic-mod");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
-    const mod = await import(outfile);
+    const mod = await import(plugin.getOutFile("dynamic-mod"));
     expect(mod.DYNAMIC_FLAG).toBe(true);
   }, 30_000);
 });
@@ -151,7 +149,7 @@ describe("Scoped package names", () => {
     expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
     const outfile = plugin.getOutFile("@scope/my-lib");
     expect(outfile).toContain("scope_my-lib.mjs");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
     // Unknown subpath falls back to same virtual proxy
     const sub = await plugin.resolveImport("@scope/my-lib/deep/path");

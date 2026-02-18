@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import process from "node:process";
 import type { InlineConfig, Plugin, Rollup } from "vite";
 import { mergeConfig, build as viteBuild } from "vite";
 import type { FusePackageEvent } from "./events";
 import { eventTypes } from "./events";
-import { _moveOutputFiles } from "./fs-helpers";
 import { FusedPackageSubpaths } from "./fused-package-subpaths";
 import { _stableStringify } from "./serialize";
 import { findNearestPackageJson, generateSubpathProxyCode, hasTreeShake, resolveExportTarget } from "./subpath-exports";
@@ -23,9 +20,6 @@ import type { ViteFuse } from "./vite-fuse";
 import { _VIRTUAL_PREFIX } from "./vite-fuse";
 
 const _MULTI_ENTRY_ID = `${_VIRTUAL_PREFIX}multi-entry`;
-
-/** Monotonic counter, combined with timestamp for unique temp directory names. @internal */
-let _tmpCounter = 0;
 
 /** Pre-resolved void promise shared across hot paths to avoid allocating new ones. @internal */
 const _resolved: Promise<void> = Promise.resolve();
@@ -452,30 +446,6 @@ export class FusedPackage implements FusePackageInfo {
     this.invalidate();
   }
 
-  /**
-   * Reads the bundle code (and sourcemap, if present) from the outFile on disk
-   * into in-memory fields so that subsequent `loadBundle()` calls avoid disk I/O.
-   * Called after a cache hit to populate {@link bundleResult}.
-   *
-   * @param bundleSize Size of the bundle in bytes (from cache metadata). Defaults to 0.
-   * @param moduleCount Number of modules in the bundle (from cache metadata). Defaults to 0.
-   */
-  public async loadBundleFromDisk(bundleSize = 0, moduleCount = 0): Promise<void> {
-    if (this.bundleResult !== null) {
-      return; // already in memory
-    }
-    try {
-      // Read code and sourcemap in parallel to minimise I/O wait.
-      const [code, map] = await Promise.all([
-        readFile(this.outFile, "utf8"),
-        readFile(`${this.outFile}.map`, "utf8").catch(() => null),
-      ]);
-      this.bundleResult = { code, map, bundleSize, moduleCount, inputFiles: null };
-    } catch {
-      // If we can't read, leave null — Vite will fall back to disk read via load hook
-    }
-  }
-
   // ── Protected methods ──────────────────────────────────────────────────
 
   /**
@@ -658,25 +628,24 @@ export class FusedPackage implements FusePackageInfo {
    * Validates the cache and, on hit, loads subpath metadata + bundle into memory.
    * Returns `true` if a valid cached build was loaded, `false` otherwise.
    */
-  private _tryLoadFromCache(
-    options: BuildPackageOptions,
-    cache: import("./cache").FuseCache
-  ): boolean | Promise<boolean> {
+  private _tryLoadFromCache(options: BuildPackageOptions, cache: import("./cache").FuseCache): boolean {
     const meta = cache.validate(this, options);
     if (!meta) {
       return false;
     }
+    cache.loadBundle(this, meta);
+    cache.loadSubpathMetadata(this, meta);
     const owner = this.owner;
-    return this.loadBundleFromDisk(meta.bundleSize, meta.moduleCount).then(() => {
-      cache.loadSubpathMetadata(this, meta);
-      const br = this.bundleResult;
-      this.emit(new eventTypes.BundleLoadedEvent(owner, this, true, 0, br?.moduleCount ?? 0, br?.bundleSize ?? 0));
-      return true;
-    });
+    const br = this.bundleResult;
+    this.emit(new eventTypes.BundleLoadedEvent(owner, this, true, 0, br?.moduleCount ?? 0, br?.bundleSize ?? 0));
+    return true;
   }
 
-  /** Executes the actual Vite build. When caching is enabled, writes output to disk and stores metadata;
-   * otherwise captures everything in-memory via the `generateBundle` plugin. */
+  /**
+   * Executes the actual Vite build. All non-watch builds use `write: false` so
+   * output is captured in-memory via the `generateBundle` plugin. When caching
+   * is enabled, the bundle is written as a single binary `.fuse` file.
+   */
   private async _doBuild(
     options: BuildPackageOptions,
     useWatch: boolean,
@@ -684,11 +653,10 @@ export class FusedPackage implements FusePackageInfo {
     outFile: string
   ): Promise<void> {
     const owner = this.owner;
-    const cacheDir = path.dirname(outFile);
     const cacheEnabled = cache.enabled && !useWatch;
 
     if (cacheEnabled) {
-      cache.removeOrphaned(cacheDir);
+      cache.removeOrphaned(path.dirname(outFile));
     }
 
     const startCb = owner.onBuildStart;
@@ -697,32 +665,16 @@ export class FusedPackage implements FusePackageInfo {
     }
 
     const t0 = performance.now();
-    const tmpDir = cacheEnabled
-      ? path.join(
-          cacheDir,
-          `.tmp-${process.pid}-${Date.now().toString(36)}-${++_tmpCounter}-${((Math.random() * 0x100000000) >>> 0).toString(36)}`
-        )
-      : null;
-    const config = this.buildPackageConfig(options, useWatch, tmpDir);
+    const config = this.buildPackageConfig(options, useWatch);
 
-    // When cache is disabled for non-watch builds, skip disk I/O entirely.
-    if (!cache.enabled && !useWatch) {
+    // Non-watch builds always use write: false — output is captured in-memory
+    // via the generateBundle plugin. Watch mode keeps write: true so the
+    // Rollup watcher can manage the build lifecycle.
+    if (!useWatch) {
       (config.build as Record<string, unknown>).write = false;
     }
 
-    let result: unknown;
-    try {
-      result = await viteBuild(config);
-      if (tmpDir) {
-        _moveOutputFiles(tmpDir, cacheDir, path.basename(outFile));
-      }
-    } finally {
-      if (tmpDir) {
-        try {
-          rmSync(tmpDir, { recursive: true, force: true });
-        } catch {}
-      }
-    }
+    const result = await viteBuild(config);
 
     this.buildTime = performance.now() - t0;
 
@@ -732,9 +684,9 @@ export class FusedPackage implements FusePackageInfo {
 
     // bundleResult is already populated by the generateBundle plugin.
     if (cacheEnabled) {
-      cache.writeMetadata(this, options, this.bundleResult?.inputFiles ?? []);
+      cache.writeBundle(this, options);
     } else if (useWatch) {
-      cache.deleteMetadata(this);
+      cache.deleteBundle(this);
     }
 
     this.emit(
@@ -958,8 +910,8 @@ export class FusedPackage implements FusePackageInfo {
    * Override (via {@link ViteFuse.createFusedPackage}) to alter the config
    * composition order, inject additional plugins, or apply project-wide overrides.
    */
-  public buildPackageConfig(options: BuildPackageOptions, useWatch: boolean, tmpDir: string | null): InlineConfig {
-    let config = this.buildBaseConfig(options, useWatch, tmpDir);
+  public buildPackageConfig(options: BuildPackageOptions, useWatch: boolean): InlineConfig {
+    let config = this.buildBaseConfig(options, useWatch);
     if (options.resolvedConfig) {
       const rc = options.resolvedConfig;
       const inherited: InlineConfig = { mode: rc.mode };
@@ -1024,10 +976,10 @@ export class FusedPackage implements FusePackageInfo {
    * Override to change the default Rollup options, output format, minification
    * settings, or esbuild configuration.
    */
-  protected buildBaseConfig(options: BuildPackageOptions, useWatch: boolean, tmpDir: string | null): InlineConfig {
+  protected buildBaseConfig(options: BuildPackageOptions, useWatch: boolean): InlineConfig {
     const outFile = this.outFile;
     const basename = path.basename(outFile);
-    const outDir = tmpDir ?? path.dirname(outFile);
+    const outDir = path.dirname(outFile);
     const entries = this.entryPoints;
     const isMultiEntry = entries.length > 1;
 

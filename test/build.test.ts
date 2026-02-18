@@ -41,9 +41,9 @@ describe("Building packages", () => {
     expect(resolved).toBe("\0vite-fuse:simple-pkg");
 
     const outfile = plugin.getOutFile();
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode();
     expect(content).toContain("add");
     expect(content).toContain("greet");
 
@@ -88,7 +88,7 @@ describe("Building packages", () => {
     plugin.init(TEST_ROOT);
 
     expect(await plugin.resolveImport("simple-pkg")).toBeNull();
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs"))).toBe(false);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(false);
   }, 30_000);
 
   it("concurrent resolveImport calls share the same build promise", async () => {
@@ -127,7 +127,7 @@ describe("Build with viteOptions", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(readFileSync(plugin.getOutFile(), "utf8").length).toBeGreaterThan(0);
+    expect(plugin.getCode().length).toBeGreaterThan(0);
   }, 30_000);
 
   it("per-package viteOptions (no sourcemap)", async () => {
@@ -138,7 +138,7 @@ describe("Build with viteOptions", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
     expect(existsSync(`${outfile}.map`)).toBe(false);
   }, 30_000);
 });
@@ -168,8 +168,8 @@ describe("Multiple packages", () => {
     const pkg2 = assertDefined(await plugin.resolveImport("simple-math"));
     expect(pkg1).toBe("\0vite-fuse:simple-pkg");
     expect(pkg2).toBe("\0vite-fuse:simple-math");
-    expect(existsSync(plugin.getOutFile("simple-pkg"))).toBe(true);
-    expect(existsSync(plugin.getOutFile("simple-math"))).toBe(true);
+    expect(existsSync(plugin.getCacheFile("simple-pkg"))).toBe(true);
+    expect(existsSync(plugin.getCacheFile("simple-math"))).toBe(true);
     expect(pkg1).not.toBe(pkg2);
 
     expect(hookEvents).toContain("start:simple-pkg");
@@ -245,7 +245,7 @@ describe("External option", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 });
 
@@ -262,10 +262,9 @@ describe("JSON imports", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("json-data"));
-    const outfile = plugin.getOutFile("json-data");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile("json-data"))).toBe(true);
 
-    const content = readFileSync(outfile, "utf8");
+    const content = plugin.getCode("json-data");
     expect(content).toContain("test-data");
   }, 30_000);
 });
@@ -284,7 +283,7 @@ describe("Dynamic imports", () => {
 
     assertDefined(await plugin.resolveImport("dynamic-mod"));
     const outfile = plugin.getOutFile("dynamic-mod");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile("dynamic-mod"))).toBe(true);
 
     const mod = await import(outfile);
     expect(mod.DYNAMIC_FLAG).toBe(true);
@@ -307,7 +306,7 @@ describe("Scoped package names", () => {
     expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
     const outfile = plugin.getOutFile("@scope/my-lib");
     expect(outfile).toContain("scope_my-lib.mjs");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile("@scope/my-lib"))).toBe(true);
   }, 30_000);
 
   it("resolves scoped subpath imports to the same virtual proxy for unknown subpaths", async () => {
@@ -348,7 +347,7 @@ describe("Logger integration", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
     // log is called, but messages are dropped by level filtering
     expect(spy).toHaveBeenCalled();
   }, 30_000);
@@ -364,7 +363,7 @@ describe("Config inheritance", () => {
     plugin.init(await resolveViteConfig(TEST_ROOT, "build", { mode: "production" }));
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 
   it("inherits resolve conditions from host config", async () => {
@@ -372,7 +371,7 @@ describe("Config inheritance", () => {
     plugin.init(await resolveViteConfig(TEST_ROOT, "build", { resolve: { conditions: ["node", "import"] } }));
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutFile())).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 });
 
@@ -424,7 +423,7 @@ describe("Callbacks and hooks", () => {
     expect(results[0].buildTime).toBeGreaterThan(0);
     expect(results[0].bundleSize).toBeGreaterThan(0);
     expect(results[0].moduleCount).toBeGreaterThan(0);
-    expect(existsSync(results[0].outFile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 
   it("onBuildStart and onBuildEnd fire in correct order", async () => {
@@ -551,7 +550,7 @@ describe("Query suffix preservation in resolveId", () => {
   }, 30_000);
 });
 
-describe("Custom cacheDir", () => {
+describe("Custom outDir", () => {
   const customCacheDir = path.join(TEST_ROOT, ".custom-cache");
 
   beforeEach(() => {
@@ -562,16 +561,16 @@ describe("Custom cacheDir", () => {
   it("writes output to custom cache directory", async () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
-      cacheDir: customCacheDir,
+      outDir: customCacheDir,
     });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
     expect(outfile).toContain(".custom-cache");
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
     // Default cache should not exist
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs"))).toBe(false);
+    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.fuse"))).toBe(false);
   }, 30_000);
 });
 
@@ -594,7 +593,7 @@ describe("External packages in bundle output", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("with-external"));
-    const content = readFileSync(plugin.getOutFile("with-external"), "utf8");
+    const content = plugin.getCode("with-external");
     expect(content).toContain("some-external");
     expect(content).toContain("useSomething");
   }, 30_000);
@@ -613,7 +612,7 @@ describe("External packages in bundle output", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("node-ext"));
-    const content = readFileSync(plugin.getOutFile("node-ext"), "utf8");
+    const content = plugin.getCode("node-ext");
     expect(content).toContain("node:path");
     expect(content).toContain("buildPath");
   }, 30_000);
@@ -632,7 +631,7 @@ describe("External packages in bundle output", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("multi-ext"));
-    const content = readFileSync(plugin.getOutFile("multi-ext"), "utf8");
+    const content = plugin.getCode("multi-ext");
     expect(content).toContain("some-external");
   }, 30_000);
 });
@@ -733,7 +732,7 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("react-comp"));
-    const content = readFileSync(plugin.getOutFile("react-comp"), "utf8");
+    const content = plugin.getCode("react-comp");
     // JSX should be compiled away — no raw JSX in output
     expect(content).not.toContain("<h1");
     // Component functions are exported
@@ -771,7 +770,7 @@ describe("TSX and React handling", () => {
 
     const resolved = assertDefined(await plugin.resolveImport("react-dom"));
     expect(existsSync(resolved)).toBe(true);
-    const content = readFileSync(resolved, "utf8");
+    const content = plugin.getCode("react-dom");
     expect(content.length).toBeGreaterThan(0);
     // react should be external in the bundle
     expect(content).toContain("react");
@@ -867,10 +866,10 @@ describe("Sourcemap validation", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    const mapFile = `${outfile}.map`;
-    expect(existsSync(mapFile)).toBe(true);
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    expect(result.map).toBeTruthy();
 
-    const map = JSON.parse(readFileSync(mapFile, "utf8"));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(map.version).toBe(3);
     expect(Array.isArray(map.sources)).toBe(true);
     expect(map.sources.length).toBeGreaterThan(0);
@@ -887,7 +886,8 @@ describe("Sourcemap validation", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    const map = JSON.parse(readFileSync(`${outfile}.map`, "utf8"));
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(Array.isArray(map.sourcesContent)).toBe(true);
     expect(map.sourcesContent.length).toBe(map.sources.length);
     // At least one source should have actual content
@@ -901,7 +901,8 @@ describe("Sourcemap validation", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    const map = JSON.parse(readFileSync(`${outfile}.map`, "utf8"));
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(typeof map.mappings).toBe("string");
     expect(map.mappings.length).toBeGreaterThan(0);
   }, 30_000);
@@ -914,7 +915,8 @@ describe("Sourcemap validation", () => {
 
     assertDefined(await plugin.resolveImport("ts-pkg"));
     const outfile = plugin.getOutFile("ts-pkg");
-    const map = JSON.parse(readFileSync(`${outfile}.map`, "utf8"));
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(map.version).toBe(3);
     expect(map.sources.some((s: string) => s.includes("ts-entry.ts"))).toBe(true);
   }, 30_000);
@@ -983,7 +985,7 @@ describe("Sourcemap validation", () => {
   }, 30_000);
 
   it("subpath bundle code is traceable to original sources via main bundle sourcemap", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     // Build and resolve main entry
@@ -1005,7 +1007,7 @@ describe("Sourcemap validation", () => {
   }, 30_000);
 
   it("subpath proxy modules reference main bundle with sourcemap", async () => {
-    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -1016,10 +1018,10 @@ describe("Sourcemap validation", () => {
     // Proxy re-exports from the main bundle outfile which has its own .map file
     expect(utilsProxy.code).toContain(outfile);
 
-    // The main bundle's .map file on disk should exist and be valid for error tracing
-    const mapFile = `${outfile}.map`;
-    expect(existsSync(mapFile)).toBe(true);
-    const diskMap = JSON.parse(readFileSync(mapFile, "utf8"));
+    // The main bundle's sourcemap (in memory) should be valid for error tracing
+    const mainResult = assertDefined(await plugin.loadBundle(outfile));
+    expect(mainResult.map).toBeTruthy();
+    const diskMap = typeof mainResult.map === "string" ? JSON.parse(mainResult.map) : mainResult.map;
     expect(diskMap.version).toBe(3);
     // The disk map covers utils.js sources for stack trace resolution
     expect(diskMap.sources.some((s: string) => s.includes("utils.js"))).toBe(true);
@@ -1097,7 +1099,7 @@ describe("Serve mode and server integration", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutFile();
-    expect(existsSync(outfile)).toBe(true);
+    expect(existsSync(plugin.getCacheFile())).toBe(true);
 
     const mod = await import(outfile);
     expect(mod.add(1, 2)).toBe(3);
@@ -1139,7 +1141,7 @@ describe("Cache reuse", () => {
     plugin1.init(TEST_ROOT);
     assertDefined(await plugin1.resolveImport("simple-pkg"));
     const outfile1 = plugin1.getOutFile();
-    expect(existsSync(outfile1)).toBe(true);
+    expect(existsSync(plugin1.getCacheFile())).toBe(true);
     expect(buildStarts).toEqual(["build1:simple-pkg"]);
 
     // Second build with same config — should skip (cache hit)
