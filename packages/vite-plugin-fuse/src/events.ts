@@ -1,3 +1,6 @@
+/** Discriminated union of all event types for type-safe `switch(event.key)`. Derived automatically from {@link eventTypes}. */
+export type FuseEventUnion = InstanceType<(typeof eventTypes)[keyof typeof eventTypes]>;
+
 import type { FusedPackage } from "./fused-package";
 import { _errorMessage, formatBytes } from "./utils";
 import type { ViteFuse } from "./vite-fuse";
@@ -16,20 +19,19 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
  * logging pipeline — the logger formats it via {@link toString} and
  * dispatches to the active backend (Vite logger or console).
  *
- * Implement this interface to create custom events that work with the
- * plugin's event infrastructure.
+ * Use `event.key` in a `switch` statement for type-safe programmatic handling.
  */
 export interface FuseEvent {
   /** The plugin instance that emitted this event. */
   readonly owner: ViteFuse;
   /** The package this event relates to, if any. */
   readonly pkg?: FusedPackage | undefined;
-  /** Unique discriminant for programmatic handling via `switch`. */
+  /** Unique discriminant for programmatic handling via `switch`. @see eventTypes */
   readonly key: string;
   /** When defined, the event participates in logging at this severity level. */
   readonly level?: LogLevel | undefined;
-  /** Returns the human-readable log string. Only called when {@link level} is defined. */
-  toString?(): string;
+  /** Returns the human-readable log string used by the logger. Only called when {@link level} is defined. */
+  toString(): string;
 }
 
 /** Event whose {@link FuseEvent.level level} is `"debug"`. */
@@ -339,6 +341,9 @@ class SubpathPreloadFailedEvent implements FuseEvent {
     public readonly specifier: string,
     public readonly error: unknown
   ) {}
+  public get packageName(): string {
+    return this.pkg.name;
+  }
   public toString(): string {
     return `Failed to preload exports for subpath ${this.specifier}: ${_errorMessage(this.error)}. Using namespace destructuring fallback.`;
   }
@@ -354,6 +359,9 @@ class ExportMetadataFailedEvent implements FuseEvent {
     public readonly moduleId: string,
     public readonly error: unknown
   ) {}
+  public get packageName(): string {
+    return this.pkg.name;
+  }
   public toString(): string {
     return `Failed to collect export metadata for module ${this.moduleId}: ${_errorMessage(this.error)}`;
   }

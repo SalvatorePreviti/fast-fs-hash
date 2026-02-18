@@ -35,7 +35,6 @@
     "vitest",
     "plugin",
     "fuse",
-    "fuse",
     "bundle",
     "optimize"
   ],

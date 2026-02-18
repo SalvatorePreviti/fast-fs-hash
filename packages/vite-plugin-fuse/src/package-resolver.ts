@@ -9,7 +9,9 @@ import type { FusePackageConfig } from "./types";
 /**
  * Validates an array of package configurations.
  * Throws if the array is empty, any entry is missing a valid `name`,
- * any name appears twice, or `subpaths` is missing/invalid.
+ * any name appears twice, `subpaths` is missing/invalid, or `entryPoint`
+ * has an unexpected type.
+ * @throws {Error} On invalid configuration.
  */
 export function validatePackageConfigs(configs: FusePackageConfig[]): void {
   if (!configs?.length) {
@@ -60,6 +62,8 @@ export function buildManagedSpecifierSet(configs: readonly FusePackageConfig[]):
  *
  * Handles scoped (`@scope/pkg/sub`), unscoped (`pkg/sub`), and multi-segment
  * specifiers (`preact/compat/jsx-runtime` → registered specifier `preact/compat`).
+ * Relative paths, absolute paths, and virtual module IDs (null-byte prefix) are
+ * short-circuited as non-matching.
  *
  * @returns The matched value, or `undefined` if no match.
  */

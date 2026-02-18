@@ -49,15 +49,24 @@ const META_SUFFIX = ".meta.json";
 const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 
 /** Numeric cache format version. Increment to force cache invalidation on structural changes. */
-const CACHE_VERSION = 7;
+const CACHE_VERSION = 8;
 
 /** Combined version key for cache validation: `"cacheVersion:packageVersion:viteVersion"`. */
 const VERSION_KEY = `${CACHE_VERSION}:${PACKAGE_VERSION}:${VITE_VERSION}`;
 
+/** Epoch offset for compact mtime encoding (Jan 1, 2010 UTC = 1262304000000). */
+const _MTIME_EPOCH = 1262304000000;
+
+/** Encodes an mtime (ms since Unix epoch) to a compact integer (ms since Jan 1 2010). */
+function _encodeMtime(mtimeMs: number): number {
+  return Math.round(mtimeMs - _MTIME_EPOCH);
+}
+
 /**
  * Manages disk caching of fused output files.
- *
- * Instantiate via the plugin's {@link ViteFuse.createCache} method, or standalone:
+ * * Handles cache validation via content hashing and file modification times,
+ * metadata I/O (subpath exports, build stats), and stale temp-directory cleanup.
+ * * Instantiate via the plugin's {@link ViteFuse.createCache} method, or standalone:
  * ```ts
  * const fuse = new ViteFuse({ packages: [...] });
  * const cache = new FuseCache(fuse);
@@ -96,18 +105,23 @@ export class FuseCache {
     }
   }
 
+  private _shouldClearCache: boolean | null = null;
+
   /**
    * Returns `true` if the cache should be forcefully cleared on this run.
+   * The result is cached after the first call.
    *
    * Checks:
    * - `--clear-cache` in `process.argv`
    * - `VITE_FUSE_CLEAR_CACHE` environment variable (truthy)
    */
   public shouldClearCache(): boolean {
-    if (process.argv.includes("--clear-cache")) {
-      return true;
+    let result = this._shouldClearCache;
+    if (result === null) {
+      result = process.argv.includes("--clear-cache") || _envTruthy("VITE_FUSE_CLEAR_CACHE");
+      this._shouldClearCache = result;
     }
-    return _envTruthy("VITE_FUSE_CLEAR_CACHE");
+    return result;
   }
 
   /** Resolves the cache directory for a given project root. */
@@ -123,41 +137,57 @@ export class FuseCache {
     } catch {}
   }
 
-  /** Returns `true` if the cached output for a package is still valid. */
-  public isValid(pkg: FusedPackage, options: BuildPackageOptions): boolean {
+  /**
+   * Validates the cached output for a package and returns the parsed metadata on hit.
+   * Returns `null` if the cache is invalid or disabled.
+   * Validates the cache version, config hash, and modification times of all input files.
+   */
+  public validate(pkg: FusedPackage, options: BuildPackageOptions): CacheMetadata | null {
     if (!this.enabled) {
-      return false;
+      return null;
     }
     const { outfile } = pkg;
     if (!existsSync(outfile)) {
-      return false;
+      return null;
     }
     const metaPath = outfile + META_SUFFIX;
     try {
       const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
       if (meta[0] !== VERSION_KEY) {
-        return false;
+        return null;
       }
       if (meta[1] !== this.computeConfigHash(pkg, options)) {
-        return false;
+        return null;
       }
       const inputFiles = meta[2];
       for (let i = 0, len = inputFiles.length; i < len; ++i) {
         try {
-          if (statSync(path.resolve(options.root, inputFiles[i][0])).mtimeMs !== inputFiles[i][1]) {
-            return false;
+          if (_encodeMtime(statSync(path.resolve(options.root, inputFiles[i][0])).mtimeMs) !== inputFiles[i][1]) {
+            return null;
           }
         } catch {
-          return false;
+          return null;
         }
       }
-      return true;
+      return meta;
     } catch {
-      return false;
+      return null;
     }
   }
 
-  /** Writes cache metadata alongside the output file. */
+  /**
+   * Returns `true` if the cached output for a package is still valid.
+   * Shorthand for `validate() !== null`.
+   */
+  public isValid(pkg: FusedPackage, options: BuildPackageOptions): boolean {
+    return this.validate(pkg, options) !== null;
+  }
+
+  /**
+   * Writes cache metadata alongside the output file.
+   * Stores input file modification times, subpath export metadata, and build stats
+   * so that subsequent runs can validate and restore the cache without rebuilding.
+   */
   public writeMetadata(pkg: FusedPackage, options: BuildPackageOptions, inputFiles: string[]): void {
     if (!this.enabled) {
       return;
@@ -165,7 +195,7 @@ export class FuseCache {
     const files: [string, number][] = [];
     for (let i = 0, len = inputFiles.length; i < len; ++i) {
       try {
-        files.push([path.relative(options.root, inputFiles[i]), statSync(inputFiles[i]).mtimeMs]);
+        files.push([path.relative(options.root, inputFiles[i]), _encodeMtime(statSync(inputFiles[i]).mtimeMs)]);
       } catch {
         this.owner.emit(new eventTypes.CacheStatFailedEvent(pkg.owner, pkg, inputFiles[i]));
         return;
@@ -202,14 +232,20 @@ export class FuseCache {
   }
 
   /**
-   * Loads subpath export metadata from the cache metadata file.
-   * Populates export names and default-export flags on the package's
+   * Loads subpath export metadata from a pre-parsed cache metadata object or from disk.
+   * Populates export names, default-export flags, and build stats on the package's
    * subpath entries so proxy code can be generated without rebuilding.
+   *
+   * @param pkg The package whose metadata should be restored.
+   * @param meta Pre-parsed metadata from {@link validate}. When omitted, the metadata
+   *   file is read from disk (backward-compatible path).
    */
-  public loadSubpathMetadata(pkg: FusedPackage): void {
-    const metaPath = pkg.outfile + META_SUFFIX;
+  public loadSubpathMetadata(pkg: FusedPackage, meta?: CacheMetadata | null): void {
     try {
-      const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
+      if (!meta) {
+        const metaPath = pkg.outfile + META_SUFFIX;
+        meta = JSON.parse(readFileSync(metaPath, "utf8")) as CacheMetadata;
+      }
       // Restore build stats (bundleSize, moduleCount) so cache-hit logs include them.
       const stats = meta[4];
       if (stats) {
@@ -226,6 +262,7 @@ export class FuseCache {
         const mainCached = cached[0];
         const main = si.subpaths[0];
         if (main) {
+          main.exportNames = mainCached[1];
           main.hasDefaultExport = mainCached[2] === 1;
         }
         // Remaining entries are subpaths.
@@ -256,19 +293,11 @@ export class FuseCache {
    */
   public removeOrphaned(cacheDir: string): void {
     try {
-      for (const entry of readdirSync(cacheDir)) {
-        if (!entry.startsWith(".tmp-")) {
+      for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.startsWith(".tmp-")) {
           continue;
         }
-        const fullPath = path.join(cacheDir, entry);
-        try {
-          if (!statSync(fullPath).isDirectory()) {
-            continue;
-          }
-        } catch {
-          continue;
-        }
-        const afterPrefix = entry.slice(5);
+        const afterPrefix = entry.name.slice(5);
         const dashIdx = afterPrefix.indexOf("-");
         const pidStr = dashIdx < 0 ? afterPrefix : afterPrefix.slice(0, dashIdx);
         const pid = Number.parseInt(pidStr, 10);
@@ -276,7 +305,7 @@ export class FuseCache {
           continue;
         }
         try {
-          rmSync(fullPath, { recursive: true, force: true });
+          rmSync(path.join(cacheDir, entry.name), { recursive: true, force: true });
         } catch {}
       }
     } catch {}
@@ -286,83 +315,149 @@ export class FuseCache {
 
   /**
    * Computes a stable hash of the configuration values that affect the build output.
-   * Includes viteOptions (shared and per-package) via a safe JSON serialisation
-   * that strips functions and handles circular references.
+   * Builds a single key string then hashes in one native call.
+   * Object values use sorted keys for order independence.
    */
   private computeConfigHash(pkg: FusedPackage, options: BuildPackageOptions): string {
-    const hash = createHash("sha256");
     const { config } = pkg;
-    hash.update(pkg.name);
-    hash.update("\0");
-    hash.update(pkg.entryPoint);
-    hash.update("\0");
-    // Sort externals for deterministic hashing regardless of declaration order.
-    const externals = config.external;
-    if (externals) {
-      const sorted = [...externals].sort();
-      for (let i = 0, len = sorted.length; i < len; ++i) {
-        hash.update(sorted[i]);
-        hash.update("\0");
-      }
-    }
-    hash.update("\0");
     const resolvedConfig = options.resolvedConfig;
-    hash.update(String(resolvedConfig?.build?.sourcemap ?? true));
-    hash.update("\0");
-    // Include mode so dev/prod builds don't collide.
-    hash.update(resolvedConfig?.mode ?? "production");
-    hash.update("\0");
-    hash.update(config.watch === true ? "watch" : "static");
-    hash.update("\0");
-    hash.update(config.cjsInterop === true ? "cjsInterop" : "no-cjsInterop");
-    hash.update("\0");
-    hash.update(
-      config.subpaths === true
-        ? "subpaths"
-        : Array.isArray(config.subpaths)
-          ? `subpaths:${[...config.subpaths].sort().join(",")}`
-          : "no-subpaths"
-    );
-    hash.update("\0");
-    // Include viteOptions so different build configs produce different hashes.
-    hash.update(safeStringify(options.sharedViteOptions));
-    hash.update("\0");
-    hash.update(safeStringify(config.viteOptions));
-    hash.update("\0");
-    // Include subpath specifiers so adding/removing subpaths invalidates the cache.
-    if (pkg.subpathInfo) {
-      for (const sub of pkg.subpathInfo.subpaths) {
-        hash.update(`sub:${sub.specifier}:${sub.entryPoint}`);
-        hash.update("\0");
-      }
-    }
-    return hash.digest("hex").slice(0, 32);
+
+    let key = pkg.name;
+    key += "\0";
+    key += pkg.entryPoint;
+    key += "\0";
+    key += _hashSortedArray(config.external);
+    key += String(resolvedConfig?.build?.sourcemap ?? true);
+    key += "\0";
+    key += resolvedConfig?.mode ?? "production";
+    key += "\0";
+    key += config.watch === true ? "W" : "S";
+    key += config.platform === "node" ? "P" : config.platform === "browser" ? "B" : "D";
+    key += "\0";
+    key += _hashSubpathsConfig(config.subpaths);
+    key += "\0";
+    key += _stableStringify(options.sharedViteOptions);
+    key += "\0";
+    key += _stableStringify(config.viteOptions);
+    key += "\0";
+    key += _hashSubpathEntries(pkg.subpathInfo);
+
+    return createHash("sha256").update(key).digest("hex").slice(0, 32);
   }
 }
 
+/** Sorts and joins an optional string array for hashing. */
+function _hashSortedArray(arr: string[] | undefined): string {
+  if (!arr || arr.length === 0) {
+    return "";
+  }
+  if (arr.length === 1) {
+    return `${arr[0]}\0`;
+  }
+  const sorted = arr.slice().sort();
+  let out = "";
+  for (let i = 0; i < sorted.length; ++i) {
+    out += sorted[i];
+    out += "\0";
+  }
+  return out;
+}
+
+/** Serialises the subpaths config value for hashing. */
+function _hashSubpathsConfig(subpaths: boolean | string[] | undefined): string {
+  if (subpaths === true) {
+    return "subpaths";
+  }
+  if (!Array.isArray(subpaths) || subpaths.length === 0) {
+    return "";
+  }
+  if (subpaths.length === 1) {
+    return `subpaths:${subpaths[0]}`;
+  }
+  const sorted = subpaths.slice().sort();
+  let out = "subpaths:";
+  for (let i = 0; i < sorted.length; ++i) {
+    if (i > 0) {
+      out += ",";
+    }
+    out += sorted[i];
+  }
+  return out;
+}
+
+/** Serialises subpath specifier:entryPoint pairs for hashing. */
+function _hashSubpathEntries(subpathInfo: FusedPackage["subpathInfo"]): string {
+  if (!subpathInfo) {
+    return "";
+  }
+  const subs = subpathInfo.subpaths;
+  let out = "";
+  for (let i = 0, len = subs.length; i < len; ++i) {
+    out += subs[i].specifier;
+    out += ":";
+    out += subs[i].entryPoint;
+    out += "\0";
+  }
+  return out;
+}
+
 /**
- * Serialises a value to a stable string for hashing.
- * Strips functions and silently handles circular references.
+ * Order-independent serialisation: object keys are sorted, functions and
+ * `undefined` values are skipped, circular references produce nothing.
+ * Returns "" for null/undefined so the caller can always append with `+=`.
  */
-function safeStringify(value: unknown): string {
-  if (value === undefined || value === null) {
+function _stableStringify(value: unknown, seen?: Set<object>): string {
+  if (value == null) {
     return "";
   }
-  try {
-    const seen = new WeakSet();
-    return JSON.stringify(value, (_key, val) => {
-      if (typeof val === "function") {
-        return undefined;
-      }
-      if (typeof val === "object" && val !== null) {
-        if (seen.has(val)) {
-          return "[Circular]";
-        }
-        seen.add(val);
-      }
-      return val;
-    });
-  } catch {
+  switch (typeof value) {
+    case "string":
+      return value;
+    case "number":
+    case "boolean":
+      return String(value);
+    case "function":
+      return "";
+    case "object":
+      break;
+    default:
+      return String(value);
+  }
+  if (!seen) {
+    seen = new Set();
+  }
+  if (seen.has(value)) {
     return "";
   }
+  seen.add(value);
+  let out = "";
+  if (Array.isArray(value)) {
+    out = "[";
+    for (let i = 0, len = value.length; i < len; ++i) {
+      if (i > 0) {
+        out += ",";
+      }
+      out += _stableStringify(value[i], seen);
+    }
+    out += "]";
+    return out;
+  }
+  const keys = Object.keys(value).sort();
+  out = "{";
+  let first = true;
+  for (let i = 0, len = keys.length; i < len; ++i) {
+    const v = (value as Record<string, unknown>)[keys[i]];
+    if (v === undefined || typeof v === "function") {
+      continue;
+    }
+    if (!first) {
+      out += ",";
+    }
+    first = false;
+    out += keys[i];
+    out += ":";
+    out += _stableStringify(v, seen);
+  }
+  out += "}";
+  return out;
 }

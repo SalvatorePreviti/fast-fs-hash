@@ -34,6 +34,21 @@ export interface ViteFuseOptions {
    * @example `"my-app-"` → output files like `my-app-lodash-es.mjs`
    */
   cachePrefix?: string | undefined;
+
+  /**
+   * Eagerly build all packages at initialization instead of lazily on first import.
+   *
+   * When `true`, a background prebuild of every package starts immediately
+   * after {@link ViteFuse.init | init()} or Vite's `configResolved`.
+   * Concurrency is limited to the number of available CPU cores.
+   *
+   * Per-package {@link FusePackageConfig.prebuild | prebuild} takes precedence
+   * over this value — set it to `false` on specific packages to exclude them
+   * from prebuilding even when this global flag is `true`.
+   *
+   * @default false
+   */
+  prebuildAll?: boolean | undefined;
 }
 
 /** Configuration for a single package to fuse. */
@@ -115,27 +130,35 @@ export interface FusePackageConfig {
   watch?: boolean | undefined;
 
   /**
-   * Inject CJS compatibility globals into the fused ESM bundle.
+   * Target platform for the fused bundle.
    *
-   * When `true`, the output bundle includes shims that define
-   * `__filename`, `__dirname`, and `require` at the module top level,
-   * derived from `import.meta.url`. This lets bundled CJS code that
-   * references these globals work correctly in an ESM context.
+   * - `"node"` — optimizes for Node.js. Built-in modules (`fs`, `path`,
+   *   etc.) are left external, `__filename`/`__dirname`/`require` are
+   *   preserved, and `package.json` `exports` conditions resolve with
+   *   node-appropriate entries. Use for CLI tools, servers, native
+   *   addons, or libraries meant to run on Node.
    *
-   * The injected shims are equivalent to:
-   * ```js
-   * import { fileURLToPath } from "node:url";
-   * import { dirname } from "node:path";
-   * import { createRequire } from "node:module";
-   * const __filename = fileURLToPath(import.meta.url);
-   * const __dirname  = dirname(__filename);
-   * const require    = createRequire(import.meta.url);
-   * ```
+   * - `"browser"` — targets the browser (default Vite behavior). Node.js
+   *   built-ins are replaced with browser-externalized stubs.
    *
-   * @default false
+   * - `undefined` — inherits from the host Vite config (typically browser).
+   *
+   * @default undefined
    */
-  cjsInterop?: boolean | undefined;
+  platform?: "node" | "browser" | undefined;
 
   /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
   viteOptions?: InlineConfig | undefined;
+
+  /**
+   * Eagerly build this package at initialization instead of lazily on first import.
+   *
+   * - `true` — prebuild this package regardless of the global
+   *   {@link ViteFuseOptions.prebuildAll | prebuildAll} setting.
+   * - `false` — skip prebuilding for this package even when the global flag is `true`.
+   * - `undefined` — inherits the global setting.
+   *
+   * @default undefined
+   */
+  prebuild?: boolean | undefined;
 }

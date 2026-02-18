@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
@@ -11,6 +11,10 @@ function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
 }
 
 describe("ESM import validation", () => {
+  beforeAll(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });

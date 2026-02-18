@@ -10,8 +10,10 @@
     "noUnusedParameters": false,
     "baseUrl": ".",
     "paths": {
-      "simple-pkg": ["../fixtures/simple-pkg/src/index"]
+      "simple-pkg": ["../fixtures/simple-pkg/src/index"],
+      "cjs-pkg-a": ["../fixtures/cjs-pkg-a/index.cjs"],
+      "cjs-pkg-b": ["../fixtures/cjs-pkg-b/index.cjs"]
     }
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "*.d.ts"]
 }

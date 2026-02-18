@@ -1,6 +1,6 @@
 import process from "node:process";
 
-/** Shared no-op function. Avoids allocating a new closure on every call site. */
+/** Shared no-op function. Used as a `.then`/`.catch` handler to avoid allocating new closures. @internal */
 export function _noop(): void {}
 
 const KB = 1024;
@@ -17,25 +17,39 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / MB).toFixed(1)} MB`;
 }
 
-/** Extracts a human-readable message from an unknown error value. */
+/**
+ * Extracts a human-readable message from an unknown error value.
+ * Returns the `.message` property for `Error` instances, or `String(err)` otherwise.
+ * @internal
+ */
 export function _errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Returns `true` if the given environment variable has a truthy value (`""`, `"0"`, and `"false"` are falsy). */
+/**
+ * Returns `true` if the given environment variable has a truthy value.
+ * Considers `undefined`, `""`, `"0"`, and `"false"` (case-insensitive) as falsy.
+ * @internal
+ */
 export function _envTruthy(name: string): boolean {
   const val = process.env[name];
   return val !== undefined && val !== "" && val !== "0" && val.toLowerCase() !== "false";
 }
 
-/** Returns `true` if the current environment is a CI system. */
+/**
+ * Returns `true` if the current environment is a CI system.
+ * Checks the `CI` environment variable (set by GitHub Actions, GitLab CI,
+ * Travis, CircleCI, etc.) and `TEAMCITY_VERSION` (TeamCity).
+ */
 export function _isCI(): boolean {
-  // GitHub Actions, GitLab CI, Travis, CircleCI, … all set CI=true.
-  // TeamCity uses TEAMCITY_VERSION instead.
-  return process.env.CI === "true" || process.env.TEAMCITY_VERSION !== undefined;
+  return _envTruthy("CI") || process.env.TEAMCITY_VERSION !== undefined;
 }
 
-/** Returns `true` if the process with the given PID is alive. */
+/**
+ * Returns `true` if the process with the given PID is alive.
+ * Uses `process.kill(pid, 0)` which sends no signal but checks process existence.
+ * @internal
+ */
 export function _isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -45,10 +59,14 @@ export function _isProcessAlive(pid: number): boolean {
   }
 }
 
-/** Matches a valid ECMAScript `IdentifierName`. */
+/** Matches a valid ECMAScript `IdentifierName` (supports Unicode via `\p{ID_Start}` / `\p{ID_Continue}`). @internal */
 const _identifierRe = /^[$_\p{ID_Start}](?:[$\p{ID_Continue}]|\u200C|\u200D)*$/u;
 
-/** Returns true if the string is a valid JavaScript identifier (safe for use in export/import specifiers). */
+/**
+ * Returns `true` if the string is a valid ECMAScript `IdentifierName`.
+ * Used to filter export names that can safely appear in generated proxy modules.
+ * @internal
+ */
 export function _isIdentifier(name: string): boolean {
   return _identifierRe.test(name);
 }

@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FusePackageInfo } from "../packages/vite-plugin-fuse/src/types";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
@@ -12,6 +12,10 @@ function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
 }
 
 describe("Callbacks and hooks", () => {
+  beforeAll(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });

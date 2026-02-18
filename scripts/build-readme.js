@@ -58,7 +58,6 @@ function extractInterface(source, name) {
   let start = declMatch.index;
   const beforeDecl = source.slice(0, start).trimEnd();
   if (beforeDecl.endsWith("*/")) {
-    const jsDocEnd = beforeDecl.length;
     const jsDocStart = beforeDecl.lastIndexOf("/**");
     if (jsDocStart >= 0) {
       start = source.lastIndexOf("/**", start);
@@ -121,7 +120,7 @@ if (updatedReadme && updatedReadme !== originalReadme) {
 
 const readmeContent = readFileSync(ROOT_README, "utf8");
 const pkgEndIdx = readmeContent.indexOf(PACKAGE_END);
-const pkgContent = pkgEndIdx >= 0 ? readmeContent.slice(0, pkgEndIdx).trimEnd() + "\n" : readmeContent;
+const pkgContent = pkgEndIdx >= 0 ? `${readmeContent.slice(0, pkgEndIdx).trimEnd()}\n` : readmeContent;
 const formatted = await formatMarkdown(pkgContent, PKG_README);
 
 const originalPkg = readFileSync(PKG_README, "utf8");

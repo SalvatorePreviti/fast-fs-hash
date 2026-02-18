@@ -10,7 +10,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ViteDevServer } from "vite";
 import { build, createServer } from "vite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
 import { simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
@@ -36,6 +36,8 @@ function cleanUp(): void {
 // ── Real Vite build() ────────────────────────────────────────────────────
 
 describe("Real Vite build lifecycle", () => {
+  beforeAll(cleanUp);
+
   beforeEach(() => {
     cleanUp();
     writeEntry();

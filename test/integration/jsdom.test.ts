@@ -100,6 +100,39 @@ describe("jsdom: plugin-bundled simple-pkg", () => {
   });
 });
 
+// ── CJS packages with platform: "node" ─────────────────────────────────────
+
+describe("jsdom: cjs-pkg-a (CJS with __filename/__dirname/require)", () => {
+  it("exports work and __filename shim returns a string", async () => {
+    const mod = (await import("cjs-pkg-a")).default;
+    expect(mod.add(3, 4)).toBe(7);
+    // __filename shim produces a non-empty basename
+    expect(typeof mod.getBasename()).toBe("string");
+    expect(mod.getBasename().length).toBeGreaterThan(0);
+  });
+
+  it("__dirname shim returns a non-empty string", async () => {
+    const mod = (await import("cjs-pkg-a")).default;
+    expect(typeof mod.getDirname()).toBe("string");
+    expect(mod.getDirname().length).toBeGreaterThan(0);
+  });
+});
+
+describe("jsdom: cjs-pkg-b (CJS with __dirname/require)", () => {
+  it("exports work and __dirname is available", async () => {
+    const mod = (await import("cjs-pkg-b")).default;
+    expect(mod.multiply(5, 6)).toBe(30);
+    expect(mod.dirnameExists()).toBe(true);
+  });
+
+  it("resolveFromDir produces a path", async () => {
+    const mod = (await import("cjs-pkg-b")).default;
+    const resolved = mod.resolveFromDir("test.txt");
+    expect(typeof resolved).toBe("string");
+    expect(resolved.length).toBeGreaterThan(0);
+  });
+});
+
 // ── React ───────────────────────────────────────────────────────────────────
 
 describe("jsdom: plugin-bundled React", () => {

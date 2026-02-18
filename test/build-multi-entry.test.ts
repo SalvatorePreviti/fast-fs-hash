@@ -9,6 +9,7 @@ const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-mult
 
 describe("Multiple entry points", () => {
   beforeAll(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
     expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "math.js"))).toBe(true);
     expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "utils.js"))).toBe(true);
     expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "text.js"))).toBe(true);
@@ -160,11 +161,12 @@ describe("Multiple entry points", () => {
     expect(conflictMessages.some((m) => m.exportName === "add")).toBe(true);
     expect(conflictMessages.some((m) => m.exportName === "multiply")).toBe(true);
     // Verify structured event fields
-    const addConflict = conflictMessages.find((m) => m.exportName === "add")!;
-    expect(addConflict.packageName).toBe("conflict-pkg");
-    expect(addConflict.level).toBe("error");
-    expect(addConflict.source1).toContain("math.js");
-    expect(addConflict.source2).toContain("index.js");
+    const addConflict = conflictMessages.find((m) => m.exportName === "add");
+    expect(addConflict).toBeDefined();
+    expect(addConflict?.packageName).toBe("conflict-pkg");
+    expect(addConflict?.level).toBe("error");
+    expect(addConflict?.source1).toContain("math.js");
+    expect(addConflict?.source2).toContain("index.js");
   }, 30_000);
 
   it("works with subpaths: true on multi-entry packages", async () => {

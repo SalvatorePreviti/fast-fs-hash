@@ -8,6 +8,7 @@ const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-subp
 
 describe("Subpath export resolution", () => {
   beforeAll(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
     expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "index.js"))).toBe(true);
     expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "utils.js"))).toBe(true);
   });

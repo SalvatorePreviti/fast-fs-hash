@@ -1,8 +1,8 @@
 import type { Plugin, Rollup } from "vite";
 import { eventTypes } from "./events";
 import type { FusedPackage } from "./fused-package";
-import { _isIdentifier } from "./utils";
 import type { SubpathExportInfo } from "./types";
+import { _isIdentifier } from "./utils";
 
 /**
  * Manages subpath export state and the Rollup bundling plugin for a package.
@@ -19,7 +19,7 @@ import type { SubpathExportInfo } from "./types";
  * 2. Appends individual prefixed re-exports AND `export * as __vf$N` to the entry.
  * 3. Collects the authoritative export list in `buildEnd`.
  *
- * All methods are private.
+ * Hook methods are `protected` so subclasses can override individual steps.
  */
 export class FusedPackageSubpaths {
   /** The bundled package this instance operates on. */
@@ -40,7 +40,7 @@ export class FusedPackageSubpaths {
   /**
    * In-memory cache of generated proxy module code keyed by import specifier.
    * Avoids re-generating the same proxy string on every `loadBundle()` call.
-   * Invalidated (cleared) whenever a rebuild completes.
+   * Cleared whenever a watch-mode rebuild completes.
    */
   public proxyCache: Map<string, string> = new Map();
 

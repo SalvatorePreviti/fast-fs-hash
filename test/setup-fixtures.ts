@@ -14,12 +14,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 
 /** Bump to force fixture regeneration when structure changes. */
-const FIXTURE_VERSION = "11";
+const FIXTURE_VERSION = "13";
 
 export const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures");
 export const SIMPLE_PKG_DIR = path.join(FIXTURES_DIR, "simple-pkg");
 export const CHUNKY_PKG_DIR = path.join(FIXTURES_DIR, "chunky-pkg");
 export const CHUNKY_MODULE_COUNT = 2000;
+export const CJS_PKG_A_DIR = path.join(FIXTURES_DIR, "cjs-pkg-a");
+export const CJS_PKG_B_DIR = path.join(FIXTURES_DIR, "cjs-pkg-b");
 
 /** Path to the pre-built chunky-pkg bundle for benchmark comparison. */
 export const CHUNKY_PKG_BUNDLE = path.join(FIXTURES_DIR, "chunky-pkg-bundle", "chunky-pkg.mjs");
@@ -65,6 +67,7 @@ function generateSimplePkg(): void {
           "./math": "./src/math.js",
           "./dynamic": "./src/dynamic-entry.js",
           "./text": "./src/text.js",
+          "./mutable": "./src/mutable.js",
         },
       },
       null,
@@ -282,6 +285,60 @@ export function getBA() { return getB() + "-" + getA(); }
 `,
     "utf8"
   );
+
+  // Mutable binding — tests live ESM binding support through proxy re-exports.
+  writeFileSync(
+    path.join(src, "mutable.js"),
+    `export let counter = 0;
+export function increment() { counter++; }
+export function resetCounter() { counter = 0; }
+export function getCounter() { return counter; }
+`,
+    "utf8"
+  );
+}
+
+/** Generates CJS fixture packages used by integration tests (jsdom/happy-dom). */
+function generateCjsFixtures(): void {
+  // cjs-pkg-a: CJS package using __filename, __dirname, and require
+  mkdirSync(CJS_PKG_A_DIR, { recursive: true });
+  writeFileSync(
+    path.join(CJS_PKG_A_DIR, "package.json"),
+    JSON.stringify({ name: "cjs-pkg-a", version: "1.0.0", main: "./index.cjs" }, null, 2),
+    "utf8"
+  );
+  writeFileSync(
+    path.join(CJS_PKG_A_DIR, "index.cjs"),
+    `const path = require("path");
+
+function add(a, b) { return a + b; }
+function getBasename() { return path.basename(__filename); }
+function getDirname() { return __dirname; }
+
+module.exports = { add, getBasename, getDirname };
+`,
+    "utf8"
+  );
+
+  // cjs-pkg-b: CJS package using __dirname and require
+  mkdirSync(CJS_PKG_B_DIR, { recursive: true });
+  writeFileSync(
+    path.join(CJS_PKG_B_DIR, "package.json"),
+    JSON.stringify({ name: "cjs-pkg-b", version: "1.0.0", main: "./index.cjs" }, null, 2),
+    "utf8"
+  );
+  writeFileSync(
+    path.join(CJS_PKG_B_DIR, "index.cjs"),
+    `const path = require("path");
+
+function multiply(a, b) { return a * b; }
+function dirnameExists() { return typeof __dirname === "string" && __dirname.length > 0; }
+function resolveFromDir(filename) { return path.join(__dirname, filename); }
+
+module.exports = { multiply, dirnameExists, resolveFromDir };
+`,
+    "utf8"
+  );
 }
 
 /** Computes unique dependency indices for module `i` using a fan-out pattern (÷2, ÷3, ÷5). */
@@ -367,6 +424,10 @@ function generateBenchTestFiles(): void {
 
   const rawEntry = path.join(CHUNKY_PKG_DIR, "src", "index.js");
 
+  // Use relative paths so fixtures survive workspace renames/moves.
+  const rawRelative = path.relative(BENCH_RAW_DIR, rawEntry);
+  const bundleRelative = path.relative(BENCH_BUNDLE_DIR, CHUNKY_PKG_BUNDLE);
+
   for (let i = 0, len = BENCH_TEST_FILE_COUNT; i < len; ++i) {
     const modIdx = i % CHUNKY_MODULE_COUNT;
     const importNames = `compute_${modIdx}, DATA_${modIdx}`;
@@ -374,13 +435,13 @@ function generateBenchTestFiles(): void {
 
     writeFileSync(
       path.join(BENCH_RAW_DIR, `test_${i}.mjs`),
-      `import { ${importNames} } from ${JSON.stringify(rawEntry)};\n${body}`,
+      `import { ${importNames} } from ${JSON.stringify(`./${rawRelative}`)};\n${body}`,
       "utf8"
     );
 
     writeFileSync(
       path.join(BENCH_BUNDLE_DIR, `test_${i}.mjs`),
-      `import { ${importNames} } from ${JSON.stringify(CHUNKY_PKG_BUNDLE)};\n${body}`,
+      `import { ${importNames} } from ${JSON.stringify(`./${bundleRelative}`)};\n${body}`,
       "utf8"
     );
   }
@@ -423,6 +484,7 @@ export async function setup(): Promise<void> {
   }
   rmSync(FIXTURES_DIR, { recursive: true, force: true });
   generateSimplePkg();
+  generateCjsFixtures();
   generateChunkyPkg();
   await buildChunkyPkgBundle();
   generateBenchTestFiles();

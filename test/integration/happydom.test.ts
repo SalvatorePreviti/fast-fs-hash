@@ -98,3 +98,23 @@ describe("happy-dom: plugin-bundled simple-pkg", () => {
     document.body.removeChild(el);
   });
 });
+
+// ── CJS packages with platform: "node" ─────────────────────────────────────
+
+describe("happy-dom: cjs-pkg-a (CJS with platform: node)", () => {
+  it("exports work correctly", async () => {
+    const mod = (await import("cjs-pkg-a")).default;
+    expect(mod.add(10, 20)).toBe(30);
+    expect(typeof mod.getBasename()).toBe("string");
+    expect(typeof mod.getDirname()).toBe("string");
+  });
+});
+
+describe("happy-dom: cjs-pkg-b (CJS with platform: node)", () => {
+  it("exports work correctly", async () => {
+    const mod = (await import("cjs-pkg-b")).default;
+    expect(mod.multiply(3, 7)).toBe(21);
+    expect(mod.dirnameExists()).toBe(true);
+    expect(typeof mod.resolveFromDir("x.txt")).toBe("string");
+  });
+});

@@ -1,3 +1,38 @@
+## Performance
+
+### Caching
+
+- Fused bundles are cached in `node_modules/.cache/vite-fuse/` by default. You can set a custom cache directory with the `cacheDir` option.
+- The cache is validated using file modification times and a config hash. If any source file changes, the bundle is rebuilt.
+- To force a full rebuild, use the `--clear-cache` CLI flag or set the `VITE_FUSE_CLEAR_CACHE` environment variable.
+
+### Lazy On-Demand Builds
+
+- Packages are built lazily on first import — only the packages your code actually uses are built.
+- Concurrent callers coalesce on the same build promise, so multiple test files importing the same package don't trigger duplicate work.
+- A module-level build lock serialises builds targeting the same output file across ViteFuse instances (e.g. SSR + client, Vitest workspaces).
+
+### Cold Start Speed
+
+- Fusing large packages into a single file dramatically reduces module graph resolution time for Vitest and Vite dev server cold starts.
+- For best results, fuse your heaviest dependencies and any internal packages with many files.
+- Use the `getBundleStats()` method on the `ViteFuse` instance to inspect bundle sizes and module counts.
+
+### Minification
+
+- Bundles are minified using esbuild by default, which is extremely fast and suitable for most use cases.
+- You can override minification settings via the `viteOptions` config if needed.
+
+### In-memory Optimization
+
+- During dev and test runs, bundle code and metadata are kept in memory for fast repeated access.
+- Only the initial build or cache miss triggers disk I/O.
+
+### Tips
+
+- For monorepos, fuse shared internal packages to avoid repeated cold graph walks.
+- Use the event system to monitor build and cache activity for further optimization.
+
 # vite-plugin-fuse
 
 A [Vite](https://vite.dev/) plugin that fuses specified packages into single ESM files using [Vite](https://vite.dev/)'s library mode.
@@ -122,7 +157,7 @@ fuse.onBuildError = (pkg, err) => console.error(`Build failed for ${pkg.name}:`,
 
 ### Event System
 
-Assign the `onEvent` callback on the `ViteFuse` instance for fine-grained observability:
+Assign the `onEvent` callback on the `ViteFuse` instance to receive **every** structured event emitted by the plugin — builds, cache hits, errors, watch rebuilds, and debug diagnostics:
 
 ```ts
 const fuse = new ViteFuse({
@@ -134,9 +169,7 @@ fuse.onEvent = (event) => {
 };
 ```
 
-Available event keys include `bundle-loaded`, `build-failed`, `cache-cleared`, `conflicting-export`, `watch-rebuild`, and more. See the `eventTypes` export for the full list of event constructors.
-
-Per-package event handlers are also supported via `FusedPackage.onEvent`.
+Every event implements the `FuseEvent` interface with a unique `key` discriminant, a `level` (`"debug"`, `"info"`, `"warn"`, `"error"`), and a back-reference to the plugin instance. Use `event.key` in a `switch` for type-safe programmatic handling. Available event keys include `bundle-loaded`, `build-failed`, `cache-cleared`, `conflicting-export`, `watch-rebuild`, and more. See the `eventTypes` export for the full list of event constructors.
 
 ### Watch Mode
 
@@ -157,11 +190,30 @@ new ViteFuse({
 
 When [Vitest](https://vitest.dev/)/[Vite](https://vite.dev/) is running in watch mode, file changes trigger an incremental rebuild and invalidate the module graph so affected tests re-run automatically.
 
+### Node.js Platform
+
+For packages that use Node.js built-ins (`fs`, `path`, etc.) or rely on `__filename`/`__dirname`/`require`, set `platform: "node"` so those references are preserved:
+
+```ts
+new ViteFuse({
+  packages: [
+    {
+      name: "my-cli-utils",
+      subpaths: false,
+      entryPoint: "./packages/cli/src/index.ts",
+      platform: "node",
+    },
+  ],
+}).plugin;
+```
+
+Without this, Node.js built-ins are replaced with browser-externalized stubs (the default Vite behavior).
+
 ## How It Works
 
 1. **`configResolved`** — resolves each package entry point and computes an output path in the cache directory.
-2. **`resolveId`** — intercepts bare imports matching a fused package name (or alias). On first hit, triggers a lazy build via `vite.build()` in library mode to produce a single ESM file.
-3. **Disk cache** — built bundles are written to `node_modules/.cache/vite-fuse/` (or a custom `cacheDir`). On subsequent runs the cache is reused when the source files and config hash match, skipping the build entirely. The disk cache is **not used** in watch or serve mode — bundles are always rebuilt from scratch.
+2. **`resolveId`** — intercepts bare imports matching a fused package name (or alias). On first hit, triggers a lazy build via `vite.build()` in library mode to produce a single ESM file. Concurrent imports of the same package share a single build promise.
+3. **Disk cache** — built bundles are written to `node_modules/.cache/vite-fuse/` (or a custom `cacheDir`). On subsequent runs the cache is reused when the source files’ modification times and config hash match, skipping the build entirely. Packages with `watch: true` skip the cache when running in watch or serve mode — they are always rebuilt using Vite’s incremental watcher.
 4. **Subpath proxies** — when `subpaths: true`, virtual proxy modules re-export individual subpath entry points (e.g. `lodash-es/merge`) from the single bundle, preserving singleton semantics and live ESM bindings.
 
 ## Benchmarks
@@ -218,8 +270,9 @@ const plugin = new ViteFuse({
   pipeline, which handles the vast majority of packages correctly. Rare edge cases — such as
   runtime `require.resolve()`, conditional `require()` with variable specifiers, or references
   to `__filename` / `__dirname` — may not survive the conversion. Set
-  `cjsInterop: true` in the package config to inject `__filename`, `__dirname`, and a working
-  `require` function into the fused bundle. If a CJS package still misbehaves
+  `platform: "node"` in the package config so Node.js built-ins are kept
+  external and `__filename`/`__dirname`/`require` are preserved.
+  If a CJS package still misbehaves
   after fusing, add it to the package's `external` list so it bypasses bundling.
 
 - **Singleton side-effects** — fusing merges all modules into a single file, so module-level
@@ -228,11 +281,14 @@ const plugin = new ViteFuse({
   behaviour.
 
 - **No lazy code splitting** — dynamic `import()` calls _inside_ the fused package are inlined
-  into the bundle, not preserved as separate chunks. Packages that rely on lazy loading or
+  into the bundle (`inlineDynamicImports: true`), not preserved as separate chunks. Packages that rely on lazy loading or
   runtime code splitting will have all their code eagerly loaded in the fused output.
 
 - **Wildcard subpath exports** — `package.json` `exports` patterns containing `*`
-  (e.g. `"./locale/*"`) are not resolved. Only explicit subpath keys are supported.
+  (e.g. `"./*"`, `"./locale/*"`) are resolved by scanning the filesystem. Only
+  single-`*` patterns are supported — multi-star patterns are skipped. For bare
+  identity patterns (`"./*": "./*"`), only `.js`/`.mjs`/`.cjs` files and
+  directories with an `index.js`/`index.mjs` are discovered.
 
 ## API Stability
 
@@ -279,12 +335,27 @@ export interface ViteFuseOptions {
    * @example `"my-app-"` → output files like `my-app-lodash-es.mjs`
    */
   cachePrefix?: string | undefined;
+
+  /**
+   * Eagerly build all packages at initialization instead of lazily on first import.
+   *
+   * When `true`, a background prebuild of every package starts immediately
+   * after {@link ViteFuse.init | init()} or Vite's `configResolved`.
+   * Concurrency is limited to the number of available CPU cores.
+   *
+   * Per-package {@link FusePackageConfig.prebuild | prebuild} takes precedence
+   * over this value — set it to `false` on specific packages to exclude them
+   * from prebuilding even when this global flag is `true`.
+   *
+   * @default false
+   */
+  prebuildAll?: boolean | undefined;
 }
 ```
 
 ### `FusePackageConfig`
 
-````ts
+```ts
 /** Configuration for a single package to fuse. */
 export interface FusePackageConfig {
   /**
@@ -364,31 +435,39 @@ export interface FusePackageConfig {
   watch?: boolean | undefined;
 
   /**
-   * Inject CJS compatibility globals into the fused ESM bundle.
+   * Target platform for the fused bundle.
    *
-   * When `true`, the output bundle includes shims that define
-   * `__filename`, `__dirname`, and `require` at the module top level,
-   * derived from `import.meta.url`. This lets bundled CJS code that
-   * references these globals work correctly in an ESM context.
+   * - `"node"` — optimizes for Node.js. Built-in modules (`fs`, `path`,
+   *   etc.) are left external, `__filename`/`__dirname`/`require` are
+   *   preserved, and `package.json` `exports` conditions resolve with
+   *   node-appropriate entries. Use for CLI tools, servers, native
+   *   addons, or libraries meant to run on Node.
    *
-   * The injected shims are equivalent to:
-   * ```js
-   * import { fileURLToPath } from "node:url";
-   * import { dirname } from "node:path";
-   * import { createRequire } from "node:module";
-   * const __filename = fileURLToPath(import.meta.url);
-   * const __dirname  = dirname(__filename);
-   * const require    = createRequire(import.meta.url);
-   * ```
+   * - `"browser"` — targets the browser (default Vite behavior). Node.js
+   *   built-ins are replaced with browser-externalized stubs.
    *
-   * @default false
+   * - `undefined` — inherits from the host Vite config (typically browser).
+   *
+   * @default undefined
    */
-  cjsInterop?: boolean | undefined;
+  platform?: "node" | "browser" | undefined;
 
   /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
   viteOptions?: InlineConfig | undefined;
+
+  /**
+   * Eagerly build this package at initialization instead of lazily on first import.
+   *
+   * - `true` — prebuild this package regardless of the global
+   *   {@link ViteFuseOptions.prebuildAll | prebuildAll} setting.
+   * - `false` — skip prebuilding for this package even when the global flag is `true`.
+   * - `undefined` — inherits the global setting.
+   *
+   * @default undefined
+   */
+  prebuild?: boolean | undefined;
 }
-````
+```
 
 <!-- API:END -->
 

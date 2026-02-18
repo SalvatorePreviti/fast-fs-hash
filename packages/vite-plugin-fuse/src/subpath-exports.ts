@@ -10,6 +10,8 @@ import { _isIdentifier } from "./utils";
 
 /**
  * Finds the nearest `package.json` by walking up from the given file path.
+ * Stops before reaching the filesystem root.
+ * @returns The absolute path to the `package.json`, or `null` if none was found.
  */
 export function findNearestPackageJson(startPath: string): string | null {
   let dir = path.dirname(startPath);
@@ -27,6 +29,9 @@ export function findNearestPackageJson(startPath: string): string | null {
 /**
  * Resolves the target path from a `package.json` `exports` field value.
  * Handles conditional exports by preferring `import` → `default` conditions.
+ * Strings are returned as-is; objects are unwrapped recursively; arrays and
+ * other types return `null`.
+ * @returns The resolved target string, or `null` if the value is not resolvable.
  */
 export function resolveExportTarget(value: unknown): string | null {
   if (typeof value === "string") {
@@ -41,7 +46,9 @@ export function resolveExportTarget(value: unknown): string | null {
 
 /**
  * Returns `true` if tree-shaking is explicitly enabled in the given Vite config options.
- * Checks `build.rollupOptions.treeshake`.
+ * Checks `build.rollupOptions.treeshake`. When tree-shaking is active, subpath
+ * bundling is skipped because the single-bundle approach conflicts with Rollup's
+ * per-module analysis.
  */
 export function hasTreeShake(opts: InlineConfig | undefined): boolean {
   const treeshake = opts?.build?.rollupOptions?.treeshake;

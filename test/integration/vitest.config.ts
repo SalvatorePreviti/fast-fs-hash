@@ -12,6 +12,8 @@ import { ViteFuse } from "../../packages/vite-plugin-fuse/src/index";
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures");
 const SIMPLE_PKG_DIR = path.join(FIXTURES_DIR, "simple-pkg");
+const CJS_PKG_A_DIR = path.join(FIXTURES_DIR, "cjs-pkg-a");
+const CJS_PKG_B_DIR = path.join(FIXTURES_DIR, "cjs-pkg-b");
 
 export default defineConfig({
   root: import.meta.dirname,
@@ -25,6 +27,18 @@ export default defineConfig({
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
         },
         { name: "react", subpaths: false },
+        {
+          name: "cjs-pkg-a",
+          subpaths: false,
+          entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
+          platform: "node",
+        },
+        {
+          name: "cjs-pkg-b",
+          subpaths: false,
+          entryPoint: path.join(CJS_PKG_B_DIR, "index.cjs"),
+          platform: "node",
+        },
       ],
       cacheDir: path.join(FIXTURES_DIR, "integration-cache"),
     }).plugin,

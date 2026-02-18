@@ -12,6 +12,7 @@ function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
 
 describe("Building packages", () => {
   beforeAll(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
     expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "index.js"))).toBe(true);
   });
 
@@ -340,10 +341,7 @@ describe("Multi-instance build lock", () => {
     expect(plugin1.getOutfile()).toBe(plugin2.getOutfile());
 
     // Resolve concurrently — only one should actually build
-    const [res1, res2] = await Promise.all([
-      plugin1.resolveImport("simple-pkg"),
-      plugin2.resolveImport("simple-pkg"),
-    ]);
+    const [res1, res2] = await Promise.all([plugin1.resolveImport("simple-pkg"), plugin2.resolveImport("simple-pkg")]);
 
     expect(res1).toBe("\0vite-fuse:simple-pkg");
     expect(res2).toBe("\0vite-fuse:simple-pkg");
@@ -379,10 +377,7 @@ describe("Multi-instance build lock", () => {
     expect(plugin1.getOutfile()).toBe(plugin2.getOutfile());
 
     // Resolve concurrently — both should build (config hash differs)
-    const [res1, res2] = await Promise.all([
-      plugin1.resolveImport("simple-pkg"),
-      plugin2.resolveImport("simple-pkg"),
-    ]);
+    const [res1, res2] = await Promise.all([plugin1.resolveImport("simple-pkg"), plugin2.resolveImport("simple-pkg")]);
 
     expect(res1).toBe("\0vite-fuse:simple-pkg");
     expect(res2).toBe("\0vite-fuse:simple-pkg");
@@ -417,14 +412,14 @@ describe("Multi-instance build lock", () => {
   }, 30_000);
 });
 
-describe("cjsInterop option", () => {
+describe("platform option", () => {
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });
 
-  it("injects __filename, __dirname, and require shims when cjsInterop is true", async () => {
+  it('builds successfully with platform: "node"', async () => {
     const plugin = createPlugin({
-      packages: [simplePkg({ cjsInterop: true })],
+      packages: [simplePkg({ platform: "node" })],
     });
     plugin.init(TEST_ROOT);
     assertDefined(await plugin.resolveImport("simple-pkg"));
@@ -432,18 +427,11 @@ describe("cjsInterop option", () => {
     const outfile = plugin.getOutfile();
     const content = readFileSync(outfile, "utf8");
 
-    // Banner: import statements for CJS shims
-    expect(content).toContain('import { fileURLToPath as __vf_fileURLToPath } from "node:url"');
-    expect(content).toContain('import { dirname as __vf_dirname } from "node:path"');
-    expect(content).toContain('import { createRequire as __vf_createRequire } from "node:module"');
-
-    // Intro: var declarations (not const — injected after esbuild to avoid renaming)
-    expect(content).toContain("var __filename = __vf_fileURLToPath(import.meta.url)");
-    expect(content).toContain("var __dirname = __vf_dirname(__filename)");
-    expect(content).toContain("var require = __vf_createRequire(import.meta.url)");
+    // Node builtins should NOT be browser-externalized stubs
+    expect(content).not.toContain("has been externalized for browser compatibility");
   }, 30_000);
 
-  it("does not inject shims when cjsInterop is not set", async () => {
+  it("builds successfully without platform (defaults to browser)", async () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
@@ -451,8 +439,8 @@ describe("cjsInterop option", () => {
     assertDefined(await plugin.resolveImport("simple-pkg"));
 
     const content = readFileSync(plugin.getOutfile(), "utf8");
-    expect(content).not.toContain("__vf_fileURLToPath");
-    expect(content).not.toContain("__vf_createRequire");
+    // Should still produce valid output
+    expect(content.length).toBeGreaterThan(0);
   }, 30_000);
 });
 

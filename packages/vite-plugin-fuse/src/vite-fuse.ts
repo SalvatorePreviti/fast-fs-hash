@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
@@ -36,6 +36,9 @@ const _MULTI_ENTRY_ID = `${_VIRTUAL_PREFIX}multi-entry`;
  * @internal
  */
 const _buildLocks = new Map<string, Promise<void>>();
+
+/** Monotonic counter, combined with timestamp for unique temp directory names. @internal */
+let _tmpCounter = 0;
 
 /**
  * Fuses specified packages into single ESM files using Vite's library mode.
@@ -197,8 +200,9 @@ export class ViteFuse {
 
   /**
    * Emits an event through the plugin's event pipeline.
-   * If the event has a {@link FuseEvent.level level}, it is logged.
-   * Calls the plugin-level {@link onEvent} handler.
+   * If the event has a {@link FuseEvent.level level}, it is logged via the
+   * {@link logger}. If an {@link onEvent} handler is registered, it is called
+   * for every event regardless of level.
    */
   public emit(event: FuseEvent): void {
     if (event.level) {
@@ -259,6 +263,7 @@ export class ViteFuse {
       this.clearCache(this._root);
     }
     this._resolveAllPackages();
+    this._startPrebuild();
   }
 
   /**
@@ -286,6 +291,7 @@ export class ViteFuse {
     this._root = cfgRoot;
     this.logger.attachViteConfig(cfg);
     this._resolveAllPackages();
+    this._startPrebuild();
   }
 
   /**
@@ -310,6 +316,9 @@ export class ViteFuse {
    * Returns synchronously when packages are already built (hot path).
    *
    * Called by the Vite `resolveId` hook.
+   *
+   * @returns The resolved virtual module ID or outfile path, or `null` if the source
+   *   does not match any fused package.
    */
   public resolveImport(source: string): string | null | Promise<string | null> {
     if (this.disabled) {
@@ -337,6 +346,8 @@ export class ViteFuse {
    * Returns synchronously unless a watch-mode rebuild is in progress.
    *
    * Called by the Vite `load` hook.
+   *
+   * @returns Bundle code and optional sourcemap, or `null` if the id is not managed.
    */
   public loadBundle(id: string): LoadBundleResult | null | Promise<LoadBundleResult | null> {
     if (this.disabled) {
@@ -386,6 +397,28 @@ export class ViteFuse {
     for (let i = 0, len = pkgs.length; i < len; ++i) {
       pkgs[i].forceRebuild();
     }
+  }
+
+  /**
+   * Returns stats for all bundles: name, outfile, size, module count, build time, and cache status.
+   * Useful for diagnostics and benchmarks.
+   */
+  public getBundleStats(): Array<{
+    name: string;
+    outfile: string;
+    bundleSize: number;
+    moduleCount: number;
+    buildTime: number;
+    fromCache: boolean;
+  }> {
+    return this.packages.map((pkg) => ({
+      name: pkg.name,
+      outfile: pkg.outfile,
+      bundleSize: pkg.bundleSize,
+      moduleCount: pkg.moduleCount,
+      buildTime: pkg.buildTime,
+      fromCache: pkg.built && pkg.bundleCode != null && pkg.buildTime === 0,
+    }));
   }
 
   /** Tears down watchers and disposes all packages. Safe to call multiple times. */
@@ -468,9 +501,7 @@ export class ViteFuse {
     const cache = this.cache;
 
     // Fast path: cache is already valid (no lock needed).
-    if (!useWatch && cache.isValid(pkg, options)) {
-      cache.loadSubpathMetadata(pkg);
-      this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, pkg.moduleCount, pkg.bundleSize));
+    if (!useWatch && (await this._tryLoadFromCache(pkg, options, cache))) {
       return;
     }
 
@@ -483,9 +514,7 @@ export class ViteFuse {
     const work = previous
       ? previous.then(async () => {
           // Re-check cache: the prior build may have produced valid output.
-          if (!useWatch && cache.isValid(pkg, options)) {
-            cache.loadSubpathMetadata(pkg);
-            this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, pkg.moduleCount, pkg.bundleSize));
+          if (!useWatch && (await this._tryLoadFromCache(pkg, options, cache))) {
             return;
           }
           await this._doBuild(pkg, options, useWatch, cache, outfile);
@@ -504,6 +533,21 @@ export class ViteFuse {
     await work;
   }
 
+  /**
+   * Validates the cache and, on hit, loads subpath metadata + bundle into memory.
+   * Returns `true` if a valid cached build was loaded, `false` otherwise.
+   */
+  private async _tryLoadFromCache(pkg: FusedPackage, options: BuildPackageOptions, cache: FuseCache): Promise<boolean> {
+    const meta = cache.validate(pkg, options);
+    if (!meta) {
+      return false;
+    }
+    cache.loadSubpathMetadata(pkg, meta);
+    await pkg.loadBundleFromDisk();
+    this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, pkg.moduleCount, pkg.bundleSize));
+    return true;
+  }
+
   /** Executes the actual Vite build, moves output files, and writes cache metadata. */
   private async _doBuild(
     pkg: FusedPackage,
@@ -520,8 +564,12 @@ export class ViteFuse {
     await this.onBuildStart?.(pkg);
 
     const t0 = performance.now();
-    const uid = randomUUID().replace(/-/g, "").slice(0, 12);
-    const tmpDir = useWatch ? null : path.join(cacheDir, `.tmp-${process.pid}-${uid}`);
+    const tmpDir = useWatch
+      ? null
+      : path.join(
+          cacheDir,
+          `.tmp-${process.pid}-${Date.now().toString(36)}-${++_tmpCounter}-${((Math.random() * 0x100000000) >>> 0).toString(36)}`
+        );
     const config = this.buildPackageConfig(pkg, options, useWatch, tmpDir);
     let result: unknown;
     try {
@@ -575,6 +623,8 @@ export class ViteFuse {
     const cacheDir = this.cache.dir;
     const cachePrefix = this.options.cachePrefix;
 
+    // Build up the list of packages to process
+    const pkgs: FusedPackage[] = [];
     for (const cfg of this.options.packages ?? []) {
       const pkg = this.createFusedPackage(cfg);
       if (!pkg.resolveEntryPoints(req)) {
@@ -582,10 +632,13 @@ export class ViteFuse {
       }
       pkg.resolveOutfile(root, cacheDir, cachePrefix);
       pkg.resolveSubpaths();
+      pkgs.push(pkg);
+    }
 
+    // Register specifiers and outfileMap
+    for (const pkg of pkgs) {
       packages.push(pkg);
       outfileMap.set(pkg.outfile, pkg);
-
       const specifiers = pkg.specifiers;
       for (let j = 0, slen = specifiers.length; j < slen; ++j) {
         const specifier = specifiers[j];
@@ -595,6 +648,45 @@ export class ViteFuse {
           specifierMap.set(specifier, pkg);
         }
       }
+    }
+  }
+
+  /**
+   * Kicks off eager background builds for packages with `prebuild` enabled.
+   *
+   * Concurrency is capped at the number of available CPU cores. Each build
+   * goes through the normal {@link ensureBuilt} path, so cache hits are instant
+   * and concurrent callers share the same in-flight promise.
+   *
+   * Errors are silently swallowed per-package — a prebuild failure does NOT
+   * prevent normal lazy building on first import.
+   */
+  private _startPrebuild(): void {
+    const globalPrebuild = this.options.prebuildAll === true;
+    const eligible = this.packages.filter((pkg) => {
+      const pkgPrebuild = pkg.config.prebuild;
+      return pkgPrebuild === true || (pkgPrebuild === undefined && globalPrebuild);
+    });
+
+    if (eligible.length === 0) {
+      return;
+    }
+
+    const concurrency = Math.max(1, availableParallelism());
+    let idx = 0;
+
+    const next = (): Promise<void> => {
+      const pkg = eligible[idx++];
+      if (!pkg) {
+        return Promise.resolve();
+      }
+      return this.ensureBuilt(pkg).catch(_noop).then(next);
+    };
+
+    // Launch up to `concurrency` parallel build lanes
+    const lanes = Math.min(concurrency, eligible.length);
+    for (let i = 0; i < lanes; i++) {
+      next();
     }
   }
 
@@ -766,10 +858,6 @@ export class ViteFuse {
       freeze: false,
     };
 
-    if (pkg.config.cjsInterop) {
-      plugins.push(_cjsInteropPlugin);
-    }
-
     const rollupOptions: Record<string, unknown> = {
       treeshake: false,
       external: pkg.config.external ?? [],
@@ -795,12 +883,21 @@ export class ViteFuse {
       buildConfig.lib = { entry: resolvedEntry, formats: ["es"], fileName: () => basename };
     }
 
+    // platform: "node" → use Vite's SSR build mode which automatically
+    // externalizes Node.js builtins and uses node resolve conditions.
+    // noExternal: true ensures the package itself is still fully bundled.
+    const isNodePlatform = pkg.config.platform === "node";
+    if (isNodePlatform) {
+      buildConfig.ssr = true;
+    }
+
     return {
       configFile: false,
       root: options.root,
       logLevel: "warn",
       publicDir: false,
       plugins,
+      ssr: isNodePlatform ? { noExternal: true } : undefined,
       esbuild: { minifyIdentifiers: false, minifyWhitespace: true, minifySyntax: true },
       build: buildConfig,
     } as InlineConfig;
@@ -830,38 +927,3 @@ function _moveFileSync(src: string, dest: string): void {
     } catch {}
   }
 }
-
-// ── CJS interop shim ───────────────────────────────────────────────────────
-
-const _CJS_INTEROP_BANNER =
-  'import { fileURLToPath as __vf_fileURLToPath } from "node:url";\n' +
-  'import { dirname as __vf_dirname } from "node:path";\n' +
-  'import { createRequire as __vf_createRequire } from "node:module";\n' +
-  "var __filename = __vf_fileURLToPath(import.meta.url);\n" +
-  "var __dirname = __vf_dirname(__filename);\n" +
-  "var require = __vf_createRequire(import.meta.url);\n";
-
-/** Number of newlines in the CJS interop banner (for sourcemap offset). */
-const _CJS_INTEROP_LINES = 6;
-
-/**
- * Rollup plugin that injects `__filename`, `__dirname`, and `require` shims
- * into the generated ESM bundle. Runs in `generateBundle` so the injected
- * code is not processed by esbuild minification.
- * @internal
- */
-const _cjsInteropPlugin: Plugin = {
-  name: "vf-cjs-interop",
-  generateBundle(_options, bundle) {
-    for (const key of Object.keys(bundle)) {
-      const chunk = bundle[key];
-      if (chunk.type === "chunk" && chunk.isEntry) {
-        chunk.code = _CJS_INTEROP_BANNER + chunk.code;
-        if (chunk.map) {
-          // Prepend empty mapping lines so existing mappings stay aligned.
-          chunk.map.mappings = ";".repeat(_CJS_INTEROP_LINES) + chunk.map.mappings;
-        }
-      }
-    }
-  },
-};

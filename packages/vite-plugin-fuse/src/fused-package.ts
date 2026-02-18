@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Rollup } from "vite";
 import { eventTypes } from "./events";
@@ -165,7 +166,8 @@ export class FusedPackage implements FusePackageInfo {
    * Sets {@link subpathInfo} with subpath list, specifier map, and bundling plugin.
    *
    * Errors are caught and logged — the package will still build without subpath support.
-   * Subpath bundling is skipped entirely when treeshake is explicitly enabled.
+   * Subpath bundling is skipped entirely when treeshake is explicitly enabled, as the
+   * single-bundle approach conflicts with Rollup's per-module tree-shaking analysis.
    */
   public resolveSubpaths(): void {
     try {
@@ -266,34 +268,32 @@ export class FusedPackage implements FusePackageInfo {
     for (let k = 0, klen = keys.length; k < klen; ++k) {
       const key = keys[k];
       try {
-        if (key === "." || key === "./" || !key.startsWith("./") || key.includes("*")) {
+        if (key === "." || key === "./" || !key.startsWith("./")) {
           continue;
         }
-        const target = resolveExportTarget(exportsField[key]);
-        if (!target) {
+        if (key.includes("*")) {
+          index = this._addWildcardSubpaths(
+            key,
+            exportsField[key],
+            pkgDir,
+            entryPoint,
+            subpathFilter,
+            index,
+            subpaths,
+            subpathMap
+          );
           continue;
         }
-        const resolvedEntry = path.resolve(pkgDir, target);
-        if (!existsSync(resolvedEntry) || resolvedEntry === entryPoint) {
-          continue;
-        }
-        const subpathSuffix = key.slice(2);
-        if (subpathFilter && !subpathFilter.has(subpathSuffix)) {
-          continue;
-        }
-        const info: SubpathExportInfo = {
-          specifier: `${name}/${subpathSuffix}`,
-          entryPoint: resolvedEntry,
-          namespaceKey: `__vf$${index}`,
-          exportNames: [],
-          hasDefaultExport: false,
-          liveBindingExports: [],
-        };
-        index++;
-        subpaths.push(info);
-        for (let j = 0, slen = specifiers.length; j < slen; ++j) {
-          subpathMap.set(`${specifiers[j]}/${subpathSuffix}`, info);
-        }
+        index = this._addDirectSubpath(
+          key,
+          exportsField[key],
+          pkgDir,
+          entryPoint,
+          subpathFilter,
+          index,
+          subpaths,
+          subpathMap
+        );
       } catch (err) {
         this.owner.emit(new eventTypes.ExportsFieldParseFailedEvent(this.owner, this, key, err));
       }
@@ -301,6 +301,61 @@ export class FusedPackage implements FusePackageInfo {
 
     si.subpaths = subpaths;
     si.subpathMap = subpathMap;
+  }
+
+  /** Resolves and registers wildcard subpath entries. Returns the updated index. */
+  private _addWildcardSubpaths(
+    key: string,
+    value: unknown,
+    pkgDir: string,
+    entryPoint: string,
+    subpathFilter: ReadonlySet<string> | null,
+    index: number,
+    subpaths: SubpathExportInfo[],
+    subpathMap: Map<string, SubpathExportInfo>
+  ): number {
+    const wildcardResults = _resolveWildcardPattern(key, value, pkgDir, entryPoint);
+    if (!wildcardResults) {
+      return index;
+    }
+    const { name, specifiers } = this;
+    for (let w = 0, wlen = wildcardResults.length; w < wlen; ++w) {
+      const wc = wildcardResults[w];
+      if (subpathFilter && !subpathFilter.has(wc.subpathSuffix)) {
+        continue;
+      }
+      if (subpathMap.has(`${specifiers[0]}/${wc.subpathSuffix}`)) {
+        continue;
+      }
+      index = _registerSubpath(name, wc.subpathSuffix, wc.resolvedEntry, specifiers, index, subpaths, subpathMap);
+    }
+    return index;
+  }
+
+  /** Resolves and registers a direct (non-wildcard) subpath entry. Returns the updated index. */
+  private _addDirectSubpath(
+    key: string,
+    value: unknown,
+    pkgDir: string,
+    entryPoint: string,
+    subpathFilter: ReadonlySet<string> | null,
+    index: number,
+    subpaths: SubpathExportInfo[],
+    subpathMap: Map<string, SubpathExportInfo>
+  ): number {
+    const target = resolveExportTarget(value);
+    if (!target) {
+      return index;
+    }
+    const resolvedEntry = path.resolve(pkgDir, target);
+    if (!existsSync(resolvedEntry) || resolvedEntry === entryPoint) {
+      return index;
+    }
+    const subpathSuffix = key.slice(2);
+    if (subpathFilter && !subpathFilter.has(subpathSuffix)) {
+      return index;
+    }
+    return _registerSubpath(this.name, subpathSuffix, resolvedEntry, this.specifiers, index, subpaths, subpathMap);
   }
 
   /** Populates a FusedPackageSubpaths with only the main entry proxy. */
@@ -345,6 +400,8 @@ export class FusedPackage implements FusePackageInfo {
         if (subpath) {
           return `${_VIRTUAL_PREFIX}${subpath.specifier}`;
         }
+        // Unknown subpath (e.g. "pkg/deep/path" not in exports field):
+        // fall back to the main entry proxy so it still resolves through the bundle.
         const first = si.subpaths[0];
         if (first) {
           return `${_VIRTUAL_PREFIX}${first.specifier}`;
@@ -357,6 +414,7 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Returns the proxy module code for a subpath import specifier, or `null` if not found.
+   * Results are cached in {@link subpathInfo}.proxyCache for the lifetime of the build.
    */
   public loadSubpathProxy(specifier: string): { code: string } | null {
     const si = this.subpathInfo;
@@ -470,7 +528,9 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Extracts and stores code, sourcemap, bundle size and module count from the Rollup build output.
-   * Returns the list of absolute input file paths (for cache metadata).
+   * @param result The raw build output from `viteBuild()`. May be a single `RollupOutput`,
+   *   an array of outputs (multi-format builds), or a `RollupWatcher` (watch mode).
+   * @returns The list of absolute input file paths included in the bundle (for cache metadata).
    */
   public applyBuildResult(result: unknown): string[] {
     if (!result || typeof result !== "object" || "on" in result) {
@@ -534,6 +594,29 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /**
+   * Reads the bundle code (and sourcemap, if present) from the outfile on disk
+   * into in-memory fields so that subsequent `loadBundle()` calls avoid disk I/O.
+   * Called after a cache hit to ensure the in-memory optimization is active.
+   */
+  public async loadBundleFromDisk(): Promise<void> {
+    if (this.bundleCode !== null) {
+      return; // already in memory
+    }
+    try {
+      this.bundleCode = await readFile(this.outfile, "utf8");
+      // Attempt to read the companion .map file for sourcemaps
+      try {
+        const mapContent = await readFile(`${this.outfile}.map`, "utf8");
+        this.bundleMap = mapContent;
+      } catch {
+        this.bundleMap = null;
+      }
+    } catch {
+      // If we can't read, leave null — Vite will fall back to disk read via load hook
+    }
+  }
+
+  /**
    * Resets build-related state so the package appears unbuilt.
    * Called by {@link forceRebuild} and {@link dispose}.
    */
@@ -574,7 +657,6 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Handles Rollup watcher events during watch mode.
-   * Clears cached code on successful rebuild and re-registers file watchers.
    */
   protected handleWatcherEvent(rawEvent: unknown): void {
     const event = rawEvent as { code: string; error?: Error };
@@ -661,4 +743,125 @@ export class FusedPackage implements FusePackageInfo {
     }
     return keys.length;
   }
+}
+
+// ── Subpath helpers ─────────────────────────────────────────────────────────
+
+/** Creates a SubpathExportInfo, pushes it into subpaths, and registers it in subpathMap for all specifiers. Returns the next index. */
+function _registerSubpath(
+  name: string,
+  subpathSuffix: string,
+  resolvedEntry: string,
+  specifiers: readonly string[],
+  index: number,
+  subpaths: SubpathExportInfo[],
+  subpathMap: Map<string, SubpathExportInfo>
+): number {
+  const info: SubpathExportInfo = {
+    specifier: `${name}/${subpathSuffix}`,
+    entryPoint: resolvedEntry,
+    namespaceKey: `__vf$${index}`,
+    exportNames: [],
+    hasDefaultExport: false,
+    liveBindingExports: [],
+  };
+  subpaths.push(info);
+  for (let j = 0, slen = specifiers.length; j < slen; ++j) {
+    subpathMap.set(`${specifiers[j]}/${subpathSuffix}`, info);
+  }
+  return index + 1;
+}
+
+// ── Wildcard subpath resolution ─────────────────────────────────────────────
+
+/**
+ * Resolves a single filesystem entry against a wildcard target suffix.
+ * Returns the matched wildcard value and resolved path, or `null`.
+ */
+function _matchWildcardEntry(
+  name: string,
+  targetAfter: string,
+  scanDir: string
+): { wildcard: string; path: string } | null {
+  if (targetAfter.includes("/")) {
+    // Directory pattern: "./locale/star/index.js" -- check name/index.js
+    const remaining = targetAfter.slice(targetAfter.indexOf("/") + 1);
+    const candidate = path.resolve(scanDir, name, remaining);
+    return existsSync(candidate) ? { wildcard: name, path: candidate } : null;
+  }
+  if (targetAfter) {
+    // Extension pattern: "./*.js" -- files ending with .js
+    if (!name.endsWith(targetAfter)) {
+      return null;
+    }
+    const wildcard = name.slice(0, -targetAfter.length);
+    return wildcard ? { wildcard, path: path.resolve(scanDir, name) } : null;
+  }
+  // Bare pattern: "./*" → JS files (strip ext) and dirs with index.js/mjs
+  const extIdx = name.lastIndexOf(".");
+  if (extIdx > 0) {
+    const ext = name.slice(extIdx);
+    if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
+      return { wildcard: name.slice(0, extIdx), path: path.resolve(scanDir, name) };
+    }
+    return null;
+  }
+  const indexJs = path.join(scanDir, name, "index.js");
+  if (existsSync(indexJs)) {
+    return { wildcard: name, path: indexJs };
+  }
+  const indexMjs = path.join(scanDir, name, "index.mjs");
+  return existsSync(indexMjs) ? { wildcard: name, path: indexMjs } : null;
+}
+
+/**
+ * Resolves wildcard subpath export patterns by scanning the filesystem.
+ *
+ * Supports extension patterns (e.g. `./*.js`), directory-with-index patterns
+ * (e.g. `./locale/star/index.js`), and bare identity patterns (`"./*"`).
+ * Bare patterns scan for `.js`/`.mjs`/`.cjs` files and directories with
+ * `index.js`/`index.mjs`.
+ *
+ * Only single-wildcard patterns are supported. Returns `null` when the pattern
+ * is unsupported or the scan directory does not exist.
+ */
+function _resolveWildcardPattern(
+  key: string,
+  value: unknown,
+  pkgDir: string,
+  entryPoint: string
+): { subpathSuffix: string; resolvedEntry: string }[] | null {
+  if (key.indexOf("*") !== key.lastIndexOf("*")) {
+    return null;
+  }
+
+  const target = resolveExportTarget(value);
+  if (typeof target !== "string" || !target.includes("*") || target.indexOf("*") !== target.lastIndexOf("*")) {
+    return null;
+  }
+
+  const keyStarIdx = key.indexOf("*");
+  const keyPrefix = key.slice(2, keyStarIdx); // strip leading "./"
+  const keySuffix = key.slice(keyStarIdx + 1);
+
+  const targetStarIdx = target.indexOf("*");
+  const targetBefore = target.slice(0, targetStarIdx);
+  const targetAfter = target.slice(targetStarIdx + 1);
+
+  const scanDir = path.resolve(pkgDir, targetBefore);
+  let entries: string[];
+  try {
+    entries = readdirSync(scanDir).sort();
+  } catch {
+    return null;
+  }
+
+  const results: { subpathSuffix: string; resolvedEntry: string }[] = [];
+  for (let d = 0, dlen = entries.length; d < dlen; ++d) {
+    const match = _matchWildcardEntry(entries[d], targetAfter, scanDir);
+    if (match && match.path !== entryPoint) {
+      results.push({ subpathSuffix: keyPrefix + match.wildcard + keySuffix, resolvedEntry: match.path });
+    }
+  }
+  return results.length > 0 ? results : null;
 }
