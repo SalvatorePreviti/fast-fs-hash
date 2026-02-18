@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { version as VITE_VERSION } from "vite";
@@ -49,7 +49,7 @@ const META_SUFFIX = ".meta.json";
 const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 
 /** Numeric cache format version. Increment to force cache invalidation on structural changes. */
-const CACHE_VERSION = 8;
+const CACHE_VERSION = 1;
 
 /** Combined version key for cache validation: `"cacheVersion:packageVersion:viteVersion"`. */
 const VERSION_KEY = `${CACHE_VERSION}:${PACKAGE_VERSION}:${VITE_VERSION}`;
@@ -146,17 +146,18 @@ export class FuseCache {
     if (!this.enabled) {
       return null;
     }
-    const { outfile } = pkg;
-    if (!existsSync(outfile)) {
-      return null;
-    }
-    const metaPath = outfile + META_SUFFIX;
+    const metaPath = pkg.outfile + META_SUFFIX;
     try {
       const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
       if (meta[0] !== VERSION_KEY) {
         return null;
       }
-      if (meta[1] !== this.computeConfigHash(pkg, options)) {
+      let configHash = pkg.configHash;
+      if (configHash === null) {
+        configHash = this.computeConfigHash(pkg);
+        pkg.configHash = configHash;
+      }
+      if (meta[1] !== configHash) {
         return null;
       }
       const inputFiles = meta[2];
@@ -215,8 +216,14 @@ export class FuseCache {
         subpathEntries.push([s.specifier, s.exportNames, s.hasDefaultExport ? 1 : 0, s.liveBindingExports]);
       }
     }
-    const buildStats: [number, number] = [pkg.bundleSize, pkg.moduleCount];
-    const meta: CacheMetadata = [VERSION_KEY, this.computeConfigHash(pkg, options), files, subpathEntries, buildStats];
+    const br = pkg.bundleResult;
+    const buildStats: [number, number] = [br?.bundleSize ?? 0, br?.moduleCount ?? 0];
+    let configHash = pkg.configHash;
+    if (configHash === null) {
+      configHash = this.computeConfigHash(pkg);
+      pkg.configHash = configHash;
+    }
+    const meta: CacheMetadata = [VERSION_KEY, configHash, files, subpathEntries, buildStats];
     try {
       writeFileSync(pkg.outfile + META_SUFFIX, JSON.stringify(meta), "utf8");
     } catch (err) {
@@ -249,8 +256,11 @@ export class FuseCache {
       // Restore build stats (bundleSize, moduleCount) so cache-hit logs include them.
       const stats = meta[4];
       if (stats) {
-        pkg.bundleSize = stats[0];
-        pkg.moduleCount = stats[1];
+        const br = pkg.bundleResult;
+        if (br) {
+          br.bundleSize = stats[0];
+          br.moduleCount = stats[1];
+        }
       }
       const cached = meta[3];
       if (cached && cached.length > 0) {
@@ -311,78 +321,72 @@ export class FuseCache {
     } catch {}
   }
 
-  // ── Protected helpers ──────────────────────────────────────────────────
+  // ── Hashing helpers ────────────────────────────────────────────────────
+
+  /** Cached md5 hex of all global Vite options that affect every package build. @internal */
+  private _optionsHash: string | null = null;
+
+  /**
+   * Lazily-computed hash of all global Vite options that affect the build.
+   * Includes shared `viteOptions` and inherited resolved-config fields.
+   * Must match what {@link ViteFuse.buildPackageConfig} merges into builds.
+   * Same for every package in this ViteFuse instance — computed once.
+   */
+  public get optionsHash(): string {
+    let h = this._optionsHash;
+    if (h !== null) {
+      return h;
+    }
+    let key = _stableStringify(this.owner.options.viteOptions);
+    key += "\0";
+    const rc = this.owner.resolvedConfig;
+    if (rc) {
+      // Hash exactly the resolved config fields that buildPackageConfig() inherits.
+      // Keep in sync with ViteFuse.buildPackageConfig().
+      const { resolve } = rc;
+      key += _stableStringify({
+        mode: rc.mode,
+        define: rc.define,
+        resolve: {
+          alias: resolve.alias,
+          conditions: resolve.conditions,
+          dedupe: resolve.dedupe,
+          extensions: resolve.extensions,
+          mainFields: resolve.mainFields,
+          preserveSymlinks: resolve.preserveSymlinks,
+        },
+        buildTarget: rc.build?.target,
+        esbuild: rc.esbuild,
+        json: rc.json,
+      });
+    }
+    h = createHash("md5").update(key).digest("hex");
+    this._optionsHash = h;
+    return h;
+  }
 
   /**
    * Computes a stable hash of the configuration values that affect the build output.
-   * Builds a single key string then hashes in one native call.
-   * Object values use sorted keys for order independence.
+   * Hashes the entire per-package config (via stable serialisation) together with
+   * resolved entry points, subpath entries, and the global {@link optionsHash}.
+   * The result is cached per-package on {@link FusedPackage.configHash}.
    */
-  private computeConfigHash(pkg: FusedPackage, options: BuildPackageOptions): string {
-    const { config } = pkg;
-    const resolvedConfig = options.resolvedConfig;
-
-    let key = pkg.name;
+  private computeConfigHash(pkg: FusedPackage): string {
+    // Per-package config: serialise the whole object so new fields are automatically included.
+    // _stableStringify skips functions and undefined values, so runtime-only fields like
+    // `prebuild` (undefined) won't affect the hash.
+    let key = _stableStringify(pkg.config);
     key += "\0";
+    // Resolved entry point(s) may differ from config.entryPoint after require.resolve.
     key += pkg.entryPoint;
     key += "\0";
-    key += _hashSortedArray(config.external);
-    key += String(resolvedConfig?.build?.sourcemap ?? true);
-    key += "\0";
-    key += resolvedConfig?.mode ?? "production";
-    key += "\0";
-    key += config.watch === true ? "W" : "S";
-    key += config.platform === "node" ? "P" : config.platform === "browser" ? "B" : "D";
-    key += "\0";
-    key += _hashSubpathsConfig(config.subpaths);
-    key += "\0";
-    key += _stableStringify(options.sharedViteOptions);
-    key += "\0";
-    key += _stableStringify(config.viteOptions);
-    key += "\0";
     key += _hashSubpathEntries(pkg.subpathInfo);
+    key += "\0";
+    // Global options hash (shared viteOptions + resolved config) — computed once.
+    key += this.optionsHash;
 
-    return createHash("sha256").update(key).digest("hex").slice(0, 32);
+    return createHash("md5").update(key).digest("hex");
   }
-}
-
-/** Sorts and joins an optional string array for hashing. */
-function _hashSortedArray(arr: string[] | undefined): string {
-  if (!arr || arr.length === 0) {
-    return "";
-  }
-  if (arr.length === 1) {
-    return `${arr[0]}\0`;
-  }
-  const sorted = arr.slice().sort();
-  let out = "";
-  for (let i = 0; i < sorted.length; ++i) {
-    out += sorted[i];
-    out += "\0";
-  }
-  return out;
-}
-
-/** Serialises the subpaths config value for hashing. */
-function _hashSubpathsConfig(subpaths: boolean | string[] | undefined): string {
-  if (subpaths === true) {
-    return "subpaths";
-  }
-  if (!Array.isArray(subpaths) || subpaths.length === 0) {
-    return "";
-  }
-  if (subpaths.length === 1) {
-    return `subpaths:${subpaths[0]}`;
-  }
-  const sorted = subpaths.slice().sort();
-  let out = "subpaths:";
-  for (let i = 0; i < sorted.length; ++i) {
-    if (i > 0) {
-      out += ",";
-    }
-    out += sorted[i];
-  }
-  return out;
 }
 
 /** Serialises subpath specifier:entryPoint pairs for hashing. */

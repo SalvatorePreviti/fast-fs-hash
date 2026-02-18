@@ -76,14 +76,14 @@ export function matchFusedPackage<T>(source: string, specifierMap: ReadonlyMap<s
   if (!source) {
     return undefined;
   }
-  const firstChar = source[0];
-  if (firstChar === "." || firstChar === "/" || firstChar === "\0") {
+  const firstChar = source.charCodeAt(0);
+  if (firstChar === 46 /* . */ || firstChar === 47 /* / */ || firstChar === 0 /* \0 */) {
     return undefined;
   }
 
   // For scoped packages (@scope/pkg), start searching after the scope prefix.
   let searchFrom: number;
-  if (firstChar === "@") {
+  if (firstChar === 64 /* @ */) {
     const scopeEnd = source.indexOf("/");
     if (scopeEnd < 0) {
       return undefined;

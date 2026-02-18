@@ -33,8 +33,8 @@ describe("Building packages", () => {
       hookLog.push(`end:${pkg.name}`);
       buildPkg = {
         buildTime: pkg.buildTime,
-        bundleSize: pkg.bundleSize,
-        moduleCount: pkg.moduleCount,
+        bundleSize: pkg.bundleResult?.bundleSize ?? 0,
+        moduleCount: pkg.bundleResult?.moduleCount ?? 0,
         outfile: pkg.outfile,
       };
     };

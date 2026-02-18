@@ -56,8 +56,8 @@ describe("Real Vite build lifecycle", () => {
     };
     pb.onBuildEnd = (pkg) => {
       hookLog.push(`end:${pkg.name}`);
-      expect(pkg.bundleSize).toBeGreaterThan(0);
-      expect(pkg.moduleCount).toBeGreaterThan(0);
+      expect(pkg.bundleResult?.bundleSize).toBeGreaterThan(0);
+      expect(pkg.bundleResult?.moduleCount).toBeGreaterThan(0);
     };
 
     const result = await build({

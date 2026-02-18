@@ -10,7 +10,7 @@ import { _isIdentifier } from "./utils";
  * Holds:
  * - {@link subpaths} — resolved subpath exports (including the main entry).
  * - {@link subpathMap} — lookup from import specifier → SubpathExportInfo.
- * - {@link proxyCache} — in-memory cache of generated proxy module code.
+ * - {@link proxyCache} — in-memory cache of generated proxy module result objects.
  * - {@link subpathFilter} — optional filter limiting which subpaths are allowed.
  * - {@link plugin} — Rollup plugin that appends re-exports during builds.
  *
@@ -38,11 +38,11 @@ export class FusedPackageSubpaths {
   public readonly subpathFilter: ReadonlySet<string> | null;
 
   /**
-   * In-memory cache of generated proxy module code keyed by import specifier.
-   * Avoids re-generating the same proxy string on every `loadBundle()` call.
+   * In-memory cache of generated proxy module results keyed by import specifier.
+   * Avoids re-generating and re-allocating objects on every `loadBundle()` call.
    * Cleared whenever a watch-mode rebuild completes.
    */
-  public proxyCache: Map<string, string> = new Map();
+  public proxyCache: Map<string, { code: string }> = new Map();
 
   /** The Vite/Rollup `Plugin` object whose hooks delegate to this instance. */
   public readonly plugin: Plugin;

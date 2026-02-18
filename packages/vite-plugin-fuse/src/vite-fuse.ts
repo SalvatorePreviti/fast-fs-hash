@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import path from "node:path";
@@ -6,7 +6,7 @@ import process from "node:process";
 import type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
 import { mergeConfig, build as viteBuild } from "vite";
 import { FuseCache } from "./cache";
-import type { FuseDebugEvent, FuseEvent } from "./events";
+import type { FuseEvent } from "./events";
 import { eventTypes } from "./events";
 import { FusedPackage } from "./fused-package";
 import { FuseLogHandler } from "./logger";
@@ -17,7 +17,7 @@ import {
   validatePackageConfigs,
 } from "./package-resolver";
 import type { BuildPackageOptions, FusePackageConfig, LoadBundleResult, ViteFuseOptions } from "./types";
-import { _isCI, _noop } from "./utils";
+import { _isCI, _moveOutputFiles, _noop } from "./utils";
 
 // ── Virtual module ID constants ──────────────────────────────────────────────
 
@@ -39,6 +39,9 @@ const _buildLocks = new Map<string, Promise<void>>();
 
 /** Monotonic counter, combined with timestamp for unique temp directory names. @internal */
 let _tmpCounter = 0;
+
+/** Pre-resolved void promise shared across hot paths to avoid allocating new ones. @internal */
+const _resolved: Promise<void> = Promise.resolve();
 
 /**
  * Fuses specified packages into single ESM files using Vite's library mode.
@@ -100,17 +103,14 @@ export class ViteFuse {
   public devServer: ViteDevServer | null = null;
 
   /**
-   * Fast path for debug-level event emission.
-   * Non-null when the logger is at `"debug"` level or an {@link onEvent} handler
-   * is registered; `null` otherwise, so callers can skip event construction.
+   * Whether debug-level events should be emitted.
+   * `true` when the logger is at `"debug"` level or an {@link onEvent} handler
+   * is registered; callers check this before constructing debug event objects.
    * @internal
    */
-  public get _emitDebug(): ((event: FuseDebugEvent) => void) | null {
-    return this.logger.logLevel === "debug" || this.onEvent !== undefined ? this._emitDebugFn : null;
+  public get _debugEnabled(): boolean {
+    return this.logger.debugEnabled || this.onEvent !== undefined;
   }
-
-  /** Pre-bound emit function returned by {@link _emitDebug}. @internal */
-  private readonly _emitDebugFn: (event: FuseDebugEvent) => void = (event) => this.emit(event);
 
   /** Whether the current environment is a CI environment. */
   public get CI(): boolean {
@@ -187,8 +187,8 @@ export class ViteFuse {
 
   /**
    * Called after a package build completes successfully.
-   * Build stats are available on the package: {@link FusedPackage.buildTime},
-   * {@link FusedPackage.bundleSize}, {@link FusedPackage.moduleCount}.
+   * Build stats are available on the package via {@link FusedPackage.bundleResult}:
+   * `bundleSize`, `moduleCount`, and via {@link FusedPackage.buildTime}.
    */
   public onBuildEnd?(pkg: FusedPackage): void | Promise<void>;
 
@@ -332,11 +332,15 @@ export class ViteFuse {
 
     const resolved = pkg.resolveId(source, clean);
     if (pkg.built) {
-      this._emitDebug?.(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
+      if (this._debugEnabled) {
+        this.emit(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
+      }
       return resolved;
     }
     return this.ensureBuilt(pkg).then(() => {
-      this._emitDebug?.(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
+      if (this._debugEnabled) {
+        this.emit(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
+      }
       return resolved;
     });
   }
@@ -361,7 +365,9 @@ export class ViteFuse {
       if (!pkg) {
         return null;
       }
-      this._emitDebug?.(new eventTypes.DebugLoadEvent(this, pkg, id, "proxy"));
+      if (this._debugEnabled) {
+        this.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "proxy"));
+      }
       return pkg.loadSubpathProxy(specifier);
     }
 
@@ -369,15 +375,13 @@ export class ViteFuse {
     if (!pkg) {
       return null;
     }
-    this._emitDebug?.(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
-    if (pkg.buildPromise) {
-      return pkg.buildPromise.then(() => {
-        const code = pkg.bundleCode;
-        return code ? { code, map: pkg.bundleMap } : null;
-      });
+    if (this._debugEnabled) {
+      this.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
     }
-    const code = pkg.bundleCode;
-    return code ? { code, map: pkg.bundleMap } : null;
+    if (pkg.buildPromise) {
+      return pkg.buildPromise.then(() => pkg.bundleResult);
+    }
+    return pkg.bundleResult;
   }
 
   /**
@@ -411,14 +415,17 @@ export class ViteFuse {
     buildTime: number;
     fromCache: boolean;
   }> {
-    return this.packages.map((pkg) => ({
-      name: pkg.name,
-      outfile: pkg.outfile,
-      bundleSize: pkg.bundleSize,
-      moduleCount: pkg.moduleCount,
-      buildTime: pkg.buildTime,
-      fromCache: pkg.built && pkg.bundleCode != null && pkg.buildTime === 0,
-    }));
+    return this.packages.map((pkg) => {
+      const br = pkg.bundleResult;
+      return {
+        name: pkg.name,
+        outfile: pkg.outfile,
+        bundleSize: br?.bundleSize ?? 0,
+        moduleCount: br?.moduleCount ?? 0,
+        buildTime: pkg.buildTime,
+        fromCache: pkg.built && br !== null && pkg.buildTime === 0,
+      };
+    });
   }
 
   /** Tears down watchers and disposes all packages. Safe to call multiple times. */
@@ -450,29 +457,35 @@ export class ViteFuse {
    * Handles cycles: if package A triggers a build that imports package B, and B
    * also imports A, the second `ensureBuilt(A)` call returns the in-flight promise.
    */
-  private async ensureBuilt(pkg: FusedPackage): Promise<void> {
+  private ensureBuilt(pkg: FusedPackage): Promise<void> {
     if (pkg.built) {
-      return;
+      return _resolved;
     }
 
-    pkg.buildPromise ??= this.buildPackage(pkg).then(
-      () => {
-        pkg.markBuilt();
-      },
-      async (err) => {
-        pkg.markBuildFailed();
-        const error = err instanceof Error ? err : new Error(String(err));
-        this.emit(new eventTypes.BuildFailedEvent(this, pkg, error));
-        try {
-          await this.onBuildError?.(pkg, error);
-        } catch (callbackErr) {
-          this.emit(new eventTypes.CallbackErrorEvent(this, pkg, "onBuildError", callbackErr));
+    let promise = pkg.buildPromise;
+    if (!promise) {
+      promise = this.buildPackage(pkg).then(
+        () => {
+          pkg.markBuilt();
+        },
+        async (err) => {
+          pkg.markBuildFailed();
+          const error = err instanceof Error ? err : new Error(String(err));
+          this.emit(new eventTypes.BuildFailedEvent(this, pkg, error));
+          try {
+            const cb = this.onBuildError;
+            if (cb) {
+              await cb.call(this, pkg, error);
+            }
+          } catch (callbackErr) {
+            this.emit(new eventTypes.CallbackErrorEvent(this, pkg, "onBuildError", callbackErr));
+          }
+          throw err;
         }
-        throw err;
-      }
-    );
-
-    await pkg.buildPromise;
+      );
+      pkg.buildPromise = promise;
+    }
+    return promise;
   }
 
   /**
@@ -522,7 +535,7 @@ export class ViteFuse {
       : this._doBuild(pkg, options, useWatch, cache, outfile);
 
     // Store a never-rejecting sentinel; clean up when no later build has overwritten it.
-    const sentinel = work.then(_noop, _noop);
+    const sentinel = work.catch(_noop);
     _buildLocks.set(outfile, sentinel);
     sentinel.then(() => {
       if (_buildLocks.get(outfile) === sentinel) {
@@ -537,15 +550,21 @@ export class ViteFuse {
    * Validates the cache and, on hit, loads subpath metadata + bundle into memory.
    * Returns `true` if a valid cached build was loaded, `false` otherwise.
    */
-  private async _tryLoadFromCache(pkg: FusedPackage, options: BuildPackageOptions, cache: FuseCache): Promise<boolean> {
+  private _tryLoadFromCache(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    cache: FuseCache
+  ): boolean | Promise<boolean> {
     const meta = cache.validate(pkg, options);
     if (!meta) {
       return false;
     }
-    cache.loadSubpathMetadata(pkg, meta);
-    await pkg.loadBundleFromDisk();
-    this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, pkg.moduleCount, pkg.bundleSize));
-    return true;
+    return pkg.loadBundleFromDisk().then(() => {
+      cache.loadSubpathMetadata(pkg, meta);
+      const br = pkg.bundleResult;
+      this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, br?.moduleCount ?? 0, br?.bundleSize ?? 0));
+      return true;
+    });
   }
 
   /** Executes the actual Vite build, moves output files, and writes cache metadata. */
@@ -561,7 +580,10 @@ export class ViteFuse {
       cache.removeOrphaned(cacheDir);
     }
 
-    await this.onBuildStart?.(pkg);
+    const startCb = this.onBuildStart;
+    if (startCb) {
+      await startCb.call(this, pkg);
+    }
 
     const t0 = performance.now();
     const tmpDir = useWatch
@@ -598,10 +620,21 @@ export class ViteFuse {
     }
 
     this.emit(
-      new eventTypes.BundleLoadedEvent(this, pkg, false, pkg.buildTime, pkg.moduleCount, pkg.bundleSize, useWatch)
+      new eventTypes.BundleLoadedEvent(
+        this,
+        pkg,
+        false,
+        pkg.buildTime,
+        pkg.bundleResult?.moduleCount ?? 0,
+        pkg.bundleResult?.bundleSize ?? 0,
+        useWatch
+      )
     );
 
-    await this.onBuildEnd?.(pkg);
+    const endCb = this.onBuildEnd;
+    if (endCb) {
+      await endCb.call(this, pkg);
+    }
   }
 
   // ── Private methods ────────────────────────────────────────────────────
@@ -675,18 +708,18 @@ export class ViteFuse {
     const concurrency = Math.max(1, availableParallelism());
     let idx = 0;
 
-    const next = (): Promise<void> => {
-      const pkg = eligible[idx++];
-      if (!pkg) {
-        return Promise.resolve();
+    const run = async (): Promise<void> => {
+      for (let pkg = eligible[idx++]; pkg; pkg = eligible[idx++]) {
+        try {
+          await this.ensureBuilt(pkg);
+        } catch {}
       }
-      return this.ensureBuilt(pkg).catch(_noop).then(next);
     };
 
     // Launch up to `concurrency` parallel build lanes
     const lanes = Math.min(concurrency, eligible.length);
     for (let i = 0; i < lanes; i++) {
-      next();
+      run();
     }
   }
 
@@ -771,10 +804,25 @@ export class ViteFuse {
       }
       const { resolve } = rc;
       inherited.resolve = {
+        alias: resolve.alias as never,
         conditions: resolve.conditions,
+        dedupe: resolve.dedupe,
         extensions: resolve.extensions,
         mainFields: resolve.mainFields,
+        preserveSymlinks: resolve.preserveSymlinks,
       };
+      // Inherit build target so the fused bundle matches the parent's transpilation level.
+      if (rc.build?.target) {
+        inherited.build = { target: rc.build.target };
+      }
+      // Inherit esbuild options (JSX factory/fragment, target, etc.).
+      if (rc.esbuild) {
+        inherited.esbuild = rc.esbuild;
+      }
+      // Inherit JSON import settings.
+      if (rc.json) {
+        inherited.json = rc.json;
+      }
       config = mergeConfig(config, inherited);
     }
     if (options.sharedViteOptions) {
@@ -901,29 +949,5 @@ export class ViteFuse {
       esbuild: { minifyIdentifiers: false, minifyWhitespace: true, minifySyntax: true },
       build: buildConfig,
     } as InlineConfig;
-  }
-}
-
-// ── File move helpers ───────────────────────────────────────────────────────
-
-/** Moves matching output files from tmpDir to cacheDir. */
-function _moveOutputFiles(tmpDir: string, cacheDir: string, basename: string): void {
-  mkdirSync(cacheDir, { recursive: true });
-  for (const entry of readdirSync(tmpDir)) {
-    if (entry === basename || entry.startsWith(`${basename}.`)) {
-      _moveFileSync(path.join(tmpDir, entry), path.join(cacheDir, entry));
-    }
-  }
-}
-
-/** Moves a file via rename, falling back to copy+unlink for cross-device or locked files. */
-function _moveFileSync(src: string, dest: string): void {
-  try {
-    renameSync(src, dest);
-  } catch {
-    copyFileSync(src, dest);
-    try {
-      unlinkSync(src);
-    } catch {}
   }
 }

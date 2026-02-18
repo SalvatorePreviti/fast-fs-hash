@@ -226,19 +226,19 @@ Results from a MacBook (Node.js, Vitest 4.x):
 
 | Scenario                | Mean (ms) | Throughput (hz) | Relative         |
 | ----------------------- | --------- | --------------- | ---------------- |
-| **Fused** (single .mjs) | 1 444     | 0.69            | **3.58× faster** |
-| Raw source (multi-file) | 5 165     | 0.19            | baseline         |
+| **Fused** (single .mjs) | 1 302     | 0.77            | **3.34× faster** |
+| Raw source (multi-file) | 4 343     | 0.23            | baseline         |
 
-The plugin collapses 2 000 source modules into one file, cutting per-file cold-start time by **~72 %**.
+The plugin collapses 2 000 source modules into one file, cutting per-file cold-start time by **~70 %**.
 
 ### Small package (5 modules) — isolated worker import
 
-| Scenario                | Mean (ms) | Throughput (hz) | Relative |
-| ----------------------- | --------- | --------------- | -------- |
-| Fused (single file)     | 15.7      | 63.6            | ~1×      |
-| Raw source (multi-file) | 15.2      | 65.7            | ~1×      |
+| Scenario                | Mean (ms) | Throughput (hz) | Relative  |
+| ----------------------- | --------- | --------------- | --------- |
+| Fused (single file)     | 12.6      | 79.5            | **1.05×** |
+| Raw source (multi-file) | 13.2      | 75.9            | baseline  |
 
-For very small packages the overhead is negligible either way — the plugin neither helps nor hurts.
+For very small packages the overhead is negligible — fusing a 5-module package is marginally faster.
 
 ## CJS Support
 

@@ -18,6 +18,8 @@ export type { FusePackageConfig, ViteFuseOptions } from "./configuration-types";
 export interface SubpathExportInfo {
   /** The full import specifier (e.g., `"lodash-es/merge"`). */
   readonly specifier: string;
+  /** Pre-computed virtual module ID (`"\0vite-fuse:" + specifier`). Used by `resolveId()` to avoid per-import string allocation. */
+  readonly virtualId: string;
   /** Resolved absolute path to the subpath entry point. */
   readonly entryPoint: string;
   /** Namespace key in the bundle (e.g., `"__vf$0"`). `""` for the main entry. */
@@ -51,12 +53,27 @@ export interface BuildPackageOptions {
 export interface ProcessChunksResult {
   size: number;
   modules: number;
+  code: string | null;
+  map: Rollup.SourceMapInput | null;
 }
 
 /** Return type of {@link ViteFuse.loadBundle}. */
 export interface LoadBundleResult {
   code: string;
   map?: Rollup.SourceMapInput | undefined;
+}
+
+/**
+ * Internal bundle data stored on {@link FusedPackage}. Extends {@link LoadBundleResult}
+ * so it can be returned directly by `loadBundle()` without allocating a wrapper.
+ * Includes build stats so all per-build data lives in one object.
+ * @internal
+ */
+export interface FusedBundleData extends LoadBundleResult {
+  /** Size of the output bundle in bytes. */
+  bundleSize: number;
+  /** Number of source modules included in the bundle. */
+  moduleCount: number;
 }
 
 /**

@@ -50,8 +50,8 @@ describe("Callbacks and hooks", () => {
         name: pkg.name,
         outfile: pkg.outfile,
         buildTime: pkg.buildTime,
-        bundleSize: pkg.bundleSize,
-        moduleCount: pkg.moduleCount,
+        bundleSize: pkg.bundleResult?.bundleSize ?? 0,
+        moduleCount: pkg.bundleResult?.moduleCount ?? 0,
       });
     };
     plugin.init(TEST_ROOT);
