@@ -37,7 +37,7 @@ describe("Multiple entry points", () => {
     const resolved = assertDefined(await plugin.resolveImport("multi-entry"));
     expect(typeof resolved).toBe("string");
 
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     expect(existsSync(outfile)).toBe(true);
 
     const content = readFileSync(outfile, "utf8");
@@ -66,7 +66,7 @@ describe("Multiple entry points", () => {
     const resolved = assertDefined(await plugin.resolveImport("single-array"));
     expect(typeof resolved).toBe("string");
 
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     expect(existsSync(outfile)).toBe(true);
 
     const content = readFileSync(outfile, "utf8");
@@ -113,7 +113,7 @@ describe("Multiple entry points", () => {
 
     assertDefined(await plugin.resolveImport("triple-entry"));
 
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const content = readFileSync(outfile, "utf8");
     // From math.js
     expect(content).toContain("add");
@@ -191,7 +191,7 @@ describe("Multiple entry points", () => {
     const sub = await plugin.resolveImport("multi-sub/something");
     expect(sub).toBe(main);
 
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const content = readFileSync(outfile, "utf8");
     expect(content).toContain("add");
     expect(content).toContain("capitalize");

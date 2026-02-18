@@ -1,4 +1,5 @@
 import type { InlineConfig, ResolvedConfig, Rollup } from "vite";
+import type { FusePackageConfig } from "./configuration-types";
 
 export type { FusePackageConfig, ViteFuseOptions } from "./configuration-types";
 
@@ -47,14 +48,25 @@ export interface BuildPackageOptions {
 }
 
 /**
- * Result of processing output chunks: total code size and module count.
+ * Result of processing output chunks: concatenated code, sourcemap, bundle stats,
+ * and input file paths for cache validation.
  * @internal
  */
 export interface ProcessChunksResult {
-  size: number;
-  modules: number;
+  /** Concatenated code from all output chunks (`null` if no chunks produced code). */
   code: string | null;
+  /** Sourcemap for the concatenated code, or `null` if unavailable. */
   map: Rollup.SourceMapInput | null;
+  /** Total code size in bytes across all output chunks. */
+  size: number;
+  /** Total number of modules included in all chunks. */
+  modules: number;
+  /**
+   * Sorted absolute paths of non-virtual input files from the bundle.
+   * Used exclusively for cache validation (mtime/size checks).
+   * `null` when caching is disabled, since input files are not needed.
+   */
+  inputFiles: string[] | null;
 }
 
 /** Return type of {@link ViteFuse.loadBundle}. */
@@ -64,16 +76,26 @@ export interface LoadBundleResult {
 }
 
 /**
- * Internal bundle data stored on {@link FusedPackage}. Extends {@link LoadBundleResult}
- * so it can be returned directly by `loadBundle()` without allocating a wrapper.
- * Includes build stats so all per-build data lives in one object.
+ * Internal bundle data stored on {@link FusedPackage}.
+ * Includes build stats and optional cache metadata so all per-build data lives in one object.
  * @internal
  */
-export interface FusedBundleData extends LoadBundleResult {
+export interface FusedBundleData {
+  /** Bundle code. */
+  code: string;
+  /** Optional sourcemap for the bundle code. */
+  map?: Rollup.SourceMapInput | undefined;
   /** Size of the output bundle in bytes. */
   bundleSize: number;
   /** Number of source modules included in the bundle. */
   moduleCount: number;
+  /**
+   * Sorted absolute paths of non-virtual input files from the bundle.
+   * Used exclusively for cache validation (mtime/size checks).
+   * `null` when caching is disabled or when loaded from a cache hit
+   * (the cache already validated its own input files).
+   */
+  inputFiles: string[] | null;
 }
 
 /**
@@ -87,8 +109,8 @@ export interface FusePackageInfo {
   readonly entryPoint: string;
   /** Import specifiers that resolve to this bundle. */
   readonly specifiers: readonly string[];
-  /** Absolute path to the output bundle file. */
-  readonly outfile: string;
+  /** Absolute path to the output bundle file, also used as the stable Vite module identifier. */
+  readonly outFile: string;
   /** The original package configuration. */
-  readonly config: import("./configuration-types").FusePackageConfig;
+  readonly config: FusePackageConfig;
 }

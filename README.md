@@ -321,7 +321,8 @@ export interface ViteFuseOptions {
    * - `string` — custom directory for storing built bundles.
    * - `true` — enable caching in the default directory
    *   (`node_modules/.cache/vite-fuse` under the project root).
-   * - `false` — disable disk caching; bundles are always rebuilt.
+   * - `false` — disable disk caching entirely; bundles are built in-memory
+   *   with no disk I/O and always rebuilt on each run.
    * - `undefined` (default) — auto-detect: enabled locally, **disabled in CI**
    *   (GitHub Actions, TeamCity, or any environment with `CI=true`).
    */
@@ -340,7 +341,7 @@ export interface ViteFuseOptions {
    * Eagerly build all packages at initialization instead of lazily on first import.
    *
    * When `true`, a background prebuild of every package starts immediately
-   * after {@link ViteFuse.init | init()} or Vite's `configResolved`.
+   * after {@link ViteFuse.init | init()}.
    * Concurrency is limited to the number of available CPU cores.
    *
    * Per-package {@link FusePackageConfig.prebuild | prebuild} takes precedence

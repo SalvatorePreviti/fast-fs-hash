@@ -5,6 +5,9 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { eventTypes } from "./events";
+import type { FusedPackage } from "./fused-package";
+import type { FusedPackageSubpaths } from "./fused-package-subpaths";
 import { resolveExportTarget } from "./subpath-exports";
 import type { SubpathExportInfo } from "./types";
 
@@ -130,4 +133,113 @@ export function resolveWildcardPattern(
     }
   }
   return results.length > 0 ? results : null;
+}
+
+// ── Exports field parsing ───────────────────────────────────────────────
+
+/**
+ * Populates a {@link FusedPackageSubpaths} with only the main entry proxy.
+ * Used when no subpath exports are available or the package is CJS.
+ */
+export function populateMainEntryOnly(pkg: FusedPackage, si: FusedPackageSubpaths, entryPoint: string): void {
+  const info: SubpathExportInfo = {
+    specifier: pkg.name,
+    virtualId: `${_VIRTUAL_PREFIX}${pkg.name}`,
+    entryPoint,
+    namespaceKey: "",
+    exportNames: [],
+    hasDefaultExport: false,
+    liveBindingExports: [],
+  };
+  const map = new Map<string, SubpathExportInfo>();
+  const { specifiers } = pkg;
+  for (let i = 0, len = specifiers.length; i < len; ++i) {
+    map.set(specifiers[i], info);
+  }
+  si.subpaths = [info];
+  si.subpathMap = map;
+}
+
+/**
+ * Parses subpath export entries from a `package.json` `exports` object.
+ * Populates the subpath list and specifier map on the given {@link FusedPackageSubpaths}.
+ * The main entry (".") is always the first element.
+ *
+ * Handles both direct (e.g. `"./utils"`) and wildcard (e.g. `"./*"`) entries.
+ * Direct entries that don't exist on disk or resolve to the main entry point are skipped.
+ * Wildcard entries are expanded by scanning the filesystem.
+ */
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: merged wildcard + direct paths intentionally
+export function parseExportsField(
+  pkg: FusedPackage,
+  si: FusedPackageSubpaths,
+  exportsField: Record<string, unknown>,
+  entryPoint: string,
+  pkgDir: string
+): void {
+  const { name, specifiers } = pkg;
+  const subpathFilter = si.subpathFilter;
+
+  // Create the main entry subpath info.
+  const mainSubpath: SubpathExportInfo = {
+    specifier: name,
+    virtualId: `${_VIRTUAL_PREFIX}${name}`,
+    entryPoint,
+    namespaceKey: "",
+    exportNames: [],
+    hasDefaultExport: false,
+    liveBindingExports: [],
+  };
+  const subpaths: SubpathExportInfo[] = [mainSubpath];
+  const subpathMap = new Map<string, SubpathExportInfo>();
+
+  // Register the main entry for all base specifiers.
+  for (let j = 0, slen = specifiers.length; j < slen; ++j) {
+    subpathMap.set(specifiers[j], mainSubpath);
+  }
+
+  let index = 0;
+  const keys = Object.keys(exportsField);
+  for (let k = 0, klen = keys.length; k < klen; ++k) {
+    const key = keys[k];
+    try {
+      if (key === "." || key === "./" || !key.startsWith("./")) {
+        continue;
+      }
+      if (key.includes("*")) {
+        const wildcardResults = resolveWildcardPattern(key, exportsField[key], pkgDir, entryPoint);
+        if (wildcardResults) {
+          for (let w = 0, wlen = wildcardResults.length; w < wlen; ++w) {
+            const wc = wildcardResults[w];
+            if (subpathFilter && !subpathFilter.has(wc.subpathSuffix)) {
+              continue;
+            }
+            if (subpathMap.has(`${specifiers[0]}/${wc.subpathSuffix}`)) {
+              continue;
+            }
+            index = registerSubpath(name, wc.subpathSuffix, wc.resolvedEntry, specifiers, index, subpaths, subpathMap);
+          }
+        }
+      } else {
+        const target = resolveExportTarget(exportsField[key]);
+        if (!target) {
+          continue;
+        }
+        const resolvedEntry = path.resolve(pkgDir, target);
+        if (!existsSync(resolvedEntry) || resolvedEntry === entryPoint) {
+          continue;
+        }
+        const subpathSuffix = key.slice(2);
+        if (subpathFilter && !subpathFilter.has(subpathSuffix)) {
+          continue;
+        }
+        index = registerSubpath(name, subpathSuffix, resolvedEntry, specifiers, index, subpaths, subpathMap);
+      }
+    } catch (err) {
+      pkg.emit(new eventTypes.ExportsFieldParseFailedEvent(pkg.owner, pkg, key, err));
+    }
+  }
+
+  si.subpaths = subpaths;
+  si.subpathMap = subpathMap;
 }

@@ -23,7 +23,7 @@ describe("Small package: isolated worker import (5 modules)", () => {
       packages: [{ name: "simple-pkg", subpaths: false, entryPoint: ENTRY }],
     });
     plugin.logger.logLevel = "silent";
-    plugin.applyResolvedConfig(fakeResolved(BENCH_ROOT));
+    plugin.init(fakeResolved(BENCH_ROOT));
     await plugin.resolveImport("simple-pkg");
   });
 

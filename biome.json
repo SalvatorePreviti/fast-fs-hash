@@ -36,6 +36,7 @@
         }
       },
       "suspicious": {
+        "noAssignInExpressions": "off",
         "noExplicitAny": "warn"
       }
     }

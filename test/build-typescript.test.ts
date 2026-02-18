@@ -26,7 +26,7 @@ describe("TypeScript entry points", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("ts-pkg"));
-    const outfile = plugin.getOutfile("ts-pkg");
+    const outfile = plugin.getOutFile("ts-pkg");
     const mod = await import(outfile);
 
     // Typed function exports
@@ -63,7 +63,7 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("react-comp"));
-    const content = readFileSync(plugin.getOutfile("react-comp"), "utf8");
+    const content = readFileSync(plugin.getOutFile("react-comp"), "utf8");
     // JSX should be compiled away — no raw JSX in output
     expect(content).not.toContain("<h1");
     // Component functions are exported
@@ -131,7 +131,7 @@ describe("Name preservation", () => {
 
     // JS function names
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const simpleMod = await import(plugin.getOutfile("simple-pkg"));
+    const simpleMod = await import(plugin.getOutFile("simple-pkg"));
     expect(simpleMod.add.name).toBe("add");
     expect(simpleMod.greet.name).toBe("greet");
     expect(simpleMod.multiply.name).toBe("multiply");
@@ -139,13 +139,13 @@ describe("Name preservation", () => {
 
     // TS class names
     assertDefined(await plugin.resolveImport("ts-class"));
-    const tsMod = await import(plugin.getOutfile("ts-class"));
+    const tsMod = await import(plugin.getOutFile("ts-class"));
     expect(tsMod.TypedService.name).toBe("TypedService");
     expect(new tsMod.TypedService("X").constructor.name).toBe("TypedService");
 
     // Barrel-exported class names
     assertDefined(await plugin.resolveImport("barrel-pkg"));
-    const barrelMod = await import(plugin.getOutfile("barrel-pkg"));
+    const barrelMod = await import(plugin.getOutFile("barrel-pkg"));
     expect(barrelMod.X.name).toBe("X");
   }, 30_000);
 });
@@ -160,7 +160,7 @@ describe("Sourcemap validation", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const mapFile = `${outfile}.map`;
     expect(existsSync(mapFile)).toBe(true);
 

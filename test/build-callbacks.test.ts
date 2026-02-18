@@ -37,7 +37,7 @@ describe("Callbacks and hooks", () => {
   it("onBuildEnd is called after build with result including stats", async () => {
     const results: Array<{
       name: string;
-      outfile: string;
+      outFile: string;
       buildTime: number;
       bundleSize: number;
       moduleCount: number;
@@ -48,7 +48,7 @@ describe("Callbacks and hooks", () => {
     plugin.instance.onBuildEnd = (pkg) => {
       results.push({
         name: pkg.name,
-        outfile: pkg.outfile,
+        outFile: pkg.outFile,
         buildTime: pkg.buildTime,
         bundleSize: pkg.bundleResult?.bundleSize ?? 0,
         moduleCount: pkg.bundleResult?.moduleCount ?? 0,
@@ -59,11 +59,11 @@ describe("Callbacks and hooks", () => {
     await plugin.resolveImport("simple-pkg");
     expect(results).toHaveLength(1);
     expect(results[0].name).toBe("simple-pkg");
-    expect(results[0].outfile).toContain("simple-pkg.mjs");
+    expect(results[0].outFile).toContain("simple-pkg.mjs");
     expect(results[0].buildTime).toBeGreaterThan(0);
     expect(results[0].bundleSize).toBeGreaterThan(0);
     expect(results[0].moduleCount).toBeGreaterThan(0);
-    expect(existsSync(results[0].outfile)).toBe(true);
+    expect(existsSync(results[0].outFile)).toBe(true);
   }, 30_000);
 
   it("onBuildStart and onBuildEnd fire in correct order", async () => {
@@ -132,20 +132,20 @@ describe("onBuildError callback", () => {
   });
 
   it("calls onBuildError with package info when build fails and still throws", async () => {
-    const errors: Array<{ name: string; message: string; outfile?: string }> = [];
+    const errors: Array<{ name: string; message: string; outFile?: string }> = [];
     const plugin = createPlugin({
       packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = (pkg: FusePackageInfo, error: Error) => {
-      errors.push({ name: pkg.name, message: error.message, outfile: pkg.outfile });
+      errors.push({ name: pkg.name, message: error.message, outFile: pkg.outFile });
     };
     plugin.init(TEST_ROOT);
 
     await expect(plugin.resolveImport("missing-pkg")).rejects.toThrow();
     expect(errors).toHaveLength(1);
     expect(errors[0].name).toBe("missing-pkg");
-    expect(errors[0].outfile).toContain("missing-pkg.mjs");
+    expect(errors[0].outFile).toContain("missing-pkg.mjs");
   }, 30_000);
 
   it("propagates original error even when onBuildError callback throws", async () => {
@@ -169,13 +169,13 @@ describe("Callback receives FusePackageInfo", () => {
   });
 
   it("callbacks receive package info with complete metadata", async () => {
-    let startInfo: { name: string; outfile: string; entryPoint: string; specifiers: readonly string[] } | undefined;
+    let startInfo: { name: string; outFile: string; entryPoint: string; specifiers: readonly string[] } | undefined;
     let endConfig: unknown;
     const plugin = createPlugin({
       packages: [simplePkg({ external: ["some-dep"] })],
     });
     plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
-      startInfo = { name: pkg.name, outfile: pkg.outfile, entryPoint: pkg.entryPoint, specifiers: pkg.specifiers };
+      startInfo = { name: pkg.name, outFile: pkg.outFile, entryPoint: pkg.entryPoint, specifiers: pkg.specifiers };
     };
     plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
       endConfig = pkg.config;
@@ -186,7 +186,7 @@ describe("Callback receives FusePackageInfo", () => {
 
     const info = assertDefined(startInfo);
     expect(info.name).toBe("simple-pkg");
-    expect(info.outfile).toContain("simple-pkg.mjs");
+    expect(info.outFile).toContain("simple-pkg.mjs");
     expect(info.entryPoint).toContain("index.js");
     expect(info.specifiers).toEqual(["simple-pkg"]);
 
@@ -220,7 +220,7 @@ describe("Logger integration", () => {
     const spy = vi.spyOn(plugin.instance.logger, "log");
     plugin.init(TEST_ROOT);
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutfile())).toBe(true);
+    expect(existsSync(plugin.getOutFile())).toBe(true);
     // log is called, but messages are dropped by level filtering
     expect(spy).toHaveBeenCalled();
   }, 30_000);

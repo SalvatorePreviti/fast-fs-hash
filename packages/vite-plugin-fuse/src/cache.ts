@@ -1,66 +1,75 @@
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { version as VITE_VERSION } from "vite";
 import { version as PACKAGE_VERSION } from "../package.json";
+import { _envTruthy, _isProcessAlive } from "./env";
 import { eventTypes } from "./events";
 import type { FusedPackage } from "./fused-package";
+import { _encodeMtime } from "./serialize";
 import type { BuildPackageOptions } from "./types";
-import { _envTruthy, _isProcessAlive } from "./utils";
+import { _noop } from "./utils";
 import type { ViteFuse } from "./vite-fuse";
 
 // ── Cache metadata ──────────────────────────────────────────────────────────
 
 /**
- * Compact cache metadata format using tuples to minimise JSON size and parse time.
+ * Cache metadata format using named properties for readability and extensibility.
  *
- * Shape: `[versionKey, configHash, inputFiles, subpaths]`
- * - `versionKey`: `"cacheVersion:packageVersion:viteVersion"`
- * - `inputFiles`: `[[relPath, mtimeMs], ...]`
- * - `subpaths`: `null` when no subpath exports, otherwise:
- *   - `subpaths[0]` (main entry): `[specifier, exportNames, hasDefault(1|0)]`
- *   - `subpaths[1..n]`:           `[specifier, exportNames, hasDefault(1|0), liveBindingExports]`
+ * - `version`: `"cacheVersion:packageVersion:viteVersion"`
+ * - `configHash`: MD5 hash of the package's build-affecting configuration.
+ * - `inputFiles`: Array of `{ path, mtime, size }` for each non-virtual input file.
+ * - `subpaths`: `null` when no subpath exports, otherwise array of subpath entries.
+ * - `bundleSize`: Size of the output bundle in bytes.
+ * - `moduleCount`: Number of source modules included in the bundle.
  */
-type CacheMetadata = [
-  versionKey: string,
-  configHash: string,
-  inputFiles: [relPath: string, mtime: number][],
-  subpaths: CacheSubpathEntry[] | null,
-  buildStats: [bundleSize: number, moduleCount: number] | null,
-];
+interface CacheMetadata {
+  version: string;
+  configHash: string;
+  inputFiles: CacheInputFile[];
+  subpaths: CacheSubpathEntry[] | null;
+  bundleSize: number;
+  moduleCount: number;
+}
 
-/** Main entry tuple: `[specifier, exportNames, hasDefaultExport(1|0)]` */
-type CacheMainEntryTuple = [specifier: string, exportNames: string[], hasDefaultExport: 1 | 0];
+/** Input file entry: relative path, encoded mtime, and byte size. */
+interface CacheInputFile {
+  path: string;
+  mtime: number;
+  size: number;
+}
 
-/** Subpath tuple: `[specifier, exportNames, hasDefaultExport(1|0), liveBindingExports]` */
-type CacheSubpathTuple = [
-  specifier: string,
-  exportNames: string[],
-  hasDefaultExport: 1 | 0,
-  liveBindingExports: string[],
-];
+/** Main entry: no liveBindingExports (uses explicit re-exports from the bundle). */
+interface CacheMainEntry {
+  specifier: string;
+  exportNames: string[];
+  hasDefaultExport: boolean;
+}
 
-type CacheSubpathEntry = CacheMainEntryTuple | CacheSubpathTuple;
+/** Subpath entry: includes liveBindingExports for namespace destructuring fallback. */
+interface CacheSubpathExportEntry extends CacheMainEntry {
+  liveBindingExports: string[];
+}
+
+type CacheSubpathEntry = CacheMainEntry | CacheSubpathExportEntry;
 
 /** Options describing the current build environment, used for cache validation. */
 const META_SUFFIX = ".meta.json";
 
 const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 
+/**
+ * Module-level lock map shared across all FuseCache instances in the same process.
+ * Prevents concurrent `viteBuild()` calls from writing to the same output file.
+ * @internal
+ */
+const _locks = new Map<string, Promise<void>>();
+
 /** Numeric cache format version. Increment to force cache invalidation on structural changes. */
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 3;
 
 /** Combined version key for cache validation: `"cacheVersion:packageVersion:viteVersion"`. */
 const VERSION_KEY = `${CACHE_VERSION}:${PACKAGE_VERSION}:${VITE_VERSION}`;
-
-/** Epoch offset for compact mtime encoding (Jan 1, 2010 UTC = 1262304000000). */
-const _MTIME_EPOCH = 1262304000000;
-
-/** Encodes an mtime (ms since Unix epoch) to a compact integer (ms since Jan 1 2010). */
-function _encodeMtime(mtimeMs: number): number {
-  return Math.round(mtimeMs - _MTIME_EPOCH);
-}
 
 /**
  * Manages disk caching of fused output files.
@@ -77,13 +86,29 @@ export class FuseCache {
   public readonly enabled: boolean;
 
   /**
-   * Custom cache directory, or `undefined` to use the default
+   * Custom cache directory from options, or `undefined` to use the default
    * (`node_modules/.cache/vite-fuse` under the project root).
+   * Use {@link resolveDir} to get the final absolute path.
    */
-  public readonly dir: string | undefined;
+  public readonly customDir: string | undefined;
 
   /** Back-reference to the owning ViteFuse instance. */
   public readonly owner: ViteFuse;
+
+  /**
+   * Optional prefix prepended to cached bundle filenames.
+   * Read from {@link ViteFuseOptions.cachePrefix} at construction time.
+   */
+  public readonly cachePrefix: string;
+
+  // ── Private fields ──────────────────────────────────────────────────
+
+  private _shouldClearCache: boolean | null = null;
+
+  /** Cached resolved cache directory. @internal */
+  private _resolvedDir: string | null = null;
+
+  // ── Constructor ─────────────────────────────────────────────────────
 
   /**
    * @param owner The owning ViteFuse instance. Used to read `options.cacheDir`,
@@ -91,21 +116,30 @@ export class FuseCache {
    */
   public constructor(owner: ViteFuse) {
     this.owner = owner;
+    this.cachePrefix = owner.options.cachePrefix ?? "";
     const cacheDir = owner.options.cacheDir;
     if (typeof cacheDir === "string") {
       this.enabled = true;
-      this.dir = cacheDir;
+      this.customDir = cacheDir;
     } else if (cacheDir === false) {
       this.enabled = false;
-      this.dir = undefined;
+      this.customDir = undefined;
     } else {
       // true → forced on; undefined → auto (enabled when not CI)
       this.enabled = cacheDir === true || !owner.CI;
-      this.dir = undefined;
+      this.customDir = undefined;
     }
   }
 
-  private _shouldClearCache: boolean | null = null;
+  // ── Public methods ──────────────────────────────────────────────────
+
+  /**
+   * Returns `true` if the cached output for a package is still valid.
+   * Shorthand for `validate() !== null`.
+   */
+  public isValid(pkg: FusedPackage, options: BuildPackageOptions): boolean {
+    return this.validate(pkg, options) !== null;
+  }
 
   /**
    * Returns `true` if the cache should be forcefully cleared on this run.
@@ -116,17 +150,15 @@ export class FuseCache {
    * - `VITE_FUSE_CLEAR_CACHE` environment variable (truthy)
    */
   public shouldClearCache(): boolean {
-    let result = this._shouldClearCache;
-    if (result === null) {
-      result = process.argv.includes("--clear-cache") || _envTruthy("VITE_FUSE_CLEAR_CACHE");
-      this._shouldClearCache = result;
-    }
-    return result;
+    return (this._shouldClearCache ??= process.argv.includes("--clear-cache") || _envTruthy("VITE_FUSE_CLEAR_CACHE"));
   }
 
-  /** Resolves the cache directory for a given project root. */
+  /**
+   * Resolves the cache directory for a given project root.
+   * The result is cached after the first call.
+   */
   public resolveDir(root: string): string {
-    return this.dir ?? path.join(root, DEFAULT_CACHE_SUBDIR);
+    return (this._resolvedDir ??= this.customDir ?? path.join(root, DEFAULT_CACHE_SUBDIR));
   }
 
   /** Removes the entire cache directory. */
@@ -140,30 +172,36 @@ export class FuseCache {
   /**
    * Validates the cached output for a package and returns the parsed metadata on hit.
    * Returns `null` if the cache is invalid or disabled.
-   * Validates the cache version, config hash, and modification times of all input files.
+   * Validates the cache version, config hash, output file existence, and
+   * modification times + sizes of all input files.
    */
   public validate(pkg: FusedPackage, options: BuildPackageOptions): CacheMetadata | null {
     if (!this.enabled) {
       return null;
     }
-    const metaPath = pkg.outfile + META_SUFFIX;
+    const metaPath = pkg.outFile + META_SUFFIX;
     try {
       const meta: CacheMetadata = JSON.parse(readFileSync(metaPath, "utf8"));
-      if (meta[0] !== VERSION_KEY) {
+      if (meta.version !== VERSION_KEY) {
         return null;
       }
-      let configHash = pkg.configHash;
-      if (configHash === null) {
-        configHash = this.computeConfigHash(pkg);
-        pkg.configHash = configHash;
-      }
-      if (meta[1] !== configHash) {
+      if (meta.configHash !== pkg.resolveConfigHash()) {
         return null;
       }
-      const inputFiles = meta[2];
+      // Verify the bundle file itself still exists on disk.
+      try {
+        statSync(pkg.outFile);
+      } catch {
+        return null;
+      }
+      const inputFiles = meta.inputFiles;
       for (let i = 0, len = inputFiles.length; i < len; ++i) {
         try {
-          if (_encodeMtime(statSync(path.resolve(options.root, inputFiles[i][0])).mtimeMs) !== inputFiles[i][1]) {
+          const entry = inputFiles[i];
+          const st = statSync(path.resolve(options.root, entry.path));
+          // Check both mtime and size — size catches content changes that
+          // preserve mtime (e.g. git checkout, cp -p, backup restores).
+          if (_encodeMtime(st.mtimeMs) !== entry.mtime || st.size !== entry.size) {
             return null;
           }
         } catch {
@@ -177,14 +215,6 @@ export class FuseCache {
   }
 
   /**
-   * Returns `true` if the cached output for a package is still valid.
-   * Shorthand for `validate() !== null`.
-   */
-  public isValid(pkg: FusedPackage, options: BuildPackageOptions): boolean {
-    return this.validate(pkg, options) !== null;
-  }
-
-  /**
    * Writes cache metadata alongside the output file.
    * Stores input file modification times, subpath export metadata, and build stats
    * so that subsequent runs can validate and restore the cache without rebuilding.
@@ -193,12 +223,17 @@ export class FuseCache {
     if (!this.enabled) {
       return;
     }
-    const files: [string, number][] = [];
+    const files: CacheInputFile[] = [];
     for (let i = 0, len = inputFiles.length; i < len; ++i) {
       try {
-        files.push([path.relative(options.root, inputFiles[i]), _encodeMtime(statSync(inputFiles[i]).mtimeMs)]);
+        const st = statSync(inputFiles[i]);
+        files.push({
+          path: path.relative(options.root, inputFiles[i]),
+          mtime: _encodeMtime(st.mtimeMs),
+          size: st.size,
+        });
       } catch {
-        this.owner.emit(new eventTypes.CacheStatFailedEvent(pkg.owner, pkg, inputFiles[i]));
+        pkg.emit(new eventTypes.CacheStatFailedEvent(pkg.owner, pkg, inputFiles[i]));
         return;
       }
     }
@@ -207,34 +242,44 @@ export class FuseCache {
     if (si && si.subpaths.length > 0) {
       const subs = si.subpaths;
       subpathEntries = [];
-      // First entry is always the main entry — stored as a 3-tuple (no liveBindingExports).
+      // First entry is always the main entry — stored without liveBindingExports.
       const main = subs[0];
-      subpathEntries.push([main.specifier, main.exportNames, main.hasDefaultExport ? 1 : 0]);
-      // Remaining entries are subpaths — stored as 4-tuples.
+      subpathEntries.push({
+        specifier: main.specifier,
+        exportNames: main.exportNames,
+        hasDefaultExport: main.hasDefaultExport,
+      });
+      // Remaining entries are subpaths — include liveBindingExports.
       for (let i = 1, len = subs.length; i < len; ++i) {
         const s = subs[i];
-        subpathEntries.push([s.specifier, s.exportNames, s.hasDefaultExport ? 1 : 0, s.liveBindingExports]);
+        subpathEntries.push({
+          specifier: s.specifier,
+          exportNames: s.exportNames,
+          hasDefaultExport: s.hasDefaultExport,
+          liveBindingExports: s.liveBindingExports,
+        });
       }
     }
     const br = pkg.bundleResult;
-    const buildStats: [number, number] = [br?.bundleSize ?? 0, br?.moduleCount ?? 0];
-    let configHash = pkg.configHash;
-    if (configHash === null) {
-      configHash = this.computeConfigHash(pkg);
-      pkg.configHash = configHash;
-    }
-    const meta: CacheMetadata = [VERSION_KEY, configHash, files, subpathEntries, buildStats];
+    const meta: CacheMetadata = {
+      version: VERSION_KEY,
+      configHash: pkg.resolveConfigHash(),
+      inputFiles: files,
+      subpaths: subpathEntries,
+      bundleSize: br?.bundleSize ?? 0,
+      moduleCount: br?.moduleCount ?? 0,
+    };
     try {
-      writeFileSync(pkg.outfile + META_SUFFIX, JSON.stringify(meta), "utf8");
+      writeFileSync(pkg.outFile + META_SUFFIX, JSON.stringify(meta), "utf8");
     } catch (err) {
-      this.owner.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, pkg.outfile + META_SUFFIX, err));
+      pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, pkg.outFile + META_SUFFIX, err));
     }
   }
 
   /** Deletes the metadata file for a package (used when entering watch mode). */
   public deleteMetadata(pkg: FusedPackage): void {
     try {
-      rmSync(pkg.outfile + META_SUFFIX, { force: true });
+      rmSync(pkg.outFile + META_SUFFIX, { force: true });
     } catch {}
   }
 
@@ -250,19 +295,16 @@ export class FuseCache {
   public loadSubpathMetadata(pkg: FusedPackage, meta?: CacheMetadata | null): void {
     try {
       if (!meta) {
-        const metaPath = pkg.outfile + META_SUFFIX;
+        const metaPath = pkg.outFile + META_SUFFIX;
         meta = JSON.parse(readFileSync(metaPath, "utf8")) as CacheMetadata;
       }
       // Restore build stats (bundleSize, moduleCount) so cache-hit logs include them.
-      const stats = meta[4];
-      if (stats) {
-        const br = pkg.bundleResult;
-        if (br) {
-          br.bundleSize = stats[0];
-          br.moduleCount = stats[1];
-        }
+      const br = pkg.bundleResult;
+      if (br) {
+        br.bundleSize = meta.bundleSize;
+        br.moduleCount = meta.moduleCount;
       }
-      const cached = meta[3];
+      const cached = meta.subpaths;
       if (cached && cached.length > 0) {
         const si = pkg.subpathInfo;
         if (!si) {
@@ -272,26 +314,67 @@ export class FuseCache {
         const mainCached = cached[0];
         const main = si.subpaths[0];
         if (main) {
-          main.exportNames = mainCached[1];
-          main.hasDefaultExport = mainCached[2] === 1;
+          main.exportNames = mainCached.exportNames;
+          main.hasDefaultExport = mainCached.hasDefaultExport;
         }
         // Remaining entries are subpaths.
         for (let i = 1, len = cached.length; i < len; ++i) {
-          const entry = cached[i] as CacheSubpathTuple;
-          const sub = si.subpathMap.get(entry[0]);
+          const entry = cached[i] as CacheSubpathExportEntry;
+          const sub = si.subpathMap.get(entry.specifier);
           if (sub) {
-            sub.exportNames = entry[1];
-            sub.hasDefaultExport = entry[2] === 1;
-            sub.liveBindingExports = entry[3] ?? [];
+            sub.exportNames = entry.exportNames;
+            sub.hasDefaultExport = entry.hasDefaultExport;
+            sub.liveBindingExports = entry.liveBindingExports ?? [];
           }
         }
       }
     } catch (err) {
-      this.owner.emit(new eventTypes.CacheLoadFailedEvent(pkg.owner, pkg, err));
+      pkg.emit(new eventTypes.CacheLoadFailedEvent(pkg.owner, pkg, err));
     }
   }
 
   // ── Public helpers ──────────────────────────────────────────────────────
+
+  /**
+   * Runs `fn` while holding an exclusive lock for `key` (typically the outfile path).
+   * Prevents concurrent `viteBuild()` calls from writing to the same output
+   * file across multiple ViteFuse instances in the same process.
+   *
+   * When caching is disabled, runs `fn` directly without serialisation
+   * since there is no disk I/O to protect.
+   *
+   * @param key The lock key (typically the outfile path).
+   * @param fn The async work to perform.
+   * @param beforeRetry Optional callback run after waiting for a prior build.
+   *   Return `true` to skip `fn`, `false` to proceed.
+   */
+  public async runWithLock(
+    key: string,
+    fn: () => Promise<void>,
+    beforeRetry?: () => Promise<boolean> | boolean
+  ): Promise<void> {
+    if (!this.enabled) {
+      await fn();
+      return;
+    }
+    const previous = _locks.get(key);
+    const work = previous
+      ? previous.then(async () => {
+          if (beforeRetry && (await beforeRetry())) {
+            return;
+          }
+          await fn();
+        })
+      : fn();
+    const sentinel = work.catch(_noop);
+    _locks.set(key, sentinel);
+    sentinel.then(() => {
+      if (_locks.get(key) === sentinel) {
+        _locks.delete(key);
+      }
+    });
+    await work;
+  }
 
   /**
    * Removes stale `.tmp-{pid}-{uid}` directories from the given cache dir.
@@ -320,148 +403,4 @@ export class FuseCache {
       }
     } catch {}
   }
-
-  // ── Hashing helpers ────────────────────────────────────────────────────
-
-  /** Cached md5 hex of all global Vite options that affect every package build. @internal */
-  private _optionsHash: string | null = null;
-
-  /**
-   * Lazily-computed hash of all global Vite options that affect the build.
-   * Includes shared `viteOptions` and inherited resolved-config fields.
-   * Must match what {@link ViteFuse.buildPackageConfig} merges into builds.
-   * Same for every package in this ViteFuse instance — computed once.
-   */
-  public get optionsHash(): string {
-    let h = this._optionsHash;
-    if (h !== null) {
-      return h;
-    }
-    let key = _stableStringify(this.owner.options.viteOptions);
-    key += "\0";
-    const rc = this.owner.resolvedConfig;
-    if (rc) {
-      // Hash exactly the resolved config fields that buildPackageConfig() inherits.
-      // Keep in sync with ViteFuse.buildPackageConfig().
-      const { resolve } = rc;
-      key += _stableStringify({
-        mode: rc.mode,
-        define: rc.define,
-        resolve: {
-          alias: resolve.alias,
-          conditions: resolve.conditions,
-          dedupe: resolve.dedupe,
-          extensions: resolve.extensions,
-          mainFields: resolve.mainFields,
-          preserveSymlinks: resolve.preserveSymlinks,
-        },
-        buildTarget: rc.build?.target,
-        esbuild: rc.esbuild,
-        json: rc.json,
-      });
-    }
-    h = createHash("md5").update(key).digest("hex");
-    this._optionsHash = h;
-    return h;
-  }
-
-  /**
-   * Computes a stable hash of the configuration values that affect the build output.
-   * Hashes the entire per-package config (via stable serialisation) together with
-   * resolved entry points, subpath entries, and the global {@link optionsHash}.
-   * The result is cached per-package on {@link FusedPackage.configHash}.
-   */
-  private computeConfigHash(pkg: FusedPackage): string {
-    // Per-package config: serialise the whole object so new fields are automatically included.
-    // _stableStringify skips functions and undefined values, so runtime-only fields like
-    // `prebuild` (undefined) won't affect the hash.
-    let key = _stableStringify(pkg.config);
-    key += "\0";
-    // Resolved entry point(s) may differ from config.entryPoint after require.resolve.
-    key += pkg.entryPoint;
-    key += "\0";
-    key += _hashSubpathEntries(pkg.subpathInfo);
-    key += "\0";
-    // Global options hash (shared viteOptions + resolved config) — computed once.
-    key += this.optionsHash;
-
-    return createHash("md5").update(key).digest("hex");
-  }
-}
-
-/** Serialises subpath specifier:entryPoint pairs for hashing. */
-function _hashSubpathEntries(subpathInfo: FusedPackage["subpathInfo"]): string {
-  if (!subpathInfo) {
-    return "";
-  }
-  const subs = subpathInfo.subpaths;
-  let out = "";
-  for (let i = 0, len = subs.length; i < len; ++i) {
-    out += subs[i].specifier;
-    out += ":";
-    out += subs[i].entryPoint;
-    out += "\0";
-  }
-  return out;
-}
-
-/**
- * Order-independent serialisation: object keys are sorted, functions and
- * `undefined` values are skipped, circular references produce nothing.
- * Returns "" for null/undefined so the caller can always append with `+=`.
- */
-function _stableStringify(value: unknown, seen?: Set<object>): string {
-  if (value == null) {
-    return "";
-  }
-  switch (typeof value) {
-    case "string":
-      return value;
-    case "number":
-    case "boolean":
-      return String(value);
-    case "function":
-      return "";
-    case "object":
-      break;
-    default:
-      return String(value);
-  }
-  if (!seen) {
-    seen = new Set();
-  }
-  if (seen.has(value)) {
-    return "";
-  }
-  seen.add(value);
-  let out = "";
-  if (Array.isArray(value)) {
-    out = "[";
-    for (let i = 0, len = value.length; i < len; ++i) {
-      if (i > 0) {
-        out += ",";
-      }
-      out += _stableStringify(value[i], seen);
-    }
-    out += "]";
-    return out;
-  }
-  const keys = Object.keys(value).sort();
-  out = "{";
-  let first = true;
-  for (let i = 0, len = keys.length; i < len; ++i) {
-    const v = (value as Record<string, unknown>)[keys[i]];
-    if (v === undefined || typeof v === "function") {
-      continue;
-    }
-    if (!first) {
-      out += ",";
-    }
-    first = false;
-    out += keys[i];
-    out += ":";
-    out += _stableStringify(v, seen);
-  }
-  out += "}";
-  return out;
 }

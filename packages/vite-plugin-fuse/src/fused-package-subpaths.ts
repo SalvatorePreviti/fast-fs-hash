@@ -138,7 +138,7 @@ export class FusedPackageSubpaths {
             }
           },
           (err) => {
-            this.pkg.owner.emit(new eventTypes.SubpathPreloadFailedEvent(this.pkg.owner, this.pkg, sub.specifier, err));
+            this.pkg.emit(new eventTypes.SubpathPreloadFailedEvent(this.pkg.owner, this.pkg, sub.specifier, err));
           }
         )
       );
@@ -189,7 +189,7 @@ export class FusedPackageSubpaths {
         };
       }
     } catch (err) {
-      this.pkg.owner.emit(new eventTypes.ExportMetadataFailedEvent(this.pkg.owner, this.pkg, moduleId, err));
+      this.pkg.emit(new eventTypes.ExportMetadataFailedEvent(this.pkg.owner, this.pkg, moduleId, err));
     }
     return null;
   }

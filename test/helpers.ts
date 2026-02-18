@@ -54,9 +54,8 @@ export interface TestPlugin {
   readonly vitePlugin: Plugin;
   readonly name: string;
   readonly enforce: string;
-  init(root?: string): void;
+  init(rootOrConfig?: string | ResolvedConfig): void;
   applyUserConfig(config: UserConfig): void;
-  applyResolvedConfig(cfg: ResolvedConfig): void;
   attachServer(srv: ViteDevServer | unknown): void;
   resolveImport(source: string, importer?: string): string | null | Promise<string | null>;
   loadBundle(
@@ -66,8 +65,8 @@ export interface TestPlugin {
     | null
     | Promise<{ code: string; map?: Rollup.SourceMapInput | undefined } | null>;
   dispose(): void;
-  /** Returns the outfile path for the first package (convenience for tests). */
-  getOutfile(packageName?: string): string;
+  /** Returns the outFile path for the first package (convenience for tests). */
+  getOutFile(packageName?: string): string;
 }
 
 /** Creates a ViteFuse instance and returns a test-friendly wrapper. */
@@ -85,25 +84,24 @@ export function createPlugin(opts: ViteFuseOptions): TestPlugin {
       return vitePlugin.enforce ?? "pre";
     },
     applyUserConfig: (config) => instance.applyUserConfig(config),
-    init: (root?) => instance.init(root),
-    applyResolvedConfig: (cfg) => instance.applyResolvedConfig(cfg),
+    init: (rootOrConfig?) => instance.init(rootOrConfig),
     attachServer: (srv) => instance.attachServer(srv as ViteDevServer),
     resolveImport: (source) => instance.resolveImport(source),
     loadBundle: (id) => instance.loadBundle(id),
     dispose: () => instance.dispose(),
-    getOutfile: (packageName?) => {
+    getOutFile: (packageName?) => {
       const pkgs = instance.packages;
       if (packageName) {
         const p = pkgs.find((p) => p.name === packageName);
         if (!p) {
           throw new Error(`Package "${packageName}" not found`);
         }
-        return p.outfile;
+        return p.outFile;
       }
       if (pkgs.length === 0) {
         throw new Error("No packages resolved");
       }
-      return pkgs[0].outfile;
+      return pkgs[0].outFile;
     },
   };
 }

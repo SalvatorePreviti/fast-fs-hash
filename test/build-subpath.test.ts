@@ -48,7 +48,7 @@ describe("Subpath export resolution", () => {
     expect(math).toBe("\0vite-fuse:simple-pkg/math");
 
     // The outfile still exists on disk
-    expect(existsSync(plugin.getOutfile())).toBe(true);
+    expect(existsSync(plugin.getOutFile())).toBe(true);
   }, 30_000);
 
   it("resolves unknown subpath imports to the main virtual proxy (fallback)", async () => {
@@ -95,7 +95,7 @@ describe("Subpath proxy code generation", () => {
 
     // Trigger build
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
 
     // Load proxy for utils subpath
     const utilsResult = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
@@ -194,7 +194,7 @@ describe("Subpath instance equality", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const utilsProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
 
     // Write proxy to temp file for import
@@ -224,7 +224,7 @@ describe("Subpath instance equality", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const mathProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/math"));
 
     const tmpDir = path.join(TEST_ROOT, ".tmp-subpath-math-test");
@@ -326,11 +326,11 @@ describe("Subpath live bindings", () => {
 
     // Main import resolves to the outfile directly (not a virtual proxy)
     const main = await plugin.resolveImport("simple-pkg");
-    expect(main).toBe(plugin.getOutfile());
+    expect(main).toBe(plugin.getOutFile());
 
     // Subpath imports also resolve to outfile (no subpath map)
     const utils = await plugin.resolveImport("simple-pkg/utils");
-    expect(utils).toBe(plugin.getOutfile());
+    expect(utils).toBe(plugin.getOutFile());
 
     // No subpaths or subpathMap entries on the package
     const pkg = plugin.instance.packages[0];
@@ -348,7 +348,7 @@ describe("Subpath bundle content", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const content = readFileSync(outfile, "utf8");
 
     // Bundle should contain namespace exports for subpaths
@@ -365,7 +365,7 @@ describe("Subpath bundle content", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutfile();
+    const outfile = plugin.getOutFile();
     const mod = await import(outfile);
 
     // Default export should be the object { add, greet, VERSION }

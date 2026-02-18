@@ -1,9 +1,9 @@
-/** Discriminated union of all event types for type-safe `switch(event.key)`. Derived automatically from {@link eventTypes}. */
-export type FuseEventUnion = InstanceType<(typeof eventTypes)[keyof typeof eventTypes]>;
-
 import type { FusedPackage } from "./fused-package";
 import { _errorMessage, formatBytes } from "./utils";
 import type { ViteFuse } from "./vite-fuse";
+
+/** Discriminated union of all event types for type-safe `switch(event.key)`. Derived automatically from {@link eventTypes}. */
+export type FuseEventUnion = InstanceType<(typeof eventTypes)[keyof typeof eventTypes]>;
 
 /** Log severity level. */
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -34,11 +34,22 @@ export interface FuseEvent {
   toString(): string;
 }
 
+/**
+ * Event that is associated with a specific {@link FusedPackage}.
+ * Narrows the base {@link FuseEvent} to require a non-optional `pkg` reference.
+ *
+ * Package events are routed through {@link FusedPackage.emit} which
+ * first invokes the per-package {@link FusedPackage.onEvent} handler,
+ * then propagates to the owner {@link ViteFuse} event pipeline.
+ */
+export type FusePackageEvent = FuseEvent & { readonly pkg: FusedPackage };
+
 /** Event whose {@link FuseEvent.level level} is `"debug"`. */
-export type FuseDebugEvent = FuseEvent & { readonly level: "debug" };
+export type FuseDebugEvent = FusePackageEvent & { readonly level: "debug" };
 
 /** Emitted when the disk cache is cleared. */
 class CacheClearedEvent implements FuseEvent {
+  public readonly pkg?: undefined;
   public readonly level = "info" as const;
   public readonly key = "cache-cleared" as const;
   public constructor(
@@ -51,7 +62,7 @@ class CacheClearedEvent implements FuseEvent {
 }
 
 /** Emitted when a bundle is loaded — either from cache or after a fresh build. */
-class BundleLoadedEvent implements FuseEvent {
+class BundleLoadedEvent implements FusePackageEvent {
   public readonly level = "info" as const;
   public readonly key = "bundle-loaded" as const;
   public constructor(
@@ -75,7 +86,7 @@ class BundleLoadedEvent implements FuseEvent {
 }
 
 /** Emitted when a package build fails. */
-class BuildFailedEvent implements FuseEvent {
+class BuildFailedEvent implements FusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "build-failed" as const;
   public constructor(
@@ -92,7 +103,7 @@ class BuildFailedEvent implements FuseEvent {
 }
 
 /** Emitted when a package cannot be resolved via `require.resolve`. */
-class ResolveFailedEvent implements FuseEvent {
+class ResolveFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "resolve-failed" as const;
   public constructor(
@@ -109,6 +120,7 @@ class ResolveFailedEvent implements FuseEvent {
 
 /** Emitted when multiple packages claim the same import specifier. */
 class DuplicateSpecifierEvent implements FuseEvent {
+  public readonly pkg?: undefined;
   public readonly level = "warn" as const;
   public readonly key = "duplicate-specifier" as const;
   public constructor(
@@ -121,7 +133,7 @@ class DuplicateSpecifierEvent implements FuseEvent {
 }
 
 /** Emitted when a watched package finishes an incremental rebuild. */
-class WatchRebuildEvent implements FuseEvent {
+class WatchRebuildEvent implements FusePackageEvent {
   public readonly level = "info" as const;
   public readonly key = "watch-rebuild" as const;
   public constructor(
@@ -137,7 +149,7 @@ class WatchRebuildEvent implements FuseEvent {
 }
 
 /** Emitted when a watch-mode rebuild fails. */
-class WatchRebuildFailedEvent implements FuseEvent {
+class WatchRebuildFailedEvent implements FusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "watch-rebuild-failed" as const;
   public constructor(
@@ -154,7 +166,7 @@ class WatchRebuildFailedEvent implements FuseEvent {
 }
 
 /** Emitted when a user-provided callback (onBuildError, etc.) throws. */
-class CallbackErrorEvent implements FuseEvent {
+class CallbackErrorEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "callback-error" as const;
   public constructor(
@@ -172,7 +184,7 @@ class CallbackErrorEvent implements FuseEvent {
 }
 
 /** Emitted when subpath export discovery fails for a package. */
-class SubpathDiscoveryFailedEvent implements FuseEvent {
+class SubpathDiscoveryFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "subpath-discovery-failed" as const;
   public constructor(
@@ -189,7 +201,7 @@ class SubpathDiscoveryFailedEvent implements FuseEvent {
 }
 
 /** Emitted when a package.json file cannot be parsed. */
-class PackageJsonParseFailedEvent implements FuseEvent {
+class PackageJsonParseFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "package-json-parse-failed" as const;
   public constructor(
@@ -207,7 +219,7 @@ class PackageJsonParseFailedEvent implements FuseEvent {
 }
 
 /** Emitted (at debug level) when an import is resolved to a bundle or virtual proxy. */
-class DebugResolveEvent implements FuseEvent {
+class DebugResolveEvent implements FusePackageEvent {
   public readonly level = "debug" as const;
   public readonly key = "debug-resolve" as const;
   public constructor(
@@ -225,7 +237,7 @@ class DebugResolveEvent implements FuseEvent {
 }
 
 /** Emitted (at debug level) when a bundle or virtual proxy module is loaded. */
-class DebugLoadEvent implements FuseEvent {
+class DebugLoadEvent implements FusePackageEvent {
   public readonly level = "debug" as const;
   public readonly key = "debug-load" as const;
   public constructor(
@@ -243,7 +255,7 @@ class DebugLoadEvent implements FuseEvent {
 }
 
 /** Emitted (at error level) when multiple entry points export the same name. */
-class ConflictingExportEvent implements FuseEvent {
+class ConflictingExportEvent implements FusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "conflicting-export" as const;
   public constructor(
@@ -262,7 +274,7 @@ class ConflictingExportEvent implements FuseEvent {
 }
 
 /** Emitted when a cache input file cannot be stat'd. */
-class CacheStatFailedEvent implements FuseEvent {
+class CacheStatFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-stat-failed" as const;
   public constructor(
@@ -279,7 +291,7 @@ class CacheStatFailedEvent implements FuseEvent {
 }
 
 /** Emitted when cache metadata cannot be written to disk. */
-class CacheWriteFailedEvent implements FuseEvent {
+class CacheWriteFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-write-failed" as const;
   public constructor(
@@ -297,7 +309,7 @@ class CacheWriteFailedEvent implements FuseEvent {
 }
 
 /** Emitted when cached subpath metadata cannot be loaded. */
-class CacheLoadFailedEvent implements FuseEvent {
+class CacheLoadFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-load-failed" as const;
   public constructor(
@@ -314,7 +326,7 @@ class CacheLoadFailedEvent implements FuseEvent {
 }
 
 /** Emitted when a package.json exports field entry cannot be parsed. */
-class ExportsFieldParseFailedEvent implements FuseEvent {
+class ExportsFieldParseFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "exports-field-parse-failed" as const;
   public constructor(
@@ -332,7 +344,7 @@ class ExportsFieldParseFailedEvent implements FuseEvent {
 }
 
 /** Emitted when a subpath module's exports cannot be preloaded during the build. */
-class SubpathPreloadFailedEvent implements FuseEvent {
+class SubpathPreloadFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "subpath-preload-failed" as const;
   public constructor(
@@ -350,7 +362,7 @@ class SubpathPreloadFailedEvent implements FuseEvent {
 }
 
 /** Emitted when export metadata cannot be collected for a module. */
-class ExportMetadataFailedEvent implements FuseEvent {
+class ExportMetadataFailedEvent implements FusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "export-metadata-failed" as const;
   public constructor(
