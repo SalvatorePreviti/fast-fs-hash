@@ -114,6 +114,28 @@ export interface FusePackageConfig {
    */
   watch?: boolean | undefined;
 
+  /**
+   * Inject CJS compatibility globals into the fused ESM bundle.
+   *
+   * When `true`, the output bundle includes shims that define
+   * `__filename`, `__dirname`, and `require` at the module top level,
+   * derived from `import.meta.url`. This lets bundled CJS code that
+   * references these globals work correctly in an ESM context.
+   *
+   * The injected shims are equivalent to:
+   * ```js
+   * import { fileURLToPath } from "node:url";
+   * import { dirname } from "node:path";
+   * import { createRequire } from "node:module";
+   * const __filename = fileURLToPath(import.meta.url);
+   * const __dirname  = dirname(__filename);
+   * const require    = createRequire(import.meta.url);
+   * ```
+   *
+   * @default false
+   */
+  cjsInterop?: boolean | undefined;
+
   /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
   viteOptions?: InlineConfig | undefined;
 }

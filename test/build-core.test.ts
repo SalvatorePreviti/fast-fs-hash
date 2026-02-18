@@ -417,6 +417,45 @@ describe("Multi-instance build lock", () => {
   }, 30_000);
 });
 
+describe("cjsInterop option", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("injects __filename, __dirname, and require shims when cjsInterop is true", async () => {
+    const plugin = createPlugin({
+      packages: [simplePkg({ cjsInterop: true })],
+    });
+    plugin.init(TEST_ROOT);
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+
+    const outfile = plugin.getOutfile();
+    const content = readFileSync(outfile, "utf8");
+
+    // Banner: import statements for CJS shims
+    expect(content).toContain('import { fileURLToPath as __vf_fileURLToPath } from "node:url"');
+    expect(content).toContain('import { dirname as __vf_dirname } from "node:path"');
+    expect(content).toContain('import { createRequire as __vf_createRequire } from "node:module"');
+
+    // Intro: var declarations (not const — injected after esbuild to avoid renaming)
+    expect(content).toContain("var __filename = __vf_fileURLToPath(import.meta.url)");
+    expect(content).toContain("var __dirname = __vf_dirname(__filename)");
+    expect(content).toContain("var require = __vf_createRequire(import.meta.url)");
+  }, 30_000);
+
+  it("does not inject shims when cjsInterop is not set", async () => {
+    const plugin = createPlugin({
+      packages: [simplePkg()],
+    });
+    plugin.init(TEST_ROOT);
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+
+    const content = readFileSync(plugin.getOutfile(), "utf8");
+    expect(content).not.toContain("__vf_fileURLToPath");
+    expect(content).not.toContain("__vf_createRequire");
+  }, 30_000);
+});
+
 describe("Serve mode and server integration", () => {
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });

@@ -766,6 +766,10 @@ export class ViteFuse {
       freeze: false,
     };
 
+    if (pkg.config.cjsInterop) {
+      plugins.push(_cjsInteropPlugin);
+    }
+
     const rollupOptions: Record<string, unknown> = {
       treeshake: false,
       external: pkg.config.external ?? [],
@@ -826,3 +830,38 @@ function _moveFileSync(src: string, dest: string): void {
     } catch {}
   }
 }
+
+// ── CJS interop shim ───────────────────────────────────────────────────────
+
+const _CJS_INTEROP_BANNER =
+  'import { fileURLToPath as __vf_fileURLToPath } from "node:url";\n' +
+  'import { dirname as __vf_dirname } from "node:path";\n' +
+  'import { createRequire as __vf_createRequire } from "node:module";\n' +
+  "var __filename = __vf_fileURLToPath(import.meta.url);\n" +
+  "var __dirname = __vf_dirname(__filename);\n" +
+  "var require = __vf_createRequire(import.meta.url);\n";
+
+/** Number of newlines in the CJS interop banner (for sourcemap offset). */
+const _CJS_INTEROP_LINES = 6;
+
+/**
+ * Rollup plugin that injects `__filename`, `__dirname`, and `require` shims
+ * into the generated ESM bundle. Runs in `generateBundle` so the injected
+ * code is not processed by esbuild minification.
+ * @internal
+ */
+const _cjsInteropPlugin: Plugin = {
+  name: "vf-cjs-interop",
+  generateBundle(_options, bundle) {
+    for (const key of Object.keys(bundle)) {
+      const chunk = bundle[key];
+      if (chunk.type === "chunk" && chunk.isEntry) {
+        chunk.code = _CJS_INTEROP_BANNER + chunk.code;
+        if (chunk.map) {
+          // Prepend empty mapping lines so existing mappings stay aligned.
+          chunk.map.mappings = ";".repeat(_CJS_INTEROP_LINES) + chunk.map.mappings;
+        }
+      }
+    }
+  },
+};

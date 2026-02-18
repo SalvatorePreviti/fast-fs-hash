@@ -216,8 +216,10 @@ const plugin = new ViteFuse({
 
 - **CJS edge cases** — CommonJS packages are converted to ESM by Vite's built-in Rollup
   pipeline, which handles the vast majority of packages correctly. Rare edge cases — such as
-  runtime `require.resolve()`, conditional `require()` with variable specifiers, or runtime
-  mutation of `module.exports` — may not survive the conversion. If a CJS package misbehaves
+  runtime `require.resolve()`, conditional `require()` with variable specifiers, or references
+  to `__filename` / `__dirname` — may not survive the conversion. Set
+  `cjsInterop: true` in the package config to inject `__filename`, `__dirname`, and a working
+  `require` function into the fused bundle. If a CJS package still misbehaves
   after fusing, add it to the package's `external` list so it bypasses bundling.
 
 - **Singleton side-effects** — fusing merges all modules into a single file, so module-level
@@ -282,7 +284,7 @@ export interface ViteFuseOptions {
 
 ### `FusePackageConfig`
 
-```ts
+````ts
 /** Configuration for a single package to fuse. */
 export interface FusePackageConfig {
   /**
@@ -361,10 +363,32 @@ export interface FusePackageConfig {
    */
   watch?: boolean | undefined;
 
+  /**
+   * Inject CJS compatibility globals into the fused ESM bundle.
+   *
+   * When `true`, the output bundle includes shims that define
+   * `__filename`, `__dirname`, and `require` at the module top level,
+   * derived from `import.meta.url`. This lets bundled CJS code that
+   * references these globals work correctly in an ESM context.
+   *
+   * The injected shims are equivalent to:
+   * ```js
+   * import { fileURLToPath } from "node:url";
+   * import { dirname } from "node:path";
+   * import { createRequire } from "node:module";
+   * const __filename = fileURLToPath(import.meta.url);
+   * const __dirname  = dirname(__filename);
+   * const require    = createRequire(import.meta.url);
+   * ```
+   *
+   * @default false
+   */
+  cjsInterop?: boolean | undefined;
+
   /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
   viteOptions?: InlineConfig | undefined;
 }
-```
+````
 
 <!-- API:END -->
 

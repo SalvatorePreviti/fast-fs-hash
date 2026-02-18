@@ -314,6 +314,8 @@ export class FuseCache {
     hash.update("\0");
     hash.update(config.watch === true ? "watch" : "static");
     hash.update("\0");
+    hash.update(config.cjsInterop === true ? "cjsInterop" : "no-cjsInterop");
+    hash.update("\0");
     hash.update(
       config.subpaths === true
         ? "subpaths"
