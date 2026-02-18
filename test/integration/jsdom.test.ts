@@ -1,7 +1,7 @@
 /**
  * Integration tests in a jsdom environment.
  *
- * The VitePreBundle plugin intercepts bare `import("simple-pkg")` and
+ * The ViteFuse plugin intercepts bare `import("simple-pkg")` and
  * `import("react")` calls, builds real bundles, and serves them through
  * vitest's normal module resolution — exactly as a consumer project would.
  *

@@ -1,85 +1,83 @@
-# vite-plugin-pre-bundle
+# vite-plugin-fuse
 
-A Vite plugin that pre-bundles specified packages into single ESM files using Vite's library mode.
-Designed to speed up Vitest test runs, benchmarks, and dev-server startup by collapsing heavy dependency trees into a single file per package.
+A [Vite](https://vite.dev/) plugin that fuses specified packages into single ESM files using [Vite](https://vite.dev/)'s library mode.
+Designed to speed up [Vitest](https://vitest.dev/) test runs, benchmarks, and dev-server startup by collapsing heavy dependency trees into a single file per package.
 
-> **[API Documentation](https://SalvatorePreviti.github.io/vite-plugin-pre-bundle/)** — full TypeDoc reference.
-
-<!-- CONTENT:START -->
+> **[API Documentation](https://SalvatorePreviti.github.io/vite-plugin-fuse/)** — full TypeDoc reference.
 
 ## Why?
 
-Large dependencies like `react`, `rxjs`, or internal monorepo packages can consist of hundreds of modules. Every `import` that Vite resolves adds overhead — especially in Vitest where each test file triggers a fresh module graph walk. Pre-bundling collapses an entire package into one `.mjs` file:
+Large dependencies like `lodash-es`, `rxjs`, or internal monorepo packages can consist of hundreds of modules. Every `import` that [Vite](https://vite.dev/) resolves adds overhead — especially in [Vitest](https://vitest.dev/) where each test file triggers a fresh module graph walk. Fusing collapses an entire package into one `.mjs` file:
 
 - **Faster cold starts** — one file to resolve instead of hundreds.
-- **Singleton semantics** — all subpath imports (e.g. `react/jsx-runtime`) resolve to the same bundle, preserving object identity.
-- **Watch mode rebuilds** — packages flagged with `watch: true` trigger incremental Vite rebuilds on source changes.
-
-> **[Full API Documentation](https://SalvatorePreviti.github.io/vite-plugin-pre-bundle/)** — TypeDoc reference for all exported classes, interfaces, and options.
+- **Singleton semantics** — all subpath imports (e.g. `lodash-es/merge`) resolve to the same bundle, preserving object identity.
+- **Watch mode rebuilds** — packages flagged with `watch: true` trigger incremental [Vite](https://vite.dev/) rebuilds on source changes.
 
 ## Requirements
 
 - **Node.js** ≥ 22.0.0
-- **Vite** ≥ 5.0.0 (peer dependency)
+- **[Vite](https://vite.dev/)** ≥ 5.0.0 (peer dependency)
 
 ## Installation
 
 ```bash
-npm install -D vite-plugin-pre-bundle
+npm install -D vite-plugin-fuse
 ```
 
 ## Quick Start
 
-### Bundling an npm package
+### Fusing an npm package
 
 ```ts
 // vitest.config.ts  (or vite.config.ts)
 import { defineConfig } from "vitest/config";
-import { VitePreBundle } from "vite-plugin-pre-bundle";
+import { ViteFuse } from "vite-plugin-fuse";
 
 export default defineConfig({
   plugins: [
-    new VitePreBundle({
-      packages: [{ name: "react" }],
-    }),
+    new ViteFuse({
+      packages: [{ name: "lodash-es", subpaths: true }],
+    }).plugin,
   ],
 });
 ```
 
-Every `import "react"` or `import "react/jsx-runtime"` in your project will now resolve to a single pre-built ESM bundle cached in `node_modules/.cache/vite-pre-bundle/`.
+Every `import "lodash-es"` or `import "lodash-es/merge"` in your project will now resolve to a single fused ESM bundle cached in `node_modules/.cache/vite-fuse/`.
 
-### Bundling a local package by path
+### Fusing a local package by path
 
-You can also bundle local code by pointing `entryPoint` at a relative path and assigning it a virtual name:
+You can also fuse local code by pointing `entryPoint` at a relative path and assigning it a virtual name:
 
 ```ts
-new VitePreBundle({
+new ViteFuse({
   packages: [
     {
       name: "my-utils",
+      subpaths: false,
       entryPoint: "./packages/shared/src/index.ts",
       watch: true,
     },
   ],
-});
+}).plugin;
 ```
 
-Now `import "my-utils"` resolves to a pre-built bundle of `./packages/shared/src/index.ts`. With `watch: true`, source changes trigger an automatic rebuild.
+Now `import "my-utils"` resolves to a fused bundle of `./packages/shared/src/index.ts`. With `watch: true`, source changes trigger an automatic rebuild.
 
 ### Combining npm and local packages
 
 ```ts
-new VitePreBundle({
+new ViteFuse({
   packages: [
-    { name: "react" },
-    { name: "react-dom", external: ["react"] },
+    { name: "lodash-es", subpaths: true },
+    { name: "rxjs", subpaths: true },
     {
       name: "my-lib",
+      subpaths: false,
       entryPoint: "./packages/my-lib/src/index.ts",
       watch: true,
     },
   ],
-});
+}).plugin;
 ```
 
 ## Usage Examples
@@ -89,158 +87,264 @@ new VitePreBundle({
 Route multiple specifiers to one bundle:
 
 ```ts
-new VitePreBundle({
+new ViteFuse({
   packages: [
     {
       name: "my-utils",
+      subpaths: false,
       entryPoint: "./packages/utils/src/index.ts",
       aliases: ["my-utils", "@my-org/utils"],
     },
   ],
-});
+}).plugin;
 ```
 
 Both `import "my-utils"` and `import "@my-org/utils"` resolve to the same bundle.
 
 ### Build Hooks
 
-```ts
-new VitePreBundle({
-  packages: [{ name: "react" }],
-  onBuildStart: (pkg) => console.log(`Building ${pkg.name}…`),
-  onBuildEnd: (pkg) =>
-    console.log(
-      `Built ${pkg.name} in ${pkg.buildTime.toFixed(0)}ms — ${pkg.moduleCount} modules, ${pkg.bundleSize} bytes`,
-    ),
-  onBuildError: (pkg, err) =>
-    console.error(`Build failed for ${pkg.name}:`, err.message),
-});
-```
-
-### Transform Config
-
-Modify the Vite build config per-package just before building:
+Assign optional callbacks on the `ViteFuse` instance to observe the build lifecycle:
 
 ```ts
-new VitePreBundle({
-  packages: [{ name: "my-lib", entryPoint: "./src/lib/index.ts" }],
-  transformConfig: (config, pkg) => ({
-    ...config,
-    build: { ...config.build, minify: true },
-  }),
+const fuse = new ViteFuse({
+  packages: [{ name: "my-lib", subpaths: true }],
 });
+
+fuse.onBuildStart = (pkg) => console.log(`Building ${pkg.name}…`);
+fuse.onBuildEnd = (pkg) =>
+  console.log(
+    `Built ${pkg.name} in ${pkg.buildTime.toFixed(0)}ms — ${pkg.moduleCount} modules, ${pkg.bundleSize} bytes`,
+  );
+fuse.onBuildError = (pkg, err) => console.error(`Build failed for ${pkg.name}:`, err.message);
+
+// Use fuse.plugin in your Vite/Vitest config
 ```
+
+### Event System
+
+Assign the `onEvent` callback on the `ViteFuse` instance for fine-grained observability:
+
+```ts
+const fuse = new ViteFuse({
+  packages: [{ name: "my-lib", subpaths: true }],
+});
+
+fuse.onEvent = (event) => {
+  console.log(`[${event.key}]`, event.toString());
+};
+```
+
+Available event keys include `bundle-loaded`, `build-failed`, `cache-cleared`, `conflicting-export`, `watch-rebuild`, and more. See the `eventTypes` export for the full list of event constructors.
+
+Per-package event handlers are also supported via `FusedPackage.onEvent`.
 
 ### Watch Mode
 
 For local packages with mutable source, enable `watch` for incremental rebuilds:
 
 ```ts
-new VitePreBundle({
+new ViteFuse({
   packages: [
     {
       name: "my-components",
+      subpaths: false,
       entryPoint: "./packages/components/src/index.ts",
       watch: true,
     },
   ],
-});
+}).plugin;
 ```
 
-When Vitest/Vite is running in watch mode, file changes trigger an incremental rebuild and invalidate the module graph so affected tests re-run automatically.
+When [Vitest](https://vitest.dev/)/[Vite](https://vite.dev/) is running in watch mode, file changes trigger an incremental rebuild and invalidate the module graph so affected tests re-run automatically.
 
 ## How It Works
 
 1. **`configResolved`** — resolves each package entry point and generates an output path in the cache directory.
-2. **`resolveId`** — intercepts imports matching a bundled package name (or alias). On first hit, triggers a lazy build.
-3. **`vite.build()`** — runs Vite in library mode to produce a single ESM file per package.
-4. **Watch mode** — if `watch: true`, the Vite build runs with `build: { watch: {} }`, and file changes are forwarded to Vite's server watcher for module graph invalidation.
+2. **`resolveId`** — intercepts imports matching a fused package name (or alias). On first hit, triggers a lazy build.
+3. **`vite.build()`** — runs [Vite](https://vite.dev/) in library mode to produce a single ESM file per package.
+4. **Watch mode** — if `watch: true`, the [Vite](https://vite.dev/) build runs with `build: { watch: {} }`, and file changes are forwarded to [Vite](https://vite.dev/)'s server watcher for module graph invalidation.
+
+## Benchmarks
+
+Each benchmark imports a package inside an isolated Worker thread (simulating [Vitest](https://vitest.dev/)'s fork/thread pool where every test file starts with a cold module cache).
+
+Results from a MacBook (Node.js, Vitest 4.x):
+
+### Large package (2 000 modules) — 20 isolated test files
+
+| Scenario                | Mean (ms) | Throughput (hz) | Relative         |
+| ----------------------- | --------- | --------------- | ---------------- |
+| **Fused** (single .mjs) | 1 444     | 0.69            | **3.58× faster** |
+| Raw source (multi-file) | 5 165     | 0.19            | baseline         |
+
+The plugin collapses 2 000 source modules into one file, cutting per-file cold-start time by **~72 %**.
+
+### Small package (5 modules) — isolated worker import
+
+| Scenario                | Mean (ms) | Throughput (hz) | Relative |
+| ----------------------- | --------- | --------------- | -------- |
+| Fused (single file)     | 15.7      | 63.6            | ~1×      |
+| Raw source (multi-file) | 15.2      | 65.7            | ~1×      |
+
+For very small packages the overhead is negligible either way — the plugin neither helps nor hurts.
 
 ## CJS Support
 
 The plugin is ESM-first. A separate subpath export provides an async helper that dynamically imports the ESM module:
 
 ```js
-const { getPreBundler } = require("vite-plugin-pre-bundle/cjs");
+const { getViteFuse } = require("vite-plugin-fuse/cjs");
 
-const { VitePreBundle } = await getPreBundler();
-const plugin = new VitePreBundle({ packages: [{ name: "react" }] });
+const { ViteFuse } = await getViteFuse();
+const plugin = new ViteFuse({
+  packages: [{ name: "my-lib", subpaths: true }],
+}).plugin;
 ```
 
-`getPreBundler()` returns a cached promise — subsequent calls return the same module.
+`getViteFuse()` returns a cached promise — subsequent calls return the same module.
 
 ## API Stability
 
 > **Warning:** The API may change between versions without notice. No API compatibility guarantees are provided — it is your responsibility to review the differences between versions when upgrading.
 
-<!-- CONTENT:END -->
+<!-- API:START -->
 
-## Development
+## API Reference
 
-This is a monorepo using npm workspaces. The distributable package is in `packages/vite-plugin-pre-bundle`.
+### `ViteFuseOptions`
 
-### Requirements
+```ts
+/** Options for {@link ViteFuse}. */
+export interface ViteFuseOptions {
+  /** Package configurations to fuse. */
+  packages: FusePackageConfig[];
 
-- Node.js ≥ 22.0.0
+  /** Disable the plugin entirely (pass-through mode). @default false */
+  disabled?: boolean | undefined;
 
-### Setup
+  /**
+   * Shared Vite build config applied to every bundle.
+   * Per-package {@link FusePackageConfig.viteOptions | viteOptions}
+   * are deep-merged on top of this when both are specified.
+   */
+  viteOptions?: InlineConfig | undefined;
 
-```bash
-npm install
+  /**
+   * Controls disk caching of build outputs.
+   * - `string` — custom directory for storing built bundles.
+   * - `true` — enable caching in the default directory
+   *   (`node_modules/.cache/vite-fuse` under the project root).
+   * - `false` — disable disk caching; bundles are always rebuilt.
+   * - `undefined` (default) — auto-detect: enabled locally, **disabled in CI**
+   *   (GitHub Actions, TeamCity, or any environment with `CI=true`).
+   */
+  cacheDir?: string | boolean | undefined;
+
+  /**
+   * Optional prefix prepended to cached bundle filenames.
+   * Useful when multiple plugin instances share the same cache directory
+   * to prevent filename collisions.
+   *
+   * @example `"my-app-"` → output files like `my-app-lodash-es.mjs`
+   */
+  cachePrefix?: string | undefined;
+}
 ```
 
-### Build
+### `FusePackageConfig`
 
-```bash
-npm run build
+```ts
+/** Configuration for a single package to fuse. */
+export interface FusePackageConfig {
+  /**
+   * Logical name used for the output filename and logging.
+   * Also used as the import specifier when {@link aliases} is not provided.
+   */
+  name: string;
+
+  /**
+   * Controls subpath export support for this package.
+   *
+   * - `true` — enables subpath resolution. When combined with
+   *   {@link subpathsPackageExports | subpathsPackageExports: true}, discovers
+   *   **all** subpath exports from the package's `package.json` `exports`
+   *   field (e.g. `"./utils"`, `"./math"`) and generates per-subpath proxy
+   *   modules with live ESM bindings. Without `subpathsPackageExports`, only
+   *   the main entry gets a proxy.
+   *
+   * - `false` — subpath imports are **not** resolved to virtual proxies.
+   *   They fall through to the main bundle or Vite's normal resolution.
+   *
+   * - `string[]` — only the listed subpath suffixes are treated as subpath
+   *   exports (e.g. `["utils", "math"]` enables `"pkg/utils"` and
+   *   `"pkg/math"`). The `package.json` `exports` field is still read to
+   *   resolve entry points for each listed subpath. Other subpaths fall
+   *   through like `false`.
+   */
+  subpaths: boolean | string[];
+
+  /**
+   * Whether to parse the package's `package.json` `exports` field for
+   * automatic subpath discovery.
+   *
+   * Only effective when {@link subpaths} is `true`. When `subpaths` is a
+   * `string[]`, the exports field is always consulted to resolve entry
+   * points for the explicitly listed subpaths.
+   *
+   * - `true` — reads the `exports` field and generates virtual proxy modules
+   *   for every discovered subpath export.
+   * - `false` (default) — does **not** read the `exports` field.
+   *   Only the main entry gets a proxy when `subpaths: true`.
+   *
+   * @default false
+   */
+  subpathsPackageExports?: boolean | undefined;
+
+  /**
+   * Path(s) to the entry point(s).
+   *
+   * - `string` — a single entry point.
+   * - `string[]` — multiple entry points whose exports are **merged** into
+   *   a single output bundle. An error is logged if two entries export the
+   *   same name.
+   *
+   * If omitted, the bare package name is used so resolution follows
+   * `package.json` `module`/`exports` fields, preserving proper ESM named
+   * exports.
+   */
+  entryPoint?: string | string[] | undefined;
+
+  /**
+   * Additional import specifiers that should resolve to this bundle.
+   * When provided, **only these** specifiers are matched (not {@link name}).
+   * When omitted, {@link name} is used as the sole specifier.
+   */
+  aliases?: string[] | undefined;
+
+  /** Packages to mark as external in the bundle. Supports globs. */
+  external?: string[] | undefined;
+
+  /**
+   * Mark this package as having mutable source code. When Vite/Vitest is
+   * running in watch mode, the plugin uses Vite's build watch mode for
+   * incremental rebuilds and registers source files with Vite's watcher.
+   * Watch mode is auto-detected — this flag is ignored outside of watch mode.
+   */
+  watch?: boolean | undefined;
+
+  /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
+  viteOptions?: InlineConfig | undefined;
+}
 ```
 
-### Test
-
-```bash
-npm test
-
-# Watch mode
-npm run test:watch
-
-# Benchmarks
-npm run bench
-```
-
-### Lint and Format
-
-```bash
-# Check and auto-fix
-npm run lint:fix
-
-# Check only
-npm run lint
-```
-
-### Project Structure
-
-```
-├── packages/
-│   └── vite-plugin-pre-bundle/   # Distributable npm package
-│       └── src/                  # Plugin source
-│           ├── vite-pre-bundle.ts    # Main VitePreBundle class
-│           ├── bundled-package.ts    # Package tracking & build lifecycle
-│           ├── cache.ts             # Disk cache management
-│           ├── logger.ts            # Log handler with level filtering
-│           ├── messages.ts          # Structured log messages
-│           ├── types.ts             # Public type definitions
-│           ├── utils.ts             # Shared utilities
-│           ├── build-files.ts       # File move helpers
-│           ├── index.ts             # Public API barrel
-│           └── cjs.cts              # CJS entry shim
-├── test/                         # Vitest tests (unit, integration, jsdom, happy-dom, benchmarks)
-├── smoke-test/                   # Smoke tests
-├── scripts/                      # Build scripts (esbuild)
-├── biome.json                    # Biome linting/formatting config
-├── vitest.config.ts              # Test configuration
-└── package.json                  # Root workspace with dev dependencies
-```
+<!-- API:END -->
 
 ## License
 
 MIT — Salvatore Previti
+
+<!-- PACKAGE:END -->
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, building, testing, and project structure.

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle-esm");
+const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-esm");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
   return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
@@ -55,6 +55,7 @@ describe("External packages in bundle output", () => {
       packages: [
         {
           name: "with-external",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.js"),
           external: ["some-external", "another-dep"],
         },
@@ -73,6 +74,7 @@ describe("External packages in bundle output", () => {
       packages: [
         {
           name: "node-ext",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "node-builtin-entry.js"),
           external: ["node:path"],
         },
@@ -95,7 +97,7 @@ describe("JSON imports", () => {
   it("bundles a JSON entry point correctly", async () => {
     const jsonEntry = path.join(SIMPLE_PKG_DIR, "src", "data.json");
     const plugin = createPlugin({
-      packages: [{ name: "json-data", entryPoint: jsonEntry }],
+      packages: [{ name: "json-data", subpaths: false, entryPoint: jsonEntry }],
     });
     plugin.init(TEST_ROOT);
 
@@ -116,7 +118,7 @@ describe("Dynamic imports", () => {
   it("bundles a module with dynamic import syntax", async () => {
     const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.js");
     const plugin = createPlugin({
-      packages: [{ name: "dynamic-mod", entryPoint: dynEntry }],
+      packages: [{ name: "dynamic-mod", subpaths: false, entryPoint: dynEntry }],
     });
     plugin.init(TEST_ROOT);
 
@@ -142,7 +144,7 @@ describe("Scoped package names", () => {
 
     const resolved = assertDefined(await plugin.resolveImport("@scope/my-lib"));
     // ESM packages now resolve to virtual proxy
-    expect(resolved).toBe("\0vpb:@scope/my-lib");
+    expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
     const outfile = plugin.getOutfile("@scope/my-lib");
     expect(outfile).toContain("scope_my-lib.mjs");
     expect(existsSync(outfile)).toBe(true);
@@ -164,7 +166,7 @@ describe("Query suffix preservation in resolveId", () => {
 
     const main = assertDefined(await plugin.resolveImport("simple-pkg"));
     // Main (no query) resolves to virtual proxy
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
     // With query, falls through to outfile path for Vite's asset pipeline
     const outfile = plugin.getOutfile();
     expect(await plugin.resolveImport("simple-pkg?raw")).toBe(`${outfile}?raw`);
@@ -176,7 +178,7 @@ describe("Query suffix preservation in resolveId", () => {
     plugin.init(TEST_ROOT);
 
     const main = assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
     const outfile = plugin.getOutfile();
     expect(await plugin.resolveImport("simple-pkg#worker")).toBe(`${outfile}#worker`);
   }, 30_000);
@@ -189,7 +191,7 @@ describe("Circular dependencies", () => {
 
   it("bundles modules with circular imports correctly", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "circular", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
+      packages: [{ name: "circular", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -211,6 +213,7 @@ describe("Self-referencing barrel file", () => {
       packages: [
         {
           name: "barrel-pkg",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js"),
         },
       ],

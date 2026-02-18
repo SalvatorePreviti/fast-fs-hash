@@ -4,10 +4,10 @@ const libDir = path.resolve(__dirname, "lib");
 
 /** @type {() => Promise<import("vitest/config").UserConfig>} */
 module.exports = async () => {
-  const { getPreBundler } = require("vite-plugin-pre-bundle/cjs");
-  const { VitePreBundle } = await getPreBundler();
+  const { getViteFuse } = require("vite-plugin-fuse/cjs");
+  const { ViteFuse } = await getViteFuse();
 
-  const preBundler = new VitePreBundle({
+  const preBundler = new ViteFuse({
     packages: [
       {
         name: "smoke-test-lib",

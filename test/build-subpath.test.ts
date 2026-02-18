@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle-subpath");
+const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-subpath");
 
 describe("Subpath export resolution", () => {
   beforeAll(() => {
@@ -22,10 +22,10 @@ describe("Subpath export resolution", () => {
 
     const pkg = plugin.instance.packages[0];
     expect(pkg).toBeDefined();
-    expect(pkg.subpaths.length).toBeGreaterThan(0);
+    expect(pkg.subpathInfo?.subpaths.length).toBeGreaterThan(0);
 
     // simple-pkg exports: ./utils, ./data, ./math, ./dynamic
-    const specifiers = pkg.subpaths.map((s) => s.specifier);
+    const specifiers = pkg.subpathInfo?.subpaths.map((s) => s.specifier);
     expect(specifiers).toContain("simple-pkg/utils");
     expect(specifiers).toContain("simple-pkg/math");
     expect(specifiers).toContain("simple-pkg/dynamic");
@@ -40,11 +40,11 @@ describe("Subpath export resolution", () => {
     const math = assertDefined(await plugin.resolveImport("simple-pkg/math"));
 
     // Main import now also resolves to virtual proxy ID
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
 
     // Known subpaths resolve to virtual proxy IDs
-    expect(utils).toBe("\0vpb:simple-pkg/utils");
-    expect(math).toBe("\0vpb:simple-pkg/math");
+    expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
+    expect(math).toBe("\0vite-fuse:simple-pkg/math");
 
     // The outfile still exists on disk
     expect(existsSync(plugin.getOutfile())).toBe(true);
@@ -59,7 +59,7 @@ describe("Subpath export resolution", () => {
 
     // Unknown subpaths fall back to the main virtual proxy
     expect(unknown).toBe(main);
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
   }, 30_000);
 
   it("concurrent subpath resolves share the same build promise", async () => {
@@ -75,11 +75,11 @@ describe("Subpath export resolution", () => {
 
     // Main and unknown subpath resolve to same virtual proxy
     expect(results[0]).toBe(results[3]);
-    expect(results[0]).toBe("\0vpb:simple-pkg");
+    expect(results[0]).toBe("\0vite-fuse:simple-pkg");
 
     // Known subpaths resolve to virtual IDs
-    expect(results[1]).toBe("\0vpb:simple-pkg/utils");
-    expect(results[2]).toBe("\0vpb:simple-pkg/math");
+    expect(results[1]).toBe("\0vite-fuse:simple-pkg/utils");
+    expect(results[2]).toBe("\0vite-fuse:simple-pkg/math");
   }, 30_000);
 });
 
@@ -97,8 +97,8 @@ describe("Subpath proxy code generation", () => {
     const outfile = plugin.getOutfile();
 
     // Load proxy for utils subpath
-    const utilsResult = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/utils"));
-    expect(utilsResult.code).toContain("__vpb$");
+    const utilsResult = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
+    expect(utilsResult.code).toContain("__vf$");
     expect(utilsResult.code).toContain(outfile); // references main bundle
 
     // Proxy should re-export known names from utils.js
@@ -107,13 +107,37 @@ describe("Subpath proxy code generation", () => {
     expect(utilsResult.code).toContain("UTILS_SINGLETON");
   }, 30_000);
 
+  it("main entry proxy uses explicit exports and does not leak __vf$ symbols", async () => {
+    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const mainResult = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg"));
+
+    // Main proxy should NOT use export * (which would leak __vf$ symbols)
+    expect(mainResult.code).not.toContain("export *");
+
+    // Main proxy should explicitly re-export the original public names
+    expect(mainResult.code).toContain("add");
+    expect(mainResult.code).toContain("multiply");
+    expect(mainResult.code).toContain("greet");
+    expect(mainResult.code).toContain("capitalize");
+    expect(mainResult.code).toContain("VERSION");
+
+    // Main proxy must NOT expose internal __vf$ re-export symbols
+    expect(mainResult.code).not.toContain("__vf$");
+
+    // Should still re-export default
+    expect(mainResult.code).toContain("default");
+  }, 30_000);
+
   it("loadBundle returns proxy code for math subpath", async () => {
     const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
     await plugin.resolveImport("simple-pkg");
 
-    const mathResult = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/math"));
+    const mathResult = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/math"));
     expect(mathResult.code).toContain("add");
     expect(mathResult.code).toContain("multiply");
   }, 30_000);
@@ -124,7 +148,7 @@ describe("Subpath proxy code generation", () => {
 
     await plugin.resolveImport("simple-pkg");
 
-    expect(await plugin.loadBundle("\0vpb:nonexistent/module")).toBeNull();
+    expect(await plugin.loadBundle("\0vite-fuse:nonexistent/module")).toBeNull();
   }, 30_000);
 
   it("proxy code is syntactically valid ESM", async () => {
@@ -132,7 +156,7 @@ describe("Subpath proxy code generation", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const utilsResult = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/utils"));
+    const utilsResult = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
 
     // Write proxy to a temp file and verify it can be parsed
     const tmpDir = path.join(TEST_ROOT, ".tmp-subpath-proxy-test");
@@ -170,7 +194,7 @@ describe("Subpath instance equality", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutfile();
-    const utilsProxy = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/utils"));
+    const utilsProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
 
     // Write proxy to temp file for import
     const tmpDir = path.join(TEST_ROOT, ".tmp-subpath-identity-test");
@@ -200,7 +224,7 @@ describe("Subpath instance equality", () => {
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
     const outfile = plugin.getOutfile();
-    const mathProxy = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/math"));
+    const mathProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/math"));
 
     const tmpDir = path.join(TEST_ROOT, ".tmp-subpath-math-test");
     mkdirSync(tmpDir, { recursive: true });
@@ -229,7 +253,7 @@ describe("Subpath instance equality", () => {
 // collisions: prior tests import the bundle from the same disk path, and
 // Node caches that module. A fresh path guarantees the live-binding bundle
 // (with individual prefixed exports) is loaded instead of the stale module.
-const LIVE_CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle-subpath-live");
+const LIVE_CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-subpath-live");
 
 describe("Subpath live bindings", () => {
   beforeEach(() => {
@@ -241,7 +265,7 @@ describe("Subpath live bindings", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const mutableProxy = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/mutable"));
+    const mutableProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/mutable"));
 
     const tmpDir = path.join(TEST_ROOT, ".tmp-subpath-mutable-test");
     mkdirSync(tmpDir, { recursive: true });
@@ -278,11 +302,11 @@ describe("Subpath live bindings", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const mutableProxy = assertDefined(await plugin.loadBundle("\0vpb:simple-pkg/mutable"));
+    const mutableProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/mutable"));
 
     // Proxy should contain individual prefixed re-exports (live binding pattern),
     // not namespace destructuring (dead binding pattern).
-    expect(mutableProxy.code).toContain("__vpb$");
+    expect(mutableProxy.code).toContain("__vf$");
     expect(mutableProxy.code).toMatch(/export\s*\{[^}]*as\s+counter[^}]*\}/);
     expect(mutableProxy.code).toMatch(/export\s*\{[^}]*as\s+increment[^}]*\}/);
 
@@ -309,9 +333,7 @@ describe("Subpath live bindings", () => {
 
     // No subpaths or subpathMap entries on the package
     const pkg = plugin.instance.packages[0];
-    expect(pkg.subpaths.length).toBe(0);
-    expect(pkg.subpathMap.size).toBe(0);
-    expect(pkg.mainSubpath).toBeNull();
+    expect(pkg.subpathInfo).toBeNull();
   }, 30_000);
 });
 
@@ -329,7 +351,7 @@ describe("Subpath bundle content", () => {
     const content = readFileSync(outfile, "utf8");
 
     // Bundle should contain namespace exports for subpaths
-    expect(content).toContain("__vpb$");
+    expect(content).toContain("__vf$");
 
     // Main entry exports should still be present
     expect(content).toContain("add");
@@ -365,7 +387,7 @@ describe("Subpath with cache", () => {
 
     await plugin1.resolveImport("simple-pkg");
     const pkg1 = plugin1.instance.packages[0];
-    const utilsSub1 = assertDefined(pkg1.subpathMap.get("simple-pkg/utils"));
+    const utilsSub1 = assertDefined(pkg1.subpathInfo?.subpathMap.get("simple-pkg/utils"));
     expect(utilsSub1.exportNames.length).toBeGreaterThan(0);
 
     // Snapshot export metadata before dispose (dispose clears exportNames via resetBuildState)
@@ -379,13 +401,13 @@ describe("Subpath with cache", () => {
 
     await plugin2.resolveImport("simple-pkg");
     const pkg2 = plugin2.instance.packages[0];
-    const utilsSub2 = assertDefined(pkg2.subpathMap.get("simple-pkg/utils"));
+    const utilsSub2 = assertDefined(pkg2.subpathInfo?.subpathMap.get("simple-pkg/utils"));
 
     expect(utilsSub2.exportNames).toEqual(firstExportNames);
     expect(utilsSub2.hasDefaultExport).toBe(firstHasDefault);
 
     // Proxy should still work
-    const proxyResult = assertDefined(await plugin2.loadBundle("\0vpb:simple-pkg/utils"));
+    const proxyResult = assertDefined(await plugin2.loadBundle("\0vite-fuse:simple-pkg/utils"));
     expect(proxyResult.code).toContain("capitalize");
     plugin2.dispose();
   }, 60_000);
@@ -405,11 +427,11 @@ describe("Subpath with aliases", () => {
 
     // Main alias resolves to virtual proxy
     const main = assertDefined(await plugin.resolveImport("my-alias"));
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
 
     // Subpath with alias name works
     const utils = await plugin.resolveImport("my-alias/utils");
-    expect(utils).toBe("\0vpb:simple-pkg/utils");
+    expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
 
     // Original name no longer resolves
     expect(await plugin.resolveImport("simple-pkg")).toBeNull();
@@ -430,6 +452,7 @@ describe("Subpath with scoped packages", () => {
           name: "@scope/my-lib",
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
           subpaths: true,
+          subpathsPackageExports: true,
         },
       ],
     });
@@ -437,11 +460,11 @@ describe("Subpath with scoped packages", () => {
 
     const main = assertDefined(await plugin.resolveImport("@scope/my-lib"));
     // Main also resolves to virtual proxy now
-    expect(main).toBe("\0vpb:@scope/my-lib");
+    expect(main).toBe("\0vite-fuse:@scope/my-lib");
 
     // Subpath exports use the scoped name
     const utils = await plugin.resolveImport("@scope/my-lib/utils");
-    expect(utils).toBe("\0vpb:@scope/my-lib/utils");
+    expect(utils).toBe("\0vite-fuse:@scope/my-lib/utils");
 
     // Unknown scoped subpath falls back to main virtual proxy
     const deep = await plugin.resolveImport("@scope/my-lib/nonexistent/deep");
@@ -465,7 +488,7 @@ describe("Packages without exports field", () => {
 
     // Main import resolves to virtual proxy
     const main = await plugin.resolveImport("no-exports-pkg");
-    expect(main).toBe("\0vpb:no-exports-pkg");
+    expect(main).toBe("\0vite-fuse:no-exports-pkg");
 
     // Unknown subpaths fall back to main virtual proxy
     const sub = await plugin.resolveImport("no-exports-pkg/something");

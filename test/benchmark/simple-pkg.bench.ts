@@ -1,6 +1,6 @@
 import path from "node:path";
 import { beforeAll, bench, describe } from "vitest";
-import { VitePreBundle } from "../../packages/vite-plugin-pre-bundle/src/index";
+import { ViteFuse } from "../../packages/vite-plugin-fuse/src/index";
 import { SIMPLE_PKG_DIR } from "../setup-fixtures";
 import { BENCH_ROOT, CACHE_DIR, cleanCache, fakeResolved, importInWorker } from "./bench-helpers";
 
@@ -19,8 +19,8 @@ describe("Small package: isolated worker import (5 modules)", () => {
   // Build the bundle once before measuring import times
   beforeAll(async () => {
     cleanCache();
-    const plugin = new VitePreBundle({
-      packages: [{ name: "simple-pkg", entryPoint: ENTRY }],
+    const plugin = new ViteFuse({
+      packages: [{ name: "simple-pkg", subpaths: false, entryPoint: ENTRY }],
     });
     plugin.logger.logLevel = "silent";
     plugin.applyResolvedConfig(fakeResolved(BENCH_ROOT));
@@ -28,7 +28,7 @@ describe("Small package: isolated worker import (5 modules)", () => {
   });
 
   bench(
-    "pre-bundled (single file)",
+    "fused (single file)",
     async () => {
       await importInWorker(BUNDLE);
     },

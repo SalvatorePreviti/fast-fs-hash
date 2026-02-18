@@ -1,5 +1,5 @@
 {
-  "name": "vite-plugin-pre-bundle-workspace",
+  "name": "vite-tools-workspace",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "typecheck": "tsc -p packages/vite-plugin-pre-bundle/tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && tsc -p test/integration/tsconfig.json --noEmit",
+    "typecheck": "tsc -p packages/vite-plugin-fuse/tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && tsc -p test/integration/tsconfig.json --noEmit",
     "smoke-test": "node scripts/smoke-test.js",
     "docs": "npx typedoc"
   },
@@ -32,6 +32,7 @@
     "esbuild": "^0.27.3",
     "happy-dom": "^20.6.1",
     "jsdom": "^28.1.0",
+    "prettier": "3.8.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "typedoc": "^0.28.17",

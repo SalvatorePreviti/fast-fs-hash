@@ -18,7 +18,7 @@ const ISOLATED_FILE_COUNT = 20;
 
 describe(`${ISOLATED_FILE_COUNT} isolated test files × ${CHUNKY_MODULE_COUNT} modules (worker per file)`, () => {
   bench(
-    "pre-bundled (isolated workers)",
+    "fused (isolated workers)",
     async () => {
       for (let i = 0, len = ISOLATED_FILE_COUNT; i < len; ++i) {
         await importInWorker(path.join(BENCH_BUNDLE_DIR, `test_${i}.mjs`));

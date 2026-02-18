@@ -1,12 +1,11 @@
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
-import type { InlineConfig } from "vite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreBundlePackageInfo } from "../packages/vite-plugin-pre-bundle/src/types";
+import type { FusePackageInfo } from "../packages/vite-plugin-fuse/src/types";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle-callbacks");
+const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-callbacks");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
   return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
@@ -17,44 +16,12 @@ describe("Callbacks and hooks", () => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });
 
-  it("transformConfig can modify or return void to use default config", async () => {
-    // transformConfig modifies config
-    let transformCalled = false;
-    const plugin1 = createPlugin({
-      packages: [simplePkg()],
-    });
-    plugin1.instance.transformConfig = (config: InlineConfig, pkg: PreBundlePackageInfo) => {
-      transformCalled = true;
-      expect(pkg.name).toBe("simple-pkg");
-      return { ...config, build: { ...config.build, minify: true } };
-    };
-    plugin1.init(TEST_ROOT);
-
-    assertDefined(await plugin1.resolveImport("simple-pkg"));
-    expect(transformCalled).toBe(true);
-    expect(existsSync(plugin1.getOutfile())).toBe(true);
-
-    // transformConfig returning void uses default config
-    rmSync(CACHE_DIR, { recursive: true, force: true });
-    const plugin2 = createPlugin({
-      packages: [simplePkg()],
-    });
-    plugin2.instance.transformConfig = () => {
-      // Return nothing — default config is used
-      return undefined;
-    };
-    plugin2.init(TEST_ROOT);
-
-    assertDefined(await plugin2.resolveImport("simple-pkg"));
-    expect(existsSync(plugin2.getOutfile())).toBe(true);
-  }, 30_000);
-
   it("onBuildStart is called before build with package config", async () => {
     const calls: string[] = [];
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
       calls.push(`start:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
@@ -100,10 +67,10 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
       order.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
       order.push(`end:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
@@ -115,12 +82,15 @@ describe("Callbacks and hooks", () => {
   it("callbacks are called per package in multi-package builds", async () => {
     const events: string[] = [];
     const plugin = createPlugin({
-      packages: [simplePkg(), { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") }],
+      packages: [
+        simplePkg(),
+        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") },
+      ],
     });
-    plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
       events.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
       events.push(`end:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
@@ -137,11 +107,11 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = async (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildStart = async (pkg: FusePackageInfo) => {
       await new Promise((r) => setTimeout(r, 10));
       order.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = async (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildEnd = async (pkg: FusePackageInfo) => {
       await new Promise((r) => setTimeout(r, 10));
       order.push(`end:${pkg.name}`);
     };
@@ -160,10 +130,10 @@ describe("onBuildError callback", () => {
   it("calls onBuildError with package info when build fails and still throws", async () => {
     const errors: Array<{ name: string; message: string; outfile?: string }> = [];
     const plugin = createPlugin({
-      packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/path/to/module.js" }],
+      packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
-    plugin.instance.onBuildError = (pkg: PreBundlePackageInfo, error: Error) => {
+    plugin.instance.onBuildError = (pkg: FusePackageInfo, error: Error) => {
       errors.push({ name: pkg.name, message: error.message, outfile: pkg.outfile });
     };
     plugin.init(TEST_ROOT);
@@ -176,7 +146,7 @@ describe("onBuildError callback", () => {
 
   it("propagates original error even when onBuildError callback throws", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/path/to/module.js" }],
+      packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = () => {
@@ -189,7 +159,7 @@ describe("onBuildError callback", () => {
   }, 30_000);
 });
 
-describe("Callback receives PreBundlePackageInfo", () => {
+describe("Callback receives FusePackageInfo", () => {
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });
@@ -200,10 +170,10 @@ describe("Callback receives PreBundlePackageInfo", () => {
     const plugin = createPlugin({
       packages: [simplePkg({ external: ["some-dep"] })],
     });
-    plugin.instance.onBuildStart = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
       startInfo = { name: pkg.name, outfile: pkg.outfile, entryPoint: pkg.entryPoint, specifiers: pkg.specifiers };
     };
-    plugin.instance.onBuildEnd = (pkg: PreBundlePackageInfo) => {
+    plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
       endConfig = pkg.config;
     };
     plugin.init(TEST_ROOT);

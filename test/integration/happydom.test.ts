@@ -1,7 +1,7 @@
 /**
  * Integration tests in a happy-dom environment.
  *
- * The VitePreBundle plugin intercepts bare `import("simple-pkg")` calls,
+ * The ViteFuse plugin intercepts bare `import("simple-pkg")` calls,
  * builds a real bundle, and serves it through vitest's normal module
  * resolution — exactly as a consumer project would.
  *

@@ -1,7 +1,7 @@
 import { add, greet, multiply, VERSION } from "smoke-test-lib";
 import { describe, expect, it } from "vitest";
 
-describe("smoke-test-lib via vite-plugin-pre-bundle", () => {
+describe("smoke-test-lib via vite-plugin-fuse", () => {
   it("exports add()", () => {
     expect(add(2, 3)).toBe(5);
   });

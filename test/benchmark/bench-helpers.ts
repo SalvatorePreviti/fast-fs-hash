@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 import type { ResolvedConfig } from "vite";
 
 export const BENCH_ROOT = path.resolve(import.meta.dirname, "..");
-export const CACHE_DIR = path.join(BENCH_ROOT, "node_modules", ".cache", "vite-pre-bundle");
+export const CACHE_DIR = path.join(BENCH_ROOT, "node_modules", ".cache", "vite-fuse");
 
 const WORKER_SCRIPT = path.join(import.meta.dirname, "worker-import.mjs");
 

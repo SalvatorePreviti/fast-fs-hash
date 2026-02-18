@@ -8,7 +8,7 @@ import { build } from "esbuild";
 const execAsync = promisify(exec);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
-const packageDir = resolve(__dirname, "../packages/vite-plugin-pre-bundle");
+const packageDir = resolve(__dirname, "../packages/vite-plugin-fuse");
 const distDir = resolve(packageDir, "dist");
 
 mkdirSync(distDir, { recursive: true });
@@ -65,7 +65,7 @@ async function generateTypeDeclarations() {
   rmSync(tmpDir, { recursive: true, force: true });
   try {
     await execAsync(
-      `npx tsc -p packages/vite-plugin-pre-bundle/tsconfig.json --emitDeclarationOnly --declarationMap false --outDir "${tmpDir}"`,
+      `npx tsc -p packages/vite-plugin-fuse/tsconfig.json --emitDeclarationOnly --declarationMap false --outDir "${tmpDir}"`,
       { cwd: rootDir }
     );
 
@@ -89,7 +89,7 @@ async function generateTypeDeclarations() {
       resolve(distDir, "cjs.d.cts"),
       cjsContent
         .replaceAll('"./plugin"', '"./index"')
-        .replaceAll('"./vite-pre-bundle"', '"./index"')
+        .replaceAll('"./vite-fuse"', '"./index"')
         .replaceAll('"./types"', '"./index"')
     );
   } finally {

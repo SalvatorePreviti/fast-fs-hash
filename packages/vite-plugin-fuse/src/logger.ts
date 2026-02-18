@@ -1,16 +1,16 @@
 import type { Logger, ResolvedConfig } from "vite";
-import type { PreBundleLogMessage } from "./messages";
+import type { FuseEvent } from "./events";
 
-export const LOG_PREFIX = "[pre-bundle]";
+export const LOG_PREFIX = "[fuse]";
 
 /**
  * Log level setting: includes {@link LogLevel} values plus `"debug"` and `"silent"`.
  *
  * The `"debug"` level emits extra diagnostics (e.g. module resolution and loading).
  * It is **never** auto-enabled — even when Vite is set to `"info"` or lower. Set
- * it explicitly via `instance.logger.logLevel = "debug"` or override {@link VitePreBundle.createLogger}.
+ * it explicitly via `instance.logger.logLevel = "debug"`.
  */
-export type PreBundleLogLevel = "debug" | "info" | "warn" | "error" | "silent";
+export type FuseLogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
 /** Numeric precedence for level comparison. Higher = more restrictive. */
 const _levelValues = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 } as const;
@@ -23,11 +23,11 @@ const _levelValues = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 } as cons
  * After {@link attachViteConfig} is called, the level is automatically
  * set from the resolved Vite / Vitest config.
  */
-export class PreBundleLogHandler {
+export class FuseLogHandler {
   private _viteLogger: Logger | null = null;
 
   /** Active log level. Messages with a lower severity are discarded. */
-  public logLevel: PreBundleLogLevel = "info";
+  public logLevel: FuseLogLevel = "info";
 
   /** Whether debug-level messages are enabled. Must be explicitly set; never auto-detected. */
   public get debugEnabled(): boolean {
@@ -56,22 +56,27 @@ export class PreBundleLogHandler {
     return this.logLevel === "silent";
   }
 
-  /** Dispatches a log message to the active backend (Vite logger or console). */
-  public log(msg: PreBundleLogMessage): void {
-    if (_levelValues[this.logLevel] > _levelValues[msg.level]) {
+  /** Dispatches a log event to the active backend (Vite logger or console). Events without a level are silently skipped. Uses the event's package log level when available, otherwise the logger's own level. */
+  public log(event: FuseEvent): void {
+    const level = event.level;
+    if (!level) {
       return;
     }
-    const text = `${LOG_PREFIX} ${msg}`;
+    const effectiveLogLevel = event.pkg?.logLevel ?? this.logLevel;
+    if (_levelValues[effectiveLogLevel] > _levelValues[level]) {
+      return;
+    }
+    const text = `${LOG_PREFIX} ${event}`;
     const viteLogger = this._viteLogger;
     if (viteLogger) {
       // Vite's logger only has info/warn/error — map "debug" to "info".
-      const viteLevel = msg.level === "debug" ? "info" : msg.level;
+      const viteLevel = level === "debug" ? "info" : level;
       viteLogger[viteLevel](text, { timestamp: true });
       return;
     }
-    if (msg.level === "error") {
+    if (level === "error") {
       console.error(text);
-    } else if (msg.level === "warn") {
+    } else if (level === "warn") {
       console.warn(text);
     } else {
       console.log(text);
@@ -90,7 +95,7 @@ export class PreBundleLogHandler {
       // Map Vite's log level to ours, but clamp to "info" minimum (never auto-debug)
       const viteLevel = cfg.logLevel as string;
       if (viteLevel === "warn" || viteLevel === "error" || viteLevel === "silent") {
-        this.logLevel = viteLevel as PreBundleLogLevel;
+        this.logLevel = viteLevel as FuseLogLevel;
       } else {
         this.logLevel = "info";
       }

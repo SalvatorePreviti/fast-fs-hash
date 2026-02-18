@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
-const packageDir = resolve(rootDir, "packages/vite-plugin-pre-bundle");
+const packageDir = resolve(rootDir, "packages/vite-plugin-fuse");
 const smokeDir = resolve(rootDir, "smoke-test");
 
 const skipBuild = process.argv.includes("--no-build");
@@ -109,7 +109,7 @@ try {
 
   console.log("\n  ✓ vitest (ESM) passed\n");
 
-  // ── 7. Vitest (CJS config via vite-plugin-pre-bundle/cjs) ─────────────
+  // ── 7. Vitest (CJS config via vite-plugin-fuse/cjs) ─────────────
 
   console.log("── Running vitest (CJS config) ──\n");
   run("npx vitest run --config vitest-cjs.config.cjs", { cwd: smokeDir });

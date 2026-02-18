@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { configWithAliases, configWithRecordAliases, createPlugin, pkg, TEST_ROOT } from "./helpers";
 
 describe("Construction, validation and lifecycle", () => {
-  it("has name 'vite-pre-bundle' and enforce 'pre'", () => {
+  it("has name 'vite-fuse' and enforce 'pre'", () => {
     const p = createPlugin({ packages: [pkg("a")] });
-    expect(p.name).toBe("vite-pre-bundle");
+    expect(p.name).toBe("vite-fuse");
     expect(p.enforce).toBe("pre");
   });
 
@@ -18,7 +18,7 @@ describe("Construction, validation and lifecycle", () => {
   });
 
   it("throws when a package has empty name", () => {
-    expect(() => createPlugin({ packages: [{ name: "" }] })).toThrow('non-empty "name" string');
+    expect(() => createPlugin({ packages: [{ name: "", subpaths: false }] })).toThrow('non-empty "name" string');
   });
 
   it("throws when a package name is not a string", () => {
@@ -32,10 +32,10 @@ describe("Construction, validation and lifecycle", () => {
 
   it("accepts viteOptions at plugin and package level", () => {
     const p = createPlugin({
-      packages: [{ name: "a", entryPoint: "./a.js", viteOptions: { logLevel: "silent" } }],
+      packages: [{ name: "a", subpaths: false, entryPoint: "./a.js", viteOptions: { logLevel: "silent" } }],
       viteOptions: { build: { minify: true } },
     });
-    expect(p.name).toBe("vite-pre-bundle");
+    expect(p.name).toBe("vite-fuse");
   });
 
   it("resolveId returns null before init", async () => {
@@ -70,7 +70,7 @@ describe("Construction, validation and lifecycle", () => {
     expect(p.instance.logger.warnEnabled).toBe(false);
 
     p.init(TEST_ROOT);
-    expect(p.name).toBe("vite-pre-bundle");
+    expect(p.name).toBe("vite-fuse");
   });
 
   it("accepts callback hooks without throwing", () => {
@@ -79,8 +79,7 @@ describe("Construction, validation and lifecycle", () => {
     });
     p.instance.onBuildStart = () => {};
     p.instance.onBuildEnd = () => {};
-    p.instance.transformConfig = (config) => config;
-    expect(p.name).toBe("vite-pre-bundle");
+    expect(p.name).toBe("vite-fuse");
   });
 });
 
@@ -112,7 +111,7 @@ describe("Config hook (alias stripping via applyUserConfig)", () => {
 
   it("strips aliases matching package aliases", () => {
     const p = createPlugin({
-      packages: [{ name: "pkg", entryPoint: "./a.js", aliases: ["alias-a"] }],
+      packages: [{ name: "pkg", subpaths: false, entryPoint: "./a.js", aliases: ["alias-a"] }],
     });
     const config = configWithAliases([
       { find: "alias-a", replacement: "/x" },

@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertDefined, createPlugin, resolveViteConfig, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle");
+const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse");
 
 describe("Building packages", () => {
   beforeAll(() => {
@@ -37,7 +37,7 @@ describe("Building packages", () => {
 
     const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
     expect(typeof resolved).toBe("string");
-    expect(resolved).toBe("\0vpb:simple-pkg");
+    expect(resolved).toBe("\0vite-fuse:simple-pkg");
 
     const outfile = plugin.getOutfile();
     expect(existsSync(outfile)).toBe(true);
@@ -70,7 +70,7 @@ describe("Building packages", () => {
     plugin.init(TEST_ROOT);
 
     const main = await plugin.resolveImport("simple-pkg");
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
 
     // Unknown subpaths (not in package.json exports) fall back to main virtual proxy
     const deep = await plugin.resolveImport("simple-pkg/sub/deep");
@@ -78,7 +78,7 @@ describe("Building packages", () => {
 
     // Known subpaths (in package.json exports) get virtual proxy IDs
     const utils = await plugin.resolveImport("simple-pkg/utils");
-    expect(utils).toBe("\0vpb:simple-pkg/utils");
+    expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
     expect(utils).not.toBe(main);
   }, 30_000);
 
@@ -102,7 +102,7 @@ describe("Building packages", () => {
 
     expect(results[0]).toBe(results[1]);
     expect(results[0]).toBe(results[2]);
-    expect(results[0]).toBe("\0vpb:simple-pkg");
+    expect(results[0]).toBe("\0vite-fuse:simple-pkg");
   }, 30_000);
 
   it("dispose cleans up without error after build", async () => {
@@ -165,8 +165,8 @@ describe("Multiple packages", () => {
 
     const pkg1 = assertDefined(await plugin.resolveImport("simple-pkg"));
     const pkg2 = assertDefined(await plugin.resolveImport("simple-math"));
-    expect(pkg1).toBe("\0vpb:simple-pkg");
-    expect(pkg2).toBe("\0vpb:simple-math");
+    expect(pkg1).toBe("\0vite-fuse:simple-pkg");
+    expect(pkg2).toBe("\0vite-fuse:simple-math");
     expect(existsSync(plugin.getOutfile("simple-pkg"))).toBe(true);
     expect(existsSync(plugin.getOutfile("simple-math"))).toBe(true);
     expect(pkg1).not.toBe(pkg2);
@@ -193,7 +193,7 @@ describe("Aliases", () => {
     const alias1 = assertDefined(await plugin.resolveImport("my-alias"));
     const alias2 = assertDefined(await plugin.resolveImport("another-alias"));
     expect(alias1).toBe(alias2);
-    expect(alias1).toBe("\0vpb:simple-pkg");
+    expect(alias1).toBe("\0vite-fuse:simple-pkg");
   }, 30_000);
 });
 
@@ -256,7 +256,7 @@ describe("JSON imports", () => {
   it("bundles a JSON entry point correctly", async () => {
     const jsonEntry = path.join(SIMPLE_PKG_DIR, "src", "data.json");
     const plugin = createPlugin({
-      packages: [{ name: "json-data", entryPoint: jsonEntry }],
+      packages: [{ name: "json-data", subpaths: false, entryPoint: jsonEntry }],
     });
     plugin.init(TEST_ROOT);
 
@@ -277,7 +277,7 @@ describe("Dynamic imports", () => {
   it("bundles a module with dynamic import syntax", async () => {
     const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.js");
     const plugin = createPlugin({
-      packages: [{ name: "dynamic-mod", entryPoint: dynEntry }],
+      packages: [{ name: "dynamic-mod", subpaths: false, entryPoint: dynEntry }],
     });
     plugin.init(TEST_ROOT);
 
@@ -303,7 +303,7 @@ describe("Scoped package names", () => {
 
     const resolved = assertDefined(await plugin.resolveImport("@scope/my-lib"));
     // All ESM packages now resolve to virtual proxy
-    expect(resolved).toBe("\0vpb:@scope/my-lib");
+    expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
     const outfile = plugin.getOutfile("@scope/my-lib");
     expect(outfile).toContain("scope_my-lib.mjs");
     expect(existsSync(outfile)).toBe(true);
@@ -445,41 +445,6 @@ describe("Callbacks and hooks", () => {
     expect(order).toEqual(["start:simple-pkg", "end:simple-pkg"]);
   }, 30_000);
 
-  it("transformConfig can modify the vite config before build", async () => {
-    let transformCalled = false;
-    const plugin = createPlugin({
-      packages: [simplePkg()],
-    });
-    plugin.instance.transformConfig = (config, pkg) => {
-      transformCalled = true;
-      expect(pkg.name).toBe("simple-pkg");
-      // Return modified config with minify enabled
-      return { ...config, build: { ...config.build, minify: true } };
-    };
-    plugin.init(TEST_ROOT);
-
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(transformCalled).toBe(true);
-    expect(existsSync(plugin.getOutfile())).toBe(true);
-    // Minified output should be shorter than non-minified
-    const content = readFileSync(plugin.getOutfile(), "utf8");
-    expect(content.length).toBeGreaterThan(0);
-  }, 30_000);
-
-  it("transformConfig returning void uses default config", async () => {
-    const plugin = createPlugin({
-      packages: [simplePkg()],
-    });
-    plugin.instance.transformConfig = () => {
-      // Return nothing — default config is used
-      return undefined;
-    };
-    plugin.init(TEST_ROOT);
-
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getOutfile())).toBe(true);
-  }, 30_000);
-
   it("async callbacks are awaited", async () => {
     const order: string[] = [];
     const plugin = createPlugin({
@@ -531,7 +496,7 @@ describe("onBuildError callback", () => {
   it("calls onBuildError when build fails and still throws", async () => {
     const errors: Array<{ name: string; message: string }> = [];
     const plugin = createPlugin({
-      packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/path/to/module.js" }],
+      packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = (pkg, error) => {
@@ -546,7 +511,7 @@ describe("onBuildError callback", () => {
 
   it("propagates original error even when onBuildError callback throws", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/path/to/module.js" }],
+      packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = () => {
@@ -570,7 +535,7 @@ describe("Query suffix preservation in resolveId", () => {
 
     const main = assertDefined(await plugin.resolveImport("simple-pkg"));
     // Main (no query) resolves to virtual proxy
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
     // With query suffix, falls through to outfile path for Vite's asset pipeline
     const outfile = plugin.getOutfile();
     expect(await plugin.resolveImport("simple-pkg?raw")).toBe(`${outfile}?raw`);
@@ -581,7 +546,7 @@ describe("Query suffix preservation in resolveId", () => {
     plugin.init(TEST_ROOT);
 
     const main = assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(main).toBe("\0vpb:simple-pkg");
+    expect(main).toBe("\0vite-fuse:simple-pkg");
     const outfile = plugin.getOutfile();
     expect(await plugin.resolveImport("simple-pkg#worker")).toBe(`${outfile}#worker`);
   }, 30_000);
@@ -621,6 +586,7 @@ describe("External packages in bundle output", () => {
       packages: [
         {
           name: "with-external",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.js"),
           external: ["some-external"],
         },
@@ -639,6 +605,7 @@ describe("External packages in bundle output", () => {
       packages: [
         {
           name: "node-ext",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "node-builtin-entry.js"),
           external: ["node:path"],
         },
@@ -657,6 +624,7 @@ describe("External packages in bundle output", () => {
       packages: [
         {
           name: "multi-ext",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.js"),
           external: ["some-external", "another-dep"],
         },
@@ -680,6 +648,7 @@ describe("Self-referencing barrel file", () => {
       packages: [
         {
           name: "barrel-pkg",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js"),
         },
       ],
@@ -723,7 +692,7 @@ describe("TypeScript entry points", () => {
 
   it("bundles a .ts entry with typed exports", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "ts-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      packages: [{ name: "ts-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -735,7 +704,7 @@ describe("TypeScript entry points", () => {
 
   it("bundles a TypeScript class with methods", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "ts-class", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      packages: [{ name: "ts-class", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -756,6 +725,7 @@ describe("TSX and React handling", () => {
       packages: [
         {
           name: "react-comp",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "react-component.tsx"),
           external: ["react"],
         },
@@ -775,9 +745,9 @@ describe("TSX and React handling", () => {
     expect(content).toContain("react");
   }, 30_000);
 
-  it("pre-bundles react from node_modules", async () => {
+  it("fuses react from node_modules", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "react" }],
+      packages: [{ name: "react", subpaths: false }],
     });
     plugin.init(TEST_ROOT);
 
@@ -794,9 +764,9 @@ describe("TSX and React handling", () => {
     expect(React.memo).toBeTypeOf("function");
   }, 30_000);
 
-  it("pre-bundles react-dom from node_modules", async () => {
+  it("fuses react-dom from node_modules", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "react-dom", external: ["react"] }],
+      packages: [{ name: "react-dom", subpaths: false, external: ["react"] }],
     });
     plugin.init(TEST_ROOT);
 
@@ -808,9 +778,9 @@ describe("TSX and React handling", () => {
     expect(content).toContain("react");
   }, 30_000);
 
-  it("pre-bundles react subpath imports to same bundle (CJS fallback)", async () => {
+  it("fuses react subpath imports to same bundle (CJS fallback)", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "react" }],
+      packages: [{ name: "react", subpaths: false }],
     });
     plugin.init(TEST_ROOT);
 
@@ -831,7 +801,7 @@ describe("Circular dependencies", () => {
 
   it("bundles modules with circular imports correctly", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "circular", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
+      packages: [{ name: "circular", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -862,7 +832,7 @@ describe("Name preservation", () => {
 
   it("preserves TypeScript class name identity", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "ts-class", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      packages: [{ name: "ts-class", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -875,7 +845,9 @@ describe("Name preservation", () => {
 
   it("preserves barrel-exported class name identity", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "barrel-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") }],
+      packages: [
+        { name: "barrel-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") },
+      ],
     });
     plugin.init(TEST_ROOT);
 
@@ -937,7 +909,7 @@ describe("Sourcemap validation", () => {
 
   it("TypeScript bundle has a valid sourcemap", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "ts-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      packages: [{ name: "ts-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -947,9 +919,115 @@ describe("Sourcemap validation", () => {
     expect(map.version).toBe(3);
     expect(map.sources.some((s: string) => s.includes("ts-entry.ts"))).toBe(true);
   }, 30_000);
+
+  it("loadBundle returns in-memory sourcemap for main bundle", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const outfile = plugin.getOutfile();
+    // Load the actual bundle (not the virtual proxy) to get the in-memory sourcemap
+    const result = assertDefined(await plugin.loadBundle(outfile));
+
+    // loadBundle must return a source map
+    expect(result.map).toBeTruthy();
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
+    expect(map.version).toBe(3);
+    expect(Array.isArray(map.sources)).toBe(true);
+    expect(map.sources.length).toBeGreaterThan(0);
+    expect(typeof map.mappings).toBe("string");
+    expect(map.mappings.length).toBeGreaterThan(0);
+
+    // Sources should reference the original fixture files
+    const sourceList = map.sources as string[];
+    const hasOriginal = sourceList.some(
+      (s: string) => s.includes("index.js") || s.includes("math.js") || s.includes("greet.js")
+    );
+    expect(hasOriginal).toBe(true);
+  }, 30_000);
+
+  it("in-memory sourcemap includes sourcesContent", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const outfile = plugin.getOutfile();
+    const result = assertDefined(await plugin.loadBundle(outfile));
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
+
+    expect(Array.isArray(map.sourcesContent)).toBe(true);
+    expect(map.sourcesContent.length).toBe(map.sources.length);
+    // At least one source should have original content
+    const hasContent = map.sourcesContent.some((c: string | null) => c && c.length > 0);
+    expect(hasContent).toBe(true);
+  }, 30_000);
+
+  it("sourcemap maps back to original source positions", async () => {
+    const plugin = createPlugin({ packages: [simplePkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const outfile = plugin.getOutfile();
+    const result = assertDefined(await plugin.loadBundle(outfile));
+
+    // The bundle code should contain the function names from original source
+    expect(result.code).toContain("add");
+    expect(result.code).toContain("multiply");
+    expect(result.code).toContain("greet");
+
+    // The source map must contain mappings that cover these positions
+    const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
+    // mappings should have multiple segments (semicolons separate lines)
+    expect(map.mappings.split(";").length).toBeGreaterThan(1);
+    // sources should reference math.js (where add/multiply live)
+    expect(map.sources.some((s: string) => s.includes("math.js"))).toBe(true);
+  }, 30_000);
+
+  it("subpath bundle code is traceable to original sources via main bundle sourcemap", async () => {
+    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    plugin.init(TEST_ROOT);
+
+    // Build and resolve main entry
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const outfile = plugin.getOutfile();
+    const mainResult = assertDefined(await plugin.loadBundle(outfile));
+
+    // Main bundle has sourcemap covering all subpath implementations
+    const map = typeof mainResult.map === "string" ? JSON.parse(mainResult.map) : mainResult.map;
+    const sourceList = map.sources as string[];
+
+    // The main bundle's sourcemap should include sources for subpath modules
+    expect(sourceList.some((s: string) => s.includes("math.js"))).toBe(true);
+    expect(sourceList.some((s: string) => s.includes("utils.js"))).toBe(true);
+
+    // The bundle code should contain the actual implementations
+    expect(mainResult.code).toContain("add");
+    expect(mainResult.code).toContain("capitalize");
+  }, 30_000);
+
+  it("subpath proxy modules reference main bundle with sourcemap", async () => {
+    const plugin = createPlugin({ cacheDir: CACHE_DIR, packages: [simplePkg()] });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("simple-pkg"));
+    const outfile = plugin.getOutfile();
+
+    // Load subpath proxy
+    const utilsProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
+    // Proxy re-exports from the main bundle outfile which has its own .map file
+    expect(utilsProxy.code).toContain(outfile);
+
+    // The main bundle's .map file on disk should exist and be valid for error tracing
+    const mapFile = `${outfile}.map`;
+    expect(existsSync(mapFile)).toBe(true);
+    const diskMap = JSON.parse(readFileSync(mapFile, "utf8"));
+    expect(diskMap.version).toBe(3);
+    // The disk map covers utils.js sources for stack trace resolution
+    expect(diskMap.sources.some((s: string) => s.includes("utils.js"))).toBe(true);
+  }, 30_000);
 });
 
-describe("Callback receives PreBundlePackageInfo", () => {
+describe("Callback receives FusePackageInfo", () => {
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });
@@ -992,7 +1070,7 @@ describe("Callback receives PreBundlePackageInfo", () => {
     let errorPkgName: string | undefined;
     let errorPkgOutfile: string | undefined;
     const plugin = createPlugin({
-      packages: [{ name: "missing-pkg", entryPoint: "/nonexistent/module.js" }],
+      packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
     plugin.instance.onBuildError = (pkg) => {
@@ -1029,7 +1107,10 @@ describe("Serve mode and server integration", () => {
 
   it("dispose cleans up all packages in serve mode", async () => {
     const plugin = createPlugin({
-      packages: [simplePkg(), { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") }],
+      packages: [
+        simplePkg(),
+        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") },
+      ],
     });
     plugin.applyResolvedConfig(await resolveViteConfig(TEST_ROOT, "serve"));
 

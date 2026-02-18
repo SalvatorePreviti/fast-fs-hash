@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-pre-bundle-typescript");
+const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-typescript");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
   return baseCreatePlugin({ cacheDir: CACHE_DIR, ...opts });
@@ -17,7 +17,7 @@ describe("TypeScript entry points", () => {
 
   it("bundles TypeScript entries with typed exports, classes, and sourcemap", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "ts-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
+      packages: [{ name: "ts-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -50,6 +50,7 @@ describe("TSX and React handling", () => {
       packages: [
         {
           name: "react-comp",
+          subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "react-component.tsx"),
           external: ["react"],
         },
@@ -69,9 +70,9 @@ describe("TSX and React handling", () => {
     expect(content).toContain("react");
   }, 30_000);
 
-  it("pre-bundles react with subpath imports to same bundle", async () => {
+  it("fuses react with subpath imports to same bundle", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "react" }],
+      packages: [{ name: "react", subpaths: false }],
     });
     plugin.init(TEST_ROOT);
 
@@ -94,9 +95,9 @@ describe("TSX and React handling", () => {
     expect(resolved).toBe(jsxDev);
   }, 30_000);
 
-  it("pre-bundles react-dom from node_modules", async () => {
+  it("fuses react-dom from node_modules", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "react-dom", external: ["react"] }],
+      packages: [{ name: "react-dom", subpaths: false, external: ["react"] }],
     });
     plugin.init(TEST_ROOT);
 
@@ -118,8 +119,8 @@ describe("Name preservation", () => {
     const plugin = createPlugin({
       packages: [
         simplePkg(),
-        { name: "ts-class", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") },
-        { name: "barrel-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") },
+        { name: "ts-class", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") },
+        { name: "barrel-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") },
       ],
     });
     plugin.init(TEST_ROOT);

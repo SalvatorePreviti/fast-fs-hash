@@ -1,0 +1,119 @@
+import type { InlineConfig } from "vite";
+
+/** Options for {@link ViteFuse}. */
+export interface ViteFuseOptions {
+  /** Package configurations to fuse. */
+  packages: FusePackageConfig[];
+
+  /** Disable the plugin entirely (pass-through mode). @default false */
+  disabled?: boolean | undefined;
+
+  /**
+   * Shared Vite build config applied to every bundle.
+   * Per-package {@link FusePackageConfig.viteOptions | viteOptions}
+   * are deep-merged on top of this when both are specified.
+   */
+  viteOptions?: InlineConfig | undefined;
+
+  /**
+   * Controls disk caching of build outputs.
+   * - `string` — custom directory for storing built bundles.
+   * - `true` — enable caching in the default directory
+   *   (`node_modules/.cache/vite-fuse` under the project root).
+   * - `false` — disable disk caching; bundles are always rebuilt.
+   * - `undefined` (default) — auto-detect: enabled locally, **disabled in CI**
+   *   (GitHub Actions, TeamCity, or any environment with `CI=true`).
+   */
+  cacheDir?: string | boolean | undefined;
+
+  /**
+   * Optional prefix prepended to cached bundle filenames.
+   * Useful when multiple plugin instances share the same cache directory
+   * to prevent filename collisions.
+   *
+   * @example `"my-app-"` → output files like `my-app-lodash-es.mjs`
+   */
+  cachePrefix?: string | undefined;
+}
+
+/** Configuration for a single package to fuse. */
+export interface FusePackageConfig {
+  /**
+   * Logical name used for the output filename and logging.
+   * Also used as the import specifier when {@link aliases} is not provided.
+   */
+  name: string;
+
+  /**
+   * Controls subpath export support for this package.
+   *
+   * - `true` — enables subpath resolution. When combined with
+   *   {@link subpathsPackageExports | subpathsPackageExports: true}, discovers
+   *   **all** subpath exports from the package's `package.json` `exports`
+   *   field (e.g. `"./utils"`, `"./math"`) and generates per-subpath proxy
+   *   modules with live ESM bindings. Without `subpathsPackageExports`, only
+   *   the main entry gets a proxy.
+   *
+   * - `false` — subpath imports are **not** resolved to virtual proxies.
+   *   They fall through to the main bundle or Vite's normal resolution.
+   *
+   * - `string[]` — only the listed subpath suffixes are treated as subpath
+   *   exports (e.g. `["utils", "math"]` enables `"pkg/utils"` and
+   *   `"pkg/math"`). The `package.json` `exports` field is still read to
+   *   resolve entry points for each listed subpath. Other subpaths fall
+   *   through like `false`.
+   */
+  subpaths: boolean | string[];
+
+  /**
+   * Whether to parse the package's `package.json` `exports` field for
+   * automatic subpath discovery.
+   *
+   * Only effective when {@link subpaths} is `true`. When `subpaths` is a
+   * `string[]`, the exports field is always consulted to resolve entry
+   * points for the explicitly listed subpaths.
+   *
+   * - `true` — reads the `exports` field and generates virtual proxy modules
+   *   for every discovered subpath export.
+   * - `false` (default) — does **not** read the `exports` field.
+   *   Only the main entry gets a proxy when `subpaths: true`.
+   *
+   * @default false
+   */
+  subpathsPackageExports?: boolean | undefined;
+
+  /**
+   * Path(s) to the entry point(s).
+   *
+   * - `string` — a single entry point.
+   * - `string[]` — multiple entry points whose exports are **merged** into
+   *   a single output bundle. An error is logged if two entries export the
+   *   same name.
+   *
+   * If omitted, the bare package name is used so resolution follows
+   * `package.json` `module`/`exports` fields, preserving proper ESM named
+   * exports.
+   */
+  entryPoint?: string | string[] | undefined;
+
+  /**
+   * Additional import specifiers that should resolve to this bundle.
+   * When provided, **only these** specifiers are matched (not {@link name}).
+   * When omitted, {@link name} is used as the sole specifier.
+   */
+  aliases?: string[] | undefined;
+
+  /** Packages to mark as external in the bundle. Supports globs. */
+  external?: string[] | undefined;
+
+  /**
+   * Mark this package as having mutable source code. When Vite/Vitest is
+   * running in watch mode, the plugin uses Vite's build watch mode for
+   * incremental rebuilds and registers source files with Vite's watcher.
+   * Watch mode is auto-detected — this flag is ignored outside of watch mode.
+   */
+  watch?: boolean | undefined;
+
+  /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
+  viteOptions?: InlineConfig | undefined;
+}

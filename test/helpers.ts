@@ -1,15 +1,11 @@
 /** Shared test utilities and fixture paths. */
 
 import path from "node:path";
-import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from "vite";
+import type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
 import { resolveConfig } from "vite";
 import { expect } from "vitest";
-import { VitePreBundle } from "../packages/vite-plugin-pre-bundle/src/index";
-import type {
-  PreBundlePackageConfig,
-  SourceMapInput,
-  VitePreBundleOptions,
-} from "../packages/vite-plugin-pre-bundle/src/types";
+import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
+import type { FusePackageConfig, ViteFuseOptions } from "../packages/vite-plugin-fuse/src/types";
 import { SIMPLE_PKG_DIR } from "./setup-fixtures";
 
 /** Root directory for integration test builds. */
@@ -21,14 +17,20 @@ export function assertDefined<T>(value: T, _msg = "Expected value to be defined"
   return value as NonNullable<T>;
 }
 
-/** Creates a minimal package config with an entry point. */
-export function pkg(name: string, entryPoint?: string): PreBundlePackageConfig {
-  return { name, entryPoint: entryPoint ?? `./${name}.js` };
+/** Creates a minimal package config with an entry point. Subpaths are disabled by default. */
+export function pkg(name: string, entryPoint?: string): FusePackageConfig {
+  return { name, subpaths: false, entryPoint: entryPoint ?? `./${name}.js` };
 }
 
 /** Creates a package config pointing at the simple-pkg fixture. Subpath support is enabled by default. */
-export function simplePkg(overrides?: Partial<PreBundlePackageConfig>): PreBundlePackageConfig {
-  return { name: "simple-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"), subpaths: true, ...overrides };
+export function simplePkg(overrides?: Partial<FusePackageConfig>): FusePackageConfig {
+  return {
+    name: "simple-pkg",
+    entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
+    subpaths: true,
+    subpathsPackageExports: true,
+    ...overrides,
+  };
 }
 
 /**
@@ -44,11 +46,11 @@ export async function resolveViteConfig(
 }
 
 /**
- * A test wrapper around VitePreBundle that exposes both the class instance
+ * A test wrapper around ViteFuse that exposes both the class instance
  * (with directly-callable public methods) and the thin Vite plugin adapter.
  */
 export interface TestPlugin {
-  readonly instance: VitePreBundle;
+  readonly instance: ViteFuse;
   readonly vitePlugin: Plugin;
   readonly name: string;
   readonly enforce: string;
@@ -60,17 +62,17 @@ export interface TestPlugin {
   loadBundle(
     id: string
   ):
-    | { code: string; map?: SourceMapInput | undefined }
+    | { code: string; map?: Rollup.SourceMapInput | undefined }
     | null
-    | Promise<{ code: string; map?: SourceMapInput | undefined } | null>;
+    | Promise<{ code: string; map?: Rollup.SourceMapInput | undefined } | null>;
   dispose(): void;
   /** Returns the outfile path for the first package (convenience for tests). */
   getOutfile(packageName?: string): string;
 }
 
-/** Creates a VitePreBundle instance and returns a test-friendly wrapper. */
-export function createPlugin(opts: VitePreBundleOptions): TestPlugin {
-  const instance = new VitePreBundle(opts);
+/** Creates a ViteFuse instance and returns a test-friendly wrapper. */
+export function createPlugin(opts: ViteFuseOptions): TestPlugin {
+  const instance = new ViteFuse(opts);
   instance.logger.logLevel = "silent";
   const vitePlugin = instance.plugin;
   return {

@@ -1,5 +1,5 @@
 /**
- * Spawns a child vitest instance that loads the VitePreBundle plugin
+ * Spawns a child vitest instance that loads the ViteFuse plugin
  * and runs integration tests in a happy-dom environment.
  *
  * The child vitest resolves bare `import("simple-pkg")` through the plugin —

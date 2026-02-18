@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes } from "../packages/vite-plugin-pre-bundle/src/utils";
+import { formatBytes } from "../packages/vite-plugin-fuse/src/utils";
 
 describe("formatBytes", () => {
   it("formats bytes below 1 kB", () => {

@@ -1,10 +1,10 @@
 import path from "node:path";
 import { defineConfig } from "vite";
-import { VitePreBundle } from "vite-plugin-pre-bundle";
+import { ViteFuse } from "vite-plugin-fuse";
 
 const libDir = path.resolve(import.meta.dirname, "lib");
 
-const preBundler = new VitePreBundle({
+const preBundler = new ViteFuse({
   packages: [
     {
       name: "smoke-test-lib",
@@ -28,7 +28,7 @@ export default defineConfig({
       fileName: () => "output.mjs",
     },
     rollupOptions: {
-      external: ["vite", "vite-plugin-pre-bundle"],
+      external: ["vite", "vite-plugin-fuse"],
     },
   },
 });

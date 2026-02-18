@@ -65,7 +65,7 @@ jobs:
         run: npx typedoc
 
       - name: Publish to npm
-        run: cd packages/vite-plugin-pre-bundle && npm publish --provenance --access public
+        run: cd packages/vite-plugin-fuse && npm publish --provenance --access public
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

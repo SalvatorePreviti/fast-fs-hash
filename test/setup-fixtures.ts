@@ -388,7 +388,7 @@ function generateBenchTestFiles(): void {
 
 /**
  * Pre-builds chunky-pkg into a single ESM bundle for benchmark comparison.
- * The bundle serves as the "pre-bundled" baseline that test files import.
+ * The bundle serves as the "fused" baseline that test files import.
  */
 async function buildChunkyPkgBundle(): Promise<void> {
   const vite = await import("vite");
