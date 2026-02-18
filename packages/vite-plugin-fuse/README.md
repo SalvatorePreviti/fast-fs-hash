@@ -159,10 +159,10 @@ When [Vitest](https://vitest.dev/)/[Vite](https://vite.dev/) is running in watch
 
 ## How It Works
 
-1. **`configResolved`** — resolves each package entry point and generates an output path in the cache directory.
-2. **`resolveId`** — intercepts imports matching a fused package name (or alias). On first hit, triggers a lazy build.
-3. **`vite.build()`** — runs [Vite](https://vite.dev/) in library mode to produce a single ESM file per package.
-4. **Watch mode** — if `watch: true`, the [Vite](https://vite.dev/) build runs with `build: { watch: {} }`, and file changes are forwarded to [Vite](https://vite.dev/)'s server watcher for module graph invalidation.
+1. **`configResolved`** — resolves each package entry point and computes an output path in the cache directory.
+2. **`resolveId`** — intercepts bare imports matching a fused package name (or alias). On first hit, triggers a lazy build via `vite.build()` in library mode to produce a single ESM file.
+3. **Disk cache** — built bundles are written to `node_modules/.cache/vite-fuse/` (or a custom `cacheDir`). On subsequent runs the cache is reused when the source files and config hash match, skipping the build entirely. The disk cache is **not used** in watch or serve mode — bundles are always rebuilt from scratch.
+4. **Subpath proxies** — when `subpaths: true`, virtual proxy modules re-export individual subpath entry points (e.g. `lodash-es/merge`) from the single bundle, preserving singleton semantics and live ESM bindings.
 
 ## Benchmarks
 
@@ -202,6 +202,35 @@ const plugin = new ViteFuse({
 ```
 
 `getViteFuse()` returns a cached promise — subsequent calls return the same module.
+
+## Limitations
+
+- **Dynamic imports with non-static specifiers** — `import(variable)` or template-literal specifiers
+  that Vite cannot statically analyse at build time bypass the plugin's `resolveId` hook entirely.
+  Only statically known `import "pkg"` / `import("pkg")` / `require("pkg")` calls are intercepted.
+
+- **Non-identifier export names are skipped** — ES2022 allows arbitrary string export names
+  (e.g. `export { x as "foo-bar" }`). The plugin's generated proxy modules use bare identifiers,
+  so exports whose names are not valid ECMAScript `IdentifierName`s are silently omitted from
+  the proxy re-exports. In practice no published npm package uses non-identifier export names.
+
+- **CJS edge cases** — CommonJS packages are converted to ESM by Vite's built-in Rollup
+  pipeline, which handles the vast majority of packages correctly. Rare edge cases — such as
+  runtime `require.resolve()`, conditional `require()` with variable specifiers, or runtime
+  mutation of `module.exports` — may not survive the conversion. If a CJS package misbehaves
+  after fusing, add it to the package's `external` list so it bypasses bundling.
+
+- **Singleton side-effects** — fusing merges all modules into a single file, so module-level
+  side-effects execute in bundle order rather than in the original import-graph order. Packages
+  that depend on specific side-effect ordering across subpath entry points may observe different
+  behaviour.
+
+- **No lazy code splitting** — dynamic `import()` calls _inside_ the fused package are inlined
+  into the bundle, not preserved as separate chunks. Packages that rely on lazy loading or
+  runtime code splitting will have all their code eagerly loaded in the fused output.
+
+- **Wildcard subpath exports** — `package.json` `exports` patterns containing `*`
+  (e.g. `"./locale/*"`) are not resolved. Only explicit subpath keys are supported.
 
 ## API Stability
 

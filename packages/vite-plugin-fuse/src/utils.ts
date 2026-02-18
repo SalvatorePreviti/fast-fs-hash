@@ -1,5 +1,8 @@
 import process from "node:process";
 
+/** Shared no-op function. Avoids allocating a new closure on every call site. */
+export function _noop(): void {}
+
 const KB = 1024;
 const MB = 1024 * 1024;
 
@@ -40,4 +43,12 @@ export function _isProcessAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** Matches a valid ECMAScript `IdentifierName`. */
+const _identifierRe = /^[$_\p{ID_Start}](?:[$\p{ID_Continue}]|\u200C|\u200D)*$/u;
+
+/** Returns true if the string is a valid JavaScript identifier (safe for use in export/import specifiers). */
+export function _isIdentifier(name: string): boolean {
+  return _identifierRe.test(name);
 }

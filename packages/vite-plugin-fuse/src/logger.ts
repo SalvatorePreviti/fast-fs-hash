@@ -56,13 +56,13 @@ export class FuseLogHandler {
     return this.logLevel === "silent";
   }
 
-  /** Dispatches a log event to the active backend (Vite logger or console). Events without a level are silently skipped. Uses the event's package log level when available, otherwise the logger's own level. */
+  /** Dispatches a log event to the active backend (Vite logger or console). Events without a level are silently skipped. */
   public log(event: FuseEvent): void {
     const level = event.level;
     if (!level) {
       return;
     }
-    const effectiveLogLevel = event.pkg?.logLevel ?? this.logLevel;
+    const effectiveLogLevel = this.logLevel;
     if (_levelValues[effectiveLogLevel] > _levelValues[level]) {
       return;
     }

@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { InlineConfig } from "vite";
 import type { SubpathExportInfo } from "./types";
+import { _isIdentifier } from "./utils";
 
 /**
  * Finds the nearest `package.json` by walking up from the given file path.
@@ -46,7 +47,6 @@ export function hasTreeShake(opts: InlineConfig | undefined): boolean {
   const treeshake = opts?.build?.rollupOptions?.treeshake;
   return treeshake != null && treeshake !== false;
 }
-
 /** Splits export names into live-binding and dead-binding (namespace fallback) groups. */
 function _classifyExports(subpath: SubpathExportInfo): {
   liveNamed: string[];
@@ -57,7 +57,7 @@ function _classifyExports(subpath: SubpathExportInfo): {
   const liveNamed: string[] = [];
   const deadNamed: string[] = [];
   for (const name of subpath.exportNames) {
-    if (name !== "default") {
+    if (name !== "default" && _isIdentifier(name)) {
       (liveSet.has(name) ? liveNamed : deadNamed).push(name);
     }
   }
@@ -116,6 +116,10 @@ function _buildSubpathProxyCode(outfile: string, subpath: SubpathExportInfo): st
  * For subpaths: individual prefixed re-exports for live ESM bindings,
  * with namespace destructuring fallback for late-discovered exports.
  *
+ * Export names that are not valid ECMAScript identifiers (e.g. ES2022 arbitrary
+ * string exports like `"foo-bar"`) are silently skipped — the generated proxy
+ * code uses bare identifiers and cannot represent non-identifier bindings.
+ *
  * @param outfilePath Absolute path to the bundle output file.
  * @param subpath The subpath export metadata.
  * @param isMainEntry Whether this is the main entry point.
@@ -141,7 +145,7 @@ function _buildMainEntryProxyCode(outfile: string, subpath: SubpathExportInfo): 
   // Filter out "default" and internal __vf$ symbols from the public exports.
   const publicNames: string[] = [];
   for (const name of subpath.exportNames) {
-    if (name !== "default" && !name.startsWith("__vf$")) {
+    if (name !== "default" && !name.startsWith("__vf$") && _isIdentifier(name)) {
       publicNames.push(name);
     }
   }

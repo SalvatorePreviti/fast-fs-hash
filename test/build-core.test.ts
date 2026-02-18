@@ -316,6 +316,107 @@ describe("Cache reuse", () => {
   }, 30_000);
 });
 
+describe("Multi-instance build lock", () => {
+  beforeEach(() => {
+    rmSync(CACHE_DIR, { recursive: true, force: true });
+  });
+
+  it("two instances with the same config share the build via lock", async () => {
+    const builds: string[] = [];
+
+    const plugin1 = createPlugin({ packages: [simplePkg()] });
+    plugin1.instance.onBuildStart = (pkg) => {
+      builds.push(`build1:${pkg.name}`);
+    };
+    plugin1.init(TEST_ROOT);
+
+    const plugin2 = createPlugin({ packages: [simplePkg()] });
+    plugin2.instance.onBuildStart = (pkg) => {
+      builds.push(`build2:${pkg.name}`);
+    };
+    plugin2.init(TEST_ROOT);
+
+    // Both instances point to the same outfile
+    expect(plugin1.getOutfile()).toBe(plugin2.getOutfile());
+
+    // Resolve concurrently — only one should actually build
+    const [res1, res2] = await Promise.all([
+      plugin1.resolveImport("simple-pkg"),
+      plugin2.resolveImport("simple-pkg"),
+    ]);
+
+    expect(res1).toBe("\0vite-fuse:simple-pkg");
+    expect(res2).toBe("\0vite-fuse:simple-pkg");
+
+    // Only one build should have started — the second instance gets a cache hit
+    expect(builds).toHaveLength(1);
+    expect(existsSync(plugin1.getOutfile())).toBe(true);
+
+    plugin1.dispose();
+    plugin2.dispose();
+  }, 30_000);
+
+  it("two instances with different configs both build sequentially", async () => {
+    const builds: string[] = [];
+
+    const plugin1 = createPlugin({
+      packages: [simplePkg()],
+    });
+    plugin1.instance.onBuildStart = (pkg) => {
+      builds.push(`build1:${pkg.name}`);
+    };
+    plugin1.init(TEST_ROOT);
+
+    const plugin2 = createPlugin({
+      packages: [simplePkg({ external: ["nonexistent-external"] })],
+    });
+    plugin2.instance.onBuildStart = (pkg) => {
+      builds.push(`build2:${pkg.name}`);
+    };
+    plugin2.init(TEST_ROOT);
+
+    // Same outfile but different configs
+    expect(plugin1.getOutfile()).toBe(plugin2.getOutfile());
+
+    // Resolve concurrently — both should build (config hash differs)
+    const [res1, res2] = await Promise.all([
+      plugin1.resolveImport("simple-pkg"),
+      plugin2.resolveImport("simple-pkg"),
+    ]);
+
+    expect(res1).toBe("\0vite-fuse:simple-pkg");
+    expect(res2).toBe("\0vite-fuse:simple-pkg");
+
+    // Both builds should have run since configs differ
+    expect(builds).toHaveLength(2);
+    expect(builds).toContain("build1:simple-pkg");
+    expect(builds).toContain("build2:simple-pkg");
+
+    plugin1.dispose();
+    plugin2.dispose();
+  }, 30_000);
+
+  it("second instance loads from cache after first completes", async () => {
+    const plugin1 = createPlugin({ packages: [simplePkg()] });
+    plugin1.init(TEST_ROOT);
+    assertDefined(await plugin1.resolveImport("simple-pkg"));
+    plugin1.dispose();
+
+    // Second instance, same config — should get a cache hit immediately
+    const builds: string[] = [];
+    const plugin2 = createPlugin({ packages: [simplePkg()] });
+    plugin2.instance.onBuildStart = (pkg) => {
+      builds.push(pkg.name);
+    };
+    plugin2.init(TEST_ROOT);
+    assertDefined(await plugin2.resolveImport("simple-pkg"));
+
+    // No build should have started — cache is valid
+    expect(builds).toHaveLength(0);
+    plugin2.dispose();
+  }, 30_000);
+});
+
 describe("Serve mode and server integration", () => {
   beforeEach(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });

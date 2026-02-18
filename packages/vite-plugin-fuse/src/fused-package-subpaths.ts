@@ -1,6 +1,7 @@
 import type { Plugin, Rollup } from "vite";
 import { eventTypes } from "./events";
 import type { FusedPackage } from "./fused-package";
+import { _isIdentifier } from "./utils";
 import type { SubpathExportInfo } from "./types";
 
 /**
@@ -52,20 +53,6 @@ export class FusedPackageSubpaths {
     this.plugin = this.createPlugin();
   }
 
-  /** Creates the Vite `Plugin` adapter. */
-  private createPlugin(): Plugin {
-    const self = this;
-    return {
-      name: "vf-subpath-bundling",
-      transform(this: Rollup.PluginContext, code: string, id: string) {
-        return self.transform(this, code, id);
-      },
-      buildEnd(this: Rollup.PluginContext, error?: Error) {
-        self.buildEnd(this, error);
-      },
-    };
-  }
-
   /**
    * Resets subpath export metadata so it's re-collected on next build.
    * Called during package rebuild/dispose.
@@ -79,8 +66,22 @@ export class FusedPackageSubpaths {
     this.proxyCache.clear();
   }
 
+  /** Creates the Vite `Plugin` adapter. */
+  protected createPlugin(): Plugin {
+    const self = this;
+    return {
+      name: "vf-subpath-bundling",
+      transform(this: Rollup.PluginContext, code: string, id: string) {
+        return self.transform(this, code, id);
+      },
+      buildEnd(this: Rollup.PluginContext, error?: Error) {
+        self.buildEnd(this, error);
+      },
+    };
+  }
+
   /** Transform hook: appends subpath re-exports to the entry module. */
-  private async transform(
+  protected async transform(
     ctx: Rollup.PluginContext,
     code: string,
     id: string
@@ -102,7 +103,7 @@ export class FusedPackageSubpaths {
   }
 
   /** BuildEnd hook: collects authoritative export metadata for all subpaths and the main entry. */
-  private buildEnd(ctx: Rollup.PluginContext, error?: Error): void {
+  protected buildEnd(ctx: Rollup.PluginContext, error?: Error): void {
     if (error) {
       return;
     }
@@ -118,7 +119,7 @@ export class FusedPackageSubpaths {
   }
 
   /** Eagerly loads each subpath module in parallel so Rollup populates ModuleInfo.exports. */
-  private async preloadExports(ctx: Rollup.PluginContext): Promise<void> {
+  protected async preloadExports(ctx: Rollup.PluginContext): Promise<void> {
     const { subpaths } = this;
     const len = subpaths.length;
     if (len <= 1) {
@@ -146,7 +147,7 @@ export class FusedPackageSubpaths {
   }
 
   /** Builds re-export suffix lines for a single subpath entry point. Returns concatenated lines. */
-  private buildReexportLines(sub: SubpathExportInfo): string {
+  protected buildReexportLines(sub: SubpathExportInfo): string {
     const entryRef = JSON.stringify(sub.entryPoint);
     let result = "";
 
@@ -155,7 +156,7 @@ export class FusedPackageSubpaths {
     for (const n of sub.liveBindingExports) {
       if (n === "default") {
         hasLiveDefault = true;
-      } else {
+      } else if (_isIdentifier(n)) {
         if (liveNamedExports.length > 0) {
           liveNamedExports += ", ";
         }
@@ -175,7 +176,7 @@ export class FusedPackageSubpaths {
   }
 
   /** Collects export metadata from Rollup's module info for a single module. */
-  private collectModuleExports(
+  protected collectModuleExports(
     ctx: Rollup.PluginContext,
     moduleId: string
   ): { exportNames: string[]; hasDefaultExport: boolean } | null {

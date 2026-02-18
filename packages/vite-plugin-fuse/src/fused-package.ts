@@ -1,10 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
-import type { FuseDebugEvent, FuseEvent } from "./events";
 import { eventTypes } from "./events";
 import { FusedPackageSubpaths } from "./fused-package-subpaths";
-import type { FuseLogLevel } from "./logger";
 import { findNearestPackageJson, generateSubpathProxyCode, hasTreeShake, resolveExportTarget } from "./subpath-exports";
 import type { FusePackageConfig, FusePackageInfo, ProcessChunksResult, SubpathExportInfo } from "./types";
 import type { ViteFuse } from "./vite-fuse";
@@ -18,8 +16,6 @@ export class FusedPackage implements FusePackageInfo {
   private _boundWatchUnlink: ((path: string) => void) | null = null;
   private _watcherEventHandler: ((event: unknown) => void) | null = null;
   private _needsInvalidation = false;
-  private _logLevel: FuseLogLevel = "info";
-  private _onEvent: ((event: FuseEvent) => void) | undefined = undefined;
   private _resolvedEntryPoint: string | null = null;
   private _resolvedEntryPoints: string[] | null = null;
 
@@ -105,46 +101,10 @@ export class FusedPackage implements FusePackageInfo {
   /** Resolved subpath export state (subpath list, specifier map, proxy cache, bundling plugin). */
   public subpathInfo: FusedPackageSubpaths | null = null;
 
-  /**
-   * Log level for this package. Initialized from the owner's logger.
-   * Changing this recomputes {@link _emitDebug}.
-   */
-  public get logLevel(): FuseLogLevel {
-    return this._logLevel;
-  }
-
-  public set logLevel(value: FuseLogLevel) {
-    this._logLevel = value;
-    this._updateEmitDebug();
-  }
-
-  /**
-   * Optional event handler for events related to this package.
-   * Called by {@link ViteFuse.emit} when the event's {@link FuseEvent.pkg}
-   * matches this package. Setting this recomputes {@link _emitDebug}.
-   */
-  public get onEvent(): ((event: FuseEvent) => void) | undefined {
-    return this._onEvent;
-  }
-
-  public set onEvent(handler: ((event: FuseEvent) => void) | undefined) {
-    this._onEvent = handler;
-    this._updateEmitDebug();
-  }
-
-  /**
-   * Fast path for debug-level event emission.
-   * Non-null when {@link logLevel} is `"debug"` or an {@link onEvent} handler is
-   * registered; `null` otherwise, so callers can skip event construction entirely.
-   * @internal
-   */
-  public _emitDebug: ((event: FuseDebugEvent) => void) | null = null;
-
   // ── Constructor ────────────────────────────────────────────────────
 
   public constructor(owner: ViteFuse, config: FusePackageConfig) {
     this.owner = owner;
-    this._logLevel = owner.logger.logLevel;
     this.config = config;
     this.name = config.name;
     const ep = config.entryPoint;
@@ -156,7 +116,6 @@ export class FusedPackage implements FusePackageInfo {
       this.entryPoints = [this.entryPoint];
     }
     this.specifiers = this.buildSpecifiers(config);
-    this._updateEmitDebug();
   }
 
   // ── Public methods ─────────────────────────────────────────────────
@@ -365,7 +324,7 @@ export class FusedPackage implements FusePackageInfo {
 
   /** Resolves the output file path once the project root is known. */
   public resolveOutfile(root: string, cacheDir: string | undefined, cachePrefix?: string | undefined): void {
-    const safeName = this.buildSafeName();
+    const safeName = this.name.replace(/[@/]/g, "_").replace(/^_+/, "");
     const prefix = cachePrefix ?? "";
     const dir = cacheDir ?? path.join(root, "node_modules", ".cache", "vite-fuse");
     this.outfile = path.join(dir, `${prefix}${safeName}.mjs`);
@@ -594,19 +553,8 @@ export class FusedPackage implements FusePackageInfo {
 
   // ── Private methods ──────────────────────────────────────────────────────
 
-  /** Recomputes {@link _emitDebug} based on current {@link logLevel} and {@link onEvent}. */
-  private _updateEmitDebug(): void {
-    this._emitDebug =
-      this._logLevel === "debug" || this._onEvent !== undefined ? (event) => this.owner.emit(event) : null;
-  }
-
-  /** Builds a filesystem-safe name from the package name. */
-  private buildSafeName(): string {
-    return this.name.replace(/[@/]/g, "_").replace(/^_+/, "");
-  }
-
   /** Builds the list of import specifiers this package responds to. */
-  private buildSpecifiers(config: FusePackageConfig): string[] {
+  protected buildSpecifiers(config: FusePackageConfig): string[] {
     return config.aliases?.length ? [...config.aliases] : [config.name];
   }
 
@@ -628,7 +576,7 @@ export class FusedPackage implements FusePackageInfo {
    * Handles Rollup watcher events during watch mode.
    * Clears cached code on successful rebuild and re-registers file watchers.
    */
-  private handleWatcherEvent(rawEvent: unknown): void {
+  protected handleWatcherEvent(rawEvent: unknown): void {
     const event = rawEvent as { code: string; error?: Error };
     const owner = this.owner;
     if (event.code === "END") {
@@ -653,7 +601,7 @@ export class FusedPackage implements FusePackageInfo {
    * Resolves all entry points to absolute paths and collects all files
    * that should be watched for changes.
    */
-  private collectWatchedFiles(): Set<string> {
+  protected collectWatchedFiles(): Set<string> {
     const files = new Set<string>();
     const entries = this.resolvedEntryPoints;
     for (let i = 0, len = entries.length; i < len; ++i) {
@@ -665,7 +613,7 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /** Immediately invalidates this module in the server module graph. */
-  private doInvalidate(): void {
+  protected doInvalidate(): void {
     const moduleGraph = this.owner.devServer?.moduleGraph;
     if (moduleGraph) {
       const mod = moduleGraph.getModuleById(this.outfile);
@@ -676,7 +624,7 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /** Processes output chunks, extracting code/map and collecting input files. */
-  private processChunks(
+  protected processChunks(
     chunks: (Rollup.OutputChunk | Rollup.OutputAsset)[],
     inputFiles: string[]
   ): ProcessChunksResult {
@@ -703,7 +651,7 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /** Collects non-virtual input file paths from a chunk's module map. Returns total module count. */
-  private collectInputFiles(modules: Record<string, unknown>, inputFiles: string[]): number {
+  protected collectInputFiles(modules: Record<string, unknown>, inputFiles: string[]): number {
     const keys = Object.keys(modules);
     for (let i = 0, len = keys.length; i < len; ++i) {
       const key = keys[i];

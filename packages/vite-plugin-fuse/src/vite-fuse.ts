@@ -6,7 +6,7 @@ import process from "node:process";
 import type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
 import { mergeConfig, build as viteBuild } from "vite";
 import { FuseCache } from "./cache";
-import type { FuseEvent } from "./events";
+import type { FuseDebugEvent, FuseEvent } from "./events";
 import { eventTypes } from "./events";
 import { FusedPackage } from "./fused-package";
 import { FuseLogHandler } from "./logger";
@@ -17,7 +17,7 @@ import {
   validatePackageConfigs,
 } from "./package-resolver";
 import type { BuildPackageOptions, FusePackageConfig, LoadBundleResult, ViteFuseOptions } from "./types";
-import { _isCI } from "./utils";
+import { _isCI, _noop } from "./utils";
 
 // ── Virtual module ID constants ──────────────────────────────────────────────
 
@@ -25,6 +25,17 @@ import { _isCI } from "./utils";
 export const _VIRTUAL_PREFIX = "\0vite-fuse:";
 
 const _MULTI_ENTRY_ID = `${_VIRTUAL_PREFIX}multi-entry`;
+
+/**
+ * Module-level build lock map, keyed by outfile path.
+ * Prevents concurrent `viteBuild()` calls targeting the same output file
+ * across multiple ViteFuse instances in the same process (e.g. Vitest workspace,
+ * SSR + client builds). The second instance waits for the first to finish,
+ * then re-checks cache validity — if configs match it gets a cache hit,
+ * otherwise it rebuilds.
+ * @internal
+ */
+const _buildLocks = new Map<string, Promise<void>>();
 
 /**
  * Fuses specified packages into single ESM files using Vite's library mode.
@@ -84,6 +95,19 @@ export class ViteFuse {
 
   /** The Vite dev server instance, if running inside `vite dev`. */
   public devServer: ViteDevServer | null = null;
+
+  /**
+   * Fast path for debug-level event emission.
+   * Non-null when the logger is at `"debug"` level or an {@link onEvent} handler
+   * is registered; `null` otherwise, so callers can skip event construction.
+   * @internal
+   */
+  public get _emitDebug(): ((event: FuseDebugEvent) => void) | null {
+    return this.logger.logLevel === "debug" || this.onEvent !== undefined ? this._emitDebugFn : null;
+  }
+
+  /** Pre-bound emit function returned by {@link _emitDebug}. @internal */
+  private readonly _emitDebugFn: (event: FuseDebugEvent) => void = (event) => this.emit(event);
 
   /** Whether the current environment is a CI environment. */
   public get CI(): boolean {
@@ -174,15 +198,13 @@ export class ViteFuse {
   /**
    * Emits an event through the plugin's event pipeline.
    * If the event has a {@link FuseEvent.level level}, it is logged.
-   * Calls the plugin-level {@link onEvent} handler and, if the event is
-   * associated with a package, the per-package {@link FusedPackage.onEvent} handler.
+   * Calls the plugin-level {@link onEvent} handler.
    */
   public emit(event: FuseEvent): void {
     if (event.level) {
       this.logger.log(event);
     }
     this.onEvent?.(event);
-    event.pkg?.onEvent?.(event);
   }
 
   // ── Public methods ─────────────────────────────────────────────────────
@@ -301,11 +323,11 @@ export class ViteFuse {
 
     const resolved = pkg.resolveId(source, clean);
     if (pkg.built) {
-      pkg._emitDebug?.(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
+      this._emitDebug?.(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
       return resolved;
     }
     return this.ensureBuilt(pkg).then(() => {
-      pkg._emitDebug?.(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
+      this._emitDebug?.(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
       return resolved;
     });
   }
@@ -328,7 +350,7 @@ export class ViteFuse {
       if (!pkg) {
         return null;
       }
-      pkg._emitDebug?.(new eventTypes.DebugLoadEvent(this, pkg, id, "proxy"));
+      this._emitDebug?.(new eventTypes.DebugLoadEvent(this, pkg, id, "proxy"));
       return pkg.loadSubpathProxy(specifier);
     }
 
@@ -336,7 +358,7 @@ export class ViteFuse {
     if (!pkg) {
       return null;
     }
-    pkg._emitDebug?.(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
+    this._emitDebug?.(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
     if (pkg.buildPromise) {
       return pkg.buildPromise.then(() => {
         const code = pkg.bundleCode;
@@ -420,7 +442,18 @@ export class ViteFuse {
     await pkg.buildPromise;
   }
 
-  /** Builds a single package using Vite's build API. Sets up watch mode if applicable.
+  /**
+   * Builds a single package using Vite's build API. Sets up watch mode if applicable.
+   *
+   * Uses a module-level lock ({@link _buildLocks}) so that concurrent ViteFuse
+   * instances in the same process serialise builds for the same outfile.
+   * Each build is chained after the previous one for the same outfile — the
+   * chain is established synchronously (before any `await`), so even when
+   * multiple instances call this method in the same microtask batch (e.g. via
+   * `Promise.all`), they are guaranteed to execute sequentially.
+   * After the prior build completes, the cache is (re-)validated — if another
+   * instance already produced a valid output the build is skipped.
+   *
    * Override to customise the build pipeline — for example to add pre/post-processing
    * steps, instrument builds, or replace Vite's build entirely.
    */
@@ -434,6 +467,7 @@ export class ViteFuse {
     const useWatch = pkg.config.watch === true && this.watchMode;
     const cache = this.cache;
 
+    // Fast path: cache is already valid (no lock needed).
     if (!useWatch && cache.isValid(pkg, options)) {
       cache.loadSubpathMetadata(pkg);
       this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, pkg.moduleCount, pkg.bundleSize));
@@ -441,6 +475,43 @@ export class ViteFuse {
     }
 
     const outfile = pkg.outfile;
+
+    // Serialise builds targeting the same outfile across ViteFuse instances.
+    // Chain after any in-flight build synchronously (before any await) so that
+    // concurrent callers entering in the same microtask are properly ordered.
+    const previous = _buildLocks.get(outfile);
+    const work = previous
+      ? previous.then(async () => {
+          // Re-check cache: the prior build may have produced valid output.
+          if (!useWatch && cache.isValid(pkg, options)) {
+            cache.loadSubpathMetadata(pkg);
+            this.emit(new eventTypes.BundleLoadedEvent(this, pkg, true, 0, pkg.moduleCount, pkg.bundleSize));
+            return;
+          }
+          await this._doBuild(pkg, options, useWatch, cache, outfile);
+        })
+      : this._doBuild(pkg, options, useWatch, cache, outfile);
+
+    // Store a never-rejecting sentinel; clean up when no later build has overwritten it.
+    const sentinel = work.then(_noop, _noop);
+    _buildLocks.set(outfile, sentinel);
+    sentinel.then(() => {
+      if (_buildLocks.get(outfile) === sentinel) {
+        _buildLocks.delete(outfile);
+      }
+    });
+
+    await work;
+  }
+
+  /** Executes the actual Vite build, moves output files, and writes cache metadata. */
+  private async _doBuild(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    useWatch: boolean,
+    cache: FuseCache,
+    outfile: string
+  ): Promise<void> {
     const cacheDir = path.dirname(outfile);
     if (!useWatch) {
       cache.removeOrphaned(cacheDir);
@@ -717,11 +788,7 @@ export class ViteFuse {
       rollupOptions.preserveEntrySignatures = "exports-only";
       output.format = "es";
     } else {
-      buildConfig.lib = {
-        entry: resolvedEntry,
-        formats: ["es"],
-        fileName: () => basename,
-      };
+      buildConfig.lib = { entry: resolvedEntry, formats: ["es"], fileName: () => basename };
     }
 
     return {
@@ -730,11 +797,7 @@ export class ViteFuse {
       logLevel: "warn",
       publicDir: false,
       plugins,
-      esbuild: {
-        minifyIdentifiers: false,
-        minifyWhitespace: true,
-        minifySyntax: true,
-      },
+      esbuild: { minifyIdentifiers: false, minifyWhitespace: true, minifySyntax: true },
       build: buildConfig,
     } as InlineConfig;
   }
