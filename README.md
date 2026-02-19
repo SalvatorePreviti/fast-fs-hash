@@ -297,23 +297,282 @@ const plugin = new ViteFuse({
 
 ## API Reference
 
+### `FuseSharedOptions`
+
+Options shared between `ViteFuseOptions` (global defaults) and `FusePackageConfig` (per-package overrides).
+
+```ts
+/**
+ * Options shared between {@link ViteFuseOptions} (global defaults) and
+ * {@link FusePackageConfig} (per-package overrides).
+ *
+ * When set on `ViteFuseOptions`, these act as defaults for all packages.
+ * When set on `FusePackageConfig`, they override the corresponding global value.
+ */
+export interface FuseSharedOptions {
+  /**
+   * Processing mode.
+   *
+   * - `"bundle"` — source files are bundled into a single output.
+   * - `"virtualize"` — files are served from memory without bundling.
+   *   Bundle-only options ({@link external}, {@link viteOptions},
+   *   {@link cacheCompressionLevel}, {@link format}) are ignored.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages (default `"bundle"`).
+   * **Per-package ({@link FusePackageConfig}):** overrides the global mode.
+   *
+   * @see {@link FusePackageMode}
+   * @default "bundle"
+   */
+  mode?: FusePackageMode | undefined;
+
+  /**
+   * Bundler engine used for the package build.
+   *
+   * - `"vite"` (default) — full Vite/Rollup pipeline.  Supports watch mode,
+   *   Vite plugins, and all `viteOptions` overrides.
+   * - `"esbuild"` — uses esbuild's `build()` API directly for ~1.5× faster
+   *   builds.  Does **not** support watch mode or Vite/Rollup plugins.
+   *   Falls back to `"vite"` when `watch: true`.
+   *   Requires: `npm install -D esbuild`.
+   * - `"rolldown"` — **recommended for performance**.  Uses Rolldown's
+   *   Rollup-compatible API for ~1.5× faster builds while inheriting all
+   *   Vite configuration options.  Does **not** support watch mode.
+   *   Falls back to `"vite"` when `watch: true`.
+   *   Requires: `npm install -D rolldown`.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global bundler.
+   *
+   * **Mode:** both — works in bundle and virtualize modes.
+   *
+   * @see {@link FuseBundler}
+   * @default "vite"
+   */
+  bundler?: FuseBundler | undefined;
+
+  /**
+   * External dependencies for the fuse build.
+   *
+   * Accepts everything Rollup's `external` does **plus** two convenience
+   * forms unique to vite-fuse:
+   *
+   * - **Negated strings** — `"!date-fns"` → embed `date-fns`.
+   * - **Record\<string, boolean\>** — `{ react: true, "date-fns": false }`.
+   *
+   * Bare specifiers (third-party packages from `node_modules`) are
+   * **externalized by default**. See {@link FuseExternalOption} for details.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** merged with the global
+   * value — per-package entries take priority.
+   *
+   * **Mode:** bundle only — externals are not relevant in virtualize mode.
+   *
+   * @see https://rollupjs.org/configuration-options/#external
+   * @default undefined
+   */
+  external?: FuseExternalOption | undefined;
+
+  /**
+   * Output module format for the fused bundle.
+   *
+   * - `"es"` / `"esm"` — ECMAScript modules (`import`/`export`).
+   * - `"cjs"` / `"commonjs"` — CommonJS (`require`/`module.exports`).
+   * - `undefined` — auto-detect from entry point extension and
+   *   `package.json` `type` field.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global format.
+   *
+   * **Mode:** bundle only — virtualized packages serve the original file as-is.
+   *
+   * @default undefined
+   */
+  format?: FuseBundleFormat | undefined;
+
+  /**
+   * Controls whether path-related module intrinsics (`__dirname`,
+   * `__filename`, `import.meta.dirname`, `import.meta.filename`,
+   * `import.meta.url`, `import.meta.resolve`) are replaced with their
+   * original source-file values during bundling.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages (default `false`).
+   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
+   *
+   * **Mode:** bundle only — virtualized packages serve the original file
+   * and intrinsics already point to the correct paths.
+   *
+   * Disabled by default because the per-file transform adds
+   * measurable overhead, and most packages do not rely on path intrinsics
+   * pointing to their own source directory.
+   *
+   * @default false
+   */
+  preservePaths?: boolean | undefined;
+
+  /**
+   * Gzip compression level for `.fuse` cache files.
+   *
+   * - `0` — no compression (fastest writes, largest files).
+   * - `1` — best speed (default). Good balance for local cache files
+   *   where write latency matters more than disk usage.
+   * - `9` — best compression (smallest files, slowest writes).
+   *
+   * Accepts any `zlib` compression level from `0` to `9`.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global level.
+   *
+   * **Mode:** bundle only — virtualized packages have no cache files.
+   *
+   * @default 1
+   */
+  cacheCompressionLevel?: number | undefined;
+
+  /**
+   * Vite build config applied to the fuse build.
+   *
+   * **Global ({@link ViteFuseOptions}):** shared base config for every bundle.
+   * **Per-package ({@link FusePackageConfig}):** deep-merged on top of the
+   * global config when both are specified.
+   *
+   * **Mode:** bundle only — ignored in virtualize mode.
+   */
+  viteOptions?: InlineConfig | undefined;
+
+  /**
+   * Target platform for the fused bundle.
+   *
+   * - `"node"` — optimizes for Node.js. Built-in modules (`fs`, `path`,
+   *   etc.) are left external, `__filename`/`__dirname`/`require` are
+   *   preserved, and `package.json` `exports` conditions resolve with
+   *   node-appropriate entries.
+   * - `"browser"` — targets the browser (default Vite behavior). Node.js
+   *   built-ins are replaced with browser-externalized stubs.
+   * - `undefined` — inherits from the host Vite config (typically browser).
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global platform.
+   *
+   * **Mode:** both — platform affects resolution in both modes.
+   *
+   * @default undefined
+   */
+  platform?: "node" | "browser" | undefined;
+
+  /**
+   * Controls subpath export support.
+   *
+   * - `true` (default) — enables subpath resolution. Combined with
+   *   {@link subpathsPackageExports}, discovers all subpath exports from
+   *   `package.json` `exports` and generates per-subpath proxy modules.
+   * - `false` — subpath imports fall through to Vite's normal resolution.
+   *   **Tip:** disabling subpaths can noticeably improve build speed for
+   *   large packages with many files, because it skips export-field
+   *   parsing and proxy module generation.
+   * - `string[]` — only the listed subpath suffixes are treated as exports.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
+   *
+   * **Mode:** bundle only — subpaths are not resolved in virtualize mode.
+   *
+   * @default true
+   */
+  subpaths?: boolean | string[] | undefined;
+
+  /**
+   * Whether to parse `package.json` `exports` for automatic subpath discovery.
+   *
+   * Only effective when {@link subpaths} is `true`. When `subpaths` is a
+   * `string[]`, the exports field is always consulted for the listed subpaths.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
+   *
+   * **Mode:** bundle only — subpath discovery is not performed in virtualize mode.
+   *
+   * @default false
+   */
+  subpathsPackageExports?: boolean | undefined;
+
+  /**
+   * Additional import specifiers that should resolve to this bundle.
+   * When provided, **only these** specifiers are matched (not the package name).
+   * When omitted, the package name is used as the sole specifier.
+   *
+   * **Global ({@link ViteFuseOptions}):** default aliases for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global aliases.
+   *
+   * **Mode:** both — aliases apply in both bundle and virtualize modes.
+   */
+  aliases?: string[] | undefined;
+
+  /**
+   * Mark this package as having mutable source code. In watch mode, the
+   * plugin uses Vite's build watch for incremental rebuilds and registers
+   * source files with Vite's watcher.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
+   *
+   * **Mode:** bundle only — virtualized packages do not use Rollup watchers.
+   *
+   * @default false
+   */
+  watch?: boolean | undefined;
+
+  /**
+   * Eagerly build this package at initialization instead of lazily on first import.
+   *
+   * - `true` — prebuild this package regardless of the global
+   *   {@link ViteFuseOptions.prebuildAll | prebuildAll} setting.
+   * - `false` — skip prebuilding even when the global flag is `true`.
+   * - `undefined` — inherits the global {@link ViteFuseOptions.prebuildAll}.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
+   *
+   * **Mode:** both — affects bundle and virtualize packages.
+   *
+   * @default undefined
+   */
+  prebuild?: boolean | undefined;
+
+  /**
+   * Write the `.mjs` (and `.mjs.map`) module files to disk alongside the
+   * binary `.fuse` cache file.
+   *
+   * When `false` (default), only the `.fuse` binary is written; the
+   * `.mjs` outFile path is virtual and served entirely through Vite's
+   * plugin hooks (`resolveId` → `load`). This is faster and produces
+   * fewer disk writes.
+   *
+   * Enable this when external tooling, dynamic `import()`, or `require()`
+   * needs to read the bundle file directly outside of Vite's pipeline.
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
+   *
+   * **Mode:** both — works in bundle and virtualize modes.
+   *
+   * @default false
+   */
+  writeOutFiles?: boolean | undefined;
+}
+```
+
 ### `ViteFuseOptions`
 
 ````ts
 /** Options for {@link ViteFuse}. */
-export interface ViteFuseOptions {
+export interface ViteFuseOptions extends FuseSharedOptions {
   /** Package configurations to fuse. */
   packages: FusePackageConfig[];
 
   /** Disable the plugin entirely (pass-through mode). @default false */
   disabled?: boolean | undefined;
-
-  /**
-   * Shared Vite build config applied to every bundle.
-   * Per-package {@link FusePackageConfig.viteOptions | viteOptions}
-   * are deep-merged on top of this when both are specified.
-   */
-  viteOptions?: InlineConfig | undefined;
 
   /**
    * Controls disk caching of build outputs.
@@ -322,6 +581,8 @@ export interface ViteFuseOptions {
    *   with no disk I/O and always rebuilt on each run.
    * - `undefined` (default) — auto-detect: enabled locally, **disabled in CI**
    *   (GitHub Actions, TeamCity, or any environment with `CI=true`).
+   *
+   * **Mode:** bundle only — virtualized packages are always served from memory.
    */
   cache?: boolean | undefined;
 
@@ -340,6 +601,8 @@ export interface ViteFuseOptions {
    *
    * Use different directories when multiple plugin instances need isolated
    * output storage (e.g. SSR vs. client builds).
+   *
+   * **Mode:** both — used by bundle and virtualize modes for output paths.
    */
   outDir?: string | undefined;
 
@@ -354,24 +617,10 @@ export interface ViteFuseOptions {
    *
    * When cache is disabled (`cache: false`), this directory is still used
    * for resolving cache-clear operations.
+   *
+   * **Mode:** bundle only — virtualized packages have no cache files.
    */
   cacheDir?: string | undefined;
-
-  /**
-   * Write the `.mjs` (and `.mjs.map`) module files to disk alongside the
-   * binary `.fuse` cache file.
-   *
-   * When `false` (default), only the `.fuse` binary is written; the
-   * `.mjs` outFile path is virtual and served entirely through Vite's
-   * plugin hooks (`resolveId` → `load`). This is faster and produces
-   * fewer disk writes.
-   *
-   * Enable this when external tooling, dynamic `import()`, or `require()`
-   * needs to read the bundle file directly outside of Vite's pipeline.
-   *
-   * @default false
-   */
-  writeOutFiles?: boolean | undefined;
 
   /**
    * Eagerly build all packages at initialization instead of lazily on first import.
@@ -383,6 +632,8 @@ export interface ViteFuseOptions {
    * Per-package {@link FusePackageConfig.prebuild | prebuild} takes precedence
    * over this value — set it to `false` on specific packages to exclude them
    * from prebuilding even when this global flag is `true`.
+   *
+   * **Mode:** both — affects bundle and virtualize packages.
    *
    * @default false
    */
@@ -418,45 +669,11 @@ export interface ViteFuseOptions {
    * }]
    * ```
    *
+   * **Mode:** bundle only — virtualized packages have no cache.
+   *
    * @default undefined
    */
   cacheInvalidationGlobs?: InvalidationGlobEntry[] | undefined;
-
-  /**
-   * Gzip compression level for `.fuse` cache files.
-   *
-   * - `0` — no compression (fastest writes, largest files).
-   * - `1` — best speed (default). Good balance for local cache files
-   *   where write latency matters more than disk usage.
-   * - `9` — best compression (smallest files, slowest writes).
-   *
-   * Accepts any `zlib` compression level from `0` to `9`.
-   * Per-package {@link FusePackageConfig.cacheCompressionLevel | cacheCompressionLevel}
-   * overrides this value for individual packages.
-   *
-   * @default 1
-   */
-  cacheCompressionLevel?: number | undefined;
-
-  /**
-   * Default external option applied to every fuse build.
-   *
-   * Accepts everything Rollup's `external` does **plus** two convenience
-   * forms unique to vite-fuse:
-   *
-   * - **Negated strings** — `"!date-fns"` → embed `date-fns`.
-   * - **Record\<string, boolean\>** — `{ react: true, "date-fns": false }`.
-   *
-   * Bare specifiers (third-party packages from `node_modules`) are
-   * **externalized by default**.  See {@link FuseExternalOption} for details.
-   *
-   * Per-package {@link FusePackageConfig.external | external} takes
-   * precedence when set (merged with this global value).
-   *
-   * @see https://rollupjs.org/configuration-options/#external
-   * @default undefined
-   */
-  external?: FuseExternalOption | undefined;
 }
 ````
 
@@ -464,50 +681,12 @@ export interface ViteFuseOptions {
 
 ```ts
 /** Configuration for a single package to fuse. */
-export interface FusePackageConfig {
+export interface FusePackageConfig extends FuseSharedOptions {
   /**
    * Logical name used for the output filename and logging.
    * Also used as the import specifier when {@link aliases} is not provided.
    */
   name: string;
-
-  /**
-   * Controls subpath export support for this package.
-   *
-   * - `true` — enables subpath resolution. When combined with
-   *   {@link subpathsPackageExports | subpathsPackageExports: true}, discovers
-   *   **all** subpath exports from the package's `package.json` `exports`
-   *   field (e.g. `"./utils"`, `"./math"`) and generates per-subpath proxy
-   *   modules with live ESM bindings. Without `subpathsPackageExports`, only
-   *   the main entry gets a proxy.
-   *
-   * - `false` — subpath imports are **not** resolved to virtual proxies.
-   *   They fall through to the main bundle or Vite's normal resolution.
-   *
-   * - `string[]` — only the listed subpath suffixes are treated as subpath
-   *   exports (e.g. `["utils", "math"]` enables `"pkg/utils"` and
-   *   `"pkg/math"`). The `package.json` `exports` field is still read to
-   *   resolve entry points for each listed subpath. Other subpaths fall
-   *   through like `false`.
-   */
-  subpaths: boolean | string[];
-
-  /**
-   * Whether to parse the package's `package.json` `exports` field for
-   * automatic subpath discovery.
-   *
-   * Only effective when {@link subpaths} is `true`. When `subpaths` is a
-   * `string[]`, the exports field is always consulted to resolve entry
-   * points for the explicitly listed subpaths.
-   *
-   * - `true` — reads the `exports` field and generates virtual proxy modules
-   *   for every discovered subpath export.
-   * - `false` (default) — does **not** read the `exports` field.
-   *   Only the main entry gets a proxy when `subpaths: true`.
-   *
-   * @default false
-   */
-  subpathsPackageExports?: boolean | undefined;
 
   /**
    * Path(s) to the entry point(s).
@@ -520,93 +699,10 @@ export interface FusePackageConfig {
    * If omitted, the bare package name is used so resolution follows
    * `package.json` `module`/`exports` fields, preserving proper ESM named
    * exports.
+   *
+   * **Mode:** both — required for both bundle and virtualize modes.
    */
   entryPoint?: string | string[] | undefined;
-
-  /**
-   * Additional import specifiers that should resolve to this bundle.
-   * When provided, **only these** specifiers are matched (not {@link name}).
-   * When omitted, {@link name} is used as the sole specifier.
-   */
-  aliases?: string[] | undefined;
-
-  /**
-   * External option for this package's fuse build.
-   *
-   * Accepts everything Rollup's `external` does **plus** two convenience
-   * forms unique to vite-fuse:
-   *
-   * - **Negated strings** — `"!date-fns"` → embed `date-fns`.
-   * - **Record\<string, boolean\>** — `{ react: true, "date-fns": false }`.
-   *
-   * When set, **merged** with the global
-   * {@link ViteFuseOptions.external | external} — per-package entries
-   * take priority over global entries.
-   *
-   * Bare specifiers (third-party packages from `node_modules`) are
-   * **externalized by default**.  See {@link FuseExternalOption} for details.
-   *
-   * @see https://rollupjs.org/configuration-options/#external
-   * @default undefined — inherits the global setting.
-   */
-  external?: FuseExternalOption | undefined;
-
-  /**
-   * Mark this package as having mutable source code. When Vite/Vitest is
-   * running in watch mode, the plugin uses Vite's build watch mode for
-   * incremental rebuilds and registers source files with Vite's watcher.
-   * Watch mode is auto-detected — this flag is ignored outside of watch mode.
-   */
-  watch?: boolean | undefined;
-
-  /**
-   * Target platform for the fused bundle.
-   *
-   * - `"node"` — optimizes for Node.js. Built-in modules (`fs`, `path`,
-   *   etc.) are left external, `__filename`/`__dirname`/`require` are
-   *   preserved, and `package.json` `exports` conditions resolve with
-   *   node-appropriate entries. Use for CLI tools, servers, native
-   *   addons, or libraries meant to run on Node.
-   *
-   * - `"browser"` — targets the browser (default Vite behavior). Node.js
-   *   built-ins are replaced with browser-externalized stubs.
-   *
-   * - `undefined` — inherits from the host Vite config (typically browser).
-   *
-   * @default undefined
-   */
-  platform?: "node" | "browser" | undefined;
-
-  /** Per-package Vite build config (deep-merged on top of shared `viteOptions`). */
-  viteOptions?: InlineConfig | undefined;
-
-  /**
-   * Eagerly build this package at initialization instead of lazily on first import.
-   *
-   * - `true` — prebuild this package regardless of the global
-   *   {@link ViteFuseOptions.prebuildAll | prebuildAll} setting.
-   * - `false` — skip prebuilding for this package even when the global flag is `true`.
-   * - `undefined` — inherits the global setting.
-   *
-   * @default undefined
-   */
-  prebuild?: boolean | undefined;
-
-  /**
-   * Gzip compression level for this package's `.fuse` cache file.
-   *
-   * - `0` — no compression (fastest writes, largest files).
-   * - `1` — best speed. Good balance for local cache files where write
-   *   latency matters more than disk usage.
-   * - `9` — best compression (smallest files, slowest writes).
-   *
-   * Accepts any `zlib` compression level from `0` to `9`.
-   * Overrides the global {@link ViteFuseOptions.cacheCompressionLevel | cacheCompressionLevel}
-   * for this package only.
-   *
-   * @default undefined — inherits the global setting (default `1`).
-   */
-  cacheCompressionLevel?: number | undefined;
 }
 ```
 

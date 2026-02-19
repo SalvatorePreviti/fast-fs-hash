@@ -26,6 +26,9 @@ export function isIdentifier(name: string): boolean {
  * @internal
  */
 export function deduplicateSorted(arr: string[]): void {
+  if (arr.length === 0) {
+    return;
+  }
   arr.sort();
   let w = 1;
   for (let i = 1, len = arr.length; i < len; ++i) {

@@ -4,7 +4,6 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { InlineConfig } from "vite";
 import type { SubpathExportInfo } from "../types";
 import { isIdentifier } from "../utils/utils";
 
@@ -77,16 +76,6 @@ export function resolveExportTarget(value: unknown): string | null {
   return null;
 }
 
-/**
- * Returns `true` if tree-shaking is explicitly enabled in the given Vite config options.
- * Checks `build.rollupOptions.treeshake`. When tree-shaking is active, subpath
- * bundling is skipped because the single-bundle approach conflicts with Rollup's
- * per-module analysis.
- */
-export function hasTreeShake(opts: InlineConfig | undefined): boolean {
-  const treeshake = opts?.build?.rollupOptions?.treeshake;
-  return treeshake != null && treeshake !== false;
-}
 /** Splits export names into live-binding and dead-binding (namespace fallback) groups. */
 function classifyExports(subpath: SubpathExportInfo): {
   liveNamed: string[];

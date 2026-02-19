@@ -3,18 +3,24 @@ import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   assertDefined,
+  BUNDLERS,
   createPlugin as baseCreatePlugin,
   fileExists,
+  getCacheFile,
+  getCode,
+  getOutFile,
   SIMPLE_PKG_DIR,
   simplePkg,
   TEST_ROOT,
   TMP_DIR,
 } from "./helpers";
 
-const CACHE_DIR = path.join(TMP_DIR, "typescript");
+describe.each(BUNDLERS)("build-typescript [bundler=%s]", (bundler) => {
+
+const CACHE_DIR = path.join(TMP_DIR, "typescript", bundler);
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, bundler, ...opts });
 }
 
 describe("TypeScript entry points", () => {
@@ -32,8 +38,8 @@ describe("TypeScript entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("ts-pkg"));
-    const outfile = plugin.getOutFile("ts-pkg");
+    assertDefined(await plugin.resolveImport("ts-pkg")) as string;
+    const outfile = getOutFile(plugin, "ts-pkg");
     const mod = await import(outfile);
 
     // Typed function exports
@@ -46,7 +52,7 @@ describe("TypeScript entry points", () => {
 
     // Valid sourcemap for TypeScript source (access bundleResult directly
     // since writeOutFiles: true makes loadBundle return null)
-    const pkg = assertDefined(plugin.instance.packages.find((p) => p.name === "ts-pkg"));
+    const pkg = assertDefined(plugin.packages.find((p) => p.name === "ts-pkg"));
     const result = assertDefined(pkg.bundleResult?.loadResult);
     const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(map.version).toBe(3);
@@ -72,8 +78,8 @@ describe("TSX and React handling", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("react-comp"));
-    const content = plugin.getCode("react-comp");
+    assertDefined(await plugin.resolveImport("react-comp")) as string;
+    const content = getCode(plugin, "react-comp");
     // JSX should be compiled away — no raw JSX in output
     expect(content).not.toContain("<h1");
     // Component functions are exported
@@ -90,8 +96,8 @@ describe("TSX and React handling", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("react"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    const resolved = assertDefined(await plugin.resolveImport("react")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
     const mod = await import(resolved);
     // React is CJS-based; after bundling, exports may be on default or as named re-exports.
@@ -115,10 +121,10 @@ describe("TSX and React handling", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("react-dom"));
+    const resolved = assertDefined(await plugin.resolveImport("react-dom")) as string;
     expect(resolved).toBeTruthy();
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
-    const content = plugin.getCode("react-dom");
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
+    const content = getCode(plugin, "react-dom");
     expect(content.length).toBeGreaterThan(0);
     // react should be external in the bundle
     expect(content).toContain("react");
@@ -141,22 +147,22 @@ describe("Name preservation", () => {
     plugin.init(TEST_ROOT);
 
     // JS function names
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    const simpleMod = await import(plugin.getOutFile("simple-pkg"));
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    const simpleMod = await import(getOutFile(plugin, "simple-pkg"));
     expect(simpleMod.add.name).toBe("add");
     expect(simpleMod.greet.name).toBe("greet");
     expect(simpleMod.multiply.name).toBe("multiply");
     expect(simpleMod.capitalize.name).toBe("capitalize");
 
     // TS class names
-    assertDefined(await plugin.resolveImport("ts-class"));
-    const tsMod = await import(plugin.getOutFile("ts-class"));
+    assertDefined(await plugin.resolveImport("ts-class")) as string;
+    const tsMod = await import(getOutFile(plugin, "ts-class"));
     expect(tsMod.TypedService.name).toBe("TypedService");
     expect(new tsMod.TypedService("X").constructor.name).toBe("TypedService");
 
     // Barrel-exported class names
-    assertDefined(await plugin.resolveImport("barrel-pkg"));
-    const barrelMod = await import(plugin.getOutFile("barrel-pkg"));
+    assertDefined(await plugin.resolveImport("barrel-pkg")) as string;
+    const barrelMod = await import(getOutFile(plugin, "barrel-pkg"));
     expect(barrelMod.X.name).toBe("X");
   }, 30_000);
 });
@@ -170,9 +176,9 @@ describe("Sourcemap validation", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
     // Access bundleResult directly since writeOutFiles: true makes loadBundle return null
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     const result = assertDefined(pkg.bundleResult?.loadResult);
     expect(result.map).toBeTruthy();
 
@@ -197,3 +203,5 @@ describe("Sourcemap validation", () => {
     expect(map.mappings.length).toBeGreaterThan(0);
   }, 30_000);
 });
+
+}); // describe.each(BUNDLERS)

@@ -15,6 +15,7 @@ const SIMPLE_PKG_DIR = path.join(FIXTURES_DIR, "simple-pkg");
 const CJS_PKG_A_DIR = path.join(FIXTURES_DIR, "cjs-pkg-a");
 const CJS_PKG_B_DIR = path.join(FIXTURES_DIR, "cjs-pkg-b");
 const ESM_META_PKG_DIR = path.join(FIXTURES_DIR, "esm-meta-pkg");
+const TS_PKG_DIR = path.join(FIXTURES_DIR, "ts-pkg");
 
 export default defineConfig({
   root: import.meta.dirname,
@@ -36,18 +37,28 @@ export default defineConfig({
           subpaths: false,
           entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
           platform: "node",
+          preservePaths: true,
         },
         {
           name: "cjs-pkg-b",
           subpaths: false,
           entryPoint: path.join(CJS_PKG_B_DIR, "index.cjs"),
           platform: "node",
+          preservePaths: true,
         },
         {
           name: "esm-meta-pkg",
           subpaths: false,
           entryPoint: path.join(ESM_META_PKG_DIR, "index.mjs"),
           platform: "node",
+          preservePaths: true,
+        },
+        {
+          name: "ts-pkg",
+          subpaths: false,
+          entryPoint: path.join(TS_PKG_DIR, "src", "index.ts"),
+          platform: "node",
+          preservePaths: true,
         },
       ],
       outDir: path.join(FIXTURES_DIR, "..", "tmp", "integration-cache"),
@@ -57,6 +68,7 @@ export default defineConfig({
         path.join(FIXTURES_DIR, "cjs-pkg-a", "**"),
         path.join(FIXTURES_DIR, "cjs-pkg-b", "**"),
         path.join(FIXTURES_DIR, "esm-meta-pkg", "**"),
+        path.join(FIXTURES_DIR, "ts-pkg", "**"),
       ],
     }).plugin,
   ],

@@ -10,7 +10,14 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { FusedPackage } from "../core/FusedPackage";
 import type { BuildPackageOptions } from "../types";
-import { encodeMtime } from "../utils/serialize";
+
+/** Epoch offset for compact mtime encoding (Jan 1, 2010 UTC = 1262304000000). @internal */
+const MTIME_EPOCH = 1262304000000;
+
+/** Encodes an mtime (ms since Unix epoch) to a compact integer (ms since Jan 1 2010). @internal */
+export function encodeMtime(mtimeMs: number): number {
+  return Math.round(mtimeMs - MTIME_EPOCH);
+}
 
 /** Input file entry: relative path, encoded mtime, and byte size. */
 export interface CacheInputFile {

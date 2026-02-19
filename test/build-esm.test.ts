@@ -3,18 +3,24 @@ import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   assertDefined,
+  BUNDLERS,
   createPlugin as baseCreatePlugin,
   fileExists,
+  getCacheFile,
+  getCode,
+  getOutFile,
   SIMPLE_PKG_DIR,
   simplePkg,
   TEST_ROOT,
   TMP_DIR,
 } from "./helpers";
 
-const CACHE_DIR = path.join(TMP_DIR, "esm");
+describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
+
+const CACHE_DIR = path.join(TMP_DIR, "esm", bundler);
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, bundler, ...opts });
 }
 
 describe("ESM import validation", () => {
@@ -30,8 +36,8 @@ describe("ESM import validation", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    const mod = await import(plugin.getOutFile());
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    const mod = await import(getOutFile(plugin));
     expect(mod.add(2, 3)).toBe(5);
     expect(mod.greet("World")).toBe("Hello, World!");
     expect(mod.VERSION).toBe("1.0.0");
@@ -51,8 +57,8 @@ describe("External option", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
   }, 30_000);
 });
 
@@ -73,8 +79,8 @@ describe("External packages in bundle output", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("default-ext"));
-    const content = plugin.getCode("default-ext");
+    assertDefined(await plugin.resolveImport("default-ext")) as string;
+    const content = getCode(plugin, "default-ext");
     // some-external is externalized by default (bare specifier)
     expect(content).toContain("some-external");
     // local code is still bundled
@@ -94,8 +100,8 @@ describe("External packages in bundle output", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("negated-ext"));
-    const content = plugin.getCode("negated-ext");
+    assertDefined(await plugin.resolveImport("negated-ext")) as string;
+    const content = getCode(plugin, "negated-ext");
     // some-external stays external (default)
     expect(content).toContain("some-external");
     // date-fns is bundled because of negation
@@ -117,8 +123,8 @@ describe("External packages in bundle output", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("record-ext"));
-    const content = plugin.getCode("record-ext");
+    assertDefined(await plugin.resolveImport("record-ext")) as string;
+    const content = getCode(plugin, "record-ext");
     // some-external stays external (explicit true)
     expect(content).toContain("some-external");
     // date-fns is bundled (explicit false)
@@ -145,8 +151,8 @@ describe("External packages in bundle output", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("callback-embed"));
-    const content = plugin.getCode("callback-embed");
+    assertDefined(await plugin.resolveImport("callback-embed")) as string;
+    const content = getCode(plugin, "callback-embed");
     expect(content).toContain("some-external");
     expect(content).not.toContain('from"date-fns"');
     expect(content).not.toContain("from 'date-fns'");
@@ -168,8 +174,8 @@ describe("External packages in bundle output", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("merge-ext"));
-    const content = plugin.getCode("merge-ext");
+    assertDefined(await plugin.resolveImport("merge-ext")) as string;
+    const content = getCode(plugin, "merge-ext");
     // some-external stays external (default)
     expect(content).toContain("some-external");
     // date-fns is bundled (global says false, package has no override)
@@ -190,8 +196,8 @@ describe("External packages in bundle output", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("regex-ext"));
-    const content = plugin.getCode("regex-ext");
+    assertDefined(await plugin.resolveImport("regex-ext")) as string;
+    const content = getCode(plugin, "regex-ext");
     expect(content).toContain("some-external");
     expect(content).toContain("useSomething");
   }, 30_000);
@@ -209,10 +215,10 @@ describe("JSON imports", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("json-data"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("json-data")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
-    const content = plugin.getCode("json-data");
+    const content = getCode(plugin, "json-data");
     expect(content).toContain("test-data");
   }, 30_000);
 });
@@ -229,10 +235,10 @@ describe("Dynamic imports", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("dynamic-mod"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("dynamic-mod")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
-    const mod = await import(plugin.getOutFile("dynamic-mod"));
+    const mod = await import(getOutFile(plugin, "dynamic-mod"));
     expect(mod.DYNAMIC_FLAG).toBe(true);
   }, 30_000);
 });
@@ -248,12 +254,12 @@ describe("Scoped package names", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("@scope/my-lib"));
+    const resolved = assertDefined(await plugin.resolveImport("@scope/my-lib")) as string;
     // ESM packages now resolve to virtual proxy
     expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
-    const outfile = plugin.getOutFile("@scope/my-lib");
+    const outfile = getOutFile(plugin, "@scope/my-lib");
     expect(outfile).toContain("scope_my-lib.mjs");
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
     // Unknown subpath falls back to same virtual proxy
     const sub = await plugin.resolveImport("@scope/my-lib/deep/path");
@@ -270,11 +276,11 @@ describe("Query suffix preservation in resolveId", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    const main = assertDefined(await plugin.resolveImport("simple-pkg"));
+    const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
     // Main (no query) resolves to virtual proxy
     expect(main).toBe("\0vite-fuse:simple-pkg");
     // With query, falls through to outfile path for Vite's asset pipeline
-    const outfile = plugin.getOutFile();
+    const outfile = getOutFile(plugin);
     expect(await plugin.resolveImport("simple-pkg?raw")).toBe(`${outfile}?raw`);
     expect(await plugin.resolveImport("simple-pkg?inline&direct")).toBe(`${outfile}?inline&direct`);
   }, 30_000);
@@ -283,9 +289,9 @@ describe("Query suffix preservation in resolveId", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    const main = assertDefined(await plugin.resolveImport("simple-pkg"));
+    const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
     expect(main).toBe("\0vite-fuse:simple-pkg");
-    const outfile = plugin.getOutFile();
+    const outfile = getOutFile(plugin);
     expect(await plugin.resolveImport("simple-pkg#worker")).toBe(`${outfile}#worker`);
   }, 30_000);
 });
@@ -301,8 +307,8 @@ describe("Circular dependencies", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("circular"));
-    const mod = await import(plugin.getOutFile("circular"));
+    assertDefined(await plugin.resolveImport("circular")) as string;
+    const mod = await import(getOutFile(plugin, "circular"));
     expect(mod.A_VALUE).toBe("from-a");
     expect(mod.getA()).toBe("from-a");
     expect(mod.getAB()).toBe("from-a-from-b");
@@ -326,8 +332,8 @@ describe("Self-referencing barrel file", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("barrel-pkg"));
-    const mod = await import(plugin.getOutFile("barrel-pkg"));
+    assertDefined(await plugin.resolveImport("barrel-pkg")) as string;
+    const mod = await import(getOutFile(plugin, "barrel-pkg"));
 
     // Named export X is a class
     expect(typeof mod.X).toBe("function");
@@ -355,3 +361,5 @@ describe("Self-referencing barrel file", () => {
     expect(mod.custom.createX).toBe(mod.createX);
   }, 30_000);
 });
+
+}); // describe.each(BUNDLERS)

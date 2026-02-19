@@ -1,13 +1,13 @@
 import type { FusedPackage } from "./core/FusedPackage";
 import type { ViteFuse } from "./core/ViteFuse";
-import { formatBytes } from "./utils/fs-utils";
+import { formatBytes } from "./utils/format";
 import { errorMessage } from "./utils/utils";
 
 /** Discriminated union of all event types for type-safe `switch(event.key)`. Derived automatically from {@link eventTypes}. */
 export type FuseEventUnion = InstanceType<(typeof eventTypes)[keyof typeof eventTypes]>;
 
-/** Log severity level. */
-export type LogLevel = "debug" | "info" | "warn" | "error";
+/** Log severity level for events that participate in the logging pipeline. */
+export type EventSeverity = "debug" | "info" | "warn" | "error";
 
 /**
  * Base interface for all structured events emitted by the plugin.
@@ -30,7 +30,7 @@ export interface FuseEvent {
   /** Unique discriminant for programmatic handling via `switch`. @see eventTypes */
   readonly key: string;
   /** When defined, the event participates in logging at this severity level. */
-  readonly level?: LogLevel | undefined;
+  readonly level?: EventSeverity | undefined;
   /** Returns the human-readable log string used by the logger. Only called when {@link level} is defined. */
   toString(): string;
 }
@@ -48,6 +48,28 @@ export type FusePackageEvent = FuseEvent & { readonly pkg: FusedPackage };
 /** Event whose {@link FuseEvent.level level} is `"debug"`. */
 export type FuseDebugEvent = FusePackageEvent & { readonly level: "debug" };
 
+/**
+ * Abstract base class for package-scoped events.
+ * Provides the shared {@link packageName} accessor and `owner`/`pkg` fields
+ * so concrete event classes only need to declare their own data properties.
+ */
+abstract class BaseFusePackageEvent implements FusePackageEvent {
+  public abstract readonly level: EventSeverity;
+  public abstract readonly key: string;
+
+  public constructor(
+    public readonly owner: ViteFuse,
+    public readonly pkg: FusedPackage
+  ) {}
+
+  /** Convenience accessor — shorthand for `this.pkg.name`. */
+  public get packageName(): string {
+    return this.pkg.name;
+  }
+
+  public abstract toString(): string;
+}
+
 /** Emitted when the disk cache is cleared. */
 class CacheClearedEvent implements FuseEvent {
   public readonly pkg?: undefined;
@@ -63,20 +85,19 @@ class CacheClearedEvent implements FuseEvent {
 }
 
 /** Emitted when a bundle is loaded — either from cache or after a fresh build. */
-class BundleLoadedEvent implements FusePackageEvent {
+class BundleLoadedEvent extends BaseFusePackageEvent {
   public readonly level = "info" as const;
   public readonly key = "bundle-loaded" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly fromCache: boolean,
     public readonly buildTimeMs: number = 0,
     public readonly moduleCount: number = 0,
     public readonly bundleSize: number = 0,
     public readonly watching: boolean = false
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     const verb = this.fromCache ? "Loaded" : "Built";
@@ -87,16 +108,15 @@ class BundleLoadedEvent implements FusePackageEvent {
 }
 
 /** Emitted when a package build fails. */
-class BuildFailedEvent implements FusePackageEvent {
+class BuildFailedEvent extends BaseFusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "build-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly error: Error
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Build failed for ${this.pkg.name}: ${this.error.message}`;
@@ -104,16 +124,9 @@ class BuildFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when a package cannot be resolved via `require.resolve`. */
-class ResolveFailedEvent implements FusePackageEvent {
+class ResolveFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "resolve-failed" as const;
-  public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
-  }
   public toString(): string {
     return `Could not resolve "${this.pkg.name}". Provide an explicit "entryPoint". Skipping.`;
   }
@@ -134,32 +147,24 @@ class DuplicateSpecifierEvent implements FuseEvent {
 }
 
 /** Emitted when a watched package finishes an incremental rebuild. */
-class WatchRebuildEvent implements FusePackageEvent {
+class WatchRebuildEvent extends BaseFusePackageEvent {
   public readonly level = "info" as const;
   public readonly key = "watch-rebuild" as const;
-  public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
-  }
   public toString(): string {
     return `Rebuilt ${this.pkg.name}`;
   }
 }
 
 /** Emitted when a watch-mode rebuild fails. */
-class WatchRebuildFailedEvent implements FusePackageEvent {
+class WatchRebuildFailedEvent extends BaseFusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "watch-rebuild-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly error: Error
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Watch rebuild failed for ${this.pkg.name}: ${this.error.message}`;
@@ -167,17 +172,16 @@ class WatchRebuildFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when a user-provided callback (onBuildError, etc.) throws. */
-class CallbackErrorEvent implements FusePackageEvent {
+class CallbackErrorEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "callback-error" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly callbackName: string,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `${this.callbackName} callback threw for ${this.pkg.name}: ${errorMessage(this.error)}`;
@@ -185,52 +189,32 @@ class CallbackErrorEvent implements FusePackageEvent {
 }
 
 /** Emitted when subpath export discovery fails for a package. */
-class SubpathDiscoveryFailedEvent implements FusePackageEvent {
+class SubpathDiscoveryFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "subpath-discovery-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Subpath export discovery failed for ${this.pkg.name}: ${errorMessage(this.error)}. Subpath bundling disabled for this package.`;
   }
 }
 
-/** Emitted when a package.json file cannot be parsed. */
-class PackageJsonParseFailedEvent implements FusePackageEvent {
-  public readonly level = "warn" as const;
-  public readonly key = "package-json-parse-failed" as const;
-  public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
-    public readonly filePath: string,
-    public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
-  }
-  public toString(): string {
-    return `Failed to parse ${this.filePath} for ${this.pkg.name}: ${errorMessage(this.error)}. Using main entry only.`;
-  }
-}
-
 /** Emitted (at debug level) when an import is resolved to a bundle or virtual proxy. */
-class DebugResolveEvent implements FusePackageEvent {
+class DebugResolveEvent extends BaseFusePackageEvent {
   public readonly level = "debug" as const;
   public readonly key = "debug-resolve" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly source: string,
     public readonly resolved: string
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `resolve ${this.source} → ${this.resolved}`;
@@ -238,17 +222,16 @@ class DebugResolveEvent implements FusePackageEvent {
 }
 
 /** Emitted (at debug level) when a bundle or virtual proxy module is loaded. */
-class DebugLoadEvent implements FusePackageEvent {
+class DebugLoadEvent extends BaseFusePackageEvent {
   public readonly level = "debug" as const;
   public readonly key = "debug-load" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly id: string,
     public readonly type: "bundle" | "proxy"
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `load ${this.type}: ${this.id}`;
@@ -256,18 +239,17 @@ class DebugLoadEvent implements FusePackageEvent {
 }
 
 /** Emitted (at error level) when multiple entry points export the same name. */
-class ConflictingExportEvent implements FusePackageEvent {
+class ConflictingExportEvent extends BaseFusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "conflicting-export" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly exportName: string,
     public readonly source1: string,
     public readonly source2: string
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Conflicting export "${this.exportName}" in ${this.pkg.name}: defined in both "${this.source1}" and "${this.source2}". The first definition wins.`;
@@ -275,16 +257,15 @@ class ConflictingExportEvent implements FusePackageEvent {
 }
 
 /** Emitted when a cache input file cannot be stat'd. */
-class CacheStatFailedEvent implements FusePackageEvent {
+class CacheStatFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-stat-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly filePath: string
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Could not stat input file ${this.filePath} for ${this.pkg.name}, not writing cache metadata`;
@@ -292,17 +273,16 @@ class CacheStatFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when cache metadata cannot be written to disk. */
-class CacheWriteFailedEvent implements FusePackageEvent {
+class CacheWriteFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-write-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly filePath: string,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Failed to write cache metadata for ${this.pkg.name} to ${this.filePath}: ${errorMessage(this.error)}`;
@@ -310,16 +290,15 @@ class CacheWriteFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when cached subpath metadata cannot be loaded. */
-class CacheLoadFailedEvent implements FusePackageEvent {
+class CacheLoadFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-load-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Failed to load cached subpath metadata for ${this.pkg.name}: ${errorMessage(this.error)}`;
@@ -327,17 +306,16 @@ class CacheLoadFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when a package.json exports field entry cannot be parsed. */
-class ExportsFieldParseFailedEvent implements FusePackageEvent {
+class ExportsFieldParseFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "exports-field-parse-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly entryKey: string,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Failed to parse exports field entry "${this.entryKey}" for ${this.pkg.name}: ${errorMessage(this.error)}`;
@@ -345,17 +323,16 @@ class ExportsFieldParseFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when a subpath module's exports cannot be preloaded during the build. */
-class SubpathPreloadFailedEvent implements FusePackageEvent {
+class SubpathPreloadFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "subpath-preload-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly specifier: string,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Failed to preload exports for subpath ${this.specifier}: ${errorMessage(this.error)}. Using namespace destructuring fallback.`;
@@ -363,17 +340,16 @@ class SubpathPreloadFailedEvent implements FusePackageEvent {
 }
 
 /** Emitted when export metadata cannot be collected for a module. */
-class ExportMetadataFailedEvent implements FusePackageEvent {
+class ExportMetadataFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "export-metadata-failed" as const;
   public constructor(
-    public readonly owner: ViteFuse,
-    public readonly pkg: FusedPackage,
+    owner: ViteFuse,
+    pkg: FusedPackage,
     public readonly moduleId: string,
     public readonly error: unknown
-  ) {}
-  public get packageName(): string {
-    return this.pkg.name;
+  ) {
+    super(owner, pkg);
   }
   public toString(): string {
     return `Failed to collect export metadata for module ${this.moduleId}: ${errorMessage(this.error)}`;
@@ -400,7 +376,6 @@ export const eventTypes = {
   WatchRebuildFailedEvent,
   CallbackErrorEvent,
   SubpathDiscoveryFailedEvent,
-  PackageJsonParseFailedEvent,
   ConflictingExportEvent,
   CacheStatFailedEvent,
   CacheWriteFailedEvent,

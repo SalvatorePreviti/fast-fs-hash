@@ -206,6 +206,9 @@ export async function readFuseFile(
     }
     const { metaLen, payloadLen, codeLen, mapLen } = header;
     // payloadLen: −2 = no payload, −1 = uncompressed (raw), ≥ 0 = gzip length.
+    if (payloadLen < -2) {
+      throw new Error(`Invalid .fuse payload length (${payloadLen}): ${filePath}`);
+    }
     const payloadBytesOnDisk = payloadLen === -2 ? 0 : payloadLen < 0 ? codeLen + mapLen : payloadLen;
     const expectedSize = FUSE_HEADER_SIZE + metaLen + payloadBytesOnDisk;
     if (fileSize < expectedSize) {

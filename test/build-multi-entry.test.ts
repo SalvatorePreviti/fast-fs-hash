@@ -2,9 +2,26 @@ import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { eventTypes, FuseEvent } from "../packages/vite-plugin-fuse/src/index";
-import { assertDefined, createPlugin, fileExists, SIMPLE_PKG_DIR, simplePkg, TEST_ROOT, TMP_DIR } from "./helpers";
+import {
+  assertDefined,
+  BUNDLERS,
+  createPlugin as baseCreatePlugin,
+  fileExists,
+  getCacheFile,
+  getCode,
+  SIMPLE_PKG_DIR,
+  simplePkg,
+  TEST_ROOT,
+  TMP_DIR,
+} from "./helpers";
 
-const CACHE_DIR = path.join(TMP_DIR, "multi-entry");
+describe.each(BUNDLERS)("build-multi-entry [bundler=%s]", (bundler) => {
+
+const CACHE_DIR = path.join(TMP_DIR, "multi-entry", bundler);
+
+function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
+  return baseCreatePlugin({ outDir: CACHE_DIR, bundler, ...opts });
+}
 
 describe("Multiple entry points", () => {
   beforeAll(() => {
@@ -33,12 +50,12 @@ describe("Multiple entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("multi-entry"));
+    const resolved = assertDefined(await plugin.resolveImport("multi-entry")) as string;
     expect(typeof resolved).toBe("string");
 
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     // Exports from math.mts
     expect(content).toContain("add");
     expect(content).toContain("multiply");
@@ -61,12 +78,12 @@ describe("Multiple entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("single-array"));
+    const resolved = assertDefined(await plugin.resolveImport("single-array")) as string;
     expect(typeof resolved).toBe("string");
 
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     expect(content).toContain("add");
     expect(content).toContain("multiply");
   }, 30_000);
@@ -86,7 +103,7 @@ describe("Multiple entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg).toBeDefined();
     expect(pkg.entryPoint).toBe(mathEntry);
     expect(pkg.entryPoints).toEqual([mathEntry, utilsEntry]);
@@ -108,9 +125,9 @@ describe("Multiple entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("triple-entry"));
+    assertDefined(await plugin.resolveImport("triple-entry")) as string;
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     // From math.mts
     expect(content).toContain("add");
     // From utils.mjs
@@ -140,9 +157,9 @@ describe("Multiple entry points", () => {
     });
 
     // Override logger.log to capture and suppress conflict messages
-    const origLog = plugin.instance.logger.log.bind(plugin.instance.logger);
-    plugin.instance.logger.logLevel = "error";
-    plugin.instance.logger.log = (msg: FuseEvent) => {
+    const origLog = plugin.logger.log.bind(plugin.logger);
+    plugin.logger.logLevel = "error";
+    plugin.logger.log = (msg: FuseEvent) => {
       if (msg.key === "conflicting-export") {
         conflictMessages.push(msg as unknown as ConflictingExportEvent);
         return; // suppress stderr output
@@ -180,14 +197,14 @@ describe("Multiple entry points", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const main = assertDefined(await plugin.resolveImport("multi-sub"));
+    const main = assertDefined(await plugin.resolveImport("multi-sub")) as string;
     expect(main).toBe("\0vite-fuse:multi-sub");
 
     // Unknown subpaths fall back to main virtual proxy
     const sub = await plugin.resolveImport("multi-sub/something");
     expect(sub).toBe(main);
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     expect(content).toContain("add");
     expect(content).toContain("capitalize");
   }, 30_000);
@@ -205,7 +222,7 @@ describe("subpathsPackageExports option", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg).toBeDefined();
     expect(pkg.subpathInfo).not.toBeNull();
     // Only the main entry subpath
@@ -236,7 +253,7 @@ describe("subpathsPackageExports option", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg).toBeDefined();
     expect(pkg.subpathInfo).not.toBeNull();
     // Should have discovered multiple subpaths from package.json exports
@@ -259,7 +276,7 @@ describe("subpathsPackageExports option", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg).toBeDefined();
     expect(pkg.subpathInfo).not.toBeNull();
 
@@ -286,7 +303,7 @@ describe("subpathsPackageExports option", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg).toBeDefined();
     // No subpath info when subpaths is false
     expect(pkg.subpathInfo).toBeNull();
@@ -306,10 +323,12 @@ describe("subpathsPackageExports option", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg).toBeDefined();
     expect(pkg.subpathInfo).not.toBeNull();
     // Only main entry proxy — exports field not read
     expect(pkg.subpathInfo?.subpaths.length).toBe(1);
   });
 });
+
+}); // describe.each(BUNDLERS)

@@ -37,14 +37,31 @@ import {
   getBasename as esmMetaGetBasename,
   getDirname as esmMetaGetDirname,
   getFilename as esmMetaGetFilename,
+  getImportMetaDirname as esmMetaGetImportMetaDirname,
+  getImportMetaFilename as esmMetaGetImportMetaFilename,
+  getImportMetaObject as esmMetaGetImportMetaObject,
+  getImportMetaResolve as esmMetaGetImportMetaResolve,
   getMetaUrl as esmMetaGetMetaUrl,
   getSubDirname as esmMetaGetSubDirname,
   getSubFilename as esmMetaGetSubFilename,
+  getSubImportMetaDirname as esmMetaGetSubImportMetaDirname,
+  getSubImportMetaFilename as esmMetaGetSubImportMetaFilename,
   getSubMetaUrl as esmMetaGetSubMetaUrl,
   resolveFromSub as esmMetaResolveFromSub,
+  throwSubTestError as esmMetaThrowSubTestError,
+  throwTestError as esmMetaThrowTestError,
 } from "esm-meta-pkg";
 import * as simplePkg from "simple-pkg";
 import { add as esmAdd, greet as esmGreet, multiply as esmMultiply, renamedSecret } from "simple-pkg";
+import type { DistanceResult, Point } from "ts-pkg";
+import {
+  getTsDirname,
+  getTsFilename,
+  throwTsError,
+  createPoint as tsCreatePoint,
+  distance as tsDistance,
+  throwSubGeometryError as tsThrowSubGeometryError,
+} from "ts-pkg";
 import { describe, expect, it } from "vitest";
 
 describe("happy-dom: plugin-bundled simple-pkg", () => {
@@ -175,6 +192,9 @@ describe("happy-dom: cjs-pkg-a (CJS with platform: node)", () => {
     expect(caught?.message).toBe("happy-dom stack test");
     expect(caught?.stack).toBeDefined();
     expect(caught?.stack).toContain("happy-dom stack test");
+    // Source-map: stack trace should reference the original CJS source file
+    // with the correct line number, not a bundled output path.
+    expect(caught?.stack).toMatch(/cjs-pkg-a[\\/]index\.cjs:11/);
   });
 
   it("subfolder __dirname/__filename are correct after bundling", () => {
@@ -275,5 +295,143 @@ describe("happy-dom: esm-meta-pkg (ESM with import.meta.url in subfolder)", () =
   it("resolveFromSub resolves relative to the subfolder", () => {
     const subDir = esmMetaGetSubDirname();
     expect(esmMetaResolveFromSub("test.txt")).toBe(path.join(subDir, "test.txt"));
+  });
+
+  // ── import.meta.dirname / import.meta.filename ──────────────────────
+
+  it("root import.meta.dirname matches getDirname()", () => {
+    const dir = esmMetaGetImportMetaDirname();
+    expect(dir).toMatch(/esm-meta-pkg$/);
+    expect(dir).toBe(esmMetaGetDirname());
+  });
+
+  it("root import.meta.filename matches getFilename()", () => {
+    const file = esmMetaGetImportMetaFilename();
+    expect(file).toMatch(/esm-meta-pkg[/\\]index\.mjs$/);
+    expect(file).toBe(esmMetaGetFilename());
+  });
+
+  it("subfolder import.meta.dirname matches getSubDirname()", () => {
+    const subDir = esmMetaGetSubImportMetaDirname();
+    expect(subDir).toBe(esmMetaGetSubDirname());
+    expect(subDir).toContain("esm-meta-pkg/lib");
+  });
+
+  it("subfolder import.meta.filename matches getSubFilename()", () => {
+    const subFile = esmMetaGetSubImportMetaFilename();
+    expect(subFile).toBe(esmMetaGetSubFilename());
+    expect(subFile).toMatch(/sub-helper\.mjs$/);
+  });
+
+  // ── import.meta.resolve ─────────────────────────────────────────────
+
+  it("import.meta.resolve returns a file: URL relative to the module", () => {
+    const resolved = esmMetaGetImportMetaResolve("./foo.txt");
+    expect(resolved).toMatch(/^file:\/\//);
+    expect(resolved).toContain("esm-meta-pkg/foo.txt");
+  });
+
+  // ── standalone import.meta object ───────────────────────────────────
+
+  it("import.meta object has url, dirname, filename properties", () => {
+    const meta = esmMetaGetImportMetaObject();
+    expect(meta).toBeDefined();
+    expect(typeof meta).toBe("object");
+    expect(meta.url).toBe(esmMetaGetMetaUrl());
+    expect(meta.dirname).toBe(esmMetaGetImportMetaDirname());
+    expect(meta.filename).toBe(esmMetaGetImportMetaFilename());
+  });
+
+  it("import.meta object is the same reference on repeat calls (cached)", () => {
+    const meta1 = esmMetaGetImportMetaObject();
+    const meta2 = esmMetaGetImportMetaObject();
+    expect(meta1).toBe(meta2);
+  });
+
+  // ── source-map / stack-trace verification ─────────────────────────────
+
+  it("root throwTestError stack trace maps to original index.mjs source", () => {
+    let caught: Error | undefined;
+    try {
+      esmMetaThrowTestError("happydom esm stack test");
+    } catch (e) {
+      caught = e as Error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("happydom esm stack test");
+    expect(caught?.stack).toBeDefined();
+    // Source-map must point back to the original ESM source file with correct line.
+    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]index\.mjs:46/);
+  });
+
+  it("subfolder throwSubTestError stack trace maps to original sub-helper.mjs source", () => {
+    let caught: Error | undefined;
+    try {
+      esmMetaThrowSubTestError("happydom sub stack test");
+    } catch (e) {
+      caught = e as Error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("happydom sub stack test");
+    expect(caught?.stack).toBeDefined();
+    // Source-map must point back to the original subfolder source file with correct line.
+    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]lib[\\/]sub-helper\.mjs:37/);
+  });
+});
+
+// ── TypeScript package with interfaces and generics ─────────────────────────
+
+describe("happy-dom: ts-pkg (TypeScript with interfaces, generics, import.meta)", () => {
+  it("createPoint returns a Point", () => {
+    const p: Point = tsCreatePoint(3, 4);
+    expect(p.x).toBe(3);
+    expect(p.y).toBe(4);
+  });
+
+  it("distance returns a DistanceResult with correct value", () => {
+    const a = tsCreatePoint(0, 0);
+    const b = tsCreatePoint(3, 4);
+    const result: DistanceResult = tsDistance(a, b);
+    expect(result.from).toBe(a);
+    expect(result.to).toBe(b);
+    expect(result.distance).toBeCloseTo(5, 10);
+  });
+
+  it("import.meta.dirname points to ts-pkg/src", () => {
+    const dir = getTsDirname();
+    expect(dir).toMatch(/ts-pkg[/\\]src$/);
+  });
+
+  it("import.meta.filename points to ts-pkg/src/index.ts", () => {
+    const file = getTsFilename();
+    expect(file).toMatch(/ts-pkg[/\\]src[/\\]index\.ts$/);
+  });
+
+  it("throwTsError stack trace maps to original index.ts:20", () => {
+    let caught: Error | undefined;
+    try {
+      throwTsError("happydom ts stack test");
+    } catch (e) {
+      caught = e as Error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("happydom ts stack test");
+    expect(caught?.stack).toBeDefined();
+    // Source-map must point back to the original TypeScript source with correct line.
+    expect(caught?.stack).toMatch(/ts-pkg[\\/]src[\\/]index\.ts:22/);
+  });
+
+  it("throwSubGeometryError stack trace maps to original geometry.ts:17", () => {
+    let caught: Error | undefined;
+    try {
+      tsThrowSubGeometryError("happydom geometry stack test");
+    } catch (e) {
+      caught = e as Error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("happydom geometry stack test");
+    expect(caught?.stack).toBeDefined();
+    // Source-map must point back to the original TypeScript subfolder source with correct line.
+    expect(caught?.stack).toMatch(/ts-pkg[\\/]src[\\/]lib[\\/]geometry\.ts:24/);
   });
 });

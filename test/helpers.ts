@@ -2,13 +2,25 @@
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
+import type { InlineConfig, ResolvedConfig, UserConfig } from "vite";
 import { resolveConfig } from "vite";
 import { expect } from "vitest";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
-import type { FusePackageConfig, ViteFuseOptions } from "../packages/vite-plugin-fuse/src/types";
+import type { FuseBundler, FusePackageConfig, ViteFuseOptions } from "../packages/vite-plugin-fuse/src/types";
 
 export const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures");
+
+/**
+ * All supported bundler engines, for use with `describe.each`.
+ *
+ * @example
+ * ```ts
+ * describe.each(BUNDLERS)("My tests [bundler=%s]", (bundler) => {
+ *   // tests using `bundler` in createPlugin options
+ * });
+ * ```
+ */
+export const BUNDLERS: readonly FuseBundler[] = ["vite", "esbuild", "rolldown"] as const;
 
 /** Temporary directory for test build output and caches. Gitignored. */
 export const TMP_DIR = path.join(path.resolve(import.meta.dirname), "tmp");
@@ -32,7 +44,7 @@ export function fileExists(filePath: string | null | undefined): boolean {
   return filePath != null && existsSync(filePath);
 }
 
-/** Creates a minimal package config with an entry point. Subpaths are disabled by default. */
+/** Creates a minimal package config with an entry point. Subpaths are disabled for test isolation. */
 export function pkg(name: string, entryPoint?: string): FusePackageConfig {
   return { name, subpaths: false, entryPoint: entryPoint ?? `./${name}.js` };
 }
@@ -71,38 +83,8 @@ export async function resolveViteConfig(
   return resolveConfig({ root, configFile: false, logLevel: "silent", ...overrides }, command);
 }
 
-/**
- * A test wrapper around ViteFuse that exposes both the class instance
- * (with directly-callable public methods) and the thin Vite plugin adapter.
- */
-export interface TestPlugin {
-  readonly instance: ViteFuse;
-  readonly vitePlugin: Plugin;
-  readonly name: string;
-  readonly enforce: string;
-  init(rootOrConfig?: string | ResolvedConfig): void;
-  applyUserConfig(config: UserConfig): void;
-  attachServer(srv: ViteDevServer | unknown): void;
-  resolveImport(source: string, importer?: string): string | null | Promise<string | null>;
-  loadBundle(
-    id: string
-  ):
-    | { code: string; map?: Rollup.SourceMapInput | undefined }
-    | null
-    | Promise<{ code: string; map?: Rollup.SourceMapInput | undefined } | null>;
-  dispose(): void;
-  /** Returns the outFile path for the first package (convenience for tests). */
-  getOutFile(packageName?: string): string;
-  /** Returns the moduleId for the first package (convenience for tests). */
-  getModuleId(packageName?: string): string;
-  /** Returns the .fuse cache file path for a package, or `null` when caching is disabled. */
-  getCacheFile(packageName?: string): string | null;
-  /** Returns the bundle code from memory for a package. */
-  getCode(packageName?: string): string;
-}
-
-/** Creates a ViteFuse instance and returns a test-friendly wrapper. */
-export function createPlugin(opts: ViteFuseOptions): TestPlugin {
+/** Creates a ViteFuse instance pre-configured for tests (silent logger, CI=false). */
+export function createPlugin(opts: ViteFuseOptions): ViteFuse {
   // Auto-derive cacheInvalidationGlobs from absolute entry points when not explicitly set.
   if (!opts.cacheInvalidationGlobs && opts.packages) {
     const globs: string[] = [];
@@ -122,44 +104,45 @@ export function createPlugin(opts: ViteFuseOptions): TestPlugin {
   const instance = new ViteFuse(opts);
   instance.logger.logLevel = "silent";
   instance.CI = false;
-  const vitePlugin = instance.plugin;
+  return instance;
+}
 
-  /** O(1) package lookup via specifierMap, falls back to first package. */
-  const findPkg = (packageName?: string) => {
-    if (packageName) {
-      const p = instance.specifierMap.get(packageName);
-      if (!p) {
-        throw new Error(`Package "${packageName}" not found`);
-      }
-      return p;
-    }
-    const pkgs = instance.packages;
-    if (pkgs.length === 0) {
-      throw new Error("No packages resolved");
-    }
-    return pkgs[0];
-  };
+// ── Test convenience helpers ─────────────────────────────────────────
 
-  return {
-    instance,
-    vitePlugin,
-    get name() {
-      return vitePlugin.name;
-    },
-    get enforce() {
-      return vitePlugin.enforce ?? "pre";
-    },
-    applyUserConfig: (config) => instance.applyUserConfig(config),
-    init: (rootOrConfig?) => instance.init(rootOrConfig),
-    attachServer: (srv) => instance.attachServer(srv as ViteDevServer),
-    resolveImport: (source) => instance.resolveImport(source),
-    loadBundle: (id) => instance.loadBundle(id),
-    dispose: () => instance.dispose(),
-    getOutFile: (packageName?) => findPkg(packageName).outFile,
-    getModuleId: (packageName?) => findPkg(packageName).moduleId,
-    getCacheFile: (packageName?) => findPkg(packageName).cacheFile,
-    getCode: (packageName?) => findPkg(packageName).bundleResult?.loadResult?.code ?? "",
-  };
+/** O(1) package lookup via specifierMap, falls back to first package. */
+export function findPkg(plugin: ViteFuse, packageName?: string) {
+  if (packageName) {
+    const p = plugin.specifierMap.get(packageName);
+    if (!p) {
+      throw new Error(`Package "${packageName}" not found`);
+    }
+    return p;
+  }
+  const pkgs = plugin.packages;
+  if (pkgs.length === 0) {
+    throw new Error("No packages resolved");
+  }
+  return pkgs[0];
+}
+
+/** Returns the outFile path for a package (defaults to first). */
+export function getOutFile(plugin: ViteFuse, packageName?: string): string {
+  return findPkg(plugin, packageName).outFile;
+}
+
+/** Returns the moduleId for a package (defaults to first). */
+export function getModuleId(plugin: ViteFuse, packageName?: string): string {
+  return findPkg(plugin, packageName).moduleId;
+}
+
+/** Returns the .fuse cache file path, or `null` when caching is disabled. */
+export function getCacheFile(plugin: ViteFuse, packageName?: string): string | null {
+  return findPkg(plugin, packageName).cacheFile;
+}
+
+/** Returns the bundle code from memory for a package. */
+export function getCode(plugin: ViteFuse, packageName?: string): string {
+  return findPkg(plugin, packageName).bundleResult?.loadResult?.code ?? "";
 }
 
 /** Creates a UserConfig with an alias list (avoids `as any` in tests). */

@@ -74,8 +74,8 @@ export function validatePackageConfigs(configs: FusePackageConfig[]): void {
       throw new Error(`${LOG_PREFIX} Duplicate package name "${pkg.name}".`);
     }
     seenNames.add(pkg.name);
-    if (typeof pkg.subpaths !== "boolean" && !Array.isArray(pkg.subpaths)) {
-      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "subpaths" must be a boolean or string[].`);
+    if (pkg.subpaths !== undefined && typeof pkg.subpaths !== "boolean" && !Array.isArray(pkg.subpaths)) {
+      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "subpaths" must be a boolean, string[], or omitted.`);
     }
     if (pkg.entryPoint !== undefined && typeof pkg.entryPoint !== "string" && !Array.isArray(pkg.entryPoint)) {
       throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "entryPoint" must be a string, string[], or omitted.`);
@@ -99,14 +99,18 @@ export function validatePackageConfigs(configs: FusePackageConfig[]): void {
 
 /**
  * Builds the set of import specifiers managed by the plugin.
- * Uses {@link FusePackageConfig.aliases | aliases} when specified,
+ * Uses per-package {@link FusePackageConfig.aliases | aliases} when specified,
+ * falling back to global {@link FuseSharedOptions.aliases | aliases},
  * otherwise the package {@link FusePackageConfig.name | name}.
  */
-export function buildManagedSpecifierSet(configs: readonly FusePackageConfig[]): ReadonlySet<string> {
+export function buildManagedSpecifierSet(
+  configs: readonly FusePackageConfig[],
+  globalAliases?: readonly string[]
+): ReadonlySet<string> {
   const managed = new Set<string>();
   for (let i = 0, len = configs.length; i < len; ++i) {
     const cfg = configs[i];
-    const aliases = cfg.aliases;
+    const aliases = cfg.aliases ?? globalAliases;
     if (aliases?.length) {
       for (let j = 0, alen = aliases.length; j < alen; ++j) {
         managed.add(aliases[j]);

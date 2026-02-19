@@ -8,9 +8,8 @@ import type { ViteFuse } from "../core/ViteFuse";
 import { eventTypes } from "../events";
 import type { BuildPackageOptions } from "../types";
 import { computeGlobContentHash } from "../utils/glob-hash";
-import { encodeMtime } from "../utils/serialize";
 import type { CacheInputFile, CacheSubpathEntry, FuseCacheMetadata } from "./cache-helpers";
-import { validateInputFiles } from "./cache-helpers";
+import { encodeMtime, validateInputFiles } from "./cache-helpers";
 import type { FuseFileContents } from "./fuse-format";
 import { readFuseFile, writeFuseFile } from "./fuse-format";
 
@@ -126,7 +125,7 @@ export class FuseCache {
     try {
       // When writeOutFiles is enabled, code lives on disk — write a
       // metadata-only .fuse file with the payloadExternal flag set.
-      const payloadExternal = this.owner.writeOutFiles;
+      const payloadExternal = pkg.config.writeOutFiles ?? this.owner.options.writeOutFiles ?? false;
       const compressionLevel = pkg.config.cacheCompressionLevel ?? this.owner.options.cacheCompressionLevel;
       await writeFuseFile(
         cachePath,
@@ -265,11 +264,17 @@ export class FuseCache {
       this._invalidationGlobsHash = "";
       return "";
     }
-    const promise = computeGlobContentHash(this.owner.root, globs).then((hash) => {
-      this._invalidationGlobsHash = hash;
-      this._invalidationGlobsPromise = null;
-      return hash;
-    });
+    const promise = computeGlobContentHash(this.owner.root, globs)
+      .then((hash) => {
+        this._invalidationGlobsHash = hash;
+        this._invalidationGlobsPromise = null;
+        return hash;
+      })
+      .catch(() => {
+        this._invalidationGlobsHash = "";
+        this._invalidationGlobsPromise = null;
+        return "";
+      });
     this._invalidationGlobsPromise = promise;
     return promise;
   }

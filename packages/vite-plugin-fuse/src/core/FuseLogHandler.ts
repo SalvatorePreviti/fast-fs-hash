@@ -4,7 +4,7 @@ import type { FuseEvent } from "../events";
 export const LOG_PREFIX = "[fuse]";
 
 /**
- * Log level setting: includes {@link LogLevel} values plus `"debug"` and `"silent"`.
+ * Log level setting: includes {@link EventSeverity} values plus `"debug"` and `"silent"`.
  *
  * The `"debug"` level emits extra diagnostics (e.g. module resolution and loading).
  * It is **never** auto-enabled — even when Vite is set to `"info"` or lower. Set

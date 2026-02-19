@@ -26,20 +26,6 @@ export function detectCI(): boolean {
 }
 
 /**
- * Returns `true` if the process with the given PID is alive.
- * Uses `process.kill(pid, 0)` which sends no signal but checks process existence.
- * @internal
- */
-export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Returns `true` if the cache should be forcefully cleared on this run.
  *
  * Checks:

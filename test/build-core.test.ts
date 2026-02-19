@@ -3,8 +3,13 @@ import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   assertDefined,
+  BUNDLERS,
   createPlugin as baseCreatePlugin,
   fileExists,
+  getCacheFile,
+  getCode,
+  getModuleId,
+  getOutFile,
   resolveViteConfig,
   SIMPLE_PKG_DIR,
   simplePkg,
@@ -12,10 +17,12 @@ import {
   TMP_DIR,
 } from "./helpers";
 
-const CACHE_DIR = path.join(TMP_DIR, "core");
+describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
+
+const CACHE_DIR = path.join(TMP_DIR, "core", bundler);
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, bundler, ...opts });
 }
 
 describe("Building packages", () => {
@@ -34,10 +41,10 @@ describe("Building packages", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = (pkg) => {
+    plugin.onBuildStart = (pkg) => {
       hookLog.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg) => {
+    plugin.onBuildEnd = (pkg) => {
       hookLog.push(`end:${pkg.name}`);
       buildPkg = {
         buildTime: pkg.buildTime,
@@ -48,16 +55,16 @@ describe("Building packages", () => {
     };
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
+    const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
     expect(typeof resolved).toBe("string");
     // Resolved is now a virtual proxy ID
     expect(resolved).toBe("\0vite-fuse:simple-pkg");
 
     // The outfile is the actual file on disk
-    const outfile = plugin.getOutFile();
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    const outfile = getOutFile(plugin);
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     expect(content).toContain("add");
     expect(content).toContain("greet");
 
@@ -76,10 +83,10 @@ describe("Building packages", () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
     // Sourcemap is now embedded in the .fuse binary cache file
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg.bundleResult?.loadResult?.map).toBeTruthy();
   }, 30_000);
 
@@ -138,8 +145,8 @@ describe("Build with viteOptions", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(plugin.getCode().length).toBeGreaterThan(0);
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    expect(getCode(plugin).length).toBeGreaterThan(0);
   }, 30_000);
 
   it("per-package viteOptions (no sourcemap)", async () => {
@@ -148,8 +155,8 @@ describe("Build with viteOptions", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
   }, 30_000);
 });
 
@@ -166,24 +173,24 @@ describe("Multiple packages", () => {
         { name: "simple-math", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts"), subpaths: true },
       ],
     });
-    plugin.instance.onBuildStart = (pkg) => {
+    plugin.onBuildStart = (pkg) => {
       hookEvents.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg) => {
+    plugin.onBuildEnd = (pkg) => {
       hookEvents.push(`end:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
 
-    const pkg1 = assertDefined(await plugin.resolveImport("simple-pkg"));
-    const pkg2 = assertDefined(await plugin.resolveImport("simple-math"));
+    const pkg1 = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    const pkg2 = assertDefined(await plugin.resolveImport("simple-math")) as string;
     // Both resolve to virtual proxy IDs
     expect(pkg1).toBe("\0vite-fuse:simple-pkg");
     expect(pkg2).toBe("\0vite-fuse:simple-math");
     expect(pkg1).not.toBe(pkg2);
 
     // Cache files exist on disk
-    expect(fileExists(plugin.getCacheFile("simple-pkg"))).toBe(true);
-    expect(fileExists(plugin.getCacheFile("simple-math"))).toBe(true);
+    expect(fileExists(getCacheFile(plugin, "simple-pkg"))).toBe(true);
+    expect(fileExists(getCacheFile(plugin, "simple-math"))).toBe(true);
 
     expect(hookEvents).toContain("start:simple-pkg");
     expect(hookEvents).toContain("end:simple-pkg");
@@ -204,8 +211,8 @@ describe("Aliases", () => {
     plugin.init(TEST_ROOT);
 
     expect(await plugin.resolveImport("simple-pkg")).toBeNull();
-    const alias1 = assertDefined(await plugin.resolveImport("my-alias"));
-    const alias2 = assertDefined(await plugin.resolveImport("another-alias"));
+    const alias1 = assertDefined(await plugin.resolveImport("my-alias")) as string;
+    const alias2 = assertDefined(await plugin.resolveImport("another-alias")) as string;
     expect(alias1).toBe(alias2);
     expect(alias1).toBe("\0vite-fuse:simple-pkg");
   }, 30_000);
@@ -221,14 +228,14 @@ describe("Config inheritance", () => {
     const plugin1 = createPlugin({ packages: [simplePkg()] });
     plugin1.init(await resolveViteConfig(TEST_ROOT, "build", { mode: "production" }));
     assertDefined(await plugin1.resolveImport("simple-pkg"));
-    expect(fileExists(plugin1.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin1))).toBe(true);
 
     // Custom resolve conditions
     rmSync(CACHE_DIR, { recursive: true, force: true });
     const plugin2 = createPlugin({ packages: [simplePkg()] });
     plugin2.init(await resolveViteConfig(TEST_ROOT, "build", { resolve: { conditions: ["node", "import"] } }));
     assertDefined(await plugin2.resolveImport("simple-pkg"));
-    expect(fileExists(plugin2.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin2))).toBe(true);
   }, 30_000);
 });
 
@@ -249,19 +256,19 @@ describe("cache: false (in-memory builds)", () => {
     });
     plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg"));
+    const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
     expect(typeof resolved).toBe("string");
 
     // Outfile path is still computed (used as module ID) but no file should exist on disk
-    const outfile = plugin.getOutFile();
+    const outfile = getOutFile(plugin);
     expect(existsSync(outfile)).toBe(false);
-    expect(plugin.getCacheFile()).toBeNull();
+    expect(getCacheFile(plugin)).toBeNull();
 
     // The default cache dir should not have been created either
     expect(existsSync(CACHE_DIR)).toBe(false);
 
     // Bundle result should be available in memory
-    const pkg = plugin.instance.packages[0];
+    const pkg = plugin.packages[0];
     expect(pkg.bundleResult).not.toBeNull();
     expect(pkg.bundleResult?.loadResult?.code).toContain("add");
     expect(pkg.bundleResult?.loadResult?.code).toContain("greet");
@@ -270,7 +277,7 @@ describe("cache: false (in-memory builds)", () => {
     expect(pkg.buildTime).toBeGreaterThan(0);
 
     // loadBundle should return the in-memory code
-    const loadResult = await plugin.loadBundle(plugin.getModuleId());
+    const loadResult = await plugin.loadBundle(getModuleId(plugin));
     expect(loadResult).not.toBeNull();
     expect(loadResult?.code).toContain("add");
   }, 30_000);
@@ -281,12 +288,12 @@ describe("cache: false (in-memory builds)", () => {
       packages: [simplePkg()],
       cache: false,
     });
-    plugin.instance.onBuildStart = (pkg) => {
+    plugin.onBuildStart = (pkg) => {
       buildStarts.push(pkg.name);
     };
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
     expect(buildStarts).toEqual(["simple-pkg"]);
 
     // Second instance with same config — should also build (no cache)
@@ -295,7 +302,7 @@ describe("cache: false (in-memory builds)", () => {
       cache: false,
     });
     const buildStarts2: string[] = [];
-    plugin2.instance.onBuildStart = (pkg) => {
+    plugin2.onBuildStart = (pkg) => {
       buildStarts2.push(pkg.name);
     };
     plugin2.init(TEST_ROOT);
@@ -304,8 +311,8 @@ describe("cache: false (in-memory builds)", () => {
     expect(buildStarts2).toEqual(["simple-pkg"]);
 
     // No files written by either
-    expect(existsSync(plugin.getOutFile())).toBe(false);
-    expect(existsSync(plugin2.getOutFile())).toBe(false);
+    expect(existsSync(getOutFile(plugin))).toBe(false);
+    expect(existsSync(getOutFile(plugin2))).toBe(false);
   }, 30_000);
 });
 
@@ -324,8 +331,8 @@ describe("Custom outDir", () => {
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    const cacheFile = assertDefined(plugin.getCacheFile());
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    const cacheFile = assertDefined(getCacheFile(plugin));
     expect(cacheFile).toContain("custom");
     expect(existsSync(cacheFile)).toBe(true);
     // Default cache should not exist
@@ -345,25 +352,25 @@ describe("Cache reuse", () => {
     const plugin1 = createPlugin({
       packages: [simplePkg()],
     });
-    plugin1.instance.onBuildStart = (pkg) => {
+    plugin1.onBuildStart = (pkg) => {
       buildStarts.push(`build1:${pkg.name}`);
     };
     plugin1.init(TEST_ROOT);
     assertDefined(await plugin1.resolveImport("simple-pkg"));
-    const outfile1 = plugin1.getOutFile();
-    expect(fileExists(plugin1.getCacheFile())).toBe(true);
+    const outfile1 = getOutFile(plugin1);
+    expect(fileExists(getCacheFile(plugin1))).toBe(true);
     expect(buildStarts).toEqual(["build1:simple-pkg"]);
 
     // Second build with same config — should skip (cache hit)
     const plugin2 = createPlugin({
       packages: [simplePkg()],
     });
-    plugin2.instance.onBuildStart = (pkg) => {
+    plugin2.onBuildStart = (pkg) => {
       buildStarts.push(`build2:${pkg.name}`);
     };
     plugin2.init(TEST_ROOT);
     assertDefined(await plugin2.resolveImport("simple-pkg"));
-    const outfile2 = plugin2.getOutFile();
+    const outfile2 = getOutFile(plugin2);
     expect(outfile2).toBe(outfile1);
 
     // onBuildStart should NOT have been called for the second build
@@ -377,7 +384,7 @@ describe("Cache reuse", () => {
     const plugin1 = createPlugin({
       packages: [simplePkg()],
     });
-    plugin1.instance.onBuildStart = (pkg) => {
+    plugin1.onBuildStart = (pkg) => {
       buildStarts.push(`build1:${pkg.name}`);
     };
     plugin1.init(TEST_ROOT);
@@ -387,7 +394,7 @@ describe("Cache reuse", () => {
     const plugin2 = createPlugin({
       packages: [{ ...simplePkg(), external: ["nonexistent-external"] }],
     });
-    plugin2.instance.onBuildStart = (pkg) => {
+    plugin2.onBuildStart = (pkg) => {
       buildStarts.push(`build2:${pkg.name}`);
     };
     plugin2.init(TEST_ROOT);
@@ -407,19 +414,19 @@ describe("Multi-instance build lock", () => {
     const builds: string[] = [];
 
     const plugin1 = createPlugin({ packages: [simplePkg()] });
-    plugin1.instance.onBuildStart = (pkg) => {
+    plugin1.onBuildStart = (pkg) => {
       builds.push(`build1:${pkg.name}`);
     };
     plugin1.init(TEST_ROOT);
 
     const plugin2 = createPlugin({ packages: [simplePkg()] });
-    plugin2.instance.onBuildStart = (pkg) => {
+    plugin2.onBuildStart = (pkg) => {
       builds.push(`build2:${pkg.name}`);
     };
     plugin2.init(TEST_ROOT);
 
     // Both instances point to the same outfile
-    expect(plugin1.getOutFile()).toBe(plugin2.getOutFile());
+    expect(getOutFile(plugin1)).toBe(getOutFile(plugin2));
 
     // Resolve concurrently — only one should actually build
     const [res1, res2] = await Promise.all([plugin1.resolveImport("simple-pkg"), plugin2.resolveImport("simple-pkg")]);
@@ -429,7 +436,7 @@ describe("Multi-instance build lock", () => {
 
     // Only one build should have started — the second instance gets a cache hit
     expect(builds).toHaveLength(1);
-    expect(fileExists(plugin1.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin1))).toBe(true);
 
     plugin1.dispose();
     plugin2.dispose();
@@ -441,7 +448,7 @@ describe("Multi-instance build lock", () => {
     const plugin1 = createPlugin({
       packages: [simplePkg()],
     });
-    plugin1.instance.onBuildStart = (pkg) => {
+    plugin1.onBuildStart = (pkg) => {
       builds.push(`build1:${pkg.name}`);
     };
     plugin1.init(TEST_ROOT);
@@ -449,13 +456,13 @@ describe("Multi-instance build lock", () => {
     const plugin2 = createPlugin({
       packages: [simplePkg({ external: ["nonexistent-external"] })],
     });
-    plugin2.instance.onBuildStart = (pkg) => {
+    plugin2.onBuildStart = (pkg) => {
       builds.push(`build2:${pkg.name}`);
     };
     plugin2.init(TEST_ROOT);
 
     // Same outfile but different configs
-    expect(plugin1.getOutFile()).toBe(plugin2.getOutFile());
+    expect(getOutFile(plugin1)).toBe(getOutFile(plugin2));
 
     // Resolve concurrently — both should build (config hash differs)
     const [res1, res2] = await Promise.all([plugin1.resolveImport("simple-pkg"), plugin2.resolveImport("simple-pkg")]);
@@ -481,7 +488,7 @@ describe("Multi-instance build lock", () => {
     // Second instance, same config — should get a cache hit immediately
     const builds: string[] = [];
     const plugin2 = createPlugin({ packages: [simplePkg()] });
-    plugin2.instance.onBuildStart = (pkg) => {
+    plugin2.onBuildStart = (pkg) => {
       builds.push(pkg.name);
     };
     plugin2.init(TEST_ROOT);
@@ -503,9 +510,9 @@ describe("platform option", () => {
       packages: [simplePkg({ platform: "node" })],
     });
     plugin.init(TEST_ROOT);
-    assertDefined(await plugin.resolveImport("simple-pkg"));
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
 
     // Node builtins should NOT be browser-externalized stubs
     expect(content).not.toContain("has been externalized for browser compatibility");
@@ -516,9 +523,9 @@ describe("platform option", () => {
       packages: [simplePkg()],
     });
     plugin.init(TEST_ROOT);
-    assertDefined(await plugin.resolveImport("simple-pkg"));
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     // Should still produce valid output
     expect(content.length).toBeGreaterThan(0);
   }, 30_000);
@@ -535,10 +542,10 @@ describe("Serve mode and server integration", () => {
     });
     plugin.init(await resolveViteConfig(TEST_ROOT, "serve"));
 
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
 
-    const content = plugin.getCode();
+    const content = getCode(plugin);
     expect(content).toContain("add");
     expect(() => plugin.dispose()).not.toThrow();
   }, 30_000);
@@ -559,3 +566,5 @@ describe("Serve mode and server integration", () => {
     expect(() => plugin.dispose()).not.toThrow();
   }, 30_000);
 });
+
+}); // describe.each(BUNDLERS)

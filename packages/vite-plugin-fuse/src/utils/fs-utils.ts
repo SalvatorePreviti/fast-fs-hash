@@ -6,21 +6,7 @@
 import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { isProcessAlive } from "./env";
-
-const KB = 1024;
-const MB = 1024 * 1024;
-
-/** Formats a byte count as a human-readable string (B, kB, or MB). */
-export function formatBytes(bytes: number): string {
-  if (bytes < KB) {
-    return `${bytes} B`;
-  }
-  if (bytes < MB) {
-    return `${(bytes / KB).toFixed(1)} kB`;
-  }
-  return `${(bytes / MB).toFixed(1)} MB`;
-}
+import process from "node:process";
 
 const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 
@@ -40,6 +26,16 @@ export function resolveDirectory(root: string, custom: string | undefined): stri
   }
   // Relative paths resolve from node_modules/.cache/
   return path.join(root, RELATIVE_CACHE_BASE, custom);
+}
+
+/** Returns `true` if the process with the given PID is alive. */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -4,18 +4,22 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FusePackageInfo } from "../packages/vite-plugin-fuse/src/types";
 import {
   assertDefined,
+  BUNDLERS,
   createPlugin as baseCreatePlugin,
   fileExists,
+  getCacheFile,
   SIMPLE_PKG_DIR,
   simplePkg,
   TEST_ROOT,
   TMP_DIR,
 } from "./helpers";
 
-const CACHE_DIR = path.join(TMP_DIR, "callbacks");
+describe.each(BUNDLERS)("build-callbacks [bundler=%s]", (bundler) => {
+
+const CACHE_DIR = path.join(TMP_DIR, "callbacks", bundler);
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
+  return baseCreatePlugin({ outDir: CACHE_DIR, bundler, ...opts });
 }
 
 describe("Callbacks and hooks", () => {
@@ -32,7 +36,7 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
+    plugin.onBuildStart = (pkg: FusePackageInfo) => {
       calls.push(`start:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
@@ -52,7 +56,7 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildEnd = (pkg) => {
+    plugin.onBuildEnd = (pkg) => {
       results.push({
         name: pkg.name,
         outFile: pkg.outFile,
@@ -70,7 +74,7 @@ describe("Callbacks and hooks", () => {
     expect(results[0].buildTime).toBeGreaterThan(0);
     expect(results[0].bundleSize).toBeGreaterThan(0);
     expect(results[0].moduleCount).toBeGreaterThan(0);
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
   }, 30_000);
 
   it("onBuildStart and onBuildEnd fire in correct order", async () => {
@@ -78,10 +82,10 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
+    plugin.onBuildStart = (pkg: FusePackageInfo) => {
       order.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
+    plugin.onBuildEnd = (pkg: FusePackageInfo) => {
       order.push(`end:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
@@ -98,10 +102,10 @@ describe("Callbacks and hooks", () => {
         { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts") },
       ],
     });
-    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
+    plugin.onBuildStart = (pkg: FusePackageInfo) => {
       events.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
+    plugin.onBuildEnd = (pkg: FusePackageInfo) => {
       events.push(`end:${pkg.name}`);
     };
     plugin.init(TEST_ROOT);
@@ -118,11 +122,11 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [simplePkg()],
     });
-    plugin.instance.onBuildStart = async (pkg: FusePackageInfo) => {
+    plugin.onBuildStart = async (pkg: FusePackageInfo) => {
       await new Promise((r) => setTimeout(r, 10));
       order.push(`start:${pkg.name}`);
     };
-    plugin.instance.onBuildEnd = async (pkg: FusePackageInfo) => {
+    plugin.onBuildEnd = async (pkg: FusePackageInfo) => {
       await new Promise((r) => setTimeout(r, 10));
       order.push(`end:${pkg.name}`);
     };
@@ -144,7 +148,7 @@ describe("onBuildError callback", () => {
       packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
-    plugin.instance.onBuildError = (pkg: FusePackageInfo, error: Error) => {
+    plugin.onBuildError = (pkg: FusePackageInfo, error: Error) => {
       errors.push({ name: pkg.name, message: error.message, outFile: pkg.outFile });
     };
     plugin.init(TEST_ROOT);
@@ -160,7 +164,7 @@ describe("onBuildError callback", () => {
       packages: [{ name: "missing-pkg", subpaths: false, entryPoint: "/nonexistent/path/to/module.js" }],
       viteOptions: { logLevel: "silent" },
     });
-    plugin.instance.onBuildError = () => {
+    plugin.onBuildError = () => {
       throw new Error("callback error that should be swallowed");
     };
     plugin.init(TEST_ROOT);
@@ -181,10 +185,10 @@ describe("Callback receives FusePackageInfo", () => {
     const plugin = createPlugin({
       packages: [simplePkg({ external: ["some-dep"] })],
     });
-    plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
+    plugin.onBuildStart = (pkg: FusePackageInfo) => {
       startInfo = { name: pkg.name, outFile: pkg.outFile, entryPoint: pkg.entryPoint, specifiers: pkg.specifiers };
     };
-    plugin.instance.onBuildEnd = (pkg: FusePackageInfo) => {
+    plugin.onBuildEnd = (pkg: FusePackageInfo) => {
       endConfig = pkg.config;
     };
     plugin.init(TEST_ROOT);
@@ -211,8 +215,8 @@ describe("Logger integration", () => {
   it("logger receives build info with stats", async () => {
     const messages: string[] = [];
     const plugin = createPlugin({ packages: [simplePkg()] });
-    plugin.instance.logger.logLevel = "info";
-    vi.spyOn(plugin.instance.logger, "log").mockImplementation((msg) => messages.push(String(msg)));
+    plugin.logger.logLevel = "info";
+    vi.spyOn(plugin.logger, "log").mockImplementation((msg) => messages.push(String(msg)));
     plugin.init(TEST_ROOT);
 
     await plugin.resolveImport("simple-pkg");
@@ -224,11 +228,13 @@ describe("Logger integration", () => {
 
   it("silent log level suppresses all output", async () => {
     const plugin = createPlugin({ packages: [simplePkg()] });
-    const spy = vi.spyOn(plugin.instance.logger, "log");
+    const spy = vi.spyOn(plugin.logger, "log");
     plugin.init(TEST_ROOT);
-    assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(fileExists(plugin.getCacheFile())).toBe(true);
+    assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+    expect(fileExists(getCacheFile(plugin))).toBe(true);
     // log is called, but messages are dropped by level filtering
     expect(spy).toHaveBeenCalled();
   }, 30_000);
 });
+
+}); // describe.each(BUNDLERS)

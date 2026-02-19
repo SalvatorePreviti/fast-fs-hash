@@ -48,7 +48,7 @@ async function formatMarkdown(text, filePath) {
  */
 function extractInterface(source, name) {
   // Find the interface declaration
-  const declPattern = new RegExp(`export\\s+interface\\s+${name}\\s*\\{`);
+  const declPattern = new RegExp(`export\\s+interface\\s+${name}(?:\\s+extends\\s+[^{]+)?\\s*\\{`);
   const declMatch = source.match(declPattern);
   if (!declMatch) {
     throw new Error(`Interface "${name}" not found in types.ts`);
@@ -84,11 +84,20 @@ function extractInterface(source, name) {
 
 const source = readFileSync(TYPES_FILE, "utf8");
 
+const fuseSharedOptions = extractInterface(source, "FuseSharedOptions");
 const viteFuseOptions = extractInterface(source, "ViteFuseOptions");
 const fusePackageConfig = extractInterface(source, "FusePackageConfig");
 
 const apiMarkdown = [
   "## API Reference",
+  "",
+  "### `FuseSharedOptions`",
+  "",
+  "Options shared between `ViteFuseOptions` (global defaults) and `FusePackageConfig` (per-package overrides).",
+  "",
+  "```ts",
+  fuseSharedOptions,
+  "```",
   "",
   "### `ViteFuseOptions`",
   "",

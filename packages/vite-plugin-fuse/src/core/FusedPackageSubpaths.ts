@@ -190,9 +190,12 @@ export class FusedPackageSubpaths {
     try {
       const info = ctx.getModuleInfo(moduleId);
       if (info) {
+        const exportNames = info.exports ? info.exports.slice() : [];
         return {
-          exportNames: info.exports ? info.exports.slice() : [],
-          hasDefaultExport: info.hasDefaultExport ?? false,
+          exportNames,
+          // Some bundlers (e.g. rolldown) may not set hasDefaultExport correctly
+          // even when 'default' is in the exports array. Derive from both sources.
+          hasDefaultExport: (info.hasDefaultExport ?? false) || exportNames.includes("default"),
         };
       }
     } catch (err) {

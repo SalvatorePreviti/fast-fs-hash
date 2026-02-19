@@ -1,4 +1,5 @@
 export type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
+export { BaseBundler, EsbuildBundler, RolldownBundler, ViteBundler } from "./bundlers";
 export type {
   CacheInputFile,
   CacheMainEntry,
@@ -24,16 +25,21 @@ export * from "./events";
 export type {
   BuildPackageOptions,
   FuseBundleFormat,
+  FuseBundler,
   FusedBundleData,
   FuseExternalOption,
+  FuseLoadOptions,
   FusePackageConfig,
   FusePackageInfo,
   FusePackageMode,
+  FuseResolveOptions,
+  FuseSharedOptions,
   LoadBundleResult,
   ProcessChunksResult,
   SubpathExportInfo,
   ViteFuseOptions,
 } from "./types";
 export { runWithLock } from "./utils/async-lock";
-export { formatBytes, removeOrphanedTempFiles } from "./utils/fs-utils";
+export { formatBytes } from "./utils/format";
+export { removeOrphanedTempFiles } from "./utils/fs-utils";
 export type { InvalidationGlobEntry } from "./utils/glob-hash";

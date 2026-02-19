@@ -1,13 +1,12 @@
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
-import { build as viteBuild } from "vite";
 import { loadSubpathMetadata } from "../cache/cache-helpers";
 import type { FuseCache } from "../cache/FuseCache";
 import type { FuseFileContents } from "../cache/fuse-format";
 import type { FusePackageEvent } from "../events";
 import { eventTypes } from "../events";
 import { resolvePackageEntry } from "../resolve/package-resolver";
+import type { NearestPackageJson } from "../resolve/subpath-exports";
 import { generateSubpathProxyCode, readNearestPackageJson } from "../resolve/subpath-exports";
 import { resolveSubpathsCore } from "../resolve/subpath-resolution";
 import type {
@@ -19,9 +18,11 @@ import type {
 } from "../types";
 import { runWithLock } from "../utils/async-lock";
 import { collectWatchedFiles, removeOrphanedTempFiles } from "../utils/fs-utils";
-import { computeConfigHash } from "../utils/serialize";
 import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
-import { buildPackageConfig, isCjsEntry } from "./build-config";
+import { createBundler, ViteBundler } from "../bundlers";
+import type { BaseBundler } from "../bundlers";
+import { isCjsEntry } from "./build-config";
+import { computeConfigHash } from "./config-hash";
 import type { FusedPackageSubpaths } from "./FusedPackageSubpaths";
 import type { ViteFuse } from "./ViteFuse";
 
@@ -104,21 +105,39 @@ export class FusedPackage implements FusePackageInfo {
   public isCjsBundle = false;
 
   /**
-   * Whether this package uses virtualize mode.
+   * Resolved path-preservation setting for this package.
    *
-   * When `true`, the entry file is read from disk and served through Vite's
-   * `load` hook without any bundling, caching, or subpath resolution.
+   * Controls whether `__dirname`, `__filename`, and `import.meta.*` path
+   * intrinsics are replaced with their original source-file values in the
+   * bundle transform.  Resolved during {@link resolve} from per-package >
+   * global > default (`false`).  Disabled by default because the per-file
+   * esbuild transform adds measurable overhead.
+   */
+  public preservePaths = false;
+
+  /**
+   * Whether this package uses persisted bundle mode (`true`) or in-memory
+   * virtualize mode (`false`).
+   *
+   * Both modes run the same Vite build pipeline.  The difference is that
+   * persisted bundles (`bundled = true`) may write `.fuse` cache files to
+   * disk and support watch mode, while virtualised packages
+   * (`bundled = false`) keep everything in-memory — no cache, no watcher.
+   *
+   * Both modes support {@link writeOutFiles} for writing `.mjs` output
+   * to disk when needed by external tooling.
+   *
    * Set during {@link resolve} from the resolved
    * {@link FusePackageConfig.mode | mode} option.
    */
-  public isVirtualized = false;
+  public bundled = true;
 
   /**
    * Module identifier used in Vite's `resolveId` / `load` pipeline.
    *
-   * - When {@link ViteFuse.writeOutFiles writeOutFiles} is `false` (default),
-   *   this is a virtual ID (`\0` + outFile) so vitest / vite-node serves the
-   *   code via IPC instead of trying to read a file from disk.
+   * - When `writeOutFiles` is `false` (default), this is a virtual ID
+   *   (`\0` + outFile) so vitest / vite-node serves the code via IPC
+   *   instead of trying to read a file from disk.
    * - When `writeOutFiles` is `true`, this equals {@link outFile} so imports
    *   resolve to the real file on disk.
    */
@@ -170,7 +189,8 @@ export class FusedPackage implements FusePackageInfo {
       this.entryPoint = ep ?? config.name;
       this.entryPoints = [this.entryPoint];
     }
-    this.specifiers = config.aliases?.length ? [...config.aliases] : [config.name];
+    const aliases = config.aliases ?? owner.options.aliases;
+    this.specifiers = aliases?.length ? [...aliases] : [config.name];
   }
 
   /**
@@ -252,42 +272,51 @@ export class FusedPackage implements FusePackageInfo {
 
     // Determine mode: per-package > global > default ("bundle").
     const mode = this.config.mode ?? owner.options.mode ?? "bundle";
-    this.isVirtualized = mode === "virtualize";
-
-    if (this.isVirtualized) {
-      // Virtualize mode: no outFile, no cache, no CJS detection, no subpaths.
-      // The moduleId points to a virtual ID backed by the resolved entry file.
-      this.outFile = "";
-      this.isCjsBundle = false;
-      this.cacheFile = null;
-      this.moduleId = `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
-      return;
-    }
+    this.bundled = mode !== "virtualize";
 
     const outDir = owner.resolveOutDir();
     const safeName = this.name.replace(/[@/]/g, "_").replace(/^_+/, "");
     const outFile = path.join(outDir, `${safeName}.mjs`);
     this.outFile = outFile;
 
-    // Read the nearest package.json once — shared by CJS detection and subpath resolution
-    // so we avoid walking the filesystem and parsing the same file twice.
-    const nearestPkg = readNearestPackageJson(this.resolvedEntryPoint);
-
     // Determine bundle format: per-package > global > auto-detect.
-    const explicitFormat = this.config.format ?? this.owner.options.format;
+    // Normalise aliases: "esm" → "es", "commonjs" → "cjs".
+    const rawFormat = this.config.format ?? this.owner.options.format;
+    const explicitFormat = rawFormat === "esm" ? "es" : rawFormat === "commonjs" ? "cjs" : rawFormat;
+
+    // Lazy-load the nearest package.json: only read when auto-detecting format
+    // or when subpath resolution needs it. The getter ensures we read at most once.
+    let _nearestPkg: NearestPackageJson | null | undefined;
+    const getNearestPkg = (): NearestPackageJson | null => {
+      if (_nearestPkg === undefined) {
+        _nearestPkg = readNearestPackageJson(this.resolvedEntryPoint);
+      }
+      return _nearestPkg;
+    };
+
     if (explicitFormat === "cjs") {
       this.isCjsBundle = true;
     } else if (explicitFormat === "es") {
       this.isCjsBundle = false;
     } else {
+      // Auto-detect: reads the nearest package.json to check "type" field.
+      const nearestPkg = getNearestPkg();
       this.isCjsBundle = isCjsEntry(this.resolvedEntryPoint, nearestPkg?.json?.type as string | undefined);
     }
 
-    this.moduleId = owner.writeOutFiles ? outFile : `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
-    const cache = owner.cache;
+    // Resolve writeOutFiles: per-package > global > default (false).
+    const writeOutFiles = this.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
+    this.moduleId = writeOutFiles ? outFile : `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
+
+    // Resolve preservePaths: per-package > global > default.
+    // Virtualized (non-bundled) packages default to true; bundle mode defaults to false.
+    this.preservePaths = this.config.preservePaths ?? owner.options.preservePaths ?? !this.bundled;
+
+    // Virtualized packages never use the disk cache.
+    const cache = this.bundled ? owner.cache : null;
     this.cacheFile = cache ? path.join(owner.resolveCacheDir(), `${safeName}.mjs.fuse`) : null;
     try {
-      resolveSubpathsCore(this, nearestPkg);
+      resolveSubpathsCore(this, getNearestPkg());
     } catch (err) {
       this.emit(new eventTypes.SubpathDiscoveryFailedEvent(this.owner, this, err));
       this.subpathInfo = null;
@@ -313,8 +342,7 @@ export class FusedPackage implements FusePackageInfo {
         if (subpath) {
           return subpath.virtualId;
         }
-        // Unknown subpath (e.g. "pkg/deep/path" not in exports field):
-        // fall back to the main entry proxy so it still resolves through the bundle.
+        // Unknown subpath: fall back to main entry proxy.
         const first = si.subpaths[0];
         if (first) {
           return first.virtualId;
@@ -440,8 +468,9 @@ export class FusedPackage implements FusePackageInfo {
    * Attaches a Rollup watcher to this package and forwards rebuild events.
    * On each successful rebuild, clears cached code/map and re-registers
    * file watchers with the dev server.
+   * @internal Called by {@link ViteBundler} during watch-mode builds.
    */
-  private setupWatcher(watcher: Rollup.RollupWatcher): void {
+  public setupWatcher(watcher: Rollup.RollupWatcher): void {
     this.watcher = watcher;
     this.watchedFiles = collectWatchedFiles(this.resolvedEntryPoints);
 
@@ -491,11 +520,6 @@ export class FusedPackage implements FusePackageInfo {
       return RESOLVED;
     }
 
-    // Virtualize mode: read the entry file into memory — no Vite build needed.
-    if (this.isVirtualized) {
-      return this.loadVirtualized();
-    }
-
     let promise = this.buildPromise;
     if (!promise) {
       const owner = this.owner;
@@ -524,29 +548,6 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /**
-   * Reads the entry file into memory for virtualize mode.
-   * No Vite build, no cache, no subpath resolution — just a synchronous
-   * file read cached in {@link bundleResult}.
-   */
-  private loadVirtualized(): Promise<void> {
-    try {
-      const code = readFileSync(this.resolvedEntryPoint, "utf8");
-      const loadResult: LoadBundleResult = { code, map: null };
-      this.bundleResult = {
-        loadResult,
-        bundleSize: Buffer.byteLength(code, "utf8"),
-        moduleCount: 1,
-      };
-      this.built = true;
-      return RESOLVED;
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      this.emit(new eventTypes.BuildFailedEvent(this.owner, this, error));
-      return Promise.reject(err);
-    }
-  }
-
-  /**
    * Builds this package using Vite's build API. Sets up watch mode if applicable.
    *
    * When the build writes to disk — caching, `writeOutFiles`, or watch mode —
@@ -570,8 +571,9 @@ export class FusedPackage implements FusePackageInfo {
       resolvedConfig: owner.resolvedConfig,
     };
 
-    const useWatch = this.config.watch === true && owner.watchMode;
-    const cache = !useWatch ? owner.cache : null;
+    // Non-bundled (virtualized) packages: never watch, never cache — pure in-memory build.
+    const useWatch = this.bundled && (this.config.watch ?? owner.options.watch) === true && owner.watchMode;
+    const cache = this.bundled ? (!useWatch ? owner.cache : null) : null;
     const outFile = this.outFile;
 
     // Fast path: cache is already valid (no lock needed).
@@ -582,7 +584,8 @@ export class FusedPackage implements FusePackageInfo {
     // Lock whenever the build writes to disk: cache, writeOutFiles, or
     // watch mode (Rollup watcher always writes). The only lock-free path
     // is a pure in-memory build with no disk interaction.
-    const needsLock = cache != null || owner.writeOutFiles || useWatch;
+    const writeOutFiles = this.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
+    const needsLock = cache != null || writeOutFiles || useWatch;
     if (needsLock) {
       await runWithLock(outFile, async () => {
         // Re-check cache after acquiring lock — a prior build may have
@@ -635,6 +638,10 @@ export class FusedPackage implements FusePackageInfo {
    * Executes the actual Vite build. All non-watch builds use `write: false` so
    * output is captured in-memory via the `generateBundle` plugin. When caching
    * is enabled, the bundle is written as a single binary `.fuse` file.
+   *
+   * The bundler engine is resolved from per-package > global > default
+   * (`"vite"`).  When watch mode is active, non-watch-capable bundlers
+   * (esbuild, rolldown) fall back to the Vite bundler automatically.
    */
   protected async executeBuild(
     options: BuildPackageOptions,
@@ -655,42 +662,16 @@ export class FusedPackage implements FusePackageInfo {
       await startCb.call(owner, this);
     }
 
-    const t0 = performance.now();
-    const { config, capture } = buildPackageConfig(this, options, useWatch);
+    // Resolve bundler: per-package > global > default ("vite").
+    const bundlerName = this.config.bundler ?? owner.options.bundler ?? "vite";
+    let bundler: BaseBundler = createBundler(bundlerName);
 
-    // Non-watch builds default to write: false — output is captured in-memory
-    // via the generateBundle plugin. When writeOutFiles is enabled, keep
-    // write: true so Rollup writes the .mjs (and .mjs.map) to outDir.
-    // Watch mode always keeps write: true for the Rollup watcher lifecycle.
-    if (!useWatch && !owner.writeOutFiles) {
-      (config.build as Record<string, unknown>).write = false;
+    // Non-watch-capable bundlers fall back to Vite for watch mode.
+    if (useWatch && !bundler.supportsWatch) {
+      bundler = createBundler("vite");
     }
 
-    const result = await viteBuild(config);
-
-    this.buildTime = performance.now() - t0;
-
-    if (useWatch && result && typeof result === "object" && "on" in result) {
-      this.setupWatcher(result as Rollup.RollupWatcher);
-    }
-
-    // bundleResult is already populated by the generateBundle plugin.
-    if (cache) {
-      await cache.writeBundle(this, options, capture.inputFiles);
-    }
-
-    const br = this.bundleResult;
-    this.emit(
-      new eventTypes.BundleLoadedEvent(
-        owner,
-        this,
-        false,
-        this.buildTime,
-        br?.moduleCount ?? 0,
-        br?.bundleSize ?? 0,
-        useWatch
-      )
-    );
+    await bundler.execute(this, options, cache, useWatch);
 
     const endCb = owner.onBuildEnd;
     if (endCb) {

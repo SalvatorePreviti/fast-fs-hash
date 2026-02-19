@@ -16,6 +16,21 @@ export function getSubFilename() {
   return fileURLToPath(import.meta.url);
 }
 
+/** Returns import.meta.dirname for the subfolder module. */
+export function getSubImportMetaDirname() {
+  return import.meta.dirname;
+}
+
+/** Returns import.meta.filename for the subfolder module. */
+export function getSubImportMetaFilename() {
+  return import.meta.filename;
+}
+
+/** Throws an error from the subfolder for stack-trace verification. */
+export function throwSubTestError(msg) {
+  throw new Error(msg || "sub-helper test error");
+}
+
 /** Resolves a filename relative to this subfolder module's directory. */
 export function resolveFromSub(filename) {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), filename);

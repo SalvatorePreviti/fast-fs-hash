@@ -52,4 +52,28 @@ describe(`vitest run — chunky module, isolated workers`, () => {
     },
     BENCH_OPTIONS
   );
+
+  bench(
+    "plugin, virtualize",
+    async () => {
+      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.virtualize.config.ts"));
+    },
+    BENCH_OPTIONS
+  );
+
+  bench(
+    "plugin, esbuild (no cache)",
+    async () => {
+      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.esbuild.config.ts"));
+    },
+    BENCH_OPTIONS
+  );
+
+  bench(
+    "plugin, rolldown (no cache)",
+    async () => {
+      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.rolldown.config.ts"));
+    },
+    BENCH_OPTIONS
+  );
 });

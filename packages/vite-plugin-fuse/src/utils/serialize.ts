@@ -4,16 +4,6 @@
  */
 
 import type { Hash } from "node:crypto";
-import { createHash } from "node:crypto";
-import type { FusedPackage } from "../core/FusedPackage";
-
-/** Epoch offset for compact mtime encoding (Jan 1, 2010 UTC = 1262304000000). @internal */
-const MTIME_EPOCH = 1262304000000;
-
-/** Encodes an mtime (ms since Unix epoch) to a compact integer (ms since Jan 1 2010). @internal */
-export function encodeMtime(mtimeMs: number): number {
-  return Math.round(mtimeMs - MTIME_EPOCH);
-}
 
 /**
  * Updates a hash with a deterministic serialisation of `value`.
@@ -88,31 +78,4 @@ function hashValueCore(hash: Hash, value: unknown, seen: Set<object> | undefined
     }
     hash.update("\x0A");
   }
-}
-
-/**
- * Computes the MD5 hash of a package's build-affecting configuration.
- * Hashes per-package config, resolved entry point, subpath entries,
- * and global Vite options in a single MD5 pass.
- * @internal
- */
-export function computeConfigHash(pkg: FusedPackage): string {
-  const hash = createHash("md5");
-  hashValue(hash, pkg.config);
-  hash.update("\0");
-  hash.update(pkg.entryPoint);
-  hash.update("\0");
-  const si = pkg.subpathInfo;
-  if (si) {
-    const subs = si.subpaths;
-    for (let i = 0, len = subs.length; i < len; ++i) {
-      const sub = subs[i];
-      hash.update(sub.specifier);
-      hash.update(":");
-      hash.update(sub.entryPoint);
-      hash.update("\0");
-    }
-  }
-  hash.update(pkg.owner.optionsHash);
-  return hash.digest("hex");
 }

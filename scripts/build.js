@@ -22,7 +22,7 @@ async function buildJavaScriptBundle() {
     format: "esm",
     platform: "node",
     target: "node22",
-    external: ["vite"],
+    external: ["vite", "esbuild", "rolldown"],
     sourcemap: false,
     minify: false,
     treeShaking: true,
@@ -67,7 +67,13 @@ async function generateTypeDeclarations() {
     await execAsync(
       `npx tsc -p packages/vite-plugin-fuse/tsconfig.json --emitDeclarationOnly --declarationMap false --outDir "${tmpDir}"`,
       { cwd: rootDir }
-    );
+    ).catch((err) => {
+      const msg = (err.stdout || err.stderr || err.message || "").trim();
+      if (msg) {
+        console.error(msg);
+      }
+      throw err;
+    });
 
     // Step 2: Bundle index.d.ts using rollup + rollup-plugin-dts.
     // This properly resolves the public API from src/index.ts and inlines

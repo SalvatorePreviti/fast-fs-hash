@@ -13,6 +13,7 @@ import { eventTypes } from "../events";
 import type { BuildPackageOptions, FuseExternalOption, LoadBundleResult, ProcessChunksResult } from "../types";
 import { deduplicateSorted } from "../utils/utils";
 import type { FusedPackage } from "./FusedPackage";
+import { createIntrinsicsPlugin } from "./intrinsics";
 
 const MULTI_ENTRY_ID = "\0vite-fuse:multi-entry";
 
@@ -45,6 +46,17 @@ export function isCjsEntry(entryPoint: string, packageType?: string | undefined)
   return packageType !== "module";
 }
 
+/**
+ * Returns `true` if tree-shaking is explicitly enabled in the given Vite config options.
+ * Checks `build.rollupOptions.treeshake`. When tree-shaking is active, subpath
+ * bundling is skipped because the single-bundle approach conflicts with Rollup's
+ * per-module analysis.
+ */
+export function hasTreeShake(opts: InlineConfig | undefined): boolean {
+  const treeshake = opts?.build?.rollupOptions?.treeshake;
+  return treeshake != null && treeshake !== false;
+}
+
 // ── External option compilation ──────────────────────────────────────
 
 /**
@@ -52,6 +64,19 @@ export function isCjsEntry(entryPoint: string, packageType?: string | undefined)
  * or `undefined` (no opinion — fall through to default / next layer).
  */
 type ExternalChecker = (source: string, importer: string | undefined, isResolved: boolean) => boolean | undefined;
+
+/** Extracts the bare package name from an import specifier (e.g. `"@scope/pkg/sub"` → `"@scope/pkg"`). */
+function extractBarePackageName(source: string): string {
+  if (source[0] !== "@") {
+    return source.split("/")[0];
+  }
+  const firstSlash = source.indexOf("/");
+  if (firstSlash < 0) {
+    return source; // "@scope" (incomplete scoped name, no slash at all)
+  }
+  const secondSlash = source.indexOf("/", firstSlash + 1);
+  return secondSlash < 0 ? source : source.slice(0, secondSlash);
+}
 
 /**
  * Compiles a {@link FuseExternalOption} into a fast checker function.
@@ -90,8 +115,7 @@ function compileExternal(option: FuseExternalOption | undefined): ExternalChecke
       // Check exact and prefix match (e.g. "react" matches "react/jsx-runtime").
       const bare = source[0] !== "." && source[0] !== "/" && source[0] !== "\0";
       if (bare) {
-        const pkgName =
-          source[0] === "@" ? source.slice(0, source.indexOf("/", source.indexOf("/") + 1)) : source.split("/")[0];
+        const pkgName = extractBarePackageName(source);
         if (bundleExact.has(pkgName)) {
           return false;
         }
@@ -158,7 +182,7 @@ function compileExternal(option: FuseExternalOption | undefined): ExternalChecke
  * ids are never externalized by the default layer — only by explicit user
  * entries.
  */
-function buildExternalFn(
+export function buildExternalFn(
   pkgExternal: FuseExternalOption | undefined,
   globalExternal: FuseExternalOption | undefined
 ): Rollup.ExternalOption {
@@ -206,8 +230,17 @@ export interface BuildCapture {
 /**
  * Builds the final Vite config for a package build.
  *
- * Layers base → inherited → shared → per-package, then injects the subpath
- * bundling plugin when needed.
+ * Layers base → inherited → shared → per-package via Vite's `mergeConfig`,
+ * which deep-merges objects and concatenates arrays.
+ *
+ * Order matters: each `mergeConfig(A, B)` call treats B's values as
+ * overrides — B's scalars replace A's, B's arrays are appended to A's,
+ * and B's objects are recursively merged into A's.  This gives per-package
+ * viteOptions the highest priority, then shared options, then inherited
+ * parent config, with the base config as the lowest-priority defaults.
+ *
+ * After all merge passes, `resolve.extensions` is deduplicated (since array
+ * concatenation may introduce duplicates across layers).
  *
  * Returns the config together with a {@link BuildCapture} that the
  * `generateBundle` plugin will populate with input file paths.
@@ -326,35 +359,21 @@ function buildBaseConfig(
     resolvedEntry = pkg.entryPoint;
   }
 
-  // Replace __dirname/__filename in CJS sources with their actual resolved
-  // paths before @rollup/plugin-commonjs processes them.  Without this,
+  // Replace __dirname/__filename and import.meta.* path intrinsics in source
+  // files with their actual resolved paths before bundling.  Without this,
   // all modules in the bundle share a single __dirname derived from the
   // output file's import.meta.url.  With this, each module retains its
   // original source directory/file path — making the plugin transparent.
-  plugins.push({
-    name: "vf-dirname",
-    enforce: "pre",
-    transform(code, id) {
-      const hasDirname = code.includes("__dirname");
-      const hasFilename = code.includes("__filename");
-      if (!hasDirname && !hasFilename) {
-        return null;
-      }
-      const qIdx = id.indexOf("?");
-      const filePath = qIdx >= 0 ? id.slice(0, qIdx) : id;
-      if (!path.isAbsolute(filePath)) {
-        return null;
-      }
-      let result = code;
-      if (hasDirname) {
-        result = result.replace(/(?<!\.\s*)\b__dirname\b/g, JSON.stringify(path.dirname(filePath)));
-      }
-      if (hasFilename) {
-        result = result.replace(/(?<!\.\s*)\b__filename\b/g, JSON.stringify(filePath));
-      }
-      return result !== code ? { code: result, map: null } : null;
-    },
-  });
+  //
+  // Uses esbuild's parser-aware `define` feature for safe replacement
+  // (won't match inside strings, comments, or template literals).
+  //
+  // Both CJS and ESM intrinsics are always replaced when enabled — a CJS
+  // package may import ESM helpers (or vice-versa via @rollup/plugin-commonjs),
+  // and Vite feeds all modules as ESM to transform hooks regardless of format.
+  if (pkg.preservePaths) {
+    plugins.push(createIntrinsicsPlugin());
+  }
 
   const output: Record<string, unknown> = {
     entryFileNames: basename,
@@ -431,7 +450,14 @@ function buildBaseConfig(
     // User-provided ssr options are deep-merged on top by mergeConfig.
     ssr: isNodePlatform ? { noExternal: true } : undefined,
     // Default esbuild transform options — user overrides are deep-merged on top.
-    esbuild: { include: /\.[cm]?[jt]sx?$/, minifyIdentifiers: false, minifyWhitespace: true, minifySyntax: true },
+    // The include filter widens Vite's default (`/\.(m?ts|[jt]sx)$/`) to also
+    // cover `.cts`, `.cjs`, `.mjs`, and `.cjsx`/`.ctsx` extensions so that all
+    // module formats are transformed before Rollup parses them.
+    // `minifyIdentifiers: false` preserves function/class names (`fn.name`)
+    // because Vite forwards the esbuild config to the final minification
+    // pass.  Users can override this via per-package or shared viteOptions
+    // if they want full identifier mangling.
+    esbuild: { include: /\.[cm]?[jt]sx?$/, minifyIdentifiers: false },
     build: buildConfig,
   } as InlineConfig;
 }

@@ -4,8 +4,8 @@ import { configWithAliases, configWithRecordAliases, createPlugin, pkg, TEST_ROO
 describe("Construction, validation and lifecycle", () => {
   it("has name 'vite-fuse' and enforce 'pre'", () => {
     const p = createPlugin({ packages: [pkg("a")] });
-    expect(p.name).toBe("vite-fuse");
-    expect(p.enforce).toBe("pre");
+    expect(p.plugin.name).toBe("vite-fuse");
+    expect(p.plugin.enforce).toBe("pre");
   });
 
   it("throws on empty packages array", () => {
@@ -35,7 +35,7 @@ describe("Construction, validation and lifecycle", () => {
       packages: [{ name: "a", subpaths: false, entryPoint: "./a.js", viteOptions: { logLevel: "silent" } }],
       viteOptions: { build: { minify: true } },
     });
-    expect(p.name).toBe("vite-fuse");
+    expect(p.plugin.name).toBe("vite-fuse");
   });
 
   it("resolveId returns null before init", async () => {
@@ -52,34 +52,34 @@ describe("Construction, validation and lifecycle", () => {
 
   it("logger defaults to silent in tests and supports log level control", () => {
     const p = createPlugin({ packages: [pkg("a")] });
-    expect(p.instance.logger.logLevel).toBe("silent");
-    expect(p.instance.logger.silent).toBe(true);
+    expect(p.logger.logLevel).toBe("silent");
+    expect(p.logger.silent).toBe(true);
 
-    p.instance.logger.logLevel = "info";
-    expect(p.instance.logger.infoEnabled).toBe(true);
-    expect(p.instance.logger.warnEnabled).toBe(true);
-    expect(p.instance.logger.errorEnabled).toBe(true);
-    expect(p.instance.logger.silent).toBe(false);
+    p.logger.logLevel = "info";
+    expect(p.logger.infoEnabled).toBe(true);
+    expect(p.logger.warnEnabled).toBe(true);
+    expect(p.logger.errorEnabled).toBe(true);
+    expect(p.logger.silent).toBe(false);
 
-    p.instance.logger.logLevel = "warn";
-    expect(p.instance.logger.infoEnabled).toBe(false);
-    expect(p.instance.logger.warnEnabled).toBe(true);
+    p.logger.logLevel = "warn";
+    expect(p.logger.infoEnabled).toBe(false);
+    expect(p.logger.warnEnabled).toBe(true);
 
-    p.instance.logger.logLevel = "error";
-    expect(p.instance.logger.errorEnabled).toBe(true);
-    expect(p.instance.logger.warnEnabled).toBe(false);
+    p.logger.logLevel = "error";
+    expect(p.logger.errorEnabled).toBe(true);
+    expect(p.logger.warnEnabled).toBe(false);
 
     p.init(TEST_ROOT);
-    expect(p.name).toBe("vite-fuse");
+    expect(p.plugin.name).toBe("vite-fuse");
   });
 
   it("accepts callback hooks without throwing", () => {
     const p = createPlugin({
       packages: [pkg("a")],
     });
-    p.instance.onBuildStart = () => {};
-    p.instance.onBuildEnd = () => {};
-    expect(p.name).toBe("vite-fuse");
+    p.onBuildStart = () => {};
+    p.onBuildEnd = () => {};
+    expect(p.plugin.name).toBe("vite-fuse");
   });
 
   it("throws when global external is invalid", () => {

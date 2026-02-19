@@ -4,7 +4,9 @@ import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import type { Plugin, ResolvedConfig, UserConfig, ViteDevServer } from "vite";
+import type { Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
+import type { BaseBundler } from "../bundlers";
+import { createBundler as bundlerFactory } from "../bundlers";
 import { FuseCache } from "../cache/FuseCache";
 import type { FuseEvent } from "../events";
 import { eventTypes } from "../events";
@@ -14,7 +16,14 @@ import {
   stripImportSuffix,
   validateOptions,
 } from "../resolve/package-resolver";
-import type { FusePackageConfig, LoadBundleResult, ViteFuseOptions } from "../types";
+import type {
+  FuseBundler,
+  FuseLoadOptions,
+  FusePackageConfig,
+  FuseResolveOptions,
+  LoadBundleResult,
+  ViteFuseOptions,
+} from "../types";
 import { detectCI, shouldClearCache } from "../utils/env";
 import { resolveDirectory } from "../utils/fs-utils";
 import { hashValue } from "../utils/serialize";
@@ -41,14 +50,14 @@ import { FuseLogHandler } from "./FuseLogHandler";
  * // Vite integration
  * new ViteFuse({
  *   packages: [
- *     { name: 'my-lib', subpaths: true, entryPoint: './src/index.ts', watch: true },
- *     { name: 'lodash', subpaths: false },
+ *     { name: 'my-lib', entryPoint: './src/index.ts', watch: true },
+ *     { name: 'lodash' },
  *   ],
  * }).plugin
  *
  * // Standalone usage
  * const pb = new ViteFuse({
- *   packages: [{ name: 'lodash', subpaths: false }],
+ *   packages: [{ name: 'lodash' }],
  * });
  * pb.init();  // or pb.init('/my/project')
  * const resolved = await pb.resolveImport('lodash');
@@ -59,7 +68,7 @@ import { FuseLogHandler } from "./FuseLogHandler";
 export class ViteFuse {
   private _managedSpecifiers: ReadonlySet<string> | null = null;
   private _cache: FuseCache | null = null;
-  private readonly _outFileMap: Map<string, FusedPackage> = new Map();
+  private readonly _moduleIdMap: Map<string, FusedPackage> = new Map();
 
   private _root = "";
   private _watchMode = false;
@@ -294,7 +303,7 @@ export class ViteFuse {
     }
 
     if (!this._managedSpecifiers) {
-      this._managedSpecifiers = buildManagedSpecifierSet(this.options.packages ?? []);
+      this._managedSpecifiers = buildManagedSpecifierSet(this.options.packages ?? [], this.options.aliases);
     }
     const managed = this._managedSpecifiers;
     const filtered = aliases.filter((a) => !(typeof a.find === "string" && managed.has(a.find)));
@@ -351,6 +360,8 @@ export class ViteFuse {
     }
 
     this._root = root;
+    this._resolvedOutDir = null;
+    this._resolvedCacheDir = null;
     this.resolvePackages();
     this.startPrebuild();
   }
@@ -376,22 +387,34 @@ export class ViteFuse {
    *
    * Returns synchronously when packages are already built (hot path).
    *
-   * Called by the Vite `resolveId` hook.
+   * Called by the Vite `resolveId` hook. The signature matches Vite's hook
+   * so subclasses receive the full `resolveId` context when overriding.
    *
-   * @returns The resolved virtual module ID or outfile path, or `null` if the source
-   *   does not match any fused package.
+   * @param source   Import specifier (bare, relative, or absolute).
+   * @param importer Absolute path of the importing module, or `undefined`.
+   * @param _options Vite resolveId hook options (attributes, custom, ssr, isEntry).
+   * @param _context  Rollup plugin context.
+   * @returns The resolved virtual module ID, outfile path, or `null`
+   *   if the source does not match any fused package.
    */
-  public resolveImport(source: string): string | null | Promise<string | null> {
+  public resolveImport(
+    source: string,
+    _importer?: string | undefined,
+    _options?: FuseResolveOptions,
+    _context?: Rollup.PluginContext
+  ): Rollup.ResolveIdResult | Promise<Rollup.ResolveIdResult> {
     if (this.disabled) {
       return null;
     }
+
     const clean = stripImportSuffix(source);
+
     const pkg = this.getFusedPackage(clean);
     if (!pkg) {
       // Handle real outFile paths from proxy modules when writeOutFiles is
       // true.  Virtual \0-prefixed IDs are resolved by Vite automatically
       // and never reach here.
-      if (this._outFileMap.has(clean)) {
+      if (this._moduleIdMap.has(clean)) {
         return source;
       }
       return null;
@@ -416,11 +439,17 @@ export class ViteFuse {
    * Returns the in-memory bundle code and sourcemap, or `null` to let Vite read from disk.
    * Returns synchronously unless a watch-mode rebuild is in progress.
    *
-   * Called by the Vite `load` hook.
+   * Called by the Vite `load` hook. The signature matches Vite's hook
+   * so subclasses receive the full `load` context when overriding.
    *
+   * @param id       Module identifier (virtual or real outFile path).
+   * @param _options Vite load hook options (ssr).
    * @returns Bundle code and optional sourcemap, or `null` if the id is not managed.
    */
-  public loadBundle(id: string): LoadBundleResult | null | Promise<LoadBundleResult | null> {
+  public loadBundle(
+    id: string,
+    _options?: FuseLoadOptions
+  ): LoadBundleResult | null | Promise<LoadBundleResult | null> {
     if (this.disabled) {
       return null;
     }
@@ -439,15 +468,16 @@ export class ViteFuse {
     }
 
     // Handle bundle module IDs (virtual "\0vite-fuse-bundle:name" or real outFile).
-    const pkg = this._outFileMap.get(id);
+    const pkg = this._moduleIdMap.get(id);
     if (!pkg) {
       return null;
     }
     if (this.debugEnabled || pkg.onEvent) {
       pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
     }
-    // When writeOutFiles is true, return null to let Vite read from disk.
-    if (this.writeOutFiles) {
+    // When writeOutFiles is enabled (per-package or global), return null to let Vite read from disk.
+    const writeOutFiles = pkg.config.writeOutFiles ?? this.options.writeOutFiles ?? false;
+    if (writeOutFiles) {
       return null;
     }
     if (pkg.buildPromise) {
@@ -507,6 +537,8 @@ export class ViteFuse {
     for (const pkg of this.packages) {
       pkg.dispose();
     }
+    this.specifierMap.clear();
+    this._moduleIdMap.clear();
   }
 
   /**
@@ -537,15 +569,15 @@ export class ViteFuse {
 
   /**
    * Resolves package configs and populates {@link packages}, {@link specifierMap}, and the
-   * internal outFile map. Called by {@link init} after the project root is set.
+   * internal module ID map. Called by {@link init} after the project root is set.
    * Override to customise package resolution order, filtering, or post-processing.
    */
   protected resolvePackages(): void {
     const { packages, specifierMap } = this;
-    const outFileMap = this._outFileMap;
+    const moduleIdMap = this._moduleIdMap;
     packages.length = 0;
     specifierMap.clear();
-    outFileMap.clear();
+    moduleIdMap.clear();
 
     if (this.disabled) {
       return;
@@ -565,10 +597,10 @@ export class ViteFuse {
       pkgs.push(pkg);
     }
 
-    // Register specifiers and outFileMap
+    // Register specifiers and moduleIdMap
     for (const pkg of pkgs) {
       packages.push(pkg);
-      outFileMap.set(pkg.moduleId, pkg);
+      moduleIdMap.set(pkg.moduleId, pkg);
       const specifiers = pkg.specifiers;
       for (let j = 0, slen = specifiers.length; j < slen; ++j) {
         const specifier = specifiers[j];
@@ -595,8 +627,9 @@ export class ViteFuse {
    */
   protected startPrebuild(): void {
     const globalPrebuild = this.options.prebuildAll === true;
+    const globalDefault = this.options.prebuild;
     const eligible = this.packages.filter((pkg) => {
-      const pkgPrebuild = pkg.config.prebuild;
+      const pkgPrebuild = pkg.config.prebuild ?? globalDefault;
       return pkgPrebuild === true || (pkgPrebuild === undefined && globalPrebuild);
     });
 
@@ -672,26 +705,29 @@ export class ViteFuse {
    * Override to add extra Vite hooks or wrap the default ones.
    */
   protected createVitePlugin(): Plugin {
+    const pb = this;
     return {
       name: "vite-fuse",
       enforce: "pre",
       config: (config: UserConfig): void => {
-        this.applyUserConfig(config);
+        pb.applyUserConfig(config);
       },
       configResolved: (cfg: ResolvedConfig): void => {
-        this.init(cfg);
+        pb.init(cfg);
       },
       configureServer: (srv: ViteDevServer): void => {
-        this.attachServer(srv);
+        pb.attachServer(srv);
       },
-      resolveId: (source: string) => {
-        return this.resolveImport(source);
+      // Regular function (not arrow) so `this` is the Rollup plugin context,
+      // giving access to `this.resolve()` for proper extension resolution.
+      resolveId(source, importer, options) {
+        return pb.resolveImport(source, importer, options, this);
       },
-      load: (id: string) => {
-        return this.loadBundle(id);
+      load: (id: string, options?) => {
+        return pb.loadBundle(id, options);
       },
       closeBundle: (): void => {
-        this.dispose();
+        pb.dispose();
       },
     };
   }
@@ -713,5 +749,32 @@ export class ViteFuse {
    */
   protected createFusedPackage(config: FusePackageConfig): FusedPackage {
     return new FusedPackage(this, config);
+  }
+
+  /**
+   * Factory method for creating a bundler engine instance.
+   *
+   * Returns the appropriate {@link BaseBundler} subclass for the given
+   * engine name.  Override to supply a custom bundler implementation or
+   * modify bundler selection logic.
+   *
+   * Bundler instances are singletons (stateless) — overriding this method
+   * allows injecting custom bundlers without affecting other packages.
+   *
+   * @param name The bundler engine identifier (`"vite"`, `"esbuild"`, or `"rolldown"`).
+   * @returns The bundler instance to use for builds.
+   *
+   * @example
+   * ```ts
+   * class MyFuse extends ViteFuse {
+   *   protected createBundler(name: FuseBundler): BaseBundler {
+   *     if (name === "custom") return new MyCustomBundler();
+   *     return super.createBundler(name);
+   *   }
+   * }
+   * ```
+   */
+  protected createBundler(name: FuseBundler): BaseBundler {
+    return bundlerFactory(name);
   }
 }

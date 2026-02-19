@@ -5,13 +5,14 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { hasTreeShake } from "../core/build-config";
 import type { FusedPackage } from "../core/FusedPackage";
 import { FusedPackageSubpaths } from "../core/FusedPackageSubpaths";
 import { eventTypes } from "../events";
 import type { SubpathExportInfo } from "../types";
 import { VIRTUAL_PREFIX } from "../utils/utils";
 import type { NearestPackageJson } from "./subpath-exports";
-import { hasTreeShake, readNearestPackageJson, resolveExportTarget } from "./subpath-exports";
+import { readNearestPackageJson, resolveExportTarget } from "./subpath-exports";
 
 /** Creates a SubpathExportInfo, pushes it into subpaths, and registers it in subpathMap for all specifiers. Returns the next index. */
 export function registerSubpath(
@@ -245,7 +246,7 @@ export function parseExportsField(
  * @internal
  */
 export function resolveSubpathsCore(pkg: FusedPackage, nearestPkg?: NearestPackageJson | null | undefined): void {
-  const subpathsCfg = pkg.config.subpaths;
+  const subpathsCfg = pkg.config.subpaths ?? pkg.owner.options.subpaths ?? true;
   if (subpathsCfg !== true && !(Array.isArray(subpathsCfg) && subpathsCfg.length > 0)) {
     return;
   }
@@ -263,7 +264,7 @@ export function resolveSubpathsCore(pkg: FusedPackage, nearestPkg?: NearestPacka
 
   // When subpaths is true but subpathsPackageExports is not enabled,
   // only set up the main entry proxy without reading the exports field.
-  if (subpathsCfg === true && !pkg.config.subpathsPackageExports) {
+  if (subpathsCfg === true && !(pkg.config.subpathsPackageExports ?? pkg.owner.options.subpathsPackageExports)) {
     populateMainEntryOnly(pkg, si, entryPoint);
     return;
   }
