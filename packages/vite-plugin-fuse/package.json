@@ -30,9 +30,6 @@
   "peerDependencies": {
     "vite": ">=5.0.0"
   },
-  "dependencies": {
-    "cjs-module-lexer": "^2.2.0"
-  },
   "keywords": [
     "vite",
     "vitest",

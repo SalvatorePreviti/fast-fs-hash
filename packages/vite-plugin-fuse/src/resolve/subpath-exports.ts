@@ -2,11 +2,21 @@
  * Pure utility functions for subpath export discovery, parsing, and proxy generation.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { InlineConfig } from "vite";
 import type { SubpathExportInfo } from "../types";
 import { isIdentifier } from "../utils/utils";
+
+/** Parsed result from {@link readNearestPackageJson}. */
+export interface NearestPackageJson {
+  /** Absolute path to the `package.json` file. */
+  readonly path: string;
+  /** Directory containing the `package.json`. */
+  readonly dir: string;
+  /** Parsed `package.json` contents. */
+  readonly json: Record<string, unknown>;
+}
 
 /**
  * Finds the nearest `package.json` by walking up from the given file path.
@@ -24,6 +34,26 @@ export function findNearestPackageJson(startPath: string): string | null {
     dir = path.dirname(dir);
   }
   return null;
+}
+
+/**
+ * Finds and reads the nearest `package.json` by walking up from the given file path.
+ * Combines {@link findNearestPackageJson} with reading and parsing in a single call
+ * so callers that need both the path and contents avoid duplicate filesystem work.
+ *
+ * @returns The path, directory, and parsed JSON, or `null` when no `package.json` is found or it cannot be parsed.
+ */
+export function readNearestPackageJson(startPath: string): NearestPackageJson | null {
+  const pkgJsonPath = findNearestPackageJson(startPath);
+  if (!pkgJsonPath) {
+    return null;
+  }
+  try {
+    const json = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as Record<string, unknown>;
+    return { path: pkgJsonPath, dir: path.dirname(pkgJsonPath), json };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -116,11 +146,16 @@ function buildSubpathProxyCode(outfile: string, subpath: SubpathExportInfo): str
 /**
  * Generates the proxy module code for a subpath or main entry export.
  *
- * For main entries: explicit named re-exports from the bundle (filtering out
- * internal `__vf$` symbols so they are never exposed to consumers).
- * Falls back to `export *` when export metadata is not yet available.
- * For subpaths: individual prefixed re-exports for live ESM bindings,
- * with namespace destructuring fallback for late-discovered exports.
+ * For CJS bundles: generates CommonJS proxy code so vitest's SSR runtime
+ * provides module/exports/require interop and automatically maps named
+ * imports to module.exports properties.
+ *
+ * For ESM bundles:
+ * - Main entries: explicit named re-exports from the bundle (filtering out
+ *   internal `__vf$` symbols so they are never exposed to consumers).
+ *   Falls back to `export *` when export metadata is not yet available.
+ * - Subpaths: individual prefixed re-exports for live ESM bindings,
+ *   with namespace destructuring fallback for late-discovered exports.
  *
  * Export names that are not valid ECMAScript identifiers (e.g. ES2022 arbitrary
  * string exports like `"foo-bar"`) are silently skipped — the generated proxy
@@ -129,17 +164,40 @@ function buildSubpathProxyCode(outfile: string, subpath: SubpathExportInfo): str
  * @param outfilePath Absolute path to the bundle output file.
  * @param subpath The subpath export metadata.
  * @param isMainEntry Whether this is the main entry point.
+ * @param isCjsBundle Whether the bundle uses CJS format.
  */
 export function generateSubpathProxyCode(
   outfilePath: string,
   subpath: SubpathExportInfo,
-  isMainEntry: boolean
+  isMainEntry: boolean,
+  isCjsBundle?: boolean
 ): string {
   const outfile = JSON.stringify(outfilePath);
+  if (isCjsBundle) {
+    return buildCjsProxyCode(outfile, subpath, isMainEntry);
+  }
   if (isMainEntry) {
     return buildMainEntryProxyCode(outfile, subpath);
   }
   return buildSubpathProxyCode(outfile, subpath);
+}
+
+/**
+ * Builds CJS proxy code for both main and subpath entries.
+ *
+ * For the main entry: `module.exports = require(bundleId);`
+ * For subpaths: `module.exports = require(bundleId).__vf$N;`
+ *
+ * Vitest's SSR runtime evaluates CJS code and automatically maps
+ * `import { name }` to `module.exports.name`, so no static name
+ * enumeration is required.
+ */
+function buildCjsProxyCode(outfile: string, subpath: SubpathExportInfo, isMainEntry: boolean): string {
+  if (isMainEntry) {
+    return "module.exports = require(" + outfile + ");\n";
+  }
+  const nsKey = subpath.namespaceKey;
+  return "module.exports = require(" + outfile + ")." + nsKey + ";\n";
 }
 
 /**

@@ -6,9 +6,7 @@
  * @internal
  */
 
-import { readFileSync } from "node:fs";
 import path from "node:path";
-import { initSync as initCjsLexer, parse as parseCjsExports } from "cjs-module-lexer";
 import type { InlineConfig, Plugin, Rollup } from "vite";
 import { mergeConfig } from "vite";
 import { eventTypes } from "../events";
@@ -17,6 +15,35 @@ import { deduplicateSorted } from "../utils/utils";
 import type { FusedPackage } from "./FusedPackage";
 
 const MULTI_ENTRY_ID = "\0vite-fuse:multi-entry";
+
+/** Extensions that are always CommonJS regardless of package.json "type" field. */
+const CJS_EXTENSIONS = new Set([".cjs", ".cts"]);
+
+/** Extensions that are always ESM regardless of package.json "type" field. */
+const ESM_EXTENSIONS = new Set([".mjs", ".mts"]);
+
+/**
+ * Determines whether a resolved entry point is a CommonJS module.
+ *
+ * Detection follows Node.js rules:
+ * - `.cjs` / `.cts` → always CJS
+ * - `.mjs` / `.mts` → always ESM
+ * - Otherwise → CJS unless the nearest `package.json` has `"type": "module"`
+ *
+ * When `packageType` is provided (from a pre-read `package.json`), the
+ * filesystem walk is skipped for ambiguous extensions like `.js` / `.ts`.
+ */
+export function isCjsEntry(entryPoint: string, packageType?: string | undefined): boolean {
+  const ext = path.extname(entryPoint).toLowerCase();
+  if (CJS_EXTENSIONS.has(ext)) {
+    return true;
+  }
+  if (ESM_EXTENSIONS.has(ext)) {
+    return false;
+  }
+  // .js, .ts, .jsx, .tsx, etc. → CJS unless package.json "type" is "module"
+  return packageType !== "module";
+}
 
 // ── External option compilation ──────────────────────────────────────
 
@@ -242,6 +269,16 @@ export function buildPackageConfig(
     config = mergeConfig(config, pkg.config.viteOptions);
   }
 
+  // Deduplicate resolve.extensions after all merge passes — mergeConfig
+  // concatenates arrays, so inherited / shared / per-package layers can
+  // introduce duplicates.
+  if (config.resolve?.extensions) {
+    config = {
+      ...config,
+      resolve: { ...config.resolve, extensions: [...new Set(config.resolve.extensions)] },
+    };
+  }
+
   // Inject subpath bundling plugin when the package has subpath exports or a main proxy.
   const si = pkg.subpathInfo;
   if (si && si.subpaths.length > 0) {
@@ -349,7 +386,12 @@ function buildBaseConfig(
 
   rollupOptions.input = resolvedEntry;
   rollupOptions.preserveEntrySignatures = "allow-extension";
-  output.format = "es";
+
+  // Detect CJS entry and output CJS format — vitest's SSR runtime
+  // provides module/exports/require globals for CJS code and automatically
+  // maps named imports to module.exports properties.  No cjs-module-lexer
+  // or post-processing needed.
+  output.format = pkg.isCjsBundle ? "cjs" : "es";
 
   // platform: "node" → use Vite's SSR build mode which automatically
   // externalizes Node.js builtins and uses node resolve conditions.
@@ -366,16 +408,6 @@ function buildBaseConfig(
   plugins.push({
     name: "vf-build",
     generateBundle(_, bundle) {
-      // Add named re-exports for CJS modules before capturing output.
-      // @rollup/plugin-commonjs wraps CJS in a facade that only exports
-      // `default`.  We detect this pattern via syntheticNamedExports on the
-      // original module and rewrite the entry chunk to also export the
-      // individual named bindings — matching Vite's own CJS interop.
-      addCjsNamedReexports(
-        bundle as Record<string, Rollup.OutputChunk | Rollup.OutputAsset>,
-        this as unknown as Rollup.PluginContext
-      );
-
       captureBuildOutput(
         pkg,
         bundle as Record<string, Rollup.OutputChunk | Rollup.OutputAsset>,
@@ -392,11 +424,13 @@ function buildBaseConfig(
     logLevel: "warn",
     publicDir: false,
     plugins,
-    // Extend Vite's default resolve.extensions with .cts and .cjs so that
-    // TypeScript CJS (.cts) and plain CJS (.cjs) files are resolved and
-    // transformed by esbuild automatically.
+    // Default resolve.extensions — extended by mergeConfig when the user provides
+    // additional extensions via sharedViteOptions or per-package viteOptions.
     resolve: { extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"] },
+    // SSR: noExternal ensures the package is fully bundled inside the SSR build.
+    // User-provided ssr options are deep-merged on top by mergeConfig.
     ssr: isNodePlatform ? { noExternal: true } : undefined,
+    // Default esbuild transform options — user overrides are deep-merged on top.
     esbuild: { include: /\.[cm]?[jt]sx?$/, minifyIdentifiers: false, minifyWhitespace: true, minifySyntax: true },
     build: buildConfig,
   } as InlineConfig;
@@ -482,123 +516,6 @@ function processModules(chunkModules: Record<string, Rollup.RenderedModule>, inp
     }
   }
   return count;
-}
-
-/**
- * Adds named re-exports to CJS entry chunks that only export `default`.
- *
- * `@rollup/plugin-commonjs` wraps CJS modules in a facade
- * (`?commonjs-entry`) that only explicitly exports `default`.
- * Named properties from `module.exports` are available as synthetic
- * named exports within the Rollup graph, but they don't appear in the
- * final output — breaking `import { foo } from "cjs-pkg"` patterns.
- *
- * {@link discoverCjsExportNames} statically analyses the original CJS
- * source with `cjs-module-lexer` — the same lexer Node.js uses internally
- * for CJS named export detection, without executing the code.
- *
- * {@link addCjsNamedReexports} detects that pattern and appends explicit
- * named re-exports: `const{a:__vfx_a,...}=DEF;export{__vfx_a as a,...};`
- * using `__vfx_`-prefixed aliases to avoid shadowing module-level declarations.
- */
-
-/**
- * Statically discover named exports from a CJS source file using
- * `cjs-module-lexer`.  Follows one level of re-exports when the entry
- * itself has none (e.g. `react/index.js` → `./cjs/react.development.js`).
- * Returns only valid JS identifier names, excluding `default` and `__esModule`.
- */
-function discoverCjsExportNames(filePath: string): string[] {
-  initCjsLexer();
-  const source = readFileSync(filePath, "utf8");
-  let { exports: cjsExports, reexports } = parseCjsExports(source);
-
-  if (cjsExports.length === 0 && reexports.length > 0) {
-    const dir = path.dirname(filePath);
-    for (let i = 0, len = reexports.length; i < len; ++i) {
-      try {
-        const reSource = readFileSync(path.resolve(dir, reexports[i]), "utf8");
-        const reParsed = parseCjsExports(reSource);
-        cjsExports = cjsExports.concat(reParsed.exports);
-      } catch {
-        // Can't resolve/parse reexport → skip.
-      }
-    }
-  }
-
-  return cjsExports.filter(
-    (k) => k !== "default" && k !== "__esModule" && /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(k)
-  );
-}
-
-/**
- * Post-processes the Rollup bundle to add explicit named re-exports for
- * CJS entry chunks.  `@rollup/plugin-commonjs` wraps CJS in a facade that
- * only exports `default`; this function appends
- * `const{name:__vfx_name,...}=VAR; export{__vfx_name as name,...};`
- * using static analysis from `cjs-module-lexer` (no code execution).
- *
- * Uses `__vfx_`-prefixed aliases to avoid shadowing module-level
- * declarations already in the chunk scope.
- */
-function addCjsNamedReexports(
-  bundle: Record<string, Rollup.OutputChunk | Rollup.OutputAsset>,
-  ctx: Rollup.PluginContext
-): void {
-  for (const key in bundle) {
-    const chunk = bundle[key];
-    if (chunk.type !== "chunk" || !chunk.isEntry) {
-      continue;
-    }
-
-    // Only process chunks whose sole export is `default`.
-    const { exports: chunkExports, facadeModuleId } = chunk;
-    if (!facadeModuleId || chunkExports.length !== 1 || chunkExports[0] !== "default") {
-      continue;
-    }
-
-    // Detect @rollup/plugin-commonjs facade: `?commonjs-entry` suffix.
-    const cjsSuffix = "?commonjs-entry";
-    if (!facadeModuleId.endsWith(cjsSuffix)) {
-      continue;
-    }
-
-    // Verify the original CJS module has syntheticNamedExports.
-    const origId = facadeModuleId.slice(0, -cjsSuffix.length);
-    const origInfo = ctx.getModuleInfo(origId);
-    if (!origInfo?.syntheticNamedExports) {
-      continue;
-    }
-
-    let exportNames: string[];
-    try {
-      exportNames = discoverCjsExportNames(origId);
-    } catch {
-      continue;
-    }
-    if (exportNames.length === 0) {
-      continue;
-    }
-
-    // Locate the `export{VAR as default}` statement and append named re-exports.
-    const match = /export\{(\w+) as default\}/.exec(chunk.code);
-    if (!match) {
-      continue;
-    }
-
-    const defaultVar = match[1];
-    const aliases = exportNames.map((n) => `${n}:__vfx_${n}`);
-    const aliasedExports = exportNames.map((n) => `__vfx_${n} as ${n}`);
-    const suffix = `\nconst{${aliases.join(",")}}=${defaultVar};export{${aliasedExports.join(",")}};`;
-
-    // Append before the sourceMappingURL comment if present.
-    const smIdx = chunk.code.lastIndexOf("//# sourceMappingURL=");
-    if (smIdx >= 0) {
-      chunk.code = `${chunk.code.slice(0, smIdx)}${suffix}\n${chunk.code.slice(smIdx)}`;
-    } else {
-      chunk.code += suffix;
-    }
-  }
 }
 
 /**

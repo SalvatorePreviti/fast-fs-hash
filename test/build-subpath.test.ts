@@ -566,14 +566,14 @@ describe("CJS subpath exports", () => {
 
     assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
 
-    // CJS subpath proxies re-export named exports from the main bundle
+    // CJS subpath proxies re-export via module.exports = require(...)
     const mathResult = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
     expect(mathResult.code).toContain("vite-fuse-bundle:cjs-subpath-pkg");
-    expect(mathResult.code).toMatch(/export\s*\{/);
+    expect(mathResult.code).toMatch(/module\.exports\s*=\s*require\(/);
 
     const strResult = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/strings"));
     expect(strResult.code).toContain("vite-fuse-bundle:cjs-subpath-pkg");
-    expect(strResult.code).toMatch(/export\s*\{/);
+    expect(strResult.code).toMatch(/module\.exports\s*=\s*require\(/);
   }, 30_000);
 
   it("CJS subpath proxy produces valid ESM re-export code", async () => {
@@ -587,8 +587,8 @@ describe("CJS subpath exports", () => {
     assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
     const mathProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
 
-    // CJS subpath proxy re-exports named exports from the main bundle
-    expect(mathProxy.code).toMatch(/^export\s*\{/);
+    // CJS subpath proxy re-exports via module.exports = require(...)
+    expect(mathProxy.code).toMatch(/^module\.exports\s*=\s*require\(/);
     expect(mathProxy.code).toContain("cjs-subpath-pkg");
 
     // The main bundle itself should contain the CJS function implementations

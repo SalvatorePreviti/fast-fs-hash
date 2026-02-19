@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
 import { build as viteBuild } from "vite";
@@ -7,7 +8,7 @@ import type { FuseFileContents } from "../cache/fuse-format";
 import type { FusePackageEvent } from "../events";
 import { eventTypes } from "../events";
 import { resolvePackageEntry } from "../resolve/package-resolver";
-import { generateSubpathProxyCode } from "../resolve/subpath-exports";
+import { generateSubpathProxyCode, readNearestPackageJson } from "../resolve/subpath-exports";
 import { resolveSubpathsCore } from "../resolve/subpath-resolution";
 import type {
   BuildPackageOptions,
@@ -20,7 +21,7 @@ import { runWithLock } from "../utils/async-lock";
 import { collectWatchedFiles, removeOrphanedTempFiles } from "../utils/fs-utils";
 import { computeConfigHash } from "../utils/serialize";
 import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
-import { buildPackageConfig } from "./build-config";
+import { buildPackageConfig, isCjsEntry } from "./build-config";
 import type { FusedPackageSubpaths } from "./FusedPackageSubpaths";
 import type { ViteFuse } from "./ViteFuse";
 
@@ -91,6 +92,26 @@ export class FusedPackage implements FusePackageInfo {
    * Set during {@link resolve} after the project root is known.
    */
   public outFile = "";
+
+  /**
+   * Whether the bundle output uses CommonJS format (`format: "cjs"`).
+   *
+   * Set during {@link resolve} based on the entry point file extension and
+   * the nearest `package.json` `type` field.  When `true`, proxy modules
+   * must also use CJS so that vitest's SSR runtime provides correct
+   * module/exports/require interop.
+   */
+  public isCjsBundle = false;
+
+  /**
+   * Whether this package uses virtualize mode.
+   *
+   * When `true`, the entry file is read from disk and served through Vite's
+   * `load` hook without any bundling, caching, or subpath resolution.
+   * Set during {@link resolve} from the resolved
+   * {@link FusePackageConfig.mode | mode} option.
+   */
+  public isVirtualized = false;
 
   /**
    * Module identifier used in Vite's `resolveId` / `load` pipeline.
@@ -228,15 +249,45 @@ export class FusedPackage implements FusePackageInfo {
    */
   public resolve(): void {
     const owner = this.owner;
+
+    // Determine mode: per-package > global > default ("bundle").
+    const mode = this.config.mode ?? owner.options.mode ?? "bundle";
+    this.isVirtualized = mode === "virtualize";
+
+    if (this.isVirtualized) {
+      // Virtualize mode: no outFile, no cache, no CJS detection, no subpaths.
+      // The moduleId points to a virtual ID backed by the resolved entry file.
+      this.outFile = "";
+      this.isCjsBundle = false;
+      this.cacheFile = null;
+      this.moduleId = `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
+      return;
+    }
+
     const outDir = owner.resolveOutDir();
     const safeName = this.name.replace(/[@/]/g, "_").replace(/^_+/, "");
     const outFile = path.join(outDir, `${safeName}.mjs`);
     this.outFile = outFile;
+
+    // Read the nearest package.json once — shared by CJS detection and subpath resolution
+    // so we avoid walking the filesystem and parsing the same file twice.
+    const nearestPkg = readNearestPackageJson(this.resolvedEntryPoint);
+
+    // Determine bundle format: per-package > global > auto-detect.
+    const explicitFormat = this.config.format ?? this.owner.options.format;
+    if (explicitFormat === "cjs") {
+      this.isCjsBundle = true;
+    } else if (explicitFormat === "es") {
+      this.isCjsBundle = false;
+    } else {
+      this.isCjsBundle = isCjsEntry(this.resolvedEntryPoint, nearestPkg?.json?.type as string | undefined);
+    }
+
     this.moduleId = owner.writeOutFiles ? outFile : `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
     const cache = owner.cache;
     this.cacheFile = cache ? path.join(owner.resolveCacheDir(), `${safeName}.mjs.fuse`) : null;
     try {
-      resolveSubpathsCore(this);
+      resolveSubpathsCore(this, nearestPkg);
     } catch (err) {
       this.emit(new eventTypes.SubpathDiscoveryFailedEvent(this.owner, this, err));
       this.subpathInfo = null;
@@ -295,7 +346,7 @@ export class FusedPackage implements FusePackageInfo {
     if (cached !== undefined) {
       return cached;
     }
-    const code = generateSubpathProxyCode(this.moduleId, subpath, subpath === si.subpaths[0]);
+    const code = generateSubpathProxyCode(this.moduleId, subpath, subpath === si.subpaths[0], this.isCjsBundle);
     const result: LoadBundleResult = { code, map: null };
     si.proxyCache.set(specifier, result);
     return result;
@@ -440,6 +491,11 @@ export class FusedPackage implements FusePackageInfo {
       return RESOLVED;
     }
 
+    // Virtualize mode: read the entry file into memory — no Vite build needed.
+    if (this.isVirtualized) {
+      return this.loadVirtualized();
+    }
+
     let promise = this.buildPromise;
     if (!promise) {
       const owner = this.owner;
@@ -465,6 +521,29 @@ export class FusedPackage implements FusePackageInfo {
       this.buildPromise = promise;
     }
     return promise;
+  }
+
+  /**
+   * Reads the entry file into memory for virtualize mode.
+   * No Vite build, no cache, no subpath resolution — just a synchronous
+   * file read cached in {@link bundleResult}.
+   */
+  private loadVirtualized(): Promise<void> {
+    try {
+      const code = readFileSync(this.resolvedEntryPoint, "utf8");
+      const loadResult: LoadBundleResult = { code, map: null };
+      this.bundleResult = {
+        loadResult,
+        bundleSize: Buffer.byteLength(code, "utf8"),
+        moduleCount: 1,
+      };
+      this.built = true;
+      return RESOLVED;
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.emit(new eventTypes.BuildFailedEvent(this.owner, this, error));
+      return Promise.reject(err);
+    }
   }
 
   /**

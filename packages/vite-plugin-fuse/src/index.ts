@@ -23,10 +23,12 @@ export { ViteFuse } from "./core/ViteFuse";
 export * from "./events";
 export type {
   BuildPackageOptions,
+  FuseBundleFormat,
   FusedBundleData,
   FuseExternalOption,
   FusePackageConfig,
   FusePackageInfo,
+  FusePackageMode,
   LoadBundleResult,
   ProcessChunksResult,
   SubpathExportInfo,

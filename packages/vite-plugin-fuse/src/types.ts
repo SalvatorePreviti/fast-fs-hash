@@ -30,6 +30,36 @@ export type FuseExternalOption =
   | Readonly<Record<string, boolean>>
   | ((source: string, importer: string | undefined, isResolved: boolean) => boolean | undefined | null | undefined);
 
+/**
+ * Output module format for fused bundles.
+ *
+ * Uses the same values as Rollup's `ModuleFormat`:
+ * - `"es"` — ECMAScript modules (`import`/`export`).
+ * - `"cjs"` — CommonJS (`require`/`module.exports`).
+ *
+ * When omitted or `undefined`, the format is auto-detected from the
+ * entry point file extension and the nearest `package.json` `type` field
+ * (following Node.js resolution rules).
+ */
+export type FuseBundleFormat = "es" | "cjs";
+
+/**
+ * Processing mode for a package entry.
+ *
+ * - `"bundle"` — all source files are bundled into a single output using Vite's
+ *   build API ($rollup/plugin-commonjs, tree-shaking, minification, etc.).
+ *   Supports disk caching, subpath exports, and watch mode.
+ *
+ * - `"virtualize"` — files are individually intercepted and served through
+ *   Vite's `resolveId`/`load` hooks from memory.  No bundling, no disk cache,
+ *   no subpath proxy generation.  Useful for reducing filesystem I/O on
+ *   frequently-accessed packages or local source packages that don't benefit
+ *   from bundling.
+ *
+ * @default "bundle"
+ */
+export type FusePackageMode = "bundle" | "virtualize";
+
 /** Options for {@link ViteFuse}. */
 export interface ViteFuseOptions {
   /** Package configurations to fuse. */
@@ -187,6 +217,33 @@ export interface ViteFuseOptions {
    * @default undefined
    */
   external?: FuseExternalOption | undefined;
+
+  /**
+   * Default output module format for all fused bundles.
+   *
+   * - `"es"` — ECMAScript modules (`import`/`export`).
+   * - `"cjs"` — CommonJS (`require`/`module.exports`).
+   * - `undefined` — auto-detect from each package's entry point extension
+   *   and `package.json` `type` field.
+   *
+   * Per-package {@link FusePackageConfig.format | format} takes precedence.
+   *
+   * @default undefined
+   */
+  format?: FuseBundleFormat | undefined;
+
+  /**
+   * Default processing mode for all packages.
+   *
+   * - `"bundle"` (default) — packages are bundled into single output files.
+   * - `"virtualize"` — packages are served from memory without bundling.
+   *
+   * Per-package {@link FusePackageConfig.mode | mode} takes precedence.
+   *
+   * @see {@link FusePackageMode} for detailed descriptions.
+   * @default "bundle"
+   */
+  mode?: FusePackageMode | undefined;
 }
 
 /** Configuration for a single package to fuse. */
@@ -196,6 +253,21 @@ export interface FusePackageConfig {
    * Also used as the import specifier when {@link aliases} is not provided.
    */
   name: string;
+
+  /**
+   * Processing mode for this package.
+   *
+   * - `"bundle"` — all source files are bundled into a single output.
+   * - `"virtualize"` — files are individually served from memory without bundling.
+   *   Bundle-only options ({@link subpaths}, {@link external}, {@link viteOptions},
+   *   {@link cacheCompressionLevel}, {@link format}) are ignored in this mode.
+   * - `undefined` — inherits {@link ViteFuseOptions.mode | the global mode}
+   *   (default `"bundle"`).
+   *
+   * @see {@link FusePackageMode} for detailed descriptions.
+   * @default undefined
+   */
+  mode?: FusePackageMode | undefined;
 
   /**
    * Controls subpath export support for this package.
@@ -333,6 +405,18 @@ export interface FusePackageConfig {
    * @default undefined — inherits the global setting (default `1`).
    */
   cacheCompressionLevel?: number | undefined;
+
+  /**
+   * Output module format for this package's fused bundle.
+   *
+   * - `"es"` — ECMAScript modules (`import`/`export`).
+   * - `"cjs"` — CommonJS (`require`/`module.exports`).
+   * - `undefined` — inherits {@link ViteFuseOptions.format | the global format},
+   *   or auto-detects from the entry point extension and `package.json` `type`.
+   *
+   * @default undefined
+   */
+  format?: FuseBundleFormat | undefined;
 }
 
 // ── Subpath export types ─────────────────────────────────────────────────

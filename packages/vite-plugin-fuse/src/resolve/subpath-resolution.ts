@@ -3,14 +3,15 @@
  * pattern matching in `package.json` `exports` fields.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { FusedPackage } from "../core/FusedPackage";
 import { FusedPackageSubpaths } from "../core/FusedPackageSubpaths";
 import { eventTypes } from "../events";
 import type { SubpathExportInfo } from "../types";
 import { VIRTUAL_PREFIX } from "../utils/utils";
-import { findNearestPackageJson, hasTreeShake, resolveExportTarget } from "./subpath-exports";
+import type { NearestPackageJson } from "./subpath-exports";
+import { hasTreeShake, readNearestPackageJson, resolveExportTarget } from "./subpath-exports";
 
 /** Creates a SubpathExportInfo, pushes it into subpaths, and registers it in subpathMap for all specifiers. Returns the next index. */
 export function registerSubpath(
@@ -243,7 +244,7 @@ export function parseExportsField(
  * Sets `pkg.subpathInfo` when subpaths are configured.
  * @internal
  */
-export function resolveSubpathsCore(pkg: FusedPackage): void {
+export function resolveSubpathsCore(pkg: FusedPackage, nearestPkg?: NearestPackageJson | null | undefined): void {
   const subpathsCfg = pkg.config.subpaths;
   if (subpathsCfg !== true && !(Array.isArray(subpathsCfg) && subpathsCfg.length > 0)) {
     return;
@@ -267,26 +268,19 @@ export function resolveSubpathsCore(pkg: FusedPackage): void {
     return;
   }
 
-  const pkgJsonPath = findNearestPackageJson(entryPoint);
-  if (!pkgJsonPath) {
+  // Use pre-read package.json when provided (avoids duplicate filesystem work
+  // when the caller already read it for CJS detection); fall back to reading it here.
+  const pkgData = nearestPkg !== undefined ? nearestPkg : readNearestPackageJson(entryPoint);
+  if (!pkgData) {
     populateMainEntryOnly(pkg, si, entryPoint);
     return;
   }
 
-  let pkgJson: Record<string, unknown>;
-  try {
-    pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-  } catch (err) {
-    pkg.emit(new eventTypes.PackageJsonParseFailedEvent(pkg.owner, pkg, pkgJsonPath, err));
-    populateMainEntryOnly(pkg, si, entryPoint);
-    return;
-  }
-
-  const exportsField = pkgJson.exports;
+  const exportsField = pkgData.json.exports;
   if (!exportsField || typeof exportsField !== "object" || Array.isArray(exportsField)) {
     populateMainEntryOnly(pkg, si, entryPoint);
     return;
   }
 
-  parseExportsField(pkg, si, exportsField as Record<string, unknown>, entryPoint, path.dirname(pkgJsonPath));
+  parseExportsField(pkg, si, exportsField as Record<string, unknown>, entryPoint, pkgData.dir);
 }
