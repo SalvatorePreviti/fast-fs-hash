@@ -32,6 +32,17 @@ import cjsPkgB, {
   multiply as cjsMultiply,
   resolveFromDir as cjsResolveFromDir,
 } from "cjs-pkg-b";
+import {
+  add as esmMetaAdd,
+  getBasename as esmMetaGetBasename,
+  getDirname as esmMetaGetDirname,
+  getFilename as esmMetaGetFilename,
+  getMetaUrl as esmMetaGetMetaUrl,
+  getSubDirname as esmMetaGetSubDirname,
+  getSubFilename as esmMetaGetSubFilename,
+  getSubMetaUrl as esmMetaGetSubMetaUrl,
+  resolveFromSub as esmMetaResolveFromSub,
+} from "esm-meta-pkg";
 import React, { createElement, memo, useEffect, useRef, useState } from "react";
 import * as simplePkg from "simple-pkg";
 import { add as esmAdd, greet as esmGreet, multiply as esmMultiply, renamedSecret } from "simple-pkg";
@@ -227,6 +238,59 @@ describe("jsdom: cjs-pkg-b (CJS with __dirname/require)", () => {
 });
 
 // ── React ───────────────────────────────────────────────────────────────────
+
+// ── ESM package with import.meta.url ────────────────────────────────────────
+
+describe("jsdom: esm-meta-pkg (ESM with import.meta.url in subfolder)", () => {
+  it("exports work correctly", () => {
+    expect(esmMetaAdd(5, 6)).toBe(11);
+  });
+
+  it("root import.meta.url resolves to a file: URL", () => {
+    const url = esmMetaGetMetaUrl();
+    expect(typeof url).toBe("string");
+    expect(url).toMatch(/^file:\/\//);
+    // Should point to the original source, not the bundled output
+    expect(url).toContain("esm-meta-pkg");
+  });
+
+  it("root getDirname points to the esm-meta-pkg directory", () => {
+    const dir = esmMetaGetDirname();
+    expect(dir).toMatch(/esm-meta-pkg$/);
+  });
+
+  it("root getBasename returns index.mjs", () => {
+    expect(esmMetaGetBasename()).toBe("index.mjs");
+  });
+
+  it("root getFilename ends with esm-meta-pkg/index.mjs", () => {
+    expect(esmMetaGetFilename()).toMatch(/esm-meta-pkg[/\\]index\.mjs$/);
+  });
+
+  it("subfolder import.meta.url resolves to the lib/ subdirectory", () => {
+    const subUrl = esmMetaGetSubMetaUrl();
+    expect(typeof subUrl).toBe("string");
+    expect(subUrl).toMatch(/^file:\/\//);
+    expect(subUrl).toContain("esm-meta-pkg/lib/");
+  });
+
+  it("subfolder dirname differs from root dirname", () => {
+    const rootDir = esmMetaGetDirname();
+    const subDir = esmMetaGetSubDirname();
+    expect(subDir).toBe(path.join(rootDir, "lib"));
+    expect(subDir).not.toBe(rootDir);
+  });
+
+  it("subfolder filename points to sub-helper.mjs", () => {
+    const subFile = esmMetaGetSubFilename();
+    expect(subFile).toMatch(/sub-helper\.mjs$/);
+  });
+
+  it("resolveFromSub resolves relative to the subfolder", () => {
+    const subDir = esmMetaGetSubDirname();
+    expect(esmMetaResolveFromSub("test.txt")).toBe(path.join(subDir, "test.txt"));
+  });
+});
 
 describe("jsdom: plugin-bundled React", () => {
   it("React exports essential API", () => {

@@ -14,6 +14,7 @@ const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures");
 const SIMPLE_PKG_DIR = path.join(FIXTURES_DIR, "simple-pkg");
 const CJS_PKG_A_DIR = path.join(FIXTURES_DIR, "cjs-pkg-a");
 const CJS_PKG_B_DIR = path.join(FIXTURES_DIR, "cjs-pkg-b");
+const ESM_META_PKG_DIR = path.join(FIXTURES_DIR, "esm-meta-pkg");
 
 export default defineConfig({
   root: import.meta.dirname,
@@ -42,6 +43,12 @@ export default defineConfig({
           entryPoint: path.join(CJS_PKG_B_DIR, "index.cjs"),
           platform: "node",
         },
+        {
+          name: "esm-meta-pkg",
+          subpaths: false,
+          entryPoint: path.join(ESM_META_PKG_DIR, "index.mjs"),
+          platform: "node",
+        },
       ],
       outDir: path.join(FIXTURES_DIR, "..", "tmp", "integration-cache"),
       // Automatically invalidate the cache when any fixture source changes.
@@ -49,6 +56,7 @@ export default defineConfig({
         path.join(FIXTURES_DIR, "simple-pkg", "**"),
         path.join(FIXTURES_DIR, "cjs-pkg-a", "**"),
         path.join(FIXTURES_DIR, "cjs-pkg-b", "**"),
+        path.join(FIXTURES_DIR, "esm-meta-pkg", "**"),
       ],
     }).plugin,
   ],

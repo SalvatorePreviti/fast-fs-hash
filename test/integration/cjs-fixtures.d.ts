@@ -18,6 +18,18 @@ declare module "cjs-pkg-a" {
   export default _default;
 }
 
+declare module "esm-meta-pkg" {
+  export function getMetaUrl(): string;
+  export function getDirname(): string;
+  export function getFilename(): string;
+  export function getBasename(): string;
+  export function add(a: number, b: number): number;
+  export function getSubMetaUrl(): string;
+  export function getSubDirname(): string;
+  export function getSubFilename(): string;
+  export function resolveFromSub(filename: string): string;
+}
+
 declare module "cjs-pkg-b" {
   export function resolveFromDir(filename: string): string;
   export function dirnameExists(): boolean;
