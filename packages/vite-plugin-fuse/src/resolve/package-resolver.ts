@@ -6,8 +6,52 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { LOG_PREFIX } from "../core/FuseLogHandler";
-import type { FusePackageConfig } from "../types";
+import type { FuseExternalOption, FusePackageConfig, ViteFuseOptions } from "../types";
 import { resolveExportTarget } from "./subpath-exports";
+
+const EXTERNAL_TYPE_ERROR = `"external" must be a string, RegExp, (string | RegExp)[], Record<string, boolean>, function, or omitted.`;
+
+/**
+ * Returns `true` when `value` is a valid {@link FuseExternalOption}.
+ * Accepts everything Rollup does plus negated strings and Record<string, boolean>.
+ */
+function isValidExternalOption(value: unknown): value is FuseExternalOption | null | undefined {
+  if (value == null) {
+    return true;
+  }
+  if (typeof value === "string" || typeof value === "function" || value instanceof RegExp) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.every((v) => typeof v === "string" || v instanceof RegExp);
+  }
+  // Record<string, boolean>
+  if (typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).every((v) => typeof v === "boolean");
+  }
+  return false;
+}
+
+/**
+ * Validates global plugin options.
+ * Throws on invalid `cacheCompressionLevel` or `external`.
+ * @throws {Error} On invalid configuration.
+ */
+export function validateOptions(options: ViteFuseOptions): void {
+  validatePackageConfigs(options.packages);
+  if (
+    options.cacheCompressionLevel !== undefined &&
+    (typeof options.cacheCompressionLevel !== "number" ||
+      !Number.isInteger(options.cacheCompressionLevel) ||
+      options.cacheCompressionLevel < 0 ||
+      options.cacheCompressionLevel > 9)
+  ) {
+    throw new Error(`${LOG_PREFIX} "cacheCompressionLevel" must be an integer between 0 and 9.`);
+  }
+  if (!isValidExternalOption(options.external)) {
+    throw new Error(`${LOG_PREFIX} ${EXTERNAL_TYPE_ERROR}`);
+  }
+}
 
 /**
  * Validates an array of package configurations.
@@ -35,6 +79,20 @@ export function validatePackageConfigs(configs: FusePackageConfig[]): void {
     }
     if (pkg.entryPoint !== undefined && typeof pkg.entryPoint !== "string" && !Array.isArray(pkg.entryPoint)) {
       throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "entryPoint" must be a string, string[], or omitted.`);
+    }
+    if (
+      pkg.cacheCompressionLevel !== undefined &&
+      (typeof pkg.cacheCompressionLevel !== "number" ||
+        !Number.isInteger(pkg.cacheCompressionLevel) ||
+        pkg.cacheCompressionLevel < 0 ||
+        pkg.cacheCompressionLevel > 9)
+    ) {
+      throw new Error(
+        `${LOG_PREFIX} Package "${pkg.name}": "cacheCompressionLevel" must be an integer between 0 and 9.`
+      );
+    }
+    if (!isValidExternalOption(pkg.external)) {
+      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": ${EXTERNAL_TYPE_ERROR}`);
     }
   }
 }

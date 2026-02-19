@@ -8,9 +8,10 @@
     "sourceMap": false,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
+    "allowImportingTsExtensions": true,
     "baseUrl": ".",
     "paths": {
-      "simple-pkg": ["../fixtures/simple-pkg/src/index"],
+      "simple-pkg": ["../fixtures/simple-pkg/src/index.mjs"],
       "cjs-pkg-a": ["../fixtures/cjs-pkg-a/index.cjs"],
       "cjs-pkg-b": ["../fixtures/cjs-pkg-b/index.cjs"]
     }

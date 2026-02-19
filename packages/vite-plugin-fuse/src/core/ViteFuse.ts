@@ -12,7 +12,7 @@ import {
   buildManagedSpecifierSet,
   matchFusedPackage,
   stripImportSuffix,
-  validatePackageConfigs,
+  validateOptions,
 } from "../resolve/package-resolver";
 import type { FusePackageConfig, LoadBundleResult, ViteFuseOptions } from "../types";
 import { detectCI, shouldClearCache } from "../utils/env";
@@ -105,7 +105,7 @@ export class ViteFuse {
     this.plugin = this.createVitePlugin();
 
     if (!this.disabled) {
-      validatePackageConfigs(options.packages);
+      validateOptions(options);
     }
   }
 
@@ -388,10 +388,9 @@ export class ViteFuse {
     const clean = stripImportSuffix(source);
     const pkg = this.getFusedPackage(clean);
     if (!pkg) {
-      // Handle outFile paths: subpath proxy modules reference the outFile
-      // path directly (e.g., `export * from '/path/to/simple-pkg.mjs'`).
-      // Since the outFile is virtual (no file on disk), we must resolve it
-      // explicitly so Rollup doesn't fail with a missing-file error.
+      // Handle real outFile paths from proxy modules when writeOutFiles is
+      // true.  Virtual \0-prefixed IDs are resolved by Vite automatically
+      // and never reach here.
       if (this._outFileMap.has(clean)) {
         return source;
       }
@@ -439,12 +438,17 @@ export class ViteFuse {
       return pkg.loadSubpathProxy(specifier);
     }
 
+    // Handle bundle module IDs (virtual "\0vite-fuse-bundle:name" or real outFile).
     const pkg = this._outFileMap.get(id);
     if (!pkg) {
       return null;
     }
     if (this.debugEnabled || pkg.onEvent) {
       pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
+    }
+    // When writeOutFiles is true, return null to let Vite read from disk.
+    if (this.writeOutFiles) {
+      return null;
     }
     if (pkg.buildPromise) {
       return pkg.buildPromise.then(() => pkg.bundleResult?.loadResult ?? null);
@@ -564,7 +568,7 @@ export class ViteFuse {
     // Register specifiers and outFileMap
     for (const pkg of pkgs) {
       packages.push(pkg);
-      outFileMap.set(pkg.outFile, pkg);
+      outFileMap.set(pkg.moduleId, pkg);
       const specifiers = pkg.specifiers;
       for (let j = 0, slen = specifiers.length; j < slen; ++j) {
         const specifier = specifiers[j];

@@ -1,4 +1,34 @@
 import type { InlineConfig, ResolvedConfig, Rollup } from "vite";
+import type { InvalidationGlobEntry } from "./utils/glob-hash";
+
+/**
+ * Extended external option for fuse builds.
+ *
+ * Accepts everything Rollup's `external` does **plus** two convenience forms:
+ *
+ * - **Negated strings** — prefix a specifier with `!` to force-bundle it even
+ *   though bare specifiers are externalized by default.  For example,
+ *   `"!date-fns"` embeds `date-fns` into the fused bundle.
+ *
+ * - **Record\<string, boolean\>** — an object whose keys are specifier
+ *   prefixes and values are `true` (externalize) or `false` (bundle).
+ *   For example, `{ react: true, "date-fns": false }` externalizes
+ *   `react` (and any `react/*` deep import) while bundling `date-fns`.
+ *
+ * All other Rollup forms are supported unchanged:
+ * `string`, `RegExp`, `(string | RegExp)[]`, and a callback
+ * `(source, importer, isResolved) => boolean | void | null`.
+ *
+ * Bare specifiers (third-party dependencies in `node_modules`) are
+ * **externalized by default**.  Use negated strings, a `false` record
+ * entry, or a callback returning `false` to embed specific packages.
+ */
+export type FuseExternalOption =
+  | string
+  | RegExp
+  | readonly (string | RegExp)[]
+  | Readonly<Record<string, boolean>>
+  | ((source: string, importer: string | undefined, isResolved: boolean) => boolean | undefined | null | undefined);
 
 /** Options for {@link ViteFuse}. */
 export interface ViteFuseOptions {
@@ -87,6 +117,76 @@ export interface ViteFuseOptions {
    * @default false
    */
   prebuildAll?: boolean | undefined;
+
+  /**
+   * Glob patterns whose matched file contents are hashed into the cache key.
+   *
+   * When any file matching these patterns changes, every cached `.fuse`
+   * bundle is automatically invalidated — no manual cache deletion required.
+   *
+   * Resolved lazily on first cache access. The matched files are sorted
+   * and their contents are read in parallel, then fed into an MD5 hash
+   * that is mixed into every package’s cache key.
+   *
+   * Each entry is either a plain glob string or an object with
+   * `include` (glob or array of globs) and an optional `exclude`
+   * callback `(absolutePath: string) => boolean`.
+   * Relative patterns are resolved from the project root.
+   *
+   * Typical use: point at your own source folders so that changes to
+   * local packages automatically bust the fuse cache.
+   *
+   * @example
+   * ```ts
+   * // Simple string patterns
+   * cacheInvalidationGlobs: ["packages/my-lib/src/**"]
+   *
+   * // With exclude
+   * cacheInvalidationGlobs: [{
+   *   include: "packages/my-lib/src/**",
+   *   exclude: (p) => p.endsWith(".test.ts"),
+   * }]
+   * ```
+   *
+   * @default undefined
+   */
+  cacheInvalidationGlobs?: InvalidationGlobEntry[] | undefined;
+
+  /**
+   * Gzip compression level for `.fuse` cache files.
+   *
+   * - `0` — no compression (fastest writes, largest files).
+   * - `1` — best speed (default). Good balance for local cache files
+   *   where write latency matters more than disk usage.
+   * - `9` — best compression (smallest files, slowest writes).
+   *
+   * Accepts any `zlib` compression level from `0` to `9`.
+   * Per-package {@link FusePackageConfig.cacheCompressionLevel | cacheCompressionLevel}
+   * overrides this value for individual packages.
+   *
+   * @default 1
+   */
+  cacheCompressionLevel?: number | undefined;
+
+  /**
+   * Default external option applied to every fuse build.
+   *
+   * Accepts everything Rollup's `external` does **plus** two convenience
+   * forms unique to vite-fuse:
+   *
+   * - **Negated strings** — `"!date-fns"` → embed `date-fns`.
+   * - **Record\<string, boolean\>** — `{ react: true, "date-fns": false }`.
+   *
+   * Bare specifiers (third-party packages from `node_modules`) are
+   * **externalized by default**.  See {@link FuseExternalOption} for details.
+   *
+   * Per-package {@link FusePackageConfig.external | external} takes
+   * precedence when set (merged with this global value).
+   *
+   * @see https://rollupjs.org/configuration-options/#external
+   * @default undefined
+   */
+  external?: FuseExternalOption | undefined;
 }
 
 /** Configuration for a single package to fuse. */
@@ -156,8 +256,26 @@ export interface FusePackageConfig {
    */
   aliases?: string[] | undefined;
 
-  /** Packages to mark as external in the bundle. Supports globs. */
-  external?: string[] | undefined;
+  /**
+   * External option for this package's fuse build.
+   *
+   * Accepts everything Rollup's `external` does **plus** two convenience
+   * forms unique to vite-fuse:
+   *
+   * - **Negated strings** — `"!date-fns"` → embed `date-fns`.
+   * - **Record\<string, boolean\>** — `{ react: true, "date-fns": false }`.
+   *
+   * When set, **merged** with the global
+   * {@link ViteFuseOptions.external | external} — per-package entries
+   * take priority over global entries.
+   *
+   * Bare specifiers (third-party packages from `node_modules`) are
+   * **externalized by default**.  See {@link FuseExternalOption} for details.
+   *
+   * @see https://rollupjs.org/configuration-options/#external
+   * @default undefined — inherits the global setting.
+   */
+  external?: FuseExternalOption | undefined;
 
   /**
    * Mark this package as having mutable source code. When Vite/Vitest is
@@ -199,6 +317,22 @@ export interface FusePackageConfig {
    * @default undefined
    */
   prebuild?: boolean | undefined;
+
+  /**
+   * Gzip compression level for this package's `.fuse` cache file.
+   *
+   * - `0` — no compression (fastest writes, largest files).
+   * - `1` — best speed. Good balance for local cache files where write
+   *   latency matters more than disk usage.
+   * - `9` — best compression (smallest files, slowest writes).
+   *
+   * Accepts any `zlib` compression level from `0` to `9`.
+   * Overrides the global {@link ViteFuseOptions.cacheCompressionLevel | cacheCompressionLevel}
+   * for this package only.
+   *
+   * @default undefined — inherits the global setting (default `1`).
+   */
+  cacheCompressionLevel?: number | undefined;
 }
 
 // ── Subpath export types ─────────────────────────────────────────────────
@@ -248,7 +382,6 @@ export interface BuildPackageOptions {
 /**
  * Result of processing output chunks: concatenated code, sourcemap, bundle stats,
  * and input file paths for cache validation.
- * @internal
  */
 export interface ProcessChunksResult {
   /** Total code size in bytes across all output chunks. */
@@ -275,16 +408,16 @@ export interface LoadBundleResult {
 }
 
 /**
- * Internal bundle data stored on {@link FusedPackage}.
+ * Bundle data stored on {@link FusedPackage}.
  * Includes build stats and optional cache metadata so all per-build data lives in one object.
- * @internal
  */
 export interface FusedBundleData {
   /**
    * Pre-built `{ code, map }` object suitable as a Vite/Rollup `load` hook return value.
    * Avoids allocating a new object on every `loadBundle()` call.
+   * `null` when `writeOutFiles` is enabled — code lives on disk, not in memory.
    */
-  readonly loadResult: LoadBundleResult;
+  readonly loadResult: LoadBundleResult | null;
   /** Size of the output bundle in bytes. */
   bundleSize: number;
   /** Number of source modules included in the bundle. */
@@ -302,8 +435,10 @@ export interface FusePackageInfo {
   readonly entryPoint: string;
   /** Import specifiers that resolve to this bundle. */
   readonly specifiers: readonly string[];
-  /** Absolute path to the output bundle file, also used as the stable Vite module identifier. */
+  /** Absolute path to the output bundle file. */
   readonly outFile: string;
+  /** Module identifier used in Vite's resolveId/load pipeline (virtual when writeOutFiles is false). */
+  readonly moduleId: string;
   /** The original package configuration. */
   readonly config: FusePackageConfig;
 }

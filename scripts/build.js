@@ -1,5 +1,5 @@
 import { exec } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -60,7 +60,7 @@ async function buildCjsBundle() {
 async function generateTypeDeclarations() {
   console.time("Generating type declarations...");
 
-  // Emit tsc into a temporary directory, then cherry-pick and bundle into dist
+  // Step 1: Emit .d.ts files from tsc into a temp directory
   const tmpDir = resolve(packageDir, "dist-types-tmp");
   rmSync(tmpDir, { recursive: true, force: true });
   try {
@@ -69,21 +69,24 @@ async function generateTypeDeclarations() {
       { cwd: rootDir }
     );
 
-    // Strip import/export lines referencing local modules (they get inlined)
-    const stripLocalImports = (src) =>
-      src
-        .split("\n")
-        .filter((line) => !line.match(/^(?:import|export)\s.*from\s+["']\.\//))
-        .join("\n");
+    // Step 2: Bundle index.d.ts using rollup + rollup-plugin-dts.
+    // This properly resolves the public API from src/index.ts and inlines
+    // all local type declarations while keeping external imports (vite) intact.
+    const { rollup } = await import("rollup");
+    const { dts } = await import("rollup-plugin-dts");
 
-    // Collect all .d.ts files (except index.d.ts and cjs.d.cts) and bundle into index.d.ts
-    const dtsFiles = readdirSync(tmpDir)
-      .filter((f) => f.endsWith(".d.ts") && f !== "index.d.ts")
-      .sort();
-    const bundledTypes = dtsFiles.map((f) => stripLocalImports(readFileSync(resolve(tmpDir, f), "utf8"))).join("\n");
-    writeFileSync(resolve(distDir, "index.d.ts"), bundledTypes);
+    const bundle = await rollup({
+      input: resolve(tmpDir, "index.d.ts"),
+      plugins: [dts({ respectExternal: true })],
+      external: ["vite"],
+    });
+    await bundle.write({
+      file: resolve(distDir, "index.d.ts"),
+      format: "es",
+    });
+    await bundle.close();
 
-    // Rewrite cjs.d.cts: replace local module references with ./index
+    // Step 3: Rewrite cjs.d.cts — replace local module references with ./index
     const cjsContent = readFileSync(resolve(tmpDir, "cjs.d.cts"), "utf8");
     writeFileSync(
       resolve(distDir, "cjs.d.cts"),

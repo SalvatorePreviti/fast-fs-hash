@@ -1,11 +1,18 @@
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FusePackageInfo } from "../packages/vite-plugin-fuse/src/types";
-import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import {
+  assertDefined,
+  createPlugin as baseCreatePlugin,
+  fileExists,
+  SIMPLE_PKG_DIR,
+  simplePkg,
+  TEST_ROOT,
+  TMP_DIR,
+} from "./helpers";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-callbacks");
+const CACHE_DIR = path.join(TMP_DIR, "callbacks");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
   return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
@@ -63,7 +70,7 @@ describe("Callbacks and hooks", () => {
     expect(results[0].buildTime).toBeGreaterThan(0);
     expect(results[0].bundleSize).toBeGreaterThan(0);
     expect(results[0].moduleCount).toBeGreaterThan(0);
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 
   it("onBuildStart and onBuildEnd fire in correct order", async () => {
@@ -88,7 +95,7 @@ describe("Callbacks and hooks", () => {
     const plugin = createPlugin({
       packages: [
         simplePkg(),
-        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") },
+        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts") },
       ],
     });
     plugin.instance.onBuildStart = (pkg: FusePackageInfo) => {
@@ -187,7 +194,7 @@ describe("Callback receives FusePackageInfo", () => {
     const info = assertDefined(startInfo);
     expect(info.name).toBe("simple-pkg");
     expect(info.outFile).toContain("simple-pkg.mjs");
-    expect(info.entryPoint).toContain("index.js");
+    expect(info.entryPoint).toContain("index.mjs");
     expect(info.specifiers).toEqual(["simple-pkg"]);
 
     expect(endConfig).toBeDefined();
@@ -220,7 +227,7 @@ describe("Logger integration", () => {
     const spy = vi.spyOn(plugin.instance.logger, "log");
     plugin.init(TEST_ROOT);
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
     // log is called, but messages are dropped by level filtering
     expect(spy).toHaveBeenCalled();
   }, 30_000);

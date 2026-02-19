@@ -24,6 +24,7 @@ export * from "./events";
 export type {
   BuildPackageOptions,
   FusedBundleData,
+  FuseExternalOption,
   FusePackageConfig,
   FusePackageInfo,
   LoadBundleResult,
@@ -33,3 +34,4 @@ export type {
 } from "./types";
 export { runWithLock } from "./utils/async-lock";
 export { formatBytes, removeOrphanedTempFiles } from "./utils/fs-utils";
+export type { InvalidationGlobEntry } from "./utils/glob-hash";

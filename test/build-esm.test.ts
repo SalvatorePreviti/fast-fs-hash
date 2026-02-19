@@ -1,10 +1,17 @@
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import {
+  assertDefined,
+  createPlugin as baseCreatePlugin,
+  fileExists,
+  SIMPLE_PKG_DIR,
+  simplePkg,
+  TEST_ROOT,
+  TMP_DIR,
+} from "./helpers";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-esm");
+const CACHE_DIR = path.join(TMP_DIR, "esm");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
   return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, ...opts });
@@ -45,7 +52,7 @@ describe("External option", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 });
 
@@ -54,42 +61,139 @@ describe("External packages in bundle output", () => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
   });
 
-  it("user-defined externals are preserved as import statements", async () => {
+  it("bare specifiers are externalized by default", async () => {
     const plugin = createPlugin({
       packages: [
         {
-          name: "with-external",
+          name: "default-ext",
           subpaths: false,
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.js"),
-          external: ["some-external", "another-dep"],
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.mjs"),
         },
       ],
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("with-external"));
-    const content = plugin.getCode("with-external");
+    assertDefined(await plugin.resolveImport("default-ext"));
+    const content = plugin.getCode("default-ext");
+    // some-external is externalized by default (bare specifier)
     expect(content).toContain("some-external");
+    // local code is still bundled
     expect(content).toContain("useSomething");
   }, 30_000);
 
-  it("node builtins can be externalized", async () => {
+  it('negated string embeds a dependency ("!date-fns")', async () => {
     const plugin = createPlugin({
       packages: [
         {
-          name: "node-ext",
+          name: "negated-ext",
           subpaths: false,
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "node-builtin-entry.js"),
-          external: ["node:path"],
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
+          external: ["!date-fns"],
         },
       ],
     });
     plugin.init(TEST_ROOT);
 
-    assertDefined(await plugin.resolveImport("node-ext"));
-    const content = plugin.getCode("node-ext");
-    expect(content).toContain("node:path");
-    expect(content).toContain("buildPath");
+    assertDefined(await plugin.resolveImport("negated-ext"));
+    const content = plugin.getCode("negated-ext");
+    // some-external stays external (default)
+    expect(content).toContain("some-external");
+    // date-fns is bundled because of negation
+    expect(content).not.toContain('from"date-fns"');
+    expect(content).not.toContain("from 'date-fns'");
+    expect(content).toContain("useAddDays");
+  }, 30_000);
+
+  it("Record<string, boolean> controls external per dependency", async () => {
+    const plugin = createPlugin({
+      packages: [
+        {
+          name: "record-ext",
+          subpaths: false,
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
+          external: { "date-fns": false, "some-external": true },
+        },
+      ],
+    });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("record-ext"));
+    const content = plugin.getCode("record-ext");
+    // some-external stays external (explicit true)
+    expect(content).toContain("some-external");
+    // date-fns is bundled (explicit false)
+    expect(content).not.toContain('from"date-fns"');
+    expect(content).not.toContain("from 'date-fns'");
+    expect(content).toContain("useAddDays");
+  }, 30_000);
+
+  it("callback returning false embeds a dependency", async () => {
+    const plugin = createPlugin({
+      packages: [
+        {
+          name: "callback-embed",
+          subpaths: false,
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
+          external: (source) => {
+            if (source === "date-fns" || source.startsWith("date-fns/")) {
+              return false;
+            }
+            return undefined;
+          },
+        },
+      ],
+    });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("callback-embed"));
+    const content = plugin.getCode("callback-embed");
+    expect(content).toContain("some-external");
+    expect(content).not.toContain('from"date-fns"');
+    expect(content).not.toContain("from 'date-fns'");
+    expect(content).toContain("useAddDays");
+  }, 30_000);
+
+  it("per-package external merges with global (package wins)", async () => {
+    const plugin = createPlugin({
+      // Global: embed date-fns
+      external: { "date-fns": false },
+      packages: [
+        {
+          name: "merge-ext",
+          subpaths: false,
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
+          // Per-package: no opinion on date-fns → global's "false" applies
+        },
+      ],
+    });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("merge-ext"));
+    const content = plugin.getCode("merge-ext");
+    // some-external stays external (default)
+    expect(content).toContain("some-external");
+    // date-fns is bundled (global says false, package has no override)
+    expect(content).not.toContain('from"date-fns"');
+    expect(content).toContain("useAddDays");
+  }, 30_000);
+
+  it("external RegExp is supported", async () => {
+    const plugin = createPlugin({
+      packages: [
+        {
+          name: "regex-ext",
+          subpaths: false,
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.mjs"),
+          external: [/some-external/],
+        },
+      ],
+    });
+    plugin.init(TEST_ROOT);
+
+    assertDefined(await plugin.resolveImport("regex-ext"));
+    const content = plugin.getCode("regex-ext");
+    expect(content).toContain("some-external");
+    expect(content).toContain("useSomething");
   }, 30_000);
 });
 
@@ -106,7 +210,7 @@ describe("JSON imports", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("json-data"));
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
 
     const content = plugin.getCode("json-data");
     expect(content).toContain("test-data");
@@ -119,14 +223,14 @@ describe("Dynamic imports", () => {
   });
 
   it("bundles a module with dynamic import syntax", async () => {
-    const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.js");
+    const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.mjs");
     const plugin = createPlugin({
       packages: [{ name: "dynamic-mod", subpaths: false, entryPoint: dynEntry }],
     });
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("dynamic-mod"));
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
 
     const mod = await import(plugin.getOutFile("dynamic-mod"));
     expect(mod.DYNAMIC_FLAG).toBe(true);
@@ -140,7 +244,7 @@ describe("Scoped package names", () => {
 
   it("handles scoped package name and subpath resolution", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "@scope/my-lib", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"), subpaths: true }],
+      packages: [{ name: "@scope/my-lib", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"), subpaths: true }],
     });
     plugin.init(TEST_ROOT);
 
@@ -149,7 +253,7 @@ describe("Scoped package names", () => {
     expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
     const outfile = plugin.getOutFile("@scope/my-lib");
     expect(outfile).toContain("scope_my-lib.mjs");
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
 
     // Unknown subpath falls back to same virtual proxy
     const sub = await plugin.resolveImport("@scope/my-lib/deep/path");
@@ -193,7 +297,7 @@ describe("Circular dependencies", () => {
 
   it("bundles modules with circular imports correctly", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "circular", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.js") }],
+      packages: [{ name: "circular", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.mts") }],
     });
     plugin.init(TEST_ROOT);
 
@@ -216,7 +320,7 @@ describe("Self-referencing barrel file", () => {
         {
           name: "barrel-pkg",
           subpaths: false,
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js"),
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.mjs"),
         },
       ],
     });

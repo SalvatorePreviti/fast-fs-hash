@@ -1,16 +1,25 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { assertDefined, cjsSubpathPkg, createPlugin, simplePkg, TEST_ROOT } from "./helpers";
-import { CJS_SUBPATH_DIR, SIMPLE_PKG_DIR } from "./setup-fixtures";
+import {
+  assertDefined,
+  CJS_SUBPATH_DIR,
+  cjsSubpathPkg,
+  createPlugin,
+  fileExists,
+  SIMPLE_PKG_DIR,
+  simplePkg,
+  TEST_ROOT,
+  TMP_DIR,
+} from "./helpers";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-subpath");
+const CACHE_DIR = path.join(TMP_DIR, "subpath");
 
 describe("Subpath export resolution", () => {
   beforeAll(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
-    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "index.js"))).toBe(true);
-    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "utils.js"))).toBe(true);
+    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "index.mjs"))).toBe(true);
+    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "utils.mjs"))).toBe(true);
   });
 
   beforeEach(() => {
@@ -48,7 +57,7 @@ describe("Subpath export resolution", () => {
     expect(math).toBe("\0vite-fuse:simple-pkg/math");
 
     // The cache file still exists on disk
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
   }, 30_000);
 
   it("resolves unknown subpath imports to the main virtual proxy (fallback)", async () => {
@@ -95,14 +104,13 @@ describe("Subpath proxy code generation", () => {
 
     // Trigger build
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutFile();
 
     // Load proxy for utils subpath
     const utilsResult = assertDefined(await plugin.loadBundle("\0vite-fuse:simple-pkg/utils"));
     expect(utilsResult.code).toContain("__vf$");
-    expect(utilsResult.code).toContain(outfile); // references main bundle
+    expect(utilsResult.code).toContain("vite-fuse-bundle:simple-pkg"); // references virtual bundle moduleId
 
-    // Proxy should re-export known names from utils.js
+    // Proxy should re-export known names from utils.mjs
     expect(utilsResult.code).toContain("capitalize");
     expect(utilsResult.code).toContain("lowercase");
     expect(utilsResult.code).toContain("UTILS_SINGLETON");
@@ -169,7 +177,7 @@ describe("Subpath proxy code generation", () => {
       // Dynamically import to verify it's valid ESM
       const proxyMod = await import(proxyFile);
 
-      // Verify named exports from utils.js are available
+      // Verify named exports from utils.mjs are available
       expect(typeof proxyMod.capitalize).toBe("function");
       expect(typeof proxyMod.lowercase).toBe("function");
       expect(proxyMod.UTILS_SINGLETON).toBeDefined();
@@ -254,7 +262,7 @@ describe("Subpath instance equality", () => {
 // collisions: prior tests import the bundle from the same disk path, and
 // Node caches that module. A fresh path guarantees the live-binding bundle
 // (with individual prefixed exports) is loaded instead of the stale module.
-const LIVE_CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-subpath-live");
+const LIVE_CACHE_DIR = path.join(TMP_DIR, "subpath-live");
 
 describe("Subpath live bindings", () => {
   beforeEach(() => {
@@ -324,13 +332,13 @@ describe("Subpath live bindings", () => {
     });
     plugin.init(TEST_ROOT);
 
-    // Main import resolves to the outfile directly (not a virtual proxy)
+    // Main import resolves to the moduleId directly (not a virtual proxy)
     const main = await plugin.resolveImport("simple-pkg");
-    expect(main).toBe(plugin.getOutFile());
+    expect(main).toBe(plugin.getModuleId());
 
-    // Subpath imports also resolve to outfile (no subpath map)
+    // Subpath imports also resolve to moduleId (no subpath map)
     const utils = await plugin.resolveImport("simple-pkg/utils");
-    expect(utils).toBe(plugin.getOutFile());
+    expect(utils).toBe(plugin.getModuleId());
 
     // No subpaths or subpathMap entries on the package
     const pkg = plugin.instance.packages[0];
@@ -450,7 +458,7 @@ describe("Subpath with scoped packages", () => {
       packages: [
         {
           name: "@scope/my-lib",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
           subpaths: true,
           subpathsPackageExports: true,
         },
@@ -482,7 +490,9 @@ describe("Packages without exports field", () => {
     // Since it's ESM, the main entry proxy is still created
     const plugin = createPlugin({
       outDir: CACHE_DIR,
-      packages: [{ name: "no-exports-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js"), subpaths: true }],
+      packages: [
+        { name: "no-exports-pkg", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts"), subpaths: true },
+      ],
     });
     plugin.init(TEST_ROOT);
 
@@ -496,14 +506,14 @@ describe("Packages without exports field", () => {
   }, 30_000);
 });
 
-const CJS_CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-cjs-subpath");
+const CJS_CACHE_DIR = path.join(TMP_DIR, "cjs-subpath");
 
 describe("CJS subpath exports", () => {
   beforeAll(() => {
     rmSync(CJS_CACHE_DIR, { recursive: true, force: true });
-    expect(existsSync(path.join(CJS_SUBPATH_DIR, "index.cjs"))).toBe(true);
-    expect(existsSync(path.join(CJS_SUBPATH_DIR, "math.cjs"))).toBe(true);
-    expect(existsSync(path.join(CJS_SUBPATH_DIR, "strings.cjs"))).toBe(true);
+    expect(existsSync(path.join(CJS_SUBPATH_DIR, "index.cts"))).toBe(true);
+    expect(existsSync(path.join(CJS_SUBPATH_DIR, "math.cts"))).toBe(true);
+    expect(existsSync(path.join(CJS_SUBPATH_DIR, "strings.cts"))).toBe(true);
   });
 
   beforeEach(() => {
@@ -555,16 +565,15 @@ describe("CJS subpath exports", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
-    const outfile = plugin.getOutFile();
 
-    // CJS subpath proxies re-export __require (the CJS module wrapper)
+    // CJS subpath proxies re-export named exports from the main bundle
     const mathResult = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
-    expect(mathResult.code).toContain(outfile);
-    expect(mathResult.code).toContain("__require");
+    expect(mathResult.code).toContain("vite-fuse-bundle:cjs-subpath-pkg");
+    expect(mathResult.code).toMatch(/export\s*\{/);
 
     const strResult = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/strings"));
-    expect(strResult.code).toContain(outfile);
-    expect(strResult.code).toContain("__require");
+    expect(strResult.code).toContain("vite-fuse-bundle:cjs-subpath-pkg");
+    expect(strResult.code).toMatch(/export\s*\{/);
   }, 30_000);
 
   it("CJS subpath proxy produces valid ESM re-export code", async () => {
@@ -578,10 +587,9 @@ describe("CJS subpath exports", () => {
     assertDefined(await plugin.resolveImport("cjs-subpath-pkg"));
     const mathProxy = assertDefined(await plugin.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
 
-    // CJS subpath proxy re-exports __require from the main bundle
+    // CJS subpath proxy re-exports named exports from the main bundle
     expect(mathProxy.code).toMatch(/^export\s*\{/);
-    expect(mathProxy.code).toContain("__require");
-    expect(mathProxy.code).toContain(plugin.getOutFile());
+    expect(mathProxy.code).toContain("cjs-subpath-pkg");
 
     // The main bundle itself should contain the CJS function implementations
     const bundleCode = plugin.getCode();
@@ -641,7 +649,7 @@ describe("CJS subpath exports", () => {
     expect(mathSub2.hasDefaultExport).toBe(firstDefault);
 
     const proxyResult = assertDefined(await plugin2.loadBundle("\0vite-fuse:cjs-subpath-pkg/math"));
-    expect(proxyResult.code).toContain("__require");
+    expect(proxyResult.code).toContain("vite-fuse-bundle:cjs-subpath-pkg");
     plugin2.dispose();
   }, 60_000);
 
@@ -650,10 +658,10 @@ describe("CJS subpath exports", () => {
     plugin.init(TEST_ROOT);
 
     const pkg = plugin.instance.packages[0];
-    // The exports field uses { require: "./math.cjs", default: "./math.cjs" }
+    // The exports field uses { require: "./math.cts", default: "./math.cts" }
     // resolveExportTarget should pick up the require or default target
     const mathSub = pkg.subpathInfo?.subpathMap.get("cjs-subpath-pkg/math");
     expect(mathSub).toBeDefined();
-    expect(mathSub?.entryPoint).toContain("math.cjs");
+    expect(mathSub?.entryPoint).toContain("math.cts");
   });
 });

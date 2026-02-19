@@ -7,7 +7,7 @@
 import path from "node:path";
 import { ViteFuse } from "vite-plugin-fuse";
 import { defineConfig } from "vitest/config";
-import { CHUNKY_PKG_DIR } from "../setup-fixtures";
+import { BENCH_VITEST_PLUGIN_DIR, CHUNKY_PKG_DIR } from "../helpers";
 
 export default defineConfig({
   plugins: [
@@ -17,9 +17,13 @@ export default defineConfig({
           name: "chunky-pkg",
           subpaths: false,
           entryPoint: path.join(CHUNKY_PKG_DIR, "src", "index.js"),
+          // Embed date-fns into the bundle (overrides default bare-specifier externalization).
+          external: { "date-fns": false },
         },
       ],
       cache: false,
+      cacheCompressionLevel: 0,
+      cacheInvalidationGlobs: [path.join(CHUNKY_PKG_DIR, "**"), path.join(BENCH_VITEST_PLUGIN_DIR, "**")],
     }).plugin,
   ],
   test: {
@@ -27,6 +31,5 @@ export default defineConfig({
     isolate: true,
     watch: false,
     reporters: ["default"],
-    globalSetup: ["test/setup-fixtures.ts"],
   },
 });

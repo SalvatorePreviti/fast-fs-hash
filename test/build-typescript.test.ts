@@ -1,10 +1,17 @@
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { assertDefined, createPlugin as baseCreatePlugin, simplePkg, TEST_ROOT } from "./helpers";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import {
+  assertDefined,
+  createPlugin as baseCreatePlugin,
+  fileExists,
+  SIMPLE_PKG_DIR,
+  simplePkg,
+  TEST_ROOT,
+  TMP_DIR,
+} from "./helpers";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-typescript");
+const CACHE_DIR = path.join(TMP_DIR, "typescript");
 
 function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
   return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, ...opts });
@@ -37,8 +44,10 @@ describe("TypeScript entry points", () => {
     const svc = new mod.TypedService("LOG");
     expect(svc.format("hello")).toBe("LOG: hello");
 
-    // Valid sourcemap for TypeScript source
-    const result = assertDefined(await plugin.loadBundle(outfile));
+    // Valid sourcemap for TypeScript source (access bundleResult directly
+    // since writeOutFiles: true makes loadBundle return null)
+    const pkg = assertDefined(plugin.instance.packages.find((p) => p.name === "ts-pkg"));
+    const result = assertDefined(pkg.bundleResult?.loadResult);
     const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
     expect(map.version).toBe(3);
     expect(map.sources.some((s: string) => s.includes("ts-entry.ts"))).toBe(true);
@@ -82,7 +91,7 @@ describe("TSX and React handling", () => {
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("react"));
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
 
     const mod = await import(resolved);
     // React is CJS-based; after bundling, exports may be on default or as named re-exports.
@@ -108,7 +117,7 @@ describe("TSX and React handling", () => {
 
     const resolved = assertDefined(await plugin.resolveImport("react-dom"));
     expect(resolved).toBeTruthy();
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
     const content = plugin.getCode("react-dom");
     expect(content.length).toBeGreaterThan(0);
     // react should be external in the bundle
@@ -126,7 +135,7 @@ describe("Name preservation", () => {
       packages: [
         simplePkg(),
         { name: "ts-class", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "ts-entry.ts") },
-        { name: "barrel-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.js") },
+        { name: "barrel-pkg", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.mjs") },
       ],
     });
     plugin.init(TEST_ROOT);
@@ -162,8 +171,9 @@ describe("Sourcemap validation", () => {
     plugin.init(TEST_ROOT);
 
     assertDefined(await plugin.resolveImport("simple-pkg"));
-    const outfile = plugin.getOutFile();
-    const result = assertDefined(await plugin.loadBundle(outfile));
+    // Access bundleResult directly since writeOutFiles: true makes loadBundle return null
+    const pkg = plugin.instance.packages[0];
+    const result = assertDefined(pkg.bundleResult?.loadResult);
     expect(result.map).toBeTruthy();
 
     const map = typeof result.map === "string" ? JSON.parse(result.map) : result.map;
@@ -173,7 +183,7 @@ describe("Sourcemap validation", () => {
     expect(Array.isArray(map.sources)).toBe(true);
     expect(map.sources.length).toBeGreaterThan(0);
     const hasOriginalPaths = map.sources.some(
-      (s: string) => s.includes("index.js") || s.includes("math.js") || s.includes("greet.js")
+      (s: string) => s.includes("index.mjs") || s.includes("math.mts") || s.includes("greet.mjs")
     );
     expect(hasOriginalPaths).toBe(true);
 

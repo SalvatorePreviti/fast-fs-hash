@@ -81,6 +81,68 @@ describe("Construction, validation and lifecycle", () => {
     p.instance.onBuildEnd = () => {};
     expect(p.name).toBe("vite-fuse");
   });
+
+  it("throws when global external is invalid", () => {
+    expect(() =>
+      // @ts-expect-error testing runtime validation of wrong type
+      createPlugin({ packages: [pkg("a")], external: 123 })
+    ).toThrow('"external" must be a string, RegExp');
+  });
+
+  it("throws when per-package external is invalid", () => {
+    expect(() =>
+      // @ts-expect-error testing runtime validation of wrong type
+      createPlugin({ packages: [{ name: "a", subpaths: false, external: true }] })
+    ).toThrow('"external" must be a string, RegExp');
+  });
+
+  it("accepts valid external values", () => {
+    // string[]
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "a", subpaths: false, external: ["some-external", "another-ext"] }],
+        external: ["some-external"],
+      })
+    ).not.toThrow();
+    // Negated strings
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "b", subpaths: false, external: ["!date-fns"] }],
+      })
+    ).not.toThrow();
+    // Record<string, boolean>
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "c", subpaths: false, external: { "date-fns": false, react: true } }],
+      })
+    ).not.toThrow();
+    // RegExp
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "d", subpaths: false, external: /some-external/ }],
+      })
+    ).not.toThrow();
+    // callback
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "e", subpaths: false, external: (id) => id === "some-external" }],
+      })
+    ).not.toThrow();
+    // global Record
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "f", subpaths: false }],
+        external: { "date-fns": false },
+      })
+    ).not.toThrow();
+  });
+
+  it("throws when Record<string, boolean> has non-boolean values", () => {
+    expect(() =>
+      // @ts-expect-error testing runtime validation of wrong type
+      createPlugin({ packages: [{ name: "a", subpaths: false, external: { react: "yes" } }] })
+    ).toThrow('"external" must be a string, RegExp');
+  });
 });
 
 describe("Disabled mode", () => {

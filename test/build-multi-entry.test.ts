@@ -2,17 +2,16 @@ import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { eventTypes, FuseEvent } from "../packages/vite-plugin-fuse/src/index";
-import { assertDefined, createPlugin, simplePkg, TEST_ROOT } from "./helpers";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import { assertDefined, createPlugin, fileExists, SIMPLE_PKG_DIR, simplePkg, TEST_ROOT, TMP_DIR } from "./helpers";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-multi-entry");
+const CACHE_DIR = path.join(TMP_DIR, "multi-entry");
 
 describe("Multiple entry points", () => {
   beforeAll(() => {
     rmSync(CACHE_DIR, { recursive: true, force: true });
-    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "math.js"))).toBe(true);
-    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "utils.js"))).toBe(true);
-    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "text.js"))).toBe(true);
+    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts"))).toBe(true);
+    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "utils.mjs"))).toBe(true);
+    expect(existsSync(path.join(SIMPLE_PKG_DIR, "src", "text.mjs"))).toBe(true);
   });
 
   beforeEach(() => {
@@ -20,8 +19,8 @@ describe("Multiple entry points", () => {
   });
 
   it("merges exports from multiple entry points into a single bundle", async () => {
-    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
-    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
+    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
+    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.mjs");
     const plugin = createPlugin({
       outDir: CACHE_DIR,
       packages: [
@@ -37,19 +36,19 @@ describe("Multiple entry points", () => {
     const resolved = assertDefined(await plugin.resolveImport("multi-entry"));
     expect(typeof resolved).toBe("string");
 
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
 
     const content = plugin.getCode();
-    // Exports from math.js
+    // Exports from math.mts
     expect(content).toContain("add");
     expect(content).toContain("multiply");
-    // Exports from utils.js
+    // Exports from utils.mjs
     expect(content).toContain("capitalize");
     expect(content).toContain("lowercase");
   }, 30_000);
 
   it("single-element array behaves like a string entryPoint", async () => {
-    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
+    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
     const plugin = createPlugin({
       outDir: CACHE_DIR,
       packages: [
@@ -65,7 +64,7 @@ describe("Multiple entry points", () => {
     const resolved = assertDefined(await plugin.resolveImport("single-array"));
     expect(typeof resolved).toBe("string");
 
-    expect(existsSync(plugin.getCacheFile())).toBe(true);
+    expect(fileExists(plugin.getCacheFile())).toBe(true);
 
     const content = plugin.getCode();
     expect(content).toContain("add");
@@ -73,8 +72,8 @@ describe("Multiple entry points", () => {
   }, 30_000);
 
   it("stores the first entry as the primary entryPoint", () => {
-    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
-    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
+    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
+    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.mjs");
     const plugin = createPlugin({
       outDir: CACHE_DIR,
       packages: [
@@ -94,9 +93,9 @@ describe("Multiple entry points", () => {
   });
 
   it("three entry points are merged into one bundle", async () => {
-    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
-    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
-    const textEntry = path.join(SIMPLE_PKG_DIR, "src", "text.js");
+    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
+    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.mjs");
+    const textEntry = path.join(SIMPLE_PKG_DIR, "src", "text.mjs");
     const plugin = createPlugin({
       outDir: CACHE_DIR,
       packages: [
@@ -112,20 +111,20 @@ describe("Multiple entry points", () => {
     assertDefined(await plugin.resolveImport("triple-entry"));
 
     const content = plugin.getCode();
-    // From math.js
+    // From math.mts
     expect(content).toContain("add");
-    // From utils.js
+    // From utils.mjs
     expect(content).toContain("capitalize");
-    // From text.js
+    // From text.mjs
     expect(content).toContain("GREETING_TEXT");
   }, 30_000);
 
   it("logs an error for conflicting exports across entries", async () => {
     // Create a scenario with conflicting exports:
-    // math.js exports { add, multiply }
-    // index.js also exports "add" (re-exported from math.js)
-    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
-    const indexEntry = path.join(SIMPLE_PKG_DIR, "src", "index.js");
+    // math.mts exports { add, multiply }
+    // index.mjs also exports "add" (re-exported from math.mts)
+    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
+    const indexEntry = path.join(SIMPLE_PKG_DIR, "src", "index.mjs");
 
     type ConflictingExportEvent = InstanceType<typeof eventTypes.ConflictingExportEvent>;
     const conflictMessages: ConflictingExportEvent[] = [];
@@ -162,13 +161,13 @@ describe("Multiple entry points", () => {
     expect(addConflict).toBeDefined();
     expect(addConflict?.packageName).toBe("conflict-pkg");
     expect(addConflict?.level).toBe("error");
-    expect(addConflict?.source1).toContain("math.js");
-    expect(addConflict?.source2).toContain("index.js");
+    expect(addConflict?.source1).toContain("math.mts");
+    expect(addConflict?.source2).toContain("index.mjs");
   }, 30_000);
 
   it("works with subpaths: true on multi-entry packages", async () => {
-    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "math.js");
-    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.js");
+    const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
+    const utilsEntry = path.join(SIMPLE_PKG_DIR, "src", "utils.mjs");
     const plugin = createPlugin({
       outDir: CACHE_DIR,
       packages: [
@@ -299,7 +298,7 @@ describe("subpathsPackageExports option", () => {
       packages: [
         {
           name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
           subpaths: true,
           // subpathsPackageExports not specified → defaults to false
         },

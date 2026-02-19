@@ -19,6 +19,7 @@ import type {
 import { runWithLock } from "../utils/async-lock";
 import { collectWatchedFiles, removeOrphanedTempFiles } from "../utils/fs-utils";
 import { computeConfigHash } from "../utils/serialize";
+import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
 import { buildPackageConfig } from "./build-config";
 import type { FusedPackageSubpaths } from "./FusedPackageSubpaths";
 import type { ViteFuse } from "./ViteFuse";
@@ -86,11 +87,21 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Absolute path to the output bundle file.
-   * Also serves as the stable module identifier in Vite's module graph,
-   * even when caching is disabled and no file exists on disk.
+   * Used as the Rollup build output target and for disk I/O.
    * Set during {@link resolve} after the project root is known.
    */
   public outFile = "";
+
+  /**
+   * Module identifier used in Vite's `resolveId` / `load` pipeline.
+   *
+   * - When {@link ViteFuse.writeOutFiles writeOutFiles} is `false` (default),
+   *   this is a virtual ID (`\0` + outFile) so vitest / vite-node serves the
+   *   code via IPC instead of trying to read a file from disk.
+   * - When `writeOutFiles` is `true`, this equals {@link outFile} so imports
+   *   resolve to the real file on disk.
+   */
+  public moduleId = "";
 
   /**
    * Absolute path to the `.fuse` binary cache file, or `null` when caching
@@ -219,7 +230,9 @@ export class FusedPackage implements FusePackageInfo {
     const owner = this.owner;
     const outDir = owner.resolveOutDir();
     const safeName = this.name.replace(/[@/]/g, "_").replace(/^_+/, "");
-    this.outFile = path.join(outDir, `${safeName}.mjs`);
+    const outFile = path.join(outDir, `${safeName}.mjs`);
+    this.outFile = outFile;
+    this.moduleId = owner.writeOutFiles ? outFile : `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
     const cache = owner.cache;
     this.cacheFile = cache ? path.join(owner.resolveCacheDir(), `${safeName}.mjs.fuse`) : null;
     try {
@@ -256,9 +269,9 @@ export class FusedPackage implements FusePackageInfo {
           return first.virtualId;
         }
       }
-      return this.outFile;
+      return this.moduleId;
     }
-    return this.outFile + source.slice(clean.length);
+    return this.moduleId + source.slice(clean.length);
   }
 
   /**
@@ -282,7 +295,7 @@ export class FusedPackage implements FusePackageInfo {
     if (cached !== undefined) {
       return cached;
     }
-    const code = generateSubpathProxyCode(this.outFile, subpath, subpath === si.subpaths[0]);
+    const code = generateSubpathProxyCode(this.moduleId, subpath, subpath === si.subpaths[0]);
     const result: LoadBundleResult = { code, map: null };
     si.proxyCache.set(specifier, result);
     return result;
@@ -660,7 +673,7 @@ export class FusedPackage implements FusePackageInfo {
   private doInvalidate(): void {
     const moduleGraph = this.owner.devServer?.moduleGraph;
     if (moduleGraph) {
-      const mod = moduleGraph.getModuleById(this.outFile);
+      const mod = moduleGraph.getModuleById(this.moduleId);
       if (mod) {
         moduleGraph.invalidateModule(mod);
       }

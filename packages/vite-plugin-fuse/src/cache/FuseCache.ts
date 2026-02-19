@@ -7,6 +7,7 @@ import type { FusedPackage } from "../core/FusedPackage";
 import type { ViteFuse } from "../core/ViteFuse";
 import { eventTypes } from "../events";
 import type { BuildPackageOptions } from "../types";
+import { computeGlobContentHash } from "../utils/glob-hash";
 import { encodeMtime } from "../utils/serialize";
 import type { CacheInputFile, CacheSubpathEntry, FuseCacheMetadata } from "./cache-helpers";
 import { validateInputFiles } from "./cache-helpers";
@@ -31,6 +32,12 @@ const VERSION_KEY = `${PACKAGE_VERSION}:${VITE_VERSION}`;
 export class FuseCache {
   /** Back-reference to the owning ViteFuse instance. */
   public readonly owner: ViteFuse;
+
+  /** Resolved glob hash string — `null` until the first computation completes. */
+  private _invalidationGlobsHash: string | null = null;
+
+  /** In-flight promise for the glob hash computation — acts as a lock. */
+  private _invalidationGlobsPromise: Promise<string> | null = null;
 
   /**
    * @param owner The owning ViteFuse instance.
@@ -59,7 +66,7 @@ export class FuseCache {
       return null;
     }
 
-    const expectedHash = this.computeCacheHash(pkg);
+    const expectedHash = await this.computeCacheHash(pkg);
 
     try {
       // Single file open: compare header hash first, then parse + validate
@@ -73,13 +80,16 @@ export class FuseCache {
         if (!(await validateInputFiles(info.metadata, options))) {
           return null;
         }
-        const loadResult = await readPayload();
+        // When payload is external (writeOutFiles was used), code lives on
+        // disk — skip decompression and return null loadResult.
+        const loadResult = info.payloadExternal ? null : await readPayload();
         return {
           loadResult,
           metadata: info.metadata,
           configHash: info.configHash,
           bundleSize: info.bundleSize,
           moduleCount: info.moduleCount,
+          payloadExternal: info.payloadExternal,
         };
       });
     } catch {
@@ -114,7 +124,19 @@ export class FuseCache {
       return;
     }
     try {
-      await writeFuseFile(cachePath, meta, br.loadResult, this.computeCacheHash(pkg), br.moduleCount);
+      // When writeOutFiles is enabled, code lives on disk — write a
+      // metadata-only .fuse file with the payloadExternal flag set.
+      const payloadExternal = this.owner.writeOutFiles;
+      const compressionLevel = pkg.config.cacheCompressionLevel ?? this.owner.options.cacheCompressionLevel;
+      await writeFuseFile(
+        cachePath,
+        meta,
+        payloadExternal ? null : br.loadResult,
+        await this.computeCacheHash(pkg),
+        br.moduleCount,
+        compressionLevel,
+        payloadExternal ? br.bundleSize : undefined
+      );
     } catch (err) {
       pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cachePath, err));
     }
@@ -196,15 +218,59 @@ export class FuseCache {
    * binary header for fast cache-miss detection.
    *
    * The hash combines the version key (cache format + plugin + Vite
-   * versions) with the package's config hash, so any version upgrade or
-   * configuration change produces a different hash — and the cached file
+   * versions), the package's config hash, and the
+   * {@link ViteFuseOptions.cacheInvalidationGlobs | cacheInvalidationGlobs}
+   * content hash, so any version upgrade, configuration change, or
+   * source-file edit produces a different hash — and the cached file
    * is rejected before the metadata JSON is ever parsed.
    */
-  protected computeCacheHash(pkg: FusedPackage): string {
+  protected async computeCacheHash(pkg: FusedPackage): Promise<string> {
     const hash = createHash("md5");
     hash.update(VERSION_KEY);
     hash.update("\0");
     hash.update(pkg.resolveConfigHash());
+    let globsHash = this.resolveInvalidationGlobsHash();
+    if (typeof globsHash !== "string") {
+      globsHash = await globsHash;
+    }
+    if (globsHash) {
+      hash.update("\0globs:");
+      hash.update(globsHash);
+    }
     return hash.digest("hex");
+  }
+
+  /**
+   * Lazily computes and caches the MD5 hex hash of all files matched by
+   * {@link ViteFuseOptions.cacheInvalidationGlobs | cacheInvalidationGlobs}.
+   *
+   * - Returns synchronously (via a resolved promise) when the hash has
+   *   already been computed.
+   * - Concurrent callers await the same in-flight promise (the shared
+   *   promise acts as a lock).
+   * - Errors inside `computeGlobContentHash` are silently ignored (returns `""`).
+   */
+  private resolveInvalidationGlobsHash(): Promise<string> | string {
+    // Fast path: already resolved — no await needed.
+    const cached = this._invalidationGlobsHash;
+    if (cached !== null) {
+      return cached;
+    }
+    // In-flight computation — reuse existing promise.
+    if (this._invalidationGlobsPromise) {
+      return this._invalidationGlobsPromise;
+    }
+    const globs = this.owner.options.cacheInvalidationGlobs;
+    if (!globs || globs.length === 0) {
+      this._invalidationGlobsHash = "";
+      return "";
+    }
+    const promise = computeGlobContentHash(this.owner.root, globs).then((hash) => {
+      this._invalidationGlobsHash = hash;
+      this._invalidationGlobsPromise = null;
+      return hash;
+    });
+    this._invalidationGlobsPromise = promise;
+    return promise;
   }
 }

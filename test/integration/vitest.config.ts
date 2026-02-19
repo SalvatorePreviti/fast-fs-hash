@@ -17,6 +17,9 @@ const CJS_PKG_B_DIR = path.join(FIXTURES_DIR, "cjs-pkg-b");
 
 export default defineConfig({
   root: import.meta.dirname,
+  resolve: {
+    extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"],
+  },
   plugins: [
     new ViteFuse({
       packages: [
@@ -24,7 +27,7 @@ export default defineConfig({
           name: "simple-pkg",
           subpaths: true,
           subpathsPackageExports: true,
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.js"),
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
         },
         { name: "react", subpaths: false },
         {
@@ -40,7 +43,13 @@ export default defineConfig({
           platform: "node",
         },
       ],
-      outDir: path.join(FIXTURES_DIR, "integration-cache"),
+      outDir: path.join(FIXTURES_DIR, "..", "tmp", "integration-cache"),
+      // Automatically invalidate the cache when any fixture source changes.
+      cacheInvalidationGlobs: [
+        path.join(FIXTURES_DIR, "simple-pkg", "**"),
+        path.join(FIXTURES_DIR, "cjs-pkg-a", "**"),
+        path.join(FIXTURES_DIR, "cjs-pkg-b", "**"),
+      ],
     }).plugin,
   ],
   test: {

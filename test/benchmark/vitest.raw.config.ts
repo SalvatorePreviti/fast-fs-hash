@@ -12,6 +12,5 @@ export default defineConfig({
     isolate: true,
     watch: false,
     reporters: ["default"],
-    globalSetup: ["test/setup-fixtures.ts"],
   },
 });

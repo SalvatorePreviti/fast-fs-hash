@@ -1,0 +1,17 @@
+{
+  "name": "simple-pkg",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "module": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./utils": "./src/utils.mjs",
+    "./data": "./src/data.json",
+    "./math": "./src/folder/math.mts",
+    "./dynamic": "./src/dynamic-entry.mjs",
+    "./text": "./src/text.mjs",
+    "./mutable": "./src/folder/mutable.mjs"
+  }
+}

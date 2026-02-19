@@ -1,9 +1,13 @@
 /**
  * Integration tests in a jsdom environment.
  *
- * The ViteFuse plugin intercepts bare `import("simple-pkg")` and
- * `import("react")` calls, builds real bundles, and serves them through
+ * The ViteFuse plugin intercepts bare `import "simple-pkg"` and
+ * `import "react"` imports, builds real bundles, and serves them through
  * vitest's normal module resolution — exactly as a consumer project would.
+ *
+ * Static imports are used to exercise the full resolveId → load pipeline
+ * (virtual \0-prefixed module IDs when writeOutFiles is false, or real
+ * outFile paths when writeOutFiles is true).
  *
  * This file is executed by a **child** vitest instance (spawned by the
  * parent test/jsdom.test.ts), NOT the root test runner.
@@ -13,25 +17,40 @@
 
 import "@testing-library/jest-dom/vitest";
 
+import path from "node:path";
+import cjsPkgA, {
+  add as cjsAdd,
+  getBasename as cjsGetBasename,
+  getDirname as cjsGetDirname,
+  getSubBasename as cjsGetSubBasename,
+  getSubDirname as cjsGetSubDirname,
+  resolveFromSub as cjsResolveFromSub,
+  throwTestError as cjsThrowTestError,
+} from "cjs-pkg-a";
+import cjsPkgB, {
+  dirnameExists as cjsDirnameExists,
+  multiply as cjsMultiply,
+  resolveFromDir as cjsResolveFromDir,
+} from "cjs-pkg-b";
+import React, { createElement, memo, useEffect, useRef, useState } from "react";
+import * as simplePkg from "simple-pkg";
+import { add as esmAdd, greet as esmGreet, multiply as esmMultiply, renamedSecret } from "simple-pkg";
 import { describe, expect, it } from "vitest";
 
 // ── simple-pkg ──────────────────────────────────────────────────────────────
 
 describe("jsdom: plugin-bundled simple-pkg", () => {
-  it("exports work correctly", async () => {
-    const mod = await import("simple-pkg");
-    expect(mod.add(10, 20)).toBe(30);
-    expect(mod.greet("jsdom")).toBe("Hello, jsdom!");
-    expect(mod.VERSION).toBe("1.0.0");
-    expect(mod.multiply(5, 6)).toBe(30);
-    expect(mod.renamedSecret).toBe("hidden-value");
+  it("exports work correctly", () => {
+    expect(simplePkg.add(10, 20)).toBe(30);
+    expect(simplePkg.greet("jsdom")).toBe("Hello, jsdom!");
+    expect(simplePkg.VERSION).toBe("1.0.0");
+    expect(simplePkg.multiply(5, 6)).toBe(30);
+    expect(simplePkg.renamedSecret).toBe("hidden-value");
   });
 
-  it("uses bundle output to build DOM content", async () => {
-    const mod = await import("simple-pkg");
-
+  it("uses bundle output to build DOM content", () => {
     const el = document.createElement("div");
-    el.textContent = mod.greet("World");
+    el.textContent = simplePkg.greet("World");
     document.body.appendChild(el);
 
     expect(el).toBeInTheDocument();
@@ -40,14 +59,12 @@ describe("jsdom: plugin-bundled simple-pkg", () => {
     document.body.removeChild(el);
   });
 
-  it("renders a list from bundle utility functions", async () => {
-    const mod = await import("simple-pkg");
-
+  it("renders a list from bundle utility functions", () => {
     const ul = document.createElement("ul");
     const items = ["alice", "bob", "carol"];
     for (let i = 0, len = items.length; i < len; ++i) {
       const li = document.createElement("li");
-      li.textContent = mod.capitalize(items[i]);
+      li.textContent = simplePkg.capitalize(items[i]);
       ul.appendChild(li);
     }
     document.body.appendChild(ul);
@@ -62,13 +79,11 @@ describe("jsdom: plugin-bundled simple-pkg", () => {
     document.body.removeChild(ul);
   });
 
-  it("builds interactive content with bundle functions", async () => {
-    const mod = await import("simple-pkg");
-
+  it("builds interactive content with bundle functions", () => {
     const container = document.createElement("div");
     container.id = "calc-result";
-    container.setAttribute("data-result", String(mod.add(7, 8)));
-    container.textContent = `Result: ${mod.add(7, 8)}`;
+    container.setAttribute("data-result", String(simplePkg.add(7, 8)));
+    container.textContent = `Result: ${simplePkg.add(7, 8)}`;
     document.body.appendChild(container);
 
     expect(container).toBeInTheDocument();
@@ -78,11 +93,9 @@ describe("jsdom: plugin-bundled simple-pkg", () => {
     document.body.removeChild(container);
   });
 
-  it("applies lowercase utility to DOM content", async () => {
-    const mod = await import("simple-pkg");
-
+  it("applies lowercase utility to DOM content", () => {
     const span = document.createElement("span");
-    span.textContent = mod.lowercase("HELLO WORLD");
+    span.textContent = simplePkg.lowercase("HELLO WORLD");
     document.body.appendChild(span);
 
     expect(span).toHaveTextContent("hello world");
@@ -91,54 +104,132 @@ describe("jsdom: plugin-bundled simple-pkg", () => {
     document.body.removeChild(span);
   });
 
-  it("default export contains expected shape", async () => {
-    const mod = await import("simple-pkg");
-    expect(mod.default).toBeDefined();
-    expect(mod.default.add).toBeTypeOf("function");
-    expect(mod.default.greet).toBeTypeOf("function");
-    expect(mod.default.VERSION).toBe("1.0.0");
+  it("default export contains expected shape", () => {
+    expect(simplePkg.default).toBeDefined();
+    expect(simplePkg.default.add).toBeTypeOf("function");
+    expect(simplePkg.default.greet).toBeTypeOf("function");
+    expect(simplePkg.default.VERSION).toBe("1.0.0");
+  });
+
+  it("named/aliased imports work and match namespace export", () => {
+    expect(esmAdd).toBeTypeOf("function");
+    expect(esmGreet).toBeTypeOf("function");
+    expect(esmMultiply).toBeTypeOf("function");
+
+    expect(esmAdd(10, 20)).toBe(30);
+    expect(esmGreet("alias")).toBe("Hello, alias!");
+    expect(esmMultiply(5, 6)).toBe(30);
+
+    expect(esmAdd).toBe(simplePkg.add);
+    expect(esmGreet).toBe(simplePkg.greet);
+    expect(esmMultiply).toBe(simplePkg.multiply);
+  });
+
+  it("aliased re-export (renamedSecret) works as a named import", () => {
+    expect(renamedSecret).toBe("hidden-value");
+    expect(renamedSecret).toBe(simplePkg.renamedSecret);
   });
 });
 
 // ── CJS packages with platform: "node" ─────────────────────────────────────
 
 describe("jsdom: cjs-pkg-a (CJS with __filename/__dirname/require)", () => {
-  it("exports work and __filename shim returns a string", async () => {
-    const mod = (await import("cjs-pkg-a")).default;
-    expect(mod.add(3, 4)).toBe(7);
+  it("exports work and __filename shim returns a string", () => {
+    expect(cjsPkgA.add(3, 4)).toBe(7);
     // __filename shim produces a non-empty basename
-    expect(typeof mod.getBasename()).toBe("string");
-    expect(mod.getBasename().length).toBeGreaterThan(0);
+    expect(typeof cjsPkgA.getBasename()).toBe("string");
+    expect(cjsPkgA.getBasename().length).toBeGreaterThan(0);
   });
 
-  it("__dirname shim returns a non-empty string", async () => {
-    const mod = (await import("cjs-pkg-a")).default;
-    expect(typeof mod.getDirname()).toBe("string");
-    expect(mod.getDirname().length).toBeGreaterThan(0);
+  it("__dirname shim returns a non-empty string", () => {
+    expect(typeof cjsPkgA.getDirname()).toBe("string");
+    expect(cjsPkgA.getDirname().length).toBeGreaterThan(0);
+  });
+
+  it("named imports work and match default export", () => {
+    expect(cjsAdd).toBeTypeOf("function");
+    expect(cjsGetBasename).toBeTypeOf("function");
+    expect(cjsGetDirname).toBeTypeOf("function");
+
+    expect(cjsAdd(3, 4)).toBe(7);
+    expect(cjsAdd).toBe(cjsPkgA.add);
+    expect(cjsGetBasename).toBe(cjsPkgA.getBasename);
+    expect(cjsGetDirname).toBe(cjsPkgA.getDirname);
+  });
+
+  it("throwTestError named import works and stack trace is meaningful", () => {
+    expect(cjsThrowTestError).toBeTypeOf("function");
+    expect(cjsThrowTestError).toBe(cjsPkgA.throwTestError);
+
+    let caught: Error | undefined;
+    try {
+      cjsThrowTestError("jsdom stack test");
+    } catch (e) {
+      caught = e as Error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("jsdom stack test");
+    expect(caught?.stack).toBeDefined();
+    expect(caught?.stack).toContain("jsdom stack test");
+  });
+
+  it("subfolder __dirname/__filename are correct after bundling", () => {
+    // __dirname/__filename are replaced with actual source paths at build
+    // time, so each module retains its original directory. The subfolder
+    // module should have a *different* __dirname than the root module.
+    const rootDir = cjsPkgA.getDirname();
+    const subDir = cjsPkgA.getSubDirname();
+
+    expect(rootDir).toMatch(/cjs-pkg-a$/);
+    expect(subDir).toBe(path.join(rootDir, "lib"));
+    expect(subDir).not.toBe(rootDir);
+
+    expect(cjsPkgA.getBasename()).toBe("index.cjs");
+    expect(cjsPkgA.getSubBasename()).toBe("sub-helper.cjs");
+
+    expect(cjsPkgA.resolveFromSub("test.txt")).toBe(path.join(subDir, "test.txt"));
+  });
+
+  it("subfolder named imports match default export", () => {
+    expect(cjsGetSubDirname).toBeTypeOf("function");
+    expect(cjsGetSubBasename).toBeTypeOf("function");
+    expect(cjsResolveFromSub).toBeTypeOf("function");
+
+    expect(cjsGetSubDirname).toBe(cjsPkgA.getSubDirname);
+    expect(cjsGetSubBasename).toBe(cjsPkgA.getSubBasename);
+    expect(cjsResolveFromSub).toBe(cjsPkgA.resolveFromSub);
   });
 });
 
 describe("jsdom: cjs-pkg-b (CJS with __dirname/require)", () => {
-  it("exports work and __dirname is available", async () => {
-    const mod = (await import("cjs-pkg-b")).default;
-    expect(mod.multiply(5, 6)).toBe(30);
-    expect(mod.dirnameExists()).toBe(true);
+  it("exports work and __dirname is available", () => {
+    expect(cjsPkgB.multiply(5, 6)).toBe(30);
+    expect(cjsPkgB.dirnameExists()).toBe(true);
   });
 
-  it("resolveFromDir produces a path", async () => {
-    const mod = (await import("cjs-pkg-b")).default;
-    const resolved = mod.resolveFromDir("test.txt");
+  it("resolveFromDir produces a path", () => {
+    const resolved = cjsPkgB.resolveFromDir("test.txt");
     expect(typeof resolved).toBe("string");
     expect(resolved.length).toBeGreaterThan(0);
+  });
+
+  it("named imports work and match default export", () => {
+    expect(cjsMultiply).toBeTypeOf("function");
+    expect(cjsDirnameExists).toBeTypeOf("function");
+    expect(cjsResolveFromDir).toBeTypeOf("function");
+
+    expect(cjsMultiply(5, 6)).toBe(30);
+    expect(cjsDirnameExists()).toBe(true);
+    expect(cjsMultiply).toBe(cjsPkgB.multiply);
+    expect(cjsDirnameExists).toBe(cjsPkgB.dirnameExists);
+    expect(cjsResolveFromDir).toBe(cjsPkgB.resolveFromDir);
   });
 });
 
 // ── React ───────────────────────────────────────────────────────────────────
 
 describe("jsdom: plugin-bundled React", () => {
-  it("React exports essential API", async () => {
-    const mod = await import("react");
-    const React = mod.default ?? mod;
+  it("React exports essential API", () => {
     expect(React.createElement).toBeTypeOf("function");
     expect(React.useState).toBeTypeOf("function");
     expect(React.useEffect).toBeTypeOf("function");
@@ -146,12 +237,31 @@ describe("jsdom: plugin-bundled React", () => {
     expect(React.memo).toBeTypeOf("function");
   });
 
-  it("createElement produces valid virtual elements", async () => {
-    const mod = await import("react");
-    const React = mod.default ?? mod;
+  it("createElement produces valid virtual elements", () => {
     const el = React.createElement("h1", { className: "test" }, "Hello from React");
     expect(el.type).toBe("h1");
     expect(el.props.className).toBe("test");
     expect((el.props as Record<string, unknown>).children).toBe("Hello from React");
+  });
+
+  it("named imports work and match React default export", () => {
+    expect(useState).toBeTypeOf("function");
+    expect(useEffect).toBeTypeOf("function");
+    expect(useRef).toBeTypeOf("function");
+    expect(createElement).toBeTypeOf("function");
+    expect(memo).toBeTypeOf("function");
+
+    expect(useState).toBe(React.useState);
+    expect(useEffect).toBe(React.useEffect);
+    expect(useRef).toBe(React.useRef);
+    expect(createElement).toBe(React.createElement);
+    expect(memo).toBe(React.memo);
+  });
+
+  it("createElement via named import produces valid elements", () => {
+    const el = createElement("div", { id: "named-import-test" }, "Named import works");
+    expect(el.type).toBe("div");
+    expect(el.props.id).toBe("named-import-test");
+    expect((el.props as Record<string, unknown>).children).toBe("Named import works");
   });
 });

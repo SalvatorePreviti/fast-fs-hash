@@ -1,11 +1,13 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  resolve: {
+    extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"],
+  },
   test: {
     globals: true,
     include: ["test/**/*.test.ts"],
     exclude: ["test/benchmark/**", "test/integration/**"],
-    globalSetup: ["test/setup-fixtures.ts"],
     env: {
       // Disable CI detection so cache is always enabled during tests.
       CI: "",

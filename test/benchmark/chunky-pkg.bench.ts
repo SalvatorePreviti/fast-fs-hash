@@ -1,21 +1,20 @@
 import path from "node:path";
 import { bench, describe } from "vitest";
-import { CHUNKY_MODULE_COUNT } from "../setup-fixtures";
 import { BENCH_ROOT, runVitest } from "./bench-helpers";
 
 /**
- * Benchmark: large package (2 000 modules) — real vitest runs.
+ * Benchmark: large package (500 local modules + date-fns) — real vitest runs.
  *
  * Compares three scenarios with `isolate: true` (each test file = isolated worker):
  *
- * 1. **No plugin (raw source)** — every test file imports the full 2 000-module
- *    source tree.  Each isolated worker pays the cold-start cost of resolving
- *    and evaluating all 2 000 modules.
+ * 1. **No plugin (raw source)** — every test file imports the full source
+ *    tree (local modules + date-fns).  Each isolated worker pays the
+ *    cold-start cost of resolving and evaluating all modules.
  *
  * 2. **Plugin, no cache** — the fuse plugin bundles chunky-pkg at startup
  *    (in-memory, no disk cache).  Workers import the single fused bundle.
  *
- * 3. **Plugin, hot cache** — the plugin serves chunky-pkg from a warm binary
+ * 3. **Plugin, warm cache** — the plugin serves chunky-pkg from a warm binary
  *    `.fuse` cache.  Workers import the cached bundle.
  *
  * Each scenario spawns a full `vitest run` process with its own config.
@@ -26,7 +25,10 @@ import { BENCH_ROOT, runVitest } from "./bench-helpers";
 
 const BENCH_OPTIONS = { iterations: 3, warmupIterations: 0, time: 0, throws: true } as const;
 
-describe(`vitest run — ${CHUNKY_MODULE_COUNT} modules, isolated workers`, () => {
+// Pre-warm the .fuse cache so the "warm cache" bench measures hot reads only.
+await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.hot-cache.config.ts"));
+
+describe(`vitest run — chunky module, isolated workers`, () => {
   bench(
     "no plugin (raw source)",
     async () => {
@@ -44,7 +46,7 @@ describe(`vitest run — ${CHUNKY_MODULE_COUNT} modules, isolated workers`, () =
   );
 
   bench(
-    "plugin, hot cache",
+    "plugin, warm cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.hot-cache.config.ts"));
     },

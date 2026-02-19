@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
 
-const BENCH_JSON = resolve(rootDir, "test", "bench-output.json");
+const BENCH_JSON = resolve(rootDir, "test", "tmp", "bench-output.json");
 const README = resolve(rootDir, "README.md");
 
 const BENCHMARKS_START = "<!-- BENCHMARKS:START -->";

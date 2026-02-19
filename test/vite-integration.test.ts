@@ -12,17 +12,24 @@ import type { ViteDevServer } from "vite";
 import { build, createServer } from "vite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
-import { simplePkg, TEST_ROOT } from "./helpers";
-import { SIMPLE_PKG_DIR } from "./setup-fixtures";
+import { SIMPLE_PKG_DIR, simplePkg, TEST_ROOT, TMP_DIR } from "./helpers";
 
-const CACHE_DIR = path.join(TEST_ROOT, "node_modules", ".cache", "vite-fuse-integration");
+const CACHE_DIR = path.join(TMP_DIR, "integration");
 
 /**
  * Temp entry file that imports the bundled package.
  * Vite processes this file during build/SSR → triggers our plugin's resolveId → load.
  */
-const ENTRY_FILE = path.join(TEST_ROOT, ".tmp-vite-integration-entry.mjs");
+const ENTRY_FILE = path.join(TMP_DIR, "vite-integration-entry.mjs");
 const ENTRY_CODE = `export { add, greet, VERSION } from "simple-pkg";\n`;
+
+/** Invalidation globs — watches the simple-pkg fixture source. */
+const INVALIDATION_GLOBS = [path.join(SIMPLE_PKG_DIR, "**")];
+
+/** Creates a ViteFuse instance with default cacheInvalidationGlobs for fixtures. */
+function testFuse(opts: ConstructorParameters<typeof ViteFuse>[0]): ViteFuse {
+  return new ViteFuse({ cacheInvalidationGlobs: INVALIDATION_GLOBS, ...opts });
+}
 
 function writeEntry(code = ENTRY_CODE): void {
   writeFileSync(ENTRY_FILE, code, "utf8");
@@ -47,7 +54,7 @@ describe("Real Vite build lifecycle", () => {
 
   it("builds through the full Vite plugin pipeline", async () => {
     const hookLog: string[] = [];
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -81,7 +88,7 @@ describe("Real Vite build lifecycle", () => {
     const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
     expect(existsSync(cacheFile)).toBe(true);
 
-    const content = pb.packages[0].bundleResult?.loadResult.code ?? "";
+    const content = pb.packages[0].bundleResult?.loadResult?.code ?? "";
     expect(content).toContain("add");
     expect(content).toContain("greet");
 
@@ -99,7 +106,7 @@ describe("Real Vite build lifecycle", () => {
   }, 30_000);
 
   it("config hook strips conflicting aliases", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -123,7 +130,7 @@ describe("Real Vite build lifecycle", () => {
   }, 30_000);
 
   it("config hook strips record-style aliases", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -141,7 +148,7 @@ describe("Real Vite build lifecycle", () => {
   }, 30_000);
 
   it("produces sourcemap by default", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -157,7 +164,7 @@ describe("Real Vite build lifecycle", () => {
     const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
     expect(existsSync(cacheFile)).toBe(true);
 
-    const rawMap = pb.packages[0].bundleResult?.loadResult.map;
+    const rawMap = pb.packages[0].bundleResult?.loadResult?.map;
     expect(rawMap).toBeTruthy();
     const map = typeof rawMap === "string" ? JSON.parse(rawMap) : rawMap;
     expect(map.version).toBe(3);
@@ -165,7 +172,7 @@ describe("Real Vite build lifecycle", () => {
   }, 30_000);
 
   it("sourcemap can be explicitly disabled via viteOptions", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg({ viteOptions: { build: { sourcemap: false } } })],
       outDir: CACHE_DIR,
     });
@@ -180,11 +187,11 @@ describe("Real Vite build lifecycle", () => {
 
     const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
     expect(existsSync(cacheFile)).toBe(true);
-    expect(pb.packages[0].bundleResult?.loadResult.map).toBeFalsy();
+    expect(pb.packages[0].bundleResult?.loadResult?.map).toBeFalsy();
   }, 30_000);
 
   it("disabled plugin does not interfere with build", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
       disabled: true,
@@ -206,7 +213,7 @@ describe("Real Vite build lifecycle", () => {
   }, 30_000);
 
   it("inherits mode from real Vite build config", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -245,7 +252,7 @@ describe("Real Vite dev server", () => {
 
   it("ssrLoadModule resolves through plugin pipeline", async () => {
     const hookLog: string[] = [];
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -282,10 +289,10 @@ describe("Real Vite dev server", () => {
   it("multiple packages resolve through server", async () => {
     writeEntry(`export { add } from "simple-pkg";\nexport { add as mathAdd } from "simple-math";\n`);
 
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [
         simplePkg(),
-        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "math.js") },
+        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts") },
       ],
       outDir: CACHE_DIR,
     });
@@ -309,7 +316,7 @@ describe("Real Vite dev server", () => {
       `import { add } from "simple-pkg";\nimport { capitalize } from "simple-pkg/utils";\nexport { add, capitalize };\n`
     );
 
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -328,7 +335,7 @@ describe("Real Vite dev server", () => {
   }, 30_000);
 
   it("dispose cleans up after server close", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -352,7 +359,7 @@ describe("Real Vite dev server", () => {
   }, 30_000);
 
   it("configureServer receives the real ViteDevServer", async () => {
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
     });
@@ -375,7 +382,7 @@ describe("Real Vite dev server", () => {
     // asset plugin returns the file's raw text instead of module exports.
     writeEntry(`import raw from "simple-pkg?raw";\nexport { raw };\n`);
 
-    const pb = new ViteFuse({
+    const pb = testFuse({
       packages: [simplePkg()],
       outDir: CACHE_DIR,
       writeOutFiles: true,

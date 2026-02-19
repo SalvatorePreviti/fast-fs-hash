@@ -38,11 +38,9 @@ scripts/smoke-test/node_modules/
 scripts/smoke-test/dist/
 scripts/smoke-test/package-lock.json
 
-# Test fixtures (dynamically generated)
-test/fixtures/
 
-# Benchmark output
-test/bench-output.json
+# Test build output / caches
+test/tmp/
 
 # Vite
 vite.config.js.timestamp-*
