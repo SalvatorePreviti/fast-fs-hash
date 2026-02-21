@@ -19,10 +19,12 @@ import type {
 import { runWithLock } from "../utils/async-lock";
 import { collectWatchedFiles, removeOrphanedTempFiles } from "../utils/fs-utils";
 import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
-import { createBundler, ViteBundler } from "../bundlers";
+import { ViteBundler } from "../bundlers";
 import type { BaseBundler } from "../bundlers";
 import { isCjsEntry } from "./build-config";
 import { computeConfigHash } from "./config-hash";
+import { compileExternalRegexFromInternal, flattenExternalPatterns } from "./externals";
+import type { FuseFilterPattern } from "./externals";
 import type { FusedPackageSubpaths } from "./FusedPackageSubpaths";
 import type { ViteFuse } from "./ViteFuse";
 
@@ -40,6 +42,9 @@ export class FusedPackage implements FusePackageInfo {
 
   /** Cached config hash. Computed once per lifecycle and reused across cache validations. */
   private _configHash: string | null = null;
+
+  /** Lazily compiled external list: [internalRegex, ...externalPatterns]. */
+  private _externalList: readonly RegExp[] | null = null;
 
   /** Logical name of the package (e.g. `"react"`, `"@scope/pkg"`). Matches the user's config. */
   public readonly name: string;
@@ -191,6 +196,81 @@ export class FusedPackage implements FusePackageInfo {
     }
     const aliases = config.aliases ?? owner.options.aliases;
     this.specifiers = aliases?.length ? [...aliases] : [config.name];
+  }
+
+  /**
+   * Per-package external list for bundler configuration.
+   *
+   * Returns `[internalRegex, ...sortedExternalPatterns]` where:
+   * - `internalRegex` (index 0) matches bare specifiers as external UNLESS
+   *   they are in the internal list (which auto-includes this package's
+   *   name/aliases).  **Always first** — it handles the most imports so
+   *   bundlers can short-circuit quickly.
+   * - Remaining entries are force-external regexes from global and
+   *   per-package {@link FusePackageConfig.external}, sorted by `.source`
+   *   for deterministic order and stable config hashing.
+   *
+   * Lazily compiled on first access. Passed directly to bundlers:
+   * - rollup/rolldown: `{ external: pkg.externalList }`
+   * - esbuild: plugin iterates the list, tests each regex.
+   */
+  public get externalList(): readonly RegExp[] {
+    if (this._externalList !== null) {
+      return this._externalList;
+    }
+
+    // Merge self specifiers (name + aliases) with user internal config.
+    const cfg = this.config;
+    const userInternal = cfg.internal;
+    let mergedInternal: FuseFilterPattern | null | undefined;
+
+    const selfSpecifiers = this.specifiers;
+    if (userInternal == null) {
+      mergedInternal = selfSpecifiers;
+    } else if (typeof userInternal === "string") {
+      mergedInternal = [...selfSpecifiers, userInternal];
+    } else if (userInternal instanceof RegExp) {
+      mergedInternal = [...selfSpecifiers, userInternal];
+    } else if (Array.isArray(userInternal)) {
+      mergedInternal = [...selfSpecifiers, ...userInternal];
+    } else {
+      // Record<string, boolean>
+      const entries: string[] = [];
+      for (const [key, val] of Object.entries(userInternal)) {
+        if (val) entries.push(key);
+      }
+      mergedInternal = [...selfSpecifiers, ...entries];
+    }
+
+    const list: RegExp[] = [compileExternalRegexFromInternal(mergedInternal)];
+
+    // Merge global external patterns (ViteFuseOptions.external) first,
+    // then per-package external patterns on top.  Both are flattened into
+    // the same regex array with deduplication.
+    const root = this.owner.root || undefined;
+    const seen = new Set<string>();
+    const globalExternal = this.owner.options.external;
+    if (globalExternal != null) {
+      flattenExternalPatterns(globalExternal, root, list, seen);
+    }
+    const external = cfg.external;
+    if (external != null) {
+      flattenExternalPatterns(external, root, list, seen);
+    }
+
+    // Sort external patterns (indices 1+) by source for deterministic order
+    // and stable config hashing.  The internal regex at index 0 must stay
+    // first — it matches the most imports (all bare specifiers minus internals)
+    // so the bundler can short-circuit quickly.
+    if (list.length > 2) {
+      const tail = list.slice(1).sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0));
+      for (let i = 0; i < tail.length; ++i) {
+        list[i + 1] = tail[i];
+      }
+    }
+
+    this._externalList = list;
+    return list;
   }
 
   /**
@@ -641,7 +721,7 @@ export class FusedPackage implements FusePackageInfo {
    *
    * The bundler engine is resolved from per-package > global > default
    * (`"vite"`).  When watch mode is active, non-watch-capable bundlers
-   * (esbuild, rolldown) fall back to the Vite bundler automatically.
+   * (currently only esbuild) fall back to the Vite bundler automatically.
    */
   protected async executeBuild(
     options: BuildPackageOptions,
@@ -664,11 +744,11 @@ export class FusedPackage implements FusePackageInfo {
 
     // Resolve bundler: per-package > global > default ("vite").
     const bundlerName = this.config.bundler ?? owner.options.bundler ?? "vite";
-    let bundler: BaseBundler = createBundler(bundlerName);
+    let bundler: BaseBundler = owner.resolveBundler(bundlerName);
 
     // Non-watch-capable bundlers fall back to Vite for watch mode.
     if (useWatch && !bundler.supportsWatch) {
-      bundler = createBundler("vite");
+      bundler = owner.resolveBundler("vite");
     }
 
     await bundler.execute(this, options, cache, useWatch);

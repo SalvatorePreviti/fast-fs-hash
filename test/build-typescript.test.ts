@@ -72,7 +72,6 @@ describe("TSX and React handling", () => {
           name: "react-comp",
           subpaths: false,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "react-component.tsx"),
-          external: ["react"],
         },
       ],
     });
@@ -117,7 +116,7 @@ describe("TSX and React handling", () => {
 
   it("fuses react-dom from node_modules", async () => {
     const plugin = createPlugin({
-      packages: [{ name: "react-dom", subpaths: false, external: ["react"] }],
+      packages: [{ name: "react-dom", subpaths: false }],
     });
     plugin.init(TEST_ROOT);
 

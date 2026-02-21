@@ -21,6 +21,7 @@
     "index.d.ts",
     "dist/index.mjs",
     "dist/index.d.ts",
+    "dist/optional-peer-deps.d.ts",
     "dist/cjs.cjs",
     "dist/cjs.d.cts"
   ],

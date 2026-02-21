@@ -82,66 +82,85 @@ describe("Construction, validation and lifecycle", () => {
     expect(p.plugin.name).toBe("vite-fuse");
   });
 
-  it("throws when global external is invalid", () => {
+  it("throws when per-package internal is invalid", () => {
     expect(() =>
       // @ts-expect-error testing runtime validation of wrong type
-      createPlugin({ packages: [pkg("a")], external: 123 })
-    ).toThrow('"external" must be a string, RegExp');
+      createPlugin({ packages: [{ name: "a", subpaths: false, internal: 123 }] })
+    ).toThrow('"internal" must be a string, RegExp');
   });
 
-  it("throws when per-package external is invalid", () => {
-    expect(() =>
-      // @ts-expect-error testing runtime validation of wrong type
-      createPlugin({ packages: [{ name: "a", subpaths: false, external: true }] })
-    ).toThrow('"external" must be a string, RegExp');
-  });
-
-  it("accepts valid external values", () => {
+  it("accepts valid per-package internal values", () => {
     // string[]
     expect(() =>
       createPlugin({
-        packages: [{ name: "a", subpaths: false, external: ["some-external", "another-ext"] }],
-        external: ["some-external"],
+        packages: [{ name: "a", subpaths: false, internal: ["some-dep", "another-dep"] }],
       })
     ).not.toThrow();
-    // Negated strings
+    // single string
     expect(() =>
       createPlugin({
-        packages: [{ name: "b", subpaths: false, external: ["!date-fns"] }],
+        packages: [{ name: "b", subpaths: false, internal: "date-fns" }],
       })
     ).not.toThrow();
     // Record<string, boolean>
     expect(() =>
       createPlugin({
-        packages: [{ name: "c", subpaths: false, external: { "date-fns": false, react: true } }],
+        packages: [{ name: "c", subpaths: false, internal: { "date-fns": true, react: false } }],
       })
     ).not.toThrow();
     // RegExp
     expect(() =>
       createPlugin({
-        packages: [{ name: "d", subpaths: false, external: /some-external/ }],
+        packages: [{ name: "d", subpaths: false, internal: /some-dep/ }],
       })
     ).not.toThrow();
-    // callback
+    // Array of string | RegExp
     expect(() =>
       createPlugin({
-        packages: [{ name: "e", subpaths: false, external: (id) => id === "some-external" }],
-      })
-    ).not.toThrow();
-    // global Record
-    expect(() =>
-      createPlugin({
-        packages: [{ name: "f", subpaths: false }],
-        external: { "date-fns": false },
+        packages: [{ name: "e", subpaths: false, internal: ["date-fns", /lodash/] }],
       })
     ).not.toThrow();
   });
 
-  it("throws when Record<string, boolean> has non-boolean values", () => {
+  it("throws when internal Record has non-boolean values", () => {
     expect(() =>
       // @ts-expect-error testing runtime validation of wrong type
-      createPlugin({ packages: [{ name: "a", subpaths: false, external: { react: "yes" } }] })
+      createPlugin({ packages: [{ name: "a", subpaths: false, internal: { react: "yes" } }] })
+    ).toThrow('"internal" must be a string, RegExp');
+  });
+
+  it("throws when per-package external is invalid", () => {
+    expect(() =>
+      // @ts-expect-error testing runtime validation of wrong type
+      createPlugin({ packages: [{ name: "a", subpaths: false, external: 123 }] })
     ).toThrow('"external" must be a string, RegExp');
+  });
+
+  it("accepts valid per-package external values", () => {
+    // single string
+    expect(() => createPlugin({ packages: [{ name: "a", subpaths: false, external: "/opt/lib.js" }] })).not.toThrow();
+    // RegExp
+    expect(() => createPlugin({ packages: [{ name: "a", subpaths: false, external: /^\/opt\// }] })).not.toThrow();
+    // Array of string | RegExp
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "a", subpaths: false, external: ["/opt/lib.js", /^\/vendor\//] }],
+      })
+    ).not.toThrow();
+    // Array with nullable items
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "a", subpaths: false, external: [null, "/opt/lib.js", false, undefined, /^\/vendor\//] }],
+      })
+    ).not.toThrow();
+  });
+
+  it("accepts internal arrays with nullable items", () => {
+    expect(() =>
+      createPlugin({
+        packages: [{ name: "a", subpaths: false, internal: [null, "date-fns", false, undefined, /lodash/] }],
+      })
+    ).not.toThrow();
   });
 });
 

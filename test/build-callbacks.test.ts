@@ -183,7 +183,7 @@ describe("Callback receives FusePackageInfo", () => {
     let startInfo: { name: string; outFile: string; entryPoint: string; specifiers: readonly string[] } | undefined;
     let endConfig: unknown;
     const plugin = createPlugin({
-      packages: [simplePkg({ external: ["some-dep"] })],
+      packages: [simplePkg()],
     });
     plugin.onBuildStart = (pkg: FusePackageInfo) => {
       startInfo = { name: pkg.name, outFile: pkg.outFile, entryPoint: pkg.entryPoint, specifiers: pkg.specifiers };
@@ -203,7 +203,6 @@ describe("Callback receives FusePackageInfo", () => {
 
     expect(endConfig).toBeDefined();
     expect((endConfig as { name: string }).name).toBe("simple-pkg");
-    expect((endConfig as { external: string[] }).external).toEqual(["some-dep"]);
   }, 30_000);
 });
 

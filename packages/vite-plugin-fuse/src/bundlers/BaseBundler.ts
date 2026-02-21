@@ -16,12 +16,10 @@
  * @see RolldownBundler
  */
 
-import type { Rollup } from "vite";
 import type { FuseCache } from "../cache/FuseCache";
-import { buildExternalFn } from "../core/build-config";
 import type { FusedPackage } from "../core/FusedPackage";
 import { eventTypes } from "../events";
-import type { BuildPackageOptions, FuseBundler, ProcessChunksResult } from "../types";
+import type { BuildPackageOptions, ProcessChunksResult } from "../types";
 
 /**
  * Abstract bundler engine.
@@ -30,27 +28,20 @@ import type { BuildPackageOptions, FuseBundler, ProcessChunksResult } from "../t
  * Rolldown) and exposes a single {@link build} method that produces a
  * {@link ProcessChunksResult}.
  *
- * Instances are created by {@link ViteFuse.createBundler} and stored on
- * each {@link FusedPackage} for its lifetime.
+ * Instances are created by {@link ViteFuse.createBundler} — one per
+ * {@link FusedPackage}.  Shared resources (e.g. the lazily loaded
+ * `rolldown` or `esbuild` module) are cached as static module-level
+ * variables so they persist across instances.
  */
 export abstract class BaseBundler {
   /**
-   * The bundler engine identifier.
-   *
-   * - `"vite"` — full Vite/Rollup pipeline (default).
-   * - `"esbuild"` — esbuild direct build, ~1.5× faster than Vite.
-   * - `"rolldown"` — Rolldown's Rollup-compatible API, ~1.5× faster than Vite.
-   */
-  abstract readonly name: FuseBundler;
-
-  /**
    * Whether this bundler engine supports Rollup watch mode.
    *
-   * Only the Vite bundler returns `true` — esbuild and Rolldown do not
-   * expose a compatible watch API, so watch-mode builds always fall back
+   * The Vite and Rolldown bundlers return `true` — esbuild does not
+   * expose a compatible watch API, so watch-mode builds fall back
    * to {@link ViteBundler}.
    */
-  abstract readonly supportsWatch: boolean;
+  public abstract readonly supportsWatch: boolean;
 
   /**
    * Executes the build and returns the result.
@@ -65,17 +56,11 @@ export abstract class BaseBundler {
    * @param writeOutFiles Whether to write the output to disk.
    * @returns Build result with code, sourcemap, stats, and input files.
    */
-  abstract build(pkg: FusedPackage, options: BuildPackageOptions, writeOutFiles: boolean): Promise<ProcessChunksResult>;
-
-  /**
-   * Compiles the layered external callback for a package build.
-   *
-   * Merges per-package → global → default-external. Shared across all
-   * bundler engines; subclasses may cast the return type as needed.
-   */
-  protected buildExternalFn(pkg: FusedPackage): Rollup.ExternalOption {
-    return buildExternalFn(pkg.config.external, pkg.owner.options.external);
-  }
+  public abstract build(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    writeOutFiles: boolean
+  ): Promise<ProcessChunksResult>;
 
   /**
    * Executes the full build lifecycle: timing, build, result assignment,
@@ -90,7 +75,7 @@ export abstract class BaseBundler {
    * @param cache         Cache instance, or `null` when caching is disabled.
    * @param isWatch       Whether this is a watch-mode build (only for Vite bundler).
    */
-  async execute(
+  public async execute(
     pkg: FusedPackage,
     options: BuildPackageOptions,
     cache: FuseCache | null,

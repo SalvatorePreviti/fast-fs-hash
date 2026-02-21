@@ -6,10 +6,13 @@
  * API — roughly 1.5× faster than Vite/Rollup while preserving Rollup
  * plugin compatibility.
  *
- * Because Rolldown speaks "Rollup", the external-resolution callback from
- * `buildExternalFn()` can be passed directly as `external` without a
- * wrapper plugin.  Intrinsics and subpath bundling use thin Rollup-style
- * plugins compatible with both Rollup and Rolldown.
+ * Supports **watch mode** via Rolldown's `watch()` API, which emits the
+ * same Rollup watcher events (`START`, `BUNDLE_START`, `BUNDLE_END`, `END`).
+ *
+ * Because Rolldown speaks “Rollup”, the pre-compiled external regex from
+ * `compileExternalRegex` can be passed directly as `external: [regex]`
+ * without a wrapper plugin.  Intrinsics and subpath bundling use thin
+ * Rollup-style plugins compatible with both Rollup and Rolldown.
  *
  * This bundler inherits all Vite options that affect the build: resolve
  * settings (alias, conditions, extensions, mainFields, preserveSymlinks),
@@ -17,7 +20,6 @@
  * maximum compatibility with the Vite path.
  *
  * **Limitations vs. the Vite path:**
- * - No watch mode (falls back to Vite when `watch: true`).
  * - No Vite-specific plugins — user `viteOptions.plugins` are ignored
  *   (though Rollup-compatible plugins could be supported in the future).
  * - Subpath bundling uses the same inline approach as the esbuild path.
@@ -32,23 +34,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
+import type { FuseCache } from "../cache/FuseCache";
 import type { FusedPackage } from "../core/FusedPackage";
+import { processChunks } from "../core/build-config";
 import { eventTypes } from "../events";
-import type {
-  BuildPackageOptions,
-  FuseBundler,
-  LoadBundleResult,
-  ProcessChunksResult,
-  SubpathExportInfo,
-} from "../types";
-import { deduplicateSorted } from "../utils/utils";
+import type { BuildPackageOptions, ProcessChunksResult } from "../types";
 import { BaseBundler } from "./BaseBundler";
 
 // ---------------------------------------------------------------------------
-// Lazy rolldown import
+// Lazy rolldown import (static, shared across all instances)
 // ---------------------------------------------------------------------------
 
-/** Cached rolldown module — loaded lazily on first use. */
+/** Cached rolldown module — loaded lazily on first use, shared via static field. */
 let _rolldown: typeof import("rolldown") | null = null;
 
 async function getRolldown(): Promise<typeof import("rolldown")> {
@@ -248,6 +245,7 @@ function buildMultiEntryPlugin(entries: readonly string[]): Rollup.Plugin {
  *
  * Uses Rolldown's `rolldown()` + `generate()`/`write()` API for high-speed
  * bundling while maintaining compatibility with Rollup-style plugins.
+ * Supports watch mode via Rolldown's `watch()` API.
  *
  * **For best performance, use this bundler.** It is ~1.5× faster than the
  * default Vite bundler while inheriting all Vite configuration options
@@ -259,21 +257,128 @@ function buildMultiEntryPlugin(entries: readonly string[]): Rollup.Plugin {
  * - Rollup plugin compatibility (Rollup-style plugins work out of the box).
  * - Inherits all Vite resolve/build options for maximum compatibility.
  * - Full tree-shaking and minification.
+ * - Watch mode via Rolldown's native watcher.
  *
  * **Trade-offs:**
- * - No watch mode — falls back to {@link ViteBundler}.
  * - Vite-specific plugins are not supported.
  * - Requires separate installation (`npm install -D rolldown`).
  *
- * @see {@link ViteBundler} for full Vite plugin and watch mode support.
+ * @see {@link ViteBundler} for full Vite plugin support.
  * @see {@link EsbuildBundler} for fast builds via esbuild's Go toolchain.
  */
 export class RolldownBundler extends BaseBundler {
-  readonly name: FuseBundler = "rolldown";
-  readonly supportsWatch = false;
+  public override readonly supportsWatch = true;
 
-  async build(pkg: FusedPackage, options: BuildPackageOptions, writeOutFiles: boolean): Promise<ProcessChunksResult> {
+  /**
+   * Override execute to handle rolldown-specific watch mode.
+   *
+   * When `isWatch` is true, uses rolldown's `watch()` API which follows
+   * the Rollup watcher event pattern (`START`, `BUNDLE_START`, `BUNDLE_END`, `END`).
+   * A `generateBundle` plugin captures code/map in-memory on each rebuild.
+   */
+  public override async execute(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    cache: FuseCache | null,
+    isWatch: boolean
+  ): Promise<void> {
+    if (!isWatch) {
+      return super.execute(pkg, options, cache, false);
+    }
+
     const rd = await getRolldown();
+    const owner = pkg.owner;
+    const writeOutFiles = pkg.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
+
+    const { inputOptions, outputOptions } = this.buildOptions(pkg, options, writeOutFiles);
+
+    // Capture plugin: populates bundleResult on each watch rebuild
+    const capturedInputFiles: { value: string[] | null } = { value: null };
+    inputOptions.plugins = [
+      ...(inputOptions.plugins as Rollup.Plugin[]),
+      {
+        name: "vf-watch-capture",
+        generateBundle(_: unknown, bundle: Record<string, Rollup.OutputChunk | Rollup.OutputAsset>) {
+          const result = processChunks(
+            Object.values(bundle) as (Rollup.OutputChunk | Rollup.OutputAsset)[],
+            owner.cacheEnabled
+          );
+          if (result.loadResult) {
+            pkg.bundleResult = {
+              loadResult: result.loadResult,
+              bundleSize: result.bundleSize,
+              moduleCount: result.moduleCount,
+            };
+            capturedInputFiles.value = result.inputFiles;
+          }
+        },
+      } as Rollup.Plugin,
+    ];
+
+    const t0 = performance.now();
+
+    // rolldown.watch() takes combined input + output options
+    const watcher = rd.watch({ ...inputOptions, output: outputOptions });
+    pkg.buildTime = performance.now() - t0;
+
+    // Wait for the first build to complete before returning
+    await new Promise<void>((resolve, reject) => {
+      const onEvent = (event: { code: string; error?: Error }): void => {
+        if (event.code === "END") {
+          watcher.off("event", onEvent);
+          resolve();
+        } else if (event.code === "ERROR" && event.error) {
+          watcher.off("event", onEvent);
+          reject(event.error);
+        }
+      };
+      watcher.on("event", onEvent as (e: unknown) => void);
+    });
+
+    pkg.buildTime = performance.now() - t0;
+
+    // Setup watcher: FusedPackage handles watcher events (rebuild, invalidation)
+    pkg.setupWatcher(watcher as unknown as Rollup.RollupWatcher);
+
+    if (cache) {
+      await cache.writeBundle(pkg, options, capturedInputFiles.value);
+    }
+
+    const br = pkg.bundleResult;
+    pkg.emit(
+      new eventTypes.BundleLoadedEvent(
+        owner,
+        pkg,
+        false,
+        pkg.buildTime,
+        br?.moduleCount ?? 0,
+        br?.bundleSize ?? 0,
+        true
+      )
+    );
+  }
+
+  /**
+   * Assembles rolldown input and output options from the package config.
+   *
+   * Shared between {@link build} (one-shot) and {@link execute} (watch mode)
+   * to avoid duplicating plugin/resolve/output assembly logic.
+   *
+   * **Performance:** external patterns are passed as `(string | RegExp)[]`
+   * evaluated entirely in Rust — no JS↔Rust bridge overhead.  Full Oxc
+   * minification (syntax compression + whitespace removal + DCE) produces
+   * smaller output than DCE-only, improving module load times.
+   * `externalLiveBindings: false` avoids generating live-binding wrappers
+   * for external imports since fused bundles don't observe export mutations.
+   */
+  private buildOptions(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    writeOutFiles: boolean
+  ): {
+    inputOptions: Record<string, unknown>;
+    outputOptions: Record<string, unknown>;
+  } {
     const entries = pkg.entryPoints;
     const plugins: Rollup.Plugin[] = [];
     const useMultiEntry = entries.length > 1;
@@ -291,20 +396,17 @@ export class RolldownBundler extends BaseBundler {
       // Use the full Rollup-compatible subpath plugin from FusedPackageSubpaths.
       // This supports transform (preloadExports + individual prefixed re-exports)
       // and buildEnd (collectModuleExports via getModuleInfo) — matching the Vite path.
-      plugins.push(si.plugin as Rollup.Plugin);
+      plugins.push(si.plugin);
     } else if (si && si.subpaths.length > 0) {
       // Even with only the main entry, collect its export names
       plugins.push(buildMainExportsPlugin(pkg));
     }
 
-    // Detect conflicting exports across multi-entry points
-    const isMultiEntry = entries.length > 1;
-    if (isMultiEntry) {
+    if (entries.length > 1) {
       plugins.push(buildConflictingExportsPlugin(pkg));
     }
 
-    // Inherit ALL resolve settings from the parent Vite config for maximum
-    // compatibility with the Vite bundler path.
+    // Inherit resolve settings from the parent Vite config.
     const rc = options.resolvedConfig;
     const resolveExtensions = rc?.resolve?.extensions ?? [
       ".mjs",
@@ -324,20 +426,37 @@ export class RolldownBundler extends BaseBundler {
     // Inherit define map from the parent Vite config.
     const define: Record<string, string> | undefined = rc?.define ? (rc.define as Record<string, string>) : undefined;
 
-    // Inherit build target from parent config for consistent transpilation.
-    // Not directly used by rolldown input but may affect output compatibility.
+    // Use the per-package external list (internal regex + global/per-package external patterns).
+    // The internal regex + external patterns are evaluated entirely in Rust.
+    const external: (string | RegExp)[] = [...pkg.externalList];
 
-    const externalFn = this.buildExternalFn(pkg);
+    // Fallback: when NEITHER global nor per-package `external` is set,
+    // inherit the host Vite config's build.rollupOptions.external.
+    if (pkg.config.external == null && pkg.owner.options.external == null && rc) {
+      const hostExternal = rc.build?.rollupOptions?.external;
+      if (hostExternal != null) {
+        if (typeof hostExternal === "string") {
+          external.push(hostExternal);
+        } else if (hostExternal instanceof RegExp) {
+          external.push(hostExternal);
+        } else if (Array.isArray(hostExternal)) {
+          for (const entry of hostExternal) {
+            if (typeof entry === "string" || entry instanceof RegExp) {
+              external.push(entry);
+            }
+          }
+        }
+      }
+    }
 
-    const outFile = pkg.outFile;
     const input = useMultiEntry ? MULTI_ENTRY_ID : pkg.entryPoint;
 
-    // Build with Rolldown using its Rollup-compatible API.
-    const bundle = await rd.rolldown({
+    const inputOptions: Record<string, unknown> = {
       input,
-      external: externalFn,
+      external,
       plugins,
       platform: pkg.config.platform === "node" ? "node" : "neutral",
+      logLevel: "warn",
       resolve: {
         extensions: resolveExtensions,
         conditionNames: conditions,
@@ -346,80 +465,47 @@ export class RolldownBundler extends BaseBundler {
       },
       ...(define ? { define } : {}),
       cwd: options.root,
+    };
+
+    const outputOptions: Record<string, unknown> = {
+      format: pkg.isCjsBundle ? "cjs" : "esm",
+      file: pkg.outFile,
+      sourcemap: writeOutFiles ? true : ("hidden" as const),
+      // Full Oxc minification (syntax compression + whitespace removal + DCE)
+      // for the smallest output.  Identifier mangling is disabled to preserve
+      // function/class names (matching esbuild's minifyIdentifiers: false).
+      minify: { compress: true, mangle: false },
+      exports: "auto" as const,
+      codeSplitting: false as const,
+      // Skip live-binding wrappers for external imports — the fused bundle
+      // does not observe external export mutations at runtime.
+      externalLiveBindings: false,
+    };
+
+    return { inputOptions, outputOptions };
+  }
+
+  public override async build(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    writeOutFiles: boolean
+  ): Promise<ProcessChunksResult> {
+    const rd = await getRolldown();
+    const { inputOptions, outputOptions } = this.buildOptions(pkg, options, writeOutFiles);
+
+    // Use rd.build() single-pass API — slightly faster than the two-step
+    // rolldown() + generate()/write() + close() pattern.
+    const result = await rd.build({
+      ...inputOptions,
+      write: writeOutFiles,
+      output: outputOptions,
     });
 
-    let code = "";
-    let map: Rollup.SourceMap | null = null;
-    let bundleSize = 0;
-    let moduleCount = 0;
-    const inputFiles: string[] = [];
-
-    try {
-      const outputOptions = {
-        format: (pkg.isCjsBundle ? "cjs" : "esm") as "cjs" | "esm",
-        file: outFile,
-        sourcemap: writeOutFiles ? true : ("hidden" as const),
-        // Minify syntax and whitespace but preserve identifier names
-        // so function.name / class.name tests pass (matching Vite's
-        // esbuild config: minifyIdentifiers: false).
-        minify: "dce-only" as const,
-        exports: "auto" as const,
-        // Rolldown requires codeSplitting: false when using output.file
-        // to avoid INVALID_OPTION errors with dynamic imports
-        codeSplitting: false as const,
-      };
-
-      let output: {
-        output: readonly {
-          type: string;
-          code?: string;
-          map?: unknown;
-          fileName?: string;
-          modules?: Record<string, unknown>;
-        }[];
-      };
-
-      if (writeOutFiles) {
-        output = (await bundle.write(outputOptions)) as typeof output;
-      } else {
-        output = (await bundle.generate(outputOptions)) as typeof output;
-      }
-
-      for (const chunk of output.output) {
-        if (chunk.type === "chunk" && chunk.code !== undefined) {
-          code += chunk.code;
-          bundleSize += Buffer.byteLength(chunk.code, "utf8");
-
-          if (chunk.map) {
-            map = chunk.map as Rollup.SourceMap;
-          }
-
-          if (chunk.modules) {
-            const absDir = options.root ?? process.cwd();
-            for (const modId of Object.keys(chunk.modules)) {
-              ++moduleCount;
-              if (modId.charCodeAt(0) !== 0 && !modId.startsWith("\0") && !modId.startsWith("data:")) {
-                const resolved = path.isAbsolute(modId) ? modId : path.resolve(absDir, modId);
-                inputFiles.push(resolved);
-              }
-            }
-          }
-        }
-      }
-
-      inputFiles.sort();
-      deduplicateSorted(inputFiles);
-    } finally {
-      await bundle.close();
-    }
-
-    const loadResult: LoadBundleResult | null = code ? { code, map } : null;
-
-    return {
-      bundleSize,
-      moduleCount,
-      loadResult,
-      inputFiles: pkg.owner.cacheEnabled ? inputFiles : null,
-    };
+    // Reuse the shared chunk processor — Rolldown's output format matches
+    // Rollup's OutputChunk/OutputAsset interface.
+    return processChunks(
+      result.output as unknown as (Rollup.OutputChunk | Rollup.OutputAsset)[],
+      pkg.owner.cacheEnabled
+    );
   }
 }

@@ -19,8 +19,7 @@ export default defineConfig({
           subpaths: false,
           entryPoint: path.join(CHUNKY_PKG_DIR, "src", "index.js"),
           mode: "virtualize",
-          // Embed date-fns into the bundle (overrides default bare-specifier externalization).
-          external: { "date-fns": false },
+          internal: ["date-fns"],
         },
       ],
       cache: false,

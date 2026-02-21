@@ -27,18 +27,21 @@ export type {
   FuseBundleFormat,
   FuseBundler,
   FusedBundleData,
-  FuseExternalOption,
+  FuseFilterPattern,
+  FuseFilterPatternItem,
   FuseLoadOptions,
   FusePackageConfig,
   FusePackageInfo,
   FusePackageMode,
   FuseResolveOptions,
   FuseSharedOptions,
+  FuseViteConfig,
   LoadBundleResult,
   ProcessChunksResult,
   SubpathExportInfo,
   ViteFuseOptions,
 } from "./types";
+export { compileExternalRegexFromInternal, escapeRegex } from "./core/externals";
 export { runWithLock } from "./utils/async-lock";
 export { formatBytes } from "./utils/format";
 export { removeOrphanedTempFiles } from "./utils/fs-utils";

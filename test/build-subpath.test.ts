@@ -257,6 +257,33 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
       expect(mainMod.add(2, 3)).toBe(5);
       expect(mainMod.multiply(3, 4)).toBe(12);
     }, 30_000);
+
+    it("subpath resolved before main entry still shares identity (build ordering)", async () => {
+      const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      plugin.init(TEST_ROOT);
+
+      // Resolve subpath FIRST — this must trigger the full build and wait for it.
+      const utilsVirtualId = assertDefined(await plugin.resolveImport("simple-pkg/utils")) as string;
+      expect(utilsVirtualId).toContain("simple-pkg/utils");
+
+      // Then resolve the main entry — should reuse the same completed build.
+      const mainVirtualId = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      expect(mainVirtualId).toContain("simple-pkg");
+
+      // Both should load successfully and share binding identity.
+      const outfile = getOutFile(plugin);
+      const mainMod = await import(outfile);
+
+      // Verify the main entry has the expected exports
+      expect(mainMod.UTILS_SINGLETON).toBeDefined();
+      expect(mainMod.UTILS_SINGLETON.id).toBe("utils-singleton");
+      expect(typeof mainMod.capitalize).toBe("function");
+      expect(typeof mainMod.add).toBe("function");
+
+      // Verify prefixed bindings from the utils subpath match the main entry
+      expect(mainMod.__vf$0$UTILS_SINGLETON).toBe(mainMod.UTILS_SINGLETON);
+      expect(mainMod.__vf$0$capitalize).toBe(mainMod.capitalize);
+    }, 30_000);
   });
 
   // Separate cache dir for live-binding tests to avoid Node.js module cache

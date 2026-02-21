@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import type { Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
@@ -363,7 +362,6 @@ export class ViteFuse {
     this._resolvedOutDir = null;
     this._resolvedCacheDir = null;
     this.resolvePackages();
-    this.startPrebuild();
   }
 
   /**
@@ -614,48 +612,6 @@ export class ViteFuse {
   }
 
   /**
-   * Kicks off eager background builds for packages with `prebuild` enabled.
-   *
-   * Concurrency is capped at the number of available CPU cores. Each build
-   * goes through the normal {@link ensureBuilt} path, so cache hits are instant
-   * and concurrent callers share the same in-flight promise.
-   *
-   * Errors are silently swallowed per-package — a prebuild failure does NOT
-   * prevent normal lazy building on first import.
-   *
-   * Override to customise which packages are prebuilt or the concurrency model.
-   */
-  protected startPrebuild(): void {
-    const globalPrebuild = this.options.prebuildAll === true;
-    const globalDefault = this.options.prebuild;
-    const eligible = this.packages.filter((pkg) => {
-      const pkgPrebuild = pkg.config.prebuild ?? globalDefault;
-      return pkgPrebuild === true || (pkgPrebuild === undefined && globalPrebuild);
-    });
-
-    if (eligible.length === 0) {
-      return;
-    }
-
-    const concurrency = Math.max(1, availableParallelism());
-    let idx = 0;
-
-    const run = async (): Promise<void> => {
-      for (let pkg = eligible[idx++]; pkg; pkg = eligible[idx++]) {
-        try {
-          await pkg.ensureBuilt();
-        } catch {}
-      }
-    };
-
-    // Launch up to `concurrency` parallel build lanes
-    const lanes = Math.min(concurrency, eligible.length);
-    for (let i = 0; i < lanes; i++) {
-      run();
-    }
-  }
-
-  /**
    * Computes the MD5 hash of all global Vite options that affect every package build.
    * Override to include additional fields or customise how the hash is computed.
    * @see {@link optionsHash}
@@ -663,6 +619,11 @@ export class ViteFuse {
   protected computeOptionsHash(): string {
     const hash = createHash("md5");
     hashValue(hash, this.options.viteOptions);
+    // Hash global external patterns — changing them must invalidate all caches.
+    if (this.options.external != null) {
+      hash.update("\0ext:");
+      hashValue(hash, this.options.external);
+    }
     const rc = this._resolvedConfig;
     if (rc) {
       // Hash exactly the resolved config fields that buildPackageConfig() inherits.
@@ -682,7 +643,6 @@ export class ViteFuse {
         },
         buildTarget: rc.build?.target,
         buildCssTarget: rc.build?.cssTarget,
-        buildExternal: rc.build?.rollupOptions?.external,
         esbuild: rc.esbuild,
         json: rc.json,
       });
@@ -758,11 +718,14 @@ export class ViteFuse {
    * engine name.  Override to supply a custom bundler implementation or
    * modify bundler selection logic.
    *
-   * Bundler instances are singletons (stateless) — overriding this method
-   * allows injecting custom bundlers without affecting other packages.
+   * Each call creates a **new instance** — bundler instances are owned
+   * by a single package.  Shared state (e.g. the lazily loaded `rolldown`
+   * or `esbuild` module) lives as static fields on each bundler class.
+   *
+   * Override this method to inject custom bundler implementations.
    *
    * @param name The bundler engine identifier (`"vite"`, `"esbuild"`, or `"rolldown"`).
-   * @returns The bundler instance to use for builds.
+   * @returns A new bundler instance to use for builds.
    *
    * @example
    * ```ts
@@ -776,5 +739,14 @@ export class ViteFuse {
    */
   protected createBundler(name: FuseBundler): BaseBundler {
     return bundlerFactory(name);
+  }
+
+  /**
+   * Resolves a bundler instance for the given engine name.
+   * Delegates to the overridable {@link createBundler} factory method.
+   * @internal Used by {@link FusedPackage.executeBuild}.
+   */
+  resolveBundler(name: FuseBundler): BaseBundler {
+    return this.createBundler(name);
   }
 }

@@ -43,6 +43,23 @@ function hashValueCore(hash: Hash, value: unknown, seen: Set<object> | undefined
     case "function":
       return;
     case "object":
+      hash.update("\x06");
+      if (value instanceof RegExp) {
+        hash.update("RegExp:");
+        hash.update(value.source);
+        hash.update(":");
+        hash.update(String(value.flags));
+        hash.update("\x00");
+        return;
+      }
+      if (typeof (value as { toJSON?: () => unknown }).toJSON === "function") {
+        hash.update("toJSON:");
+        const jsonValue = (value as { toJSON: () => unknown }).toJSON();
+        if (jsonValue !== value) {
+          hashValueCore(hash, jsonValue, seen);
+        }
+        return;
+      }
       break;
     default:
       hash.update("\x06");

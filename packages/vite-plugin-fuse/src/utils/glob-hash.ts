@@ -1,24 +1,20 @@
 /**
- * Content-hashes files matched by glob patterns for cache invalidation.
+ * Stat-based hashing of files matched by glob patterns for cache invalidation.
  *
- * Resolves glob patterns, collects unique file paths, reads their
- * contents in parallel (with bounded concurrency), and returns a
- * deterministic MD5 hex digest.
+ * Resolves glob patterns, collects unique file paths, stats them in parallel
+ * (mtime + size — no content reads), and returns a deterministic MD5 hex digest.
+ *
+ * Using mtime+size instead of content hashing makes cache validation orders of
+ * magnitude faster for large packages (hundreds of files).  The trade-off is
+ * that an mtime change without a content change triggers a spurious cache miss,
+ * which is acceptable because the rebuild is cheap compared to the I/O saved.
  *
  * @module
  */
 
 import { createHash } from "node:crypto";
-import type { FileHandle } from "node:fs/promises";
-import { glob, open } from "node:fs/promises";
-import { availableParallelism } from "node:os";
+import { glob, stat } from "node:fs/promises";
 import path from "node:path";
-
-/** Number of concurrent file reads — scales with host CPU count. */
-const READ_CONCURRENCY = availableParallelism() * 4;
-
-/** Size of the reusable read buffer for streaming file hashing (64 KiB). */
-const READ_BUFFER_SIZE = 64 * 1024;
 
 /**
  * A single invalidation-glob entry.
@@ -64,63 +60,13 @@ async function resolveGlobEntry(root: string, entry: InvalidationGlobEntry, file
 }
 
 /**
- * Hashes an array of file paths in parallel with bounded concurrency,
- * using a sliding 64 KiB buffer per lane to avoid loading entire files
- * into memory.
- *
- * Each file is hashed independently into its own MD5 digest.  The
- * per-file digests are stored at their original sorted index, so the
- * final combined hash is deterministic regardless of I/O completion
- * order.  Unreadable files are silently skipped (null digest).
- */
-async function hashFilesParallel(files: string[]): Promise<(Buffer | null)[]> {
-  const digests = new Array<Buffer | null>(files.length);
-
-  let cursor = 0;
-  const readNext = async (): Promise<void> => {
-    // Each lane gets its own buffer to avoid contention.
-    const buf = Buffer.allocUnsafe(READ_BUFFER_SIZE);
-    while (cursor < files.length) {
-      const idx = cursor++;
-      const filePath = files[idx];
-      let fh: FileHandle | undefined;
-      try {
-        fh = await open(filePath, "r");
-        const h = createHash("md5");
-        for (;;) {
-          const { bytesRead } = await fh.read(buf, 0, READ_BUFFER_SIZE);
-          if (bytesRead === 0) {
-            break;
-          }
-          h.update(bytesRead === READ_BUFFER_SIZE ? buf : buf.subarray(0, bytesRead));
-        }
-        digests[idx] = h.digest();
-      } catch {
-        digests[idx] = null;
-      } finally {
-        await fh?.close();
-      }
-    }
-  };
-
-  const lanes = Math.min(READ_CONCURRENCY, files.length);
-  const workers: Promise<void>[] = new Array(lanes);
-  for (let i = 0; i < lanes; ++i) {
-    workers[i] = readNext();
-  }
-  await Promise.all(workers);
-  return digests;
-}
-
-/**
- * Content-hashes files matched by the given glob entries.
+ * Stat-hashes files matched by the given glob entries.
  *
  * 1. Resolves all include patterns (relative from `root`), filtering
  *    out entries rejected by `exclude`.
  * 2. Deduplicates and sorts matched file paths.
- * 3. Hashes each file's content in parallel (up to {@link READ_CONCURRENCY}
- *    concurrent reads) using a sliding 64 KiB buffer per lane.
- * 4. Combines `path + per-file digest` in sorted order into a final MD5.
+ * 3. Stats each file in parallel (mtime + size only — no content reads).
+ * 4. Combines `path + mtime + size` in sorted order into a final MD5.
  *
  * Returns the hex digest, or `""` when no patterns are provided,
  * no files match, or an error occurs (errors are silently ignored).
@@ -141,15 +87,25 @@ export async function computeGlobContentHash(root: string, entries: Invalidation
     }
 
     const files = Array.from(fileSet).sort();
-    const digests = await hashFilesParallel(files);
+
+    // Stat all files in parallel — mtime+size is enough for invalidation.
+    const statPromises = new Array<Promise<{ mtimeMs: number; size: number } | null>>(files.length);
+    for (let i = 0, len = files.length; i < len; ++i) {
+      statPromises[i] = stat(files[i]).then(
+        (st) => ({ mtimeMs: st.mtimeMs, size: st.size }),
+        () => null
+      );
+    }
+    const stats = await Promise.all(statPromises);
 
     const hash = createHash("md5");
-    for (let i = 0, len = digests.length; i < len; ++i) {
-      const d = digests[i];
-      if (d) {
+    for (let i = 0, len = stats.length; i < len; ++i) {
+      const st = stats[i];
+      if (st) {
         hash.update(files[i]);
         hash.update("\0");
-        hash.update(d);
+        // Encode mtime as integer ms and size — deterministic across runs.
+        hash.update(`${Math.round(st.mtimeMs)}:${st.size}`);
         hash.update("\0");
       }
     }

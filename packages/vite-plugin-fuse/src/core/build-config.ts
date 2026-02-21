@@ -10,7 +10,7 @@ import path from "node:path";
 import type { InlineConfig, Plugin, Rollup } from "vite";
 import { mergeConfig } from "vite";
 import { eventTypes } from "../events";
-import type { BuildPackageOptions, FuseExternalOption, LoadBundleResult, ProcessChunksResult } from "../types";
+import type { BuildPackageOptions, LoadBundleResult, ProcessChunksResult } from "../types";
 import { deduplicateSorted } from "../utils/utils";
 import type { FusedPackage } from "./FusedPackage";
 import { createIntrinsicsPlugin } from "./intrinsics";
@@ -57,166 +57,6 @@ export function hasTreeShake(opts: InlineConfig | undefined): boolean {
   return treeshake != null && treeshake !== false;
 }
 
-// ── External option compilation ──────────────────────────────────────
-
-/**
- * A compiled external checker.  Returns `true` (external), `false` (bundle),
- * or `undefined` (no opinion — fall through to default / next layer).
- */
-type ExternalChecker = (source: string, importer: string | undefined, isResolved: boolean) => boolean | undefined;
-
-/** Extracts the bare package name from an import specifier (e.g. `"@scope/pkg/sub"` → `"@scope/pkg"`). */
-function extractBarePackageName(source: string): string {
-  if (source[0] !== "@") {
-    return source.split("/")[0];
-  }
-  const firstSlash = source.indexOf("/");
-  if (firstSlash < 0) {
-    return source; // "@scope" (incomplete scoped name, no slash at all)
-  }
-  const secondSlash = source.indexOf("/", firstSlash + 1);
-  return secondSlash < 0 ? source : source.slice(0, secondSlash);
-}
-
-/**
- * Compiles a {@link FuseExternalOption} into a fast checker function.
- *
- * Strings with a `"!"` prefix populate the "bundle" set.
- * `Record<string, boolean>` entries populate bundle (`false`) or external
- * (`true`) sets.  Strings, RegExps, and arrays are split into positive /
- * negative sets for O(1) or O(n-regexps) lookups.  Functions are kept as-is.
- *
- * Returns `null` when the option is empty / undefined.
- */
-function compileExternal(option: FuseExternalOption | undefined): ExternalChecker | null {
-  if (option == null) {
-    return null;
-  }
-
-  // Callback — wrap so it returns `undefined` instead of void/null.
-  if (typeof option === "function") {
-    return (source, importer, isResolved) => {
-      const r = option(source, importer, isResolved);
-      return r === true ? true : r === false ? false : undefined;
-    };
-  }
-
-  // Record<string, boolean>
-  if (typeof option === "object" && !Array.isArray(option) && !(option instanceof RegExp)) {
-    const bundleExact = new Set<string>();
-    const externalExact = new Set<string>();
-    for (const [key, val] of Object.entries(option)) {
-      (val ? externalExact : bundleExact).add(key);
-    }
-    if (bundleExact.size === 0 && externalExact.size === 0) {
-      return null;
-    }
-    return (source) => {
-      // Check exact and prefix match (e.g. "react" matches "react/jsx-runtime").
-      const bare = source[0] !== "." && source[0] !== "/" && source[0] !== "\0";
-      if (bare) {
-        const pkgName = extractBarePackageName(source);
-        if (bundleExact.has(pkgName)) {
-          return false;
-        }
-        if (externalExact.has(pkgName)) {
-          return true;
-        }
-      }
-      if (bundleExact.has(source)) {
-        return false;
-      }
-      if (externalExact.has(source)) {
-        return true;
-      }
-      return undefined;
-    };
-  }
-
-  // Normalise single string / RegExp into an array for uniform handling.
-  const items: readonly (string | RegExp)[] = Array.isArray(option) ? option : [option];
-  if (items.length === 0) {
-    return null;
-  }
-
-  const bundleExact = new Set<string>();
-  const externalExact = new Set<string>();
-  const regexps: RegExp[] = [];
-  for (const item of items) {
-    if (typeof item === "string") {
-      if (item[0] === "!") {
-        bundleExact.add(item.slice(1));
-      } else {
-        externalExact.add(item);
-      }
-    } else {
-      regexps.push(item);
-    }
-  }
-
-  return (source) => {
-    if (bundleExact.has(source)) {
-      return false;
-    }
-    if (externalExact.has(source)) {
-      return true;
-    }
-    for (const re of regexps) {
-      if (re.test(source)) {
-        return true;
-      }
-    }
-    return undefined;
-  };
-}
-
-/**
- * Builds the final Rollup `external` callback for a package build.
- *
- * Layers:
- * 1. Per-package {@link FuseExternalOption} (highest priority).
- * 2. Global {@link FuseExternalOption}.
- * 3. Default: bare specifiers are **externalized**.
- *
- * Virtual modules (`\0`), relative / absolute imports, and already-resolved
- * ids are never externalized by the default layer — only by explicit user
- * entries.
- */
-export function buildExternalFn(
-  pkgExternal: FuseExternalOption | undefined,
-  globalExternal: FuseExternalOption | undefined
-): Rollup.ExternalOption {
-  const pkgCheck = compileExternal(pkgExternal);
-  const globalCheck = compileExternal(globalExternal);
-
-  return (source: string, importer: string | undefined, isResolved: boolean) => {
-    // Virtual modules / relative / absolute / already-resolved — these are
-    // part of the package being bundled.  Only explicit user entries apply.
-    if (source[0] === "\0" || source[0] === "." || source[0] === "/" || isResolved) {
-      const r1 = pkgCheck?.(source, importer, isResolved);
-      if (r1 !== undefined) {
-        return r1;
-      }
-      const r2 = globalCheck?.(source, importer, isResolved);
-      if (r2 !== undefined) {
-        return r2;
-      }
-      return undefined;
-    }
-
-    // Bare specifier — per-package wins, then global, then default external.
-    const r1 = pkgCheck?.(source, importer, isResolved);
-    if (r1 !== undefined) {
-      return r1;
-    }
-    const r2 = globalCheck?.(source, importer, isResolved);
-    if (r2 !== undefined) {
-      return r2;
-    }
-    return true; // default: externalize bare specifiers
-  };
-}
-
 /**
  * Mutable container populated by the `generateBundle` plugin with the
  * sorted input file paths from the build.  Passed to {@link FuseCache.writeBundle}
@@ -252,8 +92,29 @@ export function buildPackageConfig(
 ): { config: InlineConfig; capture: BuildCapture } {
   const capture: BuildCapture = { inputFiles: null };
 
-  // Build the merged external function: per-package > global > default (externalize bare specifiers).
-  const external = buildExternalFn(pkg.config.external, pkg.owner.options.external);
+  // Use the per-package external list (internal regex + global/per-package external patterns).
+  const external: (string | RegExp)[] = [...pkg.externalList];
+
+  // Fallback: when NEITHER global (ViteFuseOptions.external) nor per-package
+  // external is set, inherit the host Vite config's build.rollupOptions.external
+  // (string/RegExp entries only — functions are ignored).  Setting either
+  // global or per-package `external` (even to `[]`) disables this fallback.
+  if (pkg.config.external == null && pkg.owner.options.external == null && options.resolvedConfig) {
+    const hostExternal = options.resolvedConfig.build?.rollupOptions?.external;
+    if (hostExternal != null) {
+      if (typeof hostExternal === "string") {
+        external.push(hostExternal);
+      } else if (hostExternal instanceof RegExp) {
+        external.push(hostExternal);
+      } else if (Array.isArray(hostExternal)) {
+        for (const entry of hostExternal) {
+          if (typeof entry === "string" || entry instanceof RegExp) {
+            external.push(entry);
+          }
+        }
+      }
+    }
+  }
 
   let config = buildBaseConfig(pkg, options, useWatch, capture, external);
   if (options.resolvedConfig) {
@@ -276,11 +137,6 @@ export function buildPackageConfig(
     if (rcBuild?.target) {
       inherited.build = { target: rcBuild.target };
     }
-    // Inherit parent's external dependencies so fused sub-builds respect them.
-    const parentExternal = rcBuild?.rollupOptions?.external;
-    if (parentExternal != null) {
-      inherited.build = { ...inherited.build, rollupOptions: { external: parentExternal } };
-    }
     // Inherit CSS target for consistent CSS processing across fused bundles.
     if (rcBuild?.cssTarget) {
       inherited.build = { ...inherited.build, cssTarget: rcBuild.cssTarget };
@@ -300,6 +156,16 @@ export function buildPackageConfig(
   }
   if (pkg.config.viteOptions) {
     config = mergeConfig(config, pkg.config.viteOptions);
+  }
+
+  // Force-restore external after all mergeConfig passes.
+  // mergeConfig may have merged or overwritten build.rollupOptions.external
+  // from sharedViteOptions, per-package viteOptions, or host Vite config.
+  // The plugin's computed external list is the sole source of truth —
+  // users control external via per-package internal/external config,
+  // not via Vite's build.rollupOptions.external.
+  if (config.build?.rollupOptions) {
+    (config.build.rollupOptions as Record<string, unknown>).external = external;
   }
 
   // Deduplicate resolve.extensions after all merge passes — mergeConfig
@@ -379,6 +245,9 @@ function buildBaseConfig(
     entryFileNames: basename,
     inlineDynamicImports: true,
     freeze: false,
+    // Skip live-binding wrappers for external imports — the fused bundle
+    // does not observe external export mutations at runtime.
+    externalLiveBindings: false,
   };
 
   const rollupOptions: Record<string, unknown> = {

@@ -28,21 +28,15 @@ import type * as esbuild from "esbuild";
 import type { Rollup } from "vite";
 import type { FusedPackage } from "../core/FusedPackage";
 import { eventTypes } from "../events";
-import type {
-  BuildPackageOptions,
-  FuseBundler,
-  LoadBundleResult,
-  ProcessChunksResult,
-  SubpathExportInfo,
-} from "../types";
+import type { BuildPackageOptions, LoadBundleResult, ProcessChunksResult, SubpathExportInfo } from "../types";
 import { deduplicateSorted, isIdentifier } from "../utils/utils";
 import { BaseBundler } from "./BaseBundler";
 
 // ---------------------------------------------------------------------------
-// Lazy esbuild import
+// Lazy esbuild import (static, shared across all instances)
 // ---------------------------------------------------------------------------
 
-/** Cached esbuild module — loaded lazily on first use. */
+/** Cached esbuild module — loaded lazily on first use, shared via static field. */
 let _esbuild: typeof import("esbuild") | null = null;
 
 async function getEsbuild(): Promise<typeof import("esbuild")> {
@@ -60,42 +54,66 @@ async function getEsbuild(): Promise<typeof import("esbuild")> {
 }
 
 // ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Maps a file extension to the corresponding esbuild loader. */
+function getEsbuildLoader(ext: string): esbuild.Loader {
+  switch (ext) {
+    case ".tsx":
+      return "tsx";
+    case ".ts":
+    case ".mts":
+    case ".cts":
+      return "ts";
+    case ".jsx":
+      return "jsx";
+    default:
+      return "js";
+  }
+}
+
+// ---------------------------------------------------------------------------
 // esbuild plugins
 // ---------------------------------------------------------------------------
 
 /**
- * Builds an esbuild external-resolution plugin that mirrors the layered
- * per-package → global → default-external logic used by the Vite path.
+ * Builds an esbuild external-resolution plugin that uses a list of
+ * compiled regexes to decide which imports are external.
+ *
+ * The list is `[internalRegex, ...externalPatterns]` from
+ * {@link FusedPackage.externalList}.
+ * Bare specifiers are external by default unless they match an internal rule.
+ * Relative and absolute imports are only externalised when they match
+ * an explicit external pattern.
  */
-function buildExternalPlugin(
-  externalFn: (source: string, importer: string | undefined, isResolved: boolean) => boolean | undefined
-): esbuild.Plugin {
+function buildExternalPlugin(externalList: readonly (string | RegExp)[]): esbuild.Plugin {
   return {
     name: "vf-external",
     setup(build) {
+      const isExternal = (p: string): boolean => {
+        for (let i = 0, len = externalList.length; i < len; ++i) {
+          const entry = externalList[i];
+          if (typeof entry === "string" ? p === entry || p.startsWith(entry + "/") : entry.test(p)) return true;
+        }
+        return false;
+      };
+
+      // Bare specifiers (not starting with . or /)
       build.onResolve({ filter: /^[^./]/ }, (args) => {
         if (args.kind === "entry-point") {
           return null;
         }
-        const result = externalFn(args.path, args.importer, false);
-        if (result === true) {
-          return { path: args.path, external: true };
-        }
-        if (result === false) {
-          return null;
-        }
-        return { path: args.path, external: true };
+        return isExternal(args.path) ? { path: args.path, external: true } : null;
       });
 
+      // Relative / absolute paths — only externalised when matching
+      // an explicit external pattern.
       build.onResolve({ filter: /^[./]/ }, (args) => {
         if (args.kind === "entry-point") {
           return null;
         }
-        const result = externalFn(args.path, args.importer, false);
-        if (result === true) {
-          return { path: args.path, external: true };
-        }
-        return null;
+        return isExternal(args.path) ? { path: args.path, external: true } : null;
       });
     },
   };
@@ -144,15 +162,7 @@ function buildIntrinsicsPlugin(esb: typeof import("esbuild")): esbuild.Plugin {
             `, url: ${JSON.stringify(url)}, resolve: __vf_resolve };\n`;
         }
 
-        const ext = path.extname(filePath).toLowerCase();
-        const loader: esbuild.Loader =
-          ext === ".tsx"
-            ? "tsx"
-            : ext === ".ts" || ext === ".mts" || ext === ".cts"
-              ? "ts"
-              : ext === ".jsx"
-                ? "jsx"
-                : "js";
+        const loader = getEsbuildLoader(path.extname(filePath).toLowerCase());
 
         const result = await esb.transform(code, {
           define,
@@ -278,10 +288,7 @@ async function discoverSubpathExports(
  * main build's metafile output exports. Uses the `__vf$N$name` prefix
  * convention to identify per-subpath exports.
  */
-function populateExportNamesFromMetafile(
-  metafile: esbuild.Metafile,
-  subpaths: SubpathExportInfo[]
-): void {
+function populateExportNamesFromMetafile(metafile: esbuild.Metafile, subpaths: SubpathExportInfo[]): void {
   for (const outputKey of Object.keys(metafile.outputs)) {
     const output = metafile.outputs[outputKey];
     const exports = output.exports;
@@ -430,17 +437,7 @@ function buildSubpathPlugin(entryPoint: string, subpaths: readonly SubpathExport
           return null;
         }
 
-        const ext = path.extname(args.path).toLowerCase();
-        const loader: esbuild.Loader =
-          ext === ".tsx"
-            ? "tsx"
-            : ext === ".ts" || ext === ".mts" || ext === ".cts"
-              ? "ts"
-              : ext === ".jsx"
-                ? "jsx"
-                : "js";
-
-        return { contents: `${code}\n${suffix}`, loader };
+        return { contents: `${code}\n${suffix}`, loader: getEsbuildLoader(path.extname(args.path).toLowerCase()) };
       });
     },
   };
@@ -473,29 +470,48 @@ function buildSubpathPlugin(entryPoint: string, subpaths: readonly SubpathExport
  * @see {@link RolldownBundler} for fast builds with Rollup plugin compat.
  */
 export class EsbuildBundler extends BaseBundler {
-  readonly name: FuseBundler = "esbuild";
-  readonly supportsWatch = false;
+  public override readonly supportsWatch = false;
 
-  async build(pkg: FusedPackage, options: BuildPackageOptions, writeOutFiles: boolean): Promise<ProcessChunksResult> {
+  public override async build(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    writeOutFiles: boolean
+  ): Promise<ProcessChunksResult> {
     const esb = await getEsbuild();
     const entries = pkg.entryPoints;
     const plugins: esbuild.Plugin[] = [];
 
-    const externalFn = this.buildExternalFn(pkg) as (
-      source: string,
-      importer: string | undefined,
-      isResolved: boolean
-    ) => boolean | undefined;
+    // Inherit resolve settings from the parent Vite config when available.
+    const rc = options.resolvedConfig;
 
-    const externalPlugin = buildExternalPlugin(externalFn);
+    const externalList: (string | RegExp)[] = [...pkg.externalList];
+
+    // Fallback: when NEITHER global nor per-package `external` is set,
+    // inherit the host Vite config's build.rollupOptions.external.
+    if (pkg.config.external == null && pkg.owner.options.external == null && rc) {
+      const hostExternal = rc.build?.rollupOptions?.external;
+      if (hostExternal != null) {
+        if (typeof hostExternal === "string") {
+          externalList.push(hostExternal);
+        } else if (hostExternal instanceof RegExp) {
+          externalList.push(hostExternal);
+        } else if (Array.isArray(hostExternal)) {
+          for (const entry of hostExternal) {
+            if (typeof entry === "string" || entry instanceof RegExp) {
+              externalList.push(entry);
+            }
+          }
+        }
+      }
+    }
+
+    const externalPlugin = buildExternalPlugin(externalList);
     plugins.push(externalPlugin);
 
     if (pkg.preservePaths) {
       plugins.push(buildIntrinsicsPlugin(esb));
     }
 
-    // Inherit resolve settings from the parent Vite config when available.
-    const rc = options.resolvedConfig;
     const resolveExtensions = rc?.resolve?.extensions ?? [
       ".mjs",
       ".js",
@@ -513,21 +529,24 @@ export class EsbuildBundler extends BaseBundler {
     const define: Record<string, string> | undefined = rc?.define ? (rc.define as Record<string, string>) : undefined;
     const target = (rc?.build?.target as string | string[] | undefined) ?? "esnext";
     const platform: "node" | "neutral" = pkg.config.platform === "node" ? "node" : "neutral";
+    const root = options.root ?? process.cwd();
+
+    // Shared config for lightweight analysis builds (subpath discovery + conflict detection).
+    const analysisConfig = {
+      externalPlugin,
+      resolveExtensions,
+      conditions,
+      mainFields,
+      preserveSymlinks,
+      platform,
+      target,
+      root,
+    };
 
     const si = pkg.subpathInfo;
     if (si && si.subpaths.length > 1) {
       // Discover subpath exports via lightweight analysis builds
-      await discoverSubpathExports(esb, si.subpaths, {
-        externalPlugin,
-        resolveExtensions,
-        conditions,
-        mainFields,
-        preserveSymlinks,
-        platform,
-        target,
-        root: options.root ?? process.cwd(),
-      });
-
+      await discoverSubpathExports(esb, si.subpaths, analysisConfig);
       plugins.push(buildSubpathPlugin(pkg.resolvedEntryPoint, si.subpaths));
     }
 
@@ -536,8 +555,8 @@ export class EsbuildBundler extends BaseBundler {
         ? {
             stdin: {
               contents: entries.map((e) => `export * from ${JSON.stringify(e)};`).join("\n"),
-              resolveDir: options.root ?? process.cwd(),
-              loader: "js",
+              resolveDir: root,
+              loader: "js" as const,
             },
           }
         : { entryPoints: [pkg.entryPoint] };
@@ -567,7 +586,7 @@ export class EsbuildBundler extends BaseBundler {
       preserveSymlinks,
       ...(define ? { define } : {}),
       plugins,
-      absWorkingDir: options.root,
+      absWorkingDir: root,
     });
 
     // Populate exportNames from the main build's metafile
@@ -576,18 +595,8 @@ export class EsbuildBundler extends BaseBundler {
     }
 
     // Detect conflicting exports across multi-entry points
-    const isMultiEntry = entries.length > 1;
-    if (isMultiEntry) {
-      await detectConflictingExportsEsbuild(esb, pkg, {
-        externalPlugin,
-        resolveExtensions,
-        conditions,
-        mainFields,
-        preserveSymlinks,
-        platform,
-        target,
-        root: options.root ?? process.cwd(),
-      });
+    if (entries.length > 1) {
+      await detectConflictingExportsEsbuild(esb, pkg, analysisConfig);
     }
 
     // Extract output
@@ -628,13 +637,12 @@ export class EsbuildBundler extends BaseBundler {
     let moduleCount = 0;
     const inputFiles: string[] = [];
     if (result.metafile) {
-      const absDir = options.root ?? process.cwd();
       for (const relPath of Object.keys(result.metafile.inputs)) {
         ++moduleCount;
         if (relPath.charCodeAt(0) !== 0 && !relPath.startsWith("<") && !relPath.startsWith("data:")) {
           const qmark = relPath.indexOf("?");
           const cleanPath = qmark >= 0 ? relPath.slice(0, qmark) : relPath;
-          inputFiles.push(path.resolve(absDir, cleanPath));
+          inputFiles.push(path.resolve(root, cleanPath));
         }
       }
       inputFiles.sort();

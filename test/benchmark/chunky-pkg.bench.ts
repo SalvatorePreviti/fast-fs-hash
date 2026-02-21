@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { BenchOptions } from "vitest";
 import { bench, describe } from "vitest";
 import { BENCH_ROOT, runVitest } from "./bench-helpers";
 
@@ -23,14 +24,19 @@ import { BENCH_ROOT, runVitest } from "./bench-helpers";
  * Run with: npm run bench
  */
 
-const BENCH_OPTIONS = { iterations: 3, warmupIterations: 0, time: 0, throws: true } as const;
+const BENCH_OPTIONS: BenchOptions = {
+  iterations: 3,
+  warmupIterations: 1,
+  time: 0,
+  throws: true,
+};
 
 // Pre-warm the .fuse cache so the "warm cache" bench measures hot reads only.
-await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.hot-cache.config.ts"));
+// await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.hot-cache.config.ts"));
 
 describe(`vitest run — chunky module, isolated workers`, () => {
   bench(
-    "no plugin (raw source)",
+    "raw source (no plugin)",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.raw.config.ts"));
     },
@@ -38,15 +44,7 @@ describe(`vitest run — chunky module, isolated workers`, () => {
   );
 
   bench(
-    "plugin, no cache",
-    async () => {
-      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.no-cache.config.ts"));
-    },
-    BENCH_OPTIONS
-  );
-
-  bench(
-    "plugin, warm cache",
+    "rolldown, warm cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.hot-cache.config.ts"));
     },
@@ -54,7 +52,15 @@ describe(`vitest run — chunky module, isolated workers`, () => {
   );
 
   bench(
-    "plugin, virtualize",
+    "rolldown, no cache",
+    async () => {
+      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.no-cache.config.ts"));
+    },
+    BENCH_OPTIONS
+  );
+
+  bench(
+    "rolldown, virtualize",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.virtualize.config.ts"));
     },
@@ -62,7 +68,7 @@ describe(`vitest run — chunky module, isolated workers`, () => {
   );
 
   bench(
-    "plugin, esbuild (no cache)",
+    "esbuild, no cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.esbuild.config.ts"));
     },
@@ -70,9 +76,9 @@ describe(`vitest run — chunky module, isolated workers`, () => {
   );
 
   bench(
-    "plugin, rolldown (no cache)",
+    "vite, no cache",
     async () => {
-      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.rolldown.config.ts"));
+      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.vite.config.ts"));
     },
     BENCH_OPTIONS
   );

@@ -3,6 +3,11 @@
  *
  * Re-exports all bundler classes and provides {@link createBundler} for
  * instantiating the appropriate engine from a {@link FuseBundler} string.
+ *
+ * Each call to {@link createBundler} returns a **new instance** — bundler
+ * instances are intended to be owned by a single {@link FusedPackage}.
+ * Shared state (e.g. the lazily loaded `rolldown` or `esbuild` module)
+ * lives as static fields on each bundler class.
  */
 
 import type { FuseBundler } from "../types";
@@ -13,27 +18,23 @@ import { ViteBundler } from "./ViteBundler";
 
 export { BaseBundler, EsbuildBundler, RolldownBundler, ViteBundler };
 
-/** Singleton bundler instances — one per engine type. */
-const _viteBundler = new ViteBundler();
-const _esbuildBundler = new EsbuildBundler();
-const _rolldownBundler = new RolldownBundler();
-
 /**
- * Returns the bundler instance for the given engine name.
+ * Creates a new bundler instance for the given engine name.
  *
- * Bundler instances are singletons — they hold no per-package state, so
- * sharing them across packages is safe and avoids unnecessary allocations.
+ * Each call returns a **fresh instance** so that each package owns its
+ * own bundler.  Shared resources (e.g. the lazily loaded `rolldown` or
+ * `esbuild` module) are cached as static fields on the bundler classes.
  *
- * @param name The bundler engine identifier.
- * @returns The corresponding bundler instance.
+ * @param name The bundler engine identifier (`"vite"`, `"esbuild"`, or `"rolldown"`).
+ * @returns A new bundler instance.
  */
 export function createBundler(name: FuseBundler): BaseBundler {
   switch (name) {
     case "esbuild":
-      return _esbuildBundler;
+      return new EsbuildBundler();
     case "rolldown":
-      return _rolldownBundler;
+      return new RolldownBundler();
     default:
-      return _viteBundler;
+      return new ViteBundler();
   }
 }

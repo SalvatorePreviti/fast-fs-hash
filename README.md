@@ -315,7 +315,7 @@ export interface FuseSharedOptions {
    *
    * - `"bundle"` — source files are bundled into a single output.
    * - `"virtualize"` — files are served from memory without bundling.
-   *   Bundle-only options ({@link external}, {@link viteOptions},
+   *   Bundle-only options ({@link viteOptions},
    *   {@link cacheCompressionLevel}, {@link format}) are ignored.
    *
    * **Global ({@link ViteFuseOptions}):** default for all packages (default `"bundle"`).
@@ -336,9 +336,9 @@ export interface FuseSharedOptions {
    *   Falls back to `"vite"` when `watch: true`.
    *   Requires: `npm install -D esbuild`.
    * - `"rolldown"` — **recommended for performance**.  Uses Rolldown's
-   *   Rollup-compatible API for ~1.5× faster builds while inheriting all
-   *   Vite configuration options.  Does **not** support watch mode.
-   *   Falls back to `"vite"` when `watch: true`.
+   *   Rust-native Rollup-compatible API for the fastest builds while
+   *   inheriting all Vite configuration options.  Supports watch mode.
+   *   Produces the smallest output (full Oxc minification).
    *   Requires: `npm install -D rolldown`.
    *
    * **Global ({@link ViteFuseOptions}):** default for all packages.
@@ -350,29 +350,6 @@ export interface FuseSharedOptions {
    * @default "vite"
    */
   bundler?: FuseBundler | undefined;
-
-  /**
-   * External dependencies for the fuse build.
-   *
-   * Accepts everything Rollup's `external` does **plus** two convenience
-   * forms unique to vite-fuse:
-   *
-   * - **Negated strings** — `"!date-fns"` → embed `date-fns`.
-   * - **Record\<string, boolean\>** — `{ react: true, "date-fns": false }`.
-   *
-   * Bare specifiers (third-party packages from `node_modules`) are
-   * **externalized by default**. See {@link FuseExternalOption} for details.
-   *
-   * **Global ({@link ViteFuseOptions}):** default for all packages.
-   * **Per-package ({@link FusePackageConfig}):** merged with the global
-   * value — per-package entries take priority.
-   *
-   * **Mode:** bundle only — externals are not relevant in virtualize mode.
-   *
-   * @see https://rollupjs.org/configuration-options/#external
-   * @default undefined
-   */
-  external?: FuseExternalOption | undefined;
 
   /**
    * Output module format for the fused bundle.
@@ -433,13 +410,57 @@ export interface FuseSharedOptions {
   /**
    * Vite build config applied to the fuse build.
    *
+   * Used by all bundler engines as the base configuration — Vite resolve
+   * settings, define map, build target, etc. are inherited from this.
+   *
    * **Global ({@link ViteFuseOptions}):** shared base config for every bundle.
    * **Per-package ({@link FusePackageConfig}):** deep-merged on top of the
    * global config when both are specified.
    *
    * **Mode:** bundle only — ignored in virtualize mode.
    */
-  viteOptions?: InlineConfig | undefined;
+  viteOptions?: FuseViteConfig | undefined;
+
+  /**
+   * Rolldown-specific build options.
+   *
+   * Applied only when `bundler` is `"rolldown"`.  These are merged on top of
+   * the options that vite-plugin-fuse computes internally — use this to
+   * fine-tune rolldown's input/output behaviour (minification, tree-shaking,
+   * comments, etc.) without losing the plugin's defaults.
+   *
+   * Requires `rolldown` to be installed (`npm install -D rolldown`).
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages using rolldown.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global config.
+   *
+   * **Mode:** bundle only — ignored in virtualize mode.
+   */
+  rolldownOptions?:
+    | {
+        /** Overrides for rolldown's input options (plugins, treeshake, etc.). */
+        input?: Partial<RolldownInputOptions>;
+        /** Overrides for rolldown's output options (minify, comments, banner, etc.). */
+        output?: Partial<RolldownOutputOptions>;
+      }
+    | undefined;
+
+  /**
+   * Esbuild-specific build options.
+   *
+   * Applied only when `bundler` is `"esbuild"`.  These are merged on top of
+   * the options that vite-plugin-fuse computes internally — use this to
+   * fine-tune esbuild's behaviour (loader map, define, external patterns,
+   * etc.) without losing the plugin's defaults.
+   *
+   * Requires `esbuild` to be installed (`npm install -D esbuild`).
+   *
+   * **Global ({@link ViteFuseOptions}):** default for all packages using esbuild.
+   * **Per-package ({@link FusePackageConfig}):** overrides the global config.
+   *
+   * **Mode:** bundle only — ignored in virtualize mode.
+   */
+  esbuildOptions?: Partial<EsbuildBuildOptions> | undefined;
 
   /**
    * Target platform for the fused bundle.
@@ -524,23 +545,6 @@ export interface FuseSharedOptions {
   watch?: boolean | undefined;
 
   /**
-   * Eagerly build this package at initialization instead of lazily on first import.
-   *
-   * - `true` — prebuild this package regardless of the global
-   *   {@link ViteFuseOptions.prebuildAll | prebuildAll} setting.
-   * - `false` — skip prebuilding even when the global flag is `true`.
-   * - `undefined` — inherits the global {@link ViteFuseOptions.prebuildAll}.
-   *
-   * **Global ({@link ViteFuseOptions}):** default for all packages.
-   * **Per-package ({@link FusePackageConfig}):** overrides the global setting.
-   *
-   * **Mode:** both — affects bundle and virtualize packages.
-   *
-   * @default undefined
-   */
-  prebuild?: boolean | undefined;
-
-  /**
    * Write the `.mjs` (and `.mjs.map`) module files to disk alongside the
    * binary `.fuse` cache file.
    *
@@ -573,6 +577,44 @@ export interface ViteFuseOptions extends FuseSharedOptions {
 
   /** Disable the plugin entirely (pass-through mode). @default false */
   disabled?: boolean | undefined;
+
+  /**
+   * Additional patterns to **force external** across **all** package builds.
+   *
+   * These patterns are merged into every package's external list alongside
+   * the per-package {@link FusePackageConfig.external} patterns.  Use this
+   * to apply project-wide external rules without repeating them in each
+   * package config.
+   *
+   * **Path resolution:** relative paths (`"./foo"`, `"../bar"`) are
+   * resolved against the project root.  Bare specifiers and absolute
+   * paths are used as-is.
+   *
+   * **Merge behaviour:** global and per-package externals are combined
+   * (unioned), never replaced.  To fully control a package's externals,
+   * set this to `undefined` and use only per-package
+   * {@link FusePackageConfig.external}.
+   *
+   * **Vite host fallback:** when **neither** global nor per-package
+   * `external` is set, the host Vite config's
+   * `build.rollupOptions.external` entries (strings and RegExps only)
+   * are inherited as a convenience fallback.  Setting either global or
+   * per-package `external` (even to `[]`) disables this fallback.
+   *
+   * - `string` — matches the specifier and all its subpaths.
+   *   Relative paths are resolved against the project root.
+   * - `RegExp` — externalise any specifier matching this pattern.
+   *   May have flags except `g` (stateful).
+   * - `(string | RegExp | null | false | undefined)[]` — mixed array;
+   *   falsy items are silently ignored.
+   * - `Record<string, boolean>` — `true` entries are treated as strings.
+   *
+   * **Mode:** bundle only — externals are not relevant in virtualize mode.
+   *
+   * @see {@link FuseFilterPattern}
+   * @default undefined
+   */
+  external?: FuseFilterPattern | undefined;
 
   /**
    * Controls disk caching of build outputs.
@@ -621,23 +663,6 @@ export interface ViteFuseOptions extends FuseSharedOptions {
    * **Mode:** bundle only — virtualized packages have no cache files.
    */
   cacheDir?: string | undefined;
-
-  /**
-   * Eagerly build all packages at initialization instead of lazily on first import.
-   *
-   * When `true`, a background prebuild of every package starts immediately
-   * after {@link ViteFuse.init | init()}.
-   * Concurrency is limited to the number of available CPU cores.
-   *
-   * Per-package {@link FusePackageConfig.prebuild | prebuild} takes precedence
-   * over this value — set it to `false` on specific packages to exclude them
-   * from prebuilding even when this global flag is `true`.
-   *
-   * **Mode:** both — affects bundle and virtualize packages.
-   *
-   * @default false
-   */
-  prebuildAll?: boolean | undefined;
 
   /**
    * Glob patterns whose matched file contents are hashed into the cache key.
@@ -703,6 +728,66 @@ export interface FusePackageConfig extends FuseSharedOptions {
    * **Mode:** both — required for both bundle and virtualize modes.
    */
   entryPoint?: string | string[] | undefined;
+
+  /**
+   * Packages / patterns to **bundle** (not externalise) during this
+   * package's build.
+   *
+   * Bare specifiers are externalised by default. Use this option to
+   * pull specific dependencies into this package's bundle.
+   *
+   * The package's own name and aliases are automatically added — you
+   * do not need to list them here.
+   *
+   * - `string` — package name (e.g. `"date-fns"`). Matches the package
+   *   and all its subpath imports.
+   * - `RegExp` — include any specifier matching this pattern.
+   *   Must have **no flags** (cannot merge into one regex).
+   * - `(string | RegExp | null | false | undefined)[]` — mixed array;
+   *   falsy items are silently ignored.
+   * - `Record<string, boolean>` — `true` = internal, `false` = no-op.
+   *
+   * **Mode:** bundle only — externals are not relevant in virtualize mode.
+   *
+   * @see {@link FuseFilterPattern}
+   * @default undefined
+   */
+  internal?: FuseFilterPattern | undefined;
+
+  /**
+   * Additional patterns to **force external** during this package's build.
+   *
+   * Can target any specifier including relative and absolute paths.
+   * `external` takes priority over `internal` — each pattern is tested
+   * independently as a separate regex in the bundler's external array.
+   *
+   * **Merge behaviour:** per-package externals are combined with the
+   * global {@link ViteFuseOptions.external} patterns (union, not replace).
+   * To use only per-package patterns, leave the global `external` unset.
+   *
+   * **Path resolution:** relative paths (`"./foo"`, `"../bar"`) are
+   * resolved against the project root — the same behaviour as the
+   * global option.
+   *
+   * **Vite host fallback:** when **neither** global
+   * ({@link ViteFuseOptions.external}) nor per-package `external` is
+   * set, the host Vite config's `build.rollupOptions.external` entries
+   * (strings and RegExps only) are inherited.  Setting either this or
+   * the global `external` (even to `[]`) disables that fallback.
+   *
+   * - `string` — matches the specifier and subpaths.
+   *   Relative paths are resolved against the project root.
+   * - `RegExp` — externalise any specifier matching this pattern.
+   *   May have flags (except `g`).
+   * - `(string | RegExp | null | false | undefined)[]` — mixed array;
+   *   falsy items are silently ignored.
+   *
+   * **Mode:** bundle only — externals are not relevant in virtualize mode.
+   *
+   * @see {@link FuseFilterPattern}
+   * @default undefined
+   */
+  external?: FuseFilterPattern | undefined;
 }
 ```
 

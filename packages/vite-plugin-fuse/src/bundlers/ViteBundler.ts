@@ -42,10 +42,14 @@ import { BaseBundler } from "./BaseBundler";
  * @see {@link RolldownBundler} for faster builds with Rollup plugin compat.
  */
 export class ViteBundler extends BaseBundler {
-  readonly name: FuseBundler = "vite";
-  readonly supportsWatch = true;
+  public readonly name: FuseBundler = "vite";
+  public readonly supportsWatch = true;
 
-  async build(pkg: FusedPackage, options: BuildPackageOptions, writeOutFiles: boolean): Promise<ProcessChunksResult> {
+  public override async build(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    writeOutFiles: boolean
+  ): Promise<ProcessChunksResult> {
     // buildPackageConfig assembles the full Vite config with all inherited
     // and per-package overrides, plus the capture plugin for build output.
     const useWatch = false; // watch is handled separately via execute override
@@ -75,7 +79,7 @@ export class ViteBundler extends BaseBundler {
    * instead of a build result.  The watcher's `generateBundle` plugin
    * populates `bundleResult` on each rebuild cycle.
    */
-  override async execute(
+  public override async execute(
     pkg: FusedPackage,
     options: BuildPackageOptions,
     cache: FuseCache | null,
