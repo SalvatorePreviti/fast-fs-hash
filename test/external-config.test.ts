@@ -173,7 +173,7 @@ describe("compileExternalRegexFromInternal", () => {
 
     it("regex internal only affects bare specifiers (not relative/absolute)", () => {
       const re = compileExternalRegexFromInternal(/lodash/);
-      // Internal suppresses the bare specifier → not external
+      // Internal suppresses the bare specifier -> not external
       expect(ext(re, "lodash")).toBe(false);
       // Relative/absolute were NEVER external — internal is irrelevant for them
       expect(ext(re, "./lodash")).toBe(false);
@@ -256,7 +256,7 @@ describe("compileExternalRegexFromInternal", () => {
     it("false items in array are ignored (conditional pattern)", () => {
       const useDateFns = false;
       const re = compileExternalRegexFromInternal([useDateFns && "date-fns", "lodash"]);
-      expect(ext(re, "date-fns")).toBe(true); // false was skipped → not internal
+      expect(ext(re, "date-fns")).toBe(true); // false was skipped -> not internal
       expect(ext(re, "lodash")).toBe(false);
     });
 

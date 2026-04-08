@@ -16,7 +16,6 @@
  * @see RolldownBundler
  */
 
-import type { FuseCache } from "../cache/FuseCache";
 import type { FusedPackage } from "../core/FusedPackage";
 import { eventTypes } from "../events";
 import type { BuildPackageOptions, ProcessChunksResult } from "../types";
@@ -63,24 +62,19 @@ export abstract class BaseBundler {
   ): Promise<ProcessChunksResult>;
 
   /**
-   * Executes the full build lifecycle: timing, build, result assignment,
-   * cache write, and event emission.
+   * Executes the build: timing, result assignment, and event emission.
+   * Cache write is handled by the caller via {@link FuseCache.run}.
    *
-   * Called by {@link FusedPackage.executeBuild} after resolving the bundler
-   * instance.  This centralises the post-build bookkeeping that was
-   * previously duplicated across each `executeBuild*` method.
-   *
-   * @param pkg           The package being built.
-   * @param options       Build options.
-   * @param cache         Cache instance, or `null` when caching is disabled.
-   * @param isWatch       Whether this is a watch-mode build (only for Vite bundler).
+   * @param pkg      The package being built.
+   * @param options  Build options.
+   * @param isWatch  Whether this is a watch-mode build (only for Vite bundler).
+   * @returns The input files collected during the build (for cache hashing).
    */
   public async execute(
     pkg: FusedPackage,
     options: BuildPackageOptions,
-    cache: FuseCache | null,
     isWatch: boolean
-  ): Promise<void> {
+  ): Promise<string[] | null> {
     const owner = pkg.owner;
     const writeOutFiles = pkg.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
 
@@ -96,10 +90,6 @@ export abstract class BaseBundler {
       };
     }
 
-    if (cache) {
-      await cache.writeBundle(pkg, options, result.inputFiles);
-    }
-
     const br = pkg.bundleResult;
     pkg.emit(
       new eventTypes.BundleLoadedEvent(
@@ -112,5 +102,7 @@ export abstract class BaseBundler {
         isWatch
       )
     );
+
+    return result.inputFiles ?? null;
   }
 }

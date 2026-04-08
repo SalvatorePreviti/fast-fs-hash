@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
+import { XxHash128Stream } from "fast-fs-hash";
 import type { Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
 import type { BaseBundler } from "../bundlers";
 import { createBundler as bundlerFactory } from "../bundlers";
@@ -91,7 +91,7 @@ export class ViteFuse {
   public readonly packages: FusedPackage[] = [];
 
   /**
-   * Map from import specifier → package. Populated by {@link init}.
+   * Map from import specifier -> package. Populated by {@link init}.
    */
   public readonly specifierMap: Map<string, FusedPackage> = new Map();
 
@@ -127,7 +127,7 @@ export class ViteFuse {
    * Build stats are available on the package via {@link FusedPackage.bundleResult}:
    * `bundleSize`, `moduleCount`, and via {@link FusedPackage.buildTime}.
    */
-  public onBuildEnd?(pkg: FusedPackage): void | Promise<void>;
+  public onBuildEnd?(pkg: FusedPackage, inputFiles: string[] | null): void | Promise<void>;
 
   /** Called when a package build fails. */
   public onBuildError?(pkg: FusedPackage, error: Error): void | Promise<void>;
@@ -188,7 +188,7 @@ export class ViteFuse {
    * through Vite's plugin hooks. When `true`, files are written to
    * {@link outDir} so they can be imported directly outside Vite.
    *
-   * The `.fuse` binary cache file is written only when caching is enabled
+   * The `.fsh` binary cache file is written only when caching is enabled
    * (i.e. {@link cache} is not `null`).
    */
   public get writeOutFiles(): boolean {
@@ -245,7 +245,7 @@ export class ViteFuse {
   }
 
   /**
-   * Resolves the cache directory for `.fuse` files.
+   * Resolves the cache directory for `.fsh` cache files.
    * Defaults to {@link outDir} when only `outDir` is specified,
    * or `node_modules/.cache/vite-fuse` when neither is specified.
    */
@@ -380,7 +380,7 @@ export class ViteFuse {
    *
    * When subpath bundling is active (ESM packages with non-false treeshake),
    * ALL imports — including the main entry — resolve to virtual proxy IDs
-   * (`\0vite-fuse:specifier`). This ensures every consumer gets the same module
+   * (`virtual:vite-fuse:specifier`). This ensures every consumer gets the same module
    * identity regardless of which subpath they import.
    *
    * Returns synchronously when packages are already built (hot path).
@@ -409,11 +409,10 @@ export class ViteFuse {
 
     const pkg = this.getFusedPackage(clean);
     if (!pkg) {
-      // Handle real outFile paths from proxy modules when writeOutFiles is
-      // true.  Virtual \0-prefixed IDs are resolved by Vite automatically
-      // and never reach here.
+      // Handle virtual bundle IDs and real outFile paths (writeOutFiles=true).
+      // Return as an object so rolldown marks them as non-external (virtual).
       if (this._moduleIdMap.has(clean)) {
-        return source;
+        return { id: source };
       }
       return null;
     }
@@ -452,36 +451,38 @@ export class ViteFuse {
       return null;
     }
 
-    // Handle virtual subpath proxy modules (e.g., "\0vite-fuse:react/jsx-runtime").
-    if (id.charCodeAt(0) === 0 && id.startsWith(VIRTUAL_PREFIX)) {
-      const specifier = id.slice(VIRTUAL_PREFIX.length);
-      const pkg = this.getFusedPackage(specifier);
-      if (!pkg) {
+    // Handle bundle module IDs (virtual "virtual:vite-fuse-bundle:name" or real outFile).
+    // Must check _moduleIdMap before VIRTUAL_PREFIX: BUNDLE_VIRTUAL_PREFIX starts with VIRTUAL_PREFIX.
+    const pkg = this._moduleIdMap.get(id);
+    if (pkg) {
+      if (this.debugEnabled || pkg.onEvent) {
+        pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
+      }
+      // When writeOutFiles is enabled (per-package or global), return null to let Vite read from disk.
+      const writeOutFiles = pkg.config.writeOutFiles ?? this.options.writeOutFiles ?? false;
+      if (writeOutFiles) {
         return null;
       }
-      if (this.debugEnabled || pkg.onEvent) {
-        pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "proxy"));
+      if (pkg.buildPromise) {
+        return pkg.buildPromise.then(() => pkg.bundleResult?.loadResult ?? null);
       }
-      return pkg.loadSubpathProxy(specifier);
+      return pkg.bundleResult?.loadResult ?? null;
     }
 
-    // Handle bundle module IDs (virtual "\0vite-fuse-bundle:name" or real outFile).
-    const pkg = this._moduleIdMap.get(id);
-    if (!pkg) {
-      return null;
+    // Handle virtual subpath proxy modules (e.g., "virtual:vite-fuse:react/jsx-runtime").
+    if (id.startsWith(VIRTUAL_PREFIX)) {
+      const specifier = id.slice(VIRTUAL_PREFIX.length);
+      const proxyPkg = this.getFusedPackage(specifier);
+      if (!proxyPkg) {
+        return null;
+      }
+      if (this.debugEnabled || proxyPkg.onEvent) {
+        proxyPkg.emit(new eventTypes.DebugLoadEvent(this, proxyPkg, id, "proxy"));
+      }
+      return proxyPkg.loadSubpathProxy(specifier);
     }
-    if (this.debugEnabled || pkg.onEvent) {
-      pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
-    }
-    // When writeOutFiles is enabled (per-package or global), return null to let Vite read from disk.
-    const writeOutFiles = pkg.config.writeOutFiles ?? this.options.writeOutFiles ?? false;
-    if (writeOutFiles) {
-      return null;
-    }
-    if (pkg.buildPromise) {
-      return pkg.buildPromise.then(() => pkg.bundleResult?.loadResult ?? null);
-    }
-    return pkg.bundleResult?.loadResult ?? null;
+
+    return null;
   }
 
   /**
@@ -492,6 +493,25 @@ export class ViteFuse {
    */
   public getFusedPackage(source: string): FusedPackage | undefined {
     return matchFusedPackage(source, this.specifierMap);
+  }
+
+  /**
+   * Eagerly builds all packages in parallel. Errors per package are caught
+   * and emitted as events — the promise itself never rejects.
+   *
+   * Called from the `buildStart` hook so all bundles are ready before
+   * rolldown starts resolving modules (rolldown cannot run a nested Vite
+   * build inside an async `resolveId` without deadlocking).
+   */
+  public async buildAll(): Promise<void> {
+    if (this.disabled) {
+      return;
+    }
+    const pkgs = this.packages;
+    if (pkgs.length === 0) {
+      return;
+    }
+    await Promise.all(pkgs.map((pkg) => pkg.ensureBuilt()));
   }
 
   /**
@@ -617,20 +637,20 @@ export class ViteFuse {
    * @see {@link optionsHash}
    */
   protected computeOptionsHash(): string {
-    const hash = createHash("md5");
-    hashValue(hash, this.options.viteOptions);
+    const hasher = new XxHash128Stream();
+    hashValue(hasher, this.options.viteOptions);
     // Hash global external patterns — changing them must invalidate all caches.
     if (this.options.external != null) {
-      hash.update("\0ext:");
-      hashValue(hash, this.options.external);
+      hasher.addString("\0ext:");
+      hashValue(hasher, this.options.external);
     }
     const rc = this._resolvedConfig;
     if (rc) {
       // Hash exactly the resolved config fields that buildPackageConfig() inherits.
       // Keep in sync with FusedPackage.buildPackageConfig().
       const { resolve } = rc;
-      hash.update("\0");
-      hashValue(hash, {
+      hasher.addString("\0");
+      hashValue(hasher, {
         mode: rc.mode,
         define: rc.define,
         resolve: {
@@ -647,7 +667,7 @@ export class ViteFuse {
         json: rc.json,
       });
     }
-    return hash.digest("hex");
+    return hasher.digest().toString("hex");
   }
 
   /**
@@ -678,13 +698,29 @@ export class ViteFuse {
       configureServer: (srv: ViteDevServer): void => {
         pb.attachServer(srv);
       },
+      // Pre-build all packages before rolldown starts resolving modules.
+      // With rolldown (Vite 8), starting a nested Vite build inside a resolveId
+      // promise deadlocks — builds must complete before the outer build's
+      // module graph traversal begins.
+      async buildStart() {
+        await pb.buildAll();
+      },
       // Regular function (not arrow) so `this` is the Rollup plugin context,
       // giving access to `this.resolve()` for proper extension resolution.
-      resolveId(source, importer, options) {
-        return pb.resolveImport(source, importer, options, this);
+      // filter.id excludes relative and absolute paths — fused packages are
+      // always bare specifiers or virtual:vite-fuse* IDs.
+      resolveId: {
+        filter: { id: /^(?!\.\.?\/|\/)[^/]|^virtual:vite-fuse/ },
+        handler(source, importer, options) {
+          return pb.resolveImport(source, importer, options, this as unknown as Rollup.PluginContext);
+        },
       },
-      load: (id: string, options?) => {
-        return pb.loadBundle(id, options);
+      // filter.id matches virtual:vite-fuse* IDs (proxy + bundle modules).
+      load: {
+        filter: { id: /^virtual:vite-fuse/ },
+        handler(id: string, options?) {
+          return pb.loadBundle(id, options);
+        },
       },
       closeBundle: (): void => {
         pb.dispose();
@@ -746,7 +782,7 @@ export class ViteFuse {
    * Delegates to the overridable {@link createBundler} factory method.
    * @internal Used by {@link FusedPackage.executeBuild}.
    */
-  resolveBundler(name: FuseBundler): BaseBundler {
+  public resolveBundler(name: FuseBundler): BaseBundler {
     return this.createBundler(name);
   }
 }

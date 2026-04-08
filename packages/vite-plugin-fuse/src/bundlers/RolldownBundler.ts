@@ -34,7 +34,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
-import type { FuseCache } from "../cache/FuseCache";
 import type { FusedPackage } from "../core/FusedPackage";
 import { processChunks } from "../core/build-config";
 import { eventTypes } from "../events";
@@ -75,7 +74,7 @@ function buildIntrinsicsPlugin(): Rollup.Plugin {
   return {
     name: "vf-intrinsics",
     async load(id) {
-      if (id.charCodeAt(0) === 0 || id.startsWith("\0")) {
+      if (id.charCodeAt(0) === 0 || id.startsWith("virtual:")) {
         return null;
       }
 
@@ -198,7 +197,7 @@ function buildMainExportsPlugin(pkg: FusedPackage): Rollup.Plugin {
             mainEntry.exportNames = exportNames;
             // Derive hasDefaultExport from both the flag and the exports array
             // since some bundlers (e.g. rolldown) may not set the flag correctly.
-            mainEntry.hasDefaultExport = (info.hasDefaultExport ?? false) || exportNames.includes("default");
+            mainEntry.hasDefaultExport = ((info as { hasDefaultExport?: boolean }).hasDefaultExport ?? false) || exportNames.includes("default");
           }
         } catch {
           // Ignore errors — export metadata is best-effort
@@ -212,7 +211,7 @@ function buildMainExportsPlugin(pkg: FusedPackage): Rollup.Plugin {
 // Multi-entry virtual module plugin (Rollup-compatible)
 // ---------------------------------------------------------------------------
 
-const MULTI_ENTRY_ID = "\0vite-fuse:rolldown-multi-entry";
+const MULTI_ENTRY_ID = "virtual:vite-fuse:rolldown-multi-entry";
 
 /**
  * When multiple entry points are configured, creates a virtual barrel
@@ -279,11 +278,10 @@ export class RolldownBundler extends BaseBundler {
   public override async execute(
     pkg: FusedPackage,
     options: BuildPackageOptions,
-    cache: FuseCache | null,
     isWatch: boolean
-  ): Promise<void> {
+  ): Promise<string[] | null> {
     if (!isWatch) {
-      return super.execute(pkg, options, cache, false);
+      return super.execute(pkg, options, false);
     }
 
     const rd = await getRolldown();
@@ -340,22 +338,12 @@ export class RolldownBundler extends BaseBundler {
     // Setup watcher: FusedPackage handles watcher events (rebuild, invalidation)
     pkg.setupWatcher(watcher as unknown as Rollup.RollupWatcher);
 
-    if (cache) {
-      await cache.writeBundle(pkg, options, capturedInputFiles.value);
-    }
-
     const br = pkg.bundleResult;
     pkg.emit(
-      new eventTypes.BundleLoadedEvent(
-        owner,
-        pkg,
-        false,
-        pkg.buildTime,
-        br?.moduleCount ?? 0,
-        br?.bundleSize ?? 0,
-        true
-      )
+      new eventTypes.BundleLoadedEvent(owner, pkg, false, pkg.buildTime, br?.moduleCount ?? 0, br?.bundleSize ?? 0, true)
     );
+
+    return capturedInputFiles.value;
   }
 
   /**

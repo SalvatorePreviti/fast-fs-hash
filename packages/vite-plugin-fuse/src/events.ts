@@ -217,7 +217,7 @@ class DebugResolveEvent extends BaseFusePackageEvent {
     super(owner, pkg);
   }
   public toString(): string {
-    return `resolve ${this.source} → ${this.resolved}`;
+    return `resolve ${this.source} -> ${this.resolved}`;
   }
 }
 

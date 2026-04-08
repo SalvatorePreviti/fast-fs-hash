@@ -3,10 +3,8 @@
  * @module
  */
 
-import { existsSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import process from "node:process";
 
 const DEFAULT_CACHE_SUBDIR = path.join("node_modules", ".cache", "vite-fuse");
 
@@ -28,40 +26,38 @@ export function resolveDirectory(root: string, custom: string | undefined): stri
   return path.join(root, RELATIVE_CACHE_BASE, custom);
 }
 
-/** Returns `true` if the process with the given PID is alive. */
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Removes stale temporary files from the given directory.
- *
- * A temp file (e.g. `pkg.fuse.tmp-12345`) is stale when the PID
- * embedded in its name is no longer alive.
- * This handles crashes and abnormal exits that skip the atomic-write cleanup.
+ * Walks up from `root` to the git root (directory containing `.git`), collecting
+ * `package.json` and `tsconfig*.json` files from every directory along the way.
+ * These are added to the cache input-file list so any config change invalidates
+ * the cache even when no bundled source files changed.
+ * @internal
  */
-export async function removeOrphanedTempFiles(dir: string): Promise<void> {
-  try {
-    for (const entry of await readdir(dir)) {
-      const tmpIdx = entry.lastIndexOf(".tmp-");
-      if (tmpIdx < 0) {
-        continue;
-      }
-      const pidStr = entry.slice(tmpIdx + 5);
-      const pid = Number.parseInt(pidStr, 10);
-      if (Number.isNaN(pid) || isProcessAlive(pid)) {
-        continue;
-      }
-      try {
-        await rm(path.join(dir, entry), { force: true });
-      } catch {}
+export function collectConfigFiles(root: string): string[] {
+  const result: string[] = [];
+  let dir = root;
+  for (;;) {
+    const pkgJson = path.join(dir, "package.json");
+    if (existsSync(pkgJson)) {
+      result.push(pkgJson);
     }
-  } catch {}
+    try {
+      for (const entry of readdirSync(dir)) {
+        if (entry.startsWith("tsconfig") && entry.endsWith(".json")) {
+          result.push(path.join(dir, entry));
+        }
+      }
+    } catch {}
+    if (existsSync(path.join(dir, ".git"))) {
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      break;
+    }
+    dir = parent;
+  }
+  return result;
 }
 
 /**

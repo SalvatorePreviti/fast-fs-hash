@@ -16,7 +16,6 @@
 
 import type { Rollup } from "vite";
 import { build as viteBuild } from "vite";
-import type { FuseCache } from "../cache/FuseCache";
 import { buildPackageConfig } from "../core/build-config";
 import type { FusedPackage } from "../core/FusedPackage";
 import { eventTypes } from "../events";
@@ -82,51 +81,30 @@ export class ViteBundler extends BaseBundler {
   public override async execute(
     pkg: FusedPackage,
     options: BuildPackageOptions,
-    cache: FuseCache | null,
     isWatch: boolean
-  ): Promise<void> {
+  ): Promise<string[] | null> {
     if (!isWatch) {
-      return super.execute(pkg, options, cache, false);
+      return super.execute(pkg, options, false);
     }
 
     // Watch mode: use the full Vite build with watch enabled.
+    // Cache is always disabled for watch mode builds.
     const owner = pkg.owner;
-    const writeOutFiles = pkg.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
     const t0 = performance.now();
     const { config, capture } = buildPackageConfig(pkg, options, true);
-
-    // Watch mode always writes to disk for the Rollup watcher lifecycle.
-    // When writeOutFiles is disabled, the generateBundle capture plugin
-    // still populates bundleResult in-memory.
-    if (!writeOutFiles) {
-      // Keep write: true for the watcher — Rollup needs disk output.
-    }
 
     const result = await viteBuild(config);
     pkg.buildTime = performance.now() - t0;
 
     if (result && typeof result === "object" && "on" in result) {
-      // Delegate watcher setup to FusedPackage which owns the watcher state
-      // (bound handlers, detach logic, etc.)
       pkg.setupWatcher(result as Rollup.RollupWatcher);
-    }
-
-    // bundleResult is already populated by the generateBundle plugin.
-    if (cache) {
-      await cache.writeBundle(pkg, options, capture.inputFiles);
     }
 
     const br = pkg.bundleResult;
     pkg.emit(
-      new eventTypes.BundleLoadedEvent(
-        owner,
-        pkg,
-        false,
-        pkg.buildTime,
-        br?.moduleCount ?? 0,
-        br?.bundleSize ?? 0,
-        true
-      )
+      new eventTypes.BundleLoadedEvent(owner, pkg, false, pkg.buildTime, br?.moduleCount ?? 0, br?.bundleSize ?? 0, true)
     );
+
+    return capture.inputFiles ?? null;
   }
 }

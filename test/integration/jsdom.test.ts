@@ -5,7 +5,7 @@
  * `import "react"` imports, builds real bundles, and serves them through
  * vitest's normal module resolution — exactly as a consumer project would.
  *
- * Static imports are used to exercise the full resolveId → load pipeline
+ * Static imports are used to exercise the full resolveId -> load pipeline
  * (virtual \0-prefixed module IDs when writeOutFiles is false, or real
  * outFile paths when writeOutFiles is true).
  *

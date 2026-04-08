@@ -57,7 +57,7 @@ export function readNearestPackageJson(startPath: string): NearestPackageJson | 
 
 /**
  * Resolves the target path from a `package.json` `exports` field value.
- * Handles conditional exports by preferring `import` → `default` conditions.
+ * Handles conditional exports by preferring `import` -> `default` conditions.
  * Strings are returned as-is; objects are unwrapped recursively; arrays and
  * other types return `null`.
  * @returns The resolved target string, or `null` if the value is not resolvable.
@@ -68,7 +68,7 @@ export function resolveExportTarget(value: unknown): string | null {
   }
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const obj = value as Record<string, unknown>;
-    // Prefer import → require → default for broadest coverage (ESM + CJS).
+    // Prefer import -> require -> default for broadest coverage (ESM + CJS).
     return (
       resolveExportTarget(obj.import) ?? resolveExportTarget(obj.require) ?? resolveExportTarget(obj.default) ?? null
     );

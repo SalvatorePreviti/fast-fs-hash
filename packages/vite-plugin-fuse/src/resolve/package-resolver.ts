@@ -5,29 +5,20 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isValidFilterPattern, INTERNAL_TYPE_ERROR, EXTERNAL_TYPE_ERROR } from "../core/externals";
+import { EXTERNAL_TYPE_ERROR, INTERNAL_TYPE_ERROR, isValidFilterPattern } from "../core/externals";
 import { LOG_PREFIX } from "../core/FuseLogHandler";
 import type { FusePackageConfig, ViteFuseOptions } from "../types";
 import { resolveExportTarget } from "./subpath-exports";
 
 /**
  * Validates global plugin options.
- * Throws on invalid `cacheCompressionLevel`, `include`, or `exclude`.
+ * Throws on invalid `include` or `exclude` patterns.
  * @throws {Error} On invalid configuration.
  */
 export function validateOptions(options: ViteFuseOptions): void {
   validatePackageConfigs(options.packages);
   if (!isValidFilterPattern(options.external)) {
     throw new Error(`${LOG_PREFIX} ${EXTERNAL_TYPE_ERROR}`);
-  }
-  if (
-    options.cacheCompressionLevel !== undefined &&
-    (typeof options.cacheCompressionLevel !== "number" ||
-      !Number.isInteger(options.cacheCompressionLevel) ||
-      options.cacheCompressionLevel < 0 ||
-      options.cacheCompressionLevel > 9)
-  ) {
-    throw new Error(`${LOG_PREFIX} "cacheCompressionLevel" must be an integer between 0 and 9.`);
   }
 }
 
@@ -57,17 +48,6 @@ export function validatePackageConfigs(configs: FusePackageConfig[]): void {
     }
     if (pkg.entryPoint !== undefined && typeof pkg.entryPoint !== "string" && !Array.isArray(pkg.entryPoint)) {
       throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "entryPoint" must be a string, string[], or omitted.`);
-    }
-    if (
-      pkg.cacheCompressionLevel !== undefined &&
-      (typeof pkg.cacheCompressionLevel !== "number" ||
-        !Number.isInteger(pkg.cacheCompressionLevel) ||
-        pkg.cacheCompressionLevel < 0 ||
-        pkg.cacheCompressionLevel > 9)
-    ) {
-      throw new Error(
-        `${LOG_PREFIX} Package "${pkg.name}": "cacheCompressionLevel" must be an integer between 0 and 9.`
-      );
     }
     if (!isValidFilterPattern(pkg.internal)) {
       throw new Error(`${LOG_PREFIX} Package "${pkg.name}": ${INTERNAL_TYPE_ERROR}`);
@@ -107,7 +87,7 @@ export function buildManagedSpecifierSet(
  * Matches an import source to a value in the specifier map.
  *
  * Handles scoped (`@scope/pkg/sub`), unscoped (`pkg/sub`), and multi-segment
- * specifiers (`preact/compat/jsx-runtime` → registered specifier `preact/compat`).
+ * specifiers (`preact/compat/jsx-runtime` -> registered specifier `preact/compat`).
  * Relative paths, absolute paths, and virtual module IDs (null-byte prefix) are
  * short-circuited as non-matching.
  *
@@ -207,7 +187,7 @@ export function resolvePackageEntry(root: string, req: NodeJS.Require, specifier
     const pkgJson = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
     const pkgDir = path.dirname(pkgJsonPath);
 
-    // Try exports["."] first (prefers import → default via resolveExportTarget).
+    // Try exports["."] first (prefers import -> default via resolveExportTarget).
     const exportsField = pkgJson.exports;
     if (exportsField) {
       const target =
@@ -218,7 +198,7 @@ export function resolvePackageEntry(root: string, req: NodeJS.Require, specifier
         return path.resolve(pkgDir, target);
       }
     }
-    // Fall back to module → main.
+    // Fall back to module -> main.
     if (typeof pkgJson.module === "string") {
       return path.resolve(pkgDir, pkgJson.module);
     }

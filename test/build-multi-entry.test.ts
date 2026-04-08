@@ -198,7 +198,7 @@ describe("Multiple entry points", () => {
     plugin.init(TEST_ROOT);
 
     const main = assertDefined(await plugin.resolveImport("multi-sub")) as string;
-    expect(main).toBe("\0vite-fuse:multi-sub");
+    expect(main).toBe("virtual:vite-fuse:multi-sub");
 
     // Unknown subpaths fall back to main virtual proxy
     const sub = await plugin.resolveImport("multi-sub/something");
@@ -238,7 +238,7 @@ describe("subpathsPackageExports option", () => {
     plugin.init(TEST_ROOT);
 
     const main = await plugin.resolveImport("simple-pkg");
-    expect(main).toBe("\0vite-fuse:simple-pkg");
+    expect(main).toBe("virtual:vite-fuse:simple-pkg");
 
     // ./utils is in package.json exports, but subpathsPackageExports is false
     // so it falls back to the main virtual proxy
@@ -288,7 +288,7 @@ describe("subpathsPackageExports option", () => {
 
     // Resolves specific subpaths
     const utils = await plugin.resolveImport("simple-pkg/utils");
-    expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
+    expect(utils).toBe("virtual:vite-fuse:simple-pkg/utils");
   }, 30_000);
 
   it("subpaths: false ignores subpathsPackageExports entirely", () => {

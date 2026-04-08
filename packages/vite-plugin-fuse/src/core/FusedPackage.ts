@@ -1,8 +1,9 @@
 import path from "node:path";
 import type { Rollup } from "vite";
-import { loadSubpathMetadata } from "../cache/cache-helpers";
-import type { FuseCache } from "../cache/FuseCache";
-import type { FuseFileContents } from "../cache/fuse-format";
+import type { BaseBundler } from "../bundlers";
+import { ViteBundler } from "../bundlers";
+import type { CacheSubpathExportEntry } from "../cache/cache-helpers";
+import type { FuseCache, FuseFileContents } from "../cache/FuseCache";
 import type { FusePackageEvent } from "../events";
 import { eventTypes } from "../events";
 import { resolvePackageEntry } from "../resolve/package-resolver";
@@ -16,15 +17,12 @@ import type {
   FusePackageInfo,
   LoadBundleResult,
 } from "../types";
-import { runWithLock } from "../utils/async-lock";
-import { collectWatchedFiles, removeOrphanedTempFiles } from "../utils/fs-utils";
+import { collectWatchedFiles } from "../utils/fs-utils";
 import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
-import { ViteBundler } from "../bundlers";
-import type { BaseBundler } from "../bundlers";
 import { isCjsEntry } from "./build-config";
 import { computeConfigHash } from "./config-hash";
-import { compileExternalRegexFromInternal, flattenExternalPatterns } from "./externals";
 import type { FuseFilterPattern } from "./externals";
+import { compileExternalRegexFromInternal, flattenExternalPatterns } from "./externals";
 import type { FusedPackageSubpaths } from "./FusedPackageSubpaths";
 import type { ViteFuse } from "./ViteFuse";
 
@@ -125,7 +123,7 @@ export class FusedPackage implements FusePackageInfo {
    * virtualize mode (`false`).
    *
    * Both modes run the same Vite build pipeline.  The difference is that
-   * persisted bundles (`bundled = true`) may write `.fuse` cache files to
+   * persisted bundles (`bundled = true`) may write `.fsh` cache files to
    * disk and support watch mode, while virtualised packages
    * (`bundled = false`) keep everything in-memory — no cache, no watcher.
    *
@@ -149,7 +147,7 @@ export class FusedPackage implements FusePackageInfo {
   public moduleId = "";
 
   /**
-   * Absolute path to the `.fuse` binary cache file, or `null` when caching
+   * Absolute path to the `.fsh` binary cache file, or `null` when caching
    * is disabled. Computed from {@link outFile} via {@link ViteFuse.resolveCacheDir}.
    */
   public cacheFile: string | null = null;
@@ -237,7 +235,9 @@ export class FusedPackage implements FusePackageInfo {
       // Record<string, boolean>
       const entries: string[] = [];
       for (const [key, val] of Object.entries(userInternal)) {
-        if (val) entries.push(key);
+        if (val) {
+          entries.push(key);
+        }
       }
       mergedInternal = [...selfSpecifiers, ...entries];
     }
@@ -360,7 +360,7 @@ export class FusedPackage implements FusePackageInfo {
     this.outFile = outFile;
 
     // Determine bundle format: per-package > global > auto-detect.
-    // Normalise aliases: "esm" → "es", "commonjs" → "cjs".
+    // Normalise aliases: "esm" -> "es", "commonjs" -> "cjs".
     const rawFormat = this.config.format ?? this.owner.options.format;
     const explicitFormat = rawFormat === "esm" ? "es" : rawFormat === "commonjs" ? "cjs" : rawFormat;
 
@@ -406,9 +406,9 @@ export class FusedPackage implements FusePackageInfo {
   /**
    * Computes the resolved ID for an import of this package.
    *
-   * - Bare imports of ESM packages with subpath exports → virtual proxy ID (`\0vite-fuse:specifier`).
-   * - Imports with query/hash suffix → outFile path with suffix.
-   * - CJS packages without subpath map → outFile path directly.
+   * - Bare imports of ESM packages with subpath exports -> virtual proxy ID (`virtual:vite-fuse:specifier`).
+   * - Imports with query/hash suffix -> outFile path with suffix.
+   * - CJS packages without subpath map -> outFile path directly.
    *
    * Override (via subclassing through {@link ViteFuse.createFusedPackage})
    * to customise specifier resolution, e.g. to add custom query handling
@@ -630,14 +630,10 @@ export class FusedPackage implements FusePackageInfo {
   /**
    * Builds this package using Vite's build API. Sets up watch mode if applicable.
    *
-   * When the build writes to disk — caching, `writeOutFiles`, or watch mode —
-   * builds are serialised via {@link runWithLock} so that concurrent ViteFuse
-   * instances in the same process share the same outFile safely.
-   *
-   * When caching is disabled, `writeOutFiles` is `false`, and watch is off,
-   * the build runs without serialisation and `build.write` is set to `false`
-   * so no disk I/O occurs — the output is captured in-memory via a
-   * `generateBundle` plugin hook.
+   * When caching is enabled, {@link FuseCache.run} opens a single OS-level lock
+   * session that covers both the cache check and (on a miss) the build + write.
+   * Concurrent callers on the same package queue behind the lock; the second
+   * caller will hit the cache written by the first.
    *
    * Override (via {@link ViteFuse.createFusedPackage}) to customise the build
    * pipeline — for example to add pre/post-processing steps, instrument builds,
@@ -654,88 +650,63 @@ export class FusedPackage implements FusePackageInfo {
     // Non-bundled (virtualized) packages: never watch, never cache — pure in-memory build.
     const useWatch = this.bundled && (this.config.watch ?? owner.options.watch) === true && owner.watchMode;
     const cache = this.bundled ? (!useWatch ? owner.cache : null) : null;
-    const outFile = this.outFile;
 
-    // Fast path: cache is already valid (no lock needed).
-    if (cache && (await this.tryLoadFromCache(options, cache))) {
+    if (cache) {
+      const result = await cache.run(this, options, () => this.executeBuild(options, useWatch));
+      if (result) {
+        // Cache hit: restore bundle and subpath metadata from cached payload.
+        this.applyCacheResult(result);
+        this.emit(new eventTypes.BundleLoadedEvent(owner, this, true, 0, result.moduleCount, result.bundleSize));
+      }
       return;
     }
 
-    // Lock whenever the build writes to disk: cache, writeOutFiles, or
-    // watch mode (Rollup watcher always writes). The only lock-free path
-    // is a pure in-memory build with no disk interaction.
-    const writeOutFiles = this.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
-    const needsLock = cache != null || writeOutFiles || useWatch;
-    if (needsLock) {
-      await runWithLock(outFile, async () => {
-        // Re-check cache after acquiring lock — a prior build may have
-        // produced valid output while we were waiting.
-        if (cache && (await this.tryLoadFromCache(options, cache))) {
-          return;
-        }
-        await this.executeBuild(options, useWatch, cache);
-      });
-    } else {
-      // No serialisation needed: pure in-memory build.
-      await this.executeBuild(options, useWatch, null);
-    }
+    await this.executeBuild(options, useWatch);
   }
 
   /**
-   * Validates the cache and, on hit, restores the bundle and subpath
-   * metadata from the returned {@link FuseFileContents}.
-   * Returns `true` if a valid cached build was loaded, `false` otherwise.
-   */
-  protected async tryLoadFromCache(options: BuildPackageOptions, cache: FuseCache): Promise<boolean> {
-    if (this.bundleResult !== null) {
-      return true; // already in memory
-    }
-    const result = await cache.tryLoad(this, options);
-    if (!result) {
-      return false;
-    }
-    this.applyCacheResult(result);
-    this.emit(new eventTypes.BundleLoadedEvent(this.owner, this, true, 0, result.moduleCount, result.bundleSize));
-    return true;
-  }
-
-  /**
-   * Applies a cache load result to this package.
+   * Applies a cache hit result to this package.
    * Sets {@link bundleResult} and restores subpath export metadata.
    * Override to add custom post-load processing.
    */
   protected applyCacheResult(result: FuseFileContents): void {
-    const { loadResult, metadata, bundleSize, moduleCount } = result;
+    const { loadResult, subpaths, bundleSize, moduleCount } = result;
     this.bundleResult = { loadResult, bundleSize, moduleCount };
     try {
-      loadSubpathMetadata(this, metadata);
+      if (subpaths && subpaths.length > 0) {
+        const si = this.subpathInfo;
+        if (si) {
+          const mainCached = subpaths[0];
+          const main = si.subpaths[0];
+          if (main) {
+            main.exportNames = mainCached.exportNames;
+            main.hasDefaultExport = mainCached.hasDefaultExport;
+          }
+          for (let i = 1, len = subpaths.length; i < len; ++i) {
+            const entry = subpaths[i] as CacheSubpathExportEntry;
+            const sub = si.subpathMap.get(entry.specifier);
+            if (sub) {
+              sub.exportNames = entry.exportNames;
+              sub.hasDefaultExport = entry.hasDefaultExport;
+              sub.liveBindingExports = entry.liveBindingExports ?? [];
+            }
+          }
+        }
+      }
     } catch (err) {
       this.emit(new eventTypes.CacheLoadFailedEvent(this.owner, this, err));
     }
   }
 
   /**
-   * Executes the actual Vite build. All non-watch builds use `write: false` so
-   * output is captured in-memory via the `generateBundle` plugin. When caching
-   * is enabled, the bundle is written as a single binary `.fuse` file.
+   * Executes the actual build via the resolved bundler engine.
+   * Returns the collected input files for cache hashing.
    *
-   * The bundler engine is resolved from per-package > global > default
-   * (`"vite"`).  When watch mode is active, non-watch-capable bundlers
-   * (currently only esbuild) fall back to the Vite bundler automatically.
+   * The bundler engine is resolved from per-package > global > default (`"vite"`).
+   * Non-watch-capable bundlers fall back to Vite for watch mode.
    */
-  protected async executeBuild(
-    options: BuildPackageOptions,
-    useWatch: boolean,
-    cache: FuseCache | null
-  ): Promise<void> {
+  protected async executeBuild(options: BuildPackageOptions, useWatch: boolean): Promise<string[] | null> {
     const owner = this.owner;
-
-    if (cache) {
-      const cacheFile = this.cacheFile;
-      if (cacheFile) {
-        await removeOrphanedTempFiles(path.dirname(cacheFile));
-      }
-    }
 
     const startCb = owner.onBuildStart;
     if (startCb) {
@@ -751,12 +722,12 @@ export class FusedPackage implements FusePackageInfo {
       bundler = owner.resolveBundler("vite");
     }
 
-    await bundler.execute(this, options, cache, useWatch);
-
-    const endCb = owner.onBuildEnd;
-    if (endCb) {
-      await endCb.call(owner, this);
+    const inputFiles = await bundler.execute(this, options, useWatch);
+    if (owner.onBuildEnd) {
+      await owner.onBuildEnd(this, inputFiles);
     }
+
+    return inputFiles;
   }
 
   /**

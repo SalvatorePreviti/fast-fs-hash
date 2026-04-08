@@ -211,7 +211,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
       const resolved = assertDefined(await plugin.resolveImport("@scope/my-lib")) as string;
       // ESM packages now resolve to virtual proxy
-      expect(resolved).toBe("\0vite-fuse:@scope/my-lib");
+      expect(resolved).toBe("virtual:vite-fuse:@scope/my-lib");
       const outfile = getOutFile(plugin, "@scope/my-lib");
       expect(outfile).toContain("scope_my-lib.mjs");
       expect(fileExists(getCacheFile(plugin))).toBe(true);
@@ -233,7 +233,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
       const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
       // Main (no query) resolves to virtual proxy
-      expect(main).toBe("\0vite-fuse:simple-pkg");
+      expect(main).toBe("virtual:vite-fuse:simple-pkg");
       // With query, falls through to outfile path for Vite's asset pipeline
       const outfile = getOutFile(plugin);
       expect(await plugin.resolveImport("simple-pkg?raw")).toBe(`${outfile}?raw`);
@@ -245,7 +245,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
       plugin.init(TEST_ROOT);
 
       const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-      expect(main).toBe("\0vite-fuse:simple-pkg");
+      expect(main).toBe("virtual:vite-fuse:simple-pkg");
       const outfile = getOutFile(plugin);
       expect(await plugin.resolveImport("simple-pkg#worker")).toBe(`${outfile}#worker`);
     }, 30_000);

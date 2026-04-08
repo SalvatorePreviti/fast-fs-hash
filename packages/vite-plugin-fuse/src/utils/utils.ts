@@ -3,11 +3,11 @@
  * @internal
  */
 
-/** Null-byte prefix for all virtual subpath proxy module IDs emitted by vite-fuse. @internal */
-export const VIRTUAL_PREFIX = "\0vite-fuse:";
+/** Virtual module prefix for subpath proxy module IDs emitted by vite-fuse. @internal */
+export const VIRTUAL_PREFIX = "virtual:vite-fuse:";
 
-/** Null-byte prefix for virtual bundle module IDs (writeOutFiles is false). @internal */
-export const BUNDLE_VIRTUAL_PREFIX = "\0vite-fuse-bundle:";
+/** Virtual module prefix for bundle module IDs (writeOutFiles is false). @internal */
+export const BUNDLE_VIRTUAL_PREFIX = "virtual:vite-fuse-bundle:";
 
 /** Matches a valid ECMAScript `IdentifierName` (supports Unicode via `\p{ID_Start}` / `\p{ID_Continue}`). @internal */
 const identifierRe = /^[$_\p{ID_Start}](?:[$\p{ID_Continue}]|\u200C|\u200D)*$/u;

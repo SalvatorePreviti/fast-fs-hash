@@ -15,7 +15,7 @@ import { deduplicateSorted } from "../utils/utils";
 import type { FusedPackage } from "./FusedPackage";
 import { createIntrinsicsPlugin } from "./intrinsics";
 
-const MULTI_ENTRY_ID = "\0vite-fuse:multi-entry";
+const MULTI_ENTRY_ID = "virtual:vite-fuse:multi-entry";
 
 /** Extensions that are always CommonJS regardless of package.json "type" field. */
 const CJS_EXTENSIONS = new Set([".cjs", ".cts"]);
@@ -27,9 +27,9 @@ const ESM_EXTENSIONS = new Set([".mjs", ".mts"]);
  * Determines whether a resolved entry point is a CommonJS module.
  *
  * Detection follows Node.js rules:
- * - `.cjs` / `.cts` → always CJS
- * - `.mjs` / `.mts` → always ESM
- * - Otherwise → CJS unless the nearest `package.json` has `"type": "module"`
+ * - `.cjs` / `.cts` -> always CJS
+ * - `.mjs` / `.mts` -> always ESM
+ * - Otherwise -> CJS unless the nearest `package.json` has `"type": "module"`
  *
  * When `packageType` is provided (from a pre-read `package.json`), the
  * filesystem walk is skipped for ambiguous extensions like `.js` / `.ts`.
@@ -42,7 +42,7 @@ export function isCjsEntry(entryPoint: string, packageType?: string | undefined)
   if (ESM_EXTENSIONS.has(ext)) {
     return false;
   }
-  // .js, .ts, .jsx, .tsx, etc. → CJS unless package.json "type" is "module"
+  // .js, .ts, .jsx, .tsx, etc. -> CJS unless package.json "type" is "module"
   return packageType !== "module";
 }
 
@@ -59,8 +59,8 @@ export function hasTreeShake(opts: InlineConfig | undefined): boolean {
 
 /**
  * Mutable container populated by the `generateBundle` plugin with the
- * sorted input file paths from the build.  Passed to {@link FuseCache.writeBundle}
- * for cache metadata construction without storing transient data on the package.
+ * sorted input file paths from the build.  Returned to the cache layer
+ * for input-file hashing without storing transient data on the package.
  * @internal
  */
 export interface BuildCapture {
@@ -70,7 +70,7 @@ export interface BuildCapture {
 /**
  * Builds the final Vite config for a package build.
  *
- * Layers base → inherited → shared → per-package via Vite's `mergeConfig`,
+ * Layers base -> inherited -> shared -> per-package via Vite's `mergeConfig`,
  * which deep-merges objects and concatenates arrays.
  *
  * Order matters: each `mergeConfig(A, B)` call treats B's values as
@@ -141,9 +141,15 @@ export function buildPackageConfig(
     if (rcBuild?.cssTarget) {
       inherited.build = { ...inherited.build, cssTarget: rcBuild.cssTarget };
     }
-    // Inherit esbuild options (JSX factory/fragment, target, etc.).
+    // Inherit esbuild options (JSX factory/fragment, etc.) but NOT `include` —
+    // the base config's include regex already covers all module formats, and
+    // inheriting the host's include (e.g. vitest sets it to `{}`) can break
+    // processing of .cts/.mjs files in the inner build.
     if (rc.esbuild) {
-      inherited.esbuild = rc.esbuild;
+      const { include: _include, ...esbuildRest } = rc.esbuild as Record<string, unknown>;
+      if (Object.keys(esbuildRest).length > 0) {
+        inherited.esbuild = esbuildRest as typeof rc.esbuild;
+      }
     }
     // Inherit JSON import settings.
     if (rc.json) {
@@ -243,8 +249,6 @@ function buildBaseConfig(
 
   const output: Record<string, unknown> = {
     entryFileNames: basename,
-    inlineDynamicImports: true,
-    freeze: false,
     // Skip live-binding wrappers for external imports — the fused bundle
     // does not observe external export mutations at runtime.
     externalLiveBindings: false,
@@ -254,6 +258,9 @@ function buildBaseConfig(
     treeshake: false,
     external,
     output,
+    // Tell rolldown to treat .cts/.mts as TypeScript — by default rolldown
+    // treats them as CommonJS/ESM JS which can't parse TS export syntax.
+    moduleTypes: { ".cts": "ts", ".mts": "ts" },
   };
 
   const buildConfig: Record<string, unknown> = {
@@ -263,6 +270,7 @@ function buildBaseConfig(
     reportCompressedSize: false,
     sourcemap: true,
     minify: "esbuild",
+    codeSplitting: false,
     rollupOptions,
     watch: useWatch ? {} : null,
     // Use "auto" so @rollup/plugin-commonjs only wraps CJS modules that have
@@ -281,7 +289,7 @@ function buildBaseConfig(
   // or post-processing needed.
   output.format = pkg.isCjsBundle ? "cjs" : "es";
 
-  // platform: "node" → use Vite's SSR build mode which automatically
+  // platform: "node" -> use Vite's SSR build mode which automatically
   // externalizes Node.js builtins and uses node resolve conditions.
   // noExternal: true ensures the package itself is still fully bundled.
   const isNodePlatform = pkg.config.platform === "node";
@@ -318,15 +326,15 @@ function buildBaseConfig(
     // SSR: noExternal ensures the package is fully bundled inside the SSR build.
     // User-provided ssr options are deep-merged on top by mergeConfig.
     ssr: isNodePlatform ? { noExternal: true } : undefined,
-    // Default esbuild transform options — user overrides are deep-merged on top.
-    // The include filter widens Vite's default (`/\.(m?ts|[jt]sx)$/`) to also
-    // cover `.cts`, `.cjs`, `.mjs`, and `.cjsx`/`.ctsx` extensions so that all
-    // module formats are transformed before Rollup parses them.
+    // Default esbuild/OXC transform options — user overrides are deep-merged on top.
     // `minifyIdentifiers: false` preserves function/class names (`fn.name`)
-    // because Vite forwards the esbuild config to the final minification
-    // pass.  Users can override this via per-package or shared viteOptions
-    // if they want full identifier mangling.
-    esbuild: { include: /\.[cm]?[jt]sx?$/, minifyIdentifiers: false },
+    // because Vite forwards the esbuild config to the final minification pass.
+    // Users can override via per-package or shared viteOptions if they want
+    // full identifier mangling.
+    // NOTE: do NOT set `include` here. In Vite 8 (rolldown), setting
+    // esbuild.include overrides the OXC transform plugin's file filter, which
+    // conflicts with rolldown's native `moduleTypes` handling for .cts/.mts files.
+    esbuild: { minifyIdentifiers: false },
     build: buildConfig,
   } as InlineConfig;
 }
@@ -405,7 +413,7 @@ function processModules(chunkModules: Record<string, Rollup.RenderedModule>, inp
   let count = 0;
   for (const key in chunkModules) {
     ++count;
-    if (inputFiles && key.charCodeAt(0) !== 0) {
+    if (inputFiles && key.charCodeAt(0) !== 0 && !key.startsWith("virtual:")) {
       const qmark = key.indexOf("?");
       inputFiles.push(path.resolve(qmark >= 0 ? key.slice(0, qmark) : key));
     }

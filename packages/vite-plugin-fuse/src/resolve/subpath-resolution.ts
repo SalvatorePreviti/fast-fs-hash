@@ -64,7 +64,7 @@ function matchWildcardEntry(
     const wildcard = name.slice(0, -targetAfter.length);
     return wildcard ? { wildcard, path: path.resolve(scanDir, name) } : null;
   }
-  // Bare pattern: "./*" → JS files (strip ext) and dirs with index.js/mjs
+  // Bare pattern: "./*" -> JS files (strip ext) and dirs with index.js/mjs
   const extIdx = name.lastIndexOf(".");
   if (extIdx > 0) {
     const ext = name.slice(extIdx);

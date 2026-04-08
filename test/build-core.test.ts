@@ -57,7 +57,7 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
       const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
       expect(typeof resolved).toBe("string");
       // Resolved is now a virtual proxy ID
-      expect(resolved).toBe("\0vite-fuse:simple-pkg");
+      expect(resolved).toBe("virtual:vite-fuse:simple-pkg");
 
       // The outfile is the actual file on disk
       const outfile = getOutFile(plugin);
@@ -95,7 +95,7 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
 
       const main = await plugin.resolveImport("simple-pkg");
       // Main now returns a virtual proxy ID
-      expect(main).toBe("\0vite-fuse:simple-pkg");
+      expect(main).toBe("virtual:vite-fuse:simple-pkg");
 
       // Unknown subpath (not in package.json exports) falls back to main virtual proxy
       const deep = await plugin.resolveImport("simple-pkg/sub/deep");
@@ -103,7 +103,7 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
 
       // Known subpath (in package.json exports) gets virtual proxy ID
       const utils = await plugin.resolveImport("simple-pkg/utils");
-      expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
+      expect(utils).toBe("virtual:vite-fuse:simple-pkg/utils");
       expect(utils).not.toBe(main);
     }, 30_000);
 
@@ -128,7 +128,7 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
       // All resolve to the same virtual proxy (main entry)
       expect(results[0]).toBe(results[1]);
       expect(results[0]).toBe(results[2]);
-      expect(results[0]).toBe("\0vite-fuse:simple-pkg");
+      expect(results[0]).toBe("virtual:vite-fuse:simple-pkg");
     }, 30_000);
   });
 
@@ -183,8 +183,8 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
       const pkg1 = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
       const pkg2 = assertDefined(await plugin.resolveImport("simple-math")) as string;
       // Both resolve to virtual proxy IDs
-      expect(pkg1).toBe("\0vite-fuse:simple-pkg");
-      expect(pkg2).toBe("\0vite-fuse:simple-math");
+      expect(pkg1).toBe("virtual:vite-fuse:simple-pkg");
+      expect(pkg2).toBe("virtual:vite-fuse:simple-math");
       expect(pkg1).not.toBe(pkg2);
 
       // Cache files exist on disk
@@ -213,7 +213,7 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
       const alias1 = assertDefined(await plugin.resolveImport("my-alias")) as string;
       const alias2 = assertDefined(await plugin.resolveImport("another-alias")) as string;
       expect(alias1).toBe(alias2);
-      expect(alias1).toBe("\0vite-fuse:simple-pkg");
+      expect(alias1).toBe("virtual:vite-fuse:simple-pkg");
     }, 30_000);
   });
 
@@ -433,8 +433,8 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
         plugin2.resolveImport("simple-pkg"),
       ]);
 
-      expect(res1).toBe("\0vite-fuse:simple-pkg");
-      expect(res2).toBe("\0vite-fuse:simple-pkg");
+      expect(res1).toBe("virtual:vite-fuse:simple-pkg");
+      expect(res2).toBe("virtual:vite-fuse:simple-pkg");
 
       // Only one build should have started — the second instance gets a cache hit
       expect(builds).toHaveLength(1);
@@ -472,8 +472,8 @@ describe.each(BUNDLERS)("build-core [bundler=%s]", (bundler) => {
         plugin2.resolveImport("simple-pkg"),
       ]);
 
-      expect(res1).toBe("\0vite-fuse:simple-pkg");
-      expect(res2).toBe("\0vite-fuse:simple-pkg");
+      expect(res1).toBe("virtual:vite-fuse:simple-pkg");
+      expect(res2).toBe("virtual:vite-fuse:simple-pkg");
 
       // Both builds should have run since configs differ
       expect(builds).toHaveLength(2);

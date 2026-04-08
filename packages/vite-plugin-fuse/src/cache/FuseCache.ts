@@ -1,268 +1,329 @@
-import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
-import path from "node:path";
+import { FileHashCache, XxHash128Stream } from "fast-fs-hash";
 import { version as VITE_VERSION } from "vite";
 import { version as PACKAGE_VERSION } from "../../package.json";
 import type { FusedPackage } from "../core/FusedPackage";
 import type { ViteFuse } from "../core/ViteFuse";
 import { eventTypes } from "../events";
-import type { BuildPackageOptions } from "../types";
+import type { BuildPackageOptions, LoadBundleResult } from "../types";
+import { collectConfigFiles } from "../utils/fs-utils";
 import { computeGlobContentHash } from "../utils/glob-hash";
-import type { CacheInputFile, CacheSubpathEntry, FuseCacheMetadata } from "./cache-helpers";
-import { encodeMtime, validateInputFiles } from "./cache-helpers";
-import type { FuseFileContents } from "./fuse-format";
-import { readFuseFile, writeFuseFile } from "./fuse-format";
+import type { CacheSubpathEntry } from "./cache-helpers";
 
-/** Combined version key for cache hash: `"packageVersion:viteVersion"`. */
+/** Combined version string for fingerprint hashing: `"packageVersion:viteVersion"`. */
 const VERSION_KEY = `${PACKAGE_VERSION}:${VITE_VERSION}`;
 
+/** Flag bits stored in payloadValue2. */
+const FLAG_PAYLOAD_EXTERNAL = 1;
+const FLAG_MAP_IS_OBJECT = 2;
+
 /**
- * Manages disk caching of fused output bundles in a single binary `.fuse` file.
+ * All data read from a cache hit.
  *
- * Each package's cache is a single file containing a binary header, JSON metadata,
- * bundle code, and sourcemap. Validation reads only the small header + metadata
- * section; code and map are loaded only on cache hit.
+ * Payload value slots:
+ *   payloadValue0  — bundleSize (uncompressed code byte length)
+ *   payloadValue1  — moduleCount
+ *   payloadValue2  — flags: bit 0 = payloadExternal, bit 1 = mapIsObject
  *
- * This class is only instantiated when caching is enabled. When caching is
- * disabled ({@link ViteFuse.cache} returns `null`), no `FuseCache` is created.
+ * Payload data slots (each a raw buffer, no custom header):
+ *   payloadData[0] — raw UTF-8 bundle code  (empty = no code / external)
+ *   payloadData[1] — raw UTF-8 sourcemap    (empty = no sourcemap)
+ *   payloadData[2] — raw UTF-8 subpaths JSON (empty = no subpath exports)
+ */
+export interface FuseFileContents {
+  /** Pre-built load result, or `null` when payload is external. */
+  loadResult: LoadBundleResult | null;
+  /** Subpath export entries, or `null` when there are no subpath exports. */
+  subpaths: CacheSubpathEntry[] | null;
+  /** Uncompressed code byte length. */
+  bundleSize: number;
+  /** Number of source modules in the bundle. */
+  moduleCount: number;
+  /** Whether the code lives on disk rather than embedded in the cache. */
+  payloadExternal: boolean;
+}
+
+/**
+ * Manages disk caching of fused output bundles using {@link FileHashCache}.
  *
- * Instantiate via the plugin's {@link ViteFuse.createCache} method.
+ * Each package gets one long-lived {@link FileHashCache} instance created on
+ * first use and reused for subsequent opens. The cache uses a 16-byte
+ * xxHash3-128 fingerprint (config hash) for fast invalidation: any version
+ * upgrade, configuration change, or glob-file edit produces a different
+ * fingerprint → `'stale'` status → cache miss before any payload is touched.
+ *
+ * The core method is {@link run}, which opens a single session and handles all
+ * three outcomes within the same OS-level lock:
+ * - `'upToDate'`   — return cached payload; close session; no build.
+ * - `'statsDirty'` — return cached payload; write to refresh stats; no build.
+ * - anything else  — keep session open; run build callback; write new payload.
+ *
+ * This class is only instantiated when caching is enabled.
  */
 export class FuseCache {
   /** Back-reference to the owning ViteFuse instance. */
   public readonly owner: ViteFuse;
 
-  /** Resolved glob hash string — `null` until the first computation completes. */
-  private _invalidationGlobsHash: string | null = null;
+  /** Resolved glob hash bytes — `null` until the first computation completes. */
+  private _invalidationGlobsHash: Buffer | null = null;
 
   /** In-flight promise for the glob hash computation — acts as a lock. */
-  private _invalidationGlobsPromise: Promise<string> | null = null;
+  private _invalidationGlobsPromise: Promise<Buffer> | null = null;
 
-  /**
-   * @param owner The owning ViteFuse instance.
-   */
+  /** Per-package FileHashCache instances, keyed by cacheFile path. */
+  private readonly _caches: Map<string, FileHashCache> = new Map();
+
   public constructor(owner: ViteFuse) {
     this.owner = owner;
   }
 
   /**
-   * Validates the `.fuse` cache file and, on hit, returns the cached
-   * bundle data and metadata.
+   * Opens the cache and runs the full read-or-build cycle under a single lock.
    *
-   * The binary-header config hash is compared first — if it doesn't match
-   * the metadata JSON is never parsed.  This avoids deserialising the
-   * potentially large `inputFiles` array (thousands of entries in big
-   * packages) when the cache was written for a different version or
-   * configuration.
+   * - `'upToDate'`   → decode and return cached payload; no build.
+   * - `'statsDirty'` → decode payload; write to refresh stat metadata; no build.
+   * - anything else  → call `buildFn` to produce new bundle data; write payload.
    *
-   * Returns the loaded data on cache hit, or `null` on miss / error.
-   * The caller is responsible for storing the result on the package and
-   * restoring subpath metadata.
+   * Returns the cached {@link FuseFileContents} on a hit, or `null` on a miss
+   * (build path) or unrecoverable error. On a miss, `pkg.bundleResult` and
+   * `pkg.subpathInfo` are already populated by `buildFn` — no further action needed.
+   *
+   * @param pkg      The package being built/loaded.
+   * @param options  Build options (root, viteOptions, resolvedConfig).
+   * @param buildFn  Async callback that performs the actual build. Called only on a
+   *                 cache miss. Must return the collected input file paths (for cache
+   *                 hashing) and set `pkg.bundleResult` before resolving.
    */
-  public async tryLoad(pkg: FusedPackage, options: BuildPackageOptions): Promise<FuseFileContents | null> {
+  public async run(
+    pkg: FusedPackage,
+    options: BuildPackageOptions,
+    buildFn: () => Promise<string[] | null>
+  ): Promise<FuseFileContents | null> {
     const cacheFile = pkg.cacheFile;
     if (!cacheFile) {
       return null;
     }
 
-    const expectedHash = await this.computeCacheHash(pkg);
+    const fingerprint = await this.computeFingerprint(pkg);
+    const cache = this._getOrCreateCache(cacheFile, fingerprint);
 
+    // Open the cache session — I/O errors here are swallowed (cache unavailable is non-fatal).
+    let session: Awaited<ReturnType<FileHashCache["open"]>>;
     try {
-      // Single file open: compare header hash first, then parse + validate
-      // metadata, then lazily inflate code + map only on cache hit.
-      return await readFuseFile(cacheFile, async (info, readPayload) => {
-        // Fast-path: reject stale cache without parsing metadata
-        if (info.configHash !== expectedHash) {
-          return null;
-        }
-
-        if (!(await validateInputFiles(info.metadata, options))) {
-          return null;
-        }
-        // When payload is external (writeOutFiles was used), code lives on
-        // disk — skip decompression and return null loadResult.
-        const loadResult = info.payloadExternal ? null : await readPayload();
-        return {
-          loadResult,
-          metadata: info.metadata,
-          configHash: info.configHash,
-          bundleSize: info.bundleSize,
-          moduleCount: info.moduleCount,
-          payloadExternal: info.payloadExternal,
-        };
-      });
-    } catch {
+      session = await cache.open();
+    } catch (openErr) {
+      pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cacheFile, openErr));
       return null;
     }
-  }
 
-  /**
-   * Writes the bundle as a single binary `.fuse` file.
-   *
-   * Serialises the metadata JSON, bundle code, and sourcemap into a single
-   * buffer with a 32-byte binary header, then writes it atomically via a
-   * temp file + rename.
-   */
-  public async writeBundle(
-    pkg: FusedPackage,
-    options: BuildPackageOptions,
-    inputFiles?: string[] | null
-  ): Promise<void> {
-    const br = pkg.bundleResult;
-    if (!br) {
-      return;
-    }
-
-    const meta = await this.buildCacheMetadata(pkg, options, inputFiles ?? null);
-    if (!meta) {
-      return;
-    }
-
-    const cachePath = pkg.cacheFile;
-    if (!cachePath) {
-      return;
-    }
     try {
-      // When writeOutFiles is enabled, code lives on disk — write a
-      // metadata-only .fuse file with the payloadExternal flag set.
-      const payloadExternal = pkg.config.writeOutFiles ?? this.owner.options.writeOutFiles ?? false;
-      const compressionLevel = pkg.config.cacheCompressionLevel ?? this.owner.options.cacheCompressionLevel;
-      await writeFuseFile(
-        cachePath,
-        meta,
-        payloadExternal ? null : br.loadResult,
-        await this.computeCacheHash(pkg),
-        br.moduleCount,
-        compressionLevel,
-        payloadExternal ? br.bundleSize : undefined
-      );
-    } catch (err) {
-      pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cachePath, err));
-    }
-  }
+      const { status } = session;
 
-  /**
-   * Assembles the {@link FuseCacheMetadata} object for a completed build.
-   *
-   * Stats all input files in parallel, collects subpath export entries,
-   * and returns the fully populated metadata — or `null` if any input
-   * file cannot be stat'd (the cache write is aborted in that case).
-   *
-   * Override to inject custom metadata fields, change how input files are
-   * validated, or skip caching entirely for certain packages.
-   */
-  protected async buildCacheMetadata(
-    pkg: FusedPackage,
-    options: BuildPackageOptions,
-    inputFiles: string[] | null
-  ): Promise<FuseCacheMetadata | null> {
-    // Stat all input files in parallel for mtime + size metadata.
-    const rawInputFiles = inputFiles ?? [];
-    const len = rawInputFiles.length;
-    const root = options.root;
-    const statPromises = new Array<Promise<CacheInputFile | null>>(len);
-    for (let i = 0; i < len; ++i) {
-      const filePath = rawInputFiles[i];
-      statPromises[i] = stat(filePath).then(
-        (st): CacheInputFile => ({
-          path: path.relative(root, filePath),
-          mtime: encodeMtime(st.mtimeMs),
-          size: st.size,
-        }),
-        (): null => null
-      );
-    }
-    const statResults = await Promise.all(statPromises);
-    for (let i = 0; i < len; ++i) {
-      if (!statResults[i]) {
-        pkg.emit(new eventTypes.CacheStatFailedEvent(pkg.owner, pkg, rawInputFiles[i]));
+      if (status === "upToDate" || status === "statsDirty") {
+        // ── Cache hit ────────────────────────────────────────────────────
+        const contents = this._decodeSession(session);
+
+        if (status === "statsDirty") {
+          // Content unchanged but stat metadata stale — refresh in the
+          // background so the next open is fast. Already have the data.
+          session.write().catch(() => {});
+        } else {
+          session.close();
+        }
+
+        return contents;
+      }
+
+      // ── Cache miss: build, then write ────────────────────────────────
+      // Hold the session (OS lock) open across the build so no concurrent
+      // process can write a conflicting result while we work.
+      // Build errors propagate — they are NOT swallowed as cache errors.
+      let inputFiles: string[] | null;
+      try {
+        inputFiles = await buildFn();
+      } catch (buildErr) {
+        session.close();
+        throw buildErr;
+      }
+
+      const br = pkg.bundleResult;
+      if (!br) {
+        session.close();
         return null;
       }
-    }
-    const files = statResults as CacheInputFile[];
 
-    // Build subpath entries for cache restoration.
+      // Reconfigure with the real input-file list before writing.
+      // Cache write errors are swallowed — the build succeeded; the cache is best-effort.
+      try {
+        const files = inputFiles ?? [];
+        const configFiles = collectConfigFiles(options.root);
+        const allFiles = configFiles.length > 0 ? [...files, ...configFiles] : files;
+        cache.configure({ files: allFiles, rootPath: options.root, fingerprint });
+
+        const writeOpts = this._encodeBundle(pkg, br);
+        await session.write(writeOpts);
+      } catch (writeErr) {
+        session.close();
+        pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cacheFile, writeErr));
+        return null;
+      }
+
+      // Build path: bundleResult and subpathInfo are already set on pkg by buildFn.
+      return null;
+    } catch (e) {
+      session.close();
+      throw e;
+    }
+  }
+
+  /**
+   * Computes the 16-byte config fingerprint stored in the cache file header.
+   *
+   * Combines VERSION_KEY, the package's config hash, and the glob invalidation
+   * hash into a single xxHash3-128 digest so any version upgrade, config change,
+   * or source-file edit causes a fingerprint mismatch → `'stale'` → cache miss.
+   */
+  protected async computeFingerprint(pkg: FusedPackage): Promise<Buffer> {
+    const hasher = new XxHash128Stream();
+    hasher.addString(VERSION_KEY);
+    hasher.addString("\0");
+    hasher.addString(pkg.resolveConfigHash());
+    const globsHash = await this._resolveInvalidationGlobsHash();
+    if (globsHash.length > 0) {
+      hasher.addString("\0globs:");
+      hasher.addBuffer(globsHash);
+    }
+    return hasher.digest();
+  }
+
+  /** Decodes payload from an open session into {@link FuseFileContents}. */
+  private _decodeSession(session: {
+    payloadValue0: number;
+    payloadValue1: number;
+    payloadValue2: number;
+    payloadData: readonly Buffer[];
+  }): FuseFileContents {
+    const flags = session.payloadValue2 | 0;
+    const payloadExternal = (flags & FLAG_PAYLOAD_EXTERNAL) !== 0;
+    const mapIsObject = (flags & FLAG_MAP_IS_OBJECT) !== 0;
+    const bundleSize = session.payloadValue0;
+    const moduleCount = session.payloadValue1;
+    const payloadData = session.payloadData;
+
+    let loadResult: LoadBundleResult | null = null;
+    if (!payloadExternal) {
+      const codeBuf = payloadData[0];
+      const mapBuf = payloadData[1];
+      const code = codeBuf?.length ? codeBuf.toString("utf8") : "";
+      let map: LoadBundleResult["map"] = null;
+      if (mapBuf?.length) {
+        const mapStr = mapBuf.toString("utf8");
+        map = mapIsObject ? JSON.parse(mapStr) : mapStr;
+      }
+      loadResult = { code, map };
+    }
+
+    const subpathsBuf = payloadData[2];
+    const subpaths: CacheSubpathEntry[] | null = subpathsBuf?.length
+      ? (JSON.parse(subpathsBuf.toString("utf8")) as CacheSubpathEntry[])
+      : null;
+
+    return { loadResult, subpaths, bundleSize, moduleCount, payloadExternal };
+  }
+
+  /** Encodes a freshly built bundle into write options for the session. */
+  private _encodeBundle(pkg: FusedPackage, br: NonNullable<FusedPackage["bundleResult"]>): {
+    payloadValue0: number;
+    payloadValue1: number;
+    payloadValue2: number;
+    payloadData: Buffer[];
+  } {
+    const payloadExternal = pkg.config.writeOutFiles ?? this.owner.options.writeOutFiles ?? false;
+
+    let flags = 0;
+    let codeBuf = Buffer.alloc(0);
+    let mapBuf = Buffer.alloc(0);
+    if (!payloadExternal && br.loadResult) {
+      const { code, map: rawMap } = br.loadResult;
+      codeBuf = Buffer.from(code, "utf8");
+      if (rawMap !== null && rawMap !== undefined) {
+        const mapIsObject = typeof rawMap !== "string";
+        if (mapIsObject) {
+          flags |= FLAG_MAP_IS_OBJECT;
+        }
+        mapBuf = Buffer.from(mapIsObject ? JSON.stringify(rawMap) : (rawMap as string), "utf8");
+      }
+    }
+    if (payloadExternal) {
+      flags |= FLAG_PAYLOAD_EXTERNAL;
+    }
+
+    let subpathsBuf = Buffer.alloc(0);
     const si = pkg.subpathInfo;
-    let subpathEntries: CacheSubpathEntry[] | null = null;
     if (si && si.subpaths.length > 0) {
       const subs = si.subpaths;
-      subpathEntries = [];
-      // First entry is always the main entry — stored without liveBindingExports.
+      const subpaths: CacheSubpathEntry[] = [];
       const main = subs[0];
-      subpathEntries.push({
+      subpaths.push({
         specifier: main.specifier,
         exportNames: main.exportNames,
         hasDefaultExport: main.hasDefaultExport,
       });
-      // Remaining entries are subpaths — include liveBindingExports.
       for (let i = 1, slen = subs.length; i < slen; ++i) {
         const s = subs[i];
-        subpathEntries.push({
+        subpaths.push({
           specifier: s.specifier,
           exportNames: s.exportNames,
           hasDefaultExport: s.hasDefaultExport,
           liveBindingExports: s.liveBindingExports,
         });
       }
+      subpathsBuf = Buffer.from(JSON.stringify(subpaths), "utf8");
     }
 
     return {
-      inputFiles: files,
-      subpaths: subpathEntries,
+      payloadValue0: br.bundleSize,
+      payloadValue1: br.moduleCount,
+      payloadValue2: flags,
+      payloadData: [codeBuf, mapBuf, subpathsBuf],
     };
   }
 
   /**
-   * Computes the MD5 config hash (hex string) stored in the `.fuse`
-   * binary header for fast cache-miss detection.
-   *
-   * The hash combines the version key (cache format + plugin + Vite
-   * versions), the package's config hash, and the
-   * {@link ViteFuseOptions.cacheInvalidationGlobs | cacheInvalidationGlobs}
-   * content hash, so any version upgrade, configuration change, or
-   * source-file edit produces a different hash — and the cached file
-   * is rejected before the metadata JSON is ever parsed.
+   * Gets or creates the long-lived {@link FileHashCache} for the given cache file.
    */
-  protected async computeCacheHash(pkg: FusedPackage): Promise<string> {
-    const hash = createHash("md5");
-    hash.update(VERSION_KEY);
-    hash.update("\0");
-    hash.update(pkg.resolveConfigHash());
-    let globsHash = this.resolveInvalidationGlobsHash();
-    if (typeof globsHash !== "string") {
-      globsHash = await globsHash;
+  private _getOrCreateCache(cacheFile: string, fingerprint: Buffer): FileHashCache {
+    let cache = this._caches.get(cacheFile);
+    if (!cache) {
+      cache = new FileHashCache({
+        cachePath: cacheFile,
+        files: [],
+        rootPath: this.owner.root,
+        fingerprint,
+      });
+      this._caches.set(cacheFile, cache);
+    } else {
+      cache.configure({ fingerprint });
     }
-    if (globsHash) {
-      hash.update("\0globs:");
-      hash.update(globsHash);
-    }
-    return hash.digest("hex");
+    return cache;
   }
 
   /**
-   * Lazily computes and caches the MD5 hex hash of all files matched by
-   * {@link ViteFuseOptions.cacheInvalidationGlobs | cacheInvalidationGlobs}.
-   *
-   * - Returns synchronously (via a resolved promise) when the hash has
-   *   already been computed.
-   * - Concurrent callers await the same in-flight promise (the shared
-   *   promise acts as a lock).
-   * - Errors inside `computeGlobContentHash` are silently ignored (returns `""`).
+   * Lazily computes and caches the xxHash3-128 digest of all files matched by
+   * {@link ViteFuseOptions.cacheInvalidationGlobs}.
+   * Concurrent callers share the same in-flight promise.
    */
-  private resolveInvalidationGlobsHash(): Promise<string> | string {
-    // Fast path: already resolved — no await needed.
+  private async _resolveInvalidationGlobsHash(): Promise<Buffer> {
     const cached = this._invalidationGlobsHash;
     if (cached !== null) {
       return cached;
     }
-    // In-flight computation — reuse existing promise.
     if (this._invalidationGlobsPromise) {
       return this._invalidationGlobsPromise;
     }
     const globs = this.owner.options.cacheInvalidationGlobs;
     if (!globs || globs.length === 0) {
-      this._invalidationGlobsHash = "";
-      return "";
+      this._invalidationGlobsHash = Buffer.alloc(0);
+      return this._invalidationGlobsHash;
     }
     const promise = computeGlobContentHash(this.owner.root, globs)
       .then((hash) => {
@@ -271,9 +332,10 @@ export class FuseCache {
         return hash;
       })
       .catch(() => {
-        this._invalidationGlobsHash = "";
+        const empty = Buffer.alloc(0);
+        this._invalidationGlobsHash = empty;
         this._invalidationGlobsPromise = null;
-        return "";
+        return empty;
       });
     this._invalidationGlobsPromise = promise;
     return promise;

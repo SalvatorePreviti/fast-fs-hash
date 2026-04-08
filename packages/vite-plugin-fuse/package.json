@@ -28,6 +28,9 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "dependencies": {
+    "fast-fs-hash": "0.0.0-rc3"
+  },
   "peerDependencies": {
     "vite": ">=5.0.0"
   },

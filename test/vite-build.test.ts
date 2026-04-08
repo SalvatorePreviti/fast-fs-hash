@@ -260,8 +260,7 @@ describe("Real Vite build lifecycle", () => {
 
   it("does not inherit host plugins into inner package build", async () => {
     // Ensure the inner Vite build for the package does NOT receive
-    // the host's plugins (like @vitejs/plugin-react). Only the
-    // explicitly configured internal plugins should run.
+    // the host's plugins. Only the explicitly configured internal plugins should run.
     const hookLog: string[] = [];
     const pb = testFuse({
       packages: [simplePkg()],

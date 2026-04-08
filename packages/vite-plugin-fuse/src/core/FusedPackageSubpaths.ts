@@ -9,7 +9,7 @@ import type { FusedPackage } from "./FusedPackage";
  *
  * Holds:
  * - {@link subpaths} — resolved subpath exports (including the main entry).
- * - {@link subpathMap} — lookup from import specifier → SubpathExportInfo.
+ * - {@link subpathMap} — lookup from import specifier -> SubpathExportInfo.
  * - {@link proxyCache} — in-memory cache of generated proxy module result objects.
  * - {@link subpathFilter} — optional filter limiting which subpaths are allowed.
  * - {@link plugin} — Rollup plugin that appends re-exports during builds.
@@ -31,7 +31,7 @@ export class FusedPackageSubpaths {
   public subpaths: SubpathExportInfo[] = [];
 
   /**
-   * Map from subpath import specifier → SubpathExportInfo.
+   * Map from subpath import specifier -> SubpathExportInfo.
    */
   public subpathMap: Map<string, SubpathExportInfo> = new Map();
 
@@ -139,7 +139,7 @@ export class FusedPackageSubpaths {
           const exports = loaded.exports;
           if (exports) {
             sub.liveBindingExports =
-              loaded.hasDefaultExport && !exports.includes("default") ? exports.concat("default") : exports.slice();
+              (loaded as { hasDefaultExport?: boolean }).hasDefaultExport && !exports.includes("default") ? exports.concat("default") : exports.slice();
           }
         },
         (err) => {
@@ -195,7 +195,7 @@ export class FusedPackageSubpaths {
           exportNames,
           // Some bundlers (e.g. rolldown) may not set hasDefaultExport correctly
           // even when 'default' is in the exports array. Derive from both sources.
-          hasDefaultExport: (info.hasDefaultExport ?? false) || exportNames.includes("default"),
+          hasDefaultExport: ((info as { hasDefaultExport?: boolean }).hasDefaultExport ?? false) || exportNames.includes("default"),
         };
       }
     } catch (err) {

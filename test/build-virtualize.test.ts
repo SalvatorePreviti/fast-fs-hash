@@ -25,7 +25,7 @@ describe("Virtualize mode — ESM entry", () => {
     plugin.init(TEST_ROOT);
 
     const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    expect(resolved).toBe("\0vite-fuse-bundle:simple-pkg");
+    expect(resolved).toBe("virtual:vite-fuse-bundle:simple-pkg");
 
     // Load the virtualized code — runs a full build, output is bundled.
     const result = assertDefined(await plugin.loadBundle(resolved));
@@ -52,7 +52,7 @@ describe("Virtualize mode — ESM entry", () => {
     // outFile is computed (needed by the build) but never written to disk.
     expect(pkg.outFile).toBeTruthy();
     expect(pkg.cacheFile).toBeNull();
-    // ESM entry → isCjsBundle is false.
+    // ESM entry -> isCjsBundle is false.
     expect(pkg.isCjsBundle).toBe(false);
   }, 10_000);
 
@@ -111,7 +111,7 @@ describe("Virtualize mode — CJS entry", () => {
     expect(pkg.isCjsBundle).toBe(true);
 
     const resolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
-    expect(resolved).toBe("\0vite-fuse-bundle:cjs-pkg-a");
+    expect(resolved).toBe("virtual:vite-fuse-bundle:cjs-pkg-a");
 
     const result = assertDefined(await plugin.loadBundle(resolved));
     expect(result.code).toContain("add");
@@ -170,7 +170,7 @@ describe("Virtualize mode — subpath resolution", () => {
 
     // Main import resolves to the subpath proxy virtual ID.
     const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    expect(resolved).toBe("\0vite-fuse:simple-pkg");
+    expect(resolved).toBe("virtual:vite-fuse:simple-pkg");
   }, 10_000);
 
   it("subpath imports in virtualize mode resolve to virtual proxy IDs", async () => {
@@ -189,11 +189,11 @@ describe("Virtualize mode — subpath resolution", () => {
 
     // Main entry resolves to the subpath proxy virtual ID.
     const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    expect(main).toBe("\0vite-fuse:simple-pkg");
+    expect(main).toBe("virtual:vite-fuse:simple-pkg");
 
     // Subpath import resolves to its virtual proxy ID (same as bundle mode).
     const utils = assertDefined(await plugin.resolveImport("simple-pkg/utils")) as string;
-    expect(utils).toBe("\0vite-fuse:simple-pkg/utils");
+    expect(utils).toBe("virtual:vite-fuse:simple-pkg/utils");
 
     // They should NOT be equal.
     expect(main).not.toBe(utils);

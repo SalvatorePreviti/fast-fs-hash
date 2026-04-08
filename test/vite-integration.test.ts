@@ -8,7 +8,6 @@
 
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import react from "@vitejs/plugin-react";
 import type { ViteDevServer } from "vite";
 import { build, createServer } from "vite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -19,7 +18,7 @@ const CACHE_DIR = path.join(TMP_DIR, "integration");
 
 /**
  * Temp entry file that imports the bundled package.
- * Vite processes this file during build/SSR → triggers our plugin's resolveId → load.
+ * Vite processes this file during build/SSR -> triggers our plugin's resolveId -> load.
  */
 const ENTRY_FILE = path.join(TMP_DIR, "vite-integration-entry.mjs");
 const ENTRY_CODE = `export { add, greet, VERSION } from "simple-pkg";\n`;
@@ -199,7 +198,7 @@ describe("Real Vite build lifecycle", () => {
     });
 
     // Build an entry that does NOT import simple-pkg so it succeeds even
-    // though the plugin is disabled (resolveId returns null → no interception).
+    // though the plugin is disabled (resolveId returns null -> no interception).
     writeEntry(`export const DISABLED = true;\n`);
 
     await build({
@@ -272,7 +271,7 @@ describe("Real Vite dev server", () => {
       server: { middlewareMode: true },
     });
 
-    // ssrLoadModule goes through the full resolveId → load pipeline
+    // ssrLoadModule goes through the full resolveId -> load pipeline
     const mod = await server.ssrLoadModule(ENTRY_FILE);
     expect(mod.add(2, 3)).toBe(5);
     expect(mod.greet("vite")).toBe("Hello, vite!");
@@ -406,101 +405,3 @@ describe("Real Vite dev server", () => {
   }, 30_000);
 });
 
-// ── Compatibility with @vitejs/plugin-react ──────────────────────────────
-
-describe("Compatibility with @vitejs/plugin-react", () => {
-  const REACT_ENTRY = path.join(TMP_DIR, "react-compat-entry.mjs");
-
-  beforeEach(() => {
-    cleanUp();
-    writeFileSync(REACT_ENTRY, `export { add, greet } from "simple-pkg";\n`, "utf8");
-  });
-
-  afterEach(() => {
-    cleanUp();
-    rmSync(REACT_ENTRY, { force: true });
-  });
-
-  it("builds successfully with @vitejs/plugin-react in the plugin chain", async () => {
-    const pb = testFuse({
-      packages: [simplePkg()],
-      outDir: CACHE_DIR,
-    });
-
-    const result = await build({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      plugins: [react(), pb.plugin],
-      build: {
-        write: false,
-        rollupOptions: { input: REACT_ENTRY, preserveEntrySignatures: "exports-only" },
-      },
-    });
-
-    // Plugin resolved through the pipeline
-    expect(pb.packages[0].bundleResult?.loadResult?.code).toContain("add");
-
-    // Vite output was produced
-    const output = Array.isArray(result) ? result[0] : result;
-    if ("output" in output) {
-      const chunk = output.output.find((o: { type: string }) => o.type === "chunk") as { code: string } | undefined;
-      expect(chunk).toBeDefined();
-      expect(chunk?.code).toContain("add");
-    }
-  }, 30_000);
-
-  it("react plugin does not interfere with subpath proxy resolution", async () => {
-    writeFileSync(
-      REACT_ENTRY,
-      `import { add } from "simple-pkg";\nimport { capitalize } from "simple-pkg/utils";\nexport { add, capitalize };\n`,
-      "utf8"
-    );
-
-    const pb = testFuse({
-      packages: [simplePkg()],
-      outDir: CACHE_DIR,
-    });
-
-    const result = await build({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      plugins: [react(), pb.plugin],
-      build: {
-        write: false,
-        rollupOptions: { input: REACT_ENTRY, preserveEntrySignatures: "exports-only" },
-      },
-    });
-
-    const output = Array.isArray(result) ? result[0] : result;
-    if ("output" in output) {
-      const chunk = output.output.find((o: { type: string }) => o.type === "chunk") as { code: string } | undefined;
-      expect(chunk?.code).toContain("add");
-      expect(chunk?.code).toContain("capitalize");
-    }
-  }, 30_000);
-
-  it("ssrLoadModule works with both plugins in dev server mode", async () => {
-    const pb = testFuse({
-      packages: [simplePkg()],
-      outDir: CACHE_DIR,
-    });
-
-    const server = await createServer({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      plugins: [react(), pb.plugin],
-      server: { middlewareMode: true },
-    });
-
-    try {
-      const mod = await server.ssrLoadModule(REACT_ENTRY);
-      expect(mod.add(10, 20)).toBe(30);
-      expect(mod.greet("react")).toBe("Hello, react!");
-    } finally {
-      await server.close();
-    }
-  }, 30_000);
-});

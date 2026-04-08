@@ -2,19 +2,21 @@
  * Stat-based hashing of files matched by glob patterns for cache invalidation.
  *
  * Resolves glob patterns, collects unique file paths, stats them in parallel
- * (mtime + size — no content reads), and returns a deterministic MD5 hex digest.
+ * (mtime + size — no content reads), and returns a deterministic 16-byte
+ * xxHash3-128 digest via {@link XxHash128Stream}.
  *
  * Using mtime+size instead of content hashing makes cache validation orders of
- * magnitude faster for large packages (hundreds of files).  The trade-off is
+ * magnitude faster for large packages (hundreds of files). The trade-off is
  * that an mtime change without a content change triggers a spurious cache miss,
  * which is acceptable because the rebuild is cheap compared to the I/O saved.
  *
  * @module
  */
 
-import { createHash } from "node:crypto";
-import { glob, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { glob } from "node:fs/promises";
 import path from "node:path";
+import { XxHash128Stream } from "fast-fs-hash";
 
 /**
  * A single invalidation-glob entry.
@@ -66,15 +68,15 @@ async function resolveGlobEntry(root: string, entry: InvalidationGlobEntry, file
  *    out entries rejected by `exclude`.
  * 2. Deduplicates and sorts matched file paths.
  * 3. Stats each file in parallel (mtime + size only — no content reads).
- * 4. Combines `path + mtime + size` in sorted order into a final MD5.
+ * 4. Combines `path + mtime + size` in sorted order into an xxHash3-128 digest.
  *
- * Returns the hex digest, or `""` when no patterns are provided,
- * no files match, or an error occurs (errors are silently ignored).
+ * Returns a 16-byte Buffer digest, or an empty Buffer when no patterns are
+ * provided, no files match, or an error occurs.
  */
-export async function computeGlobContentHash(root: string, entries: InvalidationGlobEntry[]): Promise<string> {
+export async function computeGlobContentHash(root: string, entries: InvalidationGlobEntry[]): Promise<Buffer> {
   try {
     if (entries.length === 0) {
-      return "";
+      return Buffer.alloc(0);
     }
 
     const fileSet = new Set<string>();
@@ -83,7 +85,7 @@ export async function computeGlobContentHash(root: string, entries: Invalidation
     }
 
     if (fileSet.size === 0) {
-      return "";
+      return Buffer.alloc(0);
     }
 
     const files = Array.from(fileSet).sort();
@@ -98,19 +100,19 @@ export async function computeGlobContentHash(root: string, entries: Invalidation
     }
     const stats = await Promise.all(statPromises);
 
-    const hash = createHash("md5");
+    const hasher = new XxHash128Stream();
     for (let i = 0, len = stats.length; i < len; ++i) {
       const st = stats[i];
       if (st) {
-        hash.update(files[i]);
-        hash.update("\0");
+        hasher.addString(files[i]);
+        hasher.addString("\0");
         // Encode mtime as integer ms and size — deterministic across runs.
-        hash.update(`${Math.round(st.mtimeMs)}:${st.size}`);
-        hash.update("\0");
+        hasher.addString(`${Math.round(st.mtimeMs)}:${st.size}`);
+        hasher.addString("\0");
       }
     }
-    return hash.digest("hex");
+    return hasher.digest();
   } catch {
-    return "";
+    return Buffer.alloc(0);
   }
 }

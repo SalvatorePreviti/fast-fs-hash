@@ -1,6 +1,6 @@
-import type { InlineConfig, ResolvedConfig, Rollup } from "vite";
-import type { InputOptions as RolldownInputOptions, OutputOptions as RolldownOutputOptions } from "rolldown";
 import type { BuildOptions as EsbuildBuildOptions } from "esbuild";
+import type { InputOptions as RolldownInputOptions, OutputOptions as RolldownOutputOptions } from "rolldown";
+import type { InlineConfig, ResolvedConfig, Rollup } from "vite";
 import type { FuseFilterPattern } from ".";
 import type { InvalidationGlobEntry } from "./utils/glob-hash";
 
@@ -41,7 +41,7 @@ export type FuseBundleFormat = "es" | "cjs" | "esm" | "commonjs";
  * Processing mode for a package entry.
  *
  * - `"bundle"` — all source files are bundled into a single output using Vite's
- *   build API.  Supports disk caching (`.fuse` files), output files (`.mjs`),
+ *   build API.  Supports disk caching (`.fsh` files), output files (`.mjs`),
  *   subpath exports, and watch mode.
  *
  * - `"virtualize"` — runs the same Vite build pipeline as bundle mode but
@@ -131,8 +131,7 @@ export interface FuseSharedOptions {
    *
    * - `"bundle"` — source files are bundled into a single output.
    * - `"virtualize"` — files are served from memory without bundling.
-   *   Bundle-only options ({@link viteOptions},
-   *   {@link cacheCompressionLevel}, {@link format}) are ignored.
+   *   Bundle-only options ({@link viteOptions}, {@link format}) are ignored.
    *
    * **Global ({@link ViteFuseOptions}):** default for all packages (default `"bundle"`).
    * **Per-package ({@link FusePackageConfig}):** overrides the global mode.
@@ -203,25 +202,6 @@ export interface FuseSharedOptions {
    * @default false
    */
   preservePaths?: boolean | undefined;
-
-  /**
-   * Gzip compression level for `.fuse` cache files.
-   *
-   * - `0` — no compression (fastest writes, largest files).
-   * - `1` — best speed (default). Good balance for local cache files
-   *   where write latency matters more than disk usage.
-   * - `9` — best compression (smallest files, slowest writes).
-   *
-   * Accepts any `zlib` compression level from `0` to `9`.
-   *
-   * **Global ({@link ViteFuseOptions}):** default for all packages.
-   * **Per-package ({@link FusePackageConfig}):** overrides the global level.
-   *
-   * **Mode:** bundle only — virtualized packages have no cache files.
-   *
-   * @default 1
-   */
-  cacheCompressionLevel?: number | undefined;
 
   /**
    * Vite build config applied to the fuse build.
@@ -362,11 +342,11 @@ export interface FuseSharedOptions {
 
   /**
    * Write the `.mjs` (and `.mjs.map`) module files to disk alongside the
-   * binary `.fuse` cache file.
+   * binary `.fsh` cache file.
    *
-   * When `false` (default), only the `.fuse` binary is written; the
+   * When `false` (default), only the `.fsh` binary is written; the
    * `.mjs` outFile path is virtual and served entirely through Vite's
-   * plugin hooks (`resolveId` → `load`). This is faster and produces
+   * plugin hooks (`resolveId` -> `load`). This is faster and produces
    * fewer disk writes.
    *
    * Enable this when external tooling, dynamic `import()`, or `require()`
@@ -461,7 +441,7 @@ export interface ViteFuseOptions extends FuseSharedOptions {
   outDir?: string | undefined;
 
   /**
-   * Custom directory for storing `.fuse` binary cache files.
+   * Custom directory for storing `.fsh` binary cache files.
    *
    * - **Absolute path** — used as-is.
    * - **Relative path** — resolved from `node_modules/.cache/` under the
@@ -479,7 +459,7 @@ export interface ViteFuseOptions extends FuseSharedOptions {
   /**
    * Glob patterns whose matched file contents are hashed into the cache key.
    *
-   * When any file matching these patterns changes, every cached `.fuse`
+   * When any file matching these patterns changes, every cached `.fsh`
    * bundle is automatically invalidated — no manual cache deletion required.
    *
    * Resolved lazily on first cache access. The matched files are sorted
@@ -614,7 +594,7 @@ export interface FusePackageConfig extends FuseSharedOptions {
 export interface SubpathExportInfo {
   /** The full import specifier (e.g., `"lodash-es/merge"`). */
   readonly specifier: string;
-  /** Pre-computed virtual module ID (`"\0vite-fuse:" + specifier`). Used by `resolveId()` to avoid per-import string allocation. */
+  /** Pre-computed virtual module ID (`"virtual:vite-fuse:" + specifier`). Used by `resolveId()` to avoid per-import string allocation. */
   readonly virtualId: string;
   /** Resolved absolute path to the subpath entry point. */
   readonly entryPoint: string;

@@ -136,7 +136,7 @@ function validateInternalRegex(regex: RegExp): void {
     throw new Error(
       `compileExternalRegexFromInternal: internal regex /${regex.source}/${regex.flags} has flags "${regex.flags}". ` +
         "RegExp flags cannot be safely merged into a single regex. " +
-        "Encode case-insensitivity or other modifiers in the pattern itself.",
+        "Encode case-insensitivity or other modifiers in the pattern itself."
     );
   }
 }
@@ -148,7 +148,7 @@ function validateInternalString(str: string): void {
     throw new Error(
       `compileExternalRegexFromInternal: internal "${str}" is not a bare specifier. ` +
         "Only package names are valid in internal — relative, absolute, and virtual " +
-        "paths are never external by default.",
+        "paths are never external by default."
     );
   }
 }
@@ -163,7 +163,7 @@ function validateInternalString(str: string): void {
 function collectInternal(
   pattern: FuseFilterPattern | null | undefined,
   strings: Set<string>,
-  regexSources: Set<string>,
+  regexSources: Set<string>
 ): void {
   if (pattern == null) return;
 
@@ -223,7 +223,7 @@ export function compileExternalRegexFromInternal(internal?: FuseFilterPattern | 
 
   collectInternal(internal, strings, regexSources);
 
-  // ── No internal patterns → all bare specifiers are external ──────
+  // ── No internal patterns -> all bare specifiers are external ──────
   //
   //   ^[^./\0]
   //
@@ -266,7 +266,7 @@ function validateExternalRegex(regex: RegExp): void {
   if (regex.flags.includes("g")) {
     throw new Error(
       `external regex /${regex.source}/${regex.flags} has the "g" flag. ` +
-        "The global flag makes .test() stateful and is not supported.",
+        "The global flag makes .test() stateful and is not supported."
     );
   }
 }
@@ -277,7 +277,7 @@ function externalStringToRegex(str: string, root: string | undefined): RegExp {
     if (!root) {
       throw new Error(
         `external "${str}" is a relative path but no root was provided. ` +
-          "Pass a root directory to resolve relative external paths.",
+          "Pass a root directory to resolve relative external paths."
       );
     }
     str = path.resolve(root, str);
@@ -291,10 +291,10 @@ function externalStringToRegex(str: string, root: string | undefined): RegExp {
  * Flattens a {@link FuseFilterPattern} into individual `RegExp` entries
  * and appends them to `out`, deduplicating by `source + flags`.
  *
- * - **string** → resolved against `root` if relative, then converted to
+ * - **string** -> resolved against `root` if relative, then converted to
  *   `^escaped(?:\/|$)` for subpath matching.
- * - **RegExp** → validated (no `g` flag) and pushed as-is.
- * - **array / record** → iterated recursively.
+ * - **RegExp** -> validated (no `g` flag) and pushed as-is.
+ * - **array / record** -> iterated recursively.
  *
  * @param pattern  The external filter pattern to flatten.
  * @param root     Project root for resolving relative paths.
@@ -305,7 +305,7 @@ export function flattenExternalPatterns(
   pattern: FuseFilterPattern,
   root: string | undefined,
   out: RegExp[],
-  seen?: Set<string>,
+  seen?: Set<string>
 ): void {
   seen ??= new Set();
 
