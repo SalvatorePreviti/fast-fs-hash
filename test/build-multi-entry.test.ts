@@ -1,7 +1,6 @@
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { eventTypes, FuseEvent } from "../packages/vite-plugin-fuse/src/index";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import {
   assertDefined,
@@ -135,50 +134,36 @@ describe("build-multi-entry", () => {
       expect(content).toContain("GREETING_TEXT");
     }, 30_000);
 
-    it("logs an error for conflicting exports across entries", async () => {
+    it("reports conflicting exports via onConflictingExport", async () => {
       // Create a scenario with conflicting exports:
       // math.mts exports { add, multiply }
       // index.mjs also exports "add" (re-exported from math.mts)
       const mathEntry = path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts");
       const indexEntry = path.join(SIMPLE_PKG_DIR, "src", "index.mjs");
 
-      type ConflictingExportEvent = InstanceType<typeof eventTypes.ConflictingExportEvent>;
-      const conflictMessages: ConflictingExportEvent[] = [];
+      type Call = { exportName: string; source1: string; source2: string };
+      const conflicts: Call[] = [];
+      const bundle = new FusedPackage({
+        name: "conflict-pkg",
+        subpaths: false,
+        entryPoint: [mathEntry, indexEntry],
+      });
       const plugin = createPlugin({
         outDir: CACHE_DIR,
-        bundles: [
-          new FusedPackage({
-            name: "conflict-pkg",
-            subpaths: false,
-            entryPoint: [mathEntry, indexEntry],
-          }),
-        ],
+        bundles: [bundle],
       });
-
-      // Override logger.log to capture and suppress conflict messages
-      const origLog = plugin.logger.log.bind(plugin.logger);
-      plugin.logger.logLevel = "error";
-      plugin.logger.log = (msg: FuseEvent) => {
-        if (msg.key === "conflicting-export") {
-          conflictMessages.push(msg as unknown as ConflictingExportEvent);
-          return; // suppress stderr output
-        }
-        origLog(msg);
-      };
+      vi.spyOn(bundle, "onConflictingExport").mockImplementation((exportName, source1, source2) => {
+        conflicts.push({ exportName, source1, source2 });
+      });
       plugin.init(TEST_ROOT);
 
       await plugin.resolveImport("conflict-pkg");
 
-      // Should have logged errors about conflicting "add" and "multiply"
-      expect(conflictMessages.some((m) => m.exportName === "add")).toBe(true);
-      expect(conflictMessages.some((m) => m.exportName === "multiply")).toBe(true);
-      // Verify structured event fields
-      const addConflict = conflictMessages.find((m) => m.exportName === "add");
-      expect(addConflict).toBeDefined();
-      expect(addConflict?.packageName).toBe("conflict-pkg");
-      expect(addConflict?.level).toBe("error");
-      expect(addConflict?.source1).toContain("math.mts");
-      expect(addConflict?.source2).toContain("index.mjs");
+      expect(conflicts.some((c) => c.exportName === "add")).toBe(true);
+      expect(conflicts.some((c) => c.exportName === "multiply")).toBe(true);
+      const addConflict = assertDefined(conflicts.find((c) => c.exportName === "add"));
+      expect(addConflict.source1).toContain("math.mts");
+      expect(addConflict.source2).toContain("index.mjs");
     }, 30_000);
 
     it("works with subpaths: true on multi-entry packages", async () => {

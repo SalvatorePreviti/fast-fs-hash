@@ -4,15 +4,12 @@ import path from "node:path";
 import process from "node:process";
 import type { Plugin, ResolvedConfig, Rollup, ViteDevServer } from "vite";
 import { FuseCache } from "../cache/FuseCache";
-import type { FuseEvent } from "../events";
-import { eventTypes } from "../events";
 import { matchFusedPackage, stripImportSuffix } from "../resolve/package-resolver";
 import type { FuseLoadOptions, FuseResolveOptions, LoadBundleResult, ViteFuseOptions } from "../types";
 import { detectCI, shouldClearCache } from "../utils/env";
 import { resolveDirectory } from "../utils/fs-utils";
 import { VIRTUAL_PREFIX } from "../utils/utils";
 import type { FusedPackage } from "./FusedPackage";
-import { FuseLogHandler } from "./FuseLogHandler";
 
 /**
  * Fuses specified packages into single bundle files.
@@ -67,8 +64,13 @@ export class ViteFuse {
   /** Whether the plugin is disabled (pass-through mode). */
   public readonly disabled: boolean;
 
-  /** Logger instance. */
-  public readonly logger: FuseLogHandler;
+  /**
+   * When `true`, every default logging method on this instance is a
+   * no-op. Override individual methods (e.g. {@link onCacheCleared},
+   * {@link onDuplicateSpecifier}) in a subclass to customise behaviour;
+   * flip this flag to silence the default console output (used by tests).
+   */
+  public silent: boolean;
 
   /** Resolved package list. Populated by {@link init}. */
   public readonly packages: FusedPackage[] = [];
@@ -92,7 +94,7 @@ export class ViteFuse {
   public constructor(options: ViteFuseOptions) {
     this.options = options;
     this.disabled = options.disabled ?? false;
-    this.logger = this.createLogger();
+    this.silent = options.silent ?? false;
     this.plugin = this.createVitePlugin();
   }
 
@@ -111,22 +113,27 @@ export class ViteFuse {
   /** Called when a package build fails. */
   public onBuildError?(pkg: FusedPackage, error: Error): void | Promise<void>;
 
-  /**
-   * Called for every event emitted by the plugin, including those
-   * routed through a {@link FusedPackage}'s {@link FusedPackage.emit emit}.
-   */
-  public onEvent?(event: FuseEvent): void;
+  // ── Overridable logging hooks ────────────────────────────────────────
+
+  /** Called when the disk cache is cleared. */
+  public onCacheCleared(cacheDir: string): void {
+    if (this.silent) {
+      return;
+    }
+    console.log(`[fuse] Cache cleared: ${cacheDir}`);
+  }
+
+  /** Called when multiple packages claim the same import specifier. */
+  public onDuplicateSpecifier(specifier: string): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(
+      `[fuse] Duplicate specifier "${specifier}" — each must map to exactly one package. Skipping.`
+    );
+  }
 
   // ── Getters ──────────────────────────────────────────────────────────
-
-  /**
-   * Whether debug-level events should be emitted.
-   * `true` when the logger is at `"debug"` level or an {@link onEvent} handler
-   * is registered; callers check this before constructing debug event objects.
-   */
-  public get debugEnabled(): boolean {
-    return this.logger.debugEnabled || this.onEvent !== undefined;
-  }
 
   /** Whether the current environment is a CI environment. */
   public get CI(): boolean {
@@ -209,20 +216,6 @@ export class ViteFuse {
   }
 
   /**
-   * Emits an owner-level event (not associated with a specific package).
-   *
-   * Events that carry a `pkg` reference must be emitted via
-   * {@link FusedPackage.emit} instead — TypeScript enforces this by
-   * requiring `pkg` to be absent here.
-   */
-  public emit(event: FuseEvent & { readonly pkg?: undefined }): void {
-    if (event.level) {
-      this.logger.log(event);
-    }
-    this.onEvent?.(event);
-  }
-
-  /**
    * Initialises the plugin: attaches all pre-constructed bundles and starts any prebuilds.
    *
    * Accepts an optional Vite `ResolvedConfig` (when running inside Vite) or a string
@@ -254,8 +247,6 @@ export class ViteFuse {
       if (testCfg?.clearCache === true || shouldClearCache()) {
         this.clearCache(root);
       }
-
-      this.logger.attachViteConfig(cfg);
     } else {
       root = rootOrConfig ?? process.cwd();
       if (shouldClearCache()) {
@@ -324,17 +315,9 @@ export class ViteFuse {
 
     const resolved = pkg.resolveId(source, clean);
     if (pkg.built) {
-      if (this.debugEnabled || pkg.onEvent) {
-        pkg.emit(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
-      }
       return resolved;
     }
-    return pkg.ensureBuilt().then(() => {
-      if (this.debugEnabled || pkg.onEvent) {
-        pkg.emit(new eventTypes.DebugResolveEvent(this, pkg, source, resolved));
-      }
-      return resolved;
-    });
+    return pkg.ensureBuilt().then(() => resolved);
   }
 
   /**
@@ -360,9 +343,6 @@ export class ViteFuse {
     // Must check _moduleIdMap before VIRTUAL_PREFIX: BUNDLE_VIRTUAL_PREFIX starts with VIRTUAL_PREFIX.
     const pkg = this._moduleIdMap.get(id);
     if (pkg) {
-      if (this.debugEnabled || pkg.onEvent) {
-        pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
-      }
       // When writeOutFiles is enabled, return null to let Vite read from disk.
       if (pkg.options.writeOutFiles) {
         return null;
@@ -379,9 +359,6 @@ export class ViteFuse {
       const proxyPkg = this.getFusedPackage(specifier);
       if (!proxyPkg) {
         return null;
-      }
-      if (this.debugEnabled || proxyPkg.onEvent) {
-        proxyPkg.emit(new eventTypes.DebugLoadEvent(this, proxyPkg, id, "proxy"));
       }
       return proxyPkg.loadSubpathProxy(specifier);
     }
@@ -486,7 +463,7 @@ export class ViteFuse {
         rmSync(cacheDir, { recursive: true, force: true });
       } catch {}
     }
-    this.emit(new eventTypes.CacheClearedEvent(this, outDir));
+    this.onCacheCleared(outDir);
   }
 
   /**
@@ -531,21 +508,12 @@ export class ViteFuse {
       for (let j = 0, slen = specifiers.length; j < slen; ++j) {
         const specifier = specifiers[j];
         if (specifierMap.has(specifier)) {
-          this.emit(new eventTypes.DuplicateSpecifierEvent(this, specifier));
+          this.onDuplicateSpecifier(specifier);
         } else {
           specifierMap.set(specifier, pkg);
         }
       }
     }
-  }
-
-  /**
-   * Creates the logger instance used by this plugin.
-   * Called once from the constructor.
-   * Override to supply a custom {@link FuseLogHandler} subclass.
-   */
-  protected createLogger(): FuseLogHandler {
-    return new FuseLogHandler();
   }
 
   /**

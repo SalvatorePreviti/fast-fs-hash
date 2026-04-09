@@ -3,7 +3,6 @@ import { version as VITE_VERSION } from "vite";
 import { version as PACKAGE_VERSION } from "../../package.json";
 import type { FusedPackage } from "../core/FusedPackage";
 import type { ViteFuse } from "../core/ViteFuse";
-import { eventTypes } from "../events";
 import type { LoadBundleResult } from "../types";
 import { collectConfigFiles } from "../utils/fs-utils";
 import { computeGlobContentHash } from "../utils/glob-hash";
@@ -111,7 +110,7 @@ export class FuseCache {
     try {
       session = await cache.open();
     } catch (openErr) {
-      pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cacheFile, openErr));
+      pkg.onCacheWriteFailed(cacheFile, openErr);
       return null;
     }
 
@@ -163,7 +162,7 @@ export class FuseCache {
         await session.write(writeOpts);
       } catch (writeErr) {
         session.close();
-        pkg.emit(new eventTypes.CacheWriteFailedEvent(pkg.owner, pkg, cacheFile, writeErr));
+        pkg.onCacheWriteFailed(cacheFile, writeErr);
         return null;
       }
 

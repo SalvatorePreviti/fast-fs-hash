@@ -72,7 +72,7 @@ export async function resolveViteConfig(
   return resolveConfig({ root, configFile: false, logLevel: "silent", ...overrides }, command);
 }
 
-/** Creates a ViteFuse instance pre-configured for tests (silent logger, CI=false). */
+/** Creates a ViteFuse instance pre-configured for tests (silent by default, CI=false). */
 export function createPlugin(opts: ViteFuseOptions): ViteFuse {
   // Auto-derive cacheInvalidationGlobs from absolute entry points when not explicitly set.
   if (!opts.cacheInvalidationGlobs && opts.bundles) {
@@ -91,8 +91,11 @@ export function createPlugin(opts: ViteFuseOptions): ViteFuse {
     }
   }
 
-  const instance = new ViteFuse(opts);
-  instance.logger.logLevel = "silent";
+  const instance = new ViteFuse({ silent: true, ...opts });
+  // Silence every bundle's default logging too.
+  for (const b of instance.options.bundles ?? []) {
+    b.silent = true;
+  }
   instance.CI = false;
   return instance;
 }

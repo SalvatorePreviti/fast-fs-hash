@@ -24,24 +24,15 @@ describe("Construction and lifecycle", () => {
     expect(() => p.dispose()).not.toThrow();
   });
 
-  it("logger defaults to silent in tests and supports log level control", () => {
+  it("defaults to silent in tests and silent can be toggled", () => {
     const p = createPlugin({ bundles: [pkg("a")] });
-    expect(p.logger.logLevel).toBe("silent");
-    expect(p.logger.silent).toBe(true);
+    expect(p.silent).toBe(true);
 
-    p.logger.logLevel = "info";
-    expect(p.logger.infoEnabled).toBe(true);
-    expect(p.logger.warnEnabled).toBe(true);
-    expect(p.logger.errorEnabled).toBe(true);
-    expect(p.logger.silent).toBe(false);
+    p.silent = false;
+    expect(p.silent).toBe(false);
 
-    p.logger.logLevel = "warn";
-    expect(p.logger.infoEnabled).toBe(false);
-    expect(p.logger.warnEnabled).toBe(true);
-
-    p.logger.logLevel = "error";
-    expect(p.logger.errorEnabled).toBe(true);
-    expect(p.logger.warnEnabled).toBe(false);
+    p.silent = true;
+    expect(p.silent).toBe(true);
 
     p.init(TEST_ROOT);
     expect(p.plugin.name).toBe("vite-fuse");

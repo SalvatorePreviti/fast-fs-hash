@@ -13,20 +13,20 @@ import path from "node:path";
 import type { Rollup } from "vite";
 import type { CacheSubpathExportEntry } from "../cache/cache-helpers";
 import type { FuseFileContents } from "../cache/FuseCache";
-import type { FusePackageEvent } from "../events";
-import { eventTypes } from "../events";
 import { resolvePackageEntry } from "../resolve/package-resolver";
 import type { NearestPackageJson } from "../resolve/subpath-exports";
 import { generateSubpathProxyCode, readNearestPackageJson } from "../resolve/subpath-exports";
 import { resolveSubpathsCore } from "../resolve/subpath-resolution";
 import type { FusedBundleData, FusedPackageOptions, FusePackageInfo, LoadBundleResult } from "../types";
+import { formatBytes } from "../utils/format";
 import { collectWatchedFiles } from "../utils/fs-utils";
-import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
-import { buildIntrinsicsBanner, isCjsEntry, mergeIntrinsicsDefine, processChunks } from "./build-helpers";
+import { BUNDLE_VIRTUAL_PREFIX, errorMessage } from "../utils/utils";
+import { isCjsEntry, processChunks } from "./build-helpers";
 import { computeConfigHash } from "./config-hash";
 import type { FuseFilterPattern } from "./externals";
 import { compileExternalRegexFromInternal, flattenExternalPatterns } from "./externals";
 import type { FusedPackageSubpaths } from "./FusedPackageSubpaths";
+import { buildIntrinsicsBanner, buildIntrinsicsRuntime, INTRINSICS_DEFINE, INTRINSICS_RUNTIME_ID } from "./intrinsics";
 import type { ViteFuse } from "./ViteFuse";
 
 /** Pre-resolved void promise shared across hot paths to avoid allocating new ones. @internal */
@@ -83,41 +83,73 @@ async function getRolldown(): Promise<typeof import("rolldown")> {
  * column 0 of the original line 1, and so the minifier's sourcemap
  * chain stays correct end-to-end.
  */
-function buildIntrinsicsPlugin(rd: typeof import("rolldown")): Rollup.Plugin {
+function buildIntrinsicsPlugin(
+  rd: typeof import("rolldown"),
+  platform: "node" | "browser",
+  isCjsOutput: boolean
+): Rollup.Plugin {
   const MagicString = rd.RolldownMagicString;
+  // The runtime virtual module is emitted once per bundle, so it must
+  // match the bundle's output format: ESM output gets an ESM runtime
+  // (with `import` and host-meta forwarding via `import.meta`), CJS
+  // output gets a CJS runtime (with `require` and plain-object instances
+  // because CJS has no `import.meta` analogue).
+  const runtimeSource = buildIntrinsicsRuntime({ isCjsOutput, platform });
   return {
     name: "vf-intrinsics",
-    // Only fire for on-disk files: skip null-byte (`\0`) and virtual ids.
-    load: {
-      filter: { id: { exclude: [/^\0/, /^virtual:/] } },
-      async handler(id: string) {
-        let code: string;
-        try {
-          code = await fs.promises.readFile(id, "utf8");
-        } catch {
-          return null;
-        }
-        const banner = buildIntrinsicsBanner(code, id);
-        if (banner === null) {
-          return null;
-        }
-        const ms = new MagicString(code);
-        ms.prepend(banner);
-        const rawMap = ms.generateMap({ source: id, includeContent: true, hires: true });
-        // Convert to a plain object — rolldown's returned map uses getter-only
-        // accessors that later mutation steps (minifier chain) cannot assign to.
-        return {
-          code: ms.toString(),
-          map: {
-            version: rawMap.version,
-            file: rawMap.file,
-            sources: [...rawMap.sources],
-            sourcesContent: rawMap.sourcesContent ? [...rawMap.sourcesContent] : undefined,
-            names: [...rawMap.names],
-            mappings: rawMap.mappings,
-          } as Rollup.SourceMapInput,
-        };
-      },
+    // The per-file banner imports from the runtime's virtual id —
+    // intercept it so the runtime source is emitted once per bundle
+    // (Rolldown dedupes the single import across every file that uses it).
+    resolveId(id: string) {
+      if (id === INTRINSICS_RUNTIME_ID) {
+        return id;
+      }
+      return null;
+    },
+    async load(id: string) {
+      // 1. Serve the runtime virtual module.
+      if (id === INTRINSICS_RUNTIME_ID) {
+        return { code: runtimeSource, map: null };
+      }
+      // 2. Skip every other virtual / null-byte id — they are owned by
+      //    other plugins and must not be read from disk.
+      if (id.startsWith("virtual:") || id.charCodeAt(0) === 0) {
+        return null;
+      }
+      // 3. On-disk file: read it and prepend the banner when it
+      //    references any path intrinsic.
+      let code: string;
+      try {
+        code = await fs.promises.readFile(id, "utf8");
+      } catch {
+        return null;
+      }
+      // Decide banner flavor: .cjs/.cts are always CJS, .mjs/.mts are
+      // always ESM, and ambiguous .js/.ts inherit the enclosing package's
+      // module type. This avoids a per-file package.json walk on every
+      // transform, at the cost of being wrong in the (rare) case of a
+      // nested package with a different type.
+      const isCjs = isCjsEntry(id, isCjsOutput ? "commonjs" : "module");
+      const banner = buildIntrinsicsBanner(code, id, isCjs);
+      if (banner === null) {
+        return null;
+      }
+      const ms = new MagicString(code);
+      ms.prepend(banner);
+      const rawMap = ms.generateMap({ source: id, includeContent: true, hires: true });
+      // Convert to a plain object — rolldown's returned map uses getter-only
+      // accessors that later mutation steps (minifier chain) cannot assign to.
+      return {
+        code: ms.toString(),
+        map: {
+          version: rawMap.version,
+          file: rawMap.file,
+          sources: [...rawMap.sources],
+          sourcesContent: rawMap.sourcesContent ? [...rawMap.sourcesContent] : undefined,
+          names: [...rawMap.names],
+          mappings: rawMap.mappings,
+        } as Rollup.SourceMapInput,
+      };
     },
   } as Rollup.Plugin;
 }
@@ -146,7 +178,7 @@ function buildConflictingExportsPlugin(pkg: FusedPackage): Rollup.Plugin {
           }
           const existing = exportSources.get(exp);
           if (existing !== undefined) {
-            pkg.emit(new eventTypes.ConflictingExportEvent(pkg.owner, pkg, exp, existing, entry));
+            pkg.onConflictingExport(exp, existing, entry);
           } else {
             exportSources.set(exp, entry);
           }
@@ -336,8 +368,13 @@ export class FusedPackage implements FusePackageInfo {
   /** Resolved subpath export state (subpath list, specifier map, proxy cache, bundling plugin). */
   public subpathInfo: FusedPackageSubpaths | null = null;
 
-  /** Called for every event emitted by this bundle. */
-  public onEvent?: ((event: FusePackageEvent) => void) | undefined;
+  /**
+   * When `true`, every default logging method on this package is a no-op.
+   * Override individual methods (e.g. {@link onBundleLoaded},
+   * {@link onBuildFailed}) in a subclass to customise behaviour; flip this
+   * flag to silence the default console output (used by tests).
+   */
+  public silent: boolean;
 
   public constructor(options: FusedPackageOptions) {
     this.options = options;
@@ -352,7 +389,7 @@ export class FusedPackage implements FusePackageInfo {
     }
     // Aliases are per-bundle only — no global aliases anywhere.
     this.specifiers = options.aliases?.length ? [...options.aliases] : [options.name];
-    this.onEvent = options.onEvent;
+    this.silent = options.silent ?? false;
   }
 
   /**
@@ -411,22 +448,128 @@ export class FusedPackage implements FusePackageInfo {
     return list;
   }
 
-  /**
-   * Emits a package event through the per-package handler,
-   * then propagates to the owner's event pipeline (logger + onEvent).
-   *
-   * Safe to call even when `owner` is null — per-bundle handlers still
-   * run. The logger path is skipped until the bundle has been attached.
-   */
-  public emit(event: FusePackageEvent): void {
-    this.onEvent?.(event);
-    const owner = this.owner;
-    if (owner) {
-      if (event.level) {
-        owner.logger.log(event);
-      }
-      owner.onEvent?.(event);
+  // ── Overridable logging hooks ────────────────────────────────────────
+  // Each method has a default implementation that writes to the console
+  // prefixed with `[fuse]`. Subclasses override to customise behaviour;
+  // set `silent = true` to suppress every default method at once.
+
+  /** Called after a one-shot or watch build succeeds. */
+  public onBundleLoaded(
+    fromCache: boolean,
+    buildTimeMs: number,
+    moduleCount: number,
+    bundleSize: number,
+    watching: boolean
+  ): void {
+    if (this.silent) {
+      return;
     }
+    const verb = fromCache ? "Loaded" : "Built";
+    const timing = fromCache ? "from cache" : `in ${buildTimeMs.toFixed(0)}ms`;
+    const suffix = watching ? " (watching)" : "";
+    console.log(`[fuse] ${verb} ${this.name} ${timing} — ${moduleCount} modules, ${formatBytes(bundleSize)}${suffix}`);
+  }
+
+  /** Called when the rolldown build throws. */
+  public onBuildFailed(error: Error): void {
+    if (this.silent) {
+      return;
+    }
+    console.error(`[fuse] Build failed for ${this.name}: ${error.message}`);
+  }
+
+  /** Called when the entry point cannot be resolved. */
+  public onResolveFailed(): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(`[fuse] Could not resolve "${this.name}". Provide an explicit "entryPoint". Skipping.`);
+  }
+
+  /** Called once an incremental watch rebuild completes successfully. */
+  public onWatchRebuild(): void {
+    if (this.silent) {
+      return;
+    }
+    console.log(`[fuse] Rebuilt ${this.name}`);
+  }
+
+  /** Called when an incremental watch rebuild fails. */
+  public onWatchRebuildFailed(error: Error): void {
+    if (this.silent) {
+      return;
+    }
+    console.error(`[fuse] Watch rebuild failed for ${this.name}: ${error.message}`);
+  }
+
+  /** Called when subpath discovery fails for this package. */
+  public onSubpathDiscoveryFailed(error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(
+      `[fuse] Subpath export discovery failed for ${this.name}: ${errorMessage(error)}. Subpath bundling disabled for this package.`
+    );
+  }
+
+  /** Called when a subpath module's exports cannot be preloaded during the build. */
+  public onSubpathPreloadFailed(specifier: string, error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(
+      `[fuse] Failed to preload exports for subpath ${specifier}: ${errorMessage(error)}. Using namespace destructuring fallback.`
+    );
+  }
+
+  /** Called when export metadata cannot be collected for a module. */
+  public onExportMetadataFailed(moduleId: string, error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(`[fuse] Failed to collect export metadata for module ${moduleId}: ${errorMessage(error)}`);
+  }
+
+  /** Called when a `package.json` `exports` field entry cannot be parsed. */
+  public onExportsFieldParseFailed(entryKey: string, error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(`[fuse] Failed to parse exports field entry "${entryKey}" for ${this.name}: ${errorMessage(error)}`);
+  }
+
+  /** Called when multiple entry points export the same name. */
+  public onConflictingExport(exportName: string, source1: string, source2: string): void {
+    if (this.silent) {
+      return;
+    }
+    console.error(
+      `[fuse] Conflicting export "${exportName}" in ${this.name}: defined in both "${source1}" and "${source2}". The first definition wins.`
+    );
+  }
+
+  /** Called when cache metadata cannot be written. */
+  public onCacheWriteFailed(filePath: string, error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(`[fuse] Failed to write cache metadata for ${this.name} to ${filePath}: ${errorMessage(error)}`);
+  }
+
+  /** Called when cached subpath metadata cannot be loaded. */
+  public onCacheLoadFailed(error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(`[fuse] Failed to load cached subpath metadata for ${this.name}: ${errorMessage(error)}`);
+  }
+
+  /** Called when a user-provided callback (`onBuildError`) throws. */
+  public onCallbackError(callbackName: string, error: unknown): void {
+    if (this.silent) {
+      return;
+    }
+    console.warn(`[fuse] ${callbackName} callback threw for ${this.name}: ${errorMessage(error)}`);
   }
 
   /**
@@ -446,8 +589,7 @@ export class FusedPackage implements FusePackageInfo {
     if (!opts.entryPoint) {
       const resolved = resolvePackageEntry(root, req, opts.name);
       if (!resolved) {
-        // No attached owner yet — surface through the per-bundle handler only.
-        this.onEvent?.(new eventTypes.ResolveFailedEvent(null, this));
+        this.onResolveFailed();
         return false;
       }
       this.entryPoint = resolved;
@@ -461,7 +603,7 @@ export class FusedPackage implements FusePackageInfo {
         } else {
           const resolved = resolvePackageEntry(root, req, ep);
           if (!resolved) {
-            this.onEvent?.(new eventTypes.ResolveFailedEvent(null, this));
+            this.onResolveFailed();
             return false;
           }
           entries.push(resolved);
@@ -539,7 +681,7 @@ export class FusedPackage implements FusePackageInfo {
     try {
       resolveSubpathsCore(this, getNearestPkg());
     } catch (err) {
-      this.emit(new eventTypes.SubpathDiscoveryFailedEvent(owner, this, err));
+      this.onSubpathDiscoveryFailed(err);
       this.subpathInfo = null;
     }
   }
@@ -717,7 +859,7 @@ export class FusedPackage implements FusePackageInfo {
         async (err) => {
           this.markBuildFailed();
           const error = err instanceof Error ? err : new Error(String(err));
-          this.emit(new eventTypes.BuildFailedEvent(owner, this, error));
+          this.onBuildFailed(error);
           if (owner) {
             try {
               const cb = owner.onBuildError;
@@ -725,7 +867,7 @@ export class FusedPackage implements FusePackageInfo {
                 await cb.call(owner, this, error);
               }
             } catch (callbackErr) {
-              this.emit(new eventTypes.CallbackErrorEvent(owner, this, "onBuildError", callbackErr));
+              this.onCallbackError("onBuildError", callbackErr);
             }
           }
           throw err;
@@ -759,7 +901,7 @@ export class FusedPackage implements FusePackageInfo {
       if (result) {
         // Cache hit: restore bundle and subpath metadata from cached payload.
         this.applyCacheResult(result);
-        this.emit(new eventTypes.BundleLoadedEvent(owner, this, true, 0, result.moduleCount, result.bundleSize));
+        this.onBundleLoaded(true, 0, result.moduleCount, result.bundleSize, false);
       }
       return;
     }
@@ -784,21 +926,12 @@ export class FusedPackage implements FusePackageInfo {
     const inputFiles = await this.buildBundle(useWatch);
     this.buildTime = performance.now() - t0;
 
-    // Watch mode emits its own BundleLoadedEvent (with isWatch=true) from
-    // inside buildBundle(). For one-shot builds we emit here, once
+    // Watch mode notifies its own onBundleLoaded (with watching=true) from
+    // inside buildBundle(). For one-shot builds we notify here, once
     // bundleResult is populated.
     if (!useWatch) {
       const br = this.bundleResult;
-      this.emit(
-        new eventTypes.BundleLoadedEvent(
-          owner,
-          this,
-          false,
-          this.buildTime,
-          br?.moduleCount ?? 0,
-          br?.bundleSize ?? 0
-        )
-      );
+      this.onBundleLoaded(false, this.buildTime, br?.moduleCount ?? 0, br?.bundleSize ?? 0, false);
     }
 
     if (owner.onBuildEnd) {
@@ -885,20 +1018,10 @@ export class FusedPackage implements FusePackageInfo {
 
     this.setupWatcher(watcher as unknown as Rollup.RollupWatcher);
 
-    // Emit the initial watch-mode BundleLoadedEvent here — the base class
-    // skips one-shot emission when useWatch is true.
+    // Fire the initial watch-mode bundle-loaded notification here — the
+    // base class skips the one-shot notification when useWatch is true.
     const br = this.bundleResult;
-    this.emit(
-      new eventTypes.BundleLoadedEvent(
-        owner,
-        this,
-        false,
-        this.buildTime,
-        br?.moduleCount ?? 0,
-        br?.bundleSize ?? 0,
-        true
-      )
-    );
+    this.onBundleLoaded(false, this.buildTime, br?.moduleCount ?? 0, br?.bundleSize ?? 0, true);
 
     return capturedInputFiles.value;
   }
@@ -925,7 +1048,7 @@ export class FusedPackage implements FusePackageInfo {
     }
 
     if (this.preservePaths) {
-      plugins.push(buildIntrinsicsPlugin(rd));
+      plugins.push(buildIntrinsicsPlugin(rd, opts.platform === "browser" ? "browser" : "node", this.isCjsBundle));
     }
 
     const si = this.subpathInfo;
@@ -952,9 +1075,10 @@ export class FusedPackage implements FusePackageInfo {
 
     // When preservePaths is active, fold the intrinsics placeholder map
     // into the user-supplied define so each reference to __dirname etc.
-    // is AST-rewritten to a per-module placeholder identifier declared by
-    // the intrinsics banner above.
-    const define = this.preservePaths ? mergeIntrinsicsDefine(opts.define) : opts.define;
+    // is AST-rewritten to a per-file `__vf_meta.*` access declared by the
+    // intrinsics banner. User entries win — they may override an
+    // intrinsic as an escape hatch.
+    const define = this.preservePaths ? { ...INTRINSICS_DEFINE, ...opts.define } : opts.define;
 
     // Per-bundle external list.
     const external: (string | RegExp)[] = [...this.externalList];
@@ -1048,10 +1172,7 @@ export class FusedPackage implements FusePackageInfo {
         }
       }
     } catch (err) {
-      const owner = this.owner;
-      if (owner) {
-        this.emit(new eventTypes.CacheLoadFailedEvent(owner, this, err));
-      }
+      this.onCacheLoadFailed(err);
     }
   }
 
@@ -1096,9 +1217,9 @@ export class FusedPackage implements FusePackageInfo {
       if (srv) {
         this.registerWatchers(srv);
       }
-      this.emit(new eventTypes.WatchRebuildEvent(owner, this));
+      this.onWatchRebuild();
     } else if (event.code === "ERROR" && event.error) {
-      this.emit(new eventTypes.WatchRebuildFailedEvent(owner, this, event.error));
+      this.onWatchRebuildFailed(event.error);
     }
   }
 

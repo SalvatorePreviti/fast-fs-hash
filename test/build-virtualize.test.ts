@@ -1,6 +1,5 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import type { FuseEvent } from "../packages/vite-plugin-fuse/src/events";
+import { describe, expect, it, vi } from "vitest";
 import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import {
   assertDefined,
@@ -265,49 +264,37 @@ describe("build-virtualize", () => {
     }, 30_000);
   });
 
-  describe("Virtualize mode — events", () => {
-    it("emits BundleLoadedEvent with correct metadata", async () => {
-      const events: FuseEvent[] = [];
-      const plugin = createPlugin({
-        bundles: [
-          new FusedPackage({
-            name: "simple-pkg",
-            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-            subpaths: false,
-            mode: "virtualize",
-          }),
-        ],
+  describe("Virtualize mode — onBundleLoaded", () => {
+    it("calls onBundleLoaded with correct metadata", async () => {
+      type Call = { fromCache: boolean; buildTimeMs: number; moduleCount: number; bundleSize: number; watching: boolean };
+      const calls: Call[] = [];
+      const bundle = new FusedPackage({
+        name: "simple-pkg",
+        entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+        subpaths: false,
+        mode: "virtualize",
       });
+      const plugin = createPlugin({
+        bundles: [bundle],
+      });
+      bundle.silent = false;
+      vi.spyOn(bundle, "onBundleLoaded").mockImplementation(
+        (fromCache, buildTimeMs, moduleCount, bundleSize, watching) => {
+          calls.push({ fromCache, buildTimeMs, moduleCount, bundleSize, watching });
+        }
+      );
       plugin.init(TEST_ROOT);
-
-      const pkg = plugin.packages[0];
-      pkg.onEvent = (e) => events.push(e);
 
       const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
       await plugin.loadBundle(resolved);
 
-      // A BundleLoadedEvent should have been emitted.
-      const loaded = events.find((e) => e.key === "bundle-loaded");
-      expect(loaded).toBeDefined();
-      if (!loaded) {
-        throw new Error("unreachable");
-      }
-      expect(loaded.level).toBe("info");
-
-      // The event carries build metadata.
-      const detail = loaded as FuseEvent & {
-        fromCache: boolean;
-        moduleCount: number;
-        bundleSize: number;
-        buildTimeMs: number;
-      };
-      expect(detail.fromCache).toBe(false);
-      expect(detail.moduleCount).toBeGreaterThan(1);
-      expect(detail.bundleSize).toBeGreaterThan(0);
-      expect(detail.buildTimeMs).toBeGreaterThan(0);
+      const built = assertDefined(calls.find((c) => !c.fromCache));
+      expect(built.moduleCount).toBeGreaterThan(1);
+      expect(built.bundleSize).toBeGreaterThan(0);
+      expect(built.buildTimeMs).toBeGreaterThan(0);
 
       // Virtualized packages must never use cache.
-      expect(pkg.cacheFile).toBeNull();
+      expect(bundle.cacheFile).toBeNull();
     }, 30_000);
 
     it("preservePaths defaults to true for virtualized packages", async () => {

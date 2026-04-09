@@ -7,7 +7,6 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { FusedPackage } from "../core/FusedPackage";
 import { FusedPackageSubpaths } from "../core/FusedPackageSubpaths";
-import { eventTypes } from "../events";
 import type { SubpathExportInfo } from "../types";
 import { VIRTUAL_PREFIX } from "../utils/utils";
 import type { NearestPackageJson } from "./subpath-exports";
@@ -231,7 +230,7 @@ export function parseExportsField(
         index = registerSubpath(name, subpathSuffix, resolvedEntry, specifiers, index, subpaths, subpathMap);
       }
     } catch (err) {
-      pkg.emit(new eventTypes.ExportsFieldParseFailedEvent(pkg.owner, pkg, key, err));
+      pkg.onExportsFieldParseFailed(key, err);
     }
   }
 

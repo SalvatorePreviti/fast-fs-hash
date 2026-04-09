@@ -181,8 +181,15 @@ export interface FusedPackageOptions {
    */
   preservePaths?: boolean | undefined;
 
-  /** Called for every event emitted by this bundle. */
-  onEvent?: ((event: import("./events").FusePackageEvent) => void) | undefined;
+  /**
+   * Silence the package's default logging methods (`onBundleLoaded`,
+   * `onBuildFailed`, watch/cache/subpath warnings, etc.). Override
+   * individual methods on a {@link FusedPackage} subclass to customise
+   * behaviour; flipping this flag is the simple escape hatch for tests.
+   *
+   * @default false
+   */
+  silent?: boolean | undefined;
 
   /** Extra Rollup-compatible plugins appended to the rolldown plugin list. */
   plugins?: Rollup.Plugin[] | undefined;
@@ -208,6 +215,16 @@ export interface ViteFuseOptions {
 
   /** Disable the plugin entirely (pass-through mode). @default false */
   disabled?: boolean | undefined;
+
+  /**
+   * Silence the owner's default logging methods
+   * (`onCacheCleared`, `onDuplicateSpecifier`). Override individual
+   * methods on a {@link ViteFuse} subclass to customise behaviour;
+   * flipping this flag is the simple escape hatch for tests.
+   *
+   * @default false
+   */
+  silent?: boolean | undefined;
 
   /**
    * Controls disk caching of build outputs.

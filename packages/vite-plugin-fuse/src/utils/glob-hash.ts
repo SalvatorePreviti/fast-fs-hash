@@ -13,8 +13,7 @@
  * @module
  */
 
-import { stat } from "node:fs/promises";
-import { glob } from "node:fs/promises";
+import { glob, stat } from "node:fs/promises";
 import path from "node:path";
 import { XxHash128Stream } from "fast-fs-hash";
 

@@ -165,7 +165,9 @@ function collectInternal(
   strings: Set<string>,
   regexSources: Set<string>
 ): void {
-  if (pattern == null) return;
+  if (pattern == null) {
+    return;
+  }
 
   if (typeof pattern === "string") {
     validateInternalString(pattern);
@@ -179,7 +181,9 @@ function collectInternal(
   }
   if (Array.isArray(pattern)) {
     for (const item of pattern) {
-      if (item == null || item === false) continue;
+      if (item == null || item === false) {
+        continue;
+      }
       if (typeof item === "string") {
         validateInternalString(item);
         strings.add(item);
@@ -244,7 +248,7 @@ export function compileExternalRegexFromInternal(internal?: FuseFilterPattern | 
   if (strings.size > 0) {
     // String internals: "pkg(?:\/|$)" — matches the package and subpaths.
     const escaped = [...strings].map(escapeRegex);
-    const alt = escaped.length === 1 ? escaped[0]! : `(?:${escaped.join("|")})`;
+    const alt = escaped.length === 1 ? escaped[0] : `(?:${escaped.join("|")})`;
     parts.push(`${alt}(?:\\/|$)`);
   }
 
@@ -255,7 +259,7 @@ export function compileExternalRegexFromInternal(internal?: FuseFilterPattern | 
     parts.push(merged);
   }
 
-  const lookahead = parts.length === 1 ? parts[0]! : `(?:${parts.join("|")})`;
+  const lookahead = parts.length === 1 ? parts[0] : `(?:${parts.join("|")})`;
   return new RegExp(`^(?!${lookahead})[^./\\0]`);
 }
 
@@ -329,7 +333,9 @@ export function flattenExternalPatterns(
   }
   if (Array.isArray(pattern)) {
     for (const item of pattern) {
-      if (item == null || item === false) continue;
+      if (item == null || item === false) {
+        continue;
+      }
       if (typeof item === "string") {
         const re = externalStringToRegex(item, root);
         const key = regexKey(re);

@@ -1,5 +1,4 @@
 import type { Plugin, Rollup } from "vite";
-import { eventTypes } from "../events";
 import type { LoadBundleResult, SubpathExportInfo } from "../types";
 import { isIdentifier } from "../utils/utils";
 import { escapeRegex } from "./externals";
@@ -151,7 +150,7 @@ export class FusedPackageSubpaths {
           }
         },
         (err) => {
-          this.pkg.emit(new eventTypes.SubpathPreloadFailedEvent(this.pkg.owner, this.pkg, sub.specifier, err));
+          this.pkg.onSubpathPreloadFailed(sub.specifier, err);
         }
       );
     }
@@ -207,7 +206,7 @@ export class FusedPackageSubpaths {
         };
       }
     } catch (err) {
-      this.pkg.emit(new eventTypes.ExportMetadataFailedEvent(this.pkg.owner, this.pkg, moduleId, err));
+      this.pkg.onExportMetadataFailed(moduleId, err);
     }
     return null;
   }

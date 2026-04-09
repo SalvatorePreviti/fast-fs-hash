@@ -210,33 +210,40 @@ describe("build-callbacks", () => {
     }, 30_000);
   });
 
-  describe("Logger integration", () => {
+  describe("Logging hooks", () => {
     beforeEach(() => {
       rmSync(CACHE_DIR, { recursive: true, force: true });
     });
 
-    it("logger receives build info with stats", async () => {
-      const messages: string[] = [];
+    it("onBundleLoaded receives build info with stats", async () => {
+      type Call = { fromCache: boolean; buildTimeMs: number; moduleCount: number; bundleSize: number; watching: boolean };
+      const calls: Call[] = [];
       const plugin = createPlugin({ bundles: [simplePkg()] });
-      plugin.logger.logLevel = "info";
-      vi.spyOn(plugin.logger, "log").mockImplementation((msg) => messages.push(String(msg)));
+      const pkg = assertDefined(plugin.options.bundles[0]);
+      pkg.silent = false;
+      vi.spyOn(pkg, "onBundleLoaded").mockImplementation(
+        (fromCache, buildTimeMs, moduleCount, bundleSize, watching) => {
+          calls.push({ fromCache, buildTimeMs, moduleCount, bundleSize, watching });
+        }
+      );
       plugin.init(TEST_ROOT);
 
       await plugin.resolveImport("simple-pkg");
-      const builtMsg = messages.find((m) => m.includes("Built simple-pkg"));
-      expect(builtMsg).toBeDefined();
-      expect(builtMsg).toContain("modules");
-      expect(builtMsg).toMatch(/\d+(\.\d+)?\s*(B|kB|MB)/);
+      const built = assertDefined(calls.find((c) => !c.fromCache));
+      expect(built.moduleCount).toBeGreaterThan(0);
+      expect(built.bundleSize).toBeGreaterThan(0);
     }, 30_000);
 
-    it("silent log level suppresses all output", async () => {
+    it("silent bundles suppress their default logging", async () => {
       const plugin = createPlugin({ bundles: [simplePkg()] });
-      const spy = vi.spyOn(plugin.logger, "log");
+      const pkg = assertDefined(plugin.options.bundles[0]);
+      const spy = vi.spyOn(pkg, "onBundleLoaded");
       plugin.init(TEST_ROOT);
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
       expect(fileExists(getCacheFile(plugin))).toBe(true);
-      // log is called, but messages are dropped by level filtering
+      // onBundleLoaded is called, but silent=true makes the default impl a no-op.
       expect(spy).toHaveBeenCalled();
+      expect(pkg.silent).toBe(true);
     }, 30_000);
   });
 });
