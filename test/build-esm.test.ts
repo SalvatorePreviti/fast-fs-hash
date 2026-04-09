@@ -1,9 +1,9 @@
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import {
   assertDefined,
-  BUNDLERS,
   createPlugin as baseCreatePlugin,
   fileExists,
   getCacheFile,
@@ -15,11 +15,11 @@ import {
   TMP_DIR,
 } from "./helpers";
 
-describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
-  const CACHE_DIR = path.join(TMP_DIR, "esm", bundler);
+describe("build-esm", () => {
+  const CACHE_DIR = path.join(TMP_DIR, "esm");
 
   function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-    return baseCreatePlugin({ outDir: CACHE_DIR, writeOutFiles: true, bundler, ...opts });
+    return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
   }
 
   describe("ESM import validation", () => {
@@ -32,7 +32,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
     });
 
     it("built bundle is valid ESM with named exports and re-exports", async () => {
-      const plugin = createPlugin({ packages: [simplePkg()] });
+      const plugin = createPlugin({ bundles: [simplePkg({ writeOutFiles: true })] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -52,7 +52,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("respects internal option without failing the build", async () => {
       const plugin = createPlugin({
-        packages: [{ ...simplePkg(), internal: ["nonexistent-dep"] }],
+        bundles: [simplePkg({ internal: ["nonexistent-dep"], writeOutFiles: true })],
       });
       plugin.init(TEST_ROOT);
 
@@ -68,12 +68,13 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("bare specifiers are externalized by default", async () => {
       const plugin = createPlugin({
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "default-ext",
             subpaths: false,
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-external.mjs"),
-          },
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -88,13 +89,14 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("string internal bundles a dependency", async () => {
       const plugin = createPlugin({
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "string-embed",
             subpaths: false,
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
             internal: ["date-fns"],
-          },
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -111,13 +113,14 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("Record<string, boolean> controls internal per dependency", async () => {
       const plugin = createPlugin({
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "record-embed",
             subpaths: false,
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
             internal: { "date-fns": true },
-          },
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -134,13 +137,14 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("RegExp internal bundles matching dependencies", async () => {
       const plugin = createPlugin({
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "regex-embed",
             subpaths: false,
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "with-mixed-external.mjs"),
             internal: [/date-fns/],
-          },
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -164,7 +168,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
     it("bundles a JSON entry point correctly", async () => {
       const jsonEntry = path.join(SIMPLE_PKG_DIR, "src", "data.json");
       const plugin = createPlugin({
-        packages: [{ name: "json-data", subpaths: false, entryPoint: jsonEntry }],
+        bundles: [new FusedPackage({ name: "json-data", subpaths: false, entryPoint: jsonEntry, writeOutFiles: true })],
       });
       plugin.init(TEST_ROOT);
 
@@ -184,7 +188,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
     it("bundles a module with dynamic import syntax", async () => {
       const dynEntry = path.join(SIMPLE_PKG_DIR, "src", "dynamic-entry.mjs");
       const plugin = createPlugin({
-        packages: [{ name: "dynamic-mod", subpaths: false, entryPoint: dynEntry }],
+        bundles: [new FusedPackage({ name: "dynamic-mod", subpaths: false, entryPoint: dynEntry, writeOutFiles: true })],
       });
       plugin.init(TEST_ROOT);
 
@@ -203,8 +207,13 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("handles scoped package name and subpath resolution", async () => {
       const plugin = createPlugin({
-        packages: [
-          { name: "@scope/my-lib", entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"), subpaths: true },
+        bundles: [
+          new FusedPackage({
+            name: "@scope/my-lib",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: true,
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -228,7 +237,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
     });
 
     it("preserves ?query suffix on the resolved outFile path", async () => {
-      const plugin = createPlugin({ packages: [simplePkg()] });
+      const plugin = createPlugin({ bundles: [simplePkg({ writeOutFiles: true })] });
       plugin.init(TEST_ROOT);
 
       const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -241,7 +250,7 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("preserves #hash suffix on the resolved outFile path", async () => {
-      const plugin = createPlugin({ packages: [simplePkg()] });
+      const plugin = createPlugin({ bundles: [simplePkg({ writeOutFiles: true })] });
       plugin.init(TEST_ROOT);
 
       const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -258,8 +267,13 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("bundles modules with circular imports correctly", async () => {
       const plugin = createPlugin({
-        packages: [
-          { name: "circular", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.mts") },
+        bundles: [
+          new FusedPackage({
+            name: "circular",
+            subpaths: false,
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "circular-a.mts"),
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -279,12 +293,13 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
 
     it("preserves class identity across namespace re-exports", async () => {
       const plugin = createPlugin({
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "barrel-pkg",
             subpaths: false,
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "barrel-entry.mjs"),
-          },
+            writeOutFiles: true,
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -318,4 +333,4 @@ describe.each(BUNDLERS)("build-esm [bundler=%s]", (bundler) => {
       expect(mod.custom.createX).toBe(mod.createX);
     }, 30_000);
   });
-}); // describe.each(BUNDLERS)
+});

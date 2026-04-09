@@ -1,87 +1,11 @@
 /**
- * Pure utility functions for package configuration validation
- * and import specifier matching / normalisation.
+ * Pure utility functions for import specifier matching, normalisation,
+ * and filesystem entry-point resolution.
  */
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { EXTERNAL_TYPE_ERROR, INTERNAL_TYPE_ERROR, isValidFilterPattern } from "../core/externals";
-import { LOG_PREFIX } from "../core/FuseLogHandler";
-import type { FusePackageConfig, ViteFuseOptions } from "../types";
 import { resolveExportTarget } from "./subpath-exports";
-
-/**
- * Validates global plugin options.
- * Throws on invalid `include` or `exclude` patterns.
- * @throws {Error} On invalid configuration.
- */
-export function validateOptions(options: ViteFuseOptions): void {
-  validatePackageConfigs(options.packages);
-  if (!isValidFilterPattern(options.external)) {
-    throw new Error(`${LOG_PREFIX} ${EXTERNAL_TYPE_ERROR}`);
-  }
-}
-
-/**
- * Validates an array of package configurations.
- * Throws if the array is empty, any entry is missing a valid `name`,
- * any name appears twice, `subpaths` is missing/invalid, or `entryPoint`
- * has an unexpected type.
- * @throws {Error} On invalid configuration.
- */
-export function validatePackageConfigs(configs: FusePackageConfig[]): void {
-  if (!configs?.length) {
-    throw new Error(`${LOG_PREFIX} "packages" must be a non-empty array.`);
-  }
-  const seenNames = new Set<string>();
-  for (let i = 0, len = configs.length; i < len; ++i) {
-    const pkg = configs[i];
-    if (!pkg.name || typeof pkg.name !== "string") {
-      throw new Error(`${LOG_PREFIX} Every package must have a non-empty "name" string.`);
-    }
-    if (seenNames.has(pkg.name)) {
-      throw new Error(`${LOG_PREFIX} Duplicate package name "${pkg.name}".`);
-    }
-    seenNames.add(pkg.name);
-    if (pkg.subpaths !== undefined && typeof pkg.subpaths !== "boolean" && !Array.isArray(pkg.subpaths)) {
-      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "subpaths" must be a boolean, string[], or omitted.`);
-    }
-    if (pkg.entryPoint !== undefined && typeof pkg.entryPoint !== "string" && !Array.isArray(pkg.entryPoint)) {
-      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": "entryPoint" must be a string, string[], or omitted.`);
-    }
-    if (!isValidFilterPattern(pkg.internal)) {
-      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": ${INTERNAL_TYPE_ERROR}`);
-    }
-    if (!isValidFilterPattern(pkg.external)) {
-      throw new Error(`${LOG_PREFIX} Package "${pkg.name}": ${EXTERNAL_TYPE_ERROR}`);
-    }
-  }
-}
-
-/**
- * Builds the set of import specifiers managed by the plugin.
- * Uses per-package {@link FusePackageConfig.aliases | aliases} when specified,
- * falling back to global {@link FuseSharedOptions.aliases | aliases},
- * otherwise the package {@link FusePackageConfig.name | name}.
- */
-export function buildManagedSpecifierSet(
-  configs: readonly FusePackageConfig[],
-  globalAliases?: readonly string[]
-): ReadonlySet<string> {
-  const managed = new Set<string>();
-  for (let i = 0, len = configs.length; i < len; ++i) {
-    const cfg = configs[i];
-    const aliases = cfg.aliases ?? globalAliases;
-    if (aliases?.length) {
-      for (let j = 0, alen = aliases.length; j < alen; ++j) {
-        managed.add(aliases[j]);
-      }
-    } else {
-      managed.add(cfg.name);
-    }
-  }
-  return managed;
-}
 
 /**
  * Matches an import source to a value in the specifier map.

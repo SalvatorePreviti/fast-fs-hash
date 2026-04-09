@@ -1,370 +1,344 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FuseEvent } from "../packages/vite-plugin-fuse/src/events";
-import { assertDefined, createPlugin as baseCreatePlugin, SIMPLE_PKG_DIR, TEST_ROOT, TMP_DIR } from "./helpers";
+import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
+import {
+  assertDefined,
+  createPlugin as baseCreatePlugin,
+  SIMPLE_PKG_DIR,
+  TEST_ROOT,
+  TMP_DIR,
+} from "./helpers";
 
 const CJS_PKG_A_DIR = path.resolve(import.meta.dirname, "fixtures", "cjs-pkg-a");
-const CACHE_DIR = path.join(TMP_DIR, "virtualize");
 
-function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-  return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
-}
+describe("build-virtualize", () => {
+  const CACHE_DIR = path.join(TMP_DIR, "virtualize");
 
-describe("Virtualize mode — ESM entry", () => {
-  it("resolves an ESM package in virtualize mode", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+  function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
+    return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
+  }
 
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    expect(resolved).toBe("virtual:vite-fuse-bundle:simple-pkg");
+  describe("Virtualize mode — ESM entry", () => {
+    it("resolves an ESM package in virtualize mode", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    // Load the virtualized code — runs a full build, output is bundled.
-    const result = assertDefined(await plugin.loadBundle(resolved));
-    expect(result.code).toContain("export");
-    expect(result.code).toContain("add");
-    expect(result.code).toContain("greet");
-  }, 30_000);
+      const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      expect(resolved).toBe("virtual:vite-fuse-bundle:simple-pkg");
 
-  it("virtualized packages have an outFile but no cacheFile", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      // Load the virtualized code — runs a full build, output is bundled.
+      const result = assertDefined(await plugin.loadBundle(resolved));
+      expect(result.code).toContain("export");
+      expect(result.code).toContain("add");
+      expect(result.code).toContain("greet");
+    }, 30_000);
 
-    const pkg = plugin.packages[0];
-    expect(pkg.bundled).toBe(false);
-    // outFile is computed (needed by the build) but never written to disk.
-    expect(pkg.outFile).toBeTruthy();
-    expect(pkg.cacheFile).toBeNull();
-    // ESM entry -> isCjsBundle is false.
-    expect(pkg.isCjsBundle).toBe(false);
-  }, 10_000);
+    it("virtualized packages have an outFile but no cacheFile", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-  it("virtualize mode with global mode option", async () => {
-    const plugin = createPlugin({
-      mode: "virtualize",
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      const pkg = plugin.packages[0];
+      expect(pkg.bundled).toBe(false);
+      // outFile is computed (needed by the build) but never written to disk.
+      expect(pkg.outFile).toBeTruthy();
+      expect(pkg.cacheFile).toBeNull();
+      // ESM entry -> isCjsBundle is false.
+      expect(pkg.isCjsBundle).toBe(false);
+    }, 10_000);
+  });
 
-    const pkg = plugin.packages[0];
-    expect(pkg.bundled).toBe(false);
-  }, 10_000);
+  describe("Virtualize mode — CJS entry", () => {
+    it("resolves a CJS package in virtualize mode", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "cjs-pkg-a",
+            entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-  it("per-package mode overrides global mode", async () => {
-    const plugin = createPlugin({
-      mode: "virtualize",
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "bundle",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      const pkg = plugin.packages[0];
+      expect(pkg.isCjsBundle).toBe(true);
 
-    const pkg = plugin.packages[0];
-    expect(pkg.bundled).toBe(true);
-    expect(pkg.outFile).not.toBe("");
-  }, 10_000);
-});
+      const resolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
+      expect(resolved).toBe("virtual:vite-fuse-bundle:cjs-pkg-a");
 
-describe("Virtualize mode — CJS entry", () => {
-  it("resolves a CJS package in virtualize mode", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "cjs-pkg-a",
-          entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      const result = assertDefined(await plugin.loadBundle(resolved));
+      expect(result.code).toContain("add");
+    }, 30_000);
+  });
 
-    const pkg = plugin.packages[0];
-    expect(pkg.isCjsBundle).toBe(true);
+  describe("Virtualize mode — __dirname and __filename", () => {
+    it("replaces __dirname and __filename via the build pipeline", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "cjs-pkg-a",
+            entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
-    expect(resolved).toBe("virtual:vite-fuse-bundle:cjs-pkg-a");
+      const resolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
+      const result = assertDefined(await plugin.loadBundle(resolved));
+      // In virtualize mode the package now runs through the full build
+      // pipeline just like bundle mode. __dirname and __filename are replaced
+      // with the original source directory/filename values (preservePaths
+      // defaults to true for virtualized packages).
+      const code = result.code;
+      expect(code).toContain("getDirname");
+      expect(code).toContain("getBasename");
+      // The build output should have the dirname replaced with a string literal
+      // pointing at the original cjs-pkg-a directory.
+      expect(code).toContain(path.dirname(path.join(CJS_PKG_A_DIR, "index.cjs")));
+    }, 30_000);
+  });
 
-    const result = assertDefined(await plugin.loadBundle(resolved));
-    expect(result.code).toContain("add");
-  }, 30_000);
-});
+  describe("Virtualize mode — subpath resolution", () => {
+    it("virtualize mode resolves subpaths like bundle mode", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: true,
+            subpathsPackageExports: true,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-describe("Virtualize mode — __dirname and __filename", () => {
-  it("replaces __dirname and __filename via the build pipeline", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "cjs-pkg-a",
-          entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      const pkg = plugin.packages[0];
+      expect(pkg.bundled).toBe(false);
+      // Subpath info should be resolved in virtualize mode.
+      expect(pkg.subpathInfo).not.toBeNull();
+      expect(pkg.subpathInfo?.subpathMap.has("simple-pkg/utils")).toBe(true);
 
-    const resolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
-    const result = assertDefined(await plugin.loadBundle(resolved));
-    // In virtualize mode the package now runs through the full build
-    // pipeline just like bundle mode. __dirname and __filename are replaced
-    // with the original source directory/filename values (preservePaths
-    // defaults to true for virtualized packages).
-    const code = result.code;
-    expect(code).toContain("getDirname");
-    expect(code).toContain("getBasename");
-    // The build output should have the dirname replaced with a string literal
-    // pointing at the original cjs-pkg-a directory.
-    expect(code).toContain(path.dirname(path.join(CJS_PKG_A_DIR, "index.cjs")));
-  }, 30_000);
-});
+      // Main import resolves to the subpath proxy virtual ID.
+      const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      expect(resolved).toBe("virtual:vite-fuse:simple-pkg");
+    }, 10_000);
 
-describe("Virtualize mode — subpath resolution", () => {
-  it("virtualize mode resolves subpaths like bundle mode", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: true,
-          subpathsPackageExports: true,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+    it("subpath imports in virtualize mode resolve to virtual proxy IDs", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: true,
+            subpathsPackageExports: true,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    const pkg = plugin.packages[0];
-    expect(pkg.bundled).toBe(false);
-    // Subpath info should be resolved in virtualize mode.
-    expect(pkg.subpathInfo).not.toBeNull();
-    expect(pkg.subpathInfo?.subpathMap.has("simple-pkg/utils")).toBe(true);
+      // Main entry resolves to the subpath proxy virtual ID.
+      const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      expect(main).toBe("virtual:vite-fuse:simple-pkg");
 
-    // Main import resolves to the subpath proxy virtual ID.
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    expect(resolved).toBe("virtual:vite-fuse:simple-pkg");
-  }, 10_000);
+      // Subpath import resolves to its virtual proxy ID (same as bundle mode).
+      const utils = assertDefined(await plugin.resolveImport("simple-pkg/utils")) as string;
+      expect(utils).toBe("virtual:vite-fuse:simple-pkg/utils");
 
-  it("subpath imports in virtualize mode resolve to virtual proxy IDs", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: true,
-          subpathsPackageExports: true,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      // They should NOT be equal.
+      expect(main).not.toBe(utils);
+    }, 10_000);
+  });
 
-    // Main entry resolves to the subpath proxy virtual ID.
-    const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    expect(main).toBe("virtual:vite-fuse:simple-pkg");
+  describe("Virtualize mode — mixed with bundle mode", () => {
+    it("can have both virtualized and bundled packages", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+          new FusedPackage({
+            name: "cjs-pkg-a",
+            entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
+            subpaths: false,
+            mode: "bundle",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    // Subpath import resolves to its virtual proxy ID (same as bundle mode).
-    const utils = assertDefined(await plugin.resolveImport("simple-pkg/utils")) as string;
-    expect(utils).toBe("virtual:vite-fuse:simple-pkg/utils");
+      const simplePkg = plugin.packages[0];
+      const cjsPkg = plugin.packages[1];
 
-    // They should NOT be equal.
-    expect(main).not.toBe(utils);
-  }, 10_000);
-});
+      expect(simplePkg.bundled).toBe(false);
+      expect(simplePkg.outFile).toBeTruthy();
+      expect(simplePkg.cacheFile).toBeNull();
+      expect(cjsPkg.bundled).toBe(true);
+      expect(cjsPkg.outFile).not.toBe("");
 
-describe("Virtualize mode — mixed with bundle mode", () => {
-  it("can have both virtualized and bundled packages", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-        {
-          name: "cjs-pkg-a",
-          entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
-          subpaths: false,
-          mode: "bundle",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      // Both resolve correctly.
+      const simpleResolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      const cjsResolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
+      expect(simpleResolved).not.toBe(cjsResolved);
 
-    const simplePkg = plugin.packages[0];
-    const cjsPkg = plugin.packages[1];
+      // The virtualized one serves bundled code (built in-memory).
+      const simpleResult = assertDefined(await plugin.loadBundle(simpleResolved));
+      expect(simpleResult.code).toContain("export");
 
-    expect(simplePkg.bundled).toBe(false);
-    expect(simplePkg.outFile).toBeTruthy();
-    expect(simplePkg.cacheFile).toBeNull();
-    expect(cjsPkg.bundled).toBe(true);
-    expect(cjsPkg.outFile).not.toBe("");
+      // The bundled one also goes through Vite build.
+      const cjsResult = assertDefined(await plugin.loadBundle(cjsResolved));
+      expect(cjsResult.code).toContain("add");
+    }, 30_000);
+  });
 
-    // Both resolve correctly.
-    const simpleResolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    const cjsResolved = assertDefined(await plugin.resolveImport("cjs-pkg-a")) as string;
-    expect(simpleResolved).not.toBe(cjsResolved);
+  describe("Virtualize mode — format is respected", () => {
+    it("explicit format option is honoured in virtualize mode", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+            format: "cjs",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    // The virtualized one serves bundled code (built in-memory).
-    const simpleResult = assertDefined(await plugin.loadBundle(simpleResolved));
-    expect(simpleResult.code).toContain("export");
+      const pkg = plugin.packages[0];
+      // Explicit format: "cjs" is honoured — isCjsBundle is true.
+      expect(pkg.isCjsBundle).toBe(true);
+      expect(pkg.bundled).toBe(false);
+    }, 10_000);
+  });
 
-    // The bundled one also goes through Vite build.
-    const cjsResult = assertDefined(await plugin.loadBundle(cjsResolved));
-    expect(cjsResult.code).toContain("add");
-  }, 30_000);
-});
+  describe("Virtualize mode — bundleResult stats", () => {
+    it("bundleResult has correct stats for virtualized package", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-describe("Virtualize mode — format is respected", () => {
-  it("explicit format option is honoured in virtualize mode", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-          format: "cjs",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      await plugin.loadBundle(resolved);
 
-    const pkg = plugin.packages[0];
-    // Explicit format: "cjs" is honoured — isCjsBundle is true.
-    expect(pkg.isCjsBundle).toBe(true);
-    expect(pkg.bundled).toBe(false);
-  }, 10_000);
-});
+      const pkg = plugin.packages[0];
+      const br = assertDefined(pkg.bundleResult);
+      // The build processes the full module tree — moduleCount > 1.
+      expect(br.moduleCount).toBeGreaterThan(1);
+      expect(br.bundleSize).toBeGreaterThan(0);
+      expect(br.loadResult).toBeTruthy();
+    }, 30_000);
+  });
 
-describe("Virtualize mode — bundleResult stats", () => {
-  it("bundleResult has correct stats for virtualized package", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+  describe("Virtualize mode — events", () => {
+    it("emits BundleLoadedEvent with correct metadata", async () => {
+      const events: FuseEvent[] = [];
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    await plugin.loadBundle(resolved);
+      const pkg = plugin.packages[0];
+      pkg.onEvent = (e) => events.push(e);
 
-    const pkg = plugin.packages[0];
-    const br = assertDefined(pkg.bundleResult);
-    // The build processes the full module tree — moduleCount > 1.
-    expect(br.moduleCount).toBeGreaterThan(1);
-    expect(br.bundleSize).toBeGreaterThan(0);
-    expect(br.loadResult).toBeTruthy();
-  }, 30_000);
-});
+      const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
+      await plugin.loadBundle(resolved);
 
-describe("Virtualize mode — events", () => {
-  it("emits BundleLoadedEvent with correct metadata", async () => {
-    const events: FuseEvent[] = [];
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
+      // A BundleLoadedEvent should have been emitted.
+      const loaded = events.find((e) => e.key === "bundle-loaded");
+      expect(loaded).toBeDefined();
+      if (!loaded) {
+        throw new Error("unreachable");
+      }
+      expect(loaded.level).toBe("info");
 
-    const pkg = plugin.packages[0];
-    pkg.onEvent = (e) => events.push(e);
+      // The event carries build metadata.
+      const detail = loaded as FuseEvent & {
+        fromCache: boolean;
+        moduleCount: number;
+        bundleSize: number;
+        buildTimeMs: number;
+      };
+      expect(detail.fromCache).toBe(false);
+      expect(detail.moduleCount).toBeGreaterThan(1);
+      expect(detail.bundleSize).toBeGreaterThan(0);
+      expect(detail.buildTimeMs).toBeGreaterThan(0);
 
-    const resolved = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
-    await plugin.loadBundle(resolved);
+      // Virtualized packages must never use cache.
+      expect(pkg.cacheFile).toBeNull();
+    }, 30_000);
 
-    // A BundleLoadedEvent should have been emitted.
-    const loaded = events.find((e) => e.key === "bundle-loaded");
-    expect(loaded).toBeDefined();
-    if (!loaded) {
-      throw new Error("unreachable");
-    }
-    expect(loaded.level).toBe("info");
+    it("preservePaths defaults to true for virtualized packages", async () => {
+      const plugin = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "virtualize",
+          }),
+        ],
+      });
+      plugin.init(TEST_ROOT);
 
-    // The event carries build metadata.
-    const detail = loaded as FuseEvent & {
-      fromCache: boolean;
-      moduleCount: number;
-      bundleSize: number;
-      buildTimeMs: number;
-    };
-    expect(detail.fromCache).toBe(false);
-    expect(detail.moduleCount).toBeGreaterThan(1);
-    expect(detail.bundleSize).toBeGreaterThan(0);
-    expect(detail.buildTimeMs).toBeGreaterThan(0);
+      const pkg = plugin.packages[0];
+      expect(pkg.preservePaths).toBe(true);
 
-    // Virtualized packages must never use cache.
-    expect(pkg.cacheFile).toBeNull();
-  }, 30_000);
-
-  it("preservePaths defaults to true for virtualized packages", async () => {
-    const plugin = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "virtualize",
-        },
-      ],
-    });
-    plugin.init(TEST_ROOT);
-
-    const pkg = plugin.packages[0];
-    expect(pkg.preservePaths).toBe(true);
-
-    // Bundle mode defaults preservePaths to false.
-    const pluginBundle = createPlugin({
-      packages: [
-        {
-          name: "simple-pkg",
-          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-          subpaths: false,
-          mode: "bundle",
-        },
-      ],
-    });
-    pluginBundle.init(TEST_ROOT);
-    expect(pluginBundle.packages[0].preservePaths).toBe(false);
-  }, 10_000);
+      // Bundle mode defaults preservePaths to false.
+      const pluginBundle = createPlugin({
+        bundles: [
+          new FusedPackage({
+            name: "simple-pkg",
+            entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
+            subpaths: false,
+            mode: "bundle",
+          }),
+        ],
+      });
+      pluginBundle.init(TEST_ROOT);
+      expect(pluginBundle.packages[0].preservePaths).toBe(false);
+    }, 10_000);
+  });
 });

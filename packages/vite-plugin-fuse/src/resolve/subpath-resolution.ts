@@ -5,7 +5,6 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { hasTreeShake } from "../core/build-config";
 import type { FusedPackage } from "../core/FusedPackage";
 import { FusedPackageSubpaths } from "../core/FusedPackageSubpaths";
 import { eventTypes } from "../events";
@@ -246,17 +245,12 @@ export function parseExportsField(
  * @internal
  */
 export function resolveSubpathsCore(pkg: FusedPackage, nearestPkg?: NearestPackageJson | null | undefined): void {
-  const subpathsCfg = pkg.config.subpaths ?? pkg.owner.options.subpaths ?? true;
+  const subpathsCfg = pkg.options.subpaths ?? true;
   if (subpathsCfg !== true && !(Array.isArray(subpathsCfg) && subpathsCfg.length > 0)) {
     return;
   }
 
   const entryPoint = pkg.resolvedEntryPoint;
-
-  // Skip subpath bundling when tree-shaking is explicitly enabled.
-  if (hasTreeShake(pkg.config.viteOptions) || hasTreeShake(pkg.owner.options.viteOptions)) {
-    return;
-  }
 
   const subpathFilter = Array.isArray(subpathsCfg) ? new Set(subpathsCfg) : null;
   const si = new FusedPackageSubpaths(pkg, subpathFilter);
@@ -264,7 +258,7 @@ export function resolveSubpathsCore(pkg: FusedPackage, nearestPkg?: NearestPacka
 
   // When subpaths is true but subpathsPackageExports is not enabled,
   // only set up the main entry proxy without reading the exports field.
-  if (subpathsCfg === true && !(pkg.config.subpathsPackageExports ?? pkg.owner.options.subpathsPackageExports)) {
+  if (subpathsCfg === true && !pkg.options.subpathsPackageExports) {
     populateMainEntryOnly(pkg, si, entryPoint);
     return;
   }

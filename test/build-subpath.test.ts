@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import {
   assertDefined,
-  BUNDLERS,
   createPlugin as baseCreatePlugin,
   CJS_SUBPATH_DIR,
   cjsSubpathPkg,
@@ -18,11 +18,11 @@ import {
   TMP_DIR,
 } from "./helpers";
 
-describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
-  const CACHE_DIR = path.join(TMP_DIR, "subpath", bundler);
+describe("build-subpath", () => {
+  const CACHE_DIR = path.join(TMP_DIR, "subpath");
 
   function createPlugin(opts: Parameters<typeof baseCreatePlugin>[0]) {
-    return baseCreatePlugin({ outDir: CACHE_DIR, bundler, ...opts });
+    return baseCreatePlugin({ outDir: CACHE_DIR, ...opts });
   }
 
   describe("Subpath export resolution", () => {
@@ -37,7 +37,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("discovers subpath exports from package.json exports field", () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       const pkg = plugin.packages[0];
@@ -52,7 +52,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("resolves all imports (including main) to virtual proxy IDs", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       const main = assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -71,7 +71,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("resolves unknown subpath imports to the main virtual proxy (fallback)", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       const main = await plugin.resolveImport("simple-pkg");
@@ -83,7 +83,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("concurrent subpath resolves share the same build promise", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       const results = await Promise.all([
@@ -109,7 +109,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("loadBundle returns proxy code for virtual subpath IDs", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       // Trigger build
@@ -127,7 +127,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("main entry proxy uses explicit exports and does not leak __vf$ symbols", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -151,7 +151,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("loadBundle returns proxy code for math subpath", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       await plugin.resolveImport("simple-pkg");
@@ -162,7 +162,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("loadBundle returns null for unknown virtual IDs", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       await plugin.resolveImport("simple-pkg");
@@ -171,7 +171,10 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("proxy code is syntactically valid ESM", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      const plugin = createPlugin({
+        outDir: CACHE_DIR,
+        bundles: [simplePkg({ writeOutFiles: true })],
+      });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -208,7 +211,10 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("shared bindings have identical references across main and subpath", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      const plugin = createPlugin({
+        outDir: CACHE_DIR,
+        bundles: [simplePkg({ writeOutFiles: true })],
+      });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -236,7 +242,10 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("math subpath shares function identity with main entry", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      const plugin = createPlugin({
+        outDir: CACHE_DIR,
+        bundles: [simplePkg({ writeOutFiles: true })],
+      });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -259,7 +268,10 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("subpath resolved before main entry still shares identity (build ordering)", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      const plugin = createPlugin({
+        outDir: CACHE_DIR,
+        bundles: [simplePkg({ writeOutFiles: true })],
+      });
       plugin.init(TEST_ROOT);
 
       // Resolve subpath FIRST — this must trigger the full build and wait for it.
@@ -290,7 +302,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
   // collisions: prior tests import the bundle from the same disk path, and
   // Node caches that module. A fresh path guarantees the live-binding bundle
   // (with individual prefixed exports) is loaded instead of the stale module.
-  const LIVE_CACHE_DIR = path.join(TMP_DIR, "subpath-live", bundler);
+  const LIVE_CACHE_DIR = path.join(TMP_DIR, "subpath-live");
 
   describe("Subpath live bindings", () => {
     beforeEach(() => {
@@ -298,7 +310,10 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("mutable let binding reflects updates through the proxy", async () => {
-      const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      const plugin = createPlugin({
+        outDir: LIVE_CACHE_DIR,
+        bundles: [simplePkg({ writeOutFiles: true })],
+      });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -335,7 +350,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("proxy uses individual prefixed re-exports for live binding support", async () => {
-      const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: LIVE_CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -356,7 +371,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
       // Explicitly disable subpaths — should not register any subpath exports
       const plugin = createPlugin({
         outDir: LIVE_CACHE_DIR,
-        packages: [simplePkg({ subpaths: false })],
+        bundles: [simplePkg({ subpaths: false })],
       });
       plugin.init(TEST_ROOT);
 
@@ -380,7 +395,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("bundle file includes namespace exports for subpaths", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -396,7 +411,10 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("main entry default export is preserved", async () => {
-      const plugin = createPlugin({ outDir: CACHE_DIR, writeOutFiles: true, packages: [simplePkg()] });
+      const plugin = createPlugin({
+        outDir: CACHE_DIR,
+        bundles: [simplePkg({ writeOutFiles: true })],
+      });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("simple-pkg")) as string;
@@ -418,7 +436,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
 
     it("subpath metadata is restored from cache on second run", async () => {
       // First run: builds and caches
-      const plugin1 = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin1 = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin1.init(TEST_ROOT);
 
       await plugin1.resolveImport("simple-pkg");
@@ -432,7 +450,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
       plugin1.dispose();
 
       // Second run: should hit cache and restore subpath metadata
-      const plugin2 = createPlugin({ outDir: CACHE_DIR, packages: [simplePkg()] });
+      const plugin2 = createPlugin({ outDir: CACHE_DIR, bundles: [simplePkg()] });
       plugin2.init(TEST_ROOT);
 
       await plugin2.resolveImport("simple-pkg");
@@ -457,7 +475,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     it("subpath exports use the alias name, not the original package name", async () => {
       const plugin = createPlugin({
         outDir: CACHE_DIR,
-        packages: [simplePkg({ aliases: ["my-alias"] })],
+        bundles: [simplePkg({ aliases: ["my-alias"] })],
       });
       plugin.init(TEST_ROOT);
 
@@ -483,13 +501,13 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     it("scoped packages support subpath exports", async () => {
       const plugin = createPlugin({
         outDir: CACHE_DIR,
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "@scope/my-lib",
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
             subpaths: true,
             subpathsPackageExports: true,
-          },
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -518,12 +536,12 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
       // Since it's ESM, the main entry proxy is still created
       const plugin = createPlugin({
         outDir: CACHE_DIR,
-        packages: [
-          {
+        bundles: [
+          new FusedPackage({
             name: "no-exports-pkg",
             entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts"),
             subpaths: true,
-          },
+          }),
         ],
       });
       plugin.init(TEST_ROOT);
@@ -538,7 +556,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
   });
 
-  const CJS_CACHE_DIR = path.join(TMP_DIR, "cjs-subpath", bundler);
+  const CJS_CACHE_DIR = path.join(TMP_DIR, "cjs-subpath");
 
   describe("CJS subpath exports", () => {
     beforeAll(() => {
@@ -553,7 +571,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("discovers subpath exports from CJS package with exports field", () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       const pkg = plugin.packages[0];
@@ -566,7 +584,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     });
 
     it("resolves CJS subpath imports to virtual proxy IDs", async () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       const main = assertDefined(await plugin.resolveImport("cjs-subpath-pkg")) as string;
@@ -579,7 +597,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("builds CJS package and produces valid bundle code", async () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("cjs-subpath-pkg")) as string;
@@ -593,7 +611,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("loadBundle returns proxy code for CJS subpath IDs", async () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("cjs-subpath-pkg")) as string;
@@ -611,8 +629,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     it("CJS subpath proxy produces valid ESM re-export code", async () => {
       const plugin = createPlugin({
         outDir: CJS_CACHE_DIR,
-        writeOutFiles: true,
-        packages: [cjsSubpathPkg()],
+        bundles: [cjsSubpathPkg({ writeOutFiles: true })],
       });
       plugin.init(TEST_ROOT);
 
@@ -630,7 +647,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("CJS main entry bundle contains expected code", async () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       assertDefined(await plugin.resolveImport("cjs-subpath-pkg")) as string;
@@ -645,7 +662,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 30_000);
 
     it("unknown CJS subpath falls back to main virtual proxy", async () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       const main = assertDefined(await plugin.resolveImport("cjs-subpath-pkg")) as string;
@@ -657,7 +674,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
 
     it("CJS subpath metadata is restored from cache on second run", async () => {
       // First run: build and cache
-      const plugin1 = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin1 = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin1.init(TEST_ROOT);
 
       await plugin1.resolveImport("cjs-subpath-pkg");
@@ -670,7 +687,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
       plugin1.dispose();
 
       // Second run: should hit cache and restore subpath metadata
-      const plugin2 = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin2 = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin2.init(TEST_ROOT);
 
       await plugin2.resolveImport("cjs-subpath-pkg");
@@ -686,7 +703,7 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
     }, 60_000);
 
     it("CJS package with conditional require/default exports uses require target", () => {
-      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, packages: [cjsSubpathPkg()] });
+      const plugin = createPlugin({ outDir: CJS_CACHE_DIR, bundles: [cjsSubpathPkg()] });
       plugin.init(TEST_ROOT);
 
       const pkg = plugin.packages[0];
@@ -697,4 +714,4 @@ describe.each(BUNDLERS)("build-subpath [bundler=%s]", (bundler) => {
       expect(mathSub?.entryPoint).toContain("math.cts");
     });
   });
-}); // describe.each(BUNDLERS)
+});

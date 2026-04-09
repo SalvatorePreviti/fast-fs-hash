@@ -4,7 +4,7 @@ import { version as PACKAGE_VERSION } from "../../package.json";
 import type { FusedPackage } from "../core/FusedPackage";
 import type { ViteFuse } from "../core/ViteFuse";
 import { eventTypes } from "../events";
-import type { BuildPackageOptions, LoadBundleResult } from "../types";
+import type { LoadBundleResult } from "../types";
 import { collectConfigFiles } from "../utils/fs-utils";
 import { computeGlobContentHash } from "../utils/glob-hash";
 import type { CacheSubpathEntry } from "./cache-helpers";
@@ -95,7 +95,7 @@ export class FuseCache {
    */
   public async run(
     pkg: FusedPackage,
-    options: BuildPackageOptions,
+    root: string,
     buildFn: () => Promise<string[] | null>
   ): Promise<FuseFileContents | null> {
     const cacheFile = pkg.cacheFile;
@@ -155,9 +155,9 @@ export class FuseCache {
       // Cache write errors are swallowed — the build succeeded; the cache is best-effort.
       try {
         const files = inputFiles ?? [];
-        const configFiles = collectConfigFiles(options.root);
+        const configFiles = collectConfigFiles(root);
         const allFiles = configFiles.length > 0 ? [...files, ...configFiles] : files;
-        cache.configure({ files: allFiles, rootPath: options.root, fingerprint });
+        cache.configure({ files: allFiles, rootPath: root, fingerprint });
 
         const writeOpts = this._encodeBundle(pkg, br);
         await session.write(writeOpts);
@@ -237,7 +237,7 @@ export class FuseCache {
     payloadValue2: number;
     payloadData: Buffer[];
   } {
-    const payloadExternal = pkg.config.writeOutFiles ?? this.owner.options.writeOutFiles ?? false;
+    const payloadExternal = pkg.options.writeOutFiles ?? false;
 
     let flags = 0;
     let codeBuf = Buffer.alloc(0);

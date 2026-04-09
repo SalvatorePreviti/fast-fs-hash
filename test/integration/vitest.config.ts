@@ -8,6 +8,7 @@
 
 import path from "node:path";
 import { defineConfig } from "vitest/config";
+import { FusedPackage } from "../../packages/vite-plugin-fuse/src/core/FusedPackage";
 import { ViteFuse } from "../../packages/vite-plugin-fuse/src/index";
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, "../fixtures");
@@ -24,42 +25,42 @@ export default defineConfig({
   },
   plugins: [
     new ViteFuse({
-      packages: [
-        {
+      bundles: [
+        new FusedPackage({
           name: "simple-pkg",
           subpaths: true,
           subpathsPackageExports: true,
           entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
-        },
-        { name: "react", subpaths: false },
-        {
+        }),
+        new FusedPackage({ name: "react", subpaths: false }),
+        new FusedPackage({
           name: "cjs-pkg-a",
           subpaths: false,
           entryPoint: path.join(CJS_PKG_A_DIR, "index.cjs"),
           platform: "node",
           preservePaths: true,
-        },
-        {
+        }),
+        new FusedPackage({
           name: "cjs-pkg-b",
           subpaths: false,
           entryPoint: path.join(CJS_PKG_B_DIR, "index.cjs"),
           platform: "node",
           preservePaths: true,
-        },
-        {
+        }),
+        new FusedPackage({
           name: "esm-meta-pkg",
           subpaths: false,
           entryPoint: path.join(ESM_META_PKG_DIR, "index.mjs"),
           platform: "node",
           preservePaths: true,
-        },
-        {
+        }),
+        new FusedPackage({
           name: "ts-pkg",
           subpaths: false,
           entryPoint: path.join(TS_PKG_DIR, "src", "index.ts"),
           platform: "node",
           preservePaths: true,
-        },
+        }),
       ],
       outDir: path.join(FIXTURES_DIR, "..", "tmp", "integration-cache"),
       // Automatically invalidate the cache when any fixture source changes.

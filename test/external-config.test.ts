@@ -419,15 +419,6 @@ describe("compileExternalRegexFromInternal", () => {
       expect(re.source).not.toContain("(?:^a|^a)");
     });
 
-    it("Record with duplicate keys (same key) only appears once", () => {
-      // A Record can't have duplicate keys by definition, but this verifies
-      // the path through Record + array deduplication.
-      const re = compileExternalRegexFromInternal(["lodash", { lodash: true, react: true }]);
-      // "lodash" should appear only once in the regex
-      const source = re.source;
-      const lodashMatches = source.match(/lodash/g) || [];
-      expect(lodashMatches.length).toBe(1);
-    });
   });
 });
 

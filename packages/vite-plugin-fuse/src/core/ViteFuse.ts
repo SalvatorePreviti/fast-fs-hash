@@ -2,36 +2,20 @@ import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
-import { XxHash128Stream } from "fast-fs-hash";
-import type { Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
-import type { BaseBundler } from "../bundlers";
-import { createBundler as bundlerFactory } from "../bundlers";
+import type { Plugin, ResolvedConfig, Rollup, ViteDevServer } from "vite";
 import { FuseCache } from "../cache/FuseCache";
 import type { FuseEvent } from "../events";
 import { eventTypes } from "../events";
-import {
-  buildManagedSpecifierSet,
-  matchFusedPackage,
-  stripImportSuffix,
-  validateOptions,
-} from "../resolve/package-resolver";
-import type {
-  FuseBundler,
-  FuseLoadOptions,
-  FusePackageConfig,
-  FuseResolveOptions,
-  LoadBundleResult,
-  ViteFuseOptions,
-} from "../types";
+import { matchFusedPackage, stripImportSuffix } from "../resolve/package-resolver";
+import type { FuseLoadOptions, FuseResolveOptions, LoadBundleResult, ViteFuseOptions } from "../types";
 import { detectCI, shouldClearCache } from "../utils/env";
 import { resolveDirectory } from "../utils/fs-utils";
-import { hashValue } from "../utils/serialize";
 import { VIRTUAL_PREFIX } from "../utils/utils";
-import { FusedPackage } from "./FusedPackage";
+import type { FusedPackage } from "./FusedPackage";
 import { FuseLogHandler } from "./FuseLogHandler";
 
 /**
- * Fuses specified packages into single ESM files using Vite's library mode.
+ * Fuses specified packages into single bundle files.
  *
  * Bundles are built lazily on first import via {@link resolveImport}. All subpath
  * imports of a bundled package resolve to the same bundle file, preserving
@@ -46,33 +30,32 @@ import { FuseLogHandler } from "./FuseLogHandler";
  *
  * @example
  * ```ts
+ * import { ViteFuse, FusedPackage } from "vite-plugin-fuse";
+ *
  * // Vite integration
  * new ViteFuse({
- *   packages: [
- *     { name: 'my-lib', entryPoint: './src/index.ts', watch: true },
- *     { name: 'lodash' },
+ *   bundles: [
+ *     new FusedPackage({ name: "my-lib", entryPoint: "./src/index.ts", watch: true }),
+ *     new FusedPackage({ name: "lodash" }),
  *   ],
- * }).plugin
+ * }).plugin;
  *
  * // Standalone usage
  * const pb = new ViteFuse({
- *   packages: [{ name: 'lodash' }],
+ *   bundles: [new FusedPackage({ name: "lodash" })],
  * });
- * pb.init();  // or pb.init('/my/project')
- * const resolved = await pb.resolveImport('lodash');
- * const code = resolved ? await pb.loadBundle(resolved) : null;
+ * pb.init();
+ * const resolved = await pb.resolveImport("lodash");
+ * const code = resolved ? await pb.loadBundle(typeof resolved === "string" ? resolved : resolved!.id) : null;
  * pb.dispose();
  * ```
  */
 export class ViteFuse {
-  private _managedSpecifiers: ReadonlySet<string> | null = null;
   private _cache: FuseCache | null = null;
   private readonly _moduleIdMap: Map<string, FusedPackage> = new Map();
 
   private _root = "";
   private _watchMode = false;
-  private _resolvedConfig: ResolvedConfig | null = null;
-  private _optionsHash: string | null = null;
   private _isCI: boolean | null = null;
   private _resolvedOutDir: string | null = null;
   private _resolvedCacheDir: string | null = null;
@@ -111,10 +94,6 @@ export class ViteFuse {
     this.disabled = options.disabled ?? false;
     this.logger = this.createLogger();
     this.plugin = this.createVitePlugin();
-
-    if (!this.disabled) {
-      validateOptions(options);
-    }
   }
 
   // ── Callbacks ────────────────────────────────────────────────────────
@@ -182,20 +161,6 @@ export class ViteFuse {
   }
 
   /**
-   * Whether the `.mjs` (and `.mjs.map`) output files are written to disk.
-   *
-   * When `false` (default), outFile paths are virtual and served entirely
-   * through Vite's plugin hooks. When `true`, files are written to
-   * {@link outDir} so they can be imported directly outside Vite.
-   *
-   * The `.fsh` binary cache file is written only when caching is enabled
-   * (i.e. {@link cache} is not `null`).
-   */
-  public get writeOutFiles(): boolean {
-    return this.options.writeOutFiles ?? false;
-  }
-
-  /**
    * Whether caching is enabled and a `FuseCache` instance is available.
    * Convenience shorthand for `this.cache !== null`.
    */
@@ -211,22 +176,6 @@ export class ViteFuse {
   /** Whether the current environment is watch mode (dev server / vitest --watch). */
   public get watchMode(): boolean {
     return this._watchMode;
-  }
-
-  /** The resolved Vite config, if running inside a Vite build. */
-  public get resolvedConfig(): ResolvedConfig | null {
-    return this._resolvedConfig;
-  }
-
-  /**
-   * Lazily-computed MD5 hash of all global Vite options that affect every package build.
-   * Includes shared `viteOptions` and inherited resolved-config fields.
-   * Must match what {@link FusedPackage.buildPackageConfig} merges into builds.
-   * Same for every package in this ViteFuse instance — computed once.
-   * Consumed by {@link FusedPackage.resolveConfigHash} as part of a single MD5.
-   */
-  public get optionsHash(): string {
-    return (this._optionsHash ??= this.computeOptionsHash());
   }
 
   /**
@@ -274,51 +223,11 @@ export class ViteFuse {
   }
 
   /**
-   * Processes the raw user config before Vite resolves it.
-   * Strips user-defined aliases that would shadow our {@link resolveImport}
-   * interception — Vite's internal alias plugin runs before user plugins
-   * (even `enforce:'pre'`), so conflicting aliases must be removed.
-   *
-   * Called by the Vite `config` hook.
-   */
-  public applyUserConfig(config: UserConfig): void {
-    if (this.disabled) {
-      return;
-    }
-
-    const raw = config?.resolve?.alias;
-    if (!raw) {
-      return;
-    }
-
-    // Normalise record-style aliases to array in-place.
-    let aliases: Array<{ find: string | RegExp; replacement: string }>;
-    if (Array.isArray(raw)) {
-      aliases = raw;
-    } else if (typeof raw === "object") {
-      aliases = Object.entries(raw as Record<string, string>).map(([find, replacement]) => ({ find, replacement }));
-    } else {
-      return;
-    }
-
-    if (!this._managedSpecifiers) {
-      this._managedSpecifiers = buildManagedSpecifierSet(this.options.packages ?? [], this.options.aliases);
-    }
-    const managed = this._managedSpecifiers;
-    const filtered = aliases.filter((a) => !(typeof a.find === "string" && managed.has(a.find)));
-    if (filtered.length === aliases.length) {
-      return;
-    }
-    config.resolve = { ...config.resolve, alias: filtered };
-  }
-
-  /**
-   * Initialises the plugin: resolves all configured packages and starts any prebuilds.
+   * Initialises the plugin: attaches all pre-constructed bundles and starts any prebuilds.
    *
    * Accepts an optional Vite `ResolvedConfig` (when running inside Vite) or a string
    * project root (for standalone usage). When a `ResolvedConfig` is provided, watch
-   * mode is auto-detected and the resolved Vite settings (aliases, resolve conditions,
-   * esbuild options, etc.) are folded into every package build for cache correctness.
+   * mode is auto-detected from Vitest/Vite config fields.
    *
    * Called automatically by the Vite `configResolved` hook. For standalone usage,
    * call manually after construction.
@@ -331,10 +240,6 @@ export class ViteFuse {
 
     if (rootOrConfig && typeof rootOrConfig === "object") {
       const cfg = rootOrConfig;
-      this._resolvedConfig = cfg;
-
-      // Invalidate cached options hash — it depends on the resolved config.
-      this._optionsHash = null;
 
       const testCfg = (cfg as ResolvedConfig & { test?: { watch?: boolean; clearCache?: boolean } }).test;
 
@@ -378,10 +283,10 @@ export class ViteFuse {
    * lazy build on first access, and returns a virtual proxy module ID or the
    * bundle outfile path.
    *
-   * When subpath bundling is active (ESM packages with non-false treeshake),
-   * ALL imports — including the main entry — resolve to virtual proxy IDs
-   * (`virtual:vite-fuse:specifier`). This ensures every consumer gets the same module
-   * identity regardless of which subpath they import.
+   * When subpath bundling is active, ALL imports — including the main entry —
+   * resolve to virtual proxy IDs (`virtual:vite-fuse:specifier`). This ensures
+   * every consumer gets the same module identity regardless of which subpath
+   * they import.
    *
    * Returns synchronously when packages are already built (hot path).
    *
@@ -458,9 +363,8 @@ export class ViteFuse {
       if (this.debugEnabled || pkg.onEvent) {
         pkg.emit(new eventTypes.DebugLoadEvent(this, pkg, id, "bundle"));
       }
-      // When writeOutFiles is enabled (per-package or global), return null to let Vite read from disk.
-      const writeOutFiles = pkg.config.writeOutFiles ?? this.options.writeOutFiles ?? false;
-      if (writeOutFiles) {
+      // When writeOutFiles is enabled, return null to let Vite read from disk.
+      if (pkg.options.writeOutFiles) {
         return null;
       }
       if (pkg.buildPromise) {
@@ -586,9 +490,11 @@ export class ViteFuse {
   }
 
   /**
-   * Resolves package configs and populates {@link packages}, {@link specifierMap}, and the
-   * internal module ID map. Called by {@link init} after the project root is set.
-   * Override to customise package resolution order, filtering, or post-processing.
+   * Attaches every bundle from {@link ViteFuseOptions.bundles} to this
+   * owner: resolves entry points, wires subpath metadata, and populates
+   * {@link packages}, {@link specifierMap}, and the internal module ID map.
+   * Called by {@link init} after the project root is set.
+   * Override to customise package attach order, filtering, or post-processing.
    */
   protected resolvePackages(): void {
     const { packages, specifierMap } = this;
@@ -604,19 +510,21 @@ export class ViteFuse {
     const root = this.root;
     const req = createRequire(path.join(root, "_.js"));
 
-    // Build up the list of packages to process
-    const pkgs: FusedPackage[] = [];
-    for (const cfg of this.options.packages ?? []) {
-      const pkg = this.createFusedPackage(cfg);
-      if (!pkg.resolveEntryPoints(req)) {
+    // Resolve entry points and attach each bundle to this owner.
+    const bundles = this.options.bundles ?? [];
+    const attached: FusedPackage[] = [];
+    for (let i = 0, len = bundles.length; i < len; ++i) {
+      const pkg = bundles[i];
+      if (!pkg.resolveEntryPoints(req, root)) {
         continue;
       }
-      pkg.resolve();
-      pkgs.push(pkg);
+      pkg.attach(this);
+      attached.push(pkg);
     }
 
     // Register specifiers and moduleIdMap
-    for (const pkg of pkgs) {
+    for (let i = 0, len = attached.length; i < len; ++i) {
+      const pkg = attached[i];
       packages.push(pkg);
       moduleIdMap.set(pkg.moduleId, pkg);
       const specifiers = pkg.specifiers;
@@ -629,45 +537,6 @@ export class ViteFuse {
         }
       }
     }
-  }
-
-  /**
-   * Computes the MD5 hash of all global Vite options that affect every package build.
-   * Override to include additional fields or customise how the hash is computed.
-   * @see {@link optionsHash}
-   */
-  protected computeOptionsHash(): string {
-    const hasher = new XxHash128Stream();
-    hashValue(hasher, this.options.viteOptions);
-    // Hash global external patterns — changing them must invalidate all caches.
-    if (this.options.external != null) {
-      hasher.addString("\0ext:");
-      hashValue(hasher, this.options.external);
-    }
-    const rc = this._resolvedConfig;
-    if (rc) {
-      // Hash exactly the resolved config fields that buildPackageConfig() inherits.
-      // Keep in sync with FusedPackage.buildPackageConfig().
-      const { resolve } = rc;
-      hasher.addString("\0");
-      hashValue(hasher, {
-        mode: rc.mode,
-        define: rc.define,
-        resolve: {
-          alias: resolve.alias,
-          conditions: resolve.conditions,
-          dedupe: resolve.dedupe,
-          extensions: resolve.extensions,
-          mainFields: resolve.mainFields,
-          preserveSymlinks: resolve.preserveSymlinks,
-        },
-        buildTarget: rc.build?.target,
-        buildCssTarget: rc.build?.cssTarget,
-        esbuild: rc.esbuild,
-        json: rc.json,
-      });
-    }
-    return hasher.digest().toString("hex");
   }
 
   /**
@@ -689,9 +558,6 @@ export class ViteFuse {
     return {
       name: "vite-fuse",
       enforce: "pre",
-      config: (config: UserConfig): void => {
-        pb.applyUserConfig(config);
-      },
       configResolved: (cfg: ResolvedConfig): void => {
         pb.init(cfg);
       },
@@ -735,54 +601,5 @@ export class ViteFuse {
    */
   protected createCache(): FuseCache {
     return new FuseCache(this);
-  }
-
-  /**
-   * Factory method for creating `FusedPackage` instances.
-   * Override to return a custom {@link FusedPackage} subclass with
-   * additional behaviour (e.g. custom build config, proxy generation,
-   * or build output processing).
-   */
-  protected createFusedPackage(config: FusePackageConfig): FusedPackage {
-    return new FusedPackage(this, config);
-  }
-
-  /**
-   * Factory method for creating a bundler engine instance.
-   *
-   * Returns the appropriate {@link BaseBundler} subclass for the given
-   * engine name.  Override to supply a custom bundler implementation or
-   * modify bundler selection logic.
-   *
-   * Each call creates a **new instance** — bundler instances are owned
-   * by a single package.  Shared state (e.g. the lazily loaded `rolldown`
-   * or `esbuild` module) lives as static fields on each bundler class.
-   *
-   * Override this method to inject custom bundler implementations.
-   *
-   * @param name The bundler engine identifier (`"vite"`, `"esbuild"`, or `"rolldown"`).
-   * @returns A new bundler instance to use for builds.
-   *
-   * @example
-   * ```ts
-   * class MyFuse extends ViteFuse {
-   *   protected createBundler(name: FuseBundler): BaseBundler {
-   *     if (name === "custom") return new MyCustomBundler();
-   *     return super.createBundler(name);
-   *   }
-   * }
-   * ```
-   */
-  protected createBundler(name: FuseBundler): BaseBundler {
-    return bundlerFactory(name);
-  }
-
-  /**
-   * Resolves a bundler instance for the given engine name.
-   * Delegates to the overridable {@link createBundler} factory method.
-   * @internal Used by {@link FusedPackage.executeBuild}.
-   */
-  public resolveBundler(name: FuseBundler): BaseBundler {
-    return this.createBundler(name);
   }
 }

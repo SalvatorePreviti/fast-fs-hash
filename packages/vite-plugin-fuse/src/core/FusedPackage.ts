@@ -1,25 +1,28 @@
+/**
+ * A single fused-bundle definition, backed by Rolldown.
+ *
+ * Users construct `FusedPackage` instances directly and pass them to
+ * {@link ViteFuse} via `new ViteFuse({ bundles: [...] })`. The instance
+ * is bound to its owning {@link ViteFuse} by {@link attach} during
+ * `init()`; until that call the `owner` field is `null` and most methods
+ * must not be invoked.
+ */
+
+import fs from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
-import type { BaseBundler } from "../bundlers";
-import { ViteBundler } from "../bundlers";
 import type { CacheSubpathExportEntry } from "../cache/cache-helpers";
-import type { FuseCache, FuseFileContents } from "../cache/FuseCache";
+import type { FuseFileContents } from "../cache/FuseCache";
 import type { FusePackageEvent } from "../events";
 import { eventTypes } from "../events";
 import { resolvePackageEntry } from "../resolve/package-resolver";
 import type { NearestPackageJson } from "../resolve/subpath-exports";
 import { generateSubpathProxyCode, readNearestPackageJson } from "../resolve/subpath-exports";
 import { resolveSubpathsCore } from "../resolve/subpath-resolution";
-import type {
-  BuildPackageOptions,
-  FusedBundleData,
-  FusePackageConfig,
-  FusePackageInfo,
-  LoadBundleResult,
-} from "../types";
+import type { FusedBundleData, FusedPackageOptions, FusePackageInfo, LoadBundleResult } from "../types";
 import { collectWatchedFiles } from "../utils/fs-utils";
 import { BUNDLE_VIRTUAL_PREFIX } from "../utils/utils";
-import { isCjsEntry } from "./build-config";
+import { buildIntrinsicsBanner, isCjsEntry, mergeIntrinsicsDefine, processChunks } from "./build-helpers";
 import { computeConfigHash } from "./config-hash";
 import type { FuseFilterPattern } from "./externals";
 import { compileExternalRegexFromInternal, flattenExternalPatterns } from "./externals";
@@ -29,14 +32,209 @@ import type { ViteFuse } from "./ViteFuse";
 /** Pre-resolved void promise shared across hot paths to avoid allocating new ones. @internal */
 const RESOLVED: Promise<void> = Promise.resolve();
 
-/** Internal state for a resolved, buildable package. */
+/** Default resolve extensions for rolldown. */
+const DEFAULT_EXTENSIONS = [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"];
+
+/** Default resolve main fields for rolldown. */
+const DEFAULT_MAIN_FIELDS = ["module", "main"];
+
+/** Virtual module id used when multiple entry points are merged into one bundle. */
+const MULTI_ENTRY_ID = "virtual:vite-fuse:rolldown-multi-entry";
+/** Pre-compiled exact-match regex for {@link MULTI_ENTRY_ID}, used as a hook filter. */
+const MULTI_ENTRY_ID_RE = /^virtual:vite-fuse:rolldown-multi-entry$/;
+
+// ---------------------------------------------------------------------------
+// Lazy rolldown import (static, shared across all instances)
+// ---------------------------------------------------------------------------
+
+let _rolldown: typeof import("rolldown") | null = null;
+
+async function getRolldown(): Promise<typeof import("rolldown")> {
+  if (_rolldown) {
+    return _rolldown;
+  }
+  try {
+    _rolldown = await import("rolldown");
+  } catch {
+    throw new Error(
+      'vite-plugin-fuse: FusedPackage requires the "rolldown" package. ' + "Install it with: npm install -D rolldown"
+    );
+  }
+  return _rolldown;
+}
+
+// ---------------------------------------------------------------------------
+// Rolldown plugins
+// ---------------------------------------------------------------------------
+
+/**
+ * Plugin that preserves per-file path intrinsics (`__dirname`,
+ * `__filename`, `import.meta.*`).
+ *
+ * Works in tandem with {@link mergeIntrinsicsDefine}: Rolldown's
+ * `transform.define` pass AST-aware replaces the intrinsics with
+ * placeholder identifiers (`__vf_dirname`, `__vf_filename`, etc.), and
+ * this `load` hook prepends a single-line banner per file that shadows
+ * those placeholders with the file's actual on-disk values.
+ *
+ * The banner is a single line with no newlines, so all source line
+ * numbers for lines 2+ are preserved literally. We still emit a proper
+ * sourcemap via `RolldownMagicString` so that line 1 maps back to
+ * column 0 of the original line 1, and so the minifier's sourcemap
+ * chain stays correct end-to-end.
+ */
+function buildIntrinsicsPlugin(rd: typeof import("rolldown")): Rollup.Plugin {
+  const MagicString = rd.RolldownMagicString;
+  return {
+    name: "vf-intrinsics",
+    // Only fire for on-disk files: skip null-byte (`\0`) and virtual ids.
+    load: {
+      filter: { id: { exclude: [/^\0/, /^virtual:/] } },
+      async handler(id: string) {
+        let code: string;
+        try {
+          code = await fs.promises.readFile(id, "utf8");
+        } catch {
+          return null;
+        }
+        const banner = buildIntrinsicsBanner(code, id);
+        if (banner === null) {
+          return null;
+        }
+        const ms = new MagicString(code);
+        ms.prepend(banner);
+        const rawMap = ms.generateMap({ source: id, includeContent: true, hires: true });
+        // Convert to a plain object — rolldown's returned map uses getter-only
+        // accessors that later mutation steps (minifier chain) cannot assign to.
+        return {
+          code: ms.toString(),
+          map: {
+            version: rawMap.version,
+            file: rawMap.file,
+            sources: [...rawMap.sources],
+            sourcesContent: rawMap.sourcesContent ? [...rawMap.sourcesContent] : undefined,
+            names: [...rawMap.names],
+            mappings: rawMap.mappings,
+          } as Rollup.SourceMapInput,
+        };
+      },
+    },
+  } as Rollup.Plugin;
+}
+
+/** Detects conflicting named exports across multi-entry points. */
+function buildConflictingExportsPlugin(pkg: FusedPackage): Rollup.Plugin {
+  return {
+    name: "vf-conflicting-exports",
+    buildEnd(this: Rollup.PluginContext, error?: Error) {
+      if (error) {
+        return;
+      }
+      const entries = pkg.entryPoints;
+      if (entries.length <= 1) {
+        return;
+      }
+      const exportSources = new Map<string, string>();
+      for (const entry of entries) {
+        const info = this.getModuleInfo(entry);
+        if (!info?.exports) {
+          continue;
+        }
+        for (const exp of info.exports) {
+          if (exp === "default") {
+            continue;
+          }
+          const existing = exportSources.get(exp);
+          if (existing !== undefined) {
+            pkg.emit(new eventTypes.ConflictingExportEvent(pkg.owner, pkg, exp, existing, entry));
+          } else {
+            exportSources.set(exp, entry);
+          }
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Collects export names for the main entry point (subpath 0) from the
+ * module graph in the `buildEnd` hook.
+ */
+function buildMainExportsPlugin(pkg: FusedPackage): Rollup.Plugin {
+  return {
+    name: "vf-main-exports",
+    buildEnd(this: Rollup.PluginContext, error?: Error) {
+      if (error) {
+        return;
+      }
+      const si = pkg.subpathInfo;
+      if (!si || si.subpaths.length === 0) {
+        return;
+      }
+      const mainEntry = si.subpaths[0];
+      if (mainEntry) {
+        try {
+          const info = this.getModuleInfo(mainEntry.entryPoint);
+          if (info) {
+            const exportNames = info.exports ? info.exports.slice() : [];
+            mainEntry.exportNames = exportNames;
+            mainEntry.hasDefaultExport =
+              ((info as { hasDefaultExport?: boolean }).hasDefaultExport ?? false) || exportNames.includes("default");
+          }
+        } catch {
+          // Ignore — export metadata is best-effort
+        }
+      }
+    },
+  };
+}
+
+/** Virtual module plugin that merges multiple entry points via `export * from`. */
+function buildMultiEntryPlugin(entries: readonly string[]): Rollup.Plugin {
+  return {
+    name: "vf-multi-entry",
+    resolveId: {
+      filter: { id: MULTI_ENTRY_ID_RE },
+      handler(source: string) {
+        return source;
+      },
+    },
+    load: {
+      filter: { id: MULTI_ENTRY_ID_RE },
+      handler() {
+        return entries.map((e) => `export * from ${JSON.stringify(e)};`).join("\n");
+      },
+    },
+  } as Rollup.Plugin;
+}
+
+// ---------------------------------------------------------------------------
+// FusedPackage
+// ---------------------------------------------------------------------------
+
+/**
+ * A single fused-bundle definition, backed by Rolldown.
+ *
+ * Construct instances directly and pass them to {@link ViteFuse}:
+ *
+ * ```ts
+ * new ViteFuse({
+ *   bundles: [
+ *     new FusedPackage({ name: "react" }),
+ *     new FusedPackage({ name: "lodash-es", platform: "browser" }),
+ *   ],
+ * });
+ * ```
+ *
+ * Each instance is fully self-contained — nothing is inherited from the
+ * host Vite config. Options live on {@link options} and are hashed into
+ * the cache key so changes invalidate the disk cache automatically.
+ */
 export class FusedPackage implements FusePackageInfo {
   private _boundWatchChange: ((path: string) => void) | null = null;
   private _boundWatchUnlink: ((path: string) => void) | null = null;
   private _watcherEventHandler: ((event: unknown) => void) | null = null;
   private _needsInvalidation = false;
-  private _resolvedEntryPoint: string | null = null;
-  private _resolvedEntryPoints: string[] | null = null;
 
   /** Cached config hash. Computed once per lifecycle and reused across cache validations. */
   private _configHash: string | null = null;
@@ -44,25 +242,24 @@ export class FusedPackage implements FusePackageInfo {
   /** Lazily compiled external list: [internalRegex, ...externalPatterns]. */
   private _externalList: readonly RegExp[] | null = null;
 
-  /** Logical name of the package (e.g. `"react"`, `"@scope/pkg"`). Matches the user's config. */
+  /** Logical name of the package (e.g. `"react"`, `"@scope/pkg"`). */
   public readonly name: string;
 
   /** Import specifiers that resolve to this bundle (includes the package name and any aliases). */
   public readonly specifiers: string[];
 
-  /** The original package configuration supplied by the user. */
-  public readonly config: FusePackageConfig;
+  /** The per-bundle options supplied by the user. */
+  public readonly options: FusedPackageOptions;
 
   /**
-   * Back-reference to the owning ViteFuse instance.
-   * Gives the package access to the server, logger, and configuration
-   * without passing them through every method call.
+   * Back-reference to the owning ViteFuse instance.  `null` until
+   * {@link attach} is called from {@link ViteFuse.init}.
    */
-  public readonly owner: ViteFuse;
+  public owner: ViteFuse | null = null;
 
   /**
-   * Primary entry point path. When the config specifies multiple entry
-   * points, this is the first element.
+   * Primary entry point path. When multiple entries are configured this is
+   * the first element of {@link entryPoints}.
    */
   public entryPoint: string;
 
@@ -72,90 +269,52 @@ export class FusedPackage implements FusePackageInfo {
    */
   public entryPoints: string[];
 
-  /** Returns the primary entry point as an absolute path, resolving against the project root if needed. Cached after first call. */
-  public get resolvedEntryPoint(): string {
-    return (this._resolvedEntryPoint ??= path.isAbsolute(this.entryPoint)
-      ? this.entryPoint
-      : path.resolve(this.owner.root, this.entryPoint));
-  }
+  /** Absolute path of the primary entry point — populated during {@link attach}. */
+  public resolvedEntryPoint: string = "";
 
-  /** Returns all entry points as absolute paths. Cached after first call. */
-  public get resolvedEntryPoints(): string[] {
-    if (this._resolvedEntryPoints !== null) {
-      return this._resolvedEntryPoints;
-    }
-    const root = this.owner.root;
-    return (this._resolvedEntryPoints = this.entryPoints.map((ep) =>
-      path.isAbsolute(ep) ? ep : path.resolve(root, ep)
-    ));
-  }
+  /** Absolute paths of every entry point — populated during {@link attach}. */
+  public resolvedEntryPoints: string[] = [];
 
   /**
    * Absolute path to the output bundle file.
-   * Used as the Rollup build output target and for disk I/O.
-   * Set during {@link resolve} after the project root is known.
+   * Set during {@link attach}.
    */
   public outFile = "";
 
   /**
-   * Whether the bundle output uses CommonJS format (`format: "cjs"`).
-   *
-   * Set during {@link resolve} based on the entry point file extension and
-   * the nearest `package.json` `type` field.  When `true`, proxy modules
-   * must also use CJS so that vitest's SSR runtime provides correct
-   * module/exports/require interop.
+   * Whether the bundle output uses CommonJS format.
+   * Resolved during {@link attach}.
    */
   public isCjsBundle = false;
 
   /**
-   * Resolved path-preservation setting for this package.
-   *
-   * Controls whether `__dirname`, `__filename`, and `import.meta.*` path
-   * intrinsics are replaced with their original source-file values in the
-   * bundle transform.  Resolved during {@link resolve} from per-package >
-   * global > default (`false`).  Disabled by default because the per-file
-   * esbuild transform adds measurable overhead.
+   * Resolved path-preservation setting for this bundle.
    */
   public preservePaths = false;
 
   /**
-   * Whether this package uses persisted bundle mode (`true`) or in-memory
+   * Whether this bundle uses persisted mode (`true`) or in-memory
    * virtualize mode (`false`).
-   *
-   * Both modes run the same Vite build pipeline.  The difference is that
-   * persisted bundles (`bundled = true`) may write `.fsh` cache files to
-   * disk and support watch mode, while virtualised packages
-   * (`bundled = false`) keep everything in-memory — no cache, no watcher.
-   *
-   * Both modes support {@link writeOutFiles} for writing `.mjs` output
-   * to disk when needed by external tooling.
-   *
-   * Set during {@link resolve} from the resolved
-   * {@link FusePackageConfig.mode | mode} option.
    */
   public bundled = true;
 
   /**
-   * Module identifier used in Vite's `resolveId` / `load` pipeline.
+   * Module identifier used in the `resolveId` / `load` pipeline.
    *
-   * - When `writeOutFiles` is `false` (default), this is a virtual ID
-   *   (`\0` + outFile) so vitest / vite-node serves the code via IPC
-   *   instead of trying to read a file from disk.
-   * - When `writeOutFiles` is `true`, this equals {@link outFile} so imports
-   *   resolve to the real file on disk.
+   * - When `writeOutFiles` is `false`, this is a virtual ID.
+   * - When `writeOutFiles` is `true`, this equals {@link outFile}.
    */
   public moduleId = "";
 
   /**
    * Absolute path to the `.fsh` binary cache file, or `null` when caching
-   * is disabled. Computed from {@link outFile} via {@link ViteFuse.resolveCacheDir}.
+   * is disabled.
    */
   public cacheFile: string | null = null;
 
   /**
    * Cached bundle result: code, sourcemap, size, and module count.
    * Set after a successful build or cache-hit disk read; cleared on rebuild/dispose.
-   * Returned directly by {@link ViteFuse.loadBundle} to avoid per-call object allocation.
    */
   public bundleResult: FusedBundleData | null = null;
 
@@ -177,49 +336,37 @@ export class FusedPackage implements FusePackageInfo {
   /** Resolved subpath export state (subpath list, specifier map, proxy cache, bundling plugin). */
   public subpathInfo: FusedPackageSubpaths | null = null;
 
-  /** Called for every event emitted by this package. */
+  /** Called for every event emitted by this bundle. */
   public onEvent?: ((event: FusePackageEvent) => void) | undefined;
 
-  public constructor(owner: ViteFuse, config: FusePackageConfig) {
-    this.owner = owner;
-    this.config = config;
-    this.name = config.name;
-    const ep = config.entryPoint;
+  public constructor(options: FusedPackageOptions) {
+    this.options = options;
+    this.name = options.name;
+    const ep = options.entryPoint;
     if (Array.isArray(ep)) {
-      this.entryPoint = ep[0] ?? config.name;
-      this.entryPoints = ep.length > 0 ? [...ep] : [config.name];
+      this.entryPoint = ep[0] ?? options.name;
+      this.entryPoints = ep.length > 0 ? [...ep] : [options.name];
     } else {
-      this.entryPoint = ep ?? config.name;
+      this.entryPoint = ep ?? options.name;
       this.entryPoints = [this.entryPoint];
     }
-    const aliases = config.aliases ?? owner.options.aliases;
-    this.specifiers = aliases?.length ? [...aliases] : [config.name];
+    // Aliases are per-bundle only — no global aliases anywhere.
+    this.specifiers = options.aliases?.length ? [...options.aliases] : [options.name];
+    this.onEvent = options.onEvent;
   }
 
   /**
    * Per-package external list for bundler configuration.
    *
-   * Returns `[internalRegex, ...sortedExternalPatterns]` where:
-   * - `internalRegex` (index 0) matches bare specifiers as external UNLESS
-   *   they are in the internal list (which auto-includes this package's
-   *   name/aliases).  **Always first** — it handles the most imports so
-   *   bundlers can short-circuit quickly.
-   * - Remaining entries are force-external regexes from global and
-   *   per-package {@link FusePackageConfig.external}, sorted by `.source`
-   *   for deterministic order and stable config hashing.
-   *
-   * Lazily compiled on first access. Passed directly to bundlers:
-   * - rollup/rolldown: `{ external: pkg.externalList }`
-   * - esbuild: plugin iterates the list, tests each regex.
+   * Returns `[internalRegex, ...sortedExternalPatterns]`.
    */
   public get externalList(): readonly RegExp[] {
     if (this._externalList !== null) {
       return this._externalList;
     }
 
-    // Merge self specifiers (name + aliases) with user internal config.
-    const cfg = this.config;
-    const userInternal = cfg.internal;
+    const opts = this.options;
+    const userInternal = opts.internal;
     let mergedInternal: FuseFilterPattern | null | undefined;
 
     const selfSpecifiers = this.specifiers;
@@ -244,24 +391,15 @@ export class FusedPackage implements FusePackageInfo {
 
     const list: RegExp[] = [compileExternalRegexFromInternal(mergedInternal)];
 
-    // Merge global external patterns (ViteFuseOptions.external) first,
-    // then per-package external patterns on top.  Both are flattened into
-    // the same regex array with deduplication.
-    const root = this.owner.root || undefined;
+    // Only per-bundle external patterns are consulted — there is no global
+    // `external` on ViteFuse any more.
+    const root = this.owner?.root || undefined;
     const seen = new Set<string>();
-    const globalExternal = this.owner.options.external;
-    if (globalExternal != null) {
-      flattenExternalPatterns(globalExternal, root, list, seen);
-    }
-    const external = cfg.external;
+    const external = opts.external;
     if (external != null) {
       flattenExternalPatterns(external, root, list, seen);
     }
 
-    // Sort external patterns (indices 1+) by source for deterministic order
-    // and stable config hashing.  The internal regex at index 0 must stay
-    // first — it matches the most imports (all bare specifiers minus internals)
-    // so the bundler can short-circuit quickly.
     if (list.length > 2) {
       const tail = list.slice(1).sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0));
       for (let i = 0; i < tail.length; ++i) {
@@ -277,23 +415,22 @@ export class FusedPackage implements FusePackageInfo {
    * Emits a package event through the per-package handler,
    * then propagates to the owner's event pipeline (logger + onEvent).
    *
-   * All events that carry a `pkg` reference must be emitted via this
-   * method rather than via {@link ViteFuse.emit} so that per-package
-   * handlers are consistently invoked.
+   * Safe to call even when `owner` is null — per-bundle handlers still
+   * run. The logger path is skipped until the bundle has been attached.
    */
   public emit(event: FusePackageEvent): void {
     this.onEvent?.(event);
     const owner = this.owner;
-    if (event.level) {
-      owner.logger.log(event);
+    if (owner) {
+      if (event.level) {
+        owner.logger.log(event);
+      }
+      owner.onEvent?.(event);
     }
-    owner.onEvent?.(event);
   }
 
   /**
    * Returns the config hash, computing and caching it on first access.
-   * Hashes per-package config, resolved entry points, subpath entries,
-   * and global Vite options in a single MD5 pass.
    */
   public resolveConfigHash(): string {
     return (this._configHash ??= computeConfigHash(this));
@@ -301,30 +438,30 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Resolves entry points using Node's `require.resolve`.
-   * For bare package names (no entryPoint configured), resolves via the package name.
-   * For arrays, resolves each entry. Absolute paths are kept as-is.
-   * @returns `true` if resolution succeeded, `false` if the package should be skipped.
+   * Must be called before {@link attach}.
+   * @returns `true` if resolution succeeded, `false` if the bundle should be skipped.
    */
-  public resolveEntryPoints(req: NodeJS.Require): boolean {
-    const cfg = this.config;
-    if (!cfg.entryPoint) {
-      const resolved = resolvePackageEntry(this.owner.root, req, cfg.name);
+  public resolveEntryPoints(req: NodeJS.Require, root: string): boolean {
+    const opts = this.options;
+    if (!opts.entryPoint) {
+      const resolved = resolvePackageEntry(root, req, opts.name);
       if (!resolved) {
-        this.emit(new eventTypes.ResolveFailedEvent(this.owner, this));
+        // No attached owner yet — surface through the per-bundle handler only.
+        this.onEvent?.(new eventTypes.ResolveFailedEvent(null, this));
         return false;
       }
       this.entryPoint = resolved;
       this.entryPoints = [resolved];
-    } else if (Array.isArray(cfg.entryPoint)) {
+    } else if (Array.isArray(opts.entryPoint)) {
       const entries: string[] = [];
-      for (let j = 0, elen = cfg.entryPoint.length; j < elen; ++j) {
-        const ep = cfg.entryPoint[j];
+      for (let j = 0, elen = opts.entryPoint.length; j < elen; ++j) {
+        const ep = opts.entryPoint[j];
         if (path.isAbsolute(ep)) {
           entries.push(ep);
         } else {
-          const resolved = resolvePackageEntry(this.owner.root, req, ep);
+          const resolved = resolvePackageEntry(root, req, ep);
           if (!resolved) {
-            this.emit(new eventTypes.ResolveFailedEvent(this.owner, this));
+            this.onEvent?.(new eventTypes.ResolveFailedEvent(null, this));
             return false;
           }
           entries.push(resolved);
@@ -340,18 +477,23 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /**
-   * Resolves the output file path and discovers subpath exports.
-   * Computes `outFile` from the owner's cache directory and discovers
-   * subpath exports — always invoked together during package initialization.
+   * Binds this bundle to its owning {@link ViteFuse}.  Must be called
+   * exactly once, after {@link resolveEntryPoints} has returned `true`.
    *
-   * Override to customise output file naming, cache path layout, or
-   * subpath discovery logic.
+   * Computes `outFile`, `cacheFile`, `isCjsBundle`, `moduleId`,
+   * `preservePaths`, `bundled`, resolves subpath info, and attaches the
+   * owner back-reference.
    */
-  public resolve(): void {
-    const owner = this.owner;
+  public attach(owner: ViteFuse): void {
+    this.owner = owner;
 
-    // Determine mode: per-package > global > default ("bundle").
-    const mode = this.config.mode ?? owner.options.mode ?? "bundle";
+    // Resolve absolute entry point paths against the owner's root.
+    const root = owner.root;
+    this.resolvedEntryPoint = path.isAbsolute(this.entryPoint) ? this.entryPoint : path.resolve(root, this.entryPoint);
+    this.resolvedEntryPoints = this.entryPoints.map((ep) => (path.isAbsolute(ep) ? ep : path.resolve(root, ep)));
+
+    // Per-bundle mode (no global default any more).
+    const mode = this.options.mode ?? "bundle";
     this.bundled = mode !== "virtualize";
 
     const outDir = owner.resolveOutDir();
@@ -359,13 +501,13 @@ export class FusedPackage implements FusePackageInfo {
     const outFile = path.join(outDir, `${safeName}.mjs`);
     this.outFile = outFile;
 
-    // Determine bundle format: per-package > global > auto-detect.
+    // Determine bundle format from per-bundle options only.
     // Normalise aliases: "esm" -> "es", "commonjs" -> "cjs".
-    const rawFormat = this.config.format ?? this.owner.options.format;
+    const rawFormat = this.options.format;
     const explicitFormat = rawFormat === "esm" ? "es" : rawFormat === "commonjs" ? "cjs" : rawFormat;
 
-    // Lazy-load the nearest package.json: only read when auto-detecting format
-    // or when subpath resolution needs it. The getter ensures we read at most once.
+    // Lazy-load the nearest package.json: read only when auto-detecting format
+    // or when subpath resolution needs it.
     let _nearestPkg: NearestPackageJson | null | undefined;
     const getNearestPkg = (): NearestPackageJson | null => {
       if (_nearestPkg === undefined) {
@@ -379,40 +521,31 @@ export class FusedPackage implements FusePackageInfo {
     } else if (explicitFormat === "es") {
       this.isCjsBundle = false;
     } else {
-      // Auto-detect: reads the nearest package.json to check "type" field.
       const nearestPkg = getNearestPkg();
       this.isCjsBundle = isCjsEntry(this.resolvedEntryPoint, nearestPkg?.json?.type as string | undefined);
     }
 
-    // Resolve writeOutFiles: per-package > global > default (false).
-    const writeOutFiles = this.config.writeOutFiles ?? owner.options.writeOutFiles ?? false;
+    // writeOutFiles and preservePaths are per-bundle only.
+    const writeOutFiles = this.options.writeOutFiles ?? false;
     this.moduleId = writeOutFiles ? outFile : `${BUNDLE_VIRTUAL_PREFIX}${this.name}`;
 
-    // Resolve preservePaths: per-package > global > default.
-    // Virtualized (non-bundled) packages default to true; bundle mode defaults to false.
-    this.preservePaths = this.config.preservePaths ?? owner.options.preservePaths ?? !this.bundled;
+    // Default preservePaths: false in bundle mode, true in virtualize mode.
+    this.preservePaths = this.options.preservePaths ?? !this.bundled;
 
     // Virtualized packages never use the disk cache.
     const cache = this.bundled ? owner.cache : null;
     this.cacheFile = cache ? path.join(owner.resolveCacheDir(), `${safeName}.mjs.fuse`) : null;
+
     try {
       resolveSubpathsCore(this, getNearestPkg());
     } catch (err) {
-      this.emit(new eventTypes.SubpathDiscoveryFailedEvent(this.owner, this, err));
+      this.emit(new eventTypes.SubpathDiscoveryFailedEvent(owner, this, err));
       this.subpathInfo = null;
     }
   }
 
   /**
    * Computes the resolved ID for an import of this package.
-   *
-   * - Bare imports of ESM packages with subpath exports -> virtual proxy ID (`virtual:vite-fuse:specifier`).
-   * - Imports with query/hash suffix -> outFile path with suffix.
-   * - CJS packages without subpath map -> outFile path directly.
-   *
-   * Override (via subclassing through {@link ViteFuse.createFusedPackage})
-   * to customise specifier resolution, e.g. to add custom query handling
-   * or rewrite import paths.
    */
   public resolveId(source: string, clean: string): string {
     if (source.length === clean.length) {
@@ -422,7 +555,6 @@ export class FusedPackage implements FusePackageInfo {
         if (subpath) {
           return subpath.virtualId;
         }
-        // Unknown subpath: fall back to main entry proxy.
         const first = si.subpaths[0];
         if (first) {
           return first.virtualId;
@@ -435,11 +567,6 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Returns the proxy module code for a subpath import specifier, or `null` if not found.
-   * Results are cached in {@link subpathInfo}.proxyCache for the lifetime of the build.
-   *
-   * Override (via subclassing through {@link ViteFuse.createFusedPackage})
-   * to customise proxy module content — e.g. to inject wrappers, add
-   * instrumentation, or transform re-export patterns.
    */
   public loadSubpathProxy(specifier: string): LoadBundleResult | null {
     const si = this.subpathInfo;
@@ -462,8 +589,6 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Invalidates this package's module in the dev server's module graph.
-   * If a build is in progress, defers invalidation until the build completes
-   * (via {@link flushInvalidation}) so the server never sees stale code.
    */
   public invalidate(): void {
     if (this.buildPromise) {
@@ -482,21 +607,14 @@ export class FusedPackage implements FusePackageInfo {
     this.doInvalidate();
   }
 
-  /**
-   * Marks this package as successfully built.
-   * Sets {@link built} to `true`, clears the in-flight {@link buildPromise},
-   * and flushes any deferred invalidation.
-   */
+  /** Marks this package as successfully built. */
   private markBuilt(): void {
     this.built = true;
     this.buildPromise = null;
     this.flushInvalidation();
   }
 
-  /**
-   * Marks a build as failed, allowing a retry on next access.
-   * Clears the in-flight {@link buildPromise} and flushes deferred invalidation.
-   */
+  /** Marks a build as failed, allowing a retry on next access. */
   private markBuildFailed(): void {
     this.buildPromise = null;
     this.flushInvalidation();
@@ -522,7 +640,7 @@ export class FusedPackage implements FusePackageInfo {
 
   /** Detaches all watchers and closes the Rollup watcher. Safe to call multiple times. */
   private detachWatchers(): void {
-    const devWatcher = this.owner.devServer?.watcher;
+    const devWatcher = this.owner?.devServer?.watcher;
     if (devWatcher) {
       const { _boundWatchChange, _boundWatchUnlink } = this;
       if (_boundWatchChange) {
@@ -546,15 +664,13 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Attaches a Rollup watcher to this package and forwards rebuild events.
-   * On each successful rebuild, clears cached code/map and re-registers
-   * file watchers with the dev server.
-   * @internal Called by {@link ViteBundler} during watch-mode builds.
+   * Called from {@link buildBundle} after starting a watcher.
    */
   public setupWatcher(watcher: Rollup.RollupWatcher): void {
     this.watcher = watcher;
     this.watchedFiles = collectWatchedFiles(this.resolvedEntryPoints);
 
-    const server = this.owner.devServer;
+    const server = this.owner?.devServer;
     if (server) {
       this.registerWatchers(server);
     }
@@ -567,22 +683,16 @@ export class FusedPackage implements FusePackageInfo {
   public dispose(): void {
     this._needsInvalidation = false;
     this.detachWatchers();
-    // Preserve bundleResult so consumers can still read the output after
-    // dispose (e.g. Vite's closeBundle fires dispose before tests inspect
-    // the result). Reset only the build-promise and transient state.
+    // Preserve bundleResult so consumers can still read the output after dispose.
     this.built = false;
     this.buildPromise = null;
     this.buildTime = 0;
     this._configHash = null;
-    this._resolvedEntryPoint = null;
-    this._resolvedEntryPoints = null;
     this.watchedFiles = null;
   }
 
   /**
    * Forces a full rebuild on next access.
-   * Clears cached code, build state, and metrics, then invalidates the module
-   * in the dev server's module graph so any active consumers receive the new code.
    */
   public forceRebuild(): void {
     this.resetBuildState();
@@ -591,9 +701,6 @@ export class FusedPackage implements FusePackageInfo {
 
   /**
    * Ensures this package is built exactly once. Concurrent callers share the same promise.
-   * Handles cycles: if package A triggers a build that imports package B, and B
-   * also imports A, the second call returns the in-flight promise.
-   * Returns immediately (pre-resolved) when the package is already built.
    */
   public ensureBuilt(): Promise<void> {
     if (this.built) {
@@ -611,13 +718,15 @@ export class FusedPackage implements FusePackageInfo {
           this.markBuildFailed();
           const error = err instanceof Error ? err : new Error(String(err));
           this.emit(new eventTypes.BuildFailedEvent(owner, this, error));
-          try {
-            const cb = owner.onBuildError;
-            if (cb) {
-              await cb.call(owner, this, error);
+          if (owner) {
+            try {
+              const cb = owner.onBuildError;
+              if (cb) {
+                await cb.call(owner, this, error);
+              }
+            } catch (callbackErr) {
+              this.emit(new eventTypes.CallbackErrorEvent(owner, this, "onBuildError", callbackErr));
             }
-          } catch (callbackErr) {
-            this.emit(new eventTypes.CallbackErrorEvent(owner, this, "onBuildError", callbackErr));
           }
           throw err;
         }
@@ -628,31 +737,25 @@ export class FusedPackage implements FusePackageInfo {
   }
 
   /**
-   * Builds this package using Vite's build API. Sets up watch mode if applicable.
+   * Builds this package. On a cache hit the cached payload is restored;
+   * on a cache miss {@link buildBundle} runs the rolldown pipeline.
    *
-   * When caching is enabled, {@link FuseCache.run} opens a single OS-level lock
-   * session that covers both the cache check and (on a miss) the build + write.
-   * Concurrent callers on the same package queue behind the lock; the second
-   * caller will hit the cache written by the first.
-   *
-   * Override (via {@link ViteFuse.createFusedPackage}) to customise the build
-   * pipeline — for example to add pre/post-processing steps, instrument builds,
-   * or replace Vite's build entirely.
+   * Centralises the `onBuildStart` / `onBuildEnd` bookkeeping and emits a
+   * single `BundleLoadedEvent` for the one-shot path. The watch-mode path
+   * emits its own `BundleLoadedEvent` from {@link buildBundle}.
    */
   protected async buildPackage(): Promise<void> {
     const owner = this.owner;
-    const options: BuildPackageOptions = {
-      root: owner.root,
-      sharedViteOptions: owner.options.viteOptions,
-      resolvedConfig: owner.resolvedConfig,
-    };
+    if (!owner) {
+      throw new Error(`FusedPackage "${this.name}" was built before attach() was called.`);
+    }
 
     // Non-bundled (virtualized) packages: never watch, never cache — pure in-memory build.
-    const useWatch = this.bundled && (this.config.watch ?? owner.options.watch) === true && owner.watchMode;
+    const useWatch = this.bundled && this.options.watch === true && owner.watchMode;
     const cache = this.bundled ? (!useWatch ? owner.cache : null) : null;
 
     if (cache) {
-      const result = await cache.run(this, options, () => this.executeBuild(options, useWatch));
+      const result = await cache.run(this, owner.root, () => this.runBuild(useWatch));
       if (result) {
         // Cache hit: restore bundle and subpath metadata from cached payload.
         this.applyCacheResult(result);
@@ -661,13 +764,264 @@ export class FusedPackage implements FusePackageInfo {
       return;
     }
 
-    await this.executeBuild(options, useWatch);
+    await this.runBuild(useWatch);
+  }
+
+  /**
+   * Runs {@link buildBundle} with timing, callbacks, and the one-shot
+   * `BundleLoadedEvent`. Returns the collected input-file list for cache
+   * hashing.
+   */
+  private async runBuild(useWatch: boolean): Promise<string[] | null> {
+    const owner = this.owner as ViteFuse;
+
+    const startCb = owner.onBuildStart;
+    if (startCb) {
+      await startCb.call(owner, this);
+    }
+
+    const t0 = performance.now();
+    const inputFiles = await this.buildBundle(useWatch);
+    this.buildTime = performance.now() - t0;
+
+    // Watch mode emits its own BundleLoadedEvent (with isWatch=true) from
+    // inside buildBundle(). For one-shot builds we emit here, once
+    // bundleResult is populated.
+    if (!useWatch) {
+      const br = this.bundleResult;
+      this.emit(
+        new eventTypes.BundleLoadedEvent(
+          owner,
+          this,
+          false,
+          this.buildTime,
+          br?.moduleCount ?? 0,
+          br?.bundleSize ?? 0
+        )
+      );
+    }
+
+    if (owner.onBuildEnd) {
+      await owner.onBuildEnd(this, inputFiles);
+    }
+
+    return inputFiles;
+  }
+
+  /**
+   * Runs the rolldown bundler (one-shot or watch mode).
+   *
+   * Populates `this.bundleResult` before returning, and returns the list
+   * of absolute input file paths used by the build (or `null` when
+   * caching is disabled).
+   */
+  protected async buildBundle(useWatch: boolean): Promise<string[] | null> {
+    const rd = await getRolldown();
+    const owner = this.owner as ViteFuse;
+    const writeOutFiles = this.options.writeOutFiles ?? false;
+
+    const { inputOptions, outputOptions } = this.buildRolldownOptions(writeOutFiles, rd);
+
+    if (!useWatch) {
+      // One-shot build via rd.build().
+      const result = await rd.build({
+        ...inputOptions,
+        write: writeOutFiles,
+        output: outputOptions,
+      });
+      const processed = processChunks(
+        result.output as unknown as (Rollup.OutputChunk | Rollup.OutputAsset)[],
+        owner.cacheEnabled
+      );
+      if (processed.loadResult) {
+        this.bundleResult = {
+          loadResult: processed.loadResult,
+          bundleSize: processed.bundleSize,
+          moduleCount: processed.moduleCount,
+        };
+      }
+      return processed.inputFiles ?? null;
+    }
+
+    // Watch mode: rd.watch() follows the Rollup watcher event pattern.
+    const capturedInputFiles: { value: string[] | null } = { value: null };
+    const existingPlugins = (inputOptions.plugins as Rollup.Plugin[] | undefined) ?? [];
+    inputOptions.plugins = [
+      ...existingPlugins,
+      {
+        name: "vf-watch-capture",
+        generateBundle: (_: unknown, bundle: Record<string, Rollup.OutputChunk | Rollup.OutputAsset>) => {
+          const result = processChunks(
+            Object.values(bundle) as (Rollup.OutputChunk | Rollup.OutputAsset)[],
+            owner.cacheEnabled
+          );
+          if (result.loadResult) {
+            this.bundleResult = {
+              loadResult: result.loadResult,
+              bundleSize: result.bundleSize,
+              moduleCount: result.moduleCount,
+            };
+            capturedInputFiles.value = result.inputFiles;
+          }
+        },
+      } as Rollup.Plugin,
+    ];
+
+    const watcher = rd.watch({ ...inputOptions, output: outputOptions });
+
+    // Wait for the first build to complete before returning
+    await new Promise<void>((resolve, reject) => {
+      const onEvent = (event: { code: string; error?: Error }): void => {
+        if (event.code === "END") {
+          watcher.off("event", onEvent);
+          resolve();
+        } else if (event.code === "ERROR" && event.error) {
+          watcher.off("event", onEvent);
+          reject(event.error);
+        }
+      };
+      watcher.on("event", onEvent as (e: unknown) => void);
+    });
+
+    this.setupWatcher(watcher as unknown as Rollup.RollupWatcher);
+
+    // Emit the initial watch-mode BundleLoadedEvent here — the base class
+    // skips one-shot emission when useWatch is true.
+    const br = this.bundleResult;
+    this.emit(
+      new eventTypes.BundleLoadedEvent(
+        owner,
+        this,
+        false,
+        this.buildTime,
+        br?.moduleCount ?? 0,
+        br?.bundleSize ?? 0,
+        true
+      )
+    );
+
+    return capturedInputFiles.value;
+  }
+
+  /**
+   * Assembles Rolldown input and output options from the per-bundle
+   * configuration. All values come from `this.options` — nothing is
+   * inherited from the host Vite config.
+   */
+  private buildRolldownOptions(
+    writeOutFiles: boolean,
+    rd: typeof import("rolldown")
+  ): {
+    inputOptions: Record<string, unknown>;
+    outputOptions: Record<string, unknown>;
+  } {
+    const opts = this.options;
+    const entries = this.entryPoints;
+    const plugins: Rollup.Plugin[] = [];
+    const useMultiEntry = entries.length > 1;
+
+    if (useMultiEntry) {
+      plugins.push(buildMultiEntryPlugin(entries));
+    }
+
+    if (this.preservePaths) {
+      plugins.push(buildIntrinsicsPlugin(rd));
+    }
+
+    const si = this.subpathInfo;
+    if (si && si.subpaths.length > 1) {
+      plugins.push(si.plugin);
+    } else if (si && si.subpaths.length > 0) {
+      plugins.push(buildMainExportsPlugin(this));
+    }
+
+    if (entries.length > 1) {
+      plugins.push(buildConflictingExportsPlugin(this));
+    }
+
+    // User-provided extra plugins are appended last so they can post-process.
+    if (opts.plugins?.length) {
+      plugins.push(...opts.plugins);
+    }
+
+    // Per-bundle resolve settings.
+    const resolveExtensions = opts.extensions ?? DEFAULT_EXTENSIONS;
+    const conditions = opts.conditions ?? [];
+    const mainFields = opts.mainFields ?? DEFAULT_MAIN_FIELDS;
+    const preserveSymlinks = opts.preserveSymlinks ?? false;
+
+    // When preservePaths is active, fold the intrinsics placeholder map
+    // into the user-supplied define so each reference to __dirname etc.
+    // is AST-rewritten to a per-module placeholder identifier declared by
+    // the intrinsics banner above.
+    const define = this.preservePaths ? mergeIntrinsicsDefine(opts.define) : opts.define;
+
+    // Per-bundle external list.
+    const external: (string | RegExp)[] = [...this.externalList];
+
+    const input = useMultiEntry ? MULTI_ENTRY_ID : this.entryPoint;
+
+    const inputOptions: Record<string, unknown> = {
+      input,
+      external,
+      plugins,
+      platform: opts.platform === "node" ? "node" : "neutral",
+      logLevel: "warn",
+      resolve: {
+        extensions: resolveExtensions,
+        conditionNames: conditions,
+        mainFields,
+        symlinks: !preserveSymlinks,
+      },
+      // Rolldown expects `define` under `transform`, not at top level.
+      ...(define ? { transform: { define } } : {}),
+      cwd: (this.owner as ViteFuse).root,
+    };
+
+    const outputOptions: Record<string, unknown> = {
+      format: this.isCjsBundle ? "cjs" : "esm",
+      file: this.outFile,
+      sourcemap: writeOutFiles ? true : ("hidden" as const),
+      // Keep compress=true to shrink the bundle but preserve per-statement
+      // newlines. A single-line minified bundle confuses source-map
+      // composition in downstream tools (Vite SSR transform, vitest
+      // module runner) and produces inaccurate stack-trace line numbers
+      // under jsdom/happy-dom environments. Multi-line output preserves
+      // the one-segment-per-line mapping that those composers handle
+      // correctly.
+      minify: { compress: true, mangle: false, codegen: { removeWhitespace: false } },
+      exports: "auto" as const,
+      codeSplitting: false as const,
+      externalLiveBindings: false,
+      // Force all source paths in the generated sourcemap to be absolute.
+      // Our bundle's "file" is a virtual module id (e.g.
+      // `virtual:vite-fuse-bundle:<name>`), so Vite's module-runner, which
+      // resolves each sourcemap `sources[]` entry relative to the owning
+      // module's posixDirname, would otherwise compute nonsensical paths
+      // like `/Users/.../fixtures/...` (missing the project segment).
+      // Emitting absolute paths sidesteps `supportRelativeURL()` entirely
+      // and ensures stack traces point at the real on-disk files.
+      sourcemapPathTransform: (relativeSourcePath: string, sourcemapPath: string): string => {
+        if (path.isAbsolute(relativeSourcePath)) {
+          return relativeSourcePath;
+        }
+        return path.resolve(path.dirname(sourcemapPath), relativeSourcePath);
+      },
+    };
+
+    // Apply user escape hatches.
+    if (opts.rolldown?.input) {
+      Object.assign(inputOptions, opts.rolldown.input);
+    }
+    if (opts.rolldown?.output) {
+      Object.assign(outputOptions, opts.rolldown.output);
+    }
+
+    return { inputOptions, outputOptions };
   }
 
   /**
    * Applies a cache hit result to this package.
-   * Sets {@link bundleResult} and restores subpath export metadata.
-   * Override to add custom post-load processing.
    */
   protected applyCacheResult(result: FuseFileContents): void {
     const { loadResult, subpaths, bundleSize, moduleCount } = result;
@@ -694,54 +1048,20 @@ export class FusedPackage implements FusePackageInfo {
         }
       }
     } catch (err) {
-      this.emit(new eventTypes.CacheLoadFailedEvent(this.owner, this, err));
+      const owner = this.owner;
+      if (owner) {
+        this.emit(new eventTypes.CacheLoadFailedEvent(owner, this, err));
+      }
     }
   }
 
-  /**
-   * Executes the actual build via the resolved bundler engine.
-   * Returns the collected input files for cache hashing.
-   *
-   * The bundler engine is resolved from per-package > global > default (`"vite"`).
-   * Non-watch-capable bundlers fall back to Vite for watch mode.
-   */
-  protected async executeBuild(options: BuildPackageOptions, useWatch: boolean): Promise<string[] | null> {
-    const owner = this.owner;
-
-    const startCb = owner.onBuildStart;
-    if (startCb) {
-      await startCb.call(owner, this);
-    }
-
-    // Resolve bundler: per-package > global > default ("vite").
-    const bundlerName = this.config.bundler ?? owner.options.bundler ?? "vite";
-    let bundler: BaseBundler = owner.resolveBundler(bundlerName);
-
-    // Non-watch-capable bundlers fall back to Vite for watch mode.
-    if (useWatch && !bundler.supportsWatch) {
-      bundler = owner.resolveBundler("vite");
-    }
-
-    const inputFiles = await bundler.execute(this, options, useWatch);
-    if (owner.onBuildEnd) {
-      await owner.onBuildEnd(this, inputFiles);
-    }
-
-    return inputFiles;
-  }
-
-  /**
-   * Resets build-related state so the package appears unbuilt.
-   * Called by {@link forceRebuild}.
-   */
+  /** Resets build-related state so the package appears unbuilt. */
   private resetBuildState(): void {
     this.built = false;
     this.buildPromise = null;
     this.bundleResult = null;
     this.buildTime = 0;
     this._configHash = null;
-    this._resolvedEntryPoint = null;
-    this._resolvedEntryPoints = null;
     // Clear subpath export metadata so it's re-collected on next build
     this.subpathInfo?.resetExportMetadata();
   }
@@ -764,8 +1084,10 @@ export class FusedPackage implements FusePackageInfo {
   private handleWatcherEvent(rawEvent: unknown): void {
     const event = rawEvent as { code: string; error?: Error };
     const owner = this.owner;
+    if (!owner) {
+      return;
+    }
     if (event.code === "END") {
-      // bundleResult is already populated by the generateBundle plugin — no need to clear it.
       if (this.subpathInfo) {
         this.subpathInfo.proxyCache.clear();
       }
@@ -782,7 +1104,7 @@ export class FusedPackage implements FusePackageInfo {
 
   /** Immediately invalidates this module in the server module graph. */
   private doInvalidate(): void {
-    const moduleGraph = this.owner.devServer?.moduleGraph;
+    const moduleGraph = this.owner?.devServer?.moduleGraph;
     if (moduleGraph) {
       const mod = moduleGraph.getModuleById(this.moduleId);
       if (mod) {

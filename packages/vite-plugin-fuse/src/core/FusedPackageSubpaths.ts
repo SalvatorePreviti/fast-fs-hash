@@ -2,6 +2,7 @@ import type { Plugin, Rollup } from "vite";
 import { eventTypes } from "../events";
 import type { LoadBundleResult, SubpathExportInfo } from "../types";
 import { isIdentifier } from "../utils/utils";
+import { escapeRegex } from "./externals";
 import type { FusedPackage } from "./FusedPackage";
 
 /**
@@ -75,15 +76,22 @@ export class FusedPackageSubpaths {
   /** Creates the Vite `Plugin` adapter. */
   protected createPlugin(): Plugin {
     const self = this;
+    // Transform only fires for the package's main entry point — pin an
+    // exact-match filter so rolldown skips all other modules at the native
+    // layer before our handler is even called.
+    const entryIdFilter = new RegExp("^" + escapeRegex(this.pkg.resolvedEntryPoint) + "$");
     return {
       name: "vf-subpath-bundling",
-      transform(this: Rollup.PluginContext, code: string, id: string) {
-        return self.transform(this, code, id);
+      transform: {
+        filter: { id: entryIdFilter },
+        handler(this: Rollup.PluginContext, code: string, id: string) {
+          return self.transform(this, code, id);
+        },
       },
       buildEnd(this: Rollup.PluginContext, error?: Error) {
         self.buildEnd(this, error);
       },
-    };
+    } as Plugin;
   }
 
   /** Transform hook: appends subpath re-exports to the entry module. */

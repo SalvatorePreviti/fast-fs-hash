@@ -66,20 +66,4 @@ describe(`vitest run — chunky module, isolated workers`, () => {
     },
     BENCH_OPTIONS
   );
-
-  bench(
-    "esbuild, no cache",
-    async () => {
-      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.esbuild.config.ts"));
-    },
-    BENCH_OPTIONS
-  );
-
-  bench(
-    "vite, no cache",
-    async () => {
-      await runVitest(path.join(BENCH_ROOT, "benchmark", "vitest.vite.config.ts"));
-    },
-    BENCH_OPTIONS
-  );
 });

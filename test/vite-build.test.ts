@@ -9,6 +9,7 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "vite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
 import { SIMPLE_PKG_DIR, simplePkg, TEST_ROOT, TMP_DIR } from "./helpers";
 
@@ -45,7 +46,7 @@ describe("Real Vite build lifecycle", () => {
   it("builds through the full Vite plugin pipeline", async () => {
     const hookLog: string[] = [];
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
     pb.onBuildStart = (pkg) => {
@@ -69,8 +70,6 @@ describe("Real Vite build lifecycle", () => {
     });
 
     expect(pb.root).toBe(TEST_ROOT);
-    expect(pb.resolvedConfig).toBeDefined();
-    expect(pb.resolvedConfig?.command).toBe("build");
     expect(pb.watchMode).toBe(false);
 
     const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
@@ -91,50 +90,9 @@ describe("Real Vite build lifecycle", () => {
     }
   }, 30_000);
 
-  it("config hook strips conflicting aliases", async () => {
-    const pb = testFuse({
-      packages: [simplePkg()],
-      outDir: CACHE_DIR,
-    });
-
-    await build({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      plugins: [pb.plugin],
-      resolve: {
-        alias: [
-          { find: "simple-pkg", replacement: "/wrong/path" },
-          { find: "other-pkg", replacement: "/other" },
-        ],
-      },
-      build: { write: false, rollupOptions: { input: ENTRY_FILE } },
-    });
-
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(true);
-  }, 30_000);
-
-  it("config hook strips record-style aliases", async () => {
-    const pb = testFuse({
-      packages: [simplePkg()],
-      outDir: CACHE_DIR,
-    });
-
-    await build({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      plugins: [pb.plugin],
-      resolve: { alias: { "simple-pkg": "/wrong/path", keep: "/keep" } },
-      build: { write: false, rollupOptions: { input: ENTRY_FILE } },
-    });
-
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(true);
-  }, 30_000);
-
   it("produces sourcemap by default", async () => {
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
 
@@ -156,28 +114,9 @@ describe("Real Vite build lifecycle", () => {
     expect(Array.isArray(map.sources)).toBe(true);
   }, 30_000);
 
-  it("sourcemap can be explicitly disabled via viteOptions", async () => {
-    const pb = testFuse({
-      packages: [simplePkg({ viteOptions: { build: { sourcemap: false } } })],
-      outDir: CACHE_DIR,
-    });
-
-    await build({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      plugins: [pb.plugin],
-      build: { write: false, rollupOptions: { input: ENTRY_FILE } },
-    });
-
-    const cacheFile = path.join(CACHE_DIR, "simple-pkg.mjs.fuse");
-    expect(existsSync(cacheFile)).toBe(true);
-    expect(pb.packages[0].bundleResult?.loadResult?.map).toBeFalsy();
-  }, 30_000);
-
   it("disabled plugin does not interfere with build", async () => {
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
       disabled: true,
     });
@@ -195,38 +134,19 @@ describe("Real Vite build lifecycle", () => {
     expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(false);
   }, 30_000);
 
-  it("inherits mode from real Vite build config", async () => {
-    const pb = testFuse({
-      packages: [simplePkg()],
-      outDir: CACHE_DIR,
-    });
-
-    await build({
-      root: TEST_ROOT,
-      configFile: false,
-      logLevel: "silent",
-      mode: "production",
-      plugins: [pb.plugin],
-      build: { write: false, rollupOptions: { input: ENTRY_FILE } },
-    });
-
-    expect(pb.resolvedConfig?.mode).toBe("production");
-    expect(existsSync(path.join(CACHE_DIR, "simple-pkg.mjs.fuse"))).toBe(true);
-  }, 30_000);
-
   it("virtualize mode works through real Vite build", async () => {
     // Use greet.mjs as entry — it's self-contained with no imports.
     const greetEntry = path.join(SIMPLE_PKG_DIR, "src", "greet.mjs");
     writeEntry(`export { greet } from "greet-virt-build";\n`);
 
     const pb = testFuse({
-      packages: [
-        {
+      bundles: [
+        new FusedPackage({
           name: "greet-virt-build",
           entryPoint: greetEntry,
           subpaths: false,
           mode: "virtualize",
-        },
+        }),
       ],
       outDir: CACHE_DIR,
     });
@@ -263,7 +183,7 @@ describe("Real Vite build lifecycle", () => {
     // the host's plugins. Only the explicitly configured internal plugins should run.
     const hookLog: string[] = [];
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
     pb.onBuildEnd = () => {

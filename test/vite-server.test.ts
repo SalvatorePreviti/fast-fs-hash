@@ -10,6 +10,7 @@ import path from "node:path";
 import type { ViteDevServer } from "vite";
 import { createServer } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
 import { SIMPLE_PKG_DIR, simplePkg, TEST_ROOT, TMP_DIR } from "./helpers";
 
@@ -52,7 +53,7 @@ describe("Real Vite dev server", () => {
   it("ssrLoadModule resolves through plugin pipeline", async () => {
     const hookLog: string[] = [];
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
     pb.onBuildStart = (pkg) => {
@@ -78,7 +79,6 @@ describe("Real Vite dev server", () => {
     expect(hookLog).toContain("start:simple-pkg");
     expect(hookLog).toContain("end:simple-pkg");
 
-    expect(pb.resolvedConfig?.command).toBe("serve");
     expect(pb.watchMode).toBe(true);
   }, 30_000);
 
@@ -86,9 +86,13 @@ describe("Real Vite dev server", () => {
     writeEntry(`export { add } from "simple-pkg";\nexport { add as mathAdd } from "simple-math";\n`);
 
     const pb = testFuse({
-      packages: [
+      bundles: [
         simplePkg(),
-        { name: "simple-math", subpaths: false, entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts") },
+        new FusedPackage({
+          name: "simple-math",
+          subpaths: false,
+          entryPoint: path.join(SIMPLE_PKG_DIR, "src", "folder", "math.mts"),
+        }),
       ],
       outDir: CACHE_DIR,
     });
@@ -112,7 +116,7 @@ describe("Real Vite dev server", () => {
     );
 
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
 
@@ -131,7 +135,7 @@ describe("Real Vite dev server", () => {
 
   it("dispose cleans up after server close", async () => {
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
 
@@ -153,7 +157,7 @@ describe("Real Vite dev server", () => {
 
   it("configureServer receives the real ViteDevServer", async () => {
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg()],
       outDir: CACHE_DIR,
     });
 
@@ -172,9 +176,8 @@ describe("Real Vite dev server", () => {
     writeEntry(`import raw from "simple-pkg?raw";\nexport { raw };\n`);
 
     const pb = testFuse({
-      packages: [simplePkg()],
+      bundles: [simplePkg({ writeOutFiles: true })],
       outDir: CACHE_DIR,
-      writeOutFiles: true,
     });
 
     server = await createServer({
@@ -197,13 +200,13 @@ describe("Real Vite dev server", () => {
     writeEntry(`export { greet } from "greet-virt-server";\n`);
 
     const pb = testFuse({
-      packages: [
-        {
+      bundles: [
+        new FusedPackage({
           name: "greet-virt-server",
           entryPoint: greetEntry,
           subpaths: false,
           mode: "virtualize",
-        },
+        }),
       ],
       outDir: CACHE_DIR,
     });
@@ -231,7 +234,7 @@ describe("Real Vite dev server", () => {
     );
 
     const pb = testFuse({
-      packages: [simplePkg({ mode: "virtualize" })],
+      bundles: [simplePkg({ mode: "virtualize" })],
       outDir: CACHE_DIR,
     });
 

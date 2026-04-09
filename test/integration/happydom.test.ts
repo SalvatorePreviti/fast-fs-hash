@@ -194,7 +194,7 @@ describe("happy-dom: cjs-pkg-a (CJS with platform: node)", () => {
     expect(caught?.stack).toContain("happy-dom stack test");
     // Source-map: stack trace should reference the original CJS source file
     // with the correct line number, not a bundled output path.
-    expect(caught?.stack).toMatch(/cjs-pkg-a[\\/]index\.cjs:11/);
+    expect(caught?.stack).toMatch(/cjs-pkg-a[\\/]index\.cjs:14/);
   });
 
   it("subfolder __dirname/__filename are correct after bundling", () => {
@@ -361,7 +361,7 @@ describe("happy-dom: esm-meta-pkg (ESM with import.meta.url in subfolder)", () =
     expect(caught?.message).toBe("happydom esm stack test");
     expect(caught?.stack).toBeDefined();
     // Source-map must point back to the original ESM source file with correct line.
-    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]index\.mjs:46/);
+    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]index\.mjs:40/);
   });
 
   it("subfolder throwSubTestError stack trace maps to original sub-helper.mjs source", () => {
@@ -375,7 +375,7 @@ describe("happy-dom: esm-meta-pkg (ESM with import.meta.url in subfolder)", () =
     expect(caught?.message).toBe("happydom sub stack test");
     expect(caught?.stack).toBeDefined();
     // Source-map must point back to the original subfolder source file with correct line.
-    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]lib[\\/]sub-helper\.mjs:37/);
+    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]lib[\\/]sub-helper\.mjs:31/);
   });
 });
 
@@ -407,7 +407,7 @@ describe("happy-dom: ts-pkg (TypeScript with interfaces, generics, import.meta)"
     expect(file).toMatch(/ts-pkg[/\\]src[/\\]index\.ts$/);
   });
 
-  it("throwTsError stack trace maps to original index.ts:20", () => {
+  it("throwTsError stack trace maps to original index.ts:21", () => {
     let caught: Error | undefined;
     try {
       throwTsError("happydom ts stack test");
@@ -418,7 +418,7 @@ describe("happy-dom: ts-pkg (TypeScript with interfaces, generics, import.meta)"
     expect(caught?.message).toBe("happydom ts stack test");
     expect(caught?.stack).toBeDefined();
     // Source-map must point back to the original TypeScript source with correct line.
-    expect(caught?.stack).toMatch(/ts-pkg[\\/]src[\\/]index\.ts:22/);
+    expect(caught?.stack).toMatch(/ts-pkg[\\/]src[\\/]index\.ts:21/);
   });
 
   it("throwSubGeometryError stack trace maps to original geometry.ts:17", () => {

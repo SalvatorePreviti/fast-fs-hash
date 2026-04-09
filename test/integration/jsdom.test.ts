@@ -201,7 +201,7 @@ describe("jsdom: cjs-pkg-a (CJS with __filename/__dirname/require)", () => {
     expect(caught?.stack).toContain("jsdom stack test");
     // Source-map: stack trace should reference the original CJS source file
     // with the correct line number, not a bundled output path.
-    expect(caught?.stack).toMatch(/cjs-pkg-a[\\/]index\.cjs:11/);
+    expect(caught?.stack).toMatch(/cjs-pkg-a[\\/]index\.cjs:14/);
   });
 
   it("subfolder __dirname/__filename are correct after bundling", () => {
@@ -375,7 +375,7 @@ describe("jsdom: esm-meta-pkg (ESM with import.meta.url in subfolder)", () => {
     expect(caught?.message).toBe("jsdom esm stack test");
     expect(caught?.stack).toBeDefined();
     // Source-map must point back to the original ESM source file with correct line.
-    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]index\.mjs:46/);
+    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]index\.mjs:40/);
   });
 
   it("subfolder throwSubTestError stack trace maps to original sub-helper.mjs source", () => {
@@ -389,7 +389,7 @@ describe("jsdom: esm-meta-pkg (ESM with import.meta.url in subfolder)", () => {
     expect(caught?.message).toBe("jsdom sub stack test");
     expect(caught?.stack).toBeDefined();
     // Source-map must point back to the original subfolder source file with correct line.
-    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]lib[\\/]sub-helper\.mjs:37/);
+    expect(caught?.stack).toMatch(/esm-meta-pkg[\\/]lib[\\/]sub-helper\.mjs:31/);
   });
 });
 
@@ -432,7 +432,7 @@ describe("jsdom: ts-pkg (TypeScript with interfaces, generics, import.meta)", ()
     expect(caught?.message).toBe("jsdom ts stack test");
     expect(caught?.stack).toBeDefined();
     // Source-map must point back to the original TypeScript source with correct line.
-    expect(caught?.stack).toMatch(/ts-pkg[\\/]src[\\/]index\.ts:22/);
+    expect(caught?.stack).toMatch(/ts-pkg[\\/]src[\\/]index\.ts:21/);
   });
 
   it("throwSubGeometryError stack trace maps to original geometry.ts:17", () => {

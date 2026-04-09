@@ -23,8 +23,13 @@ export type EventSeverity = "debug" | "info" | "warn" | "error";
  * Use `event.key` in a `switch` statement for type-safe programmatic handling.
  */
 export interface FuseEvent {
-  /** The plugin instance that emitted this event. */
-  readonly owner: ViteFuse;
+  /**
+   * The plugin instance that emitted this event. May be `null` when the event
+   * is raised before the owning {@link FusedPackage} has been attached via
+   * {@link FusedPackage.attach} (e.g. an entry-point resolution failure that
+   * aborts attach altogether).
+   */
+  readonly owner: ViteFuse | null;
   /** The package this event relates to, if any. */
   readonly pkg?: FusedPackage | undefined;
   /** Unique discriminant for programmatic handling via `switch`. @see eventTypes */
@@ -58,7 +63,7 @@ abstract class BaseFusePackageEvent implements FusePackageEvent {
   public abstract readonly key: string;
 
   public constructor(
-    public readonly owner: ViteFuse,
+    public readonly owner: ViteFuse | null,
     public readonly pkg: FusedPackage
   ) {}
 
@@ -89,7 +94,7 @@ class BundleLoadedEvent extends BaseFusePackageEvent {
   public readonly level = "info" as const;
   public readonly key = "bundle-loaded" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly fromCache: boolean,
     public readonly buildTimeMs: number = 0,
@@ -112,7 +117,7 @@ class BuildFailedEvent extends BaseFusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "build-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly error: Error
   ) {
@@ -160,7 +165,7 @@ class WatchRebuildFailedEvent extends BaseFusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "watch-rebuild-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly error: Error
   ) {
@@ -176,7 +181,7 @@ class CallbackErrorEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "callback-error" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly callbackName: string,
     public readonly error: unknown
@@ -193,7 +198,7 @@ class SubpathDiscoveryFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "subpath-discovery-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly error: unknown
   ) {
@@ -209,7 +214,7 @@ class DebugResolveEvent extends BaseFusePackageEvent {
   public readonly level = "debug" as const;
   public readonly key = "debug-resolve" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly source: string,
     public readonly resolved: string
@@ -226,7 +231,7 @@ class DebugLoadEvent extends BaseFusePackageEvent {
   public readonly level = "debug" as const;
   public readonly key = "debug-load" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly id: string,
     public readonly type: "bundle" | "proxy"
@@ -243,7 +248,7 @@ class ConflictingExportEvent extends BaseFusePackageEvent {
   public readonly level = "error" as const;
   public readonly key = "conflicting-export" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly exportName: string,
     public readonly source1: string,
@@ -261,7 +266,7 @@ class CacheStatFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-stat-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly filePath: string
   ) {
@@ -277,7 +282,7 @@ class CacheWriteFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-write-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly filePath: string,
     public readonly error: unknown
@@ -294,7 +299,7 @@ class CacheLoadFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "cache-load-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly error: unknown
   ) {
@@ -310,7 +315,7 @@ class ExportsFieldParseFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "exports-field-parse-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly entryKey: string,
     public readonly error: unknown
@@ -327,7 +332,7 @@ class SubpathPreloadFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "subpath-preload-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly specifier: string,
     public readonly error: unknown
@@ -344,7 +349,7 @@ class ExportMetadataFailedEvent extends BaseFusePackageEvent {
   public readonly level = "warn" as const;
   public readonly key = "export-metadata-failed" as const;
   public constructor(
-    owner: ViteFuse,
+    owner: ViteFuse | null,
     pkg: FusedPackage,
     public readonly moduleId: string,
     public readonly error: unknown

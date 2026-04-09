@@ -5,22 +5,11 @@ import path from "node:path";
 import type { InlineConfig, ResolvedConfig, UserConfig } from "vite";
 import { resolveConfig } from "vite";
 import { expect } from "vitest";
+import { FusedPackage } from "../packages/vite-plugin-fuse/src/core/FusedPackage";
 import { ViteFuse } from "../packages/vite-plugin-fuse/src/index";
-import type { FuseBundler, FusePackageConfig, ViteFuseOptions } from "../packages/vite-plugin-fuse/src/types";
+import type { FusedPackageOptions, ViteFuseOptions } from "../packages/vite-plugin-fuse/src/types";
 
 export const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures");
-
-/**
- * All supported bundler engines, for use with `describe.each`.
- *
- * @example
- * ```ts
- * describe.each(BUNDLERS)("My tests [bundler=%s]", (bundler) => {
- *   // tests using `bundler` in createPlugin options
- * });
- * ```
- */
-export const BUNDLERS: readonly FuseBundler[] = ["vite", "esbuild", "rolldown"] as const;
 
 /** Temporary directory for test build output and caches. Gitignored. */
 export const TMP_DIR = path.join(path.resolve(import.meta.dirname), "tmp");
@@ -44,31 +33,31 @@ export function fileExists(filePath: string | null | undefined): boolean {
   return filePath != null && existsSync(filePath);
 }
 
-/** Creates a minimal package config with an entry point. Subpaths are disabled for test isolation. */
-export function pkg(name: string, entryPoint?: string): FusePackageConfig {
-  return { name, subpaths: false, entryPoint: entryPoint ?? `./${name}.js` };
+/** Creates a minimal package instance with an entry point. Subpaths are disabled for test isolation. */
+export function pkg(name: string, entryPoint?: string): FusedPackage {
+  return new FusedPackage({ name, subpaths: false, entryPoint: entryPoint ?? `./${name}.js` });
 }
 
-/** Creates a package config pointing at the simple-pkg fixture. Subpath support is enabled by default. */
-export function simplePkg(overrides?: Partial<FusePackageConfig>): FusePackageConfig {
-  return {
+/** Creates a package instance pointing at the simple-pkg fixture. Subpath support is enabled by default. */
+export function simplePkg(overrides?: Partial<FusedPackageOptions>): FusedPackage {
+  return new FusedPackage({
     name: "simple-pkg",
     entryPoint: path.join(SIMPLE_PKG_DIR, "src", "index.mjs"),
     subpaths: true,
     subpathsPackageExports: true,
     ...overrides,
-  };
+  });
 }
 
-/** Creates a package config pointing at the cjs-subpath-pkg fixture. Subpath support is enabled by default. */
-export function cjsSubpathPkg(overrides?: Partial<FusePackageConfig>): FusePackageConfig {
-  return {
+/** Creates a package instance pointing at the cjs-subpath-pkg fixture. Subpath support is enabled by default. */
+export function cjsSubpathPkg(overrides?: Partial<FusedPackageOptions>): FusedPackage {
+  return new FusedPackage({
     name: "cjs-subpath-pkg",
     entryPoint: path.join(CJS_SUBPATH_DIR, "index.cts"),
     subpaths: true,
     subpathsPackageExports: true,
     ...overrides,
-  };
+  });
 }
 
 /**
@@ -86,10 +75,11 @@ export async function resolveViteConfig(
 /** Creates a ViteFuse instance pre-configured for tests (silent logger, CI=false). */
 export function createPlugin(opts: ViteFuseOptions): ViteFuse {
   // Auto-derive cacheInvalidationGlobs from absolute entry points when not explicitly set.
-  if (!opts.cacheInvalidationGlobs && opts.packages) {
+  if (!opts.cacheInvalidationGlobs && opts.bundles) {
     const globs: string[] = [];
-    for (const p of opts.packages) {
-      const entries = Array.isArray(p.entryPoint) ? p.entryPoint : p.entryPoint ? [p.entryPoint] : [];
+    for (const b of opts.bundles) {
+      const ep = b.options.entryPoint;
+      const entries = Array.isArray(ep) ? ep : ep ? [ep] : [];
       for (const e of entries) {
         if (path.isAbsolute(e)) {
           globs.push(path.join(path.dirname(e), "**"));
@@ -110,7 +100,7 @@ export function createPlugin(opts: ViteFuseOptions): ViteFuse {
 // ── Test convenience helpers ─────────────────────────────────────────
 
 /** O(1) package lookup via specifierMap, falls back to first package. */
-export function findPkg(plugin: ViteFuse, packageName?: string) {
+export function findPkg(plugin: ViteFuse, packageName?: string): FusedPackage {
   if (packageName) {
     const p = plugin.specifierMap.get(packageName);
     if (!p) {
@@ -118,11 +108,11 @@ export function findPkg(plugin: ViteFuse, packageName?: string) {
     }
     return p;
   }
-  const pkgs = plugin.packages;
-  if (pkgs.length === 0) {
+  const first = plugin.packages[0];
+  if (!first) {
     throw new Error("No packages resolved");
   }
-  return pkgs[0];
+  return first;
 }
 
 /** Returns the outFile path for a package (defaults to first). */

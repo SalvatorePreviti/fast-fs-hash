@@ -1,9 +1,5 @@
 export type { ViteFuse } from "./core/ViteFuse";
-export type {
-  FusePackageConfig,
-  FusePackageInfo,
-  ViteFuseOptions,
-} from "./types";
+export type { FusedPackageOptions, FusePackageInfo, ViteFuseOptions } from "./types";
 
 let lib: Promise<typeof import("./index")> | undefined;
 

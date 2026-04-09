@@ -5,8 +5,9 @@
  */
 
 import path from "node:path";
-import { ViteFuse } from "vite-plugin-fuse";
 import { defineConfig } from "vitest/config";
+import { FusedPackage } from "../../packages/vite-plugin-fuse/src/core/FusedPackage";
+import { ViteFuse } from "../../packages/vite-plugin-fuse/src/index";
 import { BENCH_VITEST_PLUGIN_DIR, CHUNKY_PKG_DIR } from "../helpers";
 
 const BENCH_CACHE_DIR = path.resolve(import.meta.dirname, "..", "tmp", "bench");
@@ -14,15 +15,14 @@ const BENCH_CACHE_DIR = path.resolve(import.meta.dirname, "..", "tmp", "bench");
 export default defineConfig({
   plugins: [
     new ViteFuse({
-      packages: [
-        {
+      bundles: [
+        new FusedPackage({
           name: "chunky-pkg",
           subpaths: false,
           entryPoint: path.join(CHUNKY_PKG_DIR, "src", "index.js"),
           internal: ["date-fns"],
-        },
+        }),
       ],
-      bundler: "rolldown",
       cache: true,
       cacheDir: BENCH_CACHE_DIR,
       cacheInvalidationGlobs: [path.join(CHUNKY_PKG_DIR, "**"), path.join(BENCH_VITEST_PLUGIN_DIR, "**")],

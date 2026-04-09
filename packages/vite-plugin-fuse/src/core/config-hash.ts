@@ -10,20 +10,16 @@ import type { FusedPackage } from "./FusedPackage";
 
 /**
  * Computes the xxHash3-128 hex string of a package's build-affecting configuration.
- * Hashes per-package config, resolved entry point, resolved bundler name,
- * subpath entries, and global Vite options in a single pass.
+ * Hashes per-package options, resolved entry point, preservePaths flag,
+ * and subpath entries in a single pass.
  * @internal
  */
 export function computeConfigHash(pkg: FusedPackage): string {
   const hasher = new XxHash128Stream();
-  hashValue(hasher, pkg.config);
+  hashValue(hasher, pkg.options);
   hasher.addString("\0");
   hasher.addString(pkg.entryPoint);
   hasher.addString("\0");
-  // Include the resolved bundler name so switching the global default
-  // bundler (e.g. from "vite" to "rolldown") properly invalidates caches.
-  const bundlerName = pkg.config.bundler ?? pkg.owner.options.bundler ?? "vite";
-  hasher.addString(`b:${bundlerName}\0`);
   // Include the resolved preservePaths value so that toggling it
   // invalidates the cache even when the user config doesn't explicitly
   // specify preservePaths.
@@ -39,6 +35,5 @@ export function computeConfigHash(pkg: FusedPackage): string {
       hasher.addString("\0");
     }
   }
-  hasher.addString(pkg.owner.optionsHash);
   return hasher.digest().toString("hex");
 }
