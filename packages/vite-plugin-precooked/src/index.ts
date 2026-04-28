@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve as resolvePath } from "node:path";
 import type { RolldownOptions } from "rolldown";
 import { rolldown } from "rolldown";
 import type { Plugin } from "vite";
@@ -11,6 +13,19 @@ import type { Plugin } from "vite";
  */
 export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
 
+/**
+ * Subpath resolution for a bundle.
+ *
+ * - `true` (default): every entry whose package has an `exports` field
+ *   contributes all of its declared subpaths. `pkg/sub` resolves into the
+ *   bundle.
+ * - `false`: no subpath resolution. Only the explicit `entries` keys
+ *   resolve. Imports of `pkg/sub` fall through to vite.
+ * - `string[]`: only the listed subpath suffixes (without leading `./`)
+ *   are honored. E.g. `["math", "strings"]`.
+ */
+export type SubpathsOption = boolean | readonly string[];
+
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
   name: string;
@@ -20,6 +35,10 @@ export interface PrecookedBundleConfig {
    * Multiple specifiers can point to the same entry (alias).
    */
   entries: Record<string, string>;
+  /**
+   * Subpath resolution. See {@link SubpathsOption}. Default `true`.
+   */
+  subpaths?: SubpathsOption;
   /**
    * Customize the rolldown options used to build this bundle.
    * Composes after the handle-level `rolldown` (if any).
@@ -63,6 +82,8 @@ export interface PrecookedBundlesHandle {
   readonly _resolve: (name: string) => Promise<BuiltBundle>;
   /** Internal: list of bundle names in declaration order. */
   readonly _names: readonly string[];
+  /** Internal: every specifier (including subpaths) the handle exposes. */
+  readonly _allSpecifiers: readonly string[];
 }
 
 export interface PrecookedOptions {
@@ -105,14 +126,19 @@ export function definePrecookedBundles(
     }
   }
 
-  const frozen = Object.freeze(bundles.map((b) => Object.freeze({ ...b, entries: { ...b.entries } })));
+  // Expand subpaths now so the handle exposes the full specifier list
+  // (used by the plugin for static resolveId filtering).
+  const expanded = bundles.map((b) => expandSubpaths(b));
+  const frozen = Object.freeze(expanded.map((b) => Object.freeze({ ...b, entries: { ...b.entries } })));
   const inflight = new Map<string, Promise<BuiltBundle>>();
   const byName = new Map(frozen.map((b) => [b.name, b] as const));
+  const allSpecifiers = frozen.flatMap((b) => Object.keys(b.entries));
 
   return Object.freeze({
     id: Symbol("PrecookedBundlesHandle"),
     bundles: frozen,
     _names: frozen.map((b) => b.name),
+    _allSpecifiers: allSpecifiers,
     _resolve(name: string): Promise<BuiltBundle> {
       let p = inflight.get(name);
       if (p) {
@@ -137,10 +163,9 @@ export function precooked(options: PrecookedOptions): Plugin {
   const resolutionByName = new Map<string, BuiltBundle>();
 
   // Static filter from the handle's known specifiers + cross-chunk import shape.
-  const allSpecifiers = handle.bundles.flatMap((b) => Object.keys(b.entries));
-  const specifiersAlt = allSpecifiers.map(escapeRegex).join("|");
+  const specifiersAlt = handle._allSpecifiers.map(escapeRegex).join("|");
   const resolveIdFilter =
-    allSpecifiers.length > 0 ? new RegExp(`^(?:${specifiersAlt}|\\./[^/]+\\.m?js)$`) : /^never_match$/;
+    handle._allSpecifiers.length > 0 ? new RegExp(`^(?:${specifiersAlt}|\\./[^/]+\\.m?js)$`) : /^never_match$/;
 
   return {
     name: "vite-plugin-precooked",
@@ -156,15 +181,12 @@ export function precooked(options: PrecookedOptions): Plugin {
     resolveId: {
       filter: { id: resolveIdFilter },
       handler(source, importer) {
-        // 1. Bare specifier match against any bundle's external entry points.
         for (const built of resolutionByName.values()) {
           const virtualId = built.resolutions.get(source);
           if (virtualId) {
             return virtualId;
           }
         }
-        // 2. Cross-chunk relative import inside a bundle: importer is a
-        //    virtual module id and source is `./<chunkFileName>`.
         if (importer?.startsWith(VIRTUAL_PREFIX) && source.startsWith("./")) {
           const importerBundleName = parseBundleNameFromVirtualId(importer);
           if (importerBundleName) {
@@ -201,14 +223,110 @@ function isHandle(x: PrecookedOptions["bundles"]): x is PrecookedBundlesHandle {
   return !Array.isArray(x) && typeof x === "object" && x !== null && "id" in x && typeof x.id === "symbol";
 }
 
+/**
+ * For each entry, walk to its package.json, read `exports`, and (subject
+ * to the bundle's `subpaths` option) add additional specifier→entryPath
+ * pairs for every declared subpath.
+ *
+ * Returns a new bundle config with the expanded entries map. The original
+ * caller-provided entries always take precedence over discovered ones.
+ */
+function expandSubpaths(config: PrecookedBundleConfig): PrecookedBundleConfig {
+  const subpathsOpt: SubpathsOption = config.subpaths ?? true;
+  if (subpathsOpt === false) {
+    return config;
+  }
+
+  const allowList = Array.isArray(subpathsOpt) ? new Set(subpathsOpt) : null;
+  const expanded: Record<string, string> = { ...config.entries };
+
+  for (const [specifier, entryPath] of Object.entries(config.entries)) {
+    const pkg = readNearestPackageJson(entryPath);
+    if (!pkg || typeof pkg.json.exports !== "object" || pkg.json.exports === null) {
+      continue;
+    }
+    const pkgRoot = pkg.dir;
+    const exportsField = pkg.json.exports as Record<string, unknown>;
+
+    for (const [exportKey, exportValue] of Object.entries(exportsField)) {
+      if (exportKey === "." || !exportKey.startsWith("./")) {
+        continue;
+      }
+      const subpathSuffix = exportKey.slice(2);
+      if (allowList && !allowList.has(subpathSuffix)) {
+        continue;
+      }
+      const subSpecifier = `${specifier}/${subpathSuffix}`;
+      if (subSpecifier in expanded) {
+        // Caller-provided entry wins.
+        continue;
+      }
+      const targetRel = pickExportTarget(exportValue);
+      if (!targetRel) {
+        continue;
+      }
+      expanded[subSpecifier] = resolvePath(pkgRoot, targetRel);
+    }
+  }
+
+  return { ...config, entries: expanded };
+}
+
+interface NearestPackageJson {
+  dir: string;
+  json: { exports?: unknown; main?: unknown; type?: unknown; name?: unknown };
+}
+
+function readNearestPackageJson(startFile: string): NearestPackageJson | undefined {
+  let dir = dirname(startFile);
+  for (;;) {
+    try {
+      const pkgPath = `${dir}/package.json`;
+      const raw = readFileSync(pkgPath, "utf8");
+      return { dir, json: JSON.parse(raw) };
+    } catch {
+      // not here, walk up
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
+  }
+}
+
+/**
+ * Resolve an `exports` entry to a module path string.
+ * Accepts string, or condition object with `import`/`default`/`module`.
+ */
+function pickExportTarget(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const key of ["import", "module", "default", "node"]) {
+      const v = obj[key];
+      if (typeof v === "string") {
+        return v;
+      }
+      if (v && typeof v === "object") {
+        const nested = pickExportTarget(v);
+        if (nested) {
+          return nested;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 async function buildBundle(
   config: PrecookedBundleConfig,
   globalConfigure: RolldownConfigure | undefined
 ): Promise<BuiltBundle> {
   const specifiers = Object.keys(config.entries);
 
-  // Build the rolldown input map: one input per unique entry path.
-  // Multiple specifiers pointing to the same path share an input key.
   const pathToInputKey = new Map<string, string>();
   const inputs: Record<string, string> = {};
   for (const [specifier, entryPath] of Object.entries(config.entries)) {

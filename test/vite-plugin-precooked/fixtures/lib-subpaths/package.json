@@ -1,0 +1,11 @@
+{
+  "name": "@precooked-fixtures/lib-subpaths",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./math": "./utils/math.mjs",
+    "./strings": "./utils/strings.mjs"
+  }
+}
