@@ -16,8 +16,9 @@ describe("vite-plugin-precooked: basic slice", () => {
           bundles: [
             {
               name: "hello",
-              specifiers: ["@precooked-fixtures/hello-pkg"],
-              entry: fixtureEntry,
+              entries: {
+                "@precooked-fixtures/hello-pkg": fixtureEntry,
+              },
             },
           ],
         }),
