@@ -54,6 +54,14 @@ const VIRTUAL_PREFIX = "virtual:precook:";
 export function precooked(options: PrecookedOptions): Plugin {
   const bundles = new Map<string, BuiltBundle>();
 
+  // Build the resolveId source filter from configured specifiers and the
+  // shape of cross-chunk relative imports rolldown emits ('./<file>.js' /
+  // './<file>.mjs'). Filter is static (set at plugin registration), so it
+  // covers the universe of specifiers known up front.
+  const allSpecifiers = options.bundles.flatMap((b) => Object.keys(b.entries));
+  const specifiersAlt = allSpecifiers.map(escapeRegex).join("|");
+  const resolveIdFilter = allSpecifiers.length > 0 ? new RegExp(`^(?:${specifiersAlt}|\\./[^/]+\\.m?js)$`) : /^\./; // no bundles configured -> match nothing useful, but pattern must be valid
+
   return {
     name: "vite-plugin-precooked",
     enforce: "pre",
@@ -65,44 +73,47 @@ export function precooked(options: PrecookedOptions): Plugin {
       }
     },
 
-    resolveId(source, importer) {
-      // 1. Bare specifier match against any bundle's external entry points.
-      for (const built of bundles.values()) {
-        const virtualId = built.resolutions.get(source);
-        if (virtualId) {
-          return virtualId;
+    resolveId: {
+      filter: { id: resolveIdFilter },
+      handler(source, importer) {
+        // 1. Bare specifier match against any bundle's external entry points.
+        for (const built of bundles.values()) {
+          const virtualId = built.resolutions.get(source);
+          if (virtualId) {
+            return virtualId;
+          }
         }
-      }
-      // 2. Cross-chunk relative import inside a bundle: importer is a
-      //    virtual module id and source is `./<chunkFileName>`. Look up the
-      //    target chunk in the same bundle.
-      if (importer?.startsWith(VIRTUAL_PREFIX) && source.startsWith("./")) {
-        const importerBundleName = parseBundleNameFromVirtualId(importer);
-        if (importerBundleName) {
-          const built = bundles.get(importerBundleName);
-          if (built) {
-            const targetFileName = source.slice(2);
-            const target = built.chunkFileNames.get(targetFileName);
-            if (target) {
-              return target;
+        // 2. Cross-chunk relative import inside a bundle: importer is a
+        //    virtual module id and source is `./<chunkFileName>`. Look up the
+        //    target chunk in the same bundle.
+        if (importer?.startsWith(VIRTUAL_PREFIX) && source.startsWith("./")) {
+          const importerBundleName = parseBundleNameFromVirtualId(importer);
+          if (importerBundleName) {
+            const built = bundles.get(importerBundleName);
+            if (built) {
+              const targetFileName = source.slice(2);
+              const target = built.chunkFileNames.get(targetFileName);
+              if (target) {
+                return target;
+              }
             }
           }
         }
-      }
-      return null;
+        return null;
+      },
     },
 
-    load(id) {
-      if (!id.startsWith(VIRTUAL_PREFIX)) {
-        return null;
-      }
-      for (const built of bundles.values()) {
-        const code = built.chunks.get(id);
-        if (code !== undefined) {
-          return code;
+    load: {
+      filter: { id: /^virtual:precook:/ },
+      handler(id) {
+        for (const built of bundles.values()) {
+          const code = built.chunks.get(id);
+          if (code !== undefined) {
+            return code;
+          }
         }
-      }
-      return null;
+        return null;
+      },
     },
   };
 }
@@ -202,6 +213,10 @@ async function buildBundle(
 
 function sanitize(s: string): string {
   return s.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function parseBundleNameFromVirtualId(id: string): string | undefined {
