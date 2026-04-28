@@ -14,6 +14,10 @@ When a user runs vitest on a project that imports heavy packages (e.g. `ag-grid-
 
 The performance claim is "zero disk reads in workers for prebundled packages." First target: a vitest project using ag-grid where ~300s of per-run import time is recoverable.
 
+## Starting point
+
+The rewrite begins on branch **`begin`** (committed clean tree). That branch is the baseline — anything before it is abandoned WIP from the old `vite-plugin-fuse` prototype. The new package and tests grow from `begin` forward.
+
 ## Repo layout
 
 - `packages/vite-plugin-fuse/` — the old prototype. Being abandoned. Do not refactor; do not extend.

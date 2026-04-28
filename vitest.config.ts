@@ -8,6 +8,7 @@ export default defineConfig({
       // During local development and tests, resolve the package name directly to source
       // so we don't need a build step and don't pick up a stale dist/.
       "vite-plugin-fuse": path.resolve(import.meta.dirname, "packages/vite-plugin-fuse/src/index.ts"),
+      "vite-plugin-precooked": path.resolve(import.meta.dirname, "packages/vite-plugin-precooked/src/index.ts"),
     },
   },
   test: {
