@@ -66,25 +66,31 @@ interface BuiltBundle {
 }
 
 /**
- * A frozen, content-stable set of precooked bundle definitions.
+ * A set of precooked bundle definitions returned by {@link definePrecookedBundles}.
  *
- * Created by {@link definePrecookedBundles}. The handle owns the build
- * lifecycle: each bundle is built lazily and at most once, even if the
- * handle is referenced by multiple vite plugin instances (e.g. multiple
- * vitest workspace projects). This makes the disk cache key stable and
- * avoids duplicating work or memory across projects that share bundles.
+ * The handle owns the build lifecycle: each bundle is built lazily and at
+ * most once, even if the handle is referenced by multiple vite plugin
+ * instances (e.g. multiple vitest workspace projects). This makes the
+ * disk cache key stable and avoids duplicating work or memory across
+ * projects that share bundles.
  */
 export interface PrecookedBundlesHandle {
   /** Distinct identity object used by the plugin to look up state. */
   readonly id: symbol;
-  /** Frozen list of bundle definitions in declaration order. */
+  /** Bundle definitions in declaration order. */
   readonly bundles: readonly PrecookedBundleConfig[];
   /** Internal: get-or-build a bundle by name. Returns the same Promise on repeated calls. */
   readonly _resolve: (name: string) => Promise<BuiltBundle>;
   /** Internal: list of bundle names in declaration order. */
   readonly _names: readonly string[];
-  /** Internal: every specifier (including subpaths) the handle exposes. */
-  readonly _allSpecifiers: readonly string[];
+  /**
+   * Internal: declared specifier keys across all bundles, in declaration order.
+   * Used to build the resolveId regex filter at plugin construction. The filter
+   * is loose: it accepts any deep path under a declared key. Subpaths discovered
+   * during the async build are validated by the resolveId handler against the
+   * resolution map (populated by configResolved), not by the filter.
+   */
+  readonly _declaredKeys: readonly string[];
 }
 
 export interface PrecookedOptions {
@@ -105,9 +111,11 @@ const VIRTUAL_PREFIX = "virtual:precook:";
  * Declare a stable set of precooked bundles. Returns a handle that can
  * be passed to one or more {@link precooked} plugin instances.
  *
- * Sharing a handle across multiple plugin instances (e.g. multiple
- * vitest workspace projects) is the supported way to share bundle
- * builds and cache files. Each bundle is built at most once per handle.
+ * Pure synchronous validation only — does not read package.json, does
+ * not run the resolver, does not start any builds. All async work
+ * (subpath enumeration, rolldown build) happens lazily inside the
+ * handle's `_resolve(name)` and is awaited by the plugin's
+ * `configResolved` hook.
  */
 export function definePrecookedBundles(
   bundles: readonly PrecookedBundleConfig[],
@@ -127,22 +135,24 @@ export function definePrecookedBundles(
     }
   }
 
-  // Expand subpaths now so the handle exposes the full specifier list
-  // (used by the plugin for static resolveId filtering). Resolution of
-  // each declared subpath to its on-disk path is delegated to rolldown's
-  // ResolverFactory so we honor `exports` conditions, symlinks, and the
-  // rest of the Node resolution algorithm correctly.
-  const resolver = new ResolverFactory();
-  const expanded = bundles.map((b) => expandSubpaths(b, resolver));
   const inflight = new Map<string, Promise<BuiltBundle>>();
-  const byName = new Map(expanded.map((b) => [b.name, b] as const));
-  const allSpecifiers = expanded.flatMap((b) => Object.keys(b.entries));
+  const byName = new Map(bundles.map((b) => [b.name, b] as const));
+  const declaredKeys = bundles.flatMap((b) => Object.keys(b.entries));
+
+  // Lazily-constructed resolver shared across all bundles in this handle.
+  let resolver: ResolverFactory | undefined;
+  const getResolver = (): ResolverFactory => {
+    if (!resolver) {
+      resolver = new ResolverFactory();
+    }
+    return resolver;
+  };
 
   return {
     id: Symbol("PrecookedBundlesHandle"),
-    bundles: expanded,
-    _names: expanded.map((b) => b.name),
-    _allSpecifiers: allSpecifiers,
+    bundles,
+    _names: bundles.map((b) => b.name),
+    _declaredKeys: declaredKeys,
     _resolve(name: string): Promise<BuiltBundle> {
       let p = inflight.get(name);
       if (p) {
@@ -152,7 +162,10 @@ export function definePrecookedBundles(
       if (!cfg) {
         throw new Error(`precooked: unknown bundle "${name}" in handle`);
       }
-      p = buildBundle(cfg, options.rolldown);
+      p = (async () => {
+        const expanded = await expandSubpaths(cfg, getResolver());
+        return buildBundle(expanded, options.rolldown);
+      })();
       inflight.set(name, p);
       return p;
     },
@@ -162,14 +175,18 @@ export function definePrecookedBundles(
 export function precooked(options: PrecookedOptions): Plugin {
   const handle = isHandle(options.bundles) ? options.bundles : definePrecookedBundles(options.bundles);
 
-  // Per-plugin-instance resolution state. Built lazily during configResolved
+  // Per-plugin-instance resolution state. Built during configResolved
   // by awaiting the handle's bundles. The handle dedupes the actual builds.
   const resolutionByName = new Map<string, BuiltBundle>();
 
-  // Static filter from the handle's known specifiers + cross-chunk import shape.
-  const specifiersAlt = handle._allSpecifiers.map(escapeRegex).join("|");
+  // Loose filter: matches any specifier whose head segment matches a declared
+  // key, plus the cross-chunk relative-import shape. Subpaths discovered during
+  // the async build are validated by the handler against `resolutionByName`,
+  // not by this regex. The filter's job is to skip the universe of unrelated
+  // imports cheaply (in rust); precision within our scope is the handler's job.
+  const keysAlt = handle._declaredKeys.map(escapeRegex).join("|");
   const resolveIdFilter =
-    handle._allSpecifiers.length > 0 ? new RegExp(`^(?:${specifiersAlt}|\\./[^/]+\\.m?js)$`) : /^never_match$/;
+    handle._declaredKeys.length > 0 ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*)?|\\./[^/]+\\.m?js)$`) : /^never_match$/;
 
   return {
     name: "vite-plugin-precooked",
@@ -241,7 +258,10 @@ function isHandle(x: PrecookedOptions["bundles"]): x is PrecookedBundlesHandle {
  * Returns a new bundle config with the expanded entries map. The original
  * caller-provided entries always take precedence over discovered ones.
  */
-function expandSubpaths(config: PrecookedBundleConfig, resolver: ResolverFactory): PrecookedBundleConfig {
+async function expandSubpaths(
+  config: PrecookedBundleConfig,
+  resolver: ResolverFactory
+): Promise<PrecookedBundleConfig> {
   const subpathsOpt: SubpathsOption = config.subpaths ?? true;
   if (subpathsOpt === false) {
     return config;
@@ -249,6 +269,7 @@ function expandSubpaths(config: PrecookedBundleConfig, resolver: ResolverFactory
 
   const allowList = Array.isArray(subpathsOpt) ? new Set(subpathsOpt) : null;
   const expanded: Record<string, string> = { ...config.entries };
+  const tasks: Array<Promise<void>> = [];
 
   for (const [specifier, entryPath] of Object.entries(config.entries)) {
     const pkg = readNearestPackageJson(entryPath);
@@ -270,14 +291,17 @@ function expandSubpaths(config: PrecookedBundleConfig, resolver: ResolverFactory
         // Caller-provided entry wins.
         continue;
       }
-      const result = resolver.sync(pkg.dir, subSpecifier);
-      if (result.error || !result.path) {
-        continue;
-      }
-      expanded[subSpecifier] = result.path;
+      tasks.push(
+        resolver.async(pkg.dir, subSpecifier).then((result) => {
+          if (!result.error && result.path) {
+            expanded[subSpecifier] = result.path;
+          }
+        })
+      );
     }
   }
 
+  await Promise.all(tasks);
   return { ...config, entries: expanded };
 }
 
