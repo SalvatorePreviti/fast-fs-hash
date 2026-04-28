@@ -14,6 +14,9 @@ describe("vite-plugin-precooked: handle dedup", () => {
       {
         name: "hello",
         entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+        // Disable disk cache: this test asserts on the in-process Promise dedup,
+        // not on cache hits.
+        cache: false,
         rolldown: (defaults) => ({
           ...defaults,
           plugins: [
@@ -57,6 +60,7 @@ describe("vite-plugin-precooked: handle dedup", () => {
         {
           name: "hello",
           entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+          cache: false,
           rolldown: (defaults) => ({
             ...defaults,
             plugins: [

@@ -1,9 +1,16 @@
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { digestString, FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
 import { rolldown } from "rolldown";
 import { ResolverFactory } from "rolldown/experimental";
 import type { Plugin } from "vite";
+
+/**
+ * Bumped when the on-disk cache format changes. Forces all caches to
+ * regenerate when this differs.
+ */
+const CACHE_VERSION = 1;
 
 /**
  * Customize the rolldown configuration for one bundle.
@@ -45,6 +52,20 @@ export interface PrecookedBundleConfig {
    * Composes after the handle-level `rolldown` (if any).
    */
   rolldown?: RolldownConfigure;
+  /**
+   * Disable disk caching for this bundle. Default `true` (cache enabled).
+   * The cache is keyed by hashes of entry source files plus the package.json
+   * of each entry's owning package; if those don't change, the bundle is
+   * loaded from disk instead of rebuilt.
+   */
+  cache?: boolean;
+  /**
+   * Optional opaque salt mixed into the cache key. Use when a custom rolldown
+   * configurer changes behavior in a way that depends on values the plugin
+   * cannot see (e.g. environment variables). Different salts → different
+   * cache entries.
+   */
+  cacheKey?: string;
 }
 
 export interface DefinePrecookedBundlesOptions {
@@ -53,6 +74,12 @@ export interface DefinePrecookedBundlesOptions {
    * Applied before each bundle's own `rolldown` configurer.
    */
   rolldown?: RolldownConfigure;
+  /**
+   * Directory where cached bundle files are written. Default
+   * `node_modules/.vite/precooked/` relative to the current working
+   * directory at handle construction.
+   */
+  cacheDir?: string;
 }
 
 interface BuiltBundle {
@@ -138,6 +165,7 @@ export function definePrecookedBundles(
   const inflight = new Map<string, Promise<BuiltBundle>>();
   const byName = new Map(bundles.map((b) => [b.name, b] as const));
   const declaredKeys = bundles.flatMap((b) => Object.keys(b.entries));
+  const cacheDir = options.cacheDir ?? join(process.cwd(), "node_modules/.vite/precooked");
 
   // Lazily-constructed resolver shared across all bundles in this handle.
   let resolver: ResolverFactory | undefined;
@@ -164,7 +192,10 @@ export function definePrecookedBundles(
       }
       p = (async () => {
         const expanded = await expandSubpaths(cfg, getResolver());
-        return buildBundle(expanded, options.rolldown);
+        if (expanded.cache === false) {
+          return buildBundle(expanded, options.rolldown);
+        }
+        return resolveWithCache(expanded, cacheDir, options.rolldown);
       })();
       inflight.set(name, p);
       return p;
@@ -430,4 +461,136 @@ function parseBundleNameFromVirtualId(id: string): string | undefined {
     return undefined;
   }
   return rest.slice(0, colon);
+}
+
+/** On-disk shape of the bundle manifest stored as FileHashCache payload data. */
+interface CacheManifest {
+  name: string;
+  chunks: Record<string, string>;
+  resolutions: Record<string, string>;
+  chunkFileNames: Record<string, string>;
+}
+
+/**
+ * Compute the 16-byte fingerprint that identifies a bundle's *configuration*
+ * (vs. its source files, which FileHashCache tracks separately). Different
+ * subpaths/cacheKey/configurer values produce different fingerprints; the
+ * FileHashCache rejects stale entries cheaply on open() before doing any
+ * file work.
+ */
+function computeBundleFingerprint(
+  config: PrecookedBundleConfig,
+  globalConfigure: RolldownConfigure | undefined
+): Uint8Array {
+  const sortedEntries = Object.entries(config.entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const digest = digestString(
+    JSON.stringify({
+      name: config.name,
+      entries: sortedEntries,
+      subpaths: config.subpaths ?? true,
+      cacheKey: config.cacheKey ?? null,
+      configurer: config.rolldown ? config.rolldown.toString() : null,
+      globalConfigurer: globalConfigure ? globalConfigure.toString() : null,
+    })
+  );
+  return digest.subarray(0, 16);
+}
+
+/**
+ * Collect the input file list for a bundle: every entry source file plus the
+ * nearest package.json for each entry's owning package. FileHashCache will
+ * stat-compare these on open() and only re-hash files whose stat changed.
+ */
+function collectInputFiles(config: PrecookedBundleConfig): string[] {
+  const files: string[] = [];
+  for (const entryPath of Object.values(config.entries)) {
+    files.push(entryPath);
+    const pkg = readNearestPackageJson(entryPath);
+    if (pkg) {
+      files.push(join(pkg.dir, "package.json"));
+    }
+  }
+  return Array.from(new Set(files));
+}
+
+function manifestFromBuilt(built: BuiltBundle): CacheManifest {
+  return {
+    name: built.name,
+    chunks: Object.fromEntries(built.chunks),
+    resolutions: Object.fromEntries(built.resolutions),
+    chunkFileNames: Object.fromEntries(built.chunkFileNames),
+  };
+}
+
+function builtFromManifest(manifest: CacheManifest): BuiltBundle {
+  return {
+    name: manifest.name,
+    chunks: new Map(Object.entries(manifest.chunks)),
+    resolutions: new Map(Object.entries(manifest.resolutions)),
+    chunkFileNames: new Map(Object.entries(manifest.chunkFileNames)),
+  };
+}
+
+/**
+ * Try to load a bundle from the FileHashCache; fall back to building and
+ * writing the cache. The cache stores the bundle manifest as `payloadData`
+ * so both file fingerprints and the build output live in a single locked
+ * `.fsh` file.
+ *
+ * The cache rejects stale entries cheaply on `open()`:
+ *   - If the user-defined `version` (CACHE_VERSION) doesn't match → stale.
+ *   - If the 16-byte `fingerprint` (config digest) doesn't match → stale.
+ *   - If any tracked file's stat changed → re-hash that file; if the hash
+ *     changed → stale; otherwise keep using the cache.
+ *
+ * On a cache miss, we build, then call `session.write({ payloadData })` —
+ * which writes the new fingerprint, file list, and manifest atomically.
+ */
+async function resolveWithCache(
+  config: PrecookedBundleConfig,
+  cacheDir: string,
+  globalConfigure: RolldownConfigure | undefined
+): Promise<BuiltBundle> {
+  const cachePath = join(cacheDir, `${config.name}.fsh`);
+  const inputFiles = collectInputFiles(config);
+  // FileHashCache silently drops files outside `rootPath`. Pick the longest
+  // common parent of the tracked files so every input is in scope.
+  const rootPath = findCommonRootPath(inputFiles) || dirname(cachePath);
+
+  const cache = new FileHashCache({
+    cachePath,
+    rootPath,
+    version: CACHE_VERSION,
+    fingerprint: computeBundleFingerprint(config, globalConfigure),
+    files: inputFiles,
+  });
+
+  using session = await cache.open();
+
+  if (session.status === "upToDate") {
+    const payload = session.payloadData[0];
+    if (payload) {
+      try {
+        const manifest = JSON.parse(payload.toString("utf8")) as CacheManifest;
+        return builtFromManifest(manifest);
+      } catch {
+        // Corrupt payload: fall through and rebuild.
+      }
+    }
+  }
+
+  const built = await buildBundle(config, globalConfigure);
+
+  if (session.status !== "lockFailed") {
+    try {
+      await session.write({
+        payloadData: [Buffer.from(JSON.stringify(manifestFromBuilt(built)))],
+      });
+    } catch {
+      // Cache write failures must not break the build. The bundle is still
+      // valid in memory; we just won't have a cache hit next time.
+    }
+  }
+
+  return built;
 }
