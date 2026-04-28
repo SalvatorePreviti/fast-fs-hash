@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { dirname, resolve as resolvePath } from "node:path";
+import { dirname } from "node:path";
 import type { RolldownOptions } from "rolldown";
 import { rolldown } from "rolldown";
+import { ResolverFactory } from "rolldown/experimental";
 import type { Plugin } from "vite";
 
 /**
@@ -127,17 +128,20 @@ export function definePrecookedBundles(
   }
 
   // Expand subpaths now so the handle exposes the full specifier list
-  // (used by the plugin for static resolveId filtering).
-  const expanded = bundles.map((b) => expandSubpaths(b));
-  const frozen = Object.freeze(expanded.map((b) => Object.freeze({ ...b, entries: { ...b.entries } })));
+  // (used by the plugin for static resolveId filtering). Resolution of
+  // each declared subpath to its on-disk path is delegated to rolldown's
+  // ResolverFactory so we honor `exports` conditions, symlinks, and the
+  // rest of the Node resolution algorithm correctly.
+  const resolver = new ResolverFactory();
+  const expanded = bundles.map((b) => expandSubpaths(b, resolver));
   const inflight = new Map<string, Promise<BuiltBundle>>();
-  const byName = new Map(frozen.map((b) => [b.name, b] as const));
-  const allSpecifiers = frozen.flatMap((b) => Object.keys(b.entries));
+  const byName = new Map(expanded.map((b) => [b.name, b] as const));
+  const allSpecifiers = expanded.flatMap((b) => Object.keys(b.entries));
 
-  return Object.freeze({
+  return {
     id: Symbol("PrecookedBundlesHandle"),
-    bundles: frozen,
-    _names: frozen.map((b) => b.name),
+    bundles: expanded,
+    _names: expanded.map((b) => b.name),
     _allSpecifiers: allSpecifiers,
     _resolve(name: string): Promise<BuiltBundle> {
       let p = inflight.get(name);
@@ -152,7 +156,7 @@ export function definePrecookedBundles(
       inflight.set(name, p);
       return p;
     },
-  });
+  };
 }
 
 export function precooked(options: PrecookedOptions): Plugin {
@@ -224,14 +228,20 @@ function isHandle(x: PrecookedOptions["bundles"]): x is PrecookedBundlesHandle {
 }
 
 /**
- * For each entry, walk to its package.json, read `exports`, and (subject
- * to the bundle's `subpaths` option) add additional specifier→entryPath
- * pairs for every declared subpath.
+ * For each entry, walk to its package.json, enumerate the keys of its
+ * `exports` field, and (subject to the bundle's `subpaths` option) add
+ * additional specifier→entryPath pairs for every declared subpath.
+ *
+ * Resolution of each subpath to its on-disk file is delegated to rolldown's
+ * `ResolverFactory`, which honors `exports` conditions, `imports` maps,
+ * symlinks, and the rest of the Node resolution algorithm. We only read
+ * `package.json` to enumerate the *keys* of `exports` — the resolver tells
+ * us where each one points.
  *
  * Returns a new bundle config with the expanded entries map. The original
  * caller-provided entries always take precedence over discovered ones.
  */
-function expandSubpaths(config: PrecookedBundleConfig): PrecookedBundleConfig {
+function expandSubpaths(config: PrecookedBundleConfig, resolver: ResolverFactory): PrecookedBundleConfig {
   const subpathsOpt: SubpathsOption = config.subpaths ?? true;
   if (subpathsOpt === false) {
     return config;
@@ -245,10 +255,9 @@ function expandSubpaths(config: PrecookedBundleConfig): PrecookedBundleConfig {
     if (!pkg || typeof pkg.json.exports !== "object" || pkg.json.exports === null) {
       continue;
     }
-    const pkgRoot = pkg.dir;
     const exportsField = pkg.json.exports as Record<string, unknown>;
 
-    for (const [exportKey, exportValue] of Object.entries(exportsField)) {
+    for (const exportKey of Object.keys(exportsField)) {
       if (exportKey === "." || !exportKey.startsWith("./")) {
         continue;
       }
@@ -261,11 +270,11 @@ function expandSubpaths(config: PrecookedBundleConfig): PrecookedBundleConfig {
         // Caller-provided entry wins.
         continue;
       }
-      const targetRel = pickExportTarget(exportValue);
-      if (!targetRel) {
+      const result = resolver.sync(pkg.dir, subSpecifier);
+      if (result.error || !result.path) {
         continue;
       }
-      expanded[subSpecifier] = resolvePath(pkgRoot, targetRel);
+      expanded[subSpecifier] = result.path;
     }
   }
 
@@ -293,32 +302,6 @@ function readNearestPackageJson(startFile: string): NearestPackageJson | undefin
     }
     dir = parent;
   }
-}
-
-/**
- * Resolve an `exports` entry to a module path string.
- * Accepts string, or condition object with `import`/`default`/`module`.
- */
-function pickExportTarget(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (value && typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    for (const key of ["import", "module", "default", "node"]) {
-      const v = obj[key];
-      if (typeof v === "string") {
-        return v;
-      }
-      if (v && typeof v === "object") {
-        const nested = pickExportTarget(v);
-        if (nested) {
-          return nested;
-        }
-      }
-    }
-  }
-  return undefined;
 }
 
 async function buildBundle(
