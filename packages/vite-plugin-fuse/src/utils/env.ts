@@ -1,5 +1,5 @@
 /**
- * Environment detection and process inspection utilities.
+ * Shared process/env detection helper.
  * @internal
  */
 
@@ -13,26 +13,4 @@ import process from "node:process";
 export function envTruthy(name: string): boolean {
   const val = process.env[name];
   return val !== undefined && val !== "" && val !== "0" && val.toLowerCase() !== "false";
-}
-
-/**
- * Returns `true` if the current environment is a CI system.
- * Checks the `CI` environment variable (set by GitHub Actions, GitLab CI,
- * Travis, CircleCI, etc.) and `TEAMCITY_VERSION` (TeamCity).
- * @internal
- */
-export function detectCI(): boolean {
-  return envTruthy("CI") || process.env.TEAMCITY_VERSION !== undefined;
-}
-
-/**
- * Returns `true` if the cache should be forcefully cleared on this run.
- *
- * Checks:
- * - `--clear-cache` in `process.argv`
- * - `VITE_FUSE_CLEAR_CACHE` environment variable (truthy)
- * @internal
- */
-export function shouldClearCache(): boolean {
-  return process.argv.includes("--clear-cache") || envTruthy("VITE_FUSE_CLEAR_CACHE");
 }

@@ -46,20 +46,20 @@ function cleanup() {
   } catch {}
 }
 
-// ── 1. Build the plugin ──────────────────────────────────────────────────────
+//  - 1. Build the plugin
 
 if (!skipBuild) {
-  console.log("\n── Building plugin ──\n");
+  console.log("\n - Building plugin\n");
   run("node scripts/build.js", { cwd: rootDir });
 }
 
-// ── 2. Clean up previous runs ───────────────────────────────────────────────
+//  - 2. Clean up previous runs
 
 cleanup();
 
-// ── 3. Pack the plugin ──────────────────────────────────────────────────────
+//  - 3. Pack the plugin
 
-console.log("\n── Packing ──\n");
+console.log("\n - Packing\n");
 const tarball = runCapture("npm pack --pack-destination ../../", { cwd: packageDir });
 const tarballPath = resolve(rootDir, tarball);
 
@@ -70,16 +70,16 @@ if (!existsSync(tarballPath)) {
 
 console.log(`  Created ${tarball}`);
 
-// ── 4. Install dependencies ─────────────────────────────────────────────────
+//  - 4. Install dependencies
 
 try {
-  console.log("\n── Installing ──\n");
+  console.log("\n - Installing\n");
   run("npm install --install-strategy=nested", { cwd: smokeDir });
   run(`npm install --no-save "${tarballPath}"`, { cwd: smokeDir });
 
-  // ── 5. Vite build ───────────────────────────────────────────────────────
+  //  - 5. Vite build
 
-  console.log("\n── Running vite build ──\n");
+  console.log("\n - Running vite build\n");
   run("npx vite build --config vite.config.mjs", { cwd: smokeDir });
 
   // Verify output exists and contains expected exports
@@ -102,21 +102,21 @@ try {
   }
   console.log("\n  ✓ vite build passed — output contains expected exports\n");
 
-  // ── 6. Vitest (ESM config) ────────────────────────────────────────────
+  //  - 6. Vitest (ESM config)
 
-  console.log("── Running vitest (ESM config) ──\n");
+  console.log(" - Running vitest (ESM config)\n");
   run("npx vitest run --config vitest.config.mjs", { cwd: smokeDir });
 
   console.log("\n  ✓ vitest (ESM) passed\n");
 
-  // ── 7. Vitest (CJS config via vite-plugin-fuse/cjs) ─────────────
+  //  - 7. Vitest (CJS config via vite-plugin-fuse/cjs)
 
-  console.log("── Running vitest (CJS config) ──\n");
+  console.log(" - Running vitest (CJS config)\n");
   run("npx vitest run --config vitest-cjs.config.cjs", { cwd: smokeDir });
 
   console.log("\n  ✓ vitest (CJS) passed\n");
 
-  // ── Done ──────────────────────────────────────────────────────────────
+  //  - Done
 
   console.log("══ All smoke tests passed. ══\n");
 } finally {

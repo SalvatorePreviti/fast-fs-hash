@@ -1,0 +1,23 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "allowImportingTsExtensions": true,
+    "emitDeclarationOnly": true,
+    "paths": {
+      "simple-pkg": ["../fixtures/simple-pkg/src/index.mjs"],
+      "cjs-pkg-a": ["../fixtures/cjs-pkg-a/index.cjs"],
+      "cjs-pkg-b": ["../fixtures/cjs-pkg-b/index.cjs"],
+      "esm-meta-pkg": ["../fixtures/esm-meta-pkg/index.mjs"],
+      "ts-pkg": ["../fixtures/ts-pkg/src/index.ts"],
+      "vite-plugin-fuse": ["../../packages/vite-plugin-fuse/src/index.ts"],
+      "vite-plugin-fuse/*": ["../../packages/vite-plugin-fuse/src/*"]
+    }
+  },
+  "include": ["*.ts", "*.d.ts"]
+}

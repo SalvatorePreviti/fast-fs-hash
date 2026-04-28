@@ -1,24 +1,12 @@
-export type { InlineConfig, Plugin, ResolvedConfig, Rollup, UserConfig, ViteDevServer } from "vite";
-export type { CacheMainEntry, CacheSubpathEntry, CacheSubpathExportEntry } from "./cache/cache-helpers";
-export { FuseCache, type FuseFileContents } from "./cache/FuseCache";
-export { compileExternalRegexFromInternal, escapeRegex } from "./core/externals";
-export { FusedPackage } from "./core/FusedPackage";
-export { FusedPackageSubpaths } from "./core/FusedPackageSubpaths";
-export { ViteFuse } from "./core/ViteFuse";
+export type { FuseFilterPattern } from "./fused-package/externals";
+export { compileExternalRegexFromInternal, escapeRegex } from "./fused-package/externals";
+export { FusedPackage } from "./fused-package/FusedPackage";
 export type {
-  FuseBundleFormat,
   FusedBundleData,
   FusedPackageOptions,
-  FuseFilterPattern,
-  FuseFilterPatternItem,
-  FuseLoadOptions,
-  FusePackageInfo,
-  FusePackageMode,
-  FuseResolveOptions,
   LoadBundleResult,
-  ProcessChunksResult,
   SubpathExportInfo,
-  ViteFuseOptions,
-} from "./types";
+} from "./fused-package/types";
 export { formatBytes } from "./utils/format";
-export type { InvalidationGlobEntry } from "./utils/glob-hash";
+export type { FuseLoadOptions, FuseResolveOptions, ViteFuseOptions } from "./vite-fuse/types";
+export { ViteFuse } from "./vite-fuse/ViteFuse";

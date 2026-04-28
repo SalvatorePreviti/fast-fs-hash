@@ -20,7 +20,11 @@
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
     "allowSyntheticDefaultImports": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "paths": {
+      "vite-plugin-fuse": ["./packages/vite-plugin-fuse/src/index.ts"],
+      "vite-plugin-fuse/*": ["./packages/vite-plugin-fuse/src/*"]
+    }
   },
   "include": [],
   "exclude": ["node_modules", "dist", "coverage"]

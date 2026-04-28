@@ -80,7 +80,7 @@ function extractInterface(source, name) {
   return source.slice(start, i + 1).trim();
 }
 
-// ── Step 1: Extract interfaces from types.ts ───────────────
+//  - Step 1: Extract interfaces from types.ts
 
 const source = readFileSync(TYPES_FILE, "utf8");
 
@@ -112,7 +112,7 @@ const apiMarkdown = [
   "```",
 ].join("\n");
 
-// ── Step 2: Inject API reference into root README.md ─────────────────────
+//  - Step 2: Inject API reference into root README.md
 
 const originalReadme = readFileSync(ROOT_README, "utf8");
 const updatedReadme = injectBetweenMarkers(originalReadme, API_START, API_END, apiMarkdown);
@@ -125,7 +125,7 @@ if (updatedReadme && updatedReadme !== originalReadme) {
   console.log(`No changes: ${ROOT_README}`);
 }
 
-// ── Step 3: Copy to package README (everything before PACKAGE:END) ───────
+//  - Step 3: Copy to package README (everything before PACKAGE:END)
 
 const readmeContent = readFileSync(ROOT_README, "utf8");
 const pkgEndIdx = readmeContent.indexOf(PACKAGE_END);

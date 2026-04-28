@@ -137,10 +137,7 @@ async function generateTypeDeclarations() {
     // declarations whenever our package is imported.
     const indexDtsPath = resolve(distDir, "index.d.ts");
     const indexDtsContent = readFileSync(indexDtsPath, "utf8");
-    writeFileSync(
-      indexDtsPath,
-      '/// <reference path="./optional-peer-deps.d.ts" />\n' + indexDtsContent
-    );
+    writeFileSync(indexDtsPath, '/// <reference path="./optional-peer-deps.d.ts" />\n' + indexDtsContent);
 
     // Step 4: Rewrite cjs.d.cts — replace local module references with ./index
     const cjsContent = readFileSync(resolve(tmpDir, "cjs.d.cts"), "utf8");

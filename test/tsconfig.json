@@ -9,5 +9,5 @@
     "types": ["vitest/globals"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "fixtures", "integration"]
+  "exclude": ["node_modules", "vite-plugin-fuse/fixtures", "vite-plugin-fuse/integration"]
 }

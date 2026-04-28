@@ -23,7 +23,7 @@ const README = resolve(rootDir, "README.md");
 const BENCHMARKS_START = "<!-- BENCHMARKS:START -->";
 const BENCHMARKS_END = "<!-- BENCHMARKS:END -->";
 
-// ── Formatting helpers ───────────────────────────────────────────────────────
+//  - Formatting helpers
 
 /** Format a number with thousands separator (1 234) and fixed decimals. */
 function fmt(n, decimals = 0) {
@@ -45,7 +45,7 @@ function markdownTable(headers, rows) {
   return `${hdr}\n${sep}\n${body}`;
 }
 
-// ── Benchmark execution ──────────────────────────────────────────────────────
+//  - Benchmark execution
 
 /** Run vitest bench or reuse last output if --skip is passed. */
 function runBenchmarks() {
@@ -65,7 +65,7 @@ function runBenchmarks() {
   return JSON.parse(readFileSync(BENCH_JSON, "utf8"));
 }
 
-// ── Result extraction ────────────────────────────────────────────────────────
+//  - Result extraction
 
 /** Find a benchmark result by name substring. */
 function findBench(data, nameSubstring) {
@@ -81,7 +81,7 @@ function findBench(data, nameSubstring) {
   return null;
 }
 
-// ── Section builders ─────────────────────────────────────────────────────────
+//  - Section builders
 
 /** Build the large-package worker-import comparison section. */
 function buildWorkerImportSection(fused, raw) {
@@ -143,7 +143,7 @@ function buildSmallPackageSection(fused, raw) {
   return lines;
 }
 
-// ── README update ────────────────────────────────────────────────────────────
+//  - README update
 
 /** Replace content between BENCHMARKS:START and BENCHMARKS:END markers. */
 function updateReadme(content) {
@@ -163,7 +163,7 @@ function updateReadme(content) {
   }
 }
 
-// ── Main ─────────────────────────────────────────────────────────────────────
+//  - Main
 
 const benchData = runBenchmarks();
 
