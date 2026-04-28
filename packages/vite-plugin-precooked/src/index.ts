@@ -1,5 +1,18 @@
+import type { RolldownOptions } from "rolldown";
 import { rolldown } from "rolldown";
 import type { Plugin } from "vite";
+
+/**
+ * Customize the rolldown configuration for one bundle.
+ *
+ * Receives the defaults precooked computed (input, externals, format,
+ * sourcemaps). Returns the final RolldownOptions to use. The function
+ * has full power: it can replace, extend, or wrap any field.
+ *
+ * If precooked-required fields (input, format) are removed or replaced
+ * incorrectly, the bundle build will fail loudly.
+ */
+export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
 
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. */
@@ -10,10 +23,20 @@ export interface PrecookedBundleConfig {
    * Multiple specifiers can point to the same entry (alias).
    */
   entries: Record<string, string>;
+  /**
+   * Customize the rolldown options used to build this bundle.
+   * Composes after the top-level `rolldown` (if any).
+   */
+  rolldown?: RolldownConfigure;
 }
 
 export interface PrecookedOptions {
   bundles: PrecookedBundleConfig[];
+  /**
+   * Customize the rolldown options for every bundle.
+   * Applied before each bundle's own `rolldown` configurer.
+   */
+  rolldown?: RolldownConfigure;
 }
 
 interface BuiltBundle {
@@ -26,7 +49,7 @@ interface BuiltBundle {
   chunkFileNames: Map<string, string>;
 }
 
-const VIRTUAL_PREFIX = "\0precooked:";
+const VIRTUAL_PREFIX = "virtual:precook:";
 
 export function precooked(options: PrecookedOptions): Plugin {
   const bundles = new Map<string, BuiltBundle>();
@@ -37,7 +60,7 @@ export function precooked(options: PrecookedOptions): Plugin {
 
     async configResolved() {
       for (const bundleConfig of options.bundles) {
-        const built = await buildBundle(bundleConfig);
+        const built = await buildBundle(bundleConfig, options.rolldown);
         bundles.set(bundleConfig.name, built);
       }
     },
@@ -84,7 +107,10 @@ export function precooked(options: PrecookedOptions): Plugin {
   };
 }
 
-async function buildBundle(config: PrecookedBundleConfig): Promise<BuiltBundle> {
+async function buildBundle(
+  config: PrecookedBundleConfig,
+  globalConfigure: RolldownConfigure | undefined
+): Promise<BuiltBundle> {
   const specifiers = Object.keys(config.entries);
   if (specifiers.length === 0) {
     throw new Error(`vite-plugin-precooked: bundle "${config.name}" has no entries`);
@@ -104,7 +130,7 @@ async function buildBundle(config: PrecookedBundleConfig): Promise<BuiltBundle> 
 
   const internalSpecifiers = new Set<string>(specifiers);
 
-  const bundle = await rolldown({
+  const defaults: RolldownOptions = {
     input: inputs,
     external: (id) => {
       if (id.startsWith(".") || id.startsWith("/")) {
@@ -117,12 +143,29 @@ async function buildBundle(config: PrecookedBundleConfig): Promise<BuiltBundle> 
     },
     platform: "node",
     logLevel: "warn",
-  });
+    output: {
+      format: "esm",
+      sourcemap: "inline",
+    },
+  };
 
-  const { output } = await bundle.generate({
-    format: "esm",
-    sourcemap: "inline",
-  });
+  let resolved = defaults;
+  if (globalConfigure) {
+    resolved = globalConfigure(resolved);
+  }
+  if (config.rolldown) {
+    resolved = config.rolldown(resolved);
+  }
+
+  const { output: outputOptions, ...inputOptions } = resolved;
+  if (Array.isArray(outputOptions)) {
+    throw new Error(
+      `vite-plugin-precooked: bundle "${config.name}" must return a single OutputOptions object, not an array`
+    );
+  }
+
+  const bundle = await rolldown(inputOptions);
+  const { output } = await bundle.generate(outputOptions ?? {});
   await bundle.close();
 
   // Map: entry input key -> virtual module id of its emitted entry chunk.
@@ -162,7 +205,7 @@ function sanitize(s: string): string {
 }
 
 function parseBundleNameFromVirtualId(id: string): string | undefined {
-  // Format: \0precooked:<bundleName>:<chunkFileName>
+  // Format: virtual:precook:<bundleName>:<chunkFileName>
   const rest = id.slice(VIRTUAL_PREFIX.length);
   const colon = rest.indexOf(":");
   if (colon < 0) {
