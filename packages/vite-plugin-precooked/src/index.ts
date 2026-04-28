@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { digestString, FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
-import { rolldown } from "rolldown";
+import { VERSION as ROLLDOWN_VERSION, rolldown } from "rolldown";
 import { ResolverFactory } from "rolldown/experimental";
 import type { Plugin } from "vite";
 
@@ -33,6 +33,17 @@ export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
  *   are honored. E.g. `["math", "strings"]`.
  */
 export type SubpathsOption = boolean | readonly string[];
+
+/**
+ * Extra values mixed into the cache fingerprint. Pass anything that affects
+ * the bundle output but isn't visible in the source files — e.g. environment
+ * variables your configurer reads, build-mode flags, secrets-derived defines.
+ *
+ * - `string`: hashed directly.
+ * - `string[]`: hashed in order (encoding is array-stable).
+ * - `Record<string,string>`: hashed with sorted keys (key order doesn't matter).
+ */
+export type ExtraFingerprint = string | readonly string[] | Record<string, string>;
 
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
@@ -66,6 +77,11 @@ export interface PrecookedBundleConfig {
    * cache entries.
    */
   cacheKey?: string;
+  /**
+   * Extra values mixed into this bundle's fingerprint. See {@link ExtraFingerprint}.
+   * Composes with the handle-level `extraFingerprint` (handle first, then per-bundle).
+   */
+  extraFingerprint?: ExtraFingerprint;
 }
 
 export interface DefinePrecookedBundlesOptions {
@@ -80,6 +96,11 @@ export interface DefinePrecookedBundlesOptions {
    * directory at handle construction.
    */
   cacheDir?: string;
+  /**
+   * Extra values mixed into every bundle's fingerprint. See {@link ExtraFingerprint}.
+   * Applied before the per-bundle `extraFingerprint`.
+   */
+  extraFingerprint?: ExtraFingerprint;
 }
 
 interface BuiltBundle {
@@ -195,7 +216,7 @@ export function definePrecookedBundles(
         if (expanded.cache === false) {
           return buildBundle(expanded, options.rolldown);
         }
-        return resolveWithCache(expanded, cacheDir, options.rolldown);
+        return resolveWithCache(expanded, cacheDir, options.rolldown, options.extraFingerprint);
       })();
       inflight.set(name, p);
       return p;
@@ -480,20 +501,58 @@ interface CacheManifest {
  */
 function computeBundleFingerprint(
   config: PrecookedBundleConfig,
-  globalConfigure: RolldownConfigure | undefined
+  globalConfigure: RolldownConfigure | undefined,
+  globalExtraFingerprint: ExtraFingerprint | undefined
 ): Uint8Array {
   const sortedEntries = Object.entries(config.entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const digest = digestString(
     JSON.stringify({
+      // Automatic environment fingerprint — anything here that differs across
+      // runs invalidates the cache. Keep this list tight: only values that
+      // genuinely change bundle output belong here.
+      env: {
+        NODE_ENV: process.env.NODE_ENV ?? "",
+        platform: process.platform,
+        arch: process.arch,
+        nodeMajor: process.versions.node.split(".")[0] ?? "",
+        rolldownVersion: ROLLDOWN_VERSION,
+      },
+      // Bundle definition.
       name: config.name,
       entries: sortedEntries,
       subpaths: config.subpaths ?? true,
       cacheKey: config.cacheKey ?? null,
       configurer: config.rolldown ? config.rolldown.toString() : null,
       globalConfigurer: globalConfigure ? globalConfigure.toString() : null,
+      // User-extensible fingerprint. Handle-level applies first; per-bundle
+      // composes on top so a bundle can override the handle-wide value.
+      extraFingerprint: [
+        encodeExtraFingerprint(globalExtraFingerprint),
+        encodeExtraFingerprint(config.extraFingerprint),
+      ],
     })
   );
   return digest.subarray(0, 16);
+}
+
+/**
+ * Stable encoding for {@link ExtraFingerprint}. Strings stay strings, arrays
+ * keep their order, records get sorted-key encoding so JS object insertion
+ * order doesn't affect the cache key.
+ */
+function encodeExtraFingerprint(value: ExtraFingerprint | undefined): string | string[] | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return [...value];
+  }
+  const obj = value as Record<string, string>;
+  const keys = Object.keys(obj).sort();
+  return keys.map((k) => `${k}=${obj[k]}`);
 }
 
 /**
@@ -549,7 +608,8 @@ function builtFromManifest(manifest: CacheManifest): BuiltBundle {
 async function resolveWithCache(
   config: PrecookedBundleConfig,
   cacheDir: string,
-  globalConfigure: RolldownConfigure | undefined
+  globalConfigure: RolldownConfigure | undefined,
+  globalExtraFingerprint: ExtraFingerprint | undefined
 ): Promise<BuiltBundle> {
   const cachePath = join(cacheDir, `${config.name}.fsh`);
   const inputFiles = collectInputFiles(config);
@@ -561,7 +621,7 @@ async function resolveWithCache(
     cachePath,
     rootPath,
     version: CACHE_VERSION,
-    fingerprint: computeBundleFingerprint(config, globalConfigure),
+    fingerprint: computeBundleFingerprint(config, globalConfigure, globalExtraFingerprint),
     files: inputFiles,
   });
 

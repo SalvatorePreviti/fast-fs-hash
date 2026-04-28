@@ -169,4 +169,184 @@ describe("vite-plugin-precooked: disk cache", () => {
 
     expect(() => statSync(path.join(cacheDir, "no-cache.fsh"))).toThrowError(/ENOENT/);
   });
+
+  test("changing NODE_ENV invalidates the cache", async () => {
+    let n = 0;
+    const buildCounter = {
+      name: "counter",
+      buildStart() {
+        n += 1;
+      },
+    };
+    const makeHandle = () =>
+      definePrecookedBundles(
+        [
+          {
+            name: "envtest",
+            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
+            }),
+          },
+        ],
+        { cacheDir }
+      );
+
+    const original = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = "development";
+      n = 0;
+      await runnerImport(consumerEntry, {
+        configFile: false,
+        plugins: [precooked({ bundles: makeHandle() })],
+      });
+      expect(n).toBe(1); // first run, cache miss
+
+      n = 0;
+      await runnerImport(consumerEntry, {
+        configFile: false,
+        plugins: [precooked({ bundles: makeHandle() })],
+      });
+      expect(n).toBe(0); // same NODE_ENV, cache hit
+
+      process.env.NODE_ENV = "production";
+      n = 0;
+      await runnerImport(consumerEntry, {
+        configFile: false,
+        plugins: [precooked({ bundles: makeHandle() })],
+      });
+      expect(n).toBe(1); // NODE_ENV changed, fingerprint differs, cache miss
+    } finally {
+      if (original === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = original;
+      }
+    }
+  });
+
+  test("extraFingerprint differentiates cache entries (per-bundle)", async () => {
+    let n = 0;
+    const buildCounter = {
+      name: "counter",
+      buildStart() {
+        n += 1;
+      },
+    };
+    const makeHandle = (extra: string) =>
+      definePrecookedBundles(
+        [
+          {
+            name: "extra",
+            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+            extraFingerprint: extra,
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
+            }),
+          },
+        ],
+        { cacheDir }
+      );
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("v1") })],
+    });
+    expect(n).toBe(1);
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("v1") })],
+    });
+    expect(n).toBe(0); // same extra, cache hit
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("v2") })],
+    });
+    expect(n).toBe(1); // extra changed, cache miss
+  });
+
+  test("extraFingerprint at handle level applies to every bundle", async () => {
+    let n = 0;
+    const buildCounter = {
+      name: "counter",
+      buildStart() {
+        n += 1;
+      },
+    };
+    const makeHandle = (handleExtra: string) =>
+      definePrecookedBundles(
+        [
+          {
+            name: "handlex",
+            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
+            }),
+          },
+        ],
+        { cacheDir, extraFingerprint: handleExtra }
+      );
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("a") })],
+    });
+    expect(n).toBe(1);
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("b") })],
+    });
+    expect(n).toBe(1); // handle extra changed, miss
+  });
+
+  test("extraFingerprint encodes records with sorted keys (insertion order doesn't matter)", async () => {
+    let n = 0;
+    const buildCounter = {
+      name: "counter",
+      buildStart() {
+        n += 1;
+      },
+    };
+    const makeHandle = (extra: Record<string, string>) =>
+      definePrecookedBundles(
+        [
+          {
+            name: "rec",
+            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+            extraFingerprint: extra,
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
+            }),
+          },
+        ],
+        { cacheDir }
+      );
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle({ a: "1", b: "2" }) })],
+    });
+    expect(n).toBe(1);
+
+    // Same content, different insertion order — should hit the cache.
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle({ b: "2", a: "1" }) })],
+    });
+    expect(n).toBe(0);
+  });
 });
