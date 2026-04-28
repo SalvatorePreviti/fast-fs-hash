@@ -1,14 +1,14 @@
 import path from "node:path";
 import type { Plugin as RolldownPlugin } from "rolldown";
 import { runnerImport } from "vite";
-import { precooked } from "vite-plugin-precooked";
+import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 
 const dir = import.meta.dirname;
 const fixtureEntry = path.resolve(dir, "fixtures/hello-pkg/index.mjs");
 
 describe("vite-plugin-precooked: rolldown configurer", () => {
-  test("user-supplied rolldown configurer can inject a custom plugin", async () => {
+  test("per-bundle rolldown configurer can inject a custom plugin", async () => {
     const seen: string[] = [];
     const observerPlugin: RolldownPlugin = {
       name: "observer",
@@ -41,32 +41,34 @@ describe("vite-plugin-precooked: rolldown configurer", () => {
     expect(seen).toContain("index.mjs");
   });
 
-  test("global rolldown configurer applies before per-bundle configurer", async () => {
+  test("handle-level rolldown configurer applies before per-bundle configurer", async () => {
     const order: string[] = [];
+
+    const handle = definePrecookedBundles(
+      [
+        {
+          name: "hello",
+          entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+          rolldown: (defaults) => {
+            order.push("per-bundle");
+            return defaults;
+          },
+        },
+      ],
+      {
+        rolldown: (defaults) => {
+          order.push("handle");
+          return defaults;
+        },
+      }
+    );
 
     const consumerEntry = path.resolve(dir, "fixtures/consumer.mjs");
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [
-        precooked({
-          rolldown: (defaults) => {
-            order.push("global");
-            return defaults;
-          },
-          bundles: [
-            {
-              name: "hello",
-              entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
-              rolldown: (defaults) => {
-                order.push("per-bundle");
-                return defaults;
-              },
-            },
-          ],
-        }),
-      ],
+      plugins: [precooked({ bundles: handle })],
     });
 
-    expect(order).toEqual(["global", "per-bundle"]);
+    expect(order).toEqual(["handle", "per-bundle"]);
   });
 });

@@ -8,14 +8,11 @@ import type { Plugin } from "vite";
  * Receives the defaults precooked computed (input, externals, format,
  * sourcemaps). Returns the final RolldownOptions to use. The function
  * has full power: it can replace, extend, or wrap any field.
- *
- * If precooked-required fields (input, format) are removed or replaced
- * incorrectly, the bundle build will fail loudly.
  */
 export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
 
 export interface PrecookedBundleConfig {
-  /** Identifier used for diagnostics and virtual module ids. */
+  /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
   name: string;
   /**
    * Map of bare import specifier -> entry file path.
@@ -25,15 +22,14 @@ export interface PrecookedBundleConfig {
   entries: Record<string, string>;
   /**
    * Customize the rolldown options used to build this bundle.
-   * Composes after the top-level `rolldown` (if any).
+   * Composes after the handle-level `rolldown` (if any).
    */
   rolldown?: RolldownConfigure;
 }
 
-export interface PrecookedOptions {
-  bundles: PrecookedBundleConfig[];
+export interface DefinePrecookedBundlesOptions {
   /**
-   * Customize the rolldown options for every bundle.
+   * Customize the rolldown options for every bundle in this handle.
    * Applied before each bundle's own `rolldown` configurer.
    */
   rolldown?: RolldownConfigure;
@@ -49,27 +45,111 @@ interface BuiltBundle {
   chunkFileNames: Map<string, string>;
 }
 
+/**
+ * A frozen, content-stable set of precooked bundle definitions.
+ *
+ * Created by {@link definePrecookedBundles}. The handle owns the build
+ * lifecycle: each bundle is built lazily and at most once, even if the
+ * handle is referenced by multiple vite plugin instances (e.g. multiple
+ * vitest workspace projects). This makes the disk cache key stable and
+ * avoids duplicating work or memory across projects that share bundles.
+ */
+export interface PrecookedBundlesHandle {
+  /** Distinct identity object used by the plugin to look up state. */
+  readonly id: symbol;
+  /** Frozen list of bundle definitions in declaration order. */
+  readonly bundles: readonly PrecookedBundleConfig[];
+  /** Internal: get-or-build a bundle by name. Returns the same Promise on repeated calls. */
+  readonly _resolve: (name: string) => Promise<BuiltBundle>;
+  /** Internal: list of bundle names in declaration order. */
+  readonly _names: readonly string[];
+}
+
+export interface PrecookedOptions {
+  /**
+   * Bundles to make available in this project.
+   *
+   * Pass a handle from {@link definePrecookedBundles} to share builds
+   * across projects (recommended for vitest workspaces). Or pass an
+   * array directly for the single-project case — precooked will create
+   * an internal handle scoped to this plugin instance.
+   */
+  bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
+}
+
 const VIRTUAL_PREFIX = "virtual:precook:";
 
-export function precooked(options: PrecookedOptions): Plugin {
-  const bundles = new Map<string, BuiltBundle>();
+/**
+ * Declare a stable set of precooked bundles. Returns a handle that can
+ * be passed to one or more {@link precooked} plugin instances.
+ *
+ * Sharing a handle across multiple plugin instances (e.g. multiple
+ * vitest workspace projects) is the supported way to share bundle
+ * builds and cache files. Each bundle is built at most once per handle.
+ */
+export function definePrecookedBundles(
+  bundles: readonly PrecookedBundleConfig[],
+  options: DefinePrecookedBundlesOptions = {}
+): PrecookedBundlesHandle {
+  if (bundles.length === 0) {
+    throw new Error("definePrecookedBundles: must declare at least one bundle");
+  }
+  const seen = new Set<string>();
+  for (const b of bundles) {
+    if (seen.has(b.name)) {
+      throw new Error(`definePrecookedBundles: duplicate bundle name "${b.name}"`);
+    }
+    seen.add(b.name);
+    if (Object.keys(b.entries).length === 0) {
+      throw new Error(`definePrecookedBundles: bundle "${b.name}" has no entries`);
+    }
+  }
 
-  // Build the resolveId source filter from configured specifiers and the
-  // shape of cross-chunk relative imports rolldown emits ('./<file>.js' /
-  // './<file>.mjs'). Filter is static (set at plugin registration), so it
-  // covers the universe of specifiers known up front.
-  const allSpecifiers = options.bundles.flatMap((b) => Object.keys(b.entries));
+  const frozen = Object.freeze(bundles.map((b) => Object.freeze({ ...b, entries: { ...b.entries } })));
+  const inflight = new Map<string, Promise<BuiltBundle>>();
+  const byName = new Map(frozen.map((b) => [b.name, b] as const));
+
+  return Object.freeze({
+    id: Symbol("PrecookedBundlesHandle"),
+    bundles: frozen,
+    _names: frozen.map((b) => b.name),
+    _resolve(name: string): Promise<BuiltBundle> {
+      let p = inflight.get(name);
+      if (p) {
+        return p;
+      }
+      const cfg = byName.get(name);
+      if (!cfg) {
+        throw new Error(`precooked: unknown bundle "${name}" in handle`);
+      }
+      p = buildBundle(cfg, options.rolldown);
+      inflight.set(name, p);
+      return p;
+    },
+  });
+}
+
+export function precooked(options: PrecookedOptions): Plugin {
+  const handle = isHandle(options.bundles) ? options.bundles : definePrecookedBundles(options.bundles);
+
+  // Per-plugin-instance resolution state. Built lazily during configResolved
+  // by awaiting the handle's bundles. The handle dedupes the actual builds.
+  const resolutionByName = new Map<string, BuiltBundle>();
+
+  // Static filter from the handle's known specifiers + cross-chunk import shape.
+  const allSpecifiers = handle.bundles.flatMap((b) => Object.keys(b.entries));
   const specifiersAlt = allSpecifiers.map(escapeRegex).join("|");
-  const resolveIdFilter = allSpecifiers.length > 0 ? new RegExp(`^(?:${specifiersAlt}|\\./[^/]+\\.m?js)$`) : /^\./; // no bundles configured -> match nothing useful, but pattern must be valid
+  const resolveIdFilter =
+    allSpecifiers.length > 0 ? new RegExp(`^(?:${specifiersAlt}|\\./[^/]+\\.m?js)$`) : /^never_match$/;
 
   return {
     name: "vite-plugin-precooked",
     enforce: "pre",
 
     async configResolved() {
-      for (const bundleConfig of options.bundles) {
-        const built = await buildBundle(bundleConfig, options.rolldown);
-        bundles.set(bundleConfig.name, built);
+      for (const name of handle._names) {
+        const built = await handle._resolve(name);
+        resolutionByName.set(name, built);
       }
     },
 
@@ -77,19 +157,18 @@ export function precooked(options: PrecookedOptions): Plugin {
       filter: { id: resolveIdFilter },
       handler(source, importer) {
         // 1. Bare specifier match against any bundle's external entry points.
-        for (const built of bundles.values()) {
+        for (const built of resolutionByName.values()) {
           const virtualId = built.resolutions.get(source);
           if (virtualId) {
             return virtualId;
           }
         }
         // 2. Cross-chunk relative import inside a bundle: importer is a
-        //    virtual module id and source is `./<chunkFileName>`. Look up the
-        //    target chunk in the same bundle.
+        //    virtual module id and source is `./<chunkFileName>`.
         if (importer?.startsWith(VIRTUAL_PREFIX) && source.startsWith("./")) {
           const importerBundleName = parseBundleNameFromVirtualId(importer);
           if (importerBundleName) {
-            const built = bundles.get(importerBundleName);
+            const built = resolutionByName.get(importerBundleName);
             if (built) {
               const targetFileName = source.slice(2);
               const target = built.chunkFileNames.get(targetFileName);
@@ -106,7 +185,7 @@ export function precooked(options: PrecookedOptions): Plugin {
     load: {
       filter: { id: /^virtual:precook:/ },
       handler(id) {
-        for (const built of bundles.values()) {
+        for (const built of resolutionByName.values()) {
           const code = built.chunks.get(id);
           if (code !== undefined) {
             return code;
@@ -118,14 +197,15 @@ export function precooked(options: PrecookedOptions): Plugin {
   };
 }
 
+function isHandle(x: PrecookedOptions["bundles"]): x is PrecookedBundlesHandle {
+  return !Array.isArray(x) && typeof x === "object" && x !== null && "id" in x && typeof x.id === "symbol";
+}
+
 async function buildBundle(
   config: PrecookedBundleConfig,
   globalConfigure: RolldownConfigure | undefined
 ): Promise<BuiltBundle> {
   const specifiers = Object.keys(config.entries);
-  if (specifiers.length === 0) {
-    throw new Error(`vite-plugin-precooked: bundle "${config.name}" has no entries`);
-  }
 
   // Build the rolldown input map: one input per unique entry path.
   // Multiple specifiers pointing to the same path share an input key.
@@ -179,7 +259,6 @@ async function buildBundle(
   const { output } = await bundle.generate(outputOptions ?? {});
   await bundle.close();
 
-  // Map: entry input key -> virtual module id of its emitted entry chunk.
   const inputKeyToVirtualId = new Map<string, string>();
   const chunks = new Map<string, string>();
   const chunkFileNames = new Map<string, string>();
@@ -220,7 +299,6 @@ function escapeRegex(s: string): string {
 }
 
 function parseBundleNameFromVirtualId(id: string): string | undefined {
-  // Format: virtual:precook:<bundleName>:<chunkFileName>
   const rest = id.slice(VIRTUAL_PREFIX.length);
   const colon = rest.indexOf(":");
   if (colon < 0) {
