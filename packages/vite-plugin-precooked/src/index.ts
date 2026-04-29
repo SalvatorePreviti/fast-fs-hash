@@ -1,25 +1,40 @@
 /// <reference types="node" />
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, extname, join, resolve as resolvePath } from "node:path";
-// `@parcel/watcher` is loaded via dynamic import at the moment a watcher
-// actually starts (see `getParcelWatcher` below). The native addon is
-// non-trivial to load — skipping it on bundles with `watch: false`, on
-// non-watch consumer flows, and when no subscriber ever attaches keeps
-// startup cheap. Its types are imported here as type-only.
+// Non-built-in **node_modules** deps are loaded lazily so cold plugin
+// import doesn't pay for native addons users may never touch:
+//   - `rolldown` (~23 ms native addon)            → first `buildBundle`.
+//   - `fast-fs-hash` (~5 ms native addon)         → cache / fingerprint
+//     / project-markers / watcher-root paths.
+//   - `rolldown/experimental` (ResolverFactory)   → only when a bundle
+//     uses `subpaths: true`.
+//   - `@parcel/watcher` (~3 ms native addon)      → first watcher start.
+// Each loader is a memoized `??=` promise — concurrent calls share one
+// `import(...)` (stampede-safe by construction). Types come in eagerly
+// via type-only imports (erased at runtime).
+//
+// `./intrinsics.ts` is a local sibling — eager import is fine; it's
+// inlined when this package gets bundled to dist.
 import type ParcelWatcherNs from "@parcel/watcher";
-import {
-  digestString,
-  FileHashCache,
-  findCommonRootPath,
-  findProjectRootSync,
-  hashToHex,
-  toRelativePath,
-  XxHash128Stream,
-} from "fast-fs-hash";
+import type * as FastFsHashNs from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
-import { VERSION as ROLLDOWN_VERSION, rolldown } from "rolldown";
-import { ResolverFactory } from "rolldown/experimental";
+import type * as RolldownExperimentalNs from "rolldown/experimental";
 import { buildIntrinsicsBanner, buildIntrinsicsRuntime, INTRINSICS_DEFINE } from "./intrinsics.ts";
+
+let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
+function loadRolldown(): Promise<typeof import("rolldown")> {
+  return (_rolldownPromise ??= import("rolldown"));
+}
+
+let _fastFsHashPromise: Promise<typeof FastFsHashNs> | undefined;
+function loadFastFsHash(): Promise<typeof FastFsHashNs> {
+  return (_fastFsHashPromise ??= import("fast-fs-hash"));
+}
+
+let _experimentalPromise: Promise<typeof RolldownExperimentalNs> | undefined;
+function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs> {
+  return (_experimentalPromise ??= import("rolldown/experimental"));
+}
 
 /**
  * Shape returned by {@link precooked}. Declared structurally so consumers
@@ -574,18 +589,21 @@ export function definePrecookedBundles(
   // watcher immediately when a new subscriber is about to arrive.
   const WATCHER_LINGER_MS = 200;
 
-  // Lazily-constructed resolver shared across all bundles in this handle.
-  let resolver: ResolverFactory | undefined;
-  const getResolver = (): ResolverFactory => {
-    if (!resolver) {
-      resolver = new ResolverFactory();
+  // Resolver is lazily constructed inside `expandSubpaths` (which itself
+  // is short-circuited when `subpaths` is off). We hold the
+  // ResolverFactory **promise** at handle scope so a second bundle in
+  // the same handle re-uses the same factory across builds.
+  let resolverPromise: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
+  const getResolverPromise = (): Promise<RolldownExperimentalNs.ResolverFactory> => {
+    if (!resolverPromise) {
+      resolverPromise = loadRolldownExperimental().then((m) => new m.ResolverFactory());
     }
-    return resolver;
+    return resolverPromise;
   };
 
   const buildOnce = (cfg: PrecookedBundleConfig): Promise<BuiltBundle> => {
     return (async () => {
-      const expanded = await expandSubpaths(cfg, getResolver());
+      const expanded = await expandSubpaths(cfg, getResolverPromise);
       const [extraInputs, projectMarkers] = await Promise.all([
         getExtraInputFiles(expanded.name, expanded.extraInputFiles),
         getProjectMarkers(),
@@ -655,7 +673,7 @@ export function definePrecookedBundles(
   };
 
   /** Walk up `inputFiles` to find common-root directories to subscribe to. */
-  const watchRootsFor = (inputFiles: ReadonlySet<string>): string[] => {
+  const watchRootsFor = async (inputFiles: ReadonlySet<string>): Promise<string[]> => {
     if (inputFiles.size === 0) {
       return [];
     }
@@ -664,6 +682,7 @@ export function definePrecookedBundles(
     // per group keeps the watcher count small while still picking up edits.
     // For our use case (precooked deps from node_modules), the common root
     // is typically the project's node_modules directory.
+    const { findCommonRootPath } = await loadFastFsHash();
     const root = findCommonRootPath([...inputFiles]);
     return root ? [root] : [];
   };
@@ -684,7 +703,7 @@ export function definePrecookedBundles(
     }
 
     const inputFiles = built.inputFiles;
-    const roots = watchRootsFor(inputFiles);
+    const roots = await watchRootsFor(inputFiles);
 
     const onEvents: ParcelWatcherNs.SubscribeCallback = (err, events) => {
       if (err || disposed) {
@@ -714,7 +733,7 @@ export function definePrecookedBundles(
         const next = buildOnce(st.cfg);
         st.current = next;
         next
-          .then((nextBuilt) => {
+          .then(async (nextBuilt) => {
             if (disposed || states.get(name) !== st) {
               return;
             }
@@ -729,7 +748,7 @@ export function definePrecookedBundles(
             // The new bundle's inputFiles set may differ. Re-subscribe
             // if so (parcel/watcher doesn't support adding files to an
             // existing subscription; we replace the subscription).
-            const nextRoots = watchRootsFor(nextBuilt.inputFiles).join("|");
+            const nextRoots = (await watchRootsFor(nextBuilt.inputFiles)).join("|");
             const currentRoots = roots.join("|");
             if (nextRoots !== currentRoots) {
               void resubscribe(st, name);
@@ -1155,13 +1174,15 @@ function isHandle(x: PrecookedOptions["bundles"]): x is PrecookedBundlesHandle {
  */
 async function expandSubpaths(
   config: PrecookedBundleConfig,
-  resolver: ResolverFactory
+  getResolver: () => Promise<RolldownExperimentalNs.ResolverFactory>
 ): Promise<PrecookedBundleConfig> {
   const subpathsOpt: SubpathsOption = config.subpaths ?? false;
   if (subpathsOpt === false) {
     return config;
   }
 
+  // Subpaths are on for this bundle — resolver is needed.
+  const resolver = await getResolver();
   const allowList = Array.isArray(subpathsOpt) ? new Set(subpathsOpt) : null;
   const expanded: Record<string, string> = { ...config.entries };
   const tasks: Array<Promise<void>> = [];
@@ -1590,6 +1611,7 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
     );
   }
 
+  const { rolldown } = await loadRolldown();
   const bundle = await rolldown(inputOptions);
   const { output } = await bundle.generate(outputOptions ?? {});
   await bundle.close();
@@ -1699,8 +1721,9 @@ interface CacheManifestMeta {
  * FileHashCache rejects stale entries cheaply on open() before doing any
  * file work.
  */
-function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Uint8Array {
+async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<Uint8Array> {
   const sortedEntries = Object.entries(config.entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const [{ digestString }, { VERSION: ROLLDOWN_VERSION }] = await Promise.all([loadFastFsHash(), loadRolldown()]);
   const digest = digestString(
     JSON.stringify({
       // Automatic environment fingerprint — anything here that differs across
@@ -1860,7 +1883,8 @@ async function resolveFilesSupplier(supplier: FilesSupplier | undefined, startPa
  * fast-fs-hash's native project-root walker. Bounded by the enclosing
  * `.git` so unrelated parent directories don't pollute the result.
  */
-function discoverProjectMarkers(startPath: string): string[] {
+async function discoverProjectMarkers(startPath: string): Promise<string[]> {
+  const { findProjectRootSync } = await loadFastFsHash();
   const project = findProjectRootSync(startPath);
   const markers: string[] = [];
   if (project.rootPackageJson) {
@@ -1896,8 +1920,10 @@ async function resolveProjectMarkers(
   cacheDir: string,
   extraConfigFiles: FilesSupplier | undefined
 ): Promise<ProjectMarkers> {
-  const auto = discoverProjectMarkers(startPath);
-  const extras = await resolveFilesSupplier(extraConfigFiles, startPath);
+  const [auto, extras] = await Promise.all([
+    discoverProjectMarkers(startPath),
+    resolveFilesSupplier(extraConfigFiles, startPath),
+  ]);
   const seen = new Set<string>();
   const files: string[] = [];
   for (const file of [...auto, ...extras]) {
@@ -1915,6 +1941,7 @@ async function resolveProjectMarkers(
   // aggregate digest mixed into the bundle fingerprint is the xxhash of
   // every entry's per-file content hash, so identical content → identical
   // digest regardless of which bundle is being built.
+  const { findCommonRootPath, FileHashCache, XxHash128Stream, hashToHex, toRelativePath } = await loadFastFsHash();
   const rootPath = findCommonRootPath(files) || startPath;
   const cache = new FileHashCache({
     cachePath: join(cacheDir, "__project_markers__.fsh"),
@@ -2061,7 +2088,7 @@ interface ResolveWithCacheCtx {
 }
 
 async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<BuiltBundle> {
-  const fingerprint = computeBundleFingerprint(config, ctx);
+  const fingerprint = await computeBundleFingerprint(config, ctx);
   // Default: encode the fingerprint into the filename so distinct
   // configurations (e.g. NODE_ENV=development vs production) coexist on
   // disk instead of overwriting each other on every alternation.
@@ -2083,6 +2110,7 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
   const inputFiles = Array.from(new Set([...collectInputFiles(config), ...ctx.extraInputs]));
   // FileHashCache silently drops files outside `rootPath`. Pick the longest
   // common parent of the tracked files so every input is in scope.
+  const { findCommonRootPath, FileHashCache } = await loadFastFsHash();
   const rootPath = findCommonRootPath(inputFiles) || dirname(cachePath);
 
   const cache = new FileHashCache({
