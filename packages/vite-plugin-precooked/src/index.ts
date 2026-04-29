@@ -1326,13 +1326,26 @@ async function buildBundle(
   const defaults: RolldownOptions = {
     input: mergedInputId,
     external: (id) => {
+      // Relative / absolute / virtual ids are always internal.
       if (id.startsWith(".") || id.startsWith("/") || id.startsWith("\0")) {
         return false;
       }
+      // The user's declared bundle entries are internal.
       if (internalSpecifiers.has(id)) {
         return false;
       }
-      return true;
+      // Node built-ins are external — the host runtime provides them.
+      if (id.startsWith("node:")) {
+        return true;
+      }
+      // Anything else (npm transitive deps reachable from an entry):
+      // bundle inline. Resolving against the entry's own
+      // `node_modules` chain matters for packages with nested deps
+      // (e.g. jsdom ships its own `whatwg-mimetype@5` whose API
+      // differs from a top-level `whatwg-mimetype@3`). Letting these
+      // fall through to runtime `__require` would resolve against the
+      // bundle file's path, missing the nested copy.
+      return false;
     },
     platform: "node",
     logLevel: "warn",

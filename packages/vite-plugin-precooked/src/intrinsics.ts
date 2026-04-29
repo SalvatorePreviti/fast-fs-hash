@@ -72,13 +72,22 @@
  * usage that the dotted rules don't cover (destructuring, passing around
  * as a value, etc.).
  *
- * `require` is deliberately **not** in this map. The define pass would
- * rewrite every `require` identifier — including the `require` token
- * inside the banner's own `var require=__precook_meta.require;` clause —
- * which would create the self-referential `var require=__precook_meta.require`
- * → `var __precook_meta.require=__precook_meta.require` rewrite (a syntax error).
- * Instead, `require` is shadowed via a per-file `var` declaration
- * appended to the banner; see {@link buildIntrinsicsBanner}.
+ * Bare `require` is deliberately **not** in this map for ESM source: the
+ * define pass would rewrite every `require` identifier — including the
+ * banner's own `var require=__precook_meta.require;` clause — creating
+ * a self-referential `var __precook_meta.require=...` (syntax error).
+ * For ESM source, the banner shadows `require` with a `var` declaration
+ * (see {@link buildIntrinsicsBanner}).
+ *
+ * For CJS source we keep `require` bare (so rolldown's CJS-to-ESM static
+ * resolution can still inline `require("./literal")` calls), but rewrite
+ * the runtime-only forms (`require.resolve`, `require.cache`) here so
+ * they anchor at the per-file URL via `__precook_require`. A previous
+ * iteration shadowed `require` for any CJS file that used `require.resolve`,
+ * which had the side effect of routing every `require("./literal")` in
+ * that file through Node's runtime CJS loader — defeating rolldown's
+ * static inlining and breaking jsdom's circular-CJS chain (see the
+ * `cjs-runtime-require-shadow.test.ts` regression test).
  */
 export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
   __dirname: "__precook_meta.dirname",
@@ -88,6 +97,8 @@ export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
   "import.meta.url": "__precook_meta.url",
   "import.meta.resolve": "__precook_meta.resolve",
   "import.meta": "__precook_meta",
+  "require.resolve": "__precook_require.resolve",
+  "require.cache": "__precook_require.cache",
 };
 
 /**
@@ -143,26 +154,30 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
   const hasDirname = code.includes("__dirname");
   const hasFilename = code.includes("__filename");
   const hasImportMeta = code.includes("import.meta");
-  // For ESM source, always shadow `require` so `import.meta.require` /
-  // `createRequire(import.meta.url)`-style usage anchors at the source
-  // file. For CJS source, shadow ONLY when the file uses a runtime feature
-  // of `require` that rolldown can't statically inline — `require.resolve`,
-  // `require.cache`, dynamic `require(<non-literal>)`. Plain
-  // `require("./literal")` is left alone so rolldown's CJS-to-ESM static
-  // resolution still inlines it (otherwise every bundled CJS dep would
-  // round-trip through Node's real require at runtime).
-  const needsRequireShadow = isCjs
-    ? code.includes("require.resolve") || code.includes("require.cache")
-    : code.includes("require");
-  if (!hasDirname && !hasFilename && !hasImportMeta && !needsRequireShadow) {
+  // For ESM source, shadow bare `require` if the file uses any `require`.
+  // ESM has no native `require`, so a bare token must be routed through
+  // `__precook_meta.require`.
+  const needsEsmRequireShadow = !isCjs && code.includes("require");
+  // For both CJS and ESM, the runtime forms of `require` (`require.resolve`,
+  // `require.cache`) need to anchor at the per-file URL — and they are
+  // rewritten via `transform.define` to `__precook_require.{resolve,cache}`.
+  // The banner declares `__precook_require` on demand. Crucially, the name
+  // is NOT `require` so it does not shadow the bare `require` token used
+  // by static `require("./literal")` calls (which rolldown's CJS-to-ESM
+  // statically inlines).
+  const needsRuntimeRequire = code.includes("require.resolve") || code.includes("require.cache");
+  if (!hasDirname && !hasFilename && !hasImportMeta && !needsEsmRequireShadow && !needsRuntimeRequire) {
     return null;
   }
   const pathLit = JSON.stringify(filePath);
   let banner = isCjs
     ? `var __precook_meta=__precook_defineMeta(${pathLit});`
     : `var __precook_meta=__precook_defineMeta(${pathLit},__precook_host_meta);`;
-  if (needsRequireShadow) {
+  if (needsEsmRequireShadow) {
     banner += `var require=__precook_meta.require;`;
+  }
+  if (needsRuntimeRequire) {
+    banner += `var __precook_require=__precook_meta.require;`;
   }
   return banner;
 }
