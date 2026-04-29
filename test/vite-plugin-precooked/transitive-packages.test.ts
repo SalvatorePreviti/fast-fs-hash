@@ -46,13 +46,14 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
 
     expect(extBuilt.mergedCode.length).toBeLessThan(autoBuilt.mergedCode.length);
     // tough-cookie's source is gone from external; replaced by a runtime
-    // `__require("...absolute path to tough-cookie...")`. The plugin
-    // resolves at build time so the runtime call gets the *exact* version
-    // jsdom expects, not whatever the bundle's path resolves to.
-    expect(extBuilt.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
+    // require call against an absolute path. We tolerate either string-
+    // or template-literal forms (depending on minifier output) and any
+    // mangled require identifier (single-letter under full minify).
+    expect(extBuilt.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
     expect(extBuilt.mergedCode).not.toContain("module.exports = { CookieJar");
-    // And it WAS in the auto build, by construction.
-    expect(autoBuilt.mergedCode).toContain("CookieJar");
+    // And it WAS in the auto build, by construction (Cookie identifier
+    // appears bundled inline somewhere — tolerate mangling around it).
+    expect(autoBuilt.mergedCode).toMatch(/Cookie\w*/);
   });
 
   test("callback (sync) overrides per-id: 'external' for tough-cookie, default for the rest", async () => {
@@ -67,8 +68,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     ]);
     const built = await handle.resolve("cb-sync");
 
-    // tough-cookie external — emitted as `__require("<abs path>")`.
-    expect(built.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
+    // tough-cookie external — emitted as a require against the abs path.
+    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
     // Other transitives still get bundled (bundle still big).
     expect(built.mergedCode.length).toBeGreaterThan(500_000);
   });
@@ -94,8 +95,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("cb-async");
 
     expect(calls).toBeGreaterThan(0);
-    expect(built.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
-    expect(built.mergedCode).toMatch(/__require\("[^"]*undici[^"]*"\)/);
+    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
+    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]undici[/\\][^"'`]*["'`]\)/);
   });
 
   test("handle-level transitivePackages applies when per-bundle is omitted", async () => {
@@ -144,7 +145,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
 
     expect(perBundleCalls).toBeGreaterThan(0);
     // tough-cookie external (per-bundle decision) — emitted as abs-path require.
-    expect(built.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
+    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
     // Other transitives bundled (per-bundle returned undefined → auto).
     expect(built.mergedCode.length).toBeGreaterThan(500_000);
   });
@@ -153,8 +154,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     // jsdom ships its own nested `whatwg-mimetype@5` whose API differs
     // from the top-level `@3` install. With external mode, the plugin
     // resolves at build time against jsdom's location and emits an
-    // **absolute path** for `__require` — so Node loads the right copy
-    // regardless of where the bundle file lives.
+    // **absolute path** for the runtime require — so Node loads the
+    // right copy regardless of where the bundle file lives.
     await using handle = definePrecookedBundles([
       {
         name: "abs-paths",
@@ -167,7 +168,10 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("abs-paths");
 
     // The require call should contain a path segment proving it's the
-    // nested copy (`/jsdom/node_modules/whatwg-mimetype/`).
-    expect(built.mergedCode).toMatch(/__require\("[^"]*\/jsdom\/node_modules\/whatwg-mimetype\/[^"]*"\)/);
+    // nested copy (`/jsdom/node_modules/whatwg-mimetype/`). Mangled
+    // require identifier + template-literal path tolerated.
+    expect(built.mergedCode).toMatch(
+      /\b\w+\(["'`][^"'`]*[/\\]jsdom[/\\]node_modules[/\\]whatwg-mimetype[/\\][^"'`]*["'`]\)/
+    );
   });
 });

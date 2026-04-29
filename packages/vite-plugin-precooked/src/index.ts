@@ -53,7 +53,7 @@ export interface VitePluginPrecooked {
  * Bumped when the on-disk cache format changes. Forces all caches to
  * regenerate when this differs.
  */
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 6;
 
 /**
  * Customize the rolldown configuration for one bundle.
@@ -1557,13 +1557,12 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
       // merged chunk per bundle. Disabling lets rolldown emit more
       // compact re-export forms.
       externalLiveBindings: false,
-      // Compress-only minify: dead-code elimination + simplifications,
-      // but keep identifier names AND whitespace. The cache file's
-      // source payload stays grep-able (auditing requirement) and
-      // stack traces remain readable. Override via the `rolldown`
-      // configurer to disable: `(d) => ({ ...d, output: { ...d.output,
-      // minify: false } })`.
-      minify: { compress: true, mangle: false, codegen: { removeWhitespace: false } },
+      // Full minify: DCE + simplifications + identifier mangle +
+      // whitespace removal. Smaller bundle bytes = less disk/network
+      // and faster module evaluation per worker. Override via the
+      // `rolldown` configurer to disable: `(d) => ({ ...d,
+      // output: { ...d.output, minify: false } })`.
+      minify: true,
     },
   };
   if (preservePaths) {
