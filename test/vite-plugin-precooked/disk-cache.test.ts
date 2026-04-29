@@ -330,6 +330,50 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(n).toBe(1); // handle extra changed, miss
   });
 
+  test("cacheFile pins a stable filename; alternating fingerprints overwrite the same file", async () => {
+    let n = 0;
+    const buildCounter = {
+      name: "counter",
+      buildStart() {
+        n += 1;
+      },
+    };
+    const makeHandle = (extra: string) =>
+      definePrecookedBundles(
+        [
+          {
+            name: "pinned",
+            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+            extraFingerprint: extra,
+            cacheFile: "pinned.fsh",
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
+            }),
+          },
+        ],
+        { cacheDir }
+      );
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("v1") })],
+    });
+    expect(n).toBe(1);
+
+    n = 0;
+    await runnerImport(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: makeHandle("v2") })],
+    });
+    expect(n).toBe(1); // different fingerprint, but pinned filename → cache invalidates and rebuilds
+
+    // Exactly one cache file with the pinned name; no fingerprint-suffixed siblings.
+    const files = readdirSync(cacheDir).filter((f) => f.startsWith("pinned."));
+    expect(files).toEqual(["pinned.fsh"]);
+  });
+
   test("extraFingerprint encodes records with sorted keys (insertion order doesn't matter)", async () => {
     let n = 0;
     const buildCounter = {

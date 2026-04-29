@@ -78,6 +78,21 @@ export interface PrecookedBundleConfig {
    */
   cacheKey?: string;
   /**
+   * Override the cache filename for this bundle. By default the cache
+   * filename includes a fingerprint hex suffix, so distinct configurations
+   * coexist on disk (`<name>.<hex16>.fsh`).
+   *
+   * Setting this to a string disables fingerprint-suffixing for this
+   * bundle — the cache file lives at `<cacheDir>/<cacheFile>` and gets
+   * overwritten when inputs change. The fingerprint inside the file
+   * still drives invalidation; only the filename is fixed.
+   *
+   * Use this when you want a single stable cache file (e.g. for CI
+   * artifact upload, predictable rsync targets) and accept that
+   * switching configurations will overwrite each other.
+   */
+  cacheFile?: string;
+  /**
    * Extra values mixed into this bundle's fingerprint. See {@link ExtraFingerprint}.
    * Composes with the handle-level `extraFingerprint` (handle first, then per-bundle).
    */
@@ -612,11 +627,13 @@ async function resolveWithCache(
   globalExtraFingerprint: ExtraFingerprint | undefined
 ): Promise<BuiltBundle> {
   const fingerprint = computeBundleFingerprint(config, globalConfigure, globalExtraFingerprint);
-  // Encode the fingerprint into the filename so distinct configurations
-  // (e.g. NODE_ENV=development vs production) coexist on disk instead of
-  // overwriting each other on every alternation. Cleanup is manual:
-  // `rm -rf <cacheDir>` clears all bundles.
-  const cachePath = join(cacheDir, `${config.name}.${hashToHex(fingerprint)}.fsh`);
+  // Default: encode the fingerprint into the filename so distinct
+  // configurations (e.g. NODE_ENV=development vs production) coexist on
+  // disk instead of overwriting each other on every alternation.
+  // Opt-in: `cacheFile` pins a fixed filename — single stable cache file
+  // that overwrites itself on fingerprint change. Useful for CI artifacts.
+  const filename = config.cacheFile ?? `${config.name}.${hashToHex(fingerprint)}.fsh`;
+  const cachePath = join(cacheDir, filename);
   const inputFiles = collectInputFiles(config);
   // FileHashCache silently drops files outside `rootPath`. Pick the longest
   // common parent of the tracked files so every input is in scope.
