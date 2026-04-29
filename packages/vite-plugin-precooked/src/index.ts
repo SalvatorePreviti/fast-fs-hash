@@ -143,13 +143,15 @@ interface SubpathInfo {
   /** Names this subpath's entry exports (excluding `default`). */
   exports: string[];
   /**
-   * Name in the merged bundle's surface that holds this entry's default
-   * export, or `null` if the entry has no default. `export *` does NOT
-   * re-export `default`, so the merge plugin emits `export { default as <X> }`
-   * per-entry to lift each default into a renamed slot. Proxies then
-   * re-export that slot back as `default`.
+   * Index of this subpath's entry within the bundle's `uniqueEntryPaths`
+   * order. Used to address renamed slots in the merged surface:
+   *   - named exports become `__precook_<entryIndex>__<name>`
+   *   - the default (if any) becomes `__precook_default_<entryIndex>`
+   * Multiple specifiers that share the same entry path share the same index.
    */
-  defaultName: string | null;
+  entryIndex: number;
+  /** True if this subpath's entry has a `default` export. */
+  hasDefault: boolean;
 }
 
 interface BuiltBundle {
@@ -411,30 +413,32 @@ function mergedVirtualId(bundleName: string): string {
 }
 
 /**
- * Generate the proxy module source for a single subpath. Re-exports only
- * the names the entry actually exposes, plus default if present. We emit
- * `export { name as name } from "<merged>"` rather than `export *` so
- * subpaths whose entry exposes a subset of the merged surface stay
- * isolated from each other.
+ * Generate the proxy module source for a single subpath.
+ *
+ * Each entry's named exports are surfaced in the merged module under
+ * `__precook_<entryIndex>__<name>`-style renamed slots; the proxy
+ * re-exports them back under their original names. Defaults flow through
+ * `__precook_default_<entryIndex>` slots — lifted into the merged surface
+ * by the merge plugin only when an entry actually has a default.
+ *
+ * Re-exporting via `export { renamed as name } from "<merged>"` preserves
+ * ESM live bindings end-to-end (mutating a counter via one specifier
+ * remains visible through every other specifier that re-exports it).
  */
 function generateProxyCode(bundleName: string, sub: SubpathInfo): string {
   const target = JSON.stringify(mergedVirtualId(bundleName));
+  const names = sub.exports.filter((n) => n !== "default" && isIdentifier(n));
   const lines: string[] = [];
-  if (sub.exports.length > 0) {
-    const names = sub.exports.filter((n) => n !== "default" && isIdentifier(n));
-    if (names.length > 0) {
-      lines.push(`export { ${names.join(", ")} } from ${target};`);
-    }
+  if (names.length > 0) {
+    const renames = names.map((n) => `__precook_${sub.entryIndex}__${n} as ${n}`).join(", ");
+    lines.push(`export { ${renames} } from ${target};`);
   }
-  if (sub.defaultName !== null) {
-    // The merged module exposes this entry's default under a renamed slot
-    // (e.g. `__precook_default_2`); re-export it back as `default` here.
-    lines.push(`export { ${sub.defaultName} as default } from ${target};`);
+  if (sub.hasDefault) {
+    lines.push(`export { __precook_default_${sub.entryIndex} as default } from ${target};`);
   }
   if (lines.length === 0) {
-    // Defensive fallback for entries whose export set is empty (rare; the
-    // entry is probably side-effect-only). `import "specifier"` still works
-    // because the import is evaluated against the proxy.
+    // Defensive fallback for entries whose export set is empty (rare;
+    // side-effect-only modules). `import "specifier"` still works.
     lines.push(`import ${target};`);
   }
   return `${lines.join("\n")}\n`;
@@ -533,52 +537,128 @@ function readNearestPackageJson(startFile: string): NearestPackageJson | undefin
   }
 }
 
-/**
- * Detect whether a source file has a default export. We need this *before*
- * invoking rolldown so the merge module's `export { default as ... }` lines
- * only reference entries that actually have a default — otherwise rolldown
- * fails the build with MISSING_EXPORT.
- *
- * CJS sources always get a synthetic default from rolldown's CJS-to-ESM
- * converter (their `module.exports` becomes the default value).
- *
- * ESM sources are scanned for `export default`, `export { ... as default }`,
- * `export { default }`, and `export { default } from ...`. The scan is a
- * regex over source — robust enough for real-world packages but
- * deliberately not a full parse. False positives (e.g. inside a string or
- * comment) cause a build error users will see; false negatives lose the
- * default re-export silently.
- */
-function detectHasDefault(entryPath: string): boolean {
-  const ext = extname(entryPath).toLowerCase();
-  if (CJS_EXTENSIONS.has(ext)) {
-    return true;
-  }
-  if (!ESM_EXTENSIONS.has(ext)) {
-    // Ambiguous extension (.js / .ts) — fall back to package.json type.
-    const pkg = readNearestPackageJson(entryPath);
-    if (pkg && pkg.json.type !== "module") {
-      return true;
-    }
-  }
-  let source: string;
-  try {
-    source = readFileSync(entryPath, "utf8");
-  } catch {
-    return false;
-  }
-  return DEFAULT_EXPORT_RE.test(source);
-}
+type RolldownPluginEndCtx = {
+  getModuleInfo(id: string): { exports?: string[] } | null;
+};
 
 /**
- * Match the syntactic forms that introduce a `default` export in ESM:
- *   - `export default ...`
- *   - `export { foo as default }` (with optional whitespace, optional ` from "..." `)
- *   - `export { default }` (re-export of someone else's default)
- *   - `export { default as default }` (degenerate but legal)
- *   - `export * as default from "..."`
+ * The merge plugin: turns the synthetic `mergedInputId` into ESM source
+ * that re-exports each entry as its own opaque namespace, and collects
+ * per-specifier export-name lists at buildEnd into the shared
+ * `subpathInfo` map (read later by the proxy generator).
  */
-const DEFAULT_EXPORT_RE = /\bexport\s+(?:default\b|\*\s+as\s+default\b|\{[^}]*\bdefault\b[^}]*\})/;
+function buildMergePlugin(opts: {
+  config: PrecookedBundleConfig;
+  mergedInputId: string;
+  uniqueEntryPaths: readonly string[];
+  entryIndexByPath: ReadonlyMap<string, number>;
+  subpathInfo: Map<string, SubpathInfo>;
+}) {
+  const { config, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo } = opts;
+  const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
+  // Per-entry default-export presence, populated during the merge load
+  // (when `this.load` is available) and read again during buildEnd to
+  // populate `subpathInfo`.
+  const entryHasDefault = new Map<string, boolean>();
+  return {
+    name: "vite-plugin-precooked:merge",
+    resolveId: { filter, handler: (s: string) => s },
+    load: {
+      filter,
+      async handler(this: RolldownPluginLoadCtx): Promise<string> {
+        // Force-load each entry through rolldown's pipeline so we can read
+        // its exports authoritatively. `info.exports` includes "default"
+        // exactly when the entry has one (after rolldown's CJS-to-ESM
+        // conversion). Required because the merge module's load runs
+        // before buildEnd; we have to know `default` presence up front so
+        // the renamed-slot re-exports don't reference missing exports.
+        await Promise.all(
+          uniqueEntryPaths.map(async (entryPath) => {
+            const info = await this.load({ id: entryPath });
+            entryHasDefault.set(entryPath, info?.exports?.includes("default") ?? false);
+          })
+        );
+
+        // For each entry: lift every named export into a renamed slot
+        // `__precook_<i>__<name>`, and the default (if any) into
+        // `__precook_default_<i>`. Proxies re-export these slots back to
+        // the user-facing names. Renaming via `export { x as y } from "..."`
+        // preserves ESM live bindings end-to-end.
+        const lines: string[] = [];
+        for (let i = 0; i < uniqueEntryPaths.length; i++) {
+          const entryPath = uniqueEntryPaths[i] as string;
+          const target = JSON.stringify(entryPath);
+          // Forward every named export (whatever rolldown's parsed
+          // ModuleInfo lists, minus `default`) under a renamed slot. The
+          // module hasn't been built yet so we don't have its export
+          // list here; we use `export *` to forward everything live, then
+          // also probe for `default` separately.
+          //
+          // Note: `export *` does pull all the entry's named bindings
+          // into the merged module's surface — but those bindings are
+          // immediately renamed away by the proxy generator's
+          // `export { __precook_<i>__name as name } from "<merged>"`,
+          // and only the renamed slots are user-visible from outside.
+          // The real top-level bindings here are namespaced by entry
+          // index so they don't collide across entries.
+          //
+          // Implementation: instead of `export *` (which contaminates
+          // the merged surface with unprefixed names), use
+          // `export * as __precook_entry_<i> from <e>` plus a separate
+          // re-export pass that flattens each name under its prefixed
+          // slot. We do that flattening at proxy-generation time by
+          // having proxies destructure from a per-entry namespace —
+          // BUT destructuring breaks live bindings. So instead we read
+          // the entry's exports here via `this.load(entryPath)` (which
+          // we just did above) and emit one rename per name.
+          const info = await this.load({ id: entryPath });
+          const named = (info?.exports ?? []).filter((n) => n !== "default");
+          if (named.length > 0) {
+            const renames = named.map((n) => `${n} as __precook_${i}__${n}`).join(", ");
+            lines.push(`export { ${renames} } from ${target};`);
+          }
+          if (entryHasDefault.get(entryPath)) {
+            lines.push(`export { default as __precook_default_${i} } from ${target};`);
+          }
+        }
+        return lines.join("\n");
+      },
+    },
+    buildEnd(this: RolldownPluginEndCtx) {
+      for (const [specifier, entryPath] of Object.entries(config.entries)) {
+        const info = this.getModuleInfo(entryPath);
+        const all = info?.exports ?? [];
+        const exports = all.filter((n) => n !== "default");
+        const entryIndex = entryIndexByPath.get(entryPath) ?? 0;
+        const hasDefault = entryHasDefault.get(entryPath) ?? false;
+        subpathInfo.set(specifier, { exports, entryIndex, hasDefault });
+      }
+    },
+  };
+}
+
+type RolldownPluginLoadCtx = {
+  load(opts: { id: string }): Promise<{ exports?: string[] } | null>;
+};
+
+/**
+ * The intrinsics plugin: rewrites `__dirname`, `__filename`, and
+ * `import.meta.*` per-source-file so each module sees its original
+ * on-disk path. See `intrinsics.ts` for the full design.
+ */
+function buildIntrinsicsPlugin() {
+  return {
+    name: "vite-plugin-precooked:intrinsics",
+    transform: {
+      filter: { id: INTRINSICS_FILE_RE },
+      handler(code: string, id: string): { code: string; map: null } | null {
+        const banner = buildIntrinsicsBanner(code, id, isCjsSource(id, undefined));
+        return banner !== null ? { code: banner + code, map: null } : null;
+      },
+    },
+    intro: () => buildIntrinsicsRuntime({ isCjsOutput: false, platform: "node" }),
+  };
+}
 
 async function buildBundle(
   config: PrecookedBundleConfig,
@@ -604,92 +684,23 @@ async function buildBundle(
   const subpathInfo = new Map<string, SubpathInfo>();
   const preservePaths = config.preservePaths !== false;
 
-  // Detect which entries have a default export *before* invoking rolldown.
-  // The merge module's load handler runs before buildEnd; getModuleInfo isn't
-  // available yet. Re-exporting `default` from an entry that doesn't have one
-  // is a build-time error in rolldown, so we must know up front.
-  //
-  // A simple regex scan is good enough for real-world packages. CJS sources
-  // always have a synthetic default (rolldown's CJS-to-ESM converter wraps
-  // module.exports as default). ESM sources are scanned for `export default`,
-  // `export { ... as default }`, or `export { default }` patterns.
-  const entryHasDefault = new Map<string, boolean>();
-  for (const entryPath of uniqueEntryPaths) {
-    entryHasDefault.set(entryPath, detectHasDefault(entryPath));
+  // Per-entry index used to address each entry's namespace in the merged
+  // module. Multiple specifiers that resolve to the same entry path share
+  // the same index.
+  const entryIndexByPath = new Map<string, number>();
+  for (let i = 0; i < uniqueEntryPaths.length; i++) {
+    entryIndexByPath.set(uniqueEntryPaths[i] as string, i);
   }
 
-  // Stable name in the merged surface for each entry's default. Multiple
-  // specifiers pointing at the same entry share this name.
-  const entryDefaultName = new Map<string, string>();
-  uniqueEntryPaths.forEach((entryPath, i) => {
-    if (entryHasDefault.get(entryPath)) {
-      entryDefaultName.set(entryPath, `__precook_default_${i}`);
-    }
+  const mergePlugin = buildMergePlugin({
+    config,
+    mergedInputId,
+    uniqueEntryPaths,
+    entryIndexByPath,
+    subpathInfo,
   });
 
-  const mergePlugin = {
-    name: "vite-plugin-precooked:merge",
-    resolveId: {
-      filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
-      handler: (s: string) => s,
-    },
-    load: {
-      filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
-      handler: () => {
-        // For each entry: re-export named symbols via `export *`, and lift
-        // the default (if any) into a per-entry renamed slot. Proxies later
-        // re-export that slot back as `default`.
-        const lines: string[] = [];
-        for (const entryPath of uniqueEntryPaths) {
-          const target = JSON.stringify(entryPath);
-          lines.push(`export * from ${target};`);
-          const defaultName = entryDefaultName.get(entryPath);
-          if (defaultName) {
-            lines.push(`export { default as ${defaultName} } from ${target};`);
-          }
-        }
-        return lines.join("\n");
-      },
-    },
-    buildEnd(this: { getModuleInfo(id: string): { exports?: string[] } | null }) {
-      // Collect each declared specifier's named exports from its entry's
-      // ModuleInfo. Defaults come from the pre-build scan (entryDefaultName).
-      for (const [specifier, entryPath] of Object.entries(config.entries)) {
-        const info = this.getModuleInfo(entryPath);
-        const all = info?.exports ?? [];
-        const exports = all.filter((n) => n !== "default");
-        const defaultName = entryDefaultName.get(entryPath) ?? null;
-        subpathInfo.set(specifier, { exports, defaultName });
-      }
-    },
-  };
-
-  // Intrinsics rewriter — preserves per-file `__dirname`, `__filename`,
-  // `import.meta.url`, etc. against each source file's original on-disk
-  // path. See `intrinsics.ts` for the full design. Three pieces:
-  //   1. transform.define maps __dirname/__filename/import.meta.* to
-  //      property accesses on a per-file `__precook_meta` object.
-  //   2. A per-file `transform` hook prepends the banner that declares
-  //      `__precook_meta` for that file.
-  //   3. An `intro` hook injects the runtime helper once per chunk.
-  const intrinsicsPlugin = preservePaths
-    ? {
-        name: "vite-plugin-precooked:intrinsics",
-        transform: {
-          filter: { id: INTRINSICS_FILE_RE },
-          handler(_code: string, _id: string): { code: string; map: null } | null {
-            // Detection in the banner uses `code.includes(...)` — pass
-            // the source through unchanged when no intrinsics are
-            // present, otherwise prepend a single-line banner.
-            const banner = buildIntrinsicsBanner(_code, _id, isCjsSource(_id, undefined));
-            return banner !== null ? { code: banner + _code, map: null } : null;
-          },
-        },
-        intro: () => buildIntrinsicsRuntime({ isCjsOutput: false, platform: "node" }),
-      }
-    : undefined;
-
-  const plugins: RolldownOptions["plugins"] = intrinsicsPlugin ? [mergePlugin, intrinsicsPlugin] : [mergePlugin];
+  const plugins: RolldownOptions["plugins"] = preservePaths ? [mergePlugin, buildIntrinsicsPlugin()] : [mergePlugin];
 
   const defaults: RolldownOptions = {
     input: mergedInputId,
@@ -734,31 +745,11 @@ async function buildBundle(
   const { output } = await bundle.generate(outputOptions ?? {});
   await bundle.close();
 
-  // Find the single emitted chunk. With one input we expect exactly one
-  // entry chunk. If a custom configurer added more inputs, we take the
-  // first entry chunk and warn — but for the canonical path there's only
-  // one chunk to find.
-  let entryChunk: { code: string; map: string | null } | undefined;
-  for (const item of output) {
-    if (item.type !== "chunk" || !item.isEntry) {
-      continue;
-    }
-    const map = item.map ? (typeof item.map === "string" ? item.map : item.map.toString()) : null;
-    entryChunk = { code: item.code, map };
-    break;
-  }
+  const entryChunk = findEntryChunk(output);
   if (!entryChunk) {
     throw new Error(`vite-plugin-precooked: bundle "${config.name}" produced no entry chunk`);
   }
-
-  // Make sure every declared specifier has an entry in subpathInfo, even
-  // if buildEnd didn't see its module (defensive — covers user-supplied
-  // configurers that bypass the merge plugin).
-  for (const specifier of specifiers) {
-    if (!subpathInfo.has(specifier)) {
-      subpathInfo.set(specifier, { exports: [], defaultName: null });
-    }
-  }
+  backfillSubpathInfo(specifiers, config.entries, entryIndexByPath, subpathInfo);
 
   return {
     name: config.name,
@@ -766,6 +757,45 @@ async function buildBundle(
     mergedMap: entryChunk.map,
     subpaths: subpathInfo,
   };
+}
+
+/**
+ * Find the single emitted entry chunk in rolldown's output. With one input
+ * we expect exactly one entry chunk; if a custom configurer added more
+ * inputs we take the first entry chunk seen.
+ */
+function findEntryChunk(
+  output: ReadonlyArray<{ type: string; isEntry?: boolean; code?: string; map?: unknown }>
+): { code: string; map: string | null } | undefined {
+  for (const item of output) {
+    if (item.type !== "chunk" || !item.isEntry || item.code === undefined) {
+      continue;
+    }
+    const rawMap = item.map;
+    const map = rawMap ? (typeof rawMap === "string" ? rawMap : String(rawMap)) : null;
+    return { code: item.code, map };
+  }
+  return undefined;
+}
+
+/**
+ * Make sure every declared specifier has an entry in `subpathInfo` even if
+ * the merge plugin's buildEnd didn't see its module (defensive — covers
+ * user-supplied rolldown configurers that bypass the merge plugin).
+ */
+function backfillSubpathInfo(
+  specifiers: readonly string[],
+  entries: Readonly<Record<string, string>>,
+  entryIndexByPath: ReadonlyMap<string, number>,
+  subpathInfo: Map<string, SubpathInfo>
+): void {
+  for (const specifier of specifiers) {
+    if (!subpathInfo.has(specifier)) {
+      const entryPath = entries[specifier];
+      const entryIndex = (entryPath !== undefined ? entryIndexByPath.get(entryPath) : undefined) ?? 0;
+      subpathInfo.set(specifier, { exports: [], entryIndex, hasDefault: false });
+    }
+  }
 }
 
 function escapeRegex(s: string): string {
@@ -785,7 +815,7 @@ interface CacheManifestMeta {
   /** True if the merged chunk has a source map. */
   hasMap: boolean;
   /** Per-specifier export metadata. Mirrors {@link SubpathInfo} on disk. */
-  subpaths: Record<string, { exports: string[]; defaultName: string | null }>;
+  subpaths: Record<string, { exports: string[]; entryIndex: number; hasDefault: boolean }>;
 }
 
 /**
@@ -885,9 +915,13 @@ function payloadFromBuilt(built: BuiltBundle): {
   payloadValue0: number;
   payloadData: Buffer[];
 } {
-  const subpaths: Record<string, { exports: string[]; defaultName: string | null }> = {};
+  const subpaths: Record<string, { exports: string[]; entryIndex: number; hasDefault: boolean }> = {};
   for (const [specifier, info] of built.subpaths) {
-    subpaths[specifier] = { exports: info.exports, defaultName: info.defaultName };
+    subpaths[specifier] = {
+      exports: info.exports,
+      entryIndex: info.entryIndex,
+      hasDefault: info.hasDefault,
+    };
   }
   const meta: CacheManifestMeta = {
     name: built.name,
@@ -928,7 +962,8 @@ function builtFromPayload(payloadData: readonly Buffer[]): BuiltBundle | undefin
   for (const [specifier, info] of Object.entries(meta.subpaths ?? {})) {
     subpaths.set(specifier, {
       exports: info.exports ?? [],
-      defaultName: info.defaultName ?? null,
+      entryIndex: typeof info.entryIndex === "number" ? info.entryIndex : 0,
+      hasDefault: !!info.hasDefault,
     });
   }
 
