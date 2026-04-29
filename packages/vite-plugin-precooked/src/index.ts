@@ -142,8 +142,14 @@ export interface DefinePrecookedBundlesOptions {
 interface SubpathInfo {
   /** Names this subpath's entry exports (excluding `default`). */
   exports: string[];
-  /** True if the entry has a `default` export. */
-  hasDefault: boolean;
+  /**
+   * Name in the merged bundle's surface that holds this entry's default
+   * export, or `null` if the entry has no default. `export *` does NOT
+   * re-export `default`, so the merge plugin emits `export { default as <X> }`
+   * per-entry to lift each default into a renamed slot. Proxies then
+   * re-export that slot back as `default`.
+   */
+  defaultName: string | null;
 }
 
 interface BuiltBundle {
@@ -420,8 +426,10 @@ function generateProxyCode(bundleName: string, sub: SubpathInfo): string {
       lines.push(`export { ${names.join(", ")} } from ${target};`);
     }
   }
-  if (sub.hasDefault) {
-    lines.push(`export { default } from ${target};`);
+  if (sub.defaultName !== null) {
+    // The merged module exposes this entry's default under a renamed slot
+    // (e.g. `__precook_default_2`); re-export it back as `default` here.
+    lines.push(`export { ${sub.defaultName} as default } from ${target};`);
   }
   if (lines.length === 0) {
     // Defensive fallback for entries whose export set is empty (rare; the
@@ -525,6 +533,53 @@ function readNearestPackageJson(startFile: string): NearestPackageJson | undefin
   }
 }
 
+/**
+ * Detect whether a source file has a default export. We need this *before*
+ * invoking rolldown so the merge module's `export { default as ... }` lines
+ * only reference entries that actually have a default — otherwise rolldown
+ * fails the build with MISSING_EXPORT.
+ *
+ * CJS sources always get a synthetic default from rolldown's CJS-to-ESM
+ * converter (their `module.exports` becomes the default value).
+ *
+ * ESM sources are scanned for `export default`, `export { ... as default }`,
+ * `export { default }`, and `export { default } from ...`. The scan is a
+ * regex over source — robust enough for real-world packages but
+ * deliberately not a full parse. False positives (e.g. inside a string or
+ * comment) cause a build error users will see; false negatives lose the
+ * default re-export silently.
+ */
+function detectHasDefault(entryPath: string): boolean {
+  const ext = extname(entryPath).toLowerCase();
+  if (CJS_EXTENSIONS.has(ext)) {
+    return true;
+  }
+  if (!ESM_EXTENSIONS.has(ext)) {
+    // Ambiguous extension (.js / .ts) — fall back to package.json type.
+    const pkg = readNearestPackageJson(entryPath);
+    if (pkg && pkg.json.type !== "module") {
+      return true;
+    }
+  }
+  let source: string;
+  try {
+    source = readFileSync(entryPath, "utf8");
+  } catch {
+    return false;
+  }
+  return DEFAULT_EXPORT_RE.test(source);
+}
+
+/**
+ * Match the syntactic forms that introduce a `default` export in ESM:
+ *   - `export default ...`
+ *   - `export { foo as default }` (with optional whitespace, optional ` from "..." `)
+ *   - `export { default }` (re-export of someone else's default)
+ *   - `export { default as default }` (degenerate but legal)
+ *   - `export * as default from "..."`
+ */
+const DEFAULT_EXPORT_RE = /\bexport\s+(?:default\b|\*\s+as\s+default\b|\{[^}]*\bdefault\b[^}]*\})/;
+
 async function buildBundle(
   config: PrecookedBundleConfig,
   globalConfigure: RolldownConfigure | undefined
@@ -549,6 +604,29 @@ async function buildBundle(
   const subpathInfo = new Map<string, SubpathInfo>();
   const preservePaths = config.preservePaths !== false;
 
+  // Detect which entries have a default export *before* invoking rolldown.
+  // The merge module's load handler runs before buildEnd; getModuleInfo isn't
+  // available yet. Re-exporting `default` from an entry that doesn't have one
+  // is a build-time error in rolldown, so we must know up front.
+  //
+  // A simple regex scan is good enough for real-world packages. CJS sources
+  // always have a synthetic default (rolldown's CJS-to-ESM converter wraps
+  // module.exports as default). ESM sources are scanned for `export default`,
+  // `export { ... as default }`, or `export { default }` patterns.
+  const entryHasDefault = new Map<string, boolean>();
+  for (const entryPath of uniqueEntryPaths) {
+    entryHasDefault.set(entryPath, detectHasDefault(entryPath));
+  }
+
+  // Stable name in the merged surface for each entry's default. Multiple
+  // specifiers pointing at the same entry share this name.
+  const entryDefaultName = new Map<string, string>();
+  uniqueEntryPaths.forEach((entryPath, i) => {
+    if (entryHasDefault.get(entryPath)) {
+      entryDefaultName.set(entryPath, `__precook_default_${i}`);
+    }
+  });
+
   const mergePlugin = {
     name: "vite-plugin-precooked:merge",
     resolveId: {
@@ -557,22 +635,31 @@ async function buildBundle(
     },
     load: {
       filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
-      handler: () => uniqueEntryPaths.map((p) => `export * from ${JSON.stringify(p)};`).join("\n"),
+      handler: () => {
+        // For each entry: re-export named symbols via `export *`, and lift
+        // the default (if any) into a per-entry renamed slot. Proxies later
+        // re-export that slot back as `default`.
+        const lines: string[] = [];
+        for (const entryPath of uniqueEntryPaths) {
+          const target = JSON.stringify(entryPath);
+          lines.push(`export * from ${target};`);
+          const defaultName = entryDefaultName.get(entryPath);
+          if (defaultName) {
+            lines.push(`export { default as ${defaultName} } from ${target};`);
+          }
+        }
+        return lines.join("\n");
+      },
     },
     buildEnd(this: { getModuleInfo(id: string): { exports?: string[] } | null }) {
-      // Collect each declared specifier's exports from its entry's
-      // ModuleInfo. Names are used by the proxy generator to emit
-      // selective `export { name } from <merged>` lines.
+      // Collect each declared specifier's named exports from its entry's
+      // ModuleInfo. Defaults come from the pre-build scan (entryDefaultName).
       for (const [specifier, entryPath] of Object.entries(config.entries)) {
         const info = this.getModuleInfo(entryPath);
-        if (!info) {
-          subpathInfo.set(specifier, { exports: [], hasDefault: false });
-          continue;
-        }
-        const all = info.exports ?? [];
-        const hasDefault = all.includes("default");
+        const all = info?.exports ?? [];
         const exports = all.filter((n) => n !== "default");
-        subpathInfo.set(specifier, { exports, hasDefault });
+        const defaultName = entryDefaultName.get(entryPath) ?? null;
+        subpathInfo.set(specifier, { exports, defaultName });
       }
     },
   };
@@ -669,7 +756,7 @@ async function buildBundle(
   // configurers that bypass the merge plugin).
   for (const specifier of specifiers) {
     if (!subpathInfo.has(specifier)) {
-      subpathInfo.set(specifier, { exports: [], hasDefault: false });
+      subpathInfo.set(specifier, { exports: [], defaultName: null });
     }
   }
 
@@ -698,7 +785,7 @@ interface CacheManifestMeta {
   /** True if the merged chunk has a source map. */
   hasMap: boolean;
   /** Per-specifier export metadata. Mirrors {@link SubpathInfo} on disk. */
-  subpaths: Record<string, { exports: string[]; hasDefault: boolean }>;
+  subpaths: Record<string, { exports: string[]; defaultName: string | null }>;
 }
 
 /**
@@ -798,9 +885,9 @@ function payloadFromBuilt(built: BuiltBundle): {
   payloadValue0: number;
   payloadData: Buffer[];
 } {
-  const subpaths: Record<string, { exports: string[]; hasDefault: boolean }> = {};
+  const subpaths: Record<string, { exports: string[]; defaultName: string | null }> = {};
   for (const [specifier, info] of built.subpaths) {
-    subpaths[specifier] = { exports: info.exports, hasDefault: info.hasDefault };
+    subpaths[specifier] = { exports: info.exports, defaultName: info.defaultName };
   }
   const meta: CacheManifestMeta = {
     name: built.name,
@@ -841,7 +928,7 @@ function builtFromPayload(payloadData: readonly Buffer[]): BuiltBundle | undefin
   for (const [specifier, info] of Object.entries(meta.subpaths ?? {})) {
     subpaths.set(specifier, {
       exports: info.exports ?? [],
-      hasDefault: !!info.hasDefault,
+      defaultName: info.defaultName ?? null,
     });
   }
 
