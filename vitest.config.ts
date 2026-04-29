@@ -14,7 +14,7 @@ export default defineConfig({
   test: {
     globals: true,
     include: ["test/**/*.test.ts"],
-    exclude: ["test/benchmark/**", "test/integration/**"],
+    exclude: ["test/**/benchmark/**", "test/**/integration/**"],
     env: {
       // Disable CI detection so cache is always enabled during tests.
       CI: "",

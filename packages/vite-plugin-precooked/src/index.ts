@@ -53,7 +53,7 @@ export interface VitePluginPrecooked {
  * Bumped when the on-disk cache format changes. Forces all caches to
  * regenerate when this differs.
  */
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 
 /**
  * Customize the rolldown configuration for one bundle.
@@ -166,6 +166,17 @@ export interface PrecookedBundleConfig {
   /**
    * Customize the rolldown options used to build this bundle.
    * Composes after the handle-level `rolldown` (if any).
+   *
+   * The defaults handed to this callback already include a
+   * compress-only minify config (DCE + simplifications, identifier
+   * names and whitespace preserved). Override `output.minify` here to
+   * turn it off:
+   *
+   *     rolldown: (d) => ({ ...d, output: { ...d.output, minify: false } })
+   *
+   * The configurer's source is mixed into the bundle fingerprint via
+   * `Function.prototype.toString()`, so any change invalidates the
+   * disk cache.
    */
   rolldown?: RolldownConfigure | undefined;
   /**
@@ -938,7 +949,20 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
           return null;
         }
         if (parsed.kind === "merged") {
-          return built.mergedMap === null ? built.mergedCode : { code: built.mergedCode, map: built.mergedMap };
+          if (built.mergedMap === null) {
+            return built.mergedCode;
+          }
+          // Strip rolldown's `//# sourceMappingURL=...` comment: it
+          // points at a sibling .map file that doesn't exist on disk
+          // (we serve the map through vite's load hook return value
+          // instead). With the stale comment present V8's stack-frame
+          // source-map resolver tries to fetch the missing file and
+          // falls back to the bundled coordinates — frames end up
+          // showing `virtual:precook:...:__merged__:N:M` instead of
+          // the original on-disk file. Stripping the comment lets vite
+          // own the source-map binding via the load-hook return.
+          const code = built.mergedCode.replace(/\n?\/\/# sourceMappingURL=[^\n]*\n?$/, "");
+          return { code, map: built.mergedMap };
         }
         // kind === "proxy"
         const sub = built.subpaths.get(parsed.specifier);
@@ -1529,6 +1553,17 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
       format: "esm",
       // Map travels separately through the load hook + cache; not embedded.
       sourcemap: true,
+      // ESM live bindings across chunks are unnecessary — we emit one
+      // merged chunk per bundle. Disabling lets rolldown emit more
+      // compact re-export forms.
+      externalLiveBindings: false,
+      // Compress-only minify: dead-code elimination + simplifications,
+      // but keep identifier names AND whitespace. The cache file's
+      // source payload stays grep-able (auditing requirement) and
+      // stack traces remain readable. Override via the `rolldown`
+      // configurer to disable: `(d) => ({ ...d, output: { ...d.output,
+      // minify: false } })`.
+      minify: { compress: true, mangle: false, codegen: { removeWhitespace: false } },
     },
   };
   if (preservePaths) {

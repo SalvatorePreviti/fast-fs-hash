@@ -38,7 +38,9 @@ describe("vite-plugin-precooked: surgical require shadow for CJS source", () => 
     // `require_sibling()` call site. If the broad shadow were back, neither
     // would appear — the call would be `require("./sibling.cjs")` going
     // through Node at runtime instead.
-    expect(code).toMatch(/var require_sibling = .*?__commonJSMin/);
+    // The minifier may merge adjacent `var` declarations, so we look
+    // for the assignment shape rather than a literal `var require_…`.
+    expect(code).toMatch(/require_sibling = .*?__commonJSMin/);
     expect(code).toContain("require_sibling()");
 
     // The runtime form `require.resolve(...)` IS rewritten to anchor at
