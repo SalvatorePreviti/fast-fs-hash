@@ -119,8 +119,8 @@ export type TransitivePackagesDecision = "bundle" | "external";
  * absolute path of the source file requesting it (or `undefined` for
  * the entry-point edge).
  *
- * Returning `undefined` means "no opinion" — the `"auto"` heuristic
- * decides. Sync or async; the plugin awaits.
+ * Returning `undefined` means "no opinion" — the static fallback
+ * decides (default `"external"`). Sync or async; the plugin awaits.
  */
 export type TransitivePackagesResolver = (
   id: string,
@@ -131,22 +131,22 @@ export type TransitivePackagesResolver = (
  * How transitive npm dependencies should be handled when a precooked
  * bundle is built.
  *
- * - `"auto"` (default) — every npm dep reachable from this bundle's
- *   entries is bundled inline. `node:*` built-ins stay external. This
- *   is what "make jsdom work" needs: jsdom ships its own nested
- *   `node_modules` (`whatwg-mimetype@5` etc.) whose API differs from a
- *   top-level `@3` install — letting those fall through to runtime
- *   `__require` would resolve against the bundle file's path and find
- *   the wrong copy.
- * - `"bundle"` — currently an alias for `"auto"`; reserved for forward
- *   compatibility once the `"precook"` mode (auto-spawned per-package
- *   sub-bundles) lands.
- * - `"external"` — leave every transitive dep external. The host
- *   runtime resolves them at load time against its own `node_modules`.
- *   Useful for small bundles whose deps are already cached in the
- *   worker, or to avoid bloating a bundle whose transitives are huge.
+ * - `"external"` (default) — leave every transitive dep external. The
+ *   host runtime resolves them at load time against the bundling
+ *   project's `node_modules`. The plugin emits absolute-path requires
+ *   so version-sensitive deps (e.g. jsdom's nested `whatwg-mimetype@5`)
+ *   resolve to the correct copy regardless of bundle location. Keeps
+ *   the merged bundle small → smaller IPC payload + faster per-worker
+ *   parse. This is the right default for vitest workloads.
+ * - `"auto"` / `"bundle"` — bundle every npm dep inline. The merged
+ *   chunk is fully self-contained (no runtime `__require`s into
+ *   `node_modules`), but can grow very large for packages with deep
+ *   transitive trees (jsdom → 6 MB). Use when self-containment matters
+ *   more than worker import time, or when the host environment doesn't
+ *   have the deps installed.
  * - A callback — return a decision per id; falling through with
- *   `undefined` defers to `"auto"`. Callback may be async.
+ *   `undefined` defers to the static fallback (default `"external"`).
+ *   Callback may be async.
  */
 export type TransitivePackagesOption = "auto" | "bundle" | "external" | TransitivePackagesResolver;
 
@@ -247,9 +247,9 @@ export interface PrecookedBundleConfig {
   /**
    * How transitive npm dependencies reachable from this bundle's
    * entries are handled. See {@link TransitivePackagesOption}. Default
-   * `"auto"`. Composes with the handle-level `transitivePackages`: the
-   * per-bundle option wins when set; otherwise the handle-level value
-   * applies; otherwise `"auto"`.
+   * `"external"`. Composes with the handle-level `transitivePackages`:
+   * the per-bundle option wins when set; otherwise the handle-level
+   * value applies; otherwise `"external"`.
    */
   transitivePackages?: TransitivePackagesOption | undefined;
   /**
@@ -1226,18 +1226,35 @@ interface NearestPackageJson {
   json: { exports?: unknown; main?: unknown; type?: unknown; name?: unknown };
 }
 
+// Process-wide memo for nearest-`package.json` lookups. Within a single
+// build pass three call sites consult the same start file (subpaths
+// expansion, the merge plugin's load handler, and the cache's input
+// file collection); without memoization that's 3× the disk reads + JSON
+// parses. Keyed by absolute start path; we never invalidate (consumers
+// rarely mutate vendor `package.json` mid-session, and the file's
+// content drives the bundle fingerprint, so a stale read would also
+// match an unchanged bundle).
+const _pkgJsonCache = new Map<string, NearestPackageJson | undefined>();
+
 function readNearestPackageJson(startFile: string): NearestPackageJson | undefined {
+  const cached = _pkgJsonCache.get(startFile);
+  if (cached !== undefined || _pkgJsonCache.has(startFile)) {
+    return cached;
+  }
   let dir = dirname(startFile);
   for (;;) {
     try {
       const pkgPath = `${dir}/package.json`;
       const raw = readFileSync(pkgPath, "utf8");
-      return { dir, json: JSON.parse(raw) };
+      const result: NearestPackageJson = { dir, json: JSON.parse(raw) };
+      _pkgJsonCache.set(startFile, result);
+      return result;
     } catch {
       // not here, walk up
     }
     const parent = dirname(dir);
     if (parent === dir) {
+      _pkgJsonCache.set(startFile, undefined);
       return undefined;
     }
     dir = parent;
@@ -1398,11 +1415,14 @@ function buildIntrinsicsPlugin() {
  * (async-capable) by the externals plugin.
  */
 function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
-  if (opt === "external") {
-    return "external";
+  if (opt === "auto" || opt === "bundle") {
+    return "bundle";
   }
-  // "auto" / "bundle" / undefined / function-with-no-opinion → bundle inline.
-  return "bundle";
+  // "external" / undefined / function-with-no-opinion → external.
+  // Externalizing transitives keeps the merged bundle small, which keeps
+  // per-worker IPC + parse cost low. The historical "auto" default
+  // (bundle everything) is opt-in now.
+  return "external";
 }
 
 /**
@@ -1721,6 +1741,25 @@ interface CacheManifestMeta {
  * FileHashCache rejects stale entries cheaply on open() before doing any
  * file work.
  */
+/**
+ * Memoize `Function.prototype.toString()` per function identity. User
+ * configurers and resolver callbacks can be multi-kilobyte closures,
+ * and we call `.toString()` once per build × N bundles. Cache by ref
+ * so a shared global configurer pays the toString cost once.
+ */
+const _fnToStringCache = new WeakMap<(...args: never[]) => unknown, string>();
+function fnToString(fn: ((...args: never[]) => unknown) | undefined): string | null {
+  if (!fn) {
+    return null;
+  }
+  let s = _fnToStringCache.get(fn);
+  if (s === undefined) {
+    s = fn.toString();
+    _fnToStringCache.set(fn, s);
+  }
+  return s;
+}
+
 async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<Uint8Array> {
   const sortedEntries = Object.entries(config.entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const [{ digestString }, { VERSION: ROLLDOWN_VERSION }] = await Promise.all([loadFastFsHash(), loadRolldown()]);
@@ -1742,8 +1781,8 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
       subpaths: config.subpaths ?? false,
       preservePaths: config.preservePaths !== false,
       cacheKey: config.cacheKey ?? null,
-      configurer: config.rolldown ? config.rolldown.toString() : null,
-      globalConfigurer: ctx.globalConfigure ? ctx.globalConfigure.toString() : null,
+      configurer: fnToString(config.rolldown as ((...args: never[]) => unknown) | undefined),
+      globalConfigurer: fnToString(ctx.globalConfigure as ((...args: never[]) => unknown) | undefined),
       // transitivePackages affects what's bundled inline vs left external,
       // so the resulting bundle output is different. Encode functions by
       // their `.toString()` so semantically-distinct callbacks invalidate.

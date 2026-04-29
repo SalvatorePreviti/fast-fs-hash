@@ -23,15 +23,23 @@ describe("vite-plugin-precooked: TSX and JSX entries", () => {
       plugins: [
         precooked({
           bundles: [
+            // JSX transforms emit `import { jsx } from "react/jsx-runtime"`,
+            // and react/jsx-runtime is CJS. Under the new default
+            // ("external"), those would be left as runtime requires —
+            // which works in a real vitest worker but trips runnerImport's
+            // ESM-only loading path. Pin "auto" so this test exercises
+            // the JSX-compile pipeline end-to-end inside runnerImport.
             {
               name: "tsx",
               entries: { "@precooked-fixtures/tsx-pkg": tsxEntry },
               cache: false,
+              transitivePackages: "auto",
             },
             {
               name: "jsx",
               entries: { "@precooked-fixtures/jsx-pkg": jsxEntry },
               cache: false,
+              transitivePackages: "auto",
             },
           ],
         }),

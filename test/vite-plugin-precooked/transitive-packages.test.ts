@@ -3,78 +3,81 @@ import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 
 const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/lib/api.js");
-const dateFnsEntry = path.resolve(import.meta.dirname, "../../node_modules/date-fns/index.js");
 
 describe("vite-plugin-precooked: transitivePackages option", () => {
-  test("default ('auto') bundles npm transitive deps inline — bundle is large but self-contained", async () => {
+  test("'auto' (opt-in) bundles npm transitive deps inline — bundle is large but self-contained", async () => {
     await using handle = definePrecookedBundles([
       {
         name: "auto",
         entries: { jsdom: jsdomEntry },
         cache: false,
         watch: false,
+        transitivePackages: "auto",
       },
     ]);
     const built = await handle.resolve("auto");
 
     // jsdom transitively pulls in tough-cookie, undici, whatwg-mimetype,
     // etc. With "auto" they're all bundled inline → the merged chunk is
-    // huge and contains those package names from their source files.
+    // huge and contains those packages' INTERNAL symbols (e.g.
+    // tough-cookie's MemoryCookieStore class — only present when the
+    // tough-cookie source is bundled, not when it's externalized).
     expect(built.mergedCode.length).toBeGreaterThan(500_000);
-    expect(built.mergedCode).toContain("tough-cookie");
+    expect(built.mergedCode).toContain("MemoryCookieStore");
   });
 
-  test("'external' leaves npm transitive deps external — bundle drops the dep source", async () => {
-    // Build the same entry both ways and compare sizes; "external" must
-    // produce a strictly smaller bundle since transitive sources are
-    // dropped. (jsdom's own internal source still gets bundled, so we
-    // can't assert an absolute size — the relative comparison is what
-    // matters.)
+  test("default ('external') leaves npm transitive deps external — bundle drops the dep source", async () => {
+    // Build the same entry both ways and compare sizes; default must
+    // produce a strictly smaller bundle than `transitivePackages: "auto"`
+    // since transitive sources are dropped.
     await using auto = definePrecookedBundles([
-      { name: "auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false },
+      { name: "auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false, transitivePackages: "auto" },
     ]);
     await using ext = definePrecookedBundles([
       {
+        // Default: transitivePackages omitted → "external".
         name: "ext",
         entries: { jsdom: jsdomEntry },
         cache: false,
         watch: false,
-        transitivePackages: "external",
       },
     ]);
     const [autoBuilt, extBuilt] = await Promise.all([auto.resolve("auto"), ext.resolve("ext")]);
 
     expect(extBuilt.mergedCode.length).toBeLessThan(autoBuilt.mergedCode.length);
-    // tough-cookie's source is gone from external; replaced by a runtime
-    // require call against an absolute path. We tolerate either string-
-    // or template-literal forms (depending on minifier output) and any
-    // mangled require identifier (single-letter under full minify).
-    expect(extBuilt.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
-    expect(extBuilt.mergedCode).not.toContain("module.exports = { CookieJar");
-    // And it WAS in the auto build, by construction (Cookie identifier
-    // appears bundled inline somewhere — tolerate mangling around it).
-    expect(autoBuilt.mergedCode).toMatch(/Cookie\w*/);
+    // External: tough-cookie's SOURCE is gone, runtime require remains.
+    // `MemoryCookieStore` is a tough-cookie-internal symbol that doesn't
+    // appear elsewhere — its presence is a clean fingerprint for "the
+    // tough-cookie source itself is in the bundle." (jsdom imports
+    // `CookieJar` so that name shows up in jsdom's own source either way.)
+    expect(extBuilt.mergedCode).not.toContain("MemoryCookieStore");
+    // And the auto build DOES contain that symbol (proves the inline
+    // form is what we built against).
+    expect(autoBuilt.mergedCode).toContain("MemoryCookieStore");
   });
 
-  test("callback (sync) overrides per-id: 'external' for tough-cookie, default for the rest", async () => {
+  test("callback (sync) returning 'bundle' for tough-cookie, undefined for the rest — bundles tough-cookie inline, externalizes the rest (default fallback)", async () => {
     await using handle = definePrecookedBundles([
       {
         name: "cb-sync",
         entries: { jsdom: jsdomEntry },
         cache: false,
         watch: false,
-        transitivePackages: (id) => (id === "tough-cookie" ? "external" : undefined),
+        transitivePackages: (id) => (id === "tough-cookie" ? "bundle" : undefined),
       },
     ]);
     const built = await handle.resolve("cb-sync");
 
-    // tough-cookie external — emitted as a require against the abs path.
-    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
-    // Other transitives still get bundled (bundle still big).
-    expect(built.mergedCode.length).toBeGreaterThan(500_000);
+    // tough-cookie forced inline → its internal source is in the bundle.
+    expect(built.mergedCode).toContain("MemoryCookieStore");
+    // Other transitives (e.g. whatwg-mimetype, undici) fell through to
+    // default "external" → emitted as runtime requires.
+    expect(built.mergedCode).toMatch(
+      /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/
+    );
   });
 
-  test("callback (async) is awaited and respected", async () => {
+  test("callback (async) is awaited and respected — undefined falls through to 'external' default", async () => {
     let calls = 0;
     await using handle = definePrecookedBundles([
       {
@@ -84,9 +87,9 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
         watch: false,
         transitivePackages: async (id) => {
           calls += 1;
-          // Mark a couple of heavy deps external; let the rest fall through.
-          if (id === "tough-cookie" || id === "undici") {
-            return "external";
+          // Force tough-cookie inline; let the rest fall through (= external).
+          if (id === "tough-cookie") {
+            return "bundle";
           }
           return undefined;
         },
@@ -95,32 +98,19 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("cb-async");
 
     expect(calls).toBeGreaterThan(0);
-    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
-    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]undici[/\\][^"'`]*["'`]\)/);
-  });
-
-  test("handle-level transitivePackages applies when per-bundle is omitted", async () => {
-    await using handle = definePrecookedBundles(
-      [
-        {
-          name: "df",
-          entries: { "date-fns": dateFnsEntry },
-          cache: false,
-          watch: false,
-        },
-      ],
-      { transitivePackages: "external" }
+    // Forced-inline: tough-cookie source present.
+    expect(built.mergedCode).toContain("MemoryCookieStore");
+    // Falls through to "external": whatwg-mimetype emitted as runtime require.
+    expect(built.mergedCode).toMatch(
+      /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/
     );
-    const built = await handle.resolve("df");
-
-    // date-fns has no external transitives that would visibly change
-    // the bundle, so just verify the build doesn't throw and produces
-    // working code. The handle-level value is exercised end-to-end.
-    expect(built.mergedCode.length).toBeGreaterThan(0);
   });
 
   test("per-bundle transitivePackages overrides handle-level", async () => {
-    let perBundleCalls = 0;
+    // Per-bundle is "auto" (bundle inline). Handle-level is the default
+    // "external". If per-bundle precedence works, the bundle is large
+    // and self-contained; if handle-level wins, it's small with runtime
+    // requires. We assert the per-bundle decision sticks.
     await using handle = definePrecookedBundles(
       [
         {
@@ -128,26 +118,43 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
           entries: { jsdom: jsdomEntry },
           cache: false,
           watch: false,
-          // Per-bundle callback: mark tough-cookie external.
-          transitivePackages: (id) => {
-            perBundleCalls += 1;
-            return id === "tough-cookie" ? "external" : undefined;
-          },
+          transitivePackages: "auto",
         },
       ],
-      // Handle-level says "external for everything." Per-bundle wins:
-      // it only externalizes tough-cookie, the rest fall through to the
-      // per-bundle resolver's `undefined` → static fallback ("auto" /
-      // bundle). Handle-level is not consulted.
       { transitivePackages: "external" }
     );
     const built = await handle.resolve("ovr");
 
-    expect(perBundleCalls).toBeGreaterThan(0);
-    // tough-cookie external (per-bundle decision) — emitted as abs-path require.
-    expect(built.mergedCode).toMatch(/\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\]tough-cookie[/\\][^"'`]*["'`]\)/);
-    // Other transitives bundled (per-bundle returned undefined → auto).
+    // Per-bundle "auto" won → transitives are bundled inline → big bundle
+    // and tough-cookie internals are present.
     expect(built.mergedCode.length).toBeGreaterThan(500_000);
+    expect(built.mergedCode).toContain("MemoryCookieStore");
+  });
+
+  test("default with no opinion expressed anywhere → 'external'", async () => {
+    // Neither per-bundle nor handle-level set → externalize. This is
+    // the new default; previously transitives were bundled inline.
+    await using handle = definePrecookedBundles([
+      { name: "def", entries: { jsdom: jsdomEntry }, cache: false, watch: false },
+    ]);
+    const built = await handle.resolve("def");
+
+    // Transitives externalized — tough-cookie source gone from the bundle.
+    expect(built.mergedCode).not.toContain("MemoryCookieStore");
+  });
+
+  test("handle-level 'auto' applied when per-bundle is omitted", async () => {
+    // Per-bundle omitted → handle-level "auto" wins → transitives bundled.
+    // Verifies the handle-level path actually drives the static fallback
+    // when per-bundle has no opinion.
+    await using handle = definePrecookedBundles(
+      [{ name: "h-auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false }],
+      { transitivePackages: "auto" }
+    );
+    const built = await handle.resolve("h-auto");
+
+    expect(built.mergedCode.length).toBeGreaterThan(500_000);
+    expect(built.mergedCode).toContain("MemoryCookieStore");
   });
 
   test("'external' resolves to absolute paths so version-sensitive deps stay correct", async () => {

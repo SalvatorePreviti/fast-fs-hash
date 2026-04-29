@@ -28,7 +28,7 @@ describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked, transitives bundled (cache off — cold build every run)",
+    "precooked, transitives bundled (opt-in 'auto') (cache off — cold build every run)",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked.config.ts"));
     },
@@ -36,7 +36,7 @@ describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked, transitives bundled (cache on — warm cache every run)",
+    "precooked, transitives bundled (opt-in 'auto') (cache on — warm cache every run)",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked-cached.config.ts"));
     },
@@ -44,7 +44,7 @@ describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked, transitives external (cache off — jsdom's npm deps stay external)",
+    "precooked, transitives external (DEFAULT) (cache off — jsdom's npm deps stay external)",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked-external-deps.config.ts"));
     },
