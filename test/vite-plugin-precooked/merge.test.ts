@@ -45,4 +45,31 @@ describe("vite-plugin-precooked: multi-entry merge", () => {
     expect(r.sharedTier).toBe(true);
     expect(r.extendedTier).toBe("extended");
   });
+
+  test("ESM live bindings survive cross-chunk re-exports", async () => {
+    // lib-extended re-exports `counter` from lib-base/mutable; the consumer
+    // mutates via lib-base/mutable's `bump` and reads back via lib-extended.
+    // If rolldown's cross-chunk references aren't real live bindings, the
+    // observed value would stay stuck at the initial 0.
+    const consumerEntry = path.resolve(dir, "fixtures/live-bindings-consumer.mjs");
+    const { module } = await runnerImport<{ result: { before: number; after: number } }>(consumerEntry, {
+      configFile: false,
+      plugins: [
+        precooked({
+          bundles: [
+            {
+              name: "lib",
+              entries: {
+                "@precooked-fixtures/lib-base": baseEntry,
+                "@precooked-fixtures/lib-extended": extendedEntry,
+              },
+            },
+          ],
+        }),
+      ],
+    });
+
+    expect(module.result.before).toBe(0);
+    expect(module.result.after).toBe(3);
+  });
 });
