@@ -118,10 +118,16 @@ export interface DefinePrecookedBundlesOptions {
   extraFingerprint?: ExtraFingerprint | undefined;
 }
 
+interface BuiltChunk {
+  code: string;
+  /** Source map as a JSON string, or null if the build produced none. */
+  map: string | null;
+}
+
 interface BuiltBundle {
   name: string;
-  /** Virtual module id -> chunk source code. */
-  chunks: Map<string, string>;
+  /** Virtual module id -> chunk code + map. */
+  chunks: Map<string, BuiltChunk>;
   /** Import specifier (as appearing in source) -> virtual module id. */
   resolutions: Map<string, string>;
   /** Chunk filename (as emitted by rolldown) -> virtual module id. Used for cross-chunk imports. */
@@ -296,9 +302,12 @@ export function precooked(options: PrecookedOptions): Plugin {
       filter: { id: /^virtual:precook:/ },
       handler(id) {
         for (const built of resolutionByName.values()) {
-          const code = built.chunks.get(id);
-          if (code !== undefined) {
-            return code;
+          const chunk = built.chunks.get(id);
+          if (chunk !== undefined) {
+            // Return code and map separately so vite/rolldown route the
+            // sourcemap through the plugin pipeline rather than parsing it
+            // back out of an inline base64 comment.
+            return chunk.map === null ? chunk.code : { code: chunk.code, map: chunk.map };
           }
         }
         return null;
@@ -428,7 +437,10 @@ async function buildBundle(
     logLevel: "warn",
     output: {
       format: "esm",
-      sourcemap: "inline",
+      // Emit the map as a separate value on each chunk rather than embedded
+      // as a base64 comment in the code. The map flows separately through
+      // the cache (raw UTF-8 buffer) and through the load hook (`{ code, map }`).
+      sourcemap: true,
     },
   };
 
@@ -452,14 +464,15 @@ async function buildBundle(
   await bundle.close();
 
   const inputKeyToVirtualId = new Map<string, string>();
-  const chunks = new Map<string, string>();
+  const chunks = new Map<string, BuiltChunk>();
   const chunkFileNames = new Map<string, string>();
   for (const item of output) {
     if (item.type !== "chunk") {
       continue;
     }
     const id = `${VIRTUAL_PREFIX}${config.name}:${item.fileName}`;
-    chunks.set(id, item.code);
+    const map = item.map ? (typeof item.map === "string" ? item.map : item.map.toString()) : null;
+    chunks.set(id, { code: item.code, map });
     chunkFileNames.set(item.fileName, id);
     if (item.isEntry && item.name) {
       inputKeyToVirtualId.set(item.name, id);
@@ -499,11 +512,27 @@ function parseBundleNameFromVirtualId(id: string): string | undefined {
   return rest.slice(0, colon);
 }
 
-/** On-disk shape of the bundle manifest stored as FileHashCache payload data. */
-interface CacheManifest {
+/**
+ * Shape of the small JSON metadata blob stored in payloadData[0].
+ *
+ * The chunks themselves do NOT appear here — they live as raw UTF-8 buffers
+ * in payloadData[1..]. Only their identity, ordering, and the resolution
+ * tables (small) get JSON-encoded. For a 5MB bundled package this keeps the
+ * JSON.stringify/parse cost on hundreds of bytes instead of megabytes.
+ */
+interface CacheManifestMeta {
   name: string;
-  chunks: Record<string, string>;
+  /** Virtual module ids of every chunk, in the order their bytes appear in payloadData[1..]. */
+  chunkIds: string[];
+  /**
+   * Parallel to chunkIds: true if the chunk has a source map, false otherwise.
+   * The map slot in payloadData is still allocated for absent maps (empty
+   * buffer) so indices stay simple, but this tells the reader to skip it.
+   */
+  mapPresent: boolean[];
+  /** Import specifier -> virtual module id. */
   resolutions: Record<string, string>;
+  /** Chunk filename (as emitted by rolldown) -> virtual module id. */
   chunkFileNames: Record<string, string>;
 }
 
@@ -587,21 +616,104 @@ function collectInputFiles(config: PrecookedBundleConfig): string[] {
   return Array.from(new Set(files));
 }
 
-function manifestFromBuilt(built: BuiltBundle): CacheManifest {
-  return {
+const EMPTY_BUFFER = Buffer.alloc(0);
+
+/**
+ * Encode a built bundle into FileHashCache write options.
+ *
+ * Layout (so the reader can address slots by chunk index):
+ *   - payloadValue0: chunk count
+ *   - payloadData[0]: small JSON metadata blob (name, chunk ids, resolutions,
+ *     chunkFileNames, mapPresent[])
+ *   - payloadData[1 + i]: code bytes for chunk i (raw UTF-8)
+ *   - payloadData[1 + chunkCount + i]: map bytes for chunk i (raw UTF-8) — empty
+ *     buffer if the chunk has no map
+ *
+ * Storing code/map as raw bytes avoids JSON-stringify expanding multi-MB
+ * payloads (escaping newlines and quotes) and skips the parse cost on read.
+ * The metadata blob is small (typically a few KB) so JSON for it is fine.
+ */
+function payloadFromBuilt(built: BuiltBundle): {
+  payloadValue0: number;
+  payloadData: Buffer[];
+} {
+  const chunkIds: string[] = [];
+  const codeBuffers: Buffer[] = [];
+  const mapBuffers: Buffer[] = [];
+  const mapPresent: boolean[] = [];
+  for (const [id, chunk] of built.chunks) {
+    chunkIds.push(id);
+    codeBuffers.push(Buffer.from(chunk.code, "utf8"));
+    if (chunk.map !== null) {
+      mapBuffers.push(Buffer.from(chunk.map, "utf8"));
+      mapPresent.push(true);
+    } else {
+      mapBuffers.push(EMPTY_BUFFER);
+      mapPresent.push(false);
+    }
+  }
+  const meta: CacheManifestMeta = {
     name: built.name,
-    chunks: Object.fromEntries(built.chunks),
+    chunkIds,
+    mapPresent,
     resolutions: Object.fromEntries(built.resolutions),
     chunkFileNames: Object.fromEntries(built.chunkFileNames),
   };
+  const metaBuf = Buffer.from(JSON.stringify(meta), "utf8");
+  return {
+    payloadValue0: chunkIds.length,
+    payloadData: [metaBuf, ...codeBuffers, ...mapBuffers],
+  };
 }
 
-function builtFromManifest(manifest: CacheManifest): BuiltBundle {
+/**
+ * Reconstruct a BuiltBundle from a cache hit's session data, or `undefined`
+ * if the payload is corrupt or doesn't match the expected layout.
+ */
+function builtFromPayload(payloadData: readonly Buffer[], chunkCount: number): BuiltBundle | undefined {
+  // Expected layout: 1 metadata + chunkCount code buffers + chunkCount map buffers.
+  if (payloadData.length !== 1 + chunkCount * 2) {
+    return undefined;
+  }
+  const metaBuf = payloadData[0];
+  if (!metaBuf) {
+    return undefined;
+  }
+
+  let meta: CacheManifestMeta;
+  try {
+    meta = JSON.parse(metaBuf.toString("utf8")) as CacheManifestMeta;
+  } catch {
+    return undefined;
+  }
+  if (
+    !Array.isArray(meta.chunkIds) ||
+    meta.chunkIds.length !== chunkCount ||
+    !Array.isArray(meta.mapPresent) ||
+    meta.mapPresent.length !== chunkCount
+  ) {
+    return undefined;
+  }
+
+  const chunks = new Map<string, BuiltChunk>();
+  for (let i = 0; i < chunkCount; i++) {
+    const id = meta.chunkIds[i];
+    const codeBuf = payloadData[1 + i];
+    const mapBuf = payloadData[1 + chunkCount + i];
+    if (id === undefined || codeBuf === undefined || mapBuf === undefined) {
+      return undefined;
+    }
+    chunks.set(id, {
+      code: codeBuf.toString("utf8"),
+      map: meta.mapPresent[i] ? mapBuf.toString("utf8") : null,
+    });
+  }
+
   return {
-    name: manifest.name,
-    chunks: new Map(Object.entries(manifest.chunks)),
-    resolutions: new Map(Object.entries(manifest.resolutions)),
-    chunkFileNames: new Map(Object.entries(manifest.chunkFileNames)),
+    name: meta.name,
+    chunks,
+    resolutions: new Map(Object.entries(meta.resolutions)),
+    chunkFileNames: new Map(Object.entries(meta.chunkFileNames)),
   };
 }
 
@@ -656,24 +768,18 @@ async function resolveWithCache(
   using session = await cache.open();
 
   if (session.status === "upToDate") {
-    const payload = session.payloadData[0];
-    if (payload) {
-      try {
-        const manifest = JSON.parse(payload.toString("utf8")) as CacheManifest;
-        return builtFromManifest(manifest);
-      } catch {
-        // Corrupt payload: fall through and rebuild.
-      }
+    const cached = builtFromPayload(session.payloadData, session.payloadValue0 | 0);
+    if (cached) {
+      return cached;
     }
+    // Corrupt or unexpected payload shape: fall through and rebuild.
   }
 
   const built = await buildBundle(config, globalConfigure);
 
   if (session.status !== "lockFailed") {
     try {
-      await session.write({
-        payloadData: [Buffer.from(JSON.stringify(manifestFromBuilt(built)))],
-      });
+      await session.write(payloadFromBuilt(built));
     } catch {
       // Cache write failures must not break the build. The bundle is still
       // valid in memory; we just won't have a cache hit next time.
