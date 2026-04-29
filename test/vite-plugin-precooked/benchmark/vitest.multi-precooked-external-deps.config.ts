@@ -1,14 +1,15 @@
 /**
- * Multi-bundle benchmark: jsdom + date-fns precooked. jsdom's heaviest
- * transitive deps (tough-cookie, undici, parse5, css-tree, etc.) are
- * marked external — the merged chunk only contains jsdom's own source +
- * runtime `__require()` calls for those deps. version-sensitive
- * transitives like `whatwg-mimetype` (jsdom ships its own nested @5)
- * stay bundled, since externalizing them would resolve to the wrong
- * top-level copy at runtime.
+ * Multi-bundle benchmark: jsdom + date-fns precooked. ALL of jsdom's
+ * npm transitive deps are external — the merged chunk only contains
+ * jsdom's own source + runtime `__require("/abs/path/...")` calls for
+ * the deps.
  *
- * Hypothesis: cherry-picking which transitives to externalize shrinks
- * the merged chunk dramatically while still working.
+ * The plugin resolves bare specifiers at build time against the
+ * importer's location, so even nested `node_modules` copies (jsdom
+ * ships its own `whatwg-mimetype@5`) are loaded correctly at runtime.
+ *
+ * Hypothesis: pushing transitives to runtime require — relying on
+ * Node's lazy CJS caching — beats bundling for huge dep trees.
  */
 
 import path from "node:path";
@@ -31,24 +32,7 @@ const handle = definePrecookedBundles([
     entries: { jsdom: jsdomEntry },
     cache: false,
     watch: false,
-    // Cherry-pick: heavy + safe-to-resolve-at-runtime deps are external;
-    // version-sensitive deps stay bundled (e.g. whatwg-mimetype, since
-    // jsdom ships @5 nested but the host project may have @3).
-    transitivePackages: (id) => {
-      const heavy = new Set([
-        "tough-cookie",
-        "undici",
-        "parse5",
-        "css-tree",
-        "saxes",
-        "lru-cache",
-        "html-encoding-sniffer",
-      ]);
-      if (heavy.has(id)) {
-        return "external";
-      }
-      return undefined;
-    },
+    transitivePackages: "external",
   },
 ]);
 

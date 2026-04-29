@@ -45,9 +45,11 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const [autoBuilt, extBuilt] = await Promise.all([auto.resolve("auto"), ext.resolve("ext")]);
 
     expect(extBuilt.mergedCode.length).toBeLessThan(autoBuilt.mergedCode.length);
-    // tough-cookie's source is gone from external; replaced by a
-    // runtime `__require` call.
-    expect(extBuilt.mergedCode).toContain('__require("tough-cookie")');
+    // tough-cookie's source is gone from external; replaced by a runtime
+    // `__require("...absolute path to tough-cookie...")`. The plugin
+    // resolves at build time so the runtime call gets the *exact* version
+    // jsdom expects, not whatever the bundle's path resolves to.
+    expect(extBuilt.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
     expect(extBuilt.mergedCode).not.toContain("module.exports = { CookieJar");
     // And it WAS in the auto build, by construction.
     expect(autoBuilt.mergedCode).toContain("CookieJar");
@@ -65,8 +67,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     ]);
     const built = await handle.resolve("cb-sync");
 
-    // tough-cookie stays external (runtime __require call appears).
-    expect(built.mergedCode).toContain('__require("tough-cookie")');
+    // tough-cookie external — emitted as `__require("<abs path>")`.
+    expect(built.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
     // Other transitives still get bundled (bundle still big).
     expect(built.mergedCode.length).toBeGreaterThan(500_000);
   });
@@ -92,8 +94,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("cb-async");
 
     expect(calls).toBeGreaterThan(0);
-    expect(built.mergedCode).toContain('__require("tough-cookie")');
-    expect(built.mergedCode).toContain('__require("undici")');
+    expect(built.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
+    expect(built.mergedCode).toMatch(/__require\("[^"]*undici[^"]*"\)/);
   });
 
   test("handle-level transitivePackages applies when per-bundle is omitted", async () => {
@@ -141,9 +143,31 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("ovr");
 
     expect(perBundleCalls).toBeGreaterThan(0);
-    // tough-cookie external (per-bundle decision).
-    expect(built.mergedCode).toContain('__require("tough-cookie")');
+    // tough-cookie external (per-bundle decision) — emitted as abs-path require.
+    expect(built.mergedCode).toMatch(/__require\("[^"]*tough-cookie[^"]*"\)/);
     // Other transitives bundled (per-bundle returned undefined → auto).
     expect(built.mergedCode.length).toBeGreaterThan(500_000);
+  });
+
+  test("'external' resolves to absolute paths so version-sensitive deps stay correct", async () => {
+    // jsdom ships its own nested `whatwg-mimetype@5` whose API differs
+    // from the top-level `@3` install. With external mode, the plugin
+    // resolves at build time against jsdom's location and emits an
+    // **absolute path** for `__require` — so Node loads the right copy
+    // regardless of where the bundle file lives.
+    await using handle = definePrecookedBundles([
+      {
+        name: "abs-paths",
+        entries: { jsdom: jsdomEntry },
+        cache: false,
+        watch: false,
+        transitivePackages: "external",
+      },
+    ]);
+    const built = await handle.resolve("abs-paths");
+
+    // The require call should contain a path segment proving it's the
+    // nested copy (`/jsdom/node_modules/whatwg-mimetype/`).
+    expect(built.mergedCode).toMatch(/__require\("[^"]*\/jsdom\/node_modules\/whatwg-mimetype\/[^"]*"\)/);
   });
 });

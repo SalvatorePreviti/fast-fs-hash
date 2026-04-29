@@ -1374,43 +1374,94 @@ function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): Tr
  *   5. Per-bundle static value, else handle-level static value, else
  *      `"auto"` (= bundle).
  */
+/** Subset of rolldown's PluginContext we use inside `resolveId`. */
+interface ResolveIdCtx {
+  resolve(source: string, importer?: string, options?: { skipSelf?: boolean }): Promise<{ id: string } | null>;
+}
+
 function buildExternalsPlugin(opts: {
   internalSpecifiers: ReadonlySet<string>;
   perBundle: TransitivePackagesOption | undefined;
   handleLevel: TransitivePackagesOption | undefined;
 }) {
   const { internalSpecifiers, perBundle, handleLevel } = opts;
+
+  /**
+   * Externalize a bare specifier while preserving the **importer's**
+   * resolution context.
+   *
+   * Returning `{ id: "whatwg-mimetype", external: true }` would emit
+   * `__require("whatwg-mimetype")` in the bundle — which is anchored at
+   * the bundle file's location and could resolve to a *different copy*
+   * than what the source code intended (e.g. jsdom ships its own nested
+   * `whatwg-mimetype@5`; a top-level `@3` would shadow it from the
+   * bundle's path).
+   *
+   * Instead we resolve the specifier NOW, against the importer's source
+   * directory, and emit a runtime `__require("/abs/path/...")`. Node's
+   * `createRequire` resolves absolute paths trivially regardless of the
+   * caller location, so we get the exact version the source code expects.
+   *
+   * Falls back to the bare specifier if resolution fails (the runtime
+   * loader will surface a clear MODULE_NOT_FOUND error).
+   */
+  async function externalizePreservingResolution(
+    ctx: ResolveIdCtx,
+    source: string,
+    importer: string | undefined
+  ): Promise<{ id: string; external: true }> {
+    if (importer) {
+      const resolved = await ctx.resolve(source, importer, { skipSelf: true });
+      if (
+        resolved &&
+        typeof resolved.id === "string" &&
+        (resolved.id.startsWith("/") || /^[A-Za-z]:[\\/]/.test(resolved.id))
+      ) {
+        return { id: resolved.id, external: true };
+      }
+    }
+    return { id: source, external: true };
+  }
+
   return {
     name: "vite-plugin-precooked:externals",
-    async resolveId(source: string, importer: string | undefined) {
-      // 1. Always-internal IDs.
-      if (source.startsWith(".") || source.startsWith("/") || source.startsWith("\0")) {
-        return null;
-      }
-      if (internalSpecifiers.has(source)) {
-        return null;
-      }
-      // 2. Node built-ins are always external.
-      if (source.startsWith("node:")) {
-        return { id: source, external: true };
-      }
+    resolveId: {
+      // Exclude in rust the ids that always fall through to default
+      // resolution: relative paths (`./`, `../`), absolute paths (`/`),
+      // and virtual ids (`\0...`). Bare specifiers + `node:*` reach our
+      // handler. This avoids a JS round-trip for every internal source
+      // file rolldown encounters while traversing the dep graph.
+      filter: { id: { exclude: /^[./\0]/ } },
+      async handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
+        // The user's declared bundle entries are internal even when bare.
+        if (internalSpecifiers.has(source)) {
+          return null;
+        }
+        // Node built-ins are always external (no resolution needed).
+        if (source.startsWith("node:")) {
+          return { id: source, external: true };
+        }
 
-      // 3 & 4. Consult callbacks (per-bundle wins).
-      for (const opt of [perBundle, handleLevel]) {
-        if (typeof opt === "function") {
-          const decision = await opt(source, importer);
-          if (decision === "external") {
-            return { id: source, external: true };
-          }
-          if (decision === "bundle") {
-            return null;
+        // Per-bundle callback wins; then handle-level callback.
+        for (const opt of [perBundle, handleLevel]) {
+          if (typeof opt === "function") {
+            const decision = await opt(source, importer);
+            if (decision === "external") {
+              return externalizePreservingResolution(this, source, importer);
+            }
+            if (decision === "bundle") {
+              return null;
+            }
           }
         }
-      }
 
-      // 5. Static fallback.
-      const staticDecision = staticTransitiveDecision(perBundle ?? handleLevel);
-      return staticDecision === "external" ? { id: source, external: true } : null;
+        // Static fallback (per-bundle then handle-level).
+        const staticDecision = staticTransitiveDecision(perBundle ?? handleLevel);
+        if (staticDecision === "external") {
+          return externalizePreservingResolution(this, source, importer);
+        }
+        return null;
+      },
     },
   };
 }
