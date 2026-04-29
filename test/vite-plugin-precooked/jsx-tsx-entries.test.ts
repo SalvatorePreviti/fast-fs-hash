@@ -1,0 +1,52 @@
+import path from "node:path";
+import { runnerImport } from "vite";
+import { precooked } from "vite-plugin-precooked";
+import { describe, expect, test } from "vitest";
+
+const tsxEntry = path.resolve(import.meta.dirname, "fixtures/tsx-pkg/index.tsx");
+const jsxEntry = path.resolve(import.meta.dirname, "fixtures/jsx-pkg/index.jsx");
+const consumerEntry = path.resolve(import.meta.dirname, "fixtures/jsx-tsx-consumer.mjs");
+
+interface Result {
+  tsxTag: string;
+  jsxTag: string;
+  greetType: string;
+  cardType: string;
+  greetIsObject: boolean;
+  cardIsObject: boolean;
+}
+
+describe("vite-plugin-precooked: TSX and JSX entries", () => {
+  test("TSX (TypeScript + JSX) and JSX entries bundle and produce React elements at runtime", async () => {
+    const { module } = await runnerImport<{ result: Result }>(consumerEntry, {
+      configFile: false,
+      plugins: [
+        precooked({
+          bundles: [
+            {
+              name: "tsx",
+              entries: { "@precooked-fixtures/tsx-pkg": tsxEntry },
+              cache: false,
+            },
+            {
+              name: "jsx",
+              entries: { "@precooked-fixtures/jsx-pkg": jsxEntry },
+              cache: false,
+            },
+          ],
+        }),
+      ],
+    });
+
+    expect(module.result.tsxTag).toBe("tsx-pkg");
+    expect(module.result.jsxTag).toBe("jsx-pkg");
+    expect(module.result.greetIsObject).toBe(true);
+    expect(module.result.cardIsObject).toBe(true);
+    // JSX runtime preserves the original element tag in `.type`. If
+    // rolldown failed to compile the JSX, calling `Greet({...})` would
+    // either throw at parse/transform time or produce an undefined
+    // element. Either way these assertions catch it.
+    expect(module.result.greetType).toBe("section");
+    expect(module.result.cardType).toBe("article");
+  });
+});
