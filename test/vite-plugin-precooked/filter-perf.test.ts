@@ -86,11 +86,13 @@ describe("vite-plugin-precooked: hot-hook filters", () => {
       plugins: [wrapped],
     });
 
-    // Every reaching source must be either a configured specifier or a relative chunk import.
+    // Every reaching source must be either a configured specifier or one of
+    // our own virtual ids (proxies importing the merged module). Filter
+    // rejects everything else at the rust level.
     for (const source of seen) {
       const isConfigured = source === "@precooked-fixtures/hello-pkg";
-      const isRelativeChunk = /^\.\/[^/]+\.m?js$/.test(source);
-      expect(isConfigured || isRelativeChunk).toBe(true);
+      const isOurVirtual = source.startsWith("virtual:precook:");
+      expect(isConfigured || isOurVirtual).toBe(true);
     }
   });
 });

@@ -118,20 +118,30 @@ export interface DefinePrecookedBundlesOptions {
   extraFingerprint?: ExtraFingerprint | undefined;
 }
 
-interface BuiltChunk {
-  code: string;
-  /** Source map as a JSON string, or null if the build produced none. */
-  map: string | null;
+/**
+ * Per-subpath export metadata collected during the build via
+ * `this.getModuleInfo(entry).exports`. Used to generate selective
+ * re-export proxies that expose only the names a given subpath provides.
+ */
+interface SubpathInfo {
+  /** Names this subpath's entry exports (excluding `default`). */
+  exports: string[];
+  /** True if the entry has a `default` export. */
+  hasDefault: boolean;
 }
 
 interface BuiltBundle {
   name: string;
-  /** Virtual module id -> chunk code + map. */
-  chunks: Map<string, BuiltChunk>;
-  /** Import specifier (as appearing in source) -> virtual module id. */
-  resolutions: Map<string, string>;
-  /** Chunk filename (as emitted by rolldown) -> virtual module id. Used for cross-chunk imports. */
-  chunkFileNames: Map<string, string>;
+  /** Source code of the merged bundle (one chunk for everything). */
+  mergedCode: string;
+  /** Source map as a JSON string for the merged chunk, or null. */
+  mergedMap: string | null;
+  /**
+   * Per-specifier export info. The key is the bare specifier as the user
+   * declared it (e.g. `@scope/pkg`, `@scope/pkg/sub`). The value is the
+   * set of names that specifier exposes via the merged bundle.
+   */
+  subpaths: Map<string, SubpathInfo>;
 }
 
 /**
@@ -253,13 +263,15 @@ export function precooked(options: PrecookedOptions): Plugin {
   const resolutionByName = new Map<string, BuiltBundle>();
 
   // Loose filter: matches any specifier whose head segment matches a declared
-  // key, plus the cross-chunk relative-import shape. Subpaths discovered during
-  // the async build are validated by the handler against `resolutionByName`,
-  // not by this regex. The filter's job is to skip the universe of unrelated
-  // imports cheaply (in rust); precision within our scope is the handler's job.
+  // key, plus our own virtual ids (so the proxy modules' import of the merged
+  // virtual id passes through here and we can mark it self-resolved). The
+  // filter's job is to skip the universe of unrelated imports cheaply in rust;
+  // precision within our scope is the handler's job.
   const keysAlt = handle._declaredKeys.map(escapeRegex).join("|");
   const resolveIdFilter =
-    handle._declaredKeys.length > 0 ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*)?|\\./[^/]+\\.m?js)$`) : /^never_match$/;
+    handle._declaredKeys.length > 0
+      ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*)?|virtual:precook:)`)
+      : /^virtual:precook:/;
 
   return {
     name: "vite-plugin-precooked",
@@ -274,24 +286,18 @@ export function precooked(options: PrecookedOptions): Plugin {
 
     resolveId: {
       filter: { id: resolveIdFilter },
-      handler(source, importer) {
-        for (const built of resolutionByName.values()) {
-          const virtualId = built.resolutions.get(source);
-          if (virtualId) {
-            return virtualId;
-          }
+      handler(source) {
+        // 1. Our own virtual ids (proxies and the merged module) resolve to
+        //    themselves so we own the load step.
+        if (source.startsWith(VIRTUAL_PREFIX)) {
+          return source;
         }
-        if (importer?.startsWith(VIRTUAL_PREFIX) && source.startsWith("./")) {
-          const importerBundleName = parseBundleNameFromVirtualId(importer);
-          if (importerBundleName) {
-            const built = resolutionByName.get(importerBundleName);
-            if (built) {
-              const targetFileName = source.slice(2);
-              const target = built.chunkFileNames.get(targetFileName);
-              if (target) {
-                return target;
-              }
-            }
+        // 2. Declared specifiers are routed to per-subpath proxy virtual ids.
+        //    The proxy's load handler emits a small `export { ... } from <merged>`
+        //    re-export shim.
+        for (const [bundleName, built] of resolutionByName) {
+          if (built.subpaths.has(source)) {
+            return proxyVirtualId(bundleName, source);
           }
         }
         return null;
@@ -301,19 +307,95 @@ export function precooked(options: PrecookedOptions): Plugin {
     load: {
       filter: { id: /^virtual:precook:/ },
       handler(id) {
-        for (const built of resolutionByName.values()) {
-          const chunk = built.chunks.get(id);
-          if (chunk !== undefined) {
-            // Return code and map separately so vite/rolldown route the
-            // sourcemap through the plugin pipeline rather than parsing it
-            // back out of an inline base64 comment.
-            return chunk.map === null ? chunk.code : { code: chunk.code, map: chunk.map };
-          }
+        // Two kinds of virtual ids reach this handler:
+        //   1. The merged bundle id `virtual:precook:<bundleName>:__merged__`
+        //      → return the merged code + map.
+        //   2. A per-subpath proxy id `virtual:precook:<bundleName>:proxy:<specifier>`
+        //      → return generated re-export code into the merged id.
+        const parsed = parseVirtualId(id);
+        if (!parsed) {
+          return null;
         }
-        return null;
+        const built = resolutionByName.get(parsed.bundleName);
+        if (!built) {
+          return null;
+        }
+        if (parsed.kind === "merged") {
+          return built.mergedMap === null ? built.mergedCode : { code: built.mergedCode, map: built.mergedMap };
+        }
+        // kind === "proxy"
+        const sub = built.subpaths.get(parsed.specifier);
+        if (!sub) {
+          return null;
+        }
+        return generateProxyCode(parsed.bundleName, sub);
       },
     },
   };
+}
+
+/**
+ * Parse `virtual:precook:<bundleName>:__merged__` or
+ * `virtual:precook:<bundleName>:proxy:<specifier>` into its parts.
+ */
+function parseVirtualId(
+  id: string
+): { bundleName: string; kind: "merged" } | { bundleName: string; kind: "proxy"; specifier: string } | undefined {
+  const rest = id.slice(VIRTUAL_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep < 0) {
+    return undefined;
+  }
+  const bundleName = rest.slice(0, sep);
+  const tail = rest.slice(sep + 1);
+  if (tail === "__merged__") {
+    return { bundleName, kind: "merged" };
+  }
+  if (tail.startsWith("proxy:")) {
+    return { bundleName, kind: "proxy", specifier: tail.slice("proxy:".length) };
+  }
+  return undefined;
+}
+
+function proxyVirtualId(bundleName: string, specifier: string): string {
+  return `${VIRTUAL_PREFIX}${bundleName}:proxy:${specifier}`;
+}
+
+function mergedVirtualId(bundleName: string): string {
+  return `${VIRTUAL_PREFIX}${bundleName}:__merged__`;
+}
+
+/**
+ * Generate the proxy module source for a single subpath. Re-exports only
+ * the names the entry actually exposes, plus default if present. We emit
+ * `export { name as name } from "<merged>"` rather than `export *` so
+ * subpaths whose entry exposes a subset of the merged surface stay
+ * isolated from each other.
+ */
+function generateProxyCode(bundleName: string, sub: SubpathInfo): string {
+  const target = JSON.stringify(mergedVirtualId(bundleName));
+  const lines: string[] = [];
+  if (sub.exports.length > 0) {
+    const names = sub.exports.filter((n) => n !== "default" && isIdentifier(n));
+    if (names.length > 0) {
+      lines.push(`export { ${names.join(", ")} } from ${target};`);
+    }
+  }
+  if (sub.hasDefault) {
+    lines.push(`export { default } from ${target};`);
+  }
+  if (lines.length === 0) {
+    // Defensive fallback for entries whose export set is empty (rare; the
+    // entry is probably side-effect-only). `import "specifier"` still works
+    // because the import is evaluated against the proxy.
+    lines.push(`import ${target};`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+function isIdentifier(name: string): boolean {
+  return IDENTIFIER_RE.test(name);
 }
 
 function isHandle(x: PrecookedOptions["bundles"]): x is PrecookedBundlesHandle {
@@ -408,24 +490,29 @@ async function buildBundle(
   config: PrecookedBundleConfig,
   globalConfigure: RolldownConfigure | undefined
 ): Promise<BuiltBundle> {
+  // Build a single rolldown bundle whose only input is a virtual module
+  // that re-exports from every declared entry. Output is one merged chunk
+  // containing all sources. Per-specifier proxies (generated lazily by the
+  // vite plugin's load hook) re-export only the names each specifier owns.
   const specifiers = Object.keys(config.entries);
-
-  const pathToInputKey = new Map<string, string>();
-  const inputs: Record<string, string> = {};
-  for (const [specifier, entryPath] of Object.entries(config.entries)) {
-    if (!pathToInputKey.has(entryPath)) {
-      const key = sanitize(specifier);
-      pathToInputKey.set(entryPath, key);
-      inputs[key] = entryPath;
+  const internalSpecifiers = new Set<string>(specifiers);
+  const mergedInputId = `\0precooked-merged:${config.name}`;
+  // De-duplicate entry paths but preserve declaration order.
+  const uniqueEntryPaths: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const entryPath of Object.values(config.entries)) {
+    if (!seenPaths.has(entryPath)) {
+      seenPaths.add(entryPath);
+      uniqueEntryPaths.push(entryPath);
     }
   }
 
-  const internalSpecifiers = new Set<string>(specifiers);
+  const subpathInfo = new Map<string, SubpathInfo>();
 
   const defaults: RolldownOptions = {
-    input: inputs,
+    input: mergedInputId,
     external: (id) => {
-      if (id.startsWith(".") || id.startsWith("/")) {
+      if (id.startsWith(".") || id.startsWith("/") || id.startsWith("\0")) {
         return false;
       }
       if (internalSpecifiers.has(id)) {
@@ -435,11 +522,38 @@ async function buildBundle(
     },
     platform: "node",
     logLevel: "warn",
+    plugins: [
+      {
+        name: "vite-plugin-precooked:merge",
+        resolveId: {
+          filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
+          handler: (s: string) => s,
+        },
+        load: {
+          filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
+          handler: () => uniqueEntryPaths.map((p) => `export * from ${JSON.stringify(p)};`).join("\n"),
+        },
+        buildEnd(this) {
+          // Collect each declared specifier's exports from its entry's
+          // ModuleInfo. Names are used by the proxy generator to emit
+          // selective `export { name } from <merged>` lines.
+          for (const [specifier, entryPath] of Object.entries(config.entries)) {
+            const info = this.getModuleInfo(entryPath);
+            if (!info) {
+              subpathInfo.set(specifier, { exports: [], hasDefault: false });
+              continue;
+            }
+            const all = info.exports ?? [];
+            const hasDefault = all.includes("default");
+            const exports = all.filter((n) => n !== "default");
+            subpathInfo.set(specifier, { exports, hasDefault });
+          }
+        },
+      },
+    ],
     output: {
       format: "esm",
-      // Emit the map as a separate value on each chunk rather than embedded
-      // as a base64 comment in the code. The map flows separately through
-      // the cache (raw UTF-8 buffer) and through the load hook (`{ code, map }`).
+      // Map travels separately through the load hook + cache; not embedded.
       sourcemap: true,
     },
   };
@@ -463,53 +577,42 @@ async function buildBundle(
   const { output } = await bundle.generate(outputOptions ?? {});
   await bundle.close();
 
-  const inputKeyToVirtualId = new Map<string, string>();
-  const chunks = new Map<string, BuiltChunk>();
-  const chunkFileNames = new Map<string, string>();
+  // Find the single emitted chunk. With one input we expect exactly one
+  // entry chunk. If a custom configurer added more inputs, we take the
+  // first entry chunk and warn — but for the canonical path there's only
+  // one chunk to find.
+  let entryChunk: { code: string; map: string | null } | undefined;
   for (const item of output) {
-    if (item.type !== "chunk") {
+    if (item.type !== "chunk" || !item.isEntry) {
       continue;
     }
-    const id = `${VIRTUAL_PREFIX}${config.name}:${item.fileName}`;
     const map = item.map ? (typeof item.map === "string" ? item.map : item.map.toString()) : null;
-    chunks.set(id, { code: item.code, map });
-    chunkFileNames.set(item.fileName, id);
-    if (item.isEntry && item.name) {
-      inputKeyToVirtualId.set(item.name, id);
+    entryChunk = { code: item.code, map };
+    break;
+  }
+  if (!entryChunk) {
+    throw new Error(`vite-plugin-precooked: bundle "${config.name}" produced no entry chunk`);
+  }
+
+  // Make sure every declared specifier has an entry in subpathInfo, even
+  // if buildEnd didn't see its module (defensive — covers user-supplied
+  // configurers that bypass the merge plugin).
+  for (const specifier of specifiers) {
+    if (!subpathInfo.has(specifier)) {
+      subpathInfo.set(specifier, { exports: [], hasDefault: false });
     }
   }
 
-  const resolutions = new Map<string, string>();
-  for (const [specifier, entryPath] of Object.entries(config.entries)) {
-    const inputKey = pathToInputKey.get(entryPath);
-    if (!inputKey) {
-      throw new Error(`vite-plugin-precooked: bundle "${config.name}" missing input key for "${specifier}"`);
-    }
-    const virtualId = inputKeyToVirtualId.get(inputKey);
-    if (!virtualId) {
-      throw new Error(`vite-plugin-precooked: bundle "${config.name}" produced no entry chunk for "${specifier}"`);
-    }
-    resolutions.set(specifier, virtualId);
-  }
-
-  return { name: config.name, chunks, resolutions, chunkFileNames };
-}
-
-function sanitize(s: string): string {
-  return s.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return {
+    name: config.name,
+    mergedCode: entryChunk.code,
+    mergedMap: entryChunk.map,
+    subpaths: subpathInfo,
+  };
 }
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function parseBundleNameFromVirtualId(id: string): string | undefined {
-  const rest = id.slice(VIRTUAL_PREFIX.length);
-  const colon = rest.indexOf(":");
-  if (colon < 0) {
-    return undefined;
-  }
-  return rest.slice(0, colon);
 }
 
 /**
@@ -522,18 +625,10 @@ function parseBundleNameFromVirtualId(id: string): string | undefined {
  */
 interface CacheManifestMeta {
   name: string;
-  /** Virtual module ids of every chunk, in the order their bytes appear in payloadData[1..]. */
-  chunkIds: string[];
-  /**
-   * Parallel to chunkIds: true if the chunk has a source map, false otherwise.
-   * The map slot in payloadData is still allocated for absent maps (empty
-   * buffer) so indices stay simple, but this tells the reader to skip it.
-   */
-  mapPresent: boolean[];
-  /** Import specifier -> virtual module id. */
-  resolutions: Record<string, string>;
-  /** Chunk filename (as emitted by rolldown) -> virtual module id. */
-  chunkFileNames: Record<string, string>;
+  /** True if the merged chunk has a source map. */
+  hasMap: boolean;
+  /** Per-specifier export metadata. Mirrors {@link SubpathInfo} on disk. */
+  subpaths: Record<string, { exports: string[]; hasDefault: boolean }>;
 }
 
 /**
@@ -616,53 +711,37 @@ function collectInputFiles(config: PrecookedBundleConfig): string[] {
   return Array.from(new Set(files));
 }
 
-const EMPTY_BUFFER = Buffer.alloc(0);
-
 /**
  * Encode a built bundle into FileHashCache write options.
  *
- * Layout (so the reader can address slots by chunk index):
- *   - payloadValue0: chunk count
- *   - payloadData[0]: small JSON metadata blob (name, chunk ids, resolutions,
- *     chunkFileNames, mapPresent[])
- *   - payloadData[1 + i]: code bytes for chunk i (raw UTF-8)
- *   - payloadData[1 + chunkCount + i]: map bytes for chunk i (raw UTF-8) — empty
- *     buffer if the chunk has no map
+ * Layout:
+ *   - payloadValue0: 1 if a sourcemap is present, 0 otherwise (so the
+ *     reader knows whether payloadData[2] is meaningful)
+ *   - payloadData[0]: small JSON metadata (name + per-subpath export info)
+ *   - payloadData[1]: merged bundle code as raw UTF-8 bytes
+ *   - payloadData[2]: merged bundle map as raw UTF-8 bytes (empty if absent)
  *
- * Storing code/map as raw bytes avoids JSON-stringify expanding multi-MB
- * payloads (escaping newlines and quotes) and skips the parse cost on read.
- * The metadata blob is small (typically a few KB) so JSON for it is fine.
+ * Code and map are kept raw so JSON.stringify never sees multi-MB payloads.
  */
 function payloadFromBuilt(built: BuiltBundle): {
   payloadValue0: number;
   payloadData: Buffer[];
 } {
-  const chunkIds: string[] = [];
-  const codeBuffers: Buffer[] = [];
-  const mapBuffers: Buffer[] = [];
-  const mapPresent: boolean[] = [];
-  for (const [id, chunk] of built.chunks) {
-    chunkIds.push(id);
-    codeBuffers.push(Buffer.from(chunk.code, "utf8"));
-    if (chunk.map !== null) {
-      mapBuffers.push(Buffer.from(chunk.map, "utf8"));
-      mapPresent.push(true);
-    } else {
-      mapBuffers.push(EMPTY_BUFFER);
-      mapPresent.push(false);
-    }
+  const subpaths: Record<string, { exports: string[]; hasDefault: boolean }> = {};
+  for (const [specifier, info] of built.subpaths) {
+    subpaths[specifier] = { exports: info.exports, hasDefault: info.hasDefault };
   }
   const meta: CacheManifestMeta = {
     name: built.name,
-    chunkIds,
-    mapPresent,
-    resolutions: Object.fromEntries(built.resolutions),
-    chunkFileNames: Object.fromEntries(built.chunkFileNames),
+    hasMap: built.mergedMap !== null,
+    subpaths,
   };
   const metaBuf = Buffer.from(JSON.stringify(meta), "utf8");
+  const codeBuf = Buffer.from(built.mergedCode, "utf8");
+  const mapBuf = built.mergedMap !== null ? Buffer.from(built.mergedMap, "utf8") : Buffer.alloc(0);
   return {
-    payloadValue0: chunkIds.length,
-    payloadData: [metaBuf, ...codeBuffers, ...mapBuffers],
+    payloadValue0: built.mergedMap !== null ? 1 : 0,
+    payloadData: [metaBuf, codeBuf, mapBuf],
   };
 }
 
@@ -670,13 +749,13 @@ function payloadFromBuilt(built: BuiltBundle): {
  * Reconstruct a BuiltBundle from a cache hit's session data, or `undefined`
  * if the payload is corrupt or doesn't match the expected layout.
  */
-function builtFromPayload(payloadData: readonly Buffer[], chunkCount: number): BuiltBundle | undefined {
-  // Expected layout: 1 metadata + chunkCount code buffers + chunkCount map buffers.
-  if (payloadData.length !== 1 + chunkCount * 2) {
+function builtFromPayload(payloadData: readonly Buffer[]): BuiltBundle | undefined {
+  // Expected layout: [meta, code, map].
+  if (payloadData.length !== 3) {
     return undefined;
   }
-  const metaBuf = payloadData[0];
-  if (!metaBuf) {
+  const [metaBuf, codeBuf, mapBuf] = payloadData;
+  if (!metaBuf || !codeBuf || !mapBuf) {
     return undefined;
   }
 
@@ -686,34 +765,20 @@ function builtFromPayload(payloadData: readonly Buffer[], chunkCount: number): B
   } catch {
     return undefined;
   }
-  if (
-    !Array.isArray(meta.chunkIds) ||
-    meta.chunkIds.length !== chunkCount ||
-    !Array.isArray(meta.mapPresent) ||
-    meta.mapPresent.length !== chunkCount
-  ) {
-    return undefined;
-  }
 
-  const chunks = new Map<string, BuiltChunk>();
-  for (let i = 0; i < chunkCount; i++) {
-    const id = meta.chunkIds[i];
-    const codeBuf = payloadData[1 + i];
-    const mapBuf = payloadData[1 + chunkCount + i];
-    if (id === undefined || codeBuf === undefined || mapBuf === undefined) {
-      return undefined;
-    }
-    chunks.set(id, {
-      code: codeBuf.toString("utf8"),
-      map: meta.mapPresent[i] ? mapBuf.toString("utf8") : null,
+  const subpaths = new Map<string, SubpathInfo>();
+  for (const [specifier, info] of Object.entries(meta.subpaths ?? {})) {
+    subpaths.set(specifier, {
+      exports: info.exports ?? [],
+      hasDefault: !!info.hasDefault,
     });
   }
 
   return {
     name: meta.name,
-    chunks,
-    resolutions: new Map(Object.entries(meta.resolutions)),
-    chunkFileNames: new Map(Object.entries(meta.chunkFileNames)),
+    mergedCode: codeBuf.toString("utf8"),
+    mergedMap: meta.hasMap ? mapBuf.toString("utf8") : null,
+    subpaths,
   };
 }
 
@@ -768,7 +833,7 @@ async function resolveWithCache(
   using session = await cache.open();
 
   if (session.status === "upToDate") {
-    const cached = builtFromPayload(session.payloadData, session.payloadValue0 | 0);
+    const cached = builtFromPayload(session.payloadData);
     if (cached) {
       return cached;
     }
