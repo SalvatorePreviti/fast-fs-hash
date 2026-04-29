@@ -4,7 +4,7 @@ import { digestString, FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
 import { VERSION as ROLLDOWN_VERSION, rolldown } from "rolldown";
 import { ResolverFactory } from "rolldown/experimental";
-import type { Plugin } from "vite";
+import type { ModuleNode, Plugin } from "vite";
 import { buildIntrinsicsBanner, buildIntrinsicsRuntime, INTRINSICS_DEFINE } from "./intrinsics";
 
 /**
@@ -113,6 +113,19 @@ export interface PrecookedBundleConfig {
    * Composes with the handle-level `extraFingerprint` (handle first, then per-bundle).
    */
   extraFingerprint?: ExtraFingerprint | undefined;
+  /**
+   * Watch for changes to the bundle's source files in vitest watch mode.
+   * Default `true`. When a tracked file changes, the in-memory bundle is
+   * dropped and rebuilt on the next access; vite's module graph is
+   * invalidated so consumers re-import.
+   *
+   * Set `false` to skip mid-watch invalidation for this bundle. Useful
+   * when the precooked package's files don't change during a session
+   * (typical for installed `node_modules` deps) and the per-watch-event
+   * cost isn't worth paying. The disk cache still invalidates correctly
+   * across watch-process restarts via fast-fs-hash.
+   */
+  watch?: boolean | undefined;
 }
 
 export interface DefinePrecookedBundlesOptions {
@@ -174,6 +187,13 @@ interface BuiltBundle {
    * set of names that specifier exposes via the merged bundle.
    */
   subpaths: Map<string, SubpathInfo>;
+  /**
+   * Every source file rolldown consumed when building this bundle.
+   * Used by the watch hook to detect mid-session changes inside a
+   * precooked package's source tree. Captured from rolldown's
+   * `OutputChunk.moduleIds`.
+   */
+  inputFiles: ReadonlySet<string>;
 }
 
 /**
@@ -192,6 +212,12 @@ export interface PrecookedBundlesHandle {
   readonly bundles: readonly PrecookedBundleConfig[];
   /** Internal: get-or-build a bundle by name. Returns the same Promise on repeated calls. */
   readonly _resolve: (name: string) => Promise<BuiltBundle>;
+  /**
+   * Internal: drop the cached build for a bundle so the next `_resolve`
+   * triggers a fresh rebuild. Used by the watch hook when one of the
+   * bundle's source files changes mid-session.
+   */
+  readonly _invalidate: (name: string) => void;
   /** Internal: list of bundle names in declaration order. */
   readonly _names: readonly string[];
   /**
@@ -307,6 +333,9 @@ export function definePrecookedBundles(
       inflight.set(name, p);
       return p;
     },
+    _invalidate(name: string): void {
+      inflight.delete(name);
+    },
   };
 }
 
@@ -327,6 +356,13 @@ export function precooked(options: PrecookedOptions): Plugin {
     handle._declaredKeys.length > 0
       ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*)?|virtual:precook:)`)
       : /^virtual:precook:/;
+
+  // Per-bundle watch flag (default true). Bundles with `watch: false`
+  // skip mid-watch invalidation entirely.
+  const watchEnabled = new Map<string, boolean>();
+  for (const b of handle.bundles) {
+    watchEnabled.set(b.name, b.watch !== false);
+  }
 
   return {
     name: "vite-plugin-precooked",
@@ -385,6 +421,55 @@ export function precooked(options: PrecookedOptions): Plugin {
         }
         return generateProxyCode(parsed.bundleName, sub);
       },
+    },
+
+    /**
+     * Watch-mode invalidation. When one of a bundle's tracked source
+     * files changes mid-session, drop the in-memory `BuiltBundle`,
+     * clear the handle's inflight Promise so the next `_resolve` triggers
+     * a fresh build, and tell vite which virtual modules became stale
+     * so consumers re-import them.
+     */
+    handleHotUpdate(this, ctx) {
+      const changedFile = ctx.file;
+      const stale: ModuleNode[] = [];
+      for (const [bundleName, built] of resolutionByName) {
+        if (watchEnabled.get(bundleName) === false) {
+          continue;
+        }
+        if (!built.inputFiles.has(changedFile)) {
+          continue;
+        }
+        // Drop everything cached for this bundle. Both the per-instance
+        // resolution map (so configResolved-style rehydration is allowed
+        // again) and the handle's inflight Promise (so `_resolve` runs
+        // a fresh build next time it's called).
+        resolutionByName.delete(bundleName);
+        handle._invalidate(bundleName);
+
+        // Tell vite which virtual ids for this bundle to invalidate. We
+        // walk the resolution map first (proxy ids), then add the merged
+        // id. Each id may or may not exist in the module graph depending
+        // on whether a consumer touched it; we add what's there.
+        const graph = ctx.server.moduleGraph;
+        const idsToInvalidate: string[] = [mergedVirtualId(bundleName)];
+        for (const specifier of built.subpaths.keys()) {
+          idsToInvalidate.push(proxyVirtualId(bundleName, specifier));
+        }
+        for (const id of idsToInvalidate) {
+          const mod = graph.getModuleById(id);
+          if (mod) {
+            graph.invalidateModule(mod);
+            stale.push(mod);
+          }
+        }
+      }
+      // Returning the stale modules tells vite to fire HMR updates for
+      // exactly those (rather than the broader file-graph default).
+      // Returning an empty array signals "we touched nothing"; returning
+      // undefined leaves vite's default behavior intact (which is what
+      // we want when the changed file isn't in any bundle).
+      return stale.length > 0 ? stale : undefined;
     },
   };
 }
@@ -796,11 +881,22 @@ async function buildBundle(
   }
   backfillSubpathInfo(specifiers, config.entries, entryIndexByPath, subpathInfo);
 
+  // Capture every real source file rolldown consumed (skipping the
+  // synthetic merged virtual id) so the watch hook can match changed
+  // files against the bundle's input set.
+  const inputFiles = new Set<string>();
+  for (const id of entryChunk.moduleIds) {
+    if (!id.startsWith("\0")) {
+      inputFiles.add(id);
+    }
+  }
+
   return {
     name: config.name,
     mergedCode: entryChunk.code,
     mergedMap: entryChunk.map,
     subpaths: subpathInfo,
+    inputFiles,
   };
 }
 
@@ -810,15 +906,15 @@ async function buildBundle(
  * inputs we take the first entry chunk seen.
  */
 function findEntryChunk(
-  output: ReadonlyArray<{ type: string; isEntry?: boolean; code?: string; map?: unknown }>
-): { code: string; map: string | null } | undefined {
+  output: ReadonlyArray<{ type: string; isEntry?: boolean; code?: string; map?: unknown; moduleIds?: string[] }>
+): { code: string; map: string | null; moduleIds: readonly string[] } | undefined {
   for (const item of output) {
     if (item.type !== "chunk" || !item.isEntry || item.code === undefined) {
       continue;
     }
     const rawMap = item.map;
     const map = rawMap ? (typeof rawMap === "string" ? rawMap : String(rawMap)) : null;
-    return { code: item.code, map };
+    return { code: item.code, map, moduleIds: item.moduleIds ?? [] };
   }
   return undefined;
 }
@@ -864,6 +960,12 @@ interface CacheManifestMeta {
     string,
     { exports: ReadonlyArray<{ name: string; slot: string }>; entryIndex: number; hasDefault: boolean }
   >;
+  /**
+   * Every source file rolldown consumed for this bundle. Persisted so the
+   * watch hook still has a precise input file list after a cache hit
+   * (without rebuilding to ask rolldown again).
+   */
+  inputFiles: readonly string[];
 }
 
 /**
@@ -975,6 +1077,7 @@ function payloadFromBuilt(built: BuiltBundle): {
     name: built.name,
     hasMap: built.mergedMap !== null,
     subpaths,
+    inputFiles: [...built.inputFiles],
   };
   const metaBuf = Buffer.from(JSON.stringify(meta), "utf8");
   const codeBuf = Buffer.from(built.mergedCode, "utf8");
@@ -1020,6 +1123,7 @@ function builtFromPayload(payloadData: readonly Buffer[]): BuiltBundle | undefin
     mergedCode: codeBuf.toString("utf8"),
     mergedMap: meta.hasMap ? mapBuf.toString("utf8") : null,
     subpaths,
+    inputFiles: new Set(meta.inputFiles ?? []),
   };
 }
 
