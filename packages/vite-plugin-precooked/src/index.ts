@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { digestString, FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
 import { VERSION as ROLLDOWN_VERSION, rolldown } from "rolldown";
 import { ResolverFactory } from "rolldown/experimental";
 import type { Plugin } from "vite";
+import { buildIntrinsicsBanner, buildIntrinsicsRuntime, INTRINSICS_DEFINE } from "./intrinsics";
 
 /**
  * Bumped when the on-disk cache format changes. Forces all caches to
@@ -58,6 +59,21 @@ export interface PrecookedBundleConfig {
    * Subpath resolution. See {@link SubpathsOption}. Default `true`.
    */
   subpaths?: SubpathsOption | undefined;
+  /**
+   * Preserve per-file path intrinsics: `__dirname`, `__filename`,
+   * `import.meta.url`, `import.meta.dirname`, `import.meta.filename`,
+   * `import.meta.resolve`, and bare `require`. Each source file sees the
+   * intrinsics resolved against its original on-disk path even after
+   * bundling. Default `true`.
+   *
+   * Set to `false` to skip the rewriter entirely. Bundled code then sees
+   * intrinsics as rolldown emits them (typically resolved against the
+   * output chunk, not the source files). Saves a small amount of build
+   * work and bundle size; only safe for packages that don't reference
+   * any of those intrinsics or are tolerant of seeing a single shared
+   * value across all their source files.
+   */
+  preservePaths?: boolean | undefined;
   /**
    * Customize the rolldown options used to build this bundle.
    * Composes after the handle-level `rolldown` (if any).
@@ -185,6 +201,29 @@ export interface PrecookedOptions {
 }
 
 const VIRTUAL_PREFIX = "virtual:precook:";
+
+/** Files the intrinsics rewriter applies to. */
+const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
+/** Extensions that are unambiguously CJS regardless of package.json `type`. */
+const CJS_EXTENSIONS = new Set([".cjs", ".cts"]);
+/** Extensions that are unambiguously ESM. */
+const ESM_EXTENSIONS = new Set([".mjs", ".mts", ".tsx", ".jsx"]);
+
+/**
+ * Determine whether `entryPoint` should be treated as CJS for intrinsics
+ * banner generation. Extension wins; otherwise fall back to package
+ * `type` field. ("commonjs" / undefined → CJS, "module" → ESM).
+ */
+function isCjsSource(entryPoint: string, packageType: string | undefined): boolean {
+  const ext = extname(entryPoint).toLowerCase();
+  if (CJS_EXTENSIONS.has(ext)) {
+    return true;
+  }
+  if (ESM_EXTENSIONS.has(ext)) {
+    return false;
+  }
+  return packageType !== "module";
+}
 
 /**
  * Declare a stable set of precooked bundles. Returns a handle that can
@@ -508,6 +547,62 @@ async function buildBundle(
   }
 
   const subpathInfo = new Map<string, SubpathInfo>();
+  const preservePaths = config.preservePaths !== false;
+
+  const mergePlugin = {
+    name: "vite-plugin-precooked:merge",
+    resolveId: {
+      filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
+      handler: (s: string) => s,
+    },
+    load: {
+      filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
+      handler: () => uniqueEntryPaths.map((p) => `export * from ${JSON.stringify(p)};`).join("\n"),
+    },
+    buildEnd(this: { getModuleInfo(id: string): { exports?: string[] } | null }) {
+      // Collect each declared specifier's exports from its entry's
+      // ModuleInfo. Names are used by the proxy generator to emit
+      // selective `export { name } from <merged>` lines.
+      for (const [specifier, entryPath] of Object.entries(config.entries)) {
+        const info = this.getModuleInfo(entryPath);
+        if (!info) {
+          subpathInfo.set(specifier, { exports: [], hasDefault: false });
+          continue;
+        }
+        const all = info.exports ?? [];
+        const hasDefault = all.includes("default");
+        const exports = all.filter((n) => n !== "default");
+        subpathInfo.set(specifier, { exports, hasDefault });
+      }
+    },
+  };
+
+  // Intrinsics rewriter — preserves per-file `__dirname`, `__filename`,
+  // `import.meta.url`, etc. against each source file's original on-disk
+  // path. See `intrinsics.ts` for the full design. Three pieces:
+  //   1. transform.define maps __dirname/__filename/import.meta.* to
+  //      property accesses on a per-file `__precook_meta` object.
+  //   2. A per-file `transform` hook prepends the banner that declares
+  //      `__precook_meta` for that file.
+  //   3. An `intro` hook injects the runtime helper once per chunk.
+  const intrinsicsPlugin = preservePaths
+    ? {
+        name: "vite-plugin-precooked:intrinsics",
+        transform: {
+          filter: { id: INTRINSICS_FILE_RE },
+          handler(_code: string, _id: string): { code: string; map: null } | null {
+            // Detection in the banner uses `code.includes(...)` — pass
+            // the source through unchanged when no intrinsics are
+            // present, otherwise prepend a single-line banner.
+            const banner = buildIntrinsicsBanner(_code, _id, isCjsSource(_id, undefined));
+            return banner !== null ? { code: banner + _code, map: null } : null;
+          },
+        },
+        intro: () => buildIntrinsicsRuntime({ isCjsOutput: false, platform: "node" }),
+      }
+    : undefined;
+
+  const plugins: RolldownOptions["plugins"] = intrinsicsPlugin ? [mergePlugin, intrinsicsPlugin] : [mergePlugin];
 
   const defaults: RolldownOptions = {
     input: mergedInputId,
@@ -522,41 +617,16 @@ async function buildBundle(
     },
     platform: "node",
     logLevel: "warn",
-    plugins: [
-      {
-        name: "vite-plugin-precooked:merge",
-        resolveId: {
-          filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
-          handler: (s: string) => s,
-        },
-        load: {
-          filter: { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) },
-          handler: () => uniqueEntryPaths.map((p) => `export * from ${JSON.stringify(p)};`).join("\n"),
-        },
-        buildEnd(this) {
-          // Collect each declared specifier's exports from its entry's
-          // ModuleInfo. Names are used by the proxy generator to emit
-          // selective `export { name } from <merged>` lines.
-          for (const [specifier, entryPath] of Object.entries(config.entries)) {
-            const info = this.getModuleInfo(entryPath);
-            if (!info) {
-              subpathInfo.set(specifier, { exports: [], hasDefault: false });
-              continue;
-            }
-            const all = info.exports ?? [];
-            const hasDefault = all.includes("default");
-            const exports = all.filter((n) => n !== "default");
-            subpathInfo.set(specifier, { exports, hasDefault });
-          }
-        },
-      },
-    ],
+    plugins,
     output: {
       format: "esm",
       // Map travels separately through the load hook + cache; not embedded.
       sourcemap: true,
     },
   };
+  if (preservePaths) {
+    defaults.transform = { define: { ...INTRINSICS_DEFINE } };
+  }
 
   let resolved = defaults;
   if (globalConfigure) {
@@ -660,6 +730,7 @@ function computeBundleFingerprint(
       name: config.name,
       entries: sortedEntries,
       subpaths: config.subpaths ?? true,
+      preservePaths: config.preservePaths !== false,
       cacheKey: config.cacheKey ?? null,
       configurer: config.rolldown ? config.rolldown.toString() : null,
       globalConfigurer: globalConfigure ? globalConfigure.toString() : null,
