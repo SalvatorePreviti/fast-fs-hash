@@ -24,7 +24,7 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "fast-fs-hash": "0.0.0-rc3"
+    "fast-fs-hash": "0.0.0-rc4"
   },
   "peerDependencies": {
     "rolldown": ">=1.0.0-rc.13",

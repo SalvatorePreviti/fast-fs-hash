@@ -20,12 +20,21 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "fast-fs-hash": "0.0.0-rc3"
+    "@parcel/watcher": "^2.5.6",
+    "fast-fs-hash": "0.0.0-rc4"
   },
   "peerDependencies": {
     "rolldown": ">=1.0.0-rc.17",
-    "vite": ">=8.0.0",
-    "vitest": ">=4.0.0"
+    "vite": ">=5.0.0",
+    "vitest": ">=2.2.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    }
   },
   "keywords": [
     "vite",

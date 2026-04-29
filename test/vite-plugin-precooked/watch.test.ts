@@ -1,208 +1,151 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { runnerImport } from "vite";
-import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { definePrecookedBundles } from "vite-plugin-precooked";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-const dir = import.meta.dirname;
-const watchEntry = path.resolve(dir, "fixtures/watch-pkg/index.mjs");
-const consumerEntry = path.resolve(dir, "fixtures/watch-consumer.mjs");
+let dir: string;
 
-interface ResultModule {
-  result: { value: string };
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), "precooked-watch-"));
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function makePkg(value: string): { entry: string; pkgRoot: string } {
+  const pkgRoot = path.join(dir, "pkg");
+  mkdirSync(pkgRoot, { recursive: true });
+  writeFileSync(
+    path.join(pkgRoot, "package.json"),
+    JSON.stringify({ name: "@precooked-fixtures/pkg", type: "module" })
+  );
+  const entry = path.join(pkgRoot, "index.mjs");
+  writeFileSync(entry, `export const value = ${JSON.stringify(value)};\n`);
+  return { entry, pkgRoot };
 }
 
-/**
- * Invoke the plugin's `handleHotUpdate` hook directly and assert what it does.
- * The hook is a function on the returned plugin object; we type-narrow then call.
- */
-type HotUpdateFn = (
-  this: unknown,
-  ctx: {
-    file: string;
-    timestamp: number;
-    modules: unknown[];
-    read: () => string;
-    server: { moduleGraph: { getModuleById: (id: string) => null; invalidateModule: () => void } };
-  }
-) => unknown;
+describe("vite-plugin-precooked: watch via handle subscriptions", () => {
+  test("subscribers fire when a tracked source file changes", async () => {
+    const { entry } = makePkg("v1");
 
-function getHotUpdate(plugin: ReturnType<typeof precooked>): HotUpdateFn | undefined {
-  // biome-ignore lint/suspicious/noExplicitAny: deliberate plugin-type bypass
-  const raw = (plugin as any).handleHotUpdate;
-  if (typeof raw === "function") {
-    return raw as HotUpdateFn;
-  }
-  if (raw && typeof raw === "object" && typeof raw.handler === "function") {
-    return raw.handler as HotUpdateFn;
-  }
-  return undefined;
-}
-
-describe("vite-plugin-precooked: watch-mode invalidation", () => {
-  test("changed file inside a precooked package's input set triggers handle invalidation", async () => {
-    let buildCount = 0;
-    const handle = definePrecookedBundles([
+    await using handle = definePrecookedBundles([
       {
-        name: "watch-test",
-        entries: { "@precooked-fixtures/watch-pkg": watchEntry },
+        name: "watch-pkg",
+        entries: { "@precooked-fixtures/pkg": entry },
         cache: false,
-        rolldown: (defaults) => ({
-          ...defaults,
-          plugins: [
-            ...(Array.isArray(defaults.plugins) ? defaults.plugins : []),
-            {
-              name: "build-counter",
-              buildStart() {
-                buildCount += 1;
-              },
-            },
-          ],
-        }),
       },
     ]);
 
-    // First build via runnerImport. Forces the plugin's `configResolved`
-    // hook to run and populates the internal `resolutionByName` map.
-    const plugin = precooked({ bundles: handle });
-    await runnerImport<ResultModule>(consumerEntry, {
-      configFile: false,
-      plugins: [plugin],
+    // First build (kicks off implicit ensureState).
+    const first = await handle.resolve("watch-pkg");
+    expect(first.mergedCode).toContain("v1");
+
+    // Subscribe and wait for the next event.
+    const events: string[] = [];
+    const fired = new Promise<void>((resolve) => {
+      const unsubscribe = handle._subscribe("watch-pkg", (built) => {
+        events.push(built.mergedCode);
+        if (built.mergedCode.includes("v2")) {
+          unsubscribe();
+          resolve();
+        }
+      });
     });
-    expect(buildCount).toBe(1);
 
-    // Synthesize a hot-update event for the entry file. The hook should
-    // call `handle._invalidate("watch-test")`, dropping its inflight
-    // Promise, and return at least one stale module (or undefined if the
-    // module graph mock holds nothing).
-    const hotUpdate = getHotUpdate(plugin);
-    expect(hotUpdate).toBeDefined();
+    // Give @parcel/watcher a beat to attach before we mutate.
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(entry, `export const value = "v2";\n`);
 
-    let invalidated = 0;
-    hotUpdate?.call(plugin, {
-      file: watchEntry,
-      timestamp: Date.now(),
-      modules: [],
-      read: () => "",
-      server: {
-        moduleGraph: {
-          getModuleById: () => null,
-          invalidateModule: () => {
-            invalidated += 1;
-          },
-        },
-      },
-    });
-    // Our mock graph returns null for every id, so invalidateModule is
-    // never called — the assertion that matters is that the next build
-    // actually runs again.
-    expect(invalidated).toBe(0);
+    // Race against a hard timeout so a misbehaving watcher can't hang the test.
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000)
+    );
+    await Promise.race([fired, timeout]);
 
-    // Next access of the bundle should rebuild because the inflight
-    // promise was cleared by `_invalidate`.
-    await handle._resolve("watch-test");
-    expect(buildCount).toBe(2);
+    // The event must show the new content.
+    expect(events.some((c) => c.includes("v2"))).toBe(true);
   });
 
-  test("file outside any bundle's input set is ignored (no rebuild, no invalidation)", async () => {
-    let buildCount = 0;
-    const handle = definePrecookedBundles([
-      {
-        name: "watch-test-2",
-        entries: { "@precooked-fixtures/watch-pkg": watchEntry },
-        cache: false,
-        rolldown: (defaults) => ({
-          ...defaults,
-          plugins: [
-            ...(Array.isArray(defaults.plugins) ? defaults.plugins : []),
-            {
-              name: "build-counter",
-              buildStart() {
-                buildCount += 1;
-              },
-            },
-          ],
-        }),
-      },
-    ]);
+  test("watch: false skips watcher startup; no events fire on file change", async () => {
+    const { entry } = makePkg("a");
 
-    const plugin = precooked({ bundles: handle });
-    await runnerImport(consumerEntry, {
-      configFile: false,
-      plugins: [plugin],
-    });
-    expect(buildCount).toBe(1);
-
-    const hotUpdate = getHotUpdate(plugin);
-    hotUpdate?.call(plugin, {
-      file: "/some/unrelated/path/that/no/bundle/touches.mjs",
-      timestamp: Date.now(),
-      modules: [],
-      read: () => "",
-      server: {
-        moduleGraph: {
-          getModuleById: () => null,
-          invalidateModule: () => {
-            /* noop */
-          },
-        },
-      },
-    });
-
-    // Bundle should still be cached — _resolve returns the same Promise
-    // from the inflight map without rebuilding.
-    await handle._resolve("watch-test-2");
-    expect(buildCount).toBe(1);
-  });
-
-  test("watch: false on a bundle skips its invalidation even when a tracked file changes", async () => {
-    let buildCount = 0;
-    const handle = definePrecookedBundles([
+    await using handle = definePrecookedBundles([
       {
         name: "watch-off",
-        entries: { "@precooked-fixtures/watch-pkg": watchEntry },
+        entries: { "@precooked-fixtures/pkg": entry },
         cache: false,
         watch: false,
-        rolldown: (defaults) => ({
-          ...defaults,
-          plugins: [
-            ...(Array.isArray(defaults.plugins) ? defaults.plugins : []),
-            {
-              name: "build-counter",
-              buildStart() {
-                buildCount += 1;
-              },
-            },
-          ],
-        }),
       },
     ]);
 
-    const plugin = precooked({ bundles: handle });
-    await runnerImport(consumerEntry, {
-      configFile: false,
-      plugins: [plugin],
+    await handle.resolve("watch-off");
+    let fired = 0;
+    handle._subscribe("watch-off", () => {
+      fired += 1;
     });
-    expect(buildCount).toBe(1);
 
-    const hotUpdate = getHotUpdate(plugin);
-    hotUpdate?.call(plugin, {
-      file: watchEntry,
-      timestamp: Date.now(),
-      modules: [],
-      read: () => "",
-      server: {
-        moduleGraph: {
-          getModuleById: () => null,
-          invalidateModule: () => {
-            /* noop */
-          },
-        },
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(entry, `export const value = "b";\n`);
+    await new Promise((r) => setTimeout(r, 500));
+
+    expect(fired).toBe(0);
+  });
+
+  test("invalidate(name) drops the cached bundle so next _resolve rebuilds", async () => {
+    const { entry } = makePkg("a");
+
+    await using handle = definePrecookedBundles([
+      {
+        name: "inv",
+        entries: { "@precooked-fixtures/pkg": entry },
+        cache: false,
       },
-    });
+    ]);
 
-    // With watch: false the bundle is NOT invalidated even when its own
-    // file changes. _resolve returns the cached promise, no rebuild.
-    await handle._resolve("watch-off");
-    expect(buildCount).toBe(1);
+    const first = await handle.resolve("inv");
+    expect(first.mergedCode).toContain("a");
+
+    // Mutate the source file but DON'T wait for the watcher; explicitly invalidate.
+    writeFileSync(entry, `export const value = "b";\n`);
+    handle.invalidate("inv");
+
+    const second = await handle.resolve("inv");
+    expect(second.mergedCode).toContain("b");
+    expect(second).not.toBe(first); // fresh BuiltBundle instance
+  });
+
+  test("invalidate() with no args drops every bundle", async () => {
+    const { entry } = makePkg("x");
+    await using handle = definePrecookedBundles([
+      { name: "a", entries: { "@precooked-fixtures/pkg": entry }, cache: false },
+      { name: "b", entries: { "@precooked-fixtures/pkg": entry }, cache: false },
+    ]);
+
+    const a1 = await handle.resolve("a");
+    const b1 = await handle.resolve("b");
+    handle.invalidate();
+    const a2 = await handle.resolve("a");
+    const b2 = await handle.resolve("b");
+
+    expect(a2).not.toBe(a1);
+    expect(b2).not.toBe(b1);
+  });
+
+  test("invalidate(name) for a name not in the handle throws", async () => {
+    const { entry } = makePkg("x");
+    await using handle = definePrecookedBundles([
+      { name: "a", entries: { "@precooked-fixtures/pkg": entry }, cache: false },
+    ]);
+    expect(() => handle.invalidate("nope")).toThrow(/unknown bundle/);
+  });
+
+  test("dispose() closes watchers; subsequent _resolve rejects", async () => {
+    const { entry } = makePkg("x");
+    const handle = definePrecookedBundles([{ name: "d", entries: { "@precooked-fixtures/pkg": entry }, cache: false }]);
+    await handle.resolve("d");
+    await handle.dispose();
+    await expect(handle.resolve("d")).rejects.toThrow(/disposed/);
   });
 });

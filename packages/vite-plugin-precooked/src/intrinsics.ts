@@ -143,8 +143,17 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
   const hasDirname = code.includes("__dirname");
   const hasFilename = code.includes("__filename");
   const hasImportMeta = code.includes("import.meta");
-  // CJS source keeps native `require`; only ESM source needs the shadow.
-  const needsRequireShadow = !isCjs && code.includes("require");
+  // For ESM source, always shadow `require` so `import.meta.require` /
+  // `createRequire(import.meta.url)`-style usage anchors at the source
+  // file. For CJS source, shadow ONLY when the file uses a runtime feature
+  // of `require` that rolldown can't statically inline — `require.resolve`,
+  // `require.cache`, dynamic `require(<non-literal>)`. Plain
+  // `require("./literal")` is left alone so rolldown's CJS-to-ESM static
+  // resolution still inlines it (otherwise every bundled CJS dep would
+  // round-trip through Node's real require at runtime).
+  const needsRequireShadow = isCjs
+    ? code.includes("require.resolve") || code.includes("require.cache")
+    : code.includes("require");
   if (!hasDirname && !hasFilename && !hasImportMeta && !needsRequireShadow) {
     return null;
   }

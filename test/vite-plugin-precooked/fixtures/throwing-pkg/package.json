@@ -1,0 +1,6 @@
+{
+  "name": "@precooked-fixtures/throwing-pkg",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "./index.mjs"
+}
