@@ -7,8 +7,8 @@ const dir = import.meta.dirname;
 const rootEntry = path.resolve(dir, "fixtures/lib-subpaths/index.mjs");
 const consumerEntry = path.resolve(dir, "fixtures/subpaths-consumer.mjs");
 
-describe("vite-plugin-precooked: subpaths (default eager)", () => {
-  test("subpaths declared in package.json `exports` resolve into the bundle", async () => {
+describe("vite-plugin-precooked: subpaths", () => {
+  test("subpaths: true opts into eager resolution of every `exports` subpath", async () => {
     type Result = { name: string; sum: number; product: number; shouted: string };
     const { module } = await runnerImport<{ result: Result }>(consumerEntry, {
       configFile: false,
@@ -18,6 +18,7 @@ describe("vite-plugin-precooked: subpaths (default eager)", () => {
             {
               name: "lib",
               entries: { "@precooked-fixtures/lib-subpaths": rootEntry },
+              subpaths: true,
             },
           ],
         }),
@@ -31,7 +32,33 @@ describe("vite-plugin-precooked: subpaths (default eager)", () => {
     expect(r.shouted).toBe("HI!");
   });
 
-  test("subpaths: false disables subpath resolution; deep imports fall through to vite", async () => {
+  test("default (subpaths omitted): deep imports fall through to vite", async () => {
+    // The default flipped to `false` because eager subpath resolution
+    // bloats large packages (every internal IDL wrapper inflates jsdom's
+    // merged chunk). Users opt in with `subpaths: true` per bundle.
+    let threw: unknown;
+    try {
+      await runnerImport(consumerEntry, {
+        configFile: false,
+        plugins: [
+          precooked({
+            bundles: [
+              {
+                name: "lib",
+                entries: { "@precooked-fixtures/lib-subpaths": rootEntry },
+              },
+            ],
+          }),
+        ],
+      });
+    } catch (e) {
+      threw = e;
+    }
+    expect(threw).toBeDefined();
+    expect(String(threw)).toMatch(/lib-subpaths/);
+  });
+
+  test("subpaths: false explicitly disables subpath resolution; deep imports fall through to vite", async () => {
     let threw: unknown;
     try {
       await runnerImport(consumerEntry, {

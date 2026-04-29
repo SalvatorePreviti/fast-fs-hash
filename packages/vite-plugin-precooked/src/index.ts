@@ -53,7 +53,7 @@ export interface VitePluginPrecooked {
  * Bumped when the on-disk cache format changes. Forces all caches to
  * regenerate when this differs.
  */
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 
 /**
  * Customize the rolldown configuration for one bundle.
@@ -67,11 +67,13 @@ export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
 /**
  * Subpath resolution for a bundle.
  *
- * - `true` (default): every entry whose package has an `exports` field
- *   contributes all of its declared subpaths. `pkg/sub` resolves into the
- *   bundle.
- * - `false`: no subpath resolution. Only the explicit `entries` keys
- *   resolve. Imports of `pkg/sub` fall through to vite.
+ * - `false` (default): no subpath resolution. Only the explicit `entries`
+ *   keys resolve. Imports of `pkg/sub` fall through to vite.
+ * - `true`: every entry whose package has an `exports` field contributes
+ *   all of its declared subpaths. `pkg/sub` resolves into the bundle.
+ *   This is convenient for small packages but inflates large ones —
+ *   bundling jsdom with subpaths enabled drags in every internal IDL
+ *   wrapper, ballooning the merged chunk and slowing per-worker import.
  * - `string[]`: only the listed subpath suffixes (without leading `./`)
  *   are honored. E.g. `["math", "strings"]`.
  */
@@ -87,6 +89,51 @@ export type SubpathsOption = boolean | readonly string[];
  * - `Record<string,string>`: hashed with sorted keys (key order doesn't matter).
  */
 export type ExtraFingerprint = string | readonly string[] | Record<string, string>;
+
+/**
+ * Decision returned by a {@link TransitivePackagesResolver} for a single
+ * import id: bundle the dependency inline, or leave it external so the
+ * host runtime resolves it.
+ */
+export type TransitivePackagesDecision = "bundle" | "external";
+
+/**
+ * Per-id callback for {@link PrecookedBundleConfig.transitivePackages}.
+ * `id` is the unresolved specifier exactly as it appears in source
+ * (`"whatwg-mimetype"`, `"./foo"`, `"node:fs"`). `importer` is the
+ * absolute path of the source file requesting it (or `undefined` for
+ * the entry-point edge).
+ *
+ * Returning `undefined` means "no opinion" — the `"auto"` heuristic
+ * decides. Sync or async; the plugin awaits.
+ */
+export type TransitivePackagesResolver = (
+  id: string,
+  importer: string | undefined
+) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
+
+/**
+ * How transitive npm dependencies should be handled when a precooked
+ * bundle is built.
+ *
+ * - `"auto"` (default) — every npm dep reachable from this bundle's
+ *   entries is bundled inline. `node:*` built-ins stay external. This
+ *   is what "make jsdom work" needs: jsdom ships its own nested
+ *   `node_modules` (`whatwg-mimetype@5` etc.) whose API differs from a
+ *   top-level `@3` install — letting those fall through to runtime
+ *   `__require` would resolve against the bundle file's path and find
+ *   the wrong copy.
+ * - `"bundle"` — currently an alias for `"auto"`; reserved for forward
+ *   compatibility once the `"precook"` mode (auto-spawned per-package
+ *   sub-bundles) lands.
+ * - `"external"` — leave every transitive dep external. The host
+ *   runtime resolves them at load time against its own `node_modules`.
+ *   Useful for small bundles whose deps are already cached in the
+ *   worker, or to avoid bloating a bundle whose transitives are huge.
+ * - A callback — return a decision per id; falling through with
+ *   `undefined` defers to `"auto"`. Callback may be async.
+ */
+export type TransitivePackagesOption = "auto" | "bundle" | "external" | TransitivePackagesResolver;
 
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
@@ -172,16 +219,26 @@ export interface PrecookedBundleConfig {
    */
   extraInputFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined;
   /**
+   * How transitive npm dependencies reachable from this bundle's
+   * entries are handled. See {@link TransitivePackagesOption}. Default
+   * `"auto"`. Composes with the handle-level `transitivePackages`: the
+   * per-bundle option wins when set; otherwise the handle-level value
+   * applies; otherwise `"auto"`.
+   */
+  transitivePackages?: TransitivePackagesOption | undefined;
+  /**
    * Watch for changes to the bundle's source files in vitest watch mode.
-   * Default `true`. When a tracked file changes, the in-memory bundle is
-   * dropped and rebuilt on the next access; vite's module graph is
-   * invalidated so consumers re-import.
    *
-   * Set `false` to skip mid-watch invalidation for this bundle. Useful
-   * when the precooked package's files don't change during a session
-   * (typical for installed `node_modules` deps) and the per-watch-event
-   * cost isn't worth paying. The disk cache still invalidates correctly
-   * across watch-process restarts via fast-fs-hash.
+   * Default behavior when omitted: realpath every entry; if **every** entry
+   * resolves inside a `node_modules` directory, default to `false` (vendor
+   * packages don't change during a session — saving the per-watch-event
+   * cost). If any entry is outside `node_modules` (a workspace package,
+   * a generated source tree), default to `true`.
+   *
+   * Set `true` to force watching even for vendor packages (e.g. while
+   * actively patch-developing one). Set `false` to skip the watcher
+   * entirely. The disk cache still invalidates correctly across
+   * watch-process restarts via fast-fs-hash either way.
    */
   watch?: boolean | undefined;
 }
@@ -220,6 +277,11 @@ export interface DefinePrecookedBundlesOptions {
    * resolved array is cached for the lifetime of the handle.
    */
   extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined;
+  /**
+   * Default {@link PrecookedBundleConfig.transitivePackages} for every
+   * bundle in this handle. Per-bundle settings override.
+   */
+  transitivePackages?: TransitivePackagesOption | undefined;
 }
 
 /**
@@ -519,11 +581,15 @@ export function definePrecookedBundles(
       ]);
       const built =
         expanded.cache === false
-          ? await buildBundle(expanded, options.rolldown)
+          ? await buildBundle(expanded, {
+              globalConfigure: options.rolldown,
+              handleTransitivePackages: options.transitivePackages,
+            })
           : await resolveWithCache(expanded, {
               cacheDir,
               globalConfigure: options.rolldown,
               globalExtraFingerprint: options.extraFingerprint,
+              handleTransitivePackages: options.transitivePackages,
               extraInputs,
               projectMarkers,
             });
@@ -592,7 +658,7 @@ export function definePrecookedBundles(
   };
 
   const startWatching = async (st: BundleState, name: string): Promise<void> => {
-    if (st.cfg.watch === false || disposed || st.subscriptions.length > 0) {
+    if (resolveWatchSetting(st.cfg) === false || disposed || st.subscriptions.length > 0) {
       return;
     }
     // Need a built bundle to know which files to watch.
@@ -1067,7 +1133,7 @@ async function expandSubpaths(
   config: PrecookedBundleConfig,
   resolver: ResolverFactory
 ): Promise<PrecookedBundleConfig> {
-  const subpathsOpt: SubpathsOption = config.subpaths ?? true;
+  const subpathsOpt: SubpathsOption = config.subpaths ?? false;
   if (subpathsOpt === false) {
     return config;
   }
@@ -1281,10 +1347,82 @@ function buildIntrinsicsPlugin() {
   };
 }
 
-async function buildBundle(
-  config: PrecookedBundleConfig,
-  globalConfigure: RolldownConfigure | undefined
-): Promise<BuiltBundle> {
+/**
+ * Resolve a {@link TransitivePackagesOption} static value to a concrete
+ * decision. Callbacks are NOT consulted here — they're called separately
+ * (async-capable) by the externals plugin.
+ */
+function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
+  if (opt === "external") {
+    return "external";
+  }
+  // "auto" / "bundle" / undefined / function-with-no-opinion → bundle inline.
+  return "bundle";
+}
+
+/**
+ * Build the externals decisions plugin. Replaces the older synchronous
+ * `external: (id) => ...` rolldown option with an async-capable
+ * `resolveId` hook so user-provided {@link TransitivePackagesResolver}
+ * callbacks can be `async`. Decision precedence (high → low):
+ *
+ *   1. Always-internal: relative / absolute / virtual ids and the user's
+ *      declared bundle entries.
+ *   2. Always-external: `node:*` built-ins.
+ *   3. Per-bundle `transitivePackages` callback if present.
+ *   4. Handle-level `transitivePackages` callback if present.
+ *   5. Per-bundle static value, else handle-level static value, else
+ *      `"auto"` (= bundle).
+ */
+function buildExternalsPlugin(opts: {
+  internalSpecifiers: ReadonlySet<string>;
+  perBundle: TransitivePackagesOption | undefined;
+  handleLevel: TransitivePackagesOption | undefined;
+}) {
+  const { internalSpecifiers, perBundle, handleLevel } = opts;
+  return {
+    name: "vite-plugin-precooked:externals",
+    async resolveId(source: string, importer: string | undefined) {
+      // 1. Always-internal IDs.
+      if (source.startsWith(".") || source.startsWith("/") || source.startsWith("\0")) {
+        return null;
+      }
+      if (internalSpecifiers.has(source)) {
+        return null;
+      }
+      // 2. Node built-ins are always external.
+      if (source.startsWith("node:")) {
+        return { id: source, external: true };
+      }
+
+      // 3 & 4. Consult callbacks (per-bundle wins).
+      for (const opt of [perBundle, handleLevel]) {
+        if (typeof opt === "function") {
+          const decision = await opt(source, importer);
+          if (decision === "external") {
+            return { id: source, external: true };
+          }
+          if (decision === "bundle") {
+            return null;
+          }
+        }
+      }
+
+      // 5. Static fallback.
+      const staticDecision = staticTransitiveDecision(perBundle ?? handleLevel);
+      return staticDecision === "external" ? { id: source, external: true } : null;
+    },
+  };
+}
+
+interface BuildBundleOptions {
+  globalConfigure: RolldownConfigure | undefined;
+  /** Handle-level transitive-packages default; per-bundle wins when both are set. */
+  handleTransitivePackages: TransitivePackagesOption | undefined;
+}
+
+async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
+  const { globalConfigure, handleTransitivePackages } = opts;
   // Build a single rolldown bundle whose only input is a virtual module
   // that re-exports from every declared entry. Output is one merged chunk
   // containing all sources. Per-specifier proxies (generated lazily by the
@@ -1321,32 +1459,18 @@ async function buildBundle(
     subpathInfo,
   });
 
-  const plugins: RolldownOptions["plugins"] = preservePaths ? [mergePlugin, buildIntrinsicsPlugin()] : [mergePlugin];
+  const externalsPlugin = buildExternalsPlugin({
+    internalSpecifiers,
+    perBundle: config.transitivePackages,
+    handleLevel: handleTransitivePackages,
+  });
+
+  const plugins: RolldownOptions["plugins"] = preservePaths
+    ? [mergePlugin, externalsPlugin, buildIntrinsicsPlugin()]
+    : [mergePlugin, externalsPlugin];
 
   const defaults: RolldownOptions = {
     input: mergedInputId,
-    external: (id) => {
-      // Relative / absolute / virtual ids are always internal.
-      if (id.startsWith(".") || id.startsWith("/") || id.startsWith("\0")) {
-        return false;
-      }
-      // The user's declared bundle entries are internal.
-      if (internalSpecifiers.has(id)) {
-        return false;
-      }
-      // Node built-ins are external — the host runtime provides them.
-      if (id.startsWith("node:")) {
-        return true;
-      }
-      // Anything else (npm transitive deps reachable from an entry):
-      // bundle inline. Resolving against the entry's own
-      // `node_modules` chain matters for packages with nested deps
-      // (e.g. jsdom ships its own `whatwg-mimetype@5` whose API
-      // differs from a top-level `whatwg-mimetype@3`). Letting these
-      // fall through to runtime `__require` would resolve against the
-      // bundle file's path, missing the nested copy.
-      return false;
-    },
     platform: "node",
     logLevel: "warn",
     plugins,
@@ -1501,11 +1625,16 @@ function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWit
       // Bundle definition.
       name: config.name,
       entries: sortedEntries,
-      subpaths: config.subpaths ?? true,
+      subpaths: config.subpaths ?? false,
       preservePaths: config.preservePaths !== false,
       cacheKey: config.cacheKey ?? null,
       configurer: config.rolldown ? config.rolldown.toString() : null,
       globalConfigurer: ctx.globalConfigure ? ctx.globalConfigure.toString() : null,
+      // transitivePackages affects what's bundled inline vs left external,
+      // so the resulting bundle output is different. Encode functions by
+      // their `.toString()` so semantically-distinct callbacks invalidate.
+      transitivePackages: encodeTransitivePackages(config.transitivePackages),
+      handleTransitivePackages: encodeTransitivePackages(ctx.handleTransitivePackages),
       // Consumer's project markers (root package.json + tsconfig +
       // handle-level extraConfigFiles). Hashed once at handle scope and
       // mixed in here so a tsconfig change invalidates every cache without
@@ -1527,6 +1656,23 @@ function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWit
  * keep their order, records get sorted-key encoding so JS object insertion
  * order doesn't affect the cache key.
  */
+/**
+ * Stable encoding for {@link TransitivePackagesOption} so a change invalidates
+ * the cache. Static strings encode as themselves; callbacks encode via
+ * `.toString()` (good enough to detect when the user changes the function
+ * source — won't catch closure-captured state, but the user can use
+ * `extraFingerprint` for that).
+ */
+function encodeTransitivePackages(value: TransitivePackagesOption | undefined): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value === "function") {
+    return `fn:${value.toString()}`;
+  }
+  return value;
+}
+
 function encodeExtraFingerprint(value: ExtraFingerprint | undefined): string | string[] | null {
   if (value === undefined) {
     return null;
@@ -1577,6 +1723,35 @@ function safeRealpath(p: string): string {
   } catch {
     return p;
   }
+}
+
+/**
+ * Path segment matcher for "this path lives inside a `node_modules` directory."
+ * Bound by separators on both sides so `mynode_modules/foo` doesn't match.
+ */
+const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
+
+function isUnderNodeModules(absPath: string): boolean {
+  return NODE_MODULES_SEGMENT_RE.test(absPath);
+}
+
+/**
+ * Decide whether a bundle's watcher should run. Explicit `cfg.watch` wins;
+ * when omitted, every entry's realpath is checked — if all entries live
+ * inside `node_modules`, default to `false` (vendor packages don't change
+ * during a session). If any entry is outside `node_modules` (a workspace
+ * package, a generated source dir), default to `true`.
+ */
+function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
+  if (cfg.watch !== undefined) {
+    return cfg.watch;
+  }
+  for (const entryPath of Object.values(cfg.entries)) {
+    if (!isUnderNodeModules(safeRealpath(entryPath))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Resolve a {@link FilesSupplier} to a concrete absolute-path array, realpath-normalized. */
@@ -1786,6 +1961,8 @@ interface ResolveWithCacheCtx {
   cacheDir: string;
   globalConfigure: RolldownConfigure | undefined;
   globalExtraFingerprint: ExtraFingerprint | undefined;
+  /** Handle-level transitive-packages default; per-bundle wins when set. */
+  handleTransitivePackages: TransitivePackagesOption | undefined;
   /** Per-bundle extraInputFiles, already resolved to absolute paths. */
   extraInputs: readonly string[];
   /** Handle-level project markers, already hashed and resolved. */
@@ -1839,7 +2016,10 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
       // Corrupt or unexpected payload shape: fall through and rebuild.
     }
 
-    const built = await buildBundle(config, ctx.globalConfigure);
+    const built = await buildBundle(config, {
+      globalConfigure: ctx.globalConfigure,
+      handleTransitivePackages: ctx.handleTransitivePackages,
+    });
 
     if (session.status !== "lockFailed") {
       try {

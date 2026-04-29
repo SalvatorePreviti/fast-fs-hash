@@ -63,6 +63,9 @@ describe("vite-plugin-precooked: multi-entry merge", () => {
                 "@precooked-fixtures/lib-base": baseEntry,
                 "@precooked-fixtures/lib-extended": extendedEntry,
               },
+              // The consumer imports `@precooked-fixtures/lib-base/mutable`
+              // (a subpath); opt in since the default is now off.
+              subpaths: true,
             },
           ],
         }),
