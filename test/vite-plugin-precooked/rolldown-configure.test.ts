@@ -27,6 +27,9 @@ describe("vite-plugin-precooked: rolldown configurer", () => {
             {
               name: "hello",
               entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+              // This test asserts on configurer side effects observed during a
+              // build; opt out of the cache so the build always runs.
+              cache: false,
               rolldown: (defaults) => ({
                 ...defaults,
                 plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), observerPlugin],
@@ -49,6 +52,7 @@ describe("vite-plugin-precooked: rolldown configurer", () => {
         {
           name: "hello",
           entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+          cache: false,
           rolldown: (defaults) => {
             order.push("per-bundle");
             return defaults;

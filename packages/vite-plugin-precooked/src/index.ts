@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { digestString, FileHashCache, findCommonRootPath } from "fast-fs-hash";
+import { digestString, FileHashCache, findCommonRootPath, hashToHex } from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
 import { VERSION as ROLLDOWN_VERSION, rolldown } from "rolldown";
 import { ResolverFactory } from "rolldown/experimental";
@@ -611,7 +611,12 @@ async function resolveWithCache(
   globalConfigure: RolldownConfigure | undefined,
   globalExtraFingerprint: ExtraFingerprint | undefined
 ): Promise<BuiltBundle> {
-  const cachePath = join(cacheDir, `${config.name}.fsh`);
+  const fingerprint = computeBundleFingerprint(config, globalConfigure, globalExtraFingerprint);
+  // Encode the fingerprint into the filename so distinct configurations
+  // (e.g. NODE_ENV=development vs production) coexist on disk instead of
+  // overwriting each other on every alternation. Cleanup is manual:
+  // `rm -rf <cacheDir>` clears all bundles.
+  const cachePath = join(cacheDir, `${config.name}.${hashToHex(fingerprint)}.fsh`);
   const inputFiles = collectInputFiles(config);
   // FileHashCache silently drops files outside `rootPath`. Pick the longest
   // common parent of the tracked files so every input is in scope.
@@ -621,7 +626,7 @@ async function resolveWithCache(
     cachePath,
     rootPath,
     version: CACHE_VERSION,
-    fingerprint: computeBundleFingerprint(config, globalConfigure, globalExtraFingerprint),
+    fingerprint,
     files: inputFiles,
   });
 

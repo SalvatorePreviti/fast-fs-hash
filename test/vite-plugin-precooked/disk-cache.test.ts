@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
@@ -63,9 +63,9 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(m1.result.greeting).toBe("hello from precooked");
     expect(counter.n).toBe(1);
 
-    // Cache file exists on disk.
-    const cachePath = path.join(cacheDir, "hello.fsh");
-    expect(() => statSync(cachePath)).not.toThrow();
+    // Cache file exists on disk: <bundleName>.<hex16>.fsh
+    const files = readdirSync(cacheDir);
+    expect(files.some((f) => /^hello\.[0-9a-f]{32}\.fsh$/.test(f))).toBe(true);
 
     // Second run: cache hit. New handle (so the in-process Promise dedup
     // doesn't apply) but same cacheDir → should load from disk, no build.
@@ -167,10 +167,17 @@ describe("vite-plugin-precooked: disk cache", () => {
       plugins: [precooked({ bundles: handle })],
     });
 
-    expect(() => statSync(path.join(cacheDir, "no-cache.fsh"))).toThrowError(/ENOENT/);
+    // No cache files for this bundle should exist.
+    let dirContents: string[] = [];
+    try {
+      dirContents = readdirSync(cacheDir);
+    } catch {
+      // cacheDir may not exist if cache was disabled before any write.
+    }
+    expect(dirContents.some((f) => f.startsWith("no-cache."))).toBe(false);
   });
 
-  test("changing NODE_ENV invalidates the cache", async () => {
+  test("changing NODE_ENV produces a second cache file; alternating envs both stay warm", async () => {
     let n = 0;
     const buildCounter = {
       name: "counter",
@@ -201,7 +208,7 @@ describe("vite-plugin-precooked: disk cache", () => {
         configFile: false,
         plugins: [precooked({ bundles: makeHandle() })],
       });
-      expect(n).toBe(1); // first run, cache miss
+      expect(n).toBe(1); // first run in dev, cache miss
 
       n = 0;
       await runnerImport(consumerEntry, {
@@ -216,7 +223,20 @@ describe("vite-plugin-precooked: disk cache", () => {
         configFile: false,
         plugins: [precooked({ bundles: makeHandle() })],
       });
-      expect(n).toBe(1); // NODE_ENV changed, fingerprint differs, cache miss
+      expect(n).toBe(1); // NODE_ENV changed, different fingerprint → different file → cache miss
+
+      // Two cache files coexist: dev and prod, on disk side by side.
+      const envFiles = readdirSync(cacheDir).filter((f) => f.startsWith("envtest."));
+      expect(envFiles.length).toBe(2);
+
+      // Switching back to dev hits the original cache entry — not a fresh build.
+      process.env.NODE_ENV = "development";
+      n = 0;
+      await runnerImport(consumerEntry, {
+        configFile: false,
+        plugins: [precooked({ bundles: makeHandle() })],
+      });
+      expect(n).toBe(0);
     } finally {
       if (original === undefined) {
         delete process.env.NODE_ENV;
