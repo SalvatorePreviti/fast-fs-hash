@@ -1594,6 +1594,16 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
       format: "esm",
       // Map travels separately through the load hook + cache; not embedded.
       sourcemap: true,
+      // Drop `sourcesContent` from the map. Vitest base64-inlines the
+      // load-hook map into the code that travels through the
+      // parent→worker IPC pipe to every isolated worker; for a
+      // jsdom-class bundle, sourcesContent is ~70% of the map's bytes.
+      // Position remap (file:line:col in stack frames) only needs
+      // `mappings`, and vitest's code-frame display reads source
+      // content from disk via `readFileSync(frame.file)` rather than
+      // from the map — the original files live in `node_modules` and
+      // aren't going anywhere.
+      sourcemapExcludeSources: true,
       // ESM live bindings across chunks are unnecessary — we emit one
       // merged chunk per bundle. Disabling lets rolldown emit more
       // compact re-export forms.

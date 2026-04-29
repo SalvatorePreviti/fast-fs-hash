@@ -40,7 +40,15 @@ describe("vite-plugin-precooked: source map", () => {
     expect(matchesEntry).toBe(true);
   });
 
-  test("source map preserves the source content for offline stack-trace mapping", async () => {
+  test("merged map drops `sourcesContent` to keep the IPC payload small", async () => {
+    // Vitest base64-inlines the load-hook map into the code that
+    // travels through the parent→worker IPC pipe to every isolated
+    // worker. For a jsdom-class bundle, sourcesContent is ~70% of the
+    // map's bytes — stripping it cuts roughly that fraction off the
+    // per-worker payload. Position remap (file:line:col in stack
+    // frames) only needs `mappings`, not `sourcesContent`. The cost
+    // is that error code-frame snippets won't be inlined; the
+    // original source files remain on disk in `node_modules`.
     await using handle = definePrecookedBundles([
       {
         name: "sm-content",
@@ -51,14 +59,10 @@ describe("vite-plugin-precooked: source map", () => {
     const built = await handle.resolve("sm-content");
     const map = JSON.parse(built.mergedMap as string) as SourceMapV3;
 
-    expect(Array.isArray(map.sourcesContent)).toBe(true);
-    const sources = map.sources as readonly string[];
-    const sourcesContent = map.sourcesContent as readonly (string | null)[];
-    const idx = sources.findIndex((s) => s.endsWith("index.mjs"));
-    expect(idx).toBeGreaterThanOrEqual(0);
-    const content = sourcesContent[idx];
-    expect(typeof content).toBe("string");
-    // The throw is the discriminating fragment of the original source.
-    expect((content as string).includes('throw new Error("boom from throwing-pkg")')).toBe(true);
+    expect(map.sourcesContent).toBeUndefined();
+    // Sanity: mappings is the field that drives the position remap;
+    // it's still present and non-empty.
+    expect(typeof map.mappings).toBe("string");
+    expect((map.mappings as string).length).toBeGreaterThan(0);
   });
 });
