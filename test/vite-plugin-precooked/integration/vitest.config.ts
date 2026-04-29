@@ -15,7 +15,9 @@ import path from "node:path";
 import { defineConfig } from "vitest/config";
 import { precooked } from "../../../packages/vite-plugin-precooked/src/index";
 
-const fixtureEntry = path.resolve(import.meta.dirname, "../fixtures/throwing-pkg/index.mjs");
+const fixturesDir = path.resolve(import.meta.dirname, "../fixtures");
+const mjsFixtureEntry = path.join(fixturesDir, "throwing-pkg/index.mjs");
+const tsFixtureEntry = path.join(fixturesDir, "ts-throwing-pkg/index.ts");
 
 export default defineConfig({
   root: import.meta.dirname,
@@ -24,7 +26,13 @@ export default defineConfig({
       bundles: [
         {
           name: "throws",
-          entries: { "@precooked-fixtures/throwing-pkg": fixtureEntry },
+          entries: { "@precooked-fixtures/throwing-pkg": mjsFixtureEntry },
+          cache: false,
+          watch: false,
+        },
+        {
+          name: "ts-throws",
+          entries: { "@precooked-fixtures/ts-throwing-pkg": tsFixtureEntry },
           cache: false,
           watch: false,
         },

@@ -53,7 +53,7 @@ export interface VitePluginPrecooked {
  * Bumped when the on-disk cache format changes. Forces all caches to
  * regenerate when this differs.
  */
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 7;
 
 /**
  * Customize the rolldown configuration for one bundle.
@@ -1557,12 +1557,18 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
       // merged chunk per bundle. Disabling lets rolldown emit more
       // compact re-export forms.
       externalLiveBindings: false,
-      // Full minify: DCE + simplifications + identifier mangle +
-      // whitespace removal. Smaller bundle bytes = less disk/network
-      // and faster module evaluation per worker. Override via the
-      // `rolldown` configurer to disable: `(d) => ({ ...d,
-      // output: { ...d.output, minify: false } })`.
-      minify: true,
+      // Full minify (DCE + simplifications + mangle + whitespace
+      // removal) with **function and class names preserved**. The
+      // mangler still shortens locals (huge size win on jsdom-class
+      // bundles), but `error.stack` keeps showing the original
+      // function/class names — debugging a thrown error doesn't
+      // require source maps just to read the frame name. Override
+      // via the `rolldown` configurer to disable or tighten further.
+      minify: {
+        compress: { keepNames: { function: true, class: true } },
+        mangle: { keepNames: { function: true, class: true } },
+        codegen: { removeWhitespace: true },
+      },
     },
   };
   if (preservePaths) {
