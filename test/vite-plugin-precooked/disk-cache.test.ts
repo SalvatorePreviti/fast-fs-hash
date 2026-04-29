@@ -65,7 +65,7 @@ describe("vite-plugin-precooked: disk cache", () => {
 
     // Cache file exists on disk: <bundleName>.<hex16>.fsh
     const files = readdirSync(cacheDir);
-    expect(files.some((f) => /^hello\.[0-9a-f]{32}\.fsh$/.test(f))).toBe(true);
+    expect(files.some((f) => /^hello\.[0-9a-f]{10}\.fsh$/.test(f))).toBe(true);
 
     // Second run: cache hit. New handle (so the in-process Promise dedup
     // doesn't apply) but same cacheDir → should load from disk, no build.

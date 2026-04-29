@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { digestString, FileHashCache, findCommonRootPath, hashToHex } from "fast-fs-hash";
+import { digestString, FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
 import { VERSION as ROLLDOWN_VERSION, rolldown } from "rolldown";
 import { ResolverFactory } from "rolldown/experimental";
@@ -57,26 +57,26 @@ export interface PrecookedBundleConfig {
   /**
    * Subpath resolution. See {@link SubpathsOption}. Default `true`.
    */
-  subpaths?: SubpathsOption;
+  subpaths?: SubpathsOption | undefined;
   /**
    * Customize the rolldown options used to build this bundle.
    * Composes after the handle-level `rolldown` (if any).
    */
-  rolldown?: RolldownConfigure;
+  rolldown?: RolldownConfigure | undefined;
   /**
    * Disable disk caching for this bundle. Default `true` (cache enabled).
    * The cache is keyed by hashes of entry source files plus the package.json
    * of each entry's owning package; if those don't change, the bundle is
    * loaded from disk instead of rebuilt.
    */
-  cache?: boolean;
+  cache?: boolean | undefined;
   /**
    * Optional opaque salt mixed into the cache key. Use when a custom rolldown
    * configurer changes behavior in a way that depends on values the plugin
    * cannot see (e.g. environment variables). Different salts → different
    * cache entries.
    */
-  cacheKey?: string;
+  cacheKey?: string | undefined;
   /**
    * Override the cache filename for this bundle. By default the cache
    * filename includes a fingerprint hex suffix, so distinct configurations
@@ -91,12 +91,12 @@ export interface PrecookedBundleConfig {
    * artifact upload, predictable rsync targets) and accept that
    * switching configurations will overwrite each other.
    */
-  cacheFile?: string;
+  cacheFile?: string | undefined;
   /**
    * Extra values mixed into this bundle's fingerprint. See {@link ExtraFingerprint}.
    * Composes with the handle-level `extraFingerprint` (handle first, then per-bundle).
    */
-  extraFingerprint?: ExtraFingerprint;
+  extraFingerprint?: ExtraFingerprint | undefined;
 }
 
 export interface DefinePrecookedBundlesOptions {
@@ -104,18 +104,18 @@ export interface DefinePrecookedBundlesOptions {
    * Customize the rolldown options for every bundle in this handle.
    * Applied before each bundle's own `rolldown` configurer.
    */
-  rolldown?: RolldownConfigure;
+  rolldown?: RolldownConfigure | undefined;
   /**
    * Directory where cached bundle files are written. Default
    * `node_modules/.vite/precooked/` relative to the current working
    * directory at handle construction.
    */
-  cacheDir?: string;
+  cacheDir?: string | undefined;
   /**
    * Extra values mixed into every bundle's fingerprint. See {@link ExtraFingerprint}.
    * Applied before the per-bundle `extraFingerprint`.
    */
-  extraFingerprint?: ExtraFingerprint;
+  extraFingerprint?: ExtraFingerprint | undefined;
 }
 
 interface BuiltBundle {
@@ -632,7 +632,13 @@ async function resolveWithCache(
   // disk instead of overwriting each other on every alternation.
   // Opt-in: `cacheFile` pins a fixed filename — single stable cache file
   // that overwrites itself on fingerprint change. Useful for CI artifacts.
-  const filename = config.cacheFile ?? `${config.name}.${hashToHex(fingerprint)}.fsh`;
+  // Use the first 5 bytes (10 hex chars) of the 128-bit fingerprint for the
+  // filename suffix. 40-bit collision threshold is ~1M fingerprints — far
+  // beyond what any project accumulates. Shorter filenames are easier to
+  // grep and recognize in error messages.
+  const filename =
+    config.cacheFile ??
+    `${config.name}.${Buffer.from(fingerprint.buffer, fingerprint.byteOffset, 5).toString("hex")}.fsh`;
   const cachePath = join(cacheDir, filename);
   const inputFiles = collectInputFiles(config);
   // FileHashCache silently drops files outside `rootPath`. Pick the longest
