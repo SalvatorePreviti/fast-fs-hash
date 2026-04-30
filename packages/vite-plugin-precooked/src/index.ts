@@ -1,41 +1,21 @@
 /// <reference types="node" />
-import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, extname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-// Non-built-in **node_modules** deps are loaded lazily so cold plugin
-// import doesn't pay for native addons users may never touch:
-//   - `rolldown` (~23 ms native addon)            → first `buildBundle`.
-//   - `fast-fs-hash` (~5 ms native addon)         → cache / fingerprint
-//     / project-markers / watcher-root paths.
-//   - `rolldown/experimental` (ResolverFactory)   → only when a bundle
-//     uses `subpaths: true`.
-//   - `@parcel/watcher` (~3 ms native addon)      → first watcher start.
-// Each loader is a memoized `??=` promise — concurrent calls share one
-// `import(...)` (stampede-safe by construction). Types come in eagerly
-// via type-only imports (erased at runtime).
-//
-// `./intrinsics.ts` is a local sibling — eager import is fine; it's
-// inlined when this package gets bundled to dist.
 import type ParcelWatcherNs from "@parcel/watcher";
-import type * as FastFsHashNs from "fast-fs-hash";
 import type { RolldownOptions } from "rolldown";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 import { buildIntrinsicsBanner, buildIntrinsicsRuntime, INTRINSICS_DEFINE } from "./intrinsics.ts";
-
-let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
-function loadRolldown(): Promise<typeof import("rolldown")> {
-  return (_rolldownPromise ??= import("rolldown"));
-}
-
-let _fastFsHashPromise: Promise<typeof FastFsHashNs> | undefined;
-function loadFastFsHash(): Promise<typeof FastFsHashNs> {
-  return (_fastFsHashPromise ??= import("fast-fs-hash"));
-}
-
-let _experimentalPromise: Promise<typeof RolldownExperimentalNs> | undefined;
-function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs> {
-  return (_experimentalPromise ??= import("rolldown/experimental"));
-}
+import { loadFastFsHash, loadParcelWatcher, loadRolldown, loadRolldownExperimental } from "./lazy-loaders.ts";
+import { readNearestPackageJson } from "./package-json.ts";
+import {
+  escapeRegex,
+  INTRINSICS_FILE_RE,
+  isCjsSource,
+  isJsonExtension,
+  isUnderNodeModules,
+  realpathishDir,
+  safeRealpath,
+} from "./path-utils.ts";
 
 /**
  * Shape returned by {@link precooked}. Declared structurally so consumers
@@ -509,51 +489,6 @@ const PRECOOK_INFIX = "precook";
  */
 const PRECOOK_BUNDLE_FILE_RE_TAIL = `\\.[0-9a-f]{10}\\.${PRECOOK_INFIX}\\.mjs$`;
 
-/** Files the intrinsics rewriter applies to. */
-const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
-/**
- * Rolldown's plugin API doesn't surface `default` (or named keys) for JSON
- * entries via `info.exports`, but rolldown's built-in JSON loader still
- * synthesizes both at codegen time. Use the extension as the signal.
- */
-function isJsonExtension(entryPath: string): boolean {
-  return extname(entryPath).toLowerCase() === ".json";
-}
-
-/**
- * Lazy-loader for `@parcel/watcher`. The native addon is non-trivial to
- * load (binding load + native handle setup), so we defer it until the
- * first watcher actually starts. Plugins with no watch consumers — or
- * `watch: false` on every bundle — never pay this cost.
- */
-let parcelWatcherPromise: Promise<typeof ParcelWatcherNs> | undefined;
-function getParcelWatcher(): Promise<typeof ParcelWatcherNs> {
-  if (!parcelWatcherPromise) {
-    parcelWatcherPromise = import("@parcel/watcher").then((m) => (m.default ?? m) as typeof ParcelWatcherNs);
-  }
-  return parcelWatcherPromise;
-}
-/** Extensions that are unambiguously CJS regardless of package.json `type`. */
-const CJS_EXTENSIONS = new Set([".cjs", ".cts"]);
-/** Extensions that are unambiguously ESM. */
-const ESM_EXTENSIONS = new Set([".mjs", ".mts", ".tsx", ".jsx"]);
-
-/**
- * Determine whether `entryPoint` should be treated as CJS for intrinsics
- * banner generation. Extension wins; otherwise fall back to package
- * `type` field. ("commonjs" / undefined → CJS, "module" → ESM).
- */
-function isCjsSource(entryPoint: string, packageType: string | undefined): boolean {
-  const ext = extname(entryPoint).toLowerCase();
-  if (CJS_EXTENSIONS.has(ext)) {
-    return true;
-  }
-  if (ESM_EXTENSIONS.has(ext)) {
-    return false;
-  }
-  return packageType !== "module";
-}
-
 /**
  * Declare a stable set of precooked bundles. Returns a handle that can
  * be passed to one or more {@link precooked} plugin instances.
@@ -814,7 +749,7 @@ export function definePrecookedBundles(
     };
 
     try {
-      const watcher = await getParcelWatcher();
+      const watcher = await loadParcelWatcher();
       if (disposed || st.subscriptions.length > 0 || st.listeners.size === 0) {
         // Race: state changed while we were dynamic-importing. Bail out before
         // creating native subscriptions we'd just have to tear down.
@@ -1272,46 +1207,6 @@ async function expandSubpaths(
 
   await Promise.all(tasks);
   return { ...config, entries: expanded };
-}
-
-interface NearestPackageJson {
-  dir: string;
-  json: { exports?: unknown; main?: unknown; type?: unknown; name?: unknown };
-}
-
-// Process-wide memo for nearest-`package.json` lookups. Within a single
-// build pass three call sites consult the same start file (subpaths
-// expansion, the merge plugin's load handler, and the cache's input
-// file collection); without memoization that's 3× the disk reads + JSON
-// parses. Keyed by absolute start path; we never invalidate (consumers
-// rarely mutate vendor `package.json` mid-session, and the file's
-// content drives the bundle fingerprint, so a stale read would also
-// match an unchanged bundle).
-const _pkgJsonCache = new Map<string, NearestPackageJson | undefined>();
-
-function readNearestPackageJson(startFile: string): NearestPackageJson | undefined {
-  const cached = _pkgJsonCache.get(startFile);
-  if (cached !== undefined || _pkgJsonCache.has(startFile)) {
-    return cached;
-  }
-  let dir = dirname(startFile);
-  for (;;) {
-    try {
-      const pkgPath = `${dir}/package.json`;
-      const raw = readFileSync(pkgPath, "utf8");
-      const result: NearestPackageJson = { dir, json: JSON.parse(raw) };
-      _pkgJsonCache.set(startFile, result);
-      return result;
-    } catch {
-      // not here, walk up
-    }
-    const parent = dirname(dir);
-    if (parent === dir) {
-      _pkgJsonCache.set(startFile, undefined);
-      return undefined;
-    }
-    dir = parent;
-  }
 }
 
 type RolldownPluginEndCtx = {
@@ -1814,35 +1709,6 @@ function backfillSubpathInfo(
   }
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Like `fs.realpathSync(dir)`, but falls back to walking up to the
- * closest existing ancestor when `dir` itself doesn't exist yet. Used
- * for the cacheDir on a cold first run — the directory is about to be
- * created and we need its canonical path NOW (for the externalize
- * regex) before any disk write happens. Resolves the existing portion,
- * then re-appends the missing tail.
- */
-function realpathishDir(dir: string): string {
-  let current = dir;
-  const tail: string[] = [];
-  while (true) {
-    try {
-      return tail.length === 0 ? realpathSync(current) : join(realpathSync(current), ...tail.reverse());
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) {
-        return dir;
-      }
-      tail.push(current.slice(parent.length + 1));
-      current = parent;
-    }
-  }
-}
-
 /**
  * Shape of the small JSON metadata blob stored in the `.fsh` cache.
  *
@@ -2002,30 +1868,6 @@ function encodeExtraFingerprint(value: ExtraFingerprint | undefined): string | s
  * (handle-level) and `extraInputFiles` (per-bundle).
  */
 type FilesSupplier = readonly string[] | (() => readonly string[] | Promise<readonly string[]>);
-
-/**
- * Realpath a path if it exists; otherwise return the resolved-but-not-realpath'd
- * form. Needed because user-supplied paths can pass through symlinks (notably
- * `/var → /private/var` on macOS) that the project-root walker realpaths,
- * causing identical files to compare unequal across the two sources.
- */
-function safeRealpath(p: string): string {
-  try {
-    return realpathSync.native(p);
-  } catch {
-    return p;
-  }
-}
-
-/**
- * Path segment matcher for "this path lives inside a `node_modules` directory."
- * Bound by separators on both sides so `mynode_modules/foo` doesn't match.
- */
-const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
-
-function isUnderNodeModules(absPath: string): boolean {
-  return NODE_MODULES_SEGMENT_RE.test(absPath);
-}
 
 /**
  * Decide whether a bundle's watcher should run. Explicit `cfg.watch` wins;
