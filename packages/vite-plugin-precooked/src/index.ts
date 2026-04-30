@@ -46,6 +46,7 @@ function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs> {
 export interface VitePluginPrecooked {
   name: string;
   enforce?: "pre" | "post" | undefined;
+  config?: (userConfig: Record<string, unknown>) => Record<string, unknown> | undefined;
   configResolved?: () => void | Promise<void>;
   resolveId?: {
     filter?: { id?: RegExp | undefined } | undefined;
@@ -451,6 +452,15 @@ export interface PrecookedBundlesHandle {
    * Used to build the resolveId regex filter at plugin construction.
    */
   readonly _declaredKeys: readonly string[];
+  /**
+   * @internal Resolved cache directory where bundle artifacts (.mjs + .map)
+   * and the .fsh fingerprint files live. Used by the plugin's `config`
+   * hook to push a `server.deps.external` regex matching paths in this
+   * directory, so the bundle files get externalized (workers `import()`
+   * them natively) regardless of whether the directory is inside
+   * `node_modules/` or somewhere else.
+   */
+  readonly _cacheDir: string;
 }
 
 export interface PrecookedOptions {
@@ -466,6 +476,29 @@ export interface PrecookedOptions {
 }
 
 const VIRTUAL_PREFIX = "virtual:precook:";
+
+/**
+ * Distinctive infix sitting before the extension on every artifact:
+ *   `<bundle>.<fp10>.precook.mjs`
+ *   `<bundle>.<fp10>.precook.mjs.map`
+ *   `<bundle>.<fp10>.precook`         (the FileHashCache lock + metadata file)
+ *
+ * Two payoffs:
+ *   1. The plugin's `config` hook pushes a tight `server.deps.external`
+ *      regex matching only `.precook.mjs` in cacheDir — won't snag
+ *      unrelated `.mjs` files a user might also keep there.
+ *   2. Artifacts are trivially `grep`-able and recognizable in stack
+ *      traces / disk listings.
+ */
+const PRECOOK_INFIX = "precook";
+
+/**
+ * Regex tail matching just the bundle artifact filename component
+ * (the .mjs file, not the .map or the cache descriptor). The plugin's
+ * `config` hook combines this with the realpath'd cacheDir prefix into
+ * the final `server.deps.external` regex.
+ */
+const PRECOOK_BUNDLE_FILE_RE_TAIL = `\\.[0-9a-f]{10}\\.${PRECOOK_INFIX}\\.mjs$`;
 
 /** Files the intrinsics rewriter applies to. */
 const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
@@ -812,6 +845,7 @@ export function definePrecookedBundles(
     bundles,
     _names: bundles.map((b) => b.name),
     _declaredKeys: declaredKeys,
+    _cacheDir: cacheDir,
 
     invalidate(name?: string): void {
       if (disposed) {
@@ -929,9 +963,42 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // and called from closeBundle to release watcher state cleanly.
   const unsubscribers: Array<() => void> = [];
 
+  // Push a regex matching our bundle artifacts into vitest's
+  // `test.server.deps.external` list so workers `import()` them
+  // natively (skipping vite's SSR transform pipeline) regardless of
+  // where the cacheDir lives. Without this, vitest's default rules
+  // only externalize `.mjs` files under `node_modules/` — fine for the
+  // default cacheDir (`node_modules/.vite/precooked/`) but breaks for
+  // users who point `cacheDir` somewhere else.
+  //
+  // The regex is anchored on the realpath'd cacheDir (handles macOS's
+  // `/tmp` → `/private/tmp` symlink and similar) and matches just the
+  // `.precook.mjs` filename shape — won't accidentally externalize
+  // unrelated `.mjs` files the user might keep in the same dir.
+  //
+  // realpath fails if cacheDir doesn't exist yet (cold first run on a
+  // fresh project). Walk up to the closest existing parent and resolve
+  // that, then re-append the missing tail — gives us the canonical
+  // path the OS will report once the dir is created.
+  const externalRe = new RegExp(
+    `^${escapeRegex(realpathishDir(handle._cacheDir))}[\\\\/][^\\\\/]+${PRECOOK_BUNDLE_FILE_RE_TAIL}`
+  );
+
   return {
     name: "vite-plugin-precooked",
     enforce: "pre",
+
+    config(): Record<string, unknown> {
+      return {
+        test: {
+          server: {
+            deps: {
+              external: [externalRe],
+            },
+          },
+        },
+      };
+    },
 
     async configResolved() {
       for (const name of handle._names) {
@@ -1719,6 +1786,31 @@ function escapeRegex(s: string): string {
 }
 
 /**
+ * Like `fs.realpathSync(dir)`, but falls back to walking up to the
+ * closest existing ancestor when `dir` itself doesn't exist yet. Used
+ * for the cacheDir on a cold first run — the directory is about to be
+ * created and we need its canonical path NOW (for the externalize
+ * regex) before any disk write happens. Resolves the existing portion,
+ * then re-appends the missing tail.
+ */
+function realpathishDir(dir: string): string {
+  let current = dir;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      return tail.length === 0 ? realpathSync(current) : join(realpathSync(current), ...tail.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return dir;
+      }
+      tail.push(current.slice(parent.length + 1));
+      current = parent;
+    }
+  }
+}
+
+/**
  * Shape of the small JSON metadata blob stored in the `.fsh` cache.
  *
  * The bundle's code + source map live on disk as the `<bundle>.<fp>.mjs`
@@ -2136,13 +2228,24 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
   // beyond what any project accumulates. Shorter filenames are easier to
   // grep and recognize in error messages.
   const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, 5).toString("hex");
+  // Naming:
+  //   `<bundle>.<fp10>.fsh`            — FileHashCache lock + metadata.
+  //   `<bundle>.<fp10>.precook.mjs`    — bundle artifact (workers import it).
+  //   `<bundle>.<fp10>.precook.mjs.map` — sibling source map.
+  //
+  // The `.precook.` infix on the artifact lets the plugin's `config`
+  // hook push a tight `server.deps.external` regex matching just OUR
+  // bundles in cacheDir — not unrelated `.mjs` files a user might keep
+  // in the same dir. The .fsh keeps the bare extension since fast-fs-hash
+  // and related tooling key off `.fsh`.
   const filename = config.cacheFile ?? `${config.name}.${fpHex}.fsh`;
   const cachePath = join(ctx.cacheDir, filename);
   // Bundle artifact path. Workers `import()` this directly — vitest's
-  // `_shouldExternalize` matches `node_modules/.../*.mjs` and skips the
-  // SSR transform pipeline. The fingerprint suffix means concurrent
-  // processes with different configs don't stomp each other.
-  const bundleFile = join(ctx.cacheDir, `${config.name}.${fpHex}.mjs`);
+  // `_shouldExternalize` matches it via the `server.deps.external`
+  // regex our plugin pushes in its `config` hook
+  // (see PRECOOK_BUNDLE_FILE_RE_TAIL). The fingerprint suffix means
+  // concurrent processes with different configs don't stomp each other.
+  const bundleFile = join(ctx.cacheDir, `${config.name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
   // Per-bundle inputs include the entry files, their owning package.json,
   // the user's bundle-scoped extraInputFiles, AND our own bundle artifact
   // + sibling map. Adding the artifact files makes fast-fs-hash do double
