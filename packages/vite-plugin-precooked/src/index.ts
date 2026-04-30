@@ -572,7 +572,8 @@ export function definePrecookedBundles(
     throw new Error("definePrecookedBundles: must declare at least one bundle");
   }
   const seen = new Set<string>();
-  for (const b of bundles) {
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    const b = bundles[i] as PrecookedBundleConfig;
     if (seen.has(b.name)) {
       throw new Error(`definePrecookedBundles: duplicate bundle name "${b.name}"`);
     }
@@ -956,6 +957,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // Per-plugin-instance resolution state. Built during configResolved
   // by awaiting the handle's bundles. The handle dedupes the actual builds.
   const resolutionByName = new Map<string, BuiltBundle>();
+  const specifierToBundle = new Map<string, string>();
 
   // Loose filter: matches any specifier whose head segment matches a
   // declared key, plus our own proxy virtual ids. Skips the universe
@@ -1012,25 +1014,20 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       for (const name of handle._names) {
         const built = await handle.resolve(name);
         resolutionByName.set(name, built);
+        for (const specifier of built.subpaths.keys()) {
+          specifierToBundle.set(specifier, name);
+        }
       }
     },
 
     resolveId: {
       filter: { id: resolveIdFilter },
       handler(source) {
-        // 1. Per-subpath proxy virtual ids resolve to themselves so we
-        //    own the load step. (The proxy is a tiny re-export shim
-        //    that imports from the on-disk bundle file by abs path.)
         if (source.startsWith(VIRTUAL_PREFIX)) {
           return source;
         }
-        // 2. Declared specifiers route to the per-specifier proxy.
-        for (const [bundleName, built] of resolutionByName) {
-          if (built.subpaths.has(source)) {
-            return proxyVirtualId(bundleName, source);
-          }
-        }
-        return null;
+        const bundleName = specifierToBundle.get(source);
+        return bundleName === undefined ? null : proxyVirtualId(bundleName, source);
       },
     },
 
@@ -1171,12 +1168,16 @@ function namedSlot(entryIndex: number, name: string, fallbackCounter: number): s
  */
 function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
   const target = JSON.stringify(bundleFile);
+  const exports = sub.exports;
+  const len = exports.length;
   const lines: string[] = [];
-  if (sub.exports.length > 0) {
-    const renames = sub.exports
-      .map((e) => `${e.slot} as ${isIdentifier(e.name) ? e.name : JSON.stringify(e.name)}`)
-      .join(", ");
-    lines.push(`export { ${renames} } from ${target};`);
+  if (len > 0) {
+    const pieces: string[] = new Array(len);
+    for (let i = 0; i < len; ++i) {
+      const e = exports[i] as SubpathExport;
+      pieces[i] = `${e.slot} as ${isIdentifier(e.name) ? e.name : JSON.stringify(e.name)}`;
+    }
+    lines.push(`export { ${pieces.join(", ")} } from ${target};`);
   }
   if (sub.hasDefault) {
     lines.push(`export { ${defaultSlot(sub.entryIndex)} as default } from ${target};`);
@@ -1233,15 +1234,21 @@ async function expandSubpaths(
   const expanded: Record<string, string> = { ...config.entries };
   const tasks: Array<Promise<void>> = [];
 
-  for (const [specifier, entryPath] of Object.entries(config.entries)) {
+  const entries = config.entries;
+  const specifiers = Object.keys(entries);
+  for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
+    const specifier = specifiers[i] as string;
+    const entryPath = entries[specifier] as string;
     const pkg = readNearestPackageJson(entryPath);
     if (!pkg || typeof pkg.json.exports !== "object" || pkg.json.exports === null) {
       continue;
     }
     const exportsField = pkg.json.exports as Record<string, unknown>;
-
-    for (const exportKey of Object.keys(exportsField)) {
-      if (exportKey === "." || !exportKey.startsWith("./")) {
+    const exportKeys = Object.keys(exportsField);
+    for (let j = 0, kLen = exportKeys.length; j < kLen; ++j) {
+      const exportKey = exportKeys[j] as string;
+      if (exportKey === "." || exportKey.charCodeAt(0) !== 46 || exportKey.charCodeAt(1) !== 47) {
+        // Not "./..."  (46 = '.', 47 = '/').
         continue;
       }
       const subpathSuffix = exportKey.slice(2);
@@ -1318,16 +1325,96 @@ type RolldownPluginEndCtx = {
  * {@link namedSlot} for the encoding.
  */
 function buildEntryExports(entryIndex: number, names: readonly string[]): SubpathExport[] {
-  const result: SubpathExport[] = [];
+  const len = names.length;
+  const result: SubpathExport[] = new Array(len);
   let nonIdentifierCounter = 0;
-  for (const name of names) {
+  for (let i = 0; i < len; ++i) {
+    const name = names[i] as string;
     const slot = namedSlot(entryIndex, name, nonIdentifierCounter);
     if (!isIdentifier(name)) {
       nonIdentifierCounter += 1;
     }
-    result.push({ name, slot });
+    result[i] = { name, slot };
   }
   return result;
+}
+
+/**
+ * One entry's export shape. CJS sources (rolldown synthesizes `default`
+ * plus `module.exports.x` named keys) and JSON sources both report
+ * `info.exports = []` through the public hook API — empty CJS-like /
+ * JSON entries get treated as having both `default` and a wildcard so
+ * `import { x } from "pkg/sub"` resolves through the `export * from
+ * <entry>` line at evaluation time.
+ */
+interface ClassifiedEntry {
+  hasDefault: boolean;
+  wildcards: boolean;
+  exports: SubpathExport[];
+}
+
+function classifyEntryExports(entryPath: string, all: readonly string[], entryIndex: number): ClassifiedEntry {
+  const allLen = all.length;
+  const isEmpty = allLen === 0;
+  const pkg = readNearestPackageJson(entryPath);
+  const cjsLike =
+    isEmpty && (isCjsSource(entryPath, pkg?.json.type as string | undefined) || isJsonExtension(entryPath));
+  let hasDefault = false;
+  let hasWildcard = false;
+  const named: string[] = [];
+  for (let i = 0; i < allLen; ++i) {
+    const n = all[i] as string;
+    if (n === "default") {
+      hasDefault = true;
+    } else if (n === "*") {
+      hasWildcard = true;
+    } else {
+      named.push(n);
+    }
+  }
+  return {
+    hasDefault: hasDefault || cjsLike,
+    wildcards: hasWildcard || isEmpty,
+    exports: buildEntryExports(entryIndex, named),
+  };
+}
+
+/**
+ * Emit the merged module's source: for each unique entry path, lift
+ * its named exports into renamed slots, lift its default into a slot,
+ * and forward any `export *` declarations verbatim. `export { x as y }
+ * from "..."` preserves ESM live bindings end-to-end.
+ */
+function emitMergedSource(
+  uniqueEntryPaths: readonly string[],
+  classified: ReadonlyMap<string, ClassifiedEntry>
+): string {
+  const lines: string[] = [];
+  for (let i = 0, ePathsLen = uniqueEntryPaths.length; i < ePathsLen; ++i) {
+    const entryPath = uniqueEntryPaths[i] as string;
+    const c = classified.get(entryPath);
+    if (!c) {
+      continue;
+    }
+    const target = JSON.stringify(entryPath);
+    const named = c.exports;
+    const nLen = named.length;
+    if (nLen > 0) {
+      const pieces: string[] = new Array(nLen);
+      for (let k = 0; k < nLen; ++k) {
+        const e = named[k] as SubpathExport;
+        pieces[k] = `${isIdentifier(e.name) ? e.name : JSON.stringify(e.name)} as ${e.slot}`;
+      }
+      lines.push(`export { ${pieces.join(", ")} } from ${target};`);
+    }
+    if (c.hasDefault) {
+      lines.push(`export { default as ${defaultSlot(i)} } from ${target};`);
+    }
+    if (c.wildcards) {
+      lines.push(`export * from ${target};`);
+    }
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -1346,87 +1433,46 @@ function buildMergePlugin(opts: {
   const { config, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
   // Populated during the merge load (when `this.load` is available) and
-  // read again during buildEnd to populate `subpathInfo`.
-  const entryHasDefault = new Map<string, boolean>();
-  const entryExports = new Map<string, SubpathExport[]>();
-  const entryWildcards = new Map<string, boolean>();
+  // re-read during buildEnd to populate `subpathInfo`.
+  const classified = new Map<string, ClassifiedEntry>();
   return {
     name: "vite-plugin-precooked:merge",
     resolveId: { filter, handler: (s: string) => s },
     load: {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
-        // Force-load each entry through rolldown's pipeline so we can read
-        // its export list authoritatively. `info.exports` includes
-        // "default" exactly when the entry has one (after rolldown's
-        // CJS-to-ESM conversion). The merge module's load runs before
-        // buildEnd, so we have to know `default` presence and the named
-        // export list up front to emit the renamed-slot re-exports.
+        // Force-load each entry through rolldown's pipeline so we can
+        // read its export list authoritatively. The merge module's load
+        // runs before buildEnd, so we need `default` presence and the
+        // named-export list up front to emit the renamed-slot re-exports.
         //
         // Rolldown exposes `export * from "..."` as one literal `"*"` per
         // declaration in `info.exports` — it doesn't resolve the wildcard
-        // chain through the public hook API. We can't rename what we can't
-        // name, so for entries with wildcards we fall back to forwarding
-        // them verbatim through the merged module (and proxy below).
+        // chain through the public hook API. For entries with wildcards
+        // we forward them verbatim through the merged module.
         await Promise.all(
           uniqueEntryPaths.map(async (entryPath, i) => {
             const info = await this.load({ id: entryPath });
-            const all = info?.exports ?? [];
-            // Rolldown's plugin API doesn't surface synthesized exports for
-            // every loader: CJS sources (rolldown synthesizes `default` plus
-            // any `module.exports.x` named keys) and JSON sources (synthesizes
-            // `default` + top-level keys) both report `info.exports = []`
-            // here. Distinguish empty cases so we don't treat a true
-            // side-effect-only ESM file (which has neither) the same way.
-            const isEmpty = all.length === 0;
-            const pkg = readNearestPackageJson(entryPath);
-            const cjsLike =
-              isEmpty && (isCjsSource(entryPath, pkg?.json.type as string | undefined) || isJsonExtension(entryPath));
-            entryHasDefault.set(entryPath, all.includes("default") || cjsLike);
-            entryWildcards.set(entryPath, all.includes("*") || isEmpty);
-            const named = all.filter((n) => n !== "default" && n !== "*");
-            entryExports.set(entryPath, buildEntryExports(i, named));
+            classified.set(entryPath, classifyEntryExports(entryPath, info?.exports ?? [], i));
           })
         );
-
-        // For each entry:
-        //   - Lift every concrete named export into its renamed slot.
-        //   - Lift the default (if any) into its slot.
-        //   - If the entry has any `export *` declarations, also re-export
-        //     them verbatim via `export * from <entry>` so consumers get
-        //     the full transitive name set. This case loses the slot-rename
-        //     opacity for those names — an acceptable tradeoff (single-entry
-        //     bundles like date-fns are the dominant use case).
-        // Renaming via `export { x as y } from "..."` preserves ESM live
-        // bindings end-to-end; `export * from "..."` does the same.
-        const lines: string[] = [];
-        for (let i = 0; i < uniqueEntryPaths.length; i++) {
-          const entryPath = uniqueEntryPaths[i] as string;
-          const target = JSON.stringify(entryPath);
-          const named = entryExports.get(entryPath) ?? [];
-          if (named.length > 0) {
-            const renames = named
-              .map((e) => `${isIdentifier(e.name) ? e.name : JSON.stringify(e.name)} as ${e.slot}`)
-              .join(", ");
-            lines.push(`export { ${renames} } from ${target};`);
-          }
-          if (entryHasDefault.get(entryPath)) {
-            lines.push(`export { default as ${defaultSlot(i)} } from ${target};`);
-          }
-          if (entryWildcards.get(entryPath)) {
-            lines.push(`export * from ${target};`);
-          }
-        }
-        return lines.join("\n");
+        return emitMergedSource(uniqueEntryPaths, classified);
       },
     },
     buildEnd(this: RolldownPluginEndCtx) {
-      for (const [specifier, entryPath] of Object.entries(config.entries)) {
+      const entries = config.entries;
+      const specifiers = Object.keys(entries);
+      for (let i = 0; i < specifiers.length; i++) {
+        const specifier = specifiers[i] as string;
+        const entryPath = entries[specifier] as string;
         const entryIndex = entryIndexByPath.get(entryPath) ?? 0;
-        const hasDefault = entryHasDefault.get(entryPath) ?? false;
-        const wildcards = entryWildcards.get(entryPath) ?? false;
-        const exports = entryExports.get(entryPath) ?? [];
-        subpathInfo.set(specifier, { exports, entryIndex, hasDefault, wildcards });
+        const c = classified.get(entryPath);
+        subpathInfo.set(specifier, {
+          exports: c?.exports ?? [],
+          entryIndex,
+          hasDefault: c?.hasDefault ?? false,
+          wildcards: c?.wildcards ?? false,
+        });
       }
     },
   };
@@ -1596,26 +1642,19 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
   const specifiers = Object.keys(config.entries);
   const internalSpecifiers = new Set<string>(specifiers);
   const mergedInputId = `\0precooked-merged:${config.name}`;
-  // De-duplicate entry paths but preserve declaration order.
+  // Multiple specifiers pointing at the same entry path share an index.
   const uniqueEntryPaths: string[] = [];
-  const seenPaths = new Set<string>();
-  for (const entryPath of Object.values(config.entries)) {
-    if (!seenPaths.has(entryPath)) {
-      seenPaths.add(entryPath);
+  const entryIndexByPath = new Map<string, number>();
+  for (let i = 0; i < specifiers.length; i++) {
+    const entryPath = config.entries[specifiers[i] as string] as string;
+    if (!entryIndexByPath.has(entryPath)) {
+      entryIndexByPath.set(entryPath, uniqueEntryPaths.length);
       uniqueEntryPaths.push(entryPath);
     }
   }
 
   const subpathInfo = new Map<string, SubpathInfo>();
   const preservePaths = config.preservePaths !== false;
-
-  // Per-entry index used to address each entry's namespace in the merged
-  // module. Multiple specifiers that resolve to the same entry path share
-  // the same index.
-  const entryIndexByPath = new Map<string, number>();
-  for (let i = 0; i < uniqueEntryPaths.length; i++) {
-    entryIndexByPath.set(uniqueEntryPaths[i] as string, i);
-  }
 
   const mergePlugin = buildMergePlugin({
     config,
@@ -1720,8 +1759,10 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
   // synthetic merged virtual id) so the watch hook can match changed
   // files against the bundle's input set.
   const inputFiles = new Set<string>();
-  for (const id of entryChunk.moduleIds) {
-    if (!id.startsWith("\0")) {
+  const ids = entryChunk.moduleIds;
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i] as string;
+    if (id.charCodeAt(0) !== 0) {
       inputFiles.add(id);
     }
   }
@@ -1742,7 +1783,8 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
 function findEntryChunk(
   output: ReadonlyArray<{ type: string; isEntry?: boolean; moduleIds?: string[] }>
 ): { moduleIds: readonly string[] } | undefined {
-  for (const item of output) {
+  for (let i = 0; i < output.length; i++) {
+    const item = output[i] as (typeof output)[number];
     if (item.type === "chunk" && item.isEntry) {
       return { moduleIds: item.moduleIds ?? [] };
     }
@@ -1761,12 +1803,14 @@ function backfillSubpathInfo(
   entryIndexByPath: ReadonlyMap<string, number>,
   subpathInfo: Map<string, SubpathInfo>
 ): void {
-  for (const specifier of specifiers) {
-    if (!subpathInfo.has(specifier)) {
-      const entryPath = entries[specifier];
-      const entryIndex = (entryPath !== undefined ? entryIndexByPath.get(entryPath) : undefined) ?? 0;
-      subpathInfo.set(specifier, { exports: [], entryIndex, hasDefault: false, wildcards: false });
+  for (let i = 0; i < specifiers.length; i++) {
+    const specifier = specifiers[i] as string;
+    if (subpathInfo.has(specifier)) {
+      continue;
     }
+    const entryPath = entries[specifier];
+    const entryIndex = (entryPath !== undefined ? entryIndexByPath.get(entryPath) : undefined) ?? 0;
+    subpathInfo.set(specifier, { exports: [], entryIndex, hasDefault: false, wildcards: false });
   }
 }
 
@@ -1850,13 +1894,33 @@ function fnToString(fn: ((...args: never[]) => unknown) | undefined): string | n
  * file work.
  */
 async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<Uint8Array> {
-  const sortedEntries = Object.entries(config.entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const [{ digestString }, { VERSION: ROLLDOWN_VERSION }] = await Promise.all([loadFastFsHash(), loadRolldown()]);
+  const [{ digestString, toRelativePath }, { VERSION: ROLLDOWN_VERSION }] = await Promise.all([
+    loadFastFsHash(),
+    loadRolldown(),
+  ]);
+  // Project-relative storage so the fingerprint survives project
+  // relocations. Paths outside the project root fall back to absolute
+  // (rare; degenerate but stable within one machine). We can't use
+  // `normalizeFilePaths` here — it silently drops outside-root paths,
+  // which would let an extraInputs change escape the fingerprint.
+  const projectRoot = ctx.projectMarkers.projectRoot;
+  const relPath = (p: string): string => toRelativePath(projectRoot, p) ?? p;
+  const entries = config.entries;
+  const entryKeys = Object.keys(entries).sort();
+  const portableEntries: Array<[string, string]> = new Array(entryKeys.length);
+  for (let i = 0, len = entryKeys.length; i < len; ++i) {
+    const k = entryKeys[i] as string;
+    portableEntries[i] = [k, relPath(entries[k] as string)];
+  }
+  const portableExtraInputs = new Array<string>(ctx.extraInputs.length);
+  for (let i = 0, len = ctx.extraInputs.length; i < len; ++i) {
+    portableExtraInputs[i] = relPath(ctx.extraInputs[i] as string);
+  }
+  portableExtraInputs.sort();
   const digest = digestString(
     JSON.stringify({
-      // Automatic environment fingerprint — anything here that differs across
-      // runs invalidates the cache. Keep this list tight: only values that
-      // genuinely change bundle output belong here.
+      // Automatic environment fingerprint. Keep tight: only values
+      // that genuinely change bundle output belong here.
       env: {
         NODE_ENV: process.env.NODE_ENV ?? "",
         platform: process.platform,
@@ -1864,25 +1928,23 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
         nodeMajor: process.versions.node.split(".")[0] ?? "",
         rolldownVersion: ROLLDOWN_VERSION,
       },
-      // Bundle definition.
       name: config.name,
-      entries: sortedEntries,
+      entries: portableEntries,
+      extraInputs: portableExtraInputs,
       subpaths: config.subpaths ?? false,
       preservePaths: config.preservePaths !== false,
       cacheKey: config.cacheKey ?? null,
       configurer: fnToString(config.rolldown as ((...args: never[]) => unknown) | undefined),
       globalConfigurer: fnToString(ctx.globalConfigure as ((...args: never[]) => unknown) | undefined),
       // transitivePackages affects what's bundled inline vs left external,
-      // so the resulting bundle output is different. Encode functions by
-      // their `.toString()` so semantically-distinct callbacks invalidate.
+      // so the resulting bundle output is different. Functions encode
+      // via `.toString()` so semantically-distinct callbacks invalidate.
       transitivePackages: encodeTransitivePackages(config.transitivePackages),
       handleTransitivePackages: encodeTransitivePackages(ctx.handleTransitivePackages),
       // Consumer's project markers (root package.json + tsconfig +
-      // handle-level extraConfigFiles). Hashed once at handle scope and
-      // mixed in here so a tsconfig change invalidates every cache without
-      // duplicating stat work across N bundles.
+      // handle-level extraConfigFiles). Hashed once at handle scope.
       projectMarkers: ctx.projectMarkers.digest,
-      // User-extensible fingerprint. Handle-level applies first; per-bundle
+      // User-extensible. Handle-level applies first; per-bundle
       // composes on top so a bundle can override the handle-wide value.
       extraFingerprint: [
         encodeExtraFingerprint(ctx.globalExtraFingerprint),
@@ -1905,7 +1967,7 @@ function encodeTransitivePackages(value: TransitivePackagesOption | undefined): 
     return null;
   }
   if (typeof value === "function") {
-    return `fn:${value.toString()}`;
+    return `fn:${fnToString(value as (...args: never[]) => unknown) ?? ""}`;
   }
   return value;
 }
@@ -1927,24 +1989,12 @@ function encodeExtraFingerprint(value: ExtraFingerprint | undefined): string | s
   }
   const obj = value as Record<string, string>;
   const keys = Object.keys(obj).sort();
-  return keys.map((k) => `${k}=${obj[k]}`);
-}
-
-/**
- * Collect the input file list for a bundle: every entry source file plus the
- * nearest package.json for each entry's owning package. FileHashCache will
- * stat-compare these on open() and only re-hash files whose stat changed.
- */
-function collectInputFiles(config: PrecookedBundleConfig): string[] {
-  const files: string[] = [];
-  for (const entryPath of Object.values(config.entries)) {
-    files.push(entryPath);
-    const pkg = readNearestPackageJson(entryPath);
-    if (pkg) {
-      files.push(join(pkg.dir, "package.json"));
-    }
+  const out: string[] = new Array(keys.length);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i] as string;
+    out[i] = `${k}=${obj[k]}`;
   }
-  return files;
+  return out;
 }
 
 /**
@@ -1988,8 +2038,10 @@ function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
   if (cfg.watch !== undefined) {
     return cfg.watch;
   }
-  for (const entryPath of Object.values(cfg.entries)) {
-    if (!isUnderNodeModules(safeRealpath(entryPath))) {
+  const entries = cfg.entries;
+  const keys = Object.keys(entries);
+  for (let i = 0; i < keys.length; i++) {
+    if (!isUnderNodeModules(safeRealpath(entries[keys[i] as string] as string))) {
       return true;
     }
   }
@@ -2002,18 +2054,31 @@ async function resolveFilesSupplier(supplier: FilesSupplier | undefined, startPa
     return [];
   }
   const list = typeof supplier === "function" ? await supplier() : supplier;
-  return list.map((p) => safeRealpath(resolvePath(startPath, p)));
+  const out: string[] = new Array(list.length);
+  for (let i = 0; i < list.length; i++) {
+    out[i] = safeRealpath(resolvePath(startPath, list[i] as string));
+  }
+  return out;
 }
 
 /**
- * Discover this consumer project's auto-tracked config files: the root
- * `package.json` plus the nearest and root `tsconfig.json`, located via
- * fast-fs-hash's native project-root walker. Bounded by the enclosing
- * `.git` so unrelated parent directories don't pollute the result.
+ * Discover this consumer project's root directory + auto-tracked
+ * config files (root `package.json` + nearest/root `tsconfig.json`),
+ * located via fast-fs-hash's native project-root walker. Bounded by
+ * the enclosing `.git` so unrelated parent directories don't pollute
+ * the result.
+ *
+ * `projectRoot` is the canonical anchor: `gitRoot` if present, else
+ * the directory of `rootPackageJson`, else the start path. We use it
+ * to (a) anchor FileHashCache rootPaths so stored file paths are
+ * project-relative — making the cache portable across project
+ * relocations — and (b) make absolute-path entries in the bundle
+ * fingerprint relative for the same reason.
  */
-async function discoverProjectMarkers(startPath: string): Promise<string[]> {
+async function discoverProjectMarkers(startPath: string): Promise<{ projectRoot: string; markers: string[] }> {
   const { findProjectRootSync } = await loadFastFsHash();
   const project = findProjectRootSync(startPath);
+  const projectRoot = project.gitRoot ?? (project.rootPackageJson ? dirname(project.rootPackageJson) : startPath);
   const markers: string[] = [];
   if (project.rootPackageJson) {
     markers.push(project.rootPackageJson);
@@ -2024,7 +2089,7 @@ async function discoverProjectMarkers(startPath: string): Promise<string[]> {
   if (project.rootTsconfigJson && project.rootTsconfigJson !== project.nearestTsconfigJson) {
     markers.push(project.rootTsconfigJson);
   }
-  return markers;
+  return { projectRoot, markers };
 }
 
 /**
@@ -2034,6 +2099,12 @@ async function discoverProjectMarkers(startPath: string): Promise<string[]> {
  * files (mtime/size compare only).
  */
 interface ProjectMarkers {
+  /**
+   * Project root directory — the natural anchor for storing relative
+   * paths in the per-bundle FileHashCache. `.git`-based when available,
+   * else the package.json directory, else `startPath`.
+   */
+  projectRoot: string;
   /** Absolute paths, in declaration order (auto markers first). */
   files: readonly string[];
   /**
@@ -2048,20 +2119,28 @@ async function resolveProjectMarkers(
   cacheDir: string,
   extraConfigFiles: FilesSupplier | undefined
 ): Promise<ProjectMarkers> {
-  const [auto, extras] = await Promise.all([
+  const [{ projectRoot, markers: auto }, extras] = await Promise.all([
     discoverProjectMarkers(startPath),
     resolveFilesSupplier(extraConfigFiles, startPath),
   ]);
   const seen = new Set<string>();
   const files: string[] = [];
-  for (const file of [...auto, ...extras]) {
-    if (!seen.has(file)) {
-      seen.add(file);
-      files.push(file);
+  for (let i = 0, autoLen = auto.length; i < autoLen; ++i) {
+    const f = auto[i] as string;
+    if (!seen.has(f)) {
+      seen.add(f);
+      files.push(f);
+    }
+  }
+  for (let i = 0, extrasLen = extras.length; i < extrasLen; ++i) {
+    const f = extras[i] as string;
+    if (!seen.has(f)) {
+      seen.add(f);
+      files.push(f);
     }
   }
   if (files.length === 0) {
-    return { files, digest: "" };
+    return { projectRoot, files, digest: "" };
   }
 
   // Single FileHashCache for the marker set. Lives next to the per-bundle
@@ -2081,8 +2160,12 @@ async function resolveProjectMarkers(
   try {
     const entries = await session.resolve();
     const aggregator = new XxHash128Stream();
-    for (const entry of entries) {
-      aggregator.addBuffer(entry.contentHash);
+    const entryCount = entries.length;
+    for (let i = 0; i < entryCount; i++) {
+      const entry = entries.get(i);
+      if (entry) {
+        aggregator.addBuffer(entry.contentHash);
+      }
     }
     const digest = aggregator.digest();
     if (session.wouldNeedWrite) {
@@ -2092,8 +2175,12 @@ async function resolveProjectMarkers(
         // Cache write failures must not break the fingerprint path.
       }
     }
-    const relList = files.map((m) => toRelativePath(startPath, m) ?? m).join("|");
-    return { files, digest: `${relList}:${hashToHex(digest)}` };
+    const relPieces: string[] = new Array(files.length);
+    for (let i = 0, fLen = files.length; i < fLen; ++i) {
+      const f = files[i] as string;
+      relPieces[i] = toRelativePath(startPath, f) ?? f;
+    }
+    return { projectRoot, files, digest: `${relPieces.join("|")}:${hashToHex(digest)}` };
   } finally {
     session[Symbol.dispose]();
   }
@@ -2115,7 +2202,8 @@ function payloadFromBuilt(built: BuiltBundle): {
   compressedPayloads: Buffer[];
 } {
   const subpaths: CacheManifestMeta["subpaths"] = {};
-  for (const [specifier, info] of built.subpaths) {
+  for (const specifier of built.subpaths.keys()) {
+    const info = built.subpaths.get(specifier) as SubpathInfo;
     subpaths[specifier] = {
       exports: info.exports,
       entryIndex: info.entryIndex,
@@ -2154,7 +2242,11 @@ function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): 
   }
 
   const subpaths = new Map<string, SubpathInfo>();
-  for (const [specifier, info] of Object.entries(meta.subpaths ?? {})) {
+  const subpathsObj = meta.subpaths ?? {};
+  const specifiers = Object.keys(subpathsObj);
+  for (let i = 0; i < specifiers.length; i++) {
+    const specifier = specifiers[i] as string;
+    const info = subpathsObj[specifier] as CacheManifestMeta["subpaths"][string];
     subpaths.set(specifier, {
       exports: info.exports ?? [],
       entryIndex: typeof info.entryIndex === "number" ? info.entryIndex : 0,
@@ -2239,45 +2331,43 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
   // (see PRECOOK_BUNDLE_FILE_RE_TAIL). The fingerprint suffix means
   // concurrent processes with different configs don't stomp each other.
   const bundleFile = join(ctx.cacheDir, `${config.name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
-  // Per-bundle inputs include the entry files, their owning package.json,
-  // the user's bundle-scoped extraInputFiles, AND our own bundle artifact
-  // + sibling map. Adding the artifact files makes fast-fs-hash do double
-  // duty: an `upToDate` status from `cache.open()` already proves the
-  // .mjs/.map are intact (their stat+hash matched what we wrote last
-  // time). If a CI cache restore was partial, or someone deleted the
-  // .mjs by hand, the hash check fails → not upToDate → we rebuild +
-  // overwrite. No separate `existsSync` round-trip needed.
-  // Project-wide markers (tsconfig, root package.json, extraConfigFiles)
-  // are handled separately via the handle-level FileHashCache and folded
-  // into the fingerprint here, so we don't repeat their stat/hash work
-  // N times across bundles.
   const bundleMapFile = `${bundleFile}.map`;
-  const inputFiles = Array.from(new Set([...collectInputFiles(config), ...ctx.extraInputs, bundleFile, bundleMapFile]));
-  // FileHashCache silently drops files outside `rootPath`. Pick the longest
-  // common parent of the tracked files so every input is in scope.
-  const { findCommonRootPath, FileHashCache } = await loadFastFsHash();
-  const rootPath = findCommonRootPath(inputFiles) || dirname(cachePath);
+  // fast-fs-hash stores entries RELATIVE to `rootPath` and SILENTLY
+  // DROPS files outside it. The anchor must therefore enclose the
+  // cacheDir (where artifacts live) AND every input rolldown might
+  // pull in. Typical layout (cacheDir under `node_modules/.vite/
+  // precooked/`) collapses to `projectRoot`, keeping the .fsh
+  // portable across project relocations. /tmp-based cacheDirs widen
+  // to the common ancestor — relocation portability is impossible
+  // there anyway. Seeding with `cachePath` + entry sources covers the
+  // up-front knowns; transitive `node_modules/...` paths are enclosed
+  // by `projectRoot` by construction.
+  const { FileHashCache, findCommonRootPath } = await loadFastFsHash();
+  const projectRoot = ctx.projectMarkers.projectRoot;
+  const rootSeed: string[] = [cachePath, ...Object.values(config.entries), ...ctx.extraInputs];
+  const rootPath = findCommonRootPath(rootSeed, projectRoot || undefined) || dirname(cachePath);
 
+  // `files: null` reuses the list stored in the existing .fsh on disk;
+  // the full transitive set is only known after rolldown runs, and
+  // guessing it up front would either miss changes (under-track) or
+  // miss the cache (over-track). First run: stored list is empty, so
+  // `status` is `'missing'` — we build and persist. Later runs: stored
+  // list is re-hashed; `'upToDate'` means every file still matches.
   const cache = new FileHashCache({
     cachePath,
     rootPath,
     version: CACHE_VERSION,
     fingerprint,
-    files: inputFiles,
+    files: null,
   });
 
-  // try/finally over `using`: vitest loads our own config via Node's
-  // type-stripping loader, which doesn't transform the `using` keyword
-  // (workers do, but the config-loading step doesn't).
+  // try/finally over `using`: Node's type-stripping loader (which
+  // loads our config) doesn't transform the `using` keyword.
   const session = await cache.open();
   try {
-    // Cache hit: `.fsh` already validated that every input file
-    // (including our `.mjs` and `.mjs.map`) still hashes to what we
-    // wrote last time, so the bundle artifact is guaranteed intact.
-    // No separate existsSync needed.
-    //
-    // `skipCacheCheck` (set when the bundle has `cache: false`)
-    // bypasses the hit and forces a rebuild every time.
+    // `'upToDate'` already proves the .mjs/.map are intact (their hash
+    // matches what we wrote last time) — no existsSync needed.
+    // `skipCacheCheck` (set when `cache: false`) forces a rebuild.
     if (!ctx.skipCacheCheck && session.status === "upToDate") {
       const cached = builtFromPayload(bundleFile, session.compressedPayloads);
       if (cached) {
@@ -2294,12 +2384,27 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
 
     if (session.status !== "lockFailed") {
       try {
+        // Track the artifacts (so a partial CI restore or manual
+        // delete invalidates) plus rolldown's full input set plus
+        // per-bundle extraInputs. FileHashCache dedupes/normalizes
+        // against rootPath inside `session.write()`.
+        const inFiles = built.inputFiles;
+        const extras = ctx.extraInputs;
+        const out = new Array<string>(2 + inFiles.size + extras.length);
+        let n = 0;
+        out[n++] = bundleFile;
+        out[n++] = bundleMapFile;
+        for (const f of inFiles) {
+          out[n++] = f;
+        }
+        for (let i = 0, len = extras.length; i < len; ++i) {
+          out[n++] = extras[i] as string;
+        }
+        cache.files = out;
         await session.write(payloadFromBuilt(built));
       } catch {
         // Cache write failures must not break the build. The .mjs/.map
-        // are already on disk; we just won't have a fast `.fsh` cache
-        // hit next time and will end up rebuilding (and re-writing
-        // them).
+        // are already on disk; the next run rebuilds.
       }
     }
 
