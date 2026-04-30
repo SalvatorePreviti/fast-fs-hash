@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 // Non-built-in **node_modules** deps are loaded lazily so cold plugin
 // import doesn't pay for native addons users may never touch:
 //   - `rolldown` (~23 ms native addon)            → first `buildBundle`.
@@ -473,6 +474,21 @@ export interface PrecookedOptions {
    * an internal handle scoped to this plugin instance.
    */
   bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
+  /**
+   * If true, the worker-boot stack-trace remapper applies to **every**
+   * externalized file with a Node-known source map, not just our
+   * `.precook.mjs` artifacts. Useful when consuming third-party
+   * packages that ship sibling `.map` files and you want
+   * `error.stack` to show original source coords for those too.
+   *
+   * Default `false`. Slight per-error overhead — every stack frame is
+   * checked against Node's source-map cache, not just our naming
+   * pattern. Vitest's reporter-side remapping already handles the
+   * user-visible failure output; flip this on only when something
+   * else (snapshot tests, error-formatting libraries, log shippers)
+   * reads `error.stack` directly and you want it pre-remapped.
+   */
+  remapAllSourceMaps?: boolean | undefined;
 }
 
 const VIRTUAL_PREFIX = "virtual:precook:";
@@ -481,22 +497,18 @@ const VIRTUAL_PREFIX = "virtual:precook:";
  * Distinctive infix sitting before the extension on every artifact:
  *   `<bundle>.<fp10>.precook.mjs`
  *   `<bundle>.<fp10>.precook.mjs.map`
- *   `<bundle>.<fp10>.precook`         (the FileHashCache lock + metadata file)
- *
- * Two payoffs:
- *   1. The plugin's `config` hook pushes a tight `server.deps.external`
- *      regex matching only `.precook.mjs` in cacheDir — won't snag
- *      unrelated `.mjs` files a user might also keep there.
- *   2. Artifacts are trivially `grep`-able and recognizable in stack
- *      traces / disk listings.
+ * Lets us push a tight `server.deps.external` regex that matches only
+ * our bundles (not unrelated `.mjs` files in the same cacheDir).
  */
 const PRECOOK_INFIX = "precook";
 
 /**
- * Regex tail matching just the bundle artifact filename component
- * (the .mjs file, not the .map or the cache descriptor). The plugin's
- * `config` hook combines this with the realpath'd cacheDir prefix into
- * the final `server.deps.external` regex.
+ * Regex tail matching the `.<fp10>.precook.mjs` portion of a bundle
+ * artifact filename. Combined with the realpath'd cacheDir prefix
+ * into the externalize regex; the same shape is also re-declared in
+ * `setup-source-maps.mjs` for the runtime stack-trace remap (a couple
+ * of duplicated bytes are cheaper than a shared module across the
+ * TS/JS boundary).
  */
 const PRECOOK_BUNDLE_FILE_RE_TAIL = `\\.[0-9a-f]{10}\\.${PRECOOK_INFIX}\\.mjs$`;
 
@@ -984,13 +996,25 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     `^${escapeRegex(realpathishDir(handle._cacheDir))}[\\\\/][^\\\\/]+${PRECOOK_BUNDLE_FILE_RE_TAIL}`
   );
 
+  // Wires Error.prepareStackTrace remap; see ./setup-source-maps.mjs for the mechanism.
+  const setupFile = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
+  const remapAllSourceMaps = options.remapAllSourceMaps === true;
+
   return {
     name: "vite-plugin-precooked",
     enforce: "pre",
 
     config(): Record<string, unknown> {
+      // Worker processes inherit `process.env` from the parent, so
+      // setting it here lets the setup file read the option without
+      // a separate IPC channel. Setting `"1"` only when opted in
+      // keeps the env free of unset noise for the default case.
+      if (remapAllSourceMaps) {
+        process.env.PRECOOKED_REMAP_ALL = "1";
+      }
       return {
         test: {
+          setupFiles: [setupFile],
           server: {
             deps: {
               external: [externalRe],
