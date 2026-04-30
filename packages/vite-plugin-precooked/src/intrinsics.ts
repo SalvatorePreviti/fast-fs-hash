@@ -177,14 +177,14 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
   const needsRuntimeRequire = hasRequireToken && (code.includes("require.resolve") || code.includes("require.cache"));
 
   const pathLit = JSON.stringify(filePath);
-  let banner = isCjs
-    ? `var __precook_meta=__precook_defineMeta(${pathLit});`
-    : `var __precook_meta=__precook_defineMeta(${pathLit},__precook_host_meta);`;
+  let banner = "var __precook_meta=__precook_defineMeta(";
+  banner += pathLit;
+  banner += isCjs ? ");" : ",__precook_host_meta);";
   if (needsEsmRequireShadow) {
-    banner += `var require=__precook_meta.require;`;
+    banner += "var require=__precook_meta.require;";
   }
   if (needsRuntimeRequire) {
-    banner += `var __precook_require=__precook_meta.require;`;
+    banner += "var __precook_require=__precook_meta.require;";
   }
   return banner;
 }
@@ -218,11 +218,22 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
  *   (preserves `import.meta.env`/`hot`/`glob`); the require cache
  *   keys NodeRequire instances by file URL.
  */
+// Memo: at most 4 distinct outputs (node|browser × esm|cjs). Each
+// build calls `buildIntrinsicsRuntime` once per chunk via rolldown's
+// `intro` hook; with multiple precooked bundles, the same key recurs.
+// Cached strings are pure data — no closures, no platform branching —
+// so the cache is simply 4 entries keyed by a 2-char string.
+const _runtimeCache = new Map<string, string>();
+
 export function buildIntrinsicsRuntime(options: { isCjsOutput: boolean; platform: "node" | "browser" }): string {
   const { isCjsOutput, platform } = options;
   const isNode = platform === "node";
+  const cacheKey = (isNode ? "n" : "b") + (isCjsOutput ? "c" : "e");
+  const cached = _runtimeCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
 
-  //  - Header: imports / requires for native helpers.
   // All bindings brought into the chunk are namespaced under
   // `__precook_` to avoid collisions with bundle code.
   // Pre-minified throughout: terse identifiers (single chars where the
@@ -231,105 +242,78 @@ export function buildIntrinsicsRuntime(options: { isCjsOutput: boolean; platform
   // pass; smaller bytes whether minified or not. Public-shape names
   // (`__precook_*`) stay intact so debug builds remain readable and
   // banner code can refer to them.
-  let header = "";
+  let s = "";
+
   if (isNode) {
-    // `node:` builtins. Use `var` for both ESM and CJS variants — `let`/`const`
-    // give zero observable difference at module top level for our usage,
-    // and `var` is strictly fewer character classes (older targets simpler).
-    header += isCjsOutput
-      ? `var{createRequire:__precook_createRequire}=require("node:module"),` +
-        `{pathToFileURL:__precook_pathToFileURL}=require("node:url"),` +
-        `{dirname:__precook_path_dirname}=require("node:path");`
-      : `import{createRequire as __precook_createRequire}from"node:module";` +
-        `import{pathToFileURL as __precook_pathToFileURL}from"node:url";` +
-        `import{dirname as __precook_path_dirname}from"node:path";`;
+    // `node:` builtins. `var` for both ESM and CJS — `let`/`const` give
+    // zero observable difference at module top level and `var` is
+    // strictly fewer character classes.
+    s = isCjsOutput
+      ? 'var{createRequire:__precook_createRequire}=require("node:module"),' +
+        '{pathToFileURL:__precook_pathToFileURL}=require("node:url"),' +
+        '{dirname:__precook_path_dirname}=require("node:path");'
+      : 'import{createRequire as __precook_createRequire}from"node:module";' +
+        'import{pathToFileURL as __precook_pathToFileURL}from"node:url";' +
+        'import{dirname as __precook_path_dirname}from"node:path";';
   }
 
-  //  - `Object.defineProperty` alias. Used once (the require lazy
-  // getter); the alias is still cheaper than the global property load
-  // and pre-shrinks the source for the bundle's minifier.
-  header += `var __precook_defProp=Object.defineProperty;`;
+  //  - `Object.defineProperty` alias (used once for the require lazy
+  // getter; alias is cheaper than the global lookup and pre-shrinks).
+  s += "var __precook_defProp=Object.defineProperty;";
 
   //  - Host-meta capture (ESM only). The runtime `intro` is not subject
-  // to `transform.define`, so this literal `import.meta` reaches the
+  // to `transform.define`, so the literal `import.meta` reaches the
   // chunk verbatim; per-file banners forward the captured name.
   if (!isCjsOutput) {
-    header += `var __precook_host_meta=import.meta;`;
+    s += "var __precook_host_meta=import.meta;";
   }
 
   //  - NodeRequire cache (Node only). `!r` over `r===undefined` saves
-  // chars and is correct: Map.get returns undefined for misses; a
-  // hit's value is a NodeRequire (a function, truthy). Helper is an
-  // arrow — no `this`, no hoisting needed (consumers see it after
-  // its `var` declaration, the only consumers are the `defineMeta`
-  // body which runs strictly later).
+  // chars and is correct: Map.get returns undefined for misses; a hit
+  // is a NodeRequire (function, truthy). Helper is an arrow.
   if (isNode) {
-    header +=
-      `var __precook_req_cache=new Map(),` +
-      `__precook_get_req=u=>{var r=__precook_req_cache.get(u);if(!r){r=__precook_createRequire(u);__precook_req_cache.set(u,r)}return r};`;
+    s +=
+      "var __precook_req_cache=new Map()," +
+      "__precook_get_req=u=>{var r=__precook_req_cache.get(u);if(!r){r=__precook_createRequire(u);__precook_req_cache.set(u,r)}return r};";
   }
 
   //  - Browser-only path helpers. `f[1]==":"` is shorter than
-  // `f.charCodeAt(1)===58` and equivalent for the windows-drive check
-  // (the only possible char at position 1 for a drive path). Both
-  // helpers are arrows.
+  // `f.charCodeAt(1)===58` and equivalent for the windows-drive check.
   if (!isNode) {
-    header +=
-      `var __precook_to_url=f=>f[1]==":"?"file:///"+f.replace(/\\\\/g,"/"):"file://"+f,` +
-      `__precook_to_dirname=f=>{var i=f.lastIndexOf("/"),j=f.lastIndexOf("\\\\"),k=i>j?i:j;return k>0?f.slice(0,k):f};`;
+    s +=
+      'var __precook_to_url=f=>f[1]==":"?"file:///"+f.replace(/\\\\/g,"/"):"file://"+f,' +
+      '__precook_to_dirname=f=>{var i=f.lastIndexOf("/"),j=f.lastIndexOf("\\\\"),k=i>j?i:j;return k>0?f.slice(0,k):f};';
   }
-
-  //  - Per-file expressions for url / dirname.
-  const dirnameExpr = isNode ? `__precook_path_dirname(f)` : `__precook_to_dirname(f)`;
-  const urlExpr = isNode ? `__precook_pathToFileURL(f).href` : `__precook_to_url(f)`;
-
-  // resolve(spec): Node = URL first then createRequire fallback;
-  // browser = URL only. Arrow + parameterless `catch` (modern JS)
-  // shaves bytes; the arrow's lexical-`this` doesn't matter because
-  // `o.resolve(...)` doesn't use `this` (it captures `u` lexically).
-  const resolveFnExpr = isNode
-    ? `s=>{` +
-      `try{return new URL(s,u).href}catch{` +
-      `var r=__precook_get_req(u).resolve(s);` +
-      `return r.startsWith("node:")||r.includes("://")?r:__precook_pathToFileURL(r).href}}`
-    : `s=>new URL(s,u).href`;
-
-  // Value the require getter eventually exposes. Browser fallback is
-  // an arrow that throws (no `this` needed there either).
-  const requireValueExpr = isNode
-    ? `__precook_get_req(this.url)`
-    : `()=>{throw Error("require is not available in browser bundles")}`;
 
   //  - Body of __precook_defineMeta(filePath f, hostMeta h):
   //   1. Create the per-file object (prototype chains to hostMeta).
   //   2. Eager data props: filename / url / dirname / resolve. Plain
   //      assignments; V8 keeps them monomorphic.
   //   3. Single lazy slot: `require`. The getter self-overwrites the
-  //      property to a plain data prop on first access — subsequent
-  //      reads bypass the descriptor entirely.
+  //      property to a plain data prop on first access.
   // `import.meta.glob` etc. flow through the prototype chain.
-  const defineMetaBody =
-    `var o=h?Object.create(h):{},u=${urlExpr};` +
-    `o.filename=f;` +
-    `o.url=u;` +
-    `o.dirname=${dirnameExpr};` +
-    `o.resolve=${resolveFnExpr};` +
-    // Method-shorthand `get(){...}` is equivalent to `get:function(){...}`
-    // but pre-shrinks 9 chars per occurrence. We still need a real
-    // method (not arrow) here so `this` binds dynamically to the object
-    // being read — the getter writes a value back onto `this.require`.
-    `__precook_defProp(o,"require",{configurable:true,enumerable:true,get(){` +
-    `var v=${requireValueExpr};` +
-    `__precook_defProp(this,"require",{value:v,writable:true,configurable:true,enumerable:true});` +
-    `return v}});` +
-    `return o`;
+  s += "var __precook_defineMeta=(f,h)=>{var o=h?Object.create(h):{},u=";
+  // urlExpr
+  s += isNode ? "__precook_pathToFileURL(f).href" : "__precook_to_url(f)";
+  s += ";o.filename=f;o.url=u;o.dirname=";
+  // dirnameExpr
+  s += isNode ? "__precook_path_dirname(f)" : "__precook_to_dirname(f)";
+  s += ";o.resolve=";
+  // resolveFnExpr — Node tries URL first, then createRequire fallback;
+  // browser is URL only. Parameterless `catch` shaves bytes.
+  s += isNode
+    ? "s=>{try{return new URL(s,u).href}catch{var r=__precook_get_req(u).resolve(s);" +
+      'return r.startsWith("node:")||r.includes("://")?r:__precook_pathToFileURL(r).href}}'
+    : "s=>new URL(s,u).href";
+  // Method-shorthand `get(){...}` over `get:function(){...}` shaves 9
+  // chars. We need a real method here so `this` binds dynamically to
+  // the meta object — the getter writes a value back onto this.require.
+  s += ';__precook_defProp(o,"require",{configurable:true,enumerable:true,get(){var v=';
+  // requireValueExpr
+  s += isNode ? "__precook_get_req(this.url)" : '()=>{throw Error("require is not available in browser bundles")}';
+  s +=
+    ';__precook_defProp(this,"require",{value:v,writable:true,configurable:true,enumerable:true});return v}});return o};';
 
-  // Arrow over `function` declaration: per-file banners reference
-  // `__precook_defineMeta` only AFTER the runtime intro (which holds
-  // this declaration) is in scope, so we don't need hoisting. The
-  // function's own `this` is never used (the require getter inside
-  // is method-shorthand and gets its own dynamic `this`). Trailing
-  // semicolon is defensive: protects against ASI merging into the
-  // first statement of the chunk body.
-  return `${header}var __precook_defineMeta=(f,h)=>{${defineMetaBody}};`;
+  _runtimeCache.set(cacheKey, s);
+  return s;
 }

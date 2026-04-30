@@ -65,8 +65,71 @@ export interface ClassifiedEntry {
 }
 
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * Reserved words and other names that need quoting when used as the
+ * SOURCE side of `export { x as y } from`. The `as` side accepts any
+ * IdentifierName (reserved words OK), so we only need to guard the
+ * source side. Names that appear here force the JSON-quoted ESM
+ * string-name form `export { "switch" as foo }`.
+ *
+ * `default` is excluded because we route it through the dedicated
+ * default-slot path, never as a named export.
+ */
+const RESERVED_WORDS = new Set<string>([
+  // Reserved
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  // Strict-mode reserved
+  "implements",
+  "interface",
+  "let",
+  "package",
+  "private",
+  "protected",
+  "public",
+  "static",
+  "yield",
+  // Future / contextual
+  "await",
+  "async",
+]);
+
 function isIdentifier(name: string): boolean {
-  return IDENTIFIER_RE.test(name);
+  return IDENTIFIER_RE.test(name) && !RESERVED_WORDS.has(name);
 }
 
 /** Parse `virtual:precook:<bundleName>:proxy:<specifier>` into its parts. */
@@ -88,16 +151,17 @@ export function proxyVirtualId(bundleName: string, specifier: string): string {
   return `${VIRTUAL_PREFIX}${bundleName}:proxy:${specifier}`;
 }
 
+// Slot prefix shared by both shapes. Long enough that collisions with
+// real user identifiers are not a practical concern.
+const SLOT_PREFIX = "__precooked_";
+
 /**
- * Slot name for an entry's default export in the merged surface.
- * The `__precooked_` prefix is long enough to make accidental
- * collisions with real user identifiers extremely unlikely.
- *
- * Indices are base-36 (`0-9a-z`) so they stay one or two chars at
- * realistic entry counts.
+ * Slot name for an entry's default export. Shape: `__precooked_d_<i36>`,
+ * where `<i36>` is the entry index in base-36 (`0-9a-z`) so it stays
+ * one or two chars at realistic entry counts.
  */
 function defaultSlot(entryIndex: number): string {
-  return `__precooked_d_${entryIndex.toString(36)}`;
+  return SLOT_PREFIX + "d_" + entryIndex.toString(36);
 }
 
 /**
@@ -106,21 +170,21 @@ function defaultSlot(entryIndex: number): string {
  * Two distinct shapes, separated by their separator so they cannot collide:
  *
  * - Identifier names use a **double-underscore** separator and the literal
- *   name as suffix: `__precooked_<i>__<name>` (e.g. `__precooked_0__counter`).
+ *   name as suffix: `__precooked_<i36>__<name>` (e.g. `__precooked_0__counter`).
  *   Reads naturally in stack traces.
  * - Non-identifier names (e.g. an `export { foo as "kebab-case" }`
  *   string-name export) use a **single-underscore** separator and a
- *   per-entry base-36 counter: `__precooked_<i>_<n>` (e.g.
+ *   per-entry base-36 counter: `__precooked_<i36>_<n36>` (e.g.
  *   `__precooked_0_3`, `__precooked_0_z` for the 36th).
  *
  * Because the counter form has only one underscore between `<i>` and the
  * digit and the identifier form has two, a real user identifier like `x3`
  * lands at `__precooked_0__x3` (double underscore) and never collides
- * with a fallback slot `__precooked_0_3` (single underscore + plain int).
+ * with a fallback slot `__precooked_0_3`.
  */
 function namedSlot(entryIndex: number, name: string, fallbackCounter: number): string {
   const i = entryIndex.toString(36);
-  return isIdentifier(name) ? `__precooked_${i}__${name}` : `__precooked_${i}_${fallbackCounter.toString(36)}`;
+  return isIdentifier(name) ? SLOT_PREFIX + i + "__" + name : SLOT_PREFIX + i + "_" + fallbackCounter.toString(36);
 }
 
 /**
@@ -132,35 +196,41 @@ function namedSlot(entryIndex: number, name: string, fallbackCounter: number): s
  * The `export { renamed as name } from "<file>"` form preserves ESM live
  * bindings end-to-end and lets vitest externalize the abs-path import.
  * Non-identifier user names are emitted as ESM string-name exports.
+ *
+ * Hot path: called once per declared specifier per cold load. Plain
+ * string concatenation beats template-string + intermediate array
+ * allocations measurably for jsdom-class subpath counts (~80 specifiers).
  */
 export function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
   const target = JSON.stringify(bundleFile);
-  const exports = sub.exports;
-  const len = exports.length;
-  const lines: string[] = [];
-  if (len > 0) {
-    const pieces: string[] = new Array(len);
-    for (let i = 0; i < len; ++i) {
-      const e = exports[i] as SubpathExport;
-      pieces[i] = `${e.slot} as ${isIdentifier(e.name) ? e.name : JSON.stringify(e.name)}`;
-    }
-    lines.push(`export { ${pieces.join(", ")} } from ${target};`);
+  let out = "";
+  const sep = (): string => (out.length > 0 ? "\n" : "");
+  if (sub.exports.length > 0) {
+    out = emitNamedExportGroup(out, sub.exports, target, false);
   }
   if (sub.hasDefault) {
-    lines.push(`export { ${defaultSlot(sub.entryIndex)} as default } from ${target};`);
+    out += sep();
+    out += "export { ";
+    out += defaultSlot(sub.entryIndex);
+    out += " as default } from ";
+    out += target;
+    out += ";";
   }
   if (sub.wildcards) {
     // The entry contains `export *` re-exports whose name set we couldn't
     // enumerate at build time. Forward them verbatim through the merged
     // module (which itself emitted the same `export *` line for the entry).
-    lines.push(`export * from ${target};`);
+    out += sep();
+    out += "export * from ";
+    out += target;
+    out += ";";
   }
-  if (lines.length === 0) {
+  if (out.length === 0) {
     // Defensive fallback for entries whose export set is empty (rare;
     // side-effect-only modules). `import "specifier"` still works.
-    lines.push(`import ${target};`);
+    out = "import " + target + ";";
   }
-  return `${lines.join("\n")}\n`;
+  return out + "\n";
 }
 
 /**
@@ -211,16 +281,56 @@ function classifyEntryExports(entryPath: string, all: readonly string[], entryIn
 }
 
 /**
+ * Emit `export { a as A, b as B, … } from <target>;` — used both for the
+ * `name → slot` rename in {@link emitMergedSource} and (with arguments
+ * swapped) for the `slot → name` rename in {@link generateProxyCode}.
+ */
+function emitNamedExportGroup(
+  out: string,
+  exports: readonly SubpathExport[],
+  target: string,
+  /** When true, emit `name as slot`; when false, `slot as name`. */
+  nameToSlot: boolean
+): string {
+  out += "export { ";
+  for (let k = 0, len = exports.length; k < len; ++k) {
+    const e = exports[k] as SubpathExport;
+    if (k > 0) {
+      out += ", ";
+    }
+    const safeName = isIdentifier(e.name) ? e.name : JSON.stringify(e.name);
+    if (nameToSlot) {
+      out += safeName;
+      out += " as ";
+      out += e.slot;
+    } else {
+      out += e.slot;
+      out += " as ";
+      out += safeName;
+    }
+  }
+  out += " } from ";
+  out += target;
+  out += ";";
+  return out;
+}
+
+/**
  * Emit the merged module's source: for each unique entry path, lift
  * its named exports into renamed slots, lift its default into a slot,
  * and forward any `export *` declarations verbatim. `export { x as y }
  * from "..."` preserves ESM live bindings end-to-end.
+ *
+ * Hot path: called once per cache miss. Single-pass string concat
+ * (no intermediate arrays, no templates) keeps allocations to one
+ * growing string + one `JSON.stringify` per entry.
  */
 function emitMergedSource(
   uniqueEntryPaths: readonly string[],
   classified: ReadonlyMap<string, ClassifiedEntry>
 ): string {
-  const lines: string[] = [];
+  let out = "";
+  const sep = (): string => (out.length > 0 ? "\n" : "");
   for (let i = 0, ePathsLen = uniqueEntryPaths.length; i < ePathsLen; ++i) {
     const entryPath = uniqueEntryPaths[i] as string;
     const c = classified.get(entryPath);
@@ -228,24 +338,26 @@ function emitMergedSource(
       continue;
     }
     const target = JSON.stringify(entryPath);
-    const named = c.exports;
-    const nLen = named.length;
-    if (nLen > 0) {
-      const pieces: string[] = new Array(nLen);
-      for (let k = 0; k < nLen; ++k) {
-        const e = named[k] as SubpathExport;
-        pieces[k] = `${isIdentifier(e.name) ? e.name : JSON.stringify(e.name)} as ${e.slot}`;
-      }
-      lines.push(`export { ${pieces.join(", ")} } from ${target};`);
+    if (c.exports.length > 0) {
+      out += sep();
+      out = emitNamedExportGroup(out, c.exports, target, true);
     }
     if (c.hasDefault) {
-      lines.push(`export { default as ${defaultSlot(i)} } from ${target};`);
+      out += sep();
+      out += "export { default as ";
+      out += defaultSlot(i);
+      out += " } from ";
+      out += target;
+      out += ";";
     }
     if (c.wildcards) {
-      lines.push(`export * from ${target};`);
+      out += sep();
+      out += "export * from ";
+      out += target;
+      out += ";";
     }
   }
-  return lines.join("\n");
+  return out;
 }
 
 type RolldownPluginLoadCtx = {
