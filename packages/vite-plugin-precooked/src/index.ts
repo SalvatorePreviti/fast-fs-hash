@@ -430,9 +430,6 @@ export interface PrecookedBundlesHandle {
    * Get or build the bundle named `name`. Returns the same Promise on
    * repeated calls until {@link invalidate} or a watch-triggered rebuild
    * replaces it. Throws if `name` doesn't match any declared bundle.
-   *
-   * Useful outside the vite plugin too — for snapshot tests, CI artifact
-   * collection, or programmatic inspection of `mergedCode` / `mergedMap`.
    */
   readonly resolve: (name: string) => Promise<BuiltBundle>;
 
@@ -960,11 +957,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // by awaiting the handle's bundles. The handle dedupes the actual builds.
   const resolutionByName = new Map<string, BuiltBundle>();
 
-  // Loose filter: matches any specifier whose head segment matches a declared
-  // key, plus our own virtual ids (so the proxy modules' import of the merged
-  // virtual id passes through here and we can mark it self-resolved). The
-  // filter's job is to skip the universe of unrelated imports cheaply in rust;
-  // precision within our scope is the handler's job.
+  // Loose filter: matches any specifier whose head segment matches a
+  // declared key, plus our own proxy virtual ids. Skips the universe
+  // of unrelated imports cheaply in rust; precision within our scope
+  // is the handler's job.
   const keysAlt = handle._declaredKeys.map(escapeRegex).join("|");
   const resolveIdFilter =
     handle._declaredKeys.length > 0
@@ -975,23 +971,11 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // and called from closeBundle to release watcher state cleanly.
   const unsubscribers: Array<() => void> = [];
 
-  // Push a regex matching our bundle artifacts into vitest's
-  // `test.server.deps.external` list so workers `import()` them
-  // natively (skipping vite's SSR transform pipeline) regardless of
-  // where the cacheDir lives. Without this, vitest's default rules
-  // only externalize `.mjs` files under `node_modules/` — fine for the
-  // default cacheDir (`node_modules/.vite/precooked/`) but breaks for
-  // users who point `cacheDir` somewhere else.
-  //
-  // The regex is anchored on the realpath'd cacheDir (handles macOS's
-  // `/tmp` → `/private/tmp` symlink and similar) and matches just the
-  // `.precook.mjs` filename shape — won't accidentally externalize
-  // unrelated `.mjs` files the user might keep in the same dir.
-  //
-  // realpath fails if cacheDir doesn't exist yet (cold first run on a
-  // fresh project). Walk up to the closest existing parent and resolve
-  // that, then re-append the missing tail — gives us the canonical
-  // path the OS will report once the dir is created.
+  // Match our bundle artifacts so vitest externalizes them — workers
+  // `import()` the file natively, skipping vite's SSR transform.
+  // Anchor on the realpath'd cacheDir (handles macOS's `/tmp` →
+  // `/private/tmp` symlink); the `.precook.mjs` tail keeps the regex
+  // tight so unrelated `.mjs` files in the same dir aren't snagged.
   const externalRe = new RegExp(
     `^${escapeRegex(realpathishDir(handle._cacheDir))}[\\\\/][^\\\\/]+${PRECOOK_BUNDLE_FILE_RE_TAIL}`
   );
@@ -1053,12 +1037,12 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     load: {
       filter: { id: /^virtual:precook:/ },
       handler(id) {
-        // Only proxy ids reach this handler now. The proxy's code
-        // does `export { slot_x as x, ... } from "<abs-path-to-bundle.mjs>"`
-        // — vitest's `_shouldExternalize` matches the .mjs path under
-        // `node_modules/.../*.mjs` and externalizes the dependency,
-        // so workers `import()` the bundle natively (skipping vite's
-        // SSR transform pipeline entirely).
+        // The proxy's code does
+        // `export { slot_x as x, ... } from "<abs-bundle-file>"` —
+        // vitest's `_shouldExternalize` matches the bundle path via
+        // the regex our `config` hook pushed into
+        // `server.deps.external`, so workers `import()` the bundle
+        // natively (skipping vite's SSR transform pipeline entirely).
         const parsed = parseVirtualId(id);
         if (!parsed || parsed.kind !== "proxy") {
           return null;
@@ -1121,10 +1105,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 }
 
-/**
- * Parse `virtual:precook:<bundleName>:__merged__` or
- * `virtual:precook:<bundleName>:proxy:<specifier>` into its parts.
- */
+/** Parse `virtual:precook:<bundleName>:proxy:<specifier>` into its parts. */
 function parseVirtualId(id: string): { bundleName: string; kind: "proxy"; specifier: string } | undefined {
   const rest = id.slice(VIRTUAL_PREFIX.length);
   const sep = rest.indexOf(":");
@@ -1179,21 +1160,14 @@ function namedSlot(entryIndex: number, name: string, fallbackCounter: number): s
 }
 
 /**
- * Generate the proxy module source for a single subpath.
+ * Generate the proxy module source for a single subpath. Re-exports each
+ * named export from the merged bundle file under its original user-facing
+ * name, restoring the slot rename done by the merge plugin (see
+ * {@link namedSlot} / {@link defaultSlot}).
  *
- * Each entry's named exports are surfaced in the merged module under
- * `_p<entryIndex>_<name>` (or `_p<entryIndex>_x<n>` for non-identifier
- * names) renamed slots; the proxy re-exports them back under their
- * original names. Defaults flow through `_pd<entryIndex>` slots — lifted
- * into the merged surface by the merge plugin only when an entry actually
- * has a default.
- *
- * Re-exporting via `export { renamed as name } from "<merged>"` preserves
- * ESM live bindings end-to-end (mutating a counter via one specifier
- * remains visible through every other specifier that re-exports it).
- *
- * Non-identifier user names are emitted as ESM string-name exports
- * (`export { _p0_x3 as "kebab-case" }`).
+ * The `export { renamed as name } from "<file>"` form preserves ESM live
+ * bindings end-to-end and lets vitest externalize the abs-path import.
+ * Non-identifier user names are emitted as ESM string-name exports.
  */
 function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
   const target = JSON.stringify(bundleFile);
@@ -1338,16 +1312,10 @@ type RolldownPluginEndCtx = {
 };
 
 /**
- * The merge plugin: turns the synthetic `mergedInputId` into ESM source
- * that re-exports each entry as its own opaque namespace, and collects
- * per-specifier export-name lists at buildEnd into the shared
- * `subpathInfo` map (read later by the proxy generator).
- */
-/**
  * Build the renamed-slot mapping for one entry's named exports.
- * Identifier names get a readable slot (`__precooked_<i>__counter`);
- * non-identifier names get a counter-based fallback slot
- * (`__precooked_<i>__x<n>`).
+ * Identifier names get a readable slot (`__precooked_<i>__name`);
+ * non-identifier names get a counter-based fallback slot. See
+ * {@link namedSlot} for the encoding.
  */
 function buildEntryExports(entryIndex: number, names: readonly string[]): SubpathExport[] {
   const result: SubpathExport[] = [];
@@ -1362,6 +1330,12 @@ function buildEntryExports(entryIndex: number, names: readonly string[]): Subpat
   return result;
 }
 
+/**
+ * The merge plugin: turns the synthetic `mergedInputId` into ESM source
+ * that re-exports each entry as its own opaque namespace, and collects
+ * per-specifier export-name lists at buildEnd into the shared
+ * `subpathInfo` map (read later by the proxy generator).
+ */
 function buildMergePlugin(opts: {
   config: PrecookedBundleConfig;
   mergedInputId: string;
@@ -1484,24 +1458,21 @@ function buildIntrinsicsPlugin() {
 /**
  * Resolve a {@link TransitivePackagesOption} static value to a concrete
  * decision. Callbacks are NOT consulted here — they're called separately
- * (async-capable) by the externals plugin.
+ * (async-capable) by the externals plugin. Default (undefined / function /
+ * "external") → external; only the explicit "auto"/"bundle" strings flip
+ * to bundle-inline.
  */
 function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
   if (opt === "auto" || opt === "bundle") {
     return "bundle";
   }
-  // "external" / undefined / function-with-no-opinion → external.
-  // Externalizing transitives keeps the merged bundle small, which keeps
-  // per-worker IPC + parse cost low. The historical "auto" default
-  // (bundle everything) is opt-in now.
   return "external";
 }
 
 /**
- * Build the externals decisions plugin. Replaces the older synchronous
- * `external: (id) => ...` rolldown option with an async-capable
- * `resolveId` hook so user-provided {@link TransitivePackagesResolver}
- * callbacks can be `async`. Decision precedence (high → low):
+ * Build the externals-decision plugin. Async-capable so user-provided
+ * {@link TransitivePackagesResolver} callbacks can be async. Decision
+ * precedence (high → low):
  *
  *   1. Always-internal: relative / absolute / virtual ids and the user's
  *      declared bundle entries.
@@ -1509,7 +1480,7 @@ function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): Tr
  *   3. Per-bundle `transitivePackages` callback if present.
  *   4. Handle-level `transitivePackages` callback if present.
  *   5. Per-bundle static value, else handle-level static value, else
- *      `"auto"` (= bundle).
+ *      `"external"` (the default).
  */
 /** Subset of rolldown's PluginContext we use inside `resolveId`. */
 interface ResolveIdCtx {
@@ -1671,17 +1642,15 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
     plugins,
     output: {
       format: "esm",
-      // Map travels separately through the load hook + cache; not embedded.
+      // Emit a sibling `<bundle>.<fp>.precook.mjs.map`. Workers that
+      // load the bundle via Node's native ESM loader find it through
+      // the `//# sourceMappingURL=` comment rolldown appends.
       sourcemap: true,
-      // Drop `sourcesContent` from the map. Vitest base64-inlines the
-      // load-hook map into the code that travels through the
-      // parent→worker IPC pipe to every isolated worker; for a
-      // jsdom-class bundle, sourcesContent is ~70% of the map's bytes.
-      // Position remap (file:line:col in stack frames) only needs
-      // `mappings`, and vitest's code-frame display reads source
-      // content from disk via `readFileSync(frame.file)` rather than
-      // from the map — the original files live in `node_modules` and
-      // aren't going anywhere.
+      // Drop `sourcesContent` from the map. Position remap (file:line:col
+      // in stack frames) only needs `mappings`; vitest's code-frame
+      // display reads original source content from disk via
+      // `readFileSync(frame.file)`. For jsdom-class bundles this halves
+      // the map size with no behavioral cost.
       sourcemapExcludeSources: true,
       // ESM live bindings across chunks are unnecessary — we emit one
       // merged chunk per bundle. Disabling lets rolldown emit more
@@ -1736,9 +1705,8 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
   const { rolldown } = await loadRolldown();
   const bundle = await rolldown(inputOptions);
   // `bundle.write()` emits the entry chunk + its source map to disk
-  // directly (faster than .generate() + manual fs.writeFile, and one
-  // fewer round-trip across the napi boundary). The returned `output`
-  // still contains the chunks for our metadata extraction below.
+  // directly. We still need the returned `output` to read the entry
+  // chunk's `moduleIds` for the watcher's input-file set.
   const { output } = await bundle.write(finalOutputOptions);
   await bundle.close();
 
@@ -1772,15 +1740,12 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
  * inputs we take the first entry chunk seen.
  */
 function findEntryChunk(
-  output: ReadonlyArray<{ type: string; isEntry?: boolean; code?: string; map?: unknown; moduleIds?: string[] }>
-): { code: string; map: string | null; moduleIds: readonly string[] } | undefined {
+  output: ReadonlyArray<{ type: string; isEntry?: boolean; moduleIds?: string[] }>
+): { moduleIds: readonly string[] } | undefined {
   for (const item of output) {
-    if (item.type !== "chunk" || !item.isEntry || item.code === undefined) {
-      continue;
+    if (item.type === "chunk" && item.isEntry) {
+      return { moduleIds: item.moduleIds ?? [] };
     }
-    const rawMap = item.map;
-    const map = rawMap ? (typeof rawMap === "string" ? rawMap : String(rawMap)) : null;
-    return { code: item.code, map, moduleIds: item.moduleIds ?? [] };
   }
   return undefined;
 }
@@ -1837,11 +1802,12 @@ function realpathishDir(dir: string): string {
 /**
  * Shape of the small JSON metadata blob stored in the `.fsh` cache.
  *
- * The bundle's code + source map live on disk as the `<bundle>.<fp>.mjs`
- * and `<bundle>.<fp>.mjs.map` files written by rolldown — they don't
- * appear here. Only the per-specifier exports table (small) and the
- * input-files list (used by the watcher after a cache hit so we don't
- * have to rebuild just to learn what to watch).
+ * The bundle's code + source map live on disk as the
+ * `<bundle>.<fp>.precook.mjs` and `<bundle>.<fp>.precook.mjs.map` files
+ * written by rolldown — they don't appear here. Only the per-specifier
+ * exports table (small) and the input-files list (used by the watcher
+ * after a cache hit so we don't have to rebuild just to learn what
+ * to watch).
  */
 interface CacheManifestMeta {
   name: string;
@@ -1857,13 +1823,6 @@ interface CacheManifestMeta {
   inputFiles: readonly string[];
 }
 
-/**
- * Compute the 16-byte fingerprint that identifies a bundle's *configuration*
- * (vs. its source files, which FileHashCache tracks separately). Different
- * subpaths/cacheKey/configurer values produce different fingerprints; the
- * FileHashCache rejects stale entries cheaply on open() before doing any
- * file work.
- */
 /**
  * Memoize `Function.prototype.toString()` per function identity. User
  * configurers and resolver callbacks can be multi-kilobyte closures,
@@ -1883,6 +1842,13 @@ function fnToString(fn: ((...args: never[]) => unknown) | undefined): string | n
   return s;
 }
 
+/**
+ * Compute the 16-byte fingerprint that identifies a bundle's *configuration*
+ * (vs. its source files, which FileHashCache tracks separately). Different
+ * subpaths/cacheKey/configurer values produce different fingerprints; the
+ * FileHashCache rejects stale entries cheaply on open() before doing any
+ * file work.
+ */
 async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<Uint8Array> {
   const sortedEntries = Object.entries(config.entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const [{ digestString }, { VERSION: ROLLDOWN_VERSION }] = await Promise.all([loadFastFsHash(), loadRolldown()]);
@@ -1928,11 +1894,6 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
 }
 
 /**
- * Stable encoding for {@link ExtraFingerprint}. Strings stay strings, arrays
- * keep their order, records get sorted-key encoding so JS object insertion
- * order doesn't affect the cache key.
- */
-/**
  * Stable encoding for {@link TransitivePackagesOption} so a change invalidates
  * the cache. Static strings encode as themselves; callbacks encode via
  * `.toString()` (good enough to detect when the user changes the function
@@ -1949,6 +1910,11 @@ function encodeTransitivePackages(value: TransitivePackagesOption | undefined): 
   return value;
 }
 
+/**
+ * Stable encoding for {@link ExtraFingerprint}. Strings stay strings, arrays
+ * keep their order, records get sorted-key encoding so JS object insertion
+ * order doesn't affect the cache key.
+ */
 function encodeExtraFingerprint(value: ExtraFingerprint | undefined): string | string[] | null {
   if (value === undefined) {
     return null;
@@ -2206,19 +2172,22 @@ function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): 
 }
 
 /**
- * Try to load a bundle from the FileHashCache; fall back to building and
- * writing the cache. The cache stores the bundle manifest as `payloadData`
- * so both file fingerprints and the build output live in a single locked
- * `.fsh` file.
+ * Try to satisfy a bundle from the FileHashCache; fall back to building.
  *
- * The cache rejects stale entries cheaply on `open()`:
- *   - If the user-defined `version` (CACHE_VERSION) doesn't match → stale.
- *   - If the 16-byte `fingerprint` (config digest) doesn't match → stale.
- *   - If any tracked file's stat changed → re-hash that file; if the hash
- *     changed → stale; otherwise keep using the cache.
+ * Cache hit conditions checked cheaply on `cache.open()`:
+ *   - {@link CACHE_VERSION} matches.
+ *   - 16-byte fingerprint (config digest) matches.
+ *   - Every tracked input file (entries, package.json files, the bundle
+ *     `.mjs` + `.mjs.map` artifacts) still hashes to its recorded value.
  *
- * On a cache miss, we build, then call `session.write({ payloadData })` —
- * which writes the new fingerprint, file list, and manifest atomically.
+ * On a hit we reconstruct the BuiltBundle from the small manifest blob
+ * (subpaths + inputFiles); the bundle artifact is already on disk and
+ * was hash-verified by the cache itself. On a miss we build, write the
+ * manifest, and return.
+ *
+ * Bundle code/map: written to disk by rolldown's `bundle.write()` inside
+ * `buildBundle`, NOT into the `.fsh` payload — the `.fsh` is just the
+ * fingerprint + small metadata.
  */
 interface ResolveWithCacheCtx {
   cacheDir: string;
@@ -2297,10 +2266,9 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
     files: inputFiles,
   });
 
-  // try/finally instead of `using` so the source stays parseable by node's
-  // type-stripping ESM loader (used when vitest loads its own config). The
-  // `using` keyword needs a transformer; vitest workers get one but the
-  // config-loading step doesn't.
+  // try/finally over `using`: vitest loads our own config via Node's
+  // type-stripping loader, which doesn't transform the `using` keyword
+  // (workers do, but the config-loading step doesn't).
   const session = await cache.open();
   try {
     // Cache hit: `.fsh` already validated that every input file
