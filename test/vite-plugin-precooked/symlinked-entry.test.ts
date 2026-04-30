@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { definePrecookedBundles } from "vite-plugin-precooked";
@@ -40,7 +40,7 @@ describe("vite-plugin-precooked: symlinked package paths", () => {
       },
     ]);
     const built = await handle.resolve("sym");
-    expect(built.mergedCode).toContain("symlinked");
+    expect(readFileSync(built.file, "utf8")).toContain("symlinked");
     // The resolved subpath info should still carry the user-declared specifier.
     expect(built.subpaths.has("@precooked-fixtures/symlinked")).toBe(true);
   });

@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { BuiltBundle } from "vite-plugin-precooked";
 import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 
@@ -12,6 +14,10 @@ interface SourceMapV3 {
   names?: readonly string[];
 }
 
+/** Read the source map written next to the merged bundle. */
+const readMap = (built: BuiltBundle): SourceMapV3 =>
+  JSON.parse(readFileSync(`${built.file}.map`, "utf8")) as SourceMapV3;
+
 describe("vite-plugin-precooked: source map", () => {
   test("merged bundle ships a v3 source map with original sources and non-empty mappings", async () => {
     await using handle = definePrecookedBundles([
@@ -23,9 +29,7 @@ describe("vite-plugin-precooked: source map", () => {
     ]);
     const built = await handle.resolve("sm");
 
-    expect(built.mergedMap).not.toBeNull();
-    const map = JSON.parse(built.mergedMap as string) as SourceMapV3;
-
+    const map = readMap(built);
     expect(map.version).toBe(3);
     expect(typeof map.mappings).toBe("string");
     expect((map.mappings as string).length).toBeGreaterThan(0);
@@ -57,7 +61,7 @@ describe("vite-plugin-precooked: source map", () => {
       },
     ]);
     const built = await handle.resolve("sm-content");
-    const map = JSON.parse(built.mergedMap as string) as SourceMapV3;
+    const map = readMap(built);
 
     expect(map.sourcesContent).toBeUndefined();
     // Sanity: mappings is the field that drives the position remap;

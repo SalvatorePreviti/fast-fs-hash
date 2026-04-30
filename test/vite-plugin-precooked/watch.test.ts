@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { definePrecookedBundles } from "vite-plugin-precooked";
@@ -40,14 +40,14 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
 
     // First build (kicks off implicit ensureState).
     const first = await handle.resolve("watch-pkg");
-    expect(first.mergedCode).toContain("v1");
+    expect(readFileSync(first.file, "utf8")).toContain("v1");
 
     // Subscribe and wait for the next event.
     const events: string[] = [];
     const fired = new Promise<void>((resolve) => {
       const unsubscribe = handle._subscribe("watch-pkg", (built) => {
-        events.push(built.mergedCode);
-        if (built.mergedCode.includes("v2")) {
+        events.push(readFileSync(built.file, "utf8"));
+        if (readFileSync(built.file, "utf8").includes("v2")) {
           unsubscribe();
           resolve();
         }
@@ -105,14 +105,14 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     ]);
 
     const first = await handle.resolve("inv");
-    expect(first.mergedCode).toContain("a");
+    expect(readFileSync(first.file, "utf8")).toContain("a");
 
     // Mutate the source file but DON'T wait for the watcher; explicitly invalidate.
     writeFileSync(entry, `export const value = "b";\n`);
     handle.invalidate("inv");
 
     const second = await handle.resolve("inv");
-    expect(second.mergedCode).toContain("b");
+    expect(readFileSync(second.file, "utf8")).toContain("b");
     expect(second).not.toBe(first); // fresh BuiltBundle instance
   });
 

@@ -150,31 +150,55 @@ describe("vite-plugin-precooked: disk cache", () => {
     }
   });
 
-  test("cache: false disables the cache entirely (no .fsh written)", async () => {
-    const handle = definePrecookedBundles(
-      [
-        {
-          name: "no-cache",
-          entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
-          cache: false,
-        },
-      ],
-      { cacheDir }
-    );
+  test("cache: false rebuilds every run but still writes the .mjs / .mjs.map artifacts to disk", async () => {
+    // Workers `import()` the bundle file directly from disk — the .mjs
+    // and .mjs.map files MUST be written even when `cache: false` (those
+    // files are the bundle, not the cache). What `cache: false` actually
+    // disables is the .fsh fingerprint hit-check, so every run runs
+    // rolldown and overwrites the artifact.
+    let n = 0;
+    const buildCounter = {
+      name: "counter",
+      buildStart() {
+        n += 1;
+      },
+    };
+    const handleFn = () =>
+      definePrecookedBundles(
+        [
+          {
+            name: "no-cache",
+            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+            cache: false,
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
+            }),
+          },
+        ],
+        { cacheDir }
+      );
 
     await runnerImport<ResultModule>(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handle })],
+      plugins: [precooked({ bundles: handleFn() })],
     });
+    expect(n).toBe(1);
 
-    // No cache files for this bundle should exist.
-    let dirContents: string[] = [];
-    try {
-      dirContents = readdirSync(cacheDir);
-    } catch {
-      // cacheDir may not exist if cache was disabled before any write.
-    }
-    expect(dirContents.some((f) => f.startsWith("no-cache."))).toBe(false);
+    // Second run with a fresh handle (no in-process Promise dedup) but
+    // same cacheDir: cache: false → another build, even though inputs
+    // didn't change.
+    n = 0;
+    await runnerImport<ResultModule>(consumerEntry, {
+      configFile: false,
+      plugins: [precooked({ bundles: handleFn() })],
+    });
+    expect(n).toBe(1);
+
+    // The bundle artifacts (.mjs + .mjs.map) are on disk regardless.
+    const ours = readdirSync(cacheDir).filter((f) => f.startsWith("no-cache."));
+    expect(ours.some((f) => f.endsWith(".mjs") && !f.endsWith(".mjs.map"))).toBe(true);
+    expect(ours.some((f) => f.endsWith(".mjs.map"))).toBe(true);
   });
 
   test("changing NODE_ENV produces a second cache file; alternating envs both stay warm", async () => {
@@ -225,9 +249,11 @@ describe("vite-plugin-precooked: disk cache", () => {
       });
       expect(n).toBe(1); // NODE_ENV changed, different fingerprint → different file → cache miss
 
-      // Two cache files coexist: dev and prod, on disk side by side.
-      const envFiles = readdirSync(cacheDir).filter((f) => f.startsWith("envtest."));
-      expect(envFiles.length).toBe(2);
+      // Two cache fingerprints coexist on disk: dev and prod.
+      // Each fingerprint produces three files (.fsh + .mjs + .mjs.map),
+      // so we count distinct fingerprint suffixes by looking at the .fsh files.
+      const fshFiles = readdirSync(cacheDir).filter((f) => f.startsWith("envtest.") && f.endsWith(".fsh"));
+      expect(fshFiles.length).toBe(2);
 
       // Switching back to dev hits the original cache entry — not a fresh build.
       process.env.NODE_ENV = "development";
@@ -369,9 +395,13 @@ describe("vite-plugin-precooked: disk cache", () => {
     });
     expect(n).toBe(1); // different fingerprint, but pinned filename → cache invalidates and rebuilds
 
-    // Exactly one cache file with the pinned name; no fingerprint-suffixed siblings.
-    const files = readdirSync(cacheDir).filter((f) => f.startsWith("pinned."));
-    expect(files).toEqual(["pinned.fsh"]);
+    // Exactly one .fsh with the pinned name; no fingerprint-suffixed
+    // .fsh siblings. The .mjs/.mjs.map filenames still carry the
+    // fingerprint suffix (they're the bundle artifacts, not the cache
+    // descriptor; concurrent processes with different configs need
+    // distinct artifact paths).
+    const fshFiles = readdirSync(cacheDir).filter((f) => f.startsWith("pinned.") && f.endsWith(".fsh"));
+    expect(fshFiles).toEqual(["pinned.fsh"]);
   });
 
   test("extraFingerprint encodes records with sorted keys (insertion order doesn't matter)", async () => {

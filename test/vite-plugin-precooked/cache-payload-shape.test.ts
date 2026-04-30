@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe("vite-plugin-precooked: cache payload shape", () => {
-  test("the cache file contains the merged source code uncompressed and greppable on disk", async () => {
+  test("each bundle writes <name>.<fp>.mjs (code) and <name>.<fp>.mjs.map (sourcemap) alongside the .fsh fingerprint cache", async () => {
     const handle = definePrecookedBundles(
       [
         {
@@ -33,13 +33,26 @@ describe("vite-plugin-precooked: cache payload shape", () => {
       plugins: [precooked({ bundles: handle })],
     });
 
-    const cacheFile = readdirSync(cacheDir).find((f) => f.startsWith("audit."));
-    expect(cacheFile).toBeDefined();
-    const blob = readFileSync(path.join(cacheDir, cacheFile as string));
+    const files = readdirSync(cacheDir).filter((f) => f.startsWith("audit."));
+    const mjsFile = files.find((f) => f.endsWith(".mjs"));
+    const mapFile = files.find((f) => f.endsWith(".mjs.map"));
+    const fshFile = files.find((f) => f.endsWith(".fsh"));
 
-    // The greeting is a string literal in the bundled source. With code stored
-    // uncompressed, it appears verbatim in the cache file. (LZ4-compressed
-    // content would not contain the raw bytes.)
-    expect(blob.includes(Buffer.from("hello from precooked"))).toBe(true);
+    expect(mjsFile).toBeDefined();
+    expect(mapFile).toBeDefined();
+    expect(fshFile).toBeDefined();
+
+    // The greeting is a string literal in the bundled source. The .mjs is
+    // a real ESM file workers can `import()` directly — the source is
+    // uncompressed and grep-friendly on disk.
+    const code = readFileSync(path.join(cacheDir, mjsFile as string), "utf8");
+    expect(code).toContain("hello from precooked");
+    // The .mjs has the standard sourceMappingURL pointing at the sibling.
+    expect(code).toMatch(new RegExp(`//# sourceMappingURL=${mapFile}`));
+
+    // The .fsh holds the small fingerprint + metadata only (not the code).
+    // It should NOT contain the bundled source text.
+    const fshBlob = readFileSync(path.join(cacheDir, fshFile as string));
+    expect(fshBlob.includes(Buffer.from("hello from precooked"))).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, extname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, extname, join, resolve as resolvePath } from "node:path";
 // Non-built-in **node_modules** deps are loaded lazily so cold plugin
 // import doesn't pay for native addons users may never touch:
 //   - `rolldown` (~23 ms native addon)            → first `buildBundle`.
@@ -353,10 +353,19 @@ interface SubpathInfo {
 export interface BuiltBundle {
   /** Bundle name as declared in the config. */
   name: string;
-  /** Source code of the merged bundle (one chunk for everything). */
-  mergedCode: string;
-  /** Source map as a JSON string for the merged chunk, or null. */
-  mergedMap: string | null;
+  /**
+   * Absolute path to the merged bundle file on disk.
+   *
+   * Workers `import()` this path natively (Node's ESM loader), bypassing
+   * vite/vitest's transform pipeline entirely. The plugin's `resolveId`
+   * returns this path so vitest's `_shouldExternalize` matches the
+   * `node_modules/.../*.mjs` pattern and externalizes it.
+   *
+   * The sibling source map lives at `${file}.map` (rolldown's default
+   * convention; V8 finds it via the `//# sourceMappingURL=` comment
+   * rolldown appends).
+   */
+  file: string;
   /**
    * Per-specifier export info. The key is the bare specifier as the user
    * declared it (e.g. `@scope/pkg`, `@scope/pkg/sub`). The value is the
@@ -608,20 +617,20 @@ export function definePrecookedBundles(
         getExtraInputFiles(expanded.name, expanded.extraInputFiles),
         getProjectMarkers(),
       ]);
-      const built =
-        expanded.cache === false
-          ? await buildBundle(expanded, {
-              globalConfigure: options.rolldown,
-              handleTransitivePackages: options.transitivePackages,
-            })
-          : await resolveWithCache(expanded, {
-              cacheDir,
-              globalConfigure: options.rolldown,
-              globalExtraFingerprint: options.extraFingerprint,
-              handleTransitivePackages: options.transitivePackages,
-              extraInputs,
-              projectMarkers,
-            });
+      // `cache: false` skips the `.fsh` cache-hit check (always rebuilds)
+      // but still needs a deterministic on-disk file path so workers can
+      // `import()` the bundle. Both paths compute the file path the same
+      // way (`<cacheDir>/<name>.<fp>.mjs`) — the only difference is
+      // whether the FileHashCache is consulted.
+      const built = await resolveWithCache(expanded, {
+        cacheDir,
+        skipCacheCheck: expanded.cache === false,
+        globalConfigure: options.rolldown,
+        globalExtraFingerprint: options.extraFingerprint,
+        handleTransitivePackages: options.transitivePackages,
+        extraInputs,
+        projectMarkers,
+      });
       // Fold extraInputFiles + project-marker files into the built bundle's
       // watched-input set so the watcher's match-against-events filter sees
       // them. Disk-cache fingerprint already reflects them.
@@ -934,14 +943,13 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     resolveId: {
       filter: { id: resolveIdFilter },
       handler(source) {
-        // 1. Our own virtual ids (proxies and the merged module) resolve to
-        //    themselves so we own the load step.
+        // 1. Per-subpath proxy virtual ids resolve to themselves so we
+        //    own the load step. (The proxy is a tiny re-export shim
+        //    that imports from the on-disk bundle file by abs path.)
         if (source.startsWith(VIRTUAL_PREFIX)) {
           return source;
         }
-        // 2. Declared specifiers are routed to per-subpath proxy virtual ids.
-        //    The proxy's load handler emits a small `export { ... } from <merged>`
-        //    re-export shim.
+        // 2. Declared specifiers route to the per-specifier proxy.
         for (const [bundleName, built] of resolutionByName) {
           if (built.subpaths.has(source)) {
             return proxyVirtualId(bundleName, source);
@@ -954,41 +962,25 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     load: {
       filter: { id: /^virtual:precook:/ },
       handler(id) {
-        // Two kinds of virtual ids reach this handler:
-        //   1. The merged bundle id `virtual:precook:<bundleName>:__merged__`
-        //      → return the merged code + map.
-        //   2. A per-subpath proxy id `virtual:precook:<bundleName>:proxy:<specifier>`
-        //      → return generated re-export code into the merged id.
+        // Only proxy ids reach this handler now. The proxy's code
+        // does `export { slot_x as x, ... } from "<abs-path-to-bundle.mjs>"`
+        // — vitest's `_shouldExternalize` matches the .mjs path under
+        // `node_modules/.../*.mjs` and externalizes the dependency,
+        // so workers `import()` the bundle natively (skipping vite's
+        // SSR transform pipeline entirely).
         const parsed = parseVirtualId(id);
-        if (!parsed) {
+        if (!parsed || parsed.kind !== "proxy") {
           return null;
         }
         const built = resolutionByName.get(parsed.bundleName);
         if (!built) {
           return null;
         }
-        if (parsed.kind === "merged") {
-          if (built.mergedMap === null) {
-            return built.mergedCode;
-          }
-          // Strip rolldown's `//# sourceMappingURL=...` comment: it
-          // points at a sibling .map file that doesn't exist on disk
-          // (we serve the map through vite's load hook return value
-          // instead). With the stale comment present V8's stack-frame
-          // source-map resolver tries to fetch the missing file and
-          // falls back to the bundled coordinates — frames end up
-          // showing `virtual:precook:...:__merged__:N:M` instead of
-          // the original on-disk file. Stripping the comment lets vite
-          // own the source-map binding via the load-hook return.
-          const code = built.mergedCode.replace(/\n?\/\/# sourceMappingURL=[^\n]*\n?$/, "");
-          return { code, map: built.mergedMap };
-        }
-        // kind === "proxy"
         const sub = built.subpaths.get(parsed.specifier);
         if (!sub) {
           return null;
         }
-        return generateProxyCode(parsed.bundleName, sub);
+        return generateProxyCode(built.file, sub);
       },
     },
 
@@ -1004,16 +996,14 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       for (const name of handle._names) {
         const unsubscribe = handle._subscribe(name, (built) => {
           resolutionByName.set(name, built);
-          // Invalidate the merged module + every per-specifier proxy in
-          // this server's graph. Vite re-imports them next time consumers
-          // ask for them.
+          // After a rebuild the bundle file's fingerprint suffix changes,
+          // so the proxy modules' `export ... from "<abs-path>"` need to
+          // re-run their load step to pick up the new path. Invalidate
+          // every per-specifier proxy this server has loaded; vite
+          // re-imports them on next consumer request.
           const graph = server.moduleGraph;
-          const ids: string[] = [mergedVirtualId(name)];
           for (const specifier of built.subpaths.keys()) {
-            ids.push(proxyVirtualId(name, specifier));
-          }
-          for (const id of ids) {
-            const mod = graph.getModuleById(id);
+            const mod = graph.getModuleById(proxyVirtualId(name, specifier));
             if (mod) {
               graph.invalidateModule(mod);
             }
@@ -1044,9 +1034,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
  * Parse `virtual:precook:<bundleName>:__merged__` or
  * `virtual:precook:<bundleName>:proxy:<specifier>` into its parts.
  */
-function parseVirtualId(
-  id: string
-): { bundleName: string; kind: "merged" } | { bundleName: string; kind: "proxy"; specifier: string } | undefined {
+function parseVirtualId(id: string): { bundleName: string; kind: "proxy"; specifier: string } | undefined {
   const rest = id.slice(VIRTUAL_PREFIX.length);
   const sep = rest.indexOf(":");
   if (sep < 0) {
@@ -1054,9 +1042,6 @@ function parseVirtualId(
   }
   const bundleName = rest.slice(0, sep);
   const tail = rest.slice(sep + 1);
-  if (tail === "__merged__") {
-    return { bundleName, kind: "merged" };
-  }
   if (tail.startsWith("proxy:")) {
     return { bundleName, kind: "proxy", specifier: tail.slice("proxy:".length) };
   }
@@ -1065,10 +1050,6 @@ function parseVirtualId(
 
 function proxyVirtualId(bundleName: string, specifier: string): string {
   return `${VIRTUAL_PREFIX}${bundleName}:proxy:${specifier}`;
-}
-
-function mergedVirtualId(bundleName: string): string {
-  return `${VIRTUAL_PREFIX}${bundleName}:__merged__`;
 }
 
 /**
@@ -1123,8 +1104,8 @@ function namedSlot(entryIndex: number, name: string, fallbackCounter: number): s
  * Non-identifier user names are emitted as ESM string-name exports
  * (`export { _p0_x3 as "kebab-case" }`).
  */
-function generateProxyCode(bundleName: string, sub: SubpathInfo): string {
-  const target = JSON.stringify(mergedVirtualId(bundleName));
+function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
+  const target = JSON.stringify(bundleFile);
   const lines: string[] = [];
   if (sub.exports.length > 0) {
     const renames = sub.exports
@@ -1535,10 +1516,17 @@ interface BuildBundleOptions {
   globalConfigure: RolldownConfigure | undefined;
   /** Handle-level transitive-packages default; per-bundle wins when both are set. */
   handleTransitivePackages: TransitivePackagesOption | undefined;
+  /**
+   * Absolute path where the merged bundle file is written. The sibling
+   * `${file}.map` is written alongside it (rolldown's default convention).
+   * Workers `import()` this path directly (vitest externalizes any
+   * `.mjs` under `node_modules/`), bypassing the SSR transform pipeline.
+   */
+  file: string;
 }
 
 async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages } = opts;
+  const { globalConfigure, handleTransitivePackages, file } = opts;
   // Build a single rolldown bundle whose only input is a virtual module
   // that re-exports from every declared entry. Output is one merged chunk
   // containing all sources. Per-specifier proxies (generated lazily by the
@@ -1641,9 +1629,26 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
     );
   }
 
+  // Pin rolldown's output to <dir>/<basename>: we want the bundle file
+  // at exactly `file` so the plugin can return that abs path from
+  // `resolveId` and Node imports it directly. The sibling map is named
+  // `<basename>.map` by rolldown's default — V8 finds it via the
+  // `//# sourceMappingURL=<basename>.map` comment rolldown appends.
+  const outputDir = dirname(file);
+  const baseName = basename(file);
+  const finalOutputOptions = {
+    ...outputOptions,
+    dir: outputDir,
+    entryFileNames: baseName,
+  };
+
   const { rolldown } = await loadRolldown();
   const bundle = await rolldown(inputOptions);
-  const { output } = await bundle.generate(outputOptions ?? {});
+  // `bundle.write()` emits the entry chunk + its source map to disk
+  // directly (faster than .generate() + manual fs.writeFile, and one
+  // fewer round-trip across the napi boundary). The returned `output`
+  // still contains the chunks for our metadata extraction below.
+  const { output } = await bundle.write(finalOutputOptions);
   await bundle.close();
 
   const entryChunk = findEntryChunk(output);
@@ -1664,8 +1669,7 @@ async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptio
 
   return {
     name: config.name,
-    mergedCode: entryChunk.code,
-    mergedMap: entryChunk.map,
+    file,
     subpaths: subpathInfo,
     inputFiles,
   };
@@ -1715,18 +1719,16 @@ function escapeRegex(s: string): string {
 }
 
 /**
- * Shape of the small JSON metadata blob stored in payloadData[0].
+ * Shape of the small JSON metadata blob stored in the `.fsh` cache.
  *
- * The chunks themselves do NOT appear here — they live as raw UTF-8 buffers
- * in payloadData[1..]. Only their identity, ordering, and the resolution
- * tables (small) get JSON-encoded. For a 5MB bundled package this keeps the
- * JSON.stringify/parse cost on hundreds of bytes instead of megabytes.
+ * The bundle's code + source map live on disk as the `<bundle>.<fp>.mjs`
+ * and `<bundle>.<fp>.mjs.map` files written by rolldown — they don't
+ * appear here. Only the per-specifier exports table (small) and the
+ * input-files list (used by the watcher after a cache hit so we don't
+ * have to rebuild just to learn what to watch).
  */
 interface CacheManifestMeta {
   name: string;
-  /** True if the merged chunk has a source map. */
-  hasMap: boolean;
-  /** Per-specifier export metadata. Mirrors {@link SubpathInfo} on disk. */
   subpaths: Record<
     string,
     {
@@ -1736,11 +1738,6 @@ interface CacheManifestMeta {
       wildcards: boolean;
     }
   >;
-  /**
-   * Every source file rolldown consumed for this bundle. Persisted so the
-   * watch hook still has a precise input file list after a cache hit
-   * (without rebuilding to ask rolldown again).
-   */
   inputFiles: readonly string[];
 }
 
@@ -2021,22 +2018,18 @@ async function resolveProjectMarkers(
 }
 
 /**
- * Encode a built bundle into FileHashCache write options.
+ * Encode a built bundle's metadata into FileHashCache write options.
  *
- * The merged bundle's source code is stored **uncompressed** so the cache
- * file can be audited (grep, antivirus scan, manual inspection) without
- * decompressing first. The source map and metadata are stored compressed
- * — maps are large, repetitive, and rarely read by humans.
+ * The bundle's code and source map live on disk as `<file>` and
+ * `<file>.map` — written by rolldown's `bundle.write()`. The `.fsh`
+ * cache only carries the small JSON metadata (per-specifier exports +
+ * the input-files list) so on a cache hit we can reconstruct the
+ * BuiltBundle without re-running rolldown.
  *
  * Layout:
- *   - uncompressedPayloads[0]: merged bundle source code as raw UTF-8 bytes
- *   - compressedPayloads[0]: small JSON metadata (per-specifier export info, etc.)
- *   - compressedPayloads[1]: merged bundle source map (UTF-8 JSON), or empty when absent
- *   - payloadValue0: 1 if a sourcemap is present, 0 otherwise
+ *   - compressedPayloads[0]: small JSON metadata
  */
 function payloadFromBuilt(built: BuiltBundle): {
-  payloadValue0: number;
-  uncompressedPayloads: Buffer[];
   compressedPayloads: Buffer[];
 } {
   const subpaths: CacheManifestMeta["subpaths"] = {};
@@ -2050,18 +2043,11 @@ function payloadFromBuilt(built: BuiltBundle): {
   }
   const meta: CacheManifestMeta = {
     name: built.name,
-    hasMap: built.mergedMap !== null,
     subpaths,
     inputFiles: [...built.inputFiles],
   };
   const metaBuf = Buffer.from(JSON.stringify(meta), "utf8");
-  const codeBuf = Buffer.from(built.mergedCode, "utf8");
-  const mapBuf = built.mergedMap !== null ? Buffer.from(built.mergedMap, "utf8") : Buffer.alloc(0);
-  return {
-    payloadValue0: built.mergedMap !== null ? 1 : 0,
-    uncompressedPayloads: [codeBuf],
-    compressedPayloads: [metaBuf, mapBuf],
-  };
+  return { compressedPayloads: [metaBuf] };
 }
 
 /**
@@ -2069,17 +2055,12 @@ function payloadFromBuilt(built: BuiltBundle): {
  * if the payload is corrupt or doesn't match the expected layout. See
  * {@link payloadFromBuilt} for the layout.
  */
-function builtFromPayload(
-  uncompressedPayloads: readonly Buffer[],
-  compressedPayloads: readonly Buffer[]
-): BuiltBundle | undefined {
-  if (uncompressedPayloads.length !== 1 || compressedPayloads.length !== 2) {
+function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): BuiltBundle | undefined {
+  if (compressedPayloads.length !== 1) {
     return undefined;
   }
-  const codeBuf = uncompressedPayloads[0];
   const metaBuf = compressedPayloads[0];
-  const mapBuf = compressedPayloads[1];
-  if (!codeBuf || !metaBuf || !mapBuf) {
+  if (!metaBuf) {
     return undefined;
   }
 
@@ -2102,8 +2083,7 @@ function builtFromPayload(
 
   return {
     name: meta.name,
-    mergedCode: codeBuf.toString("utf8"),
-    mergedMap: meta.hasMap ? mapBuf.toString("utf8") : null,
+    file,
     subpaths,
     inputFiles: new Set(meta.inputFiles ?? []),
   };
@@ -2126,6 +2106,14 @@ function builtFromPayload(
  */
 interface ResolveWithCacheCtx {
   cacheDir: string;
+  /**
+   * When true, skip the FileHashCache hit-check entirely and always
+   * rebuild + overwrite the on-disk `.mjs`/`.map`. Used for the
+   * `cache: false` per-bundle setting. The bundle file is still
+   * written deterministically at `<cacheDir>/<name>.<fp>.mjs` so
+   * concurrent processes converge on the same artifact.
+   */
+  skipCacheCheck: boolean;
   globalConfigure: RolldownConfigure | undefined;
   globalExtraFingerprint: ExtraFingerprint | undefined;
   /** Handle-level transitive-packages default; per-bundle wins when set. */
@@ -2147,16 +2135,28 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
   // filename suffix. 40-bit collision threshold is ~1M fingerprints — far
   // beyond what any project accumulates. Shorter filenames are easier to
   // grep and recognize in error messages.
-  const filename =
-    config.cacheFile ??
-    `${config.name}.${Buffer.from(fingerprint.buffer, fingerprint.byteOffset, 5).toString("hex")}.fsh`;
+  const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, 5).toString("hex");
+  const filename = config.cacheFile ?? `${config.name}.${fpHex}.fsh`;
   const cachePath = join(ctx.cacheDir, filename);
+  // Bundle artifact path. Workers `import()` this directly — vitest's
+  // `_shouldExternalize` matches `node_modules/.../*.mjs` and skips the
+  // SSR transform pipeline. The fingerprint suffix means concurrent
+  // processes with different configs don't stomp each other.
+  const bundleFile = join(ctx.cacheDir, `${config.name}.${fpHex}.mjs`);
   // Per-bundle inputs include the entry files, their owning package.json,
-  // and the user's bundle-scoped extraInputFiles. Project-wide markers
-  // (tsconfig, root package.json, extraConfigFiles) are handled separately
-  // via the handle-level FileHashCache and folded into the fingerprint
-  // here, so we don't repeat their stat/hash work N times across bundles.
-  const inputFiles = Array.from(new Set([...collectInputFiles(config), ...ctx.extraInputs]));
+  // the user's bundle-scoped extraInputFiles, AND our own bundle artifact
+  // + sibling map. Adding the artifact files makes fast-fs-hash do double
+  // duty: an `upToDate` status from `cache.open()` already proves the
+  // .mjs/.map are intact (their stat+hash matched what we wrote last
+  // time). If a CI cache restore was partial, or someone deleted the
+  // .mjs by hand, the hash check fails → not upToDate → we rebuild +
+  // overwrite. No separate `existsSync` round-trip needed.
+  // Project-wide markers (tsconfig, root package.json, extraConfigFiles)
+  // are handled separately via the handle-level FileHashCache and folded
+  // into the fingerprint here, so we don't repeat their stat/hash work
+  // N times across bundles.
+  const bundleMapFile = `${bundleFile}.map`;
+  const inputFiles = Array.from(new Set([...collectInputFiles(config), ...ctx.extraInputs, bundleFile, bundleMapFile]));
   // FileHashCache silently drops files outside `rootPath`. Pick the longest
   // common parent of the tracked files so every input is in scope.
   const { findCommonRootPath, FileHashCache } = await loadFastFsHash();
@@ -2176,15 +2176,23 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
   // config-loading step doesn't.
   const session = await cache.open();
   try {
-    if (session.status === "upToDate") {
-      const cached = builtFromPayload(session.uncompressedPayloads, session.compressedPayloads);
+    // Cache hit: `.fsh` already validated that every input file
+    // (including our `.mjs` and `.mjs.map`) still hashes to what we
+    // wrote last time, so the bundle artifact is guaranteed intact.
+    // No separate existsSync needed.
+    //
+    // `skipCacheCheck` (set when the bundle has `cache: false`)
+    // bypasses the hit and forces a rebuild every time.
+    if (!ctx.skipCacheCheck && session.status === "upToDate") {
+      const cached = builtFromPayload(bundleFile, session.compressedPayloads);
       if (cached) {
         return cached;
       }
-      // Corrupt or unexpected payload shape: fall through and rebuild.
+      // Corrupt or unexpected metadata shape: fall through and rebuild.
     }
 
     const built = await buildBundle(config, {
+      file: bundleFile,
       globalConfigure: ctx.globalConfigure,
       handleTransitivePackages: ctx.handleTransitivePackages,
     });
@@ -2193,8 +2201,10 @@ async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithC
       try {
         await session.write(payloadFromBuilt(built));
       } catch {
-        // Cache write failures must not break the build. The bundle is still
-        // valid in memory; we just won't have a cache hit next time.
+        // Cache write failures must not break the build. The .mjs/.map
+        // are already on disk; we just won't have a fast `.fsh` cache
+        // hit next time and will end up rebuilding (and re-writing
+        // them).
       }
     }
 

@@ -1,8 +1,13 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { BuiltBundle } from "vite-plugin-precooked";
 import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 
 const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/lib/api.js");
+
+/** Read the merged bundle file from disk. The plugin emits the bundle as a real .mjs file in the cache dir. */
+const readCode = (built: BuiltBundle): string => readFileSync(built.file, "utf8");
 
 describe("vite-plugin-precooked: transitivePackages option", () => {
   test("'auto' (opt-in) bundles npm transitive deps inline — bundle is large but self-contained", async () => {
@@ -22,8 +27,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     // huge and contains those packages' INTERNAL symbols (e.g.
     // tough-cookie's MemoryCookieStore class — only present when the
     // tough-cookie source is bundled, not when it's externalized).
-    expect(built.mergedCode.length).toBeGreaterThan(500_000);
-    expect(built.mergedCode).toContain("MemoryCookieStore");
+    expect(readCode(built).length).toBeGreaterThan(500_000);
+    expect(readCode(built)).toContain("MemoryCookieStore");
   });
 
   test("default ('external') leaves npm transitive deps external — bundle drops the dep source", async () => {
@@ -44,16 +49,16 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     ]);
     const [autoBuilt, extBuilt] = await Promise.all([auto.resolve("auto"), ext.resolve("ext")]);
 
-    expect(extBuilt.mergedCode.length).toBeLessThan(autoBuilt.mergedCode.length);
+    expect(readCode(extBuilt).length).toBeLessThan(readCode(autoBuilt).length);
     // External: tough-cookie's SOURCE is gone, runtime require remains.
     // `MemoryCookieStore` is a tough-cookie-internal symbol that doesn't
     // appear elsewhere — its presence is a clean fingerprint for "the
     // tough-cookie source itself is in the bundle." (jsdom imports
     // `CookieJar` so that name shows up in jsdom's own source either way.)
-    expect(extBuilt.mergedCode).not.toContain("MemoryCookieStore");
+    expect(readCode(extBuilt)).not.toContain("MemoryCookieStore");
     // And the auto build DOES contain that symbol (proves the inline
     // form is what we built against).
-    expect(autoBuilt.mergedCode).toContain("MemoryCookieStore");
+    expect(readCode(autoBuilt)).toContain("MemoryCookieStore");
   });
 
   test("callback (sync) returning 'bundle' for tough-cookie, undefined for the rest — bundles tough-cookie inline, externalizes the rest (default fallback)", async () => {
@@ -69,10 +74,10 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("cb-sync");
 
     // tough-cookie forced inline → its internal source is in the bundle.
-    expect(built.mergedCode).toContain("MemoryCookieStore");
+    expect(readCode(built)).toContain("MemoryCookieStore");
     // Other transitives (e.g. whatwg-mimetype, undici) fell through to
     // default "external" → emitted as runtime requires.
-    expect(built.mergedCode).toMatch(
+    expect(readCode(built)).toMatch(
       /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/
     );
   });
@@ -99,9 +104,9 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
 
     expect(calls).toBeGreaterThan(0);
     // Forced-inline: tough-cookie source present.
-    expect(built.mergedCode).toContain("MemoryCookieStore");
+    expect(readCode(built)).toContain("MemoryCookieStore");
     // Falls through to "external": whatwg-mimetype emitted as runtime require.
-    expect(built.mergedCode).toMatch(
+    expect(readCode(built)).toMatch(
       /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/
     );
   });
@@ -127,8 +132,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
 
     // Per-bundle "auto" won → transitives are bundled inline → big bundle
     // and tough-cookie internals are present.
-    expect(built.mergedCode.length).toBeGreaterThan(500_000);
-    expect(built.mergedCode).toContain("MemoryCookieStore");
+    expect(readCode(built).length).toBeGreaterThan(500_000);
+    expect(readCode(built)).toContain("MemoryCookieStore");
   });
 
   test("default with no opinion expressed anywhere → 'external'", async () => {
@@ -140,7 +145,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     const built = await handle.resolve("def");
 
     // Transitives externalized — tough-cookie source gone from the bundle.
-    expect(built.mergedCode).not.toContain("MemoryCookieStore");
+    expect(readCode(built)).not.toContain("MemoryCookieStore");
   });
 
   test("handle-level 'auto' applied when per-bundle is omitted", async () => {
@@ -153,8 +158,8 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     );
     const built = await handle.resolve("h-auto");
 
-    expect(built.mergedCode.length).toBeGreaterThan(500_000);
-    expect(built.mergedCode).toContain("MemoryCookieStore");
+    expect(readCode(built).length).toBeGreaterThan(500_000);
+    expect(readCode(built)).toContain("MemoryCookieStore");
   });
 
   test("'external' resolves to absolute paths so version-sensitive deps stay correct", async () => {
@@ -177,7 +182,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     // The require call should contain a path segment proving it's the
     // nested copy (`/jsdom/node_modules/whatwg-mimetype/`). Mangled
     // require identifier + template-literal path tolerated.
-    expect(built.mergedCode).toMatch(
+    expect(readCode(built)).toMatch(
       /\b\w+\(["'`][^"'`]*[/\\]jsdom[/\\]node_modules[/\\]whatwg-mimetype[/\\][^"'`]*["'`]\)/
     );
   });
