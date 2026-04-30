@@ -32,9 +32,6 @@ import { fileURLToPath } from "node:url";
 // real entries for our externalized `.precook.mjs` files.
 process.setSourceMapsEnabled?.(true);
 
-// Mirrors PRECOOK_BUNDLE_FILE_RE_TAIL in src/index.ts.
-const PRECOOK_FILE_RE = /\.[0-9a-f]{10}\.precook\.mjs$/;
-
 // Read the opt-in env var ONCE at module load. Hot-path checks are
 // against the boolean, not against process.env (~30× faster).
 const REMAP_ALL = process.env.PRECOOKED_REMAP_ALL === "1";
@@ -45,9 +42,6 @@ const _findSourceMap = findSourceMap;
 const _fileURLToPath = fileURLToPath;
 const _previousPrepare = Error.prepareStackTrace;
 const _hasPrevious = typeof _previousPrepare === "function";
-
-/** Whether a frame's file IS one of ours (or, in REMAP_ALL mode, anything). */
-const isCandidate = REMAP_ALL ? (file) => file !== null : (file) => file !== null && PRECOOK_FILE_RE.test(file);
 
 /**
  * Pure-delegator method names — implementation is `return this.cs[name]()`
@@ -144,70 +138,107 @@ const toPath = (s) => {
   return s;
 };
 
-Error.prepareStackTrace = (err, callSites) => {
-  const len = callSites.length;
-  // Indexed for-loop instead of for…of (no iterator allocation).
-  // Single pass: scan for the first matching frame, fall through to
-  // pass-through if none found. Two-pass design (pre-scan + .map) is
-  // slightly faster ONLY when the average match position is near the
-  // end; for typical short stacks they're equivalent. Single-pass is
-  // simpler and avoids the second .length read.
-  let firstMatch = -1;
-  for (let i = 0; i < len; i++) {
-    const f = callSites[i].getFileName();
-    if (isCandidate(f)) {
-      firstMatch = i;
-      break;
-    }
-  }
-
-  let stack;
-  if (firstMatch === -1) {
-    // Common case: no precooked frames. Pass through unchanged.
-    stack = callSites;
-  } else {
-    // Slow path: at least one matching frame. Allocate the new array
-    // exactly once (.slice copies references, no per-element work),
-    // then walk from `firstMatch` forward — earlier frames already
-    // checked-and-rejected, no need to re-test.
-    stack = callSites.slice();
-    // Per-stack source-map cache: deep stacks often have the same
-    // bundle file in multiple frames.
-    const smCache = new Map();
-    // First match: we already have its file (need to re-getFileName
-    // because we didn't store it; that's one extra V8 call we accept
-    // to keep the pre-scan loop tight).
-    for (let i = firstMatch; i < len; i++) {
-      const cs = callSites[i];
-      const file = cs.getFileName();
-      if (!isCandidate(file)) {
-        continue;
-      }
-      let sm = smCache.get(file);
-      if (sm === undefined) {
-        sm = _findSourceMap(toPath(file)) ?? null;
-        smCache.set(file, sm);
-      }
-      if (sm === null) {
-        continue;
-      }
-      // V8 reports 1-based line/col; SourceMap.findEntry expects 0-based.
-      const entry = sm.findEntry(cs.getLineNumber() - 1, cs.getColumnNumber() - 1);
-      if (entry === undefined || entry.originalSource === undefined) {
-        continue;
-      }
-      stack[i] = new CallSiteRemap(cs, entry.originalSource, entry.originalLine + 1, entry.originalColumn + 1);
-    }
-  }
-
+/**
+ * Default-V8 fallback path: format the (possibly remapped) frames
+ * ourselves. Hit only when no `previousPrepare` was installed —
+ * vite always installs one in vitest workers, so this is dead code
+ * in practice but kept for robustness against future changes.
+ */
+const finalize = (err, stack, len) => {
   if (_hasPrevious) {
     return _previousPrepare(err, stack);
   }
-  // No previous interceptor — fall back to default V8 formatting.
-  const header = `${err.name || "Error"}: ${err.message || ""}`;
-  let out = header;
+  let out = `${err.name || "Error"}: ${err.message || ""}`;
   for (let i = 0; i < len; i++) {
-    out += `\n${formatCallSite(stack[i])}`;
+    out += "\n";
+    out += formatCallSite(stack[i]);
   }
   return out;
 };
+
+// Two prepareStackTrace bodies, picked once at module load. Inlining
+// the candidate test (regex vs. null-only check) directly in the
+// loop instead of calling a closure-captured `isCandidate(file)`
+// keeps V8's inliner happy and lets it specialize the regex.test
+// call per body.
+Error.prepareStackTrace = REMAP_ALL
+  ? (err, callSites) => {
+      const len = callSites.length;
+      // Pre-scan for the first frame with a Node-known source map.
+      // In REMAP_ALL mode the candidate predicate is just "file
+      // exists" — `findSourceMap` itself is the real filter.
+      let firstMatch = -1;
+      for (let i = 0; i < len; i++) {
+        if (callSites[i].getFileName() !== null) {
+          firstMatch = i;
+          break;
+        }
+      }
+      if (firstMatch === -1) {
+        return finalize(err, callSites, len);
+      }
+      const stack = callSites.slice();
+      const smCache = new Map();
+      for (let i = firstMatch; i < len; i++) {
+        const cs = callSites[i];
+        const file = cs.getFileName();
+        if (file === null) {
+          continue;
+        }
+        let sm = smCache.get(file);
+        if (sm === undefined) {
+          sm = _findSourceMap(toPath(file)) ?? null;
+          smCache.set(file, sm);
+        }
+        if (sm === null) {
+          continue;
+        }
+        // V8 reports 1-based line/col; SourceMap.findEntry expects 0-based.
+        const entry = sm.findEntry(cs.getLineNumber() - 1, cs.getColumnNumber() - 1);
+        if (entry === undefined || entry.originalSource === undefined) {
+          continue;
+        }
+        stack[i] = new CallSiteRemap(cs, entry.originalSource, entry.originalLine + 1, entry.originalColumn + 1);
+      }
+      return finalize(err, stack, len);
+    }
+  : (err, callSites) => {
+      const len = callSites.length;
+      // Pre-scan: cheap suffix check against the precooked artifact
+      // filename. Saves a `findSourceMap` call on every non-matching
+      // frame (typically all vitest internals).
+      let firstMatch = -1;
+      for (let i = 0; i < len; i++) {
+        const f = callSites[i].getFileName();
+        if (f?.endsWith(".precook.mjs")) {
+          firstMatch = i;
+          break;
+        }
+      }
+      if (firstMatch === -1) {
+        return finalize(err, callSites, len);
+      }
+      const stack = callSites.slice();
+      const smCache = new Map();
+      for (let i = firstMatch; i < len; i++) {
+        const cs = callSites[i];
+        const file = cs.getFileName();
+        if (!file?.endsWith(".precook.mjs")) {
+          continue;
+        }
+        let sm = smCache.get(file);
+        if (sm === undefined) {
+          sm = _findSourceMap(toPath(file)) ?? null;
+          smCache.set(file, sm);
+        }
+        if (sm === null) {
+          continue;
+        }
+        const entry = sm.findEntry(cs.getLineNumber() - 1, cs.getColumnNumber() - 1);
+        if (entry === undefined || entry.originalSource === undefined) {
+          continue;
+        }
+        stack[i] = new CallSiteRemap(cs, entry.originalSource, entry.originalLine + 1, entry.originalColumn + 1);
+      }
+      return finalize(err, stack, len);
+    };
