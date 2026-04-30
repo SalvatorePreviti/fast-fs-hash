@@ -1,5 +1,21 @@
+/**
+ * Build script for vite-plugin-precooked.
+ *
+ * Pattern (mirrors fast-fs-hash):
+ *   1. ONE rolldown bundle → `dist/index.cjs` (single-file CJS).
+ *   2. Thin auto-generated ESM wrapper at `dist/index.mjs` that
+ *      re-exports the value names from the CJS bundle. Avoids the
+ *      dual-instance hazard a separate ESM bundle would introduce.
+ *   3. Type declarations: `tsc --emitDeclarationOnly` + rollup-plugin-dts
+ *      rolls everything into `dist/index.d.ts`. `dist/index.d.cts`
+ *      re-exports it for the `require` resolution path.
+ *   4. Copy the worker-boot helper (`setup-source-maps.mjs`) verbatim;
+ *      it must stay a real .mjs file because vitest workers load it
+ *      as a setup file before any test transformer runs.
+ */
+
 import { exec } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -8,162 +24,177 @@ import { build as rolldownBuild } from "rolldown";
 const execAsync = promisify(exec);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
-const packageDir = resolve(__dirname, "../packages/vite-plugin-fuse");
+const packageDir = resolve(rootDir, "packages/vite-plugin-precooked");
+const srcDir = resolve(packageDir, "src");
 const distDir = resolve(packageDir, "dist");
+
+const EXTERNAL = [/^vite$/, /^vitest$/, /^rolldown(\/|$)/, /^@parcel\/watcher$/, /^fast-fs-hash$/, /^node:/];
 
 mkdirSync(distDir, { recursive: true });
 
-async function buildJavaScriptBundle() {
-  console.time("Building JavaScript bundle...");
-  await rolldownBuild({
-    input: resolve(packageDir, "src/index.ts"),
-    external: [/^vite$/, /^esbuild$/, /^rolldown$/],
-    platform: "node",
-    resolve: {
-      conditionNames: ["node", "import"],
-      extensions: [".mts", ".ts", ".tsx", ".mjs", ".js", ".jsx", ".json"],
-    },
-    output: {
-      file: resolve(distDir, "index.mjs"),
-      format: "esm",
-      sourcemap: false,
-      // Preserve all JSDoc / annotation / legal comments in the output
-      // so downstream consumers and generated docs retain the original
-      // documentation without needing source maps.
-      comments: { jsdoc: true, annotation: true, legal: true },
-      minify: false,
-    },
-  });
-  console.timeEnd("Building JavaScript bundle...");
-}
+const t0 = performance.now();
+const elapsed = (start) => `${Math.round(performance.now() - start)}ms`;
 
-async function buildCjsBundle() {
-  console.time("Building CJS bundle...");
+async function buildBundle() {
+  const s = performance.now();
   await rolldownBuild({
-    input: resolve(packageDir, "src/cjs.cts"),
-    external: [/^vite$/],
+    input: { index: resolve(srcDir, "index.ts") },
+    external: EXTERNAL,
     platform: "node",
     resolve: {
       conditionNames: ["node", "require"],
-      extensions: [".cts", ".ts", ".tsx", ".cjs", ".js", ".jsx", ".json"],
+      extensions: [".cts", ".ts", ".mts", ".cjs", ".mjs", ".js", ".tsx", ".jsx", ".json"],
     },
-    plugins: [
-      {
-        name: "rewrite-index-to-mjs",
-        resolveId(source) {
-          // Rewrite "./index" imports to "./index.mjs" and mark as external
-          if (source === "./index" || source === "./index.js" || source === "./index.ts") {
-            return { id: "./index.mjs", external: true };
-          }
-          return null;
-        },
-      },
-    ],
     output: {
-      file: resolve(distDir, "cjs.cjs"),
+      dir: distDir,
       format: "cjs",
-      sourcemap: false,
+      entryFileNames: "[name].cjs",
+      sourcemap: true,
+      // Preserve JSDoc / annotation / legal comments so docs survive
+      // in the published bundle without consumers needing source maps.
+      comments: { jsdoc: true, annotation: true, legal: true },
       minify: false,
     },
+    treeshake: true,
   });
-  console.timeEnd("Building CJS bundle...");
+  console.log(`  index.cjs (${elapsed(s)})`);
+}
+
+/**
+ * Generate `dist/index.mjs` — a thin ESM wrapper that re-exports every
+ * value export of the CJS bundle. ESM consumers get one shared instance
+ * (the CJS module) with the original native package as the source of
+ * truth, avoiding the dual-package hazard.
+ */
+function generateEsmWrapper() {
+  const s = performance.now();
+  const src = readFileSync(resolve(srcDir, "index.ts"), "utf8");
+  const valueExports = [];
+
+  // `export { a, b as c }` blocks (skip `export type { ... }`).
+  for (const match of src.matchAll(/^export\s+\{([^}]+)\}/gm)) {
+    if (/^export\s+type\s+\{/.test(match[0])) {
+      continue;
+    }
+    for (const name of match[1].split(",")) {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const parts = trimmed.split(/\s+as\s+/);
+      valueExports.push(parts[parts.length - 1].trim());
+    }
+  }
+
+  // `export const { a, b: c } = ...`
+  for (const match of src.matchAll(/^export\s+const\s+\{([^}]+)\}\s*=/gm)) {
+    for (const name of match[1].split(",")) {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const parts = trimmed.split(/\s*:\s*/);
+      const exported = parts[parts.length - 1].trim();
+      if (exported && !valueExports.includes(exported)) {
+        valueExports.push(exported);
+      }
+    }
+  }
+
+  // `export const|function|class Foo`
+  for (const match of src.matchAll(/^export\s+(?:async\s+)?(?:const|function|class)\s+(\w+)/gm)) {
+    const name = match[1];
+    if (!valueExports.includes(name)) {
+      valueExports.push(name);
+    }
+  }
+
+  if (valueExports.length === 0) {
+    throw new Error("No value exports found in index.ts — ESM wrapper generation failed");
+  }
+
+  const lines = [
+    "// Auto-generated ESM wrapper — re-exports from the CJS bundle to avoid dual instances.",
+    "// Do not edit manually; regenerated by scripts/build.js.",
+    "",
+    'import _cjs from "./index.cjs";',
+    "",
+    "export const {",
+    ...valueExports.map((name) => `  ${name},`),
+    "} = _cjs;",
+    "",
+  ];
+
+  writeFileSync(resolve(distDir, "index.mjs"), lines.join("\n"));
+  console.log(`  index.mjs (${elapsed(s)}) — ${valueExports.length} exports`);
+}
+
+function copyShippedAssets() {
+  // `setup-source-maps.mjs` is loaded as a vitest setup file BEFORE any
+  // transform runs — it must remain a standalone .mjs, not bundled.
+  copyFileSync(resolve(srcDir, "setup-source-maps.mjs"), resolve(distDir, "setup-source-maps.mjs"));
 }
 
 async function generateTypeDeclarations() {
-  console.time("Generating type declarations...");
-
-  // Step 1: Emit .d.ts files from tsc into a temp directory.
-  // tsc is required because our code uses inferred return types
-  // which rolldown's isolatedDeclaration (oxc) cannot handle.
+  const s = performance.now();
   const tmpDir = resolve(packageDir, "dist-types-tmp");
   rmSync(tmpDir, { recursive: true, force: true });
-  try {
-    await execAsync(
-      `npx tsc -p packages/vite-plugin-fuse/tsconfig.json --emitDeclarationOnly --declarationMap false --outDir "${tmpDir}"`,
-      { cwd: rootDir }
-    ).catch((err) => {
-      const msg = (err.stdout || err.stderr || err.message || "").trim();
-      if (msg) {
-        console.error(msg);
-      }
-      throw err;
-    });
 
-    // Step 2: Bundle index.d.ts using rollup + rollup-plugin-dts.
-    // rollup-plugin-dts resolves the public API from src/index.ts and inlines
-    // all local type declarations while keeping external imports (vite) intact.
-    // Note: rollup-plugin-dts depends on Rollup internals so we use rollup here.
+  try {
+    await execAsync(`npx tsc -p ${JSON.stringify(resolve(packageDir, "tsconfig.build.json"))}`, { cwd: rootDir }).catch(
+      (err) => {
+        const msg = (err.stdout || err.stderr || err.message || "").trim();
+        if (msg) {
+          console.error(msg);
+        }
+        throw err;
+      }
+    );
+
     const { rollup } = await import("rollup");
     const { dts } = await import("rollup-plugin-dts");
 
     const bundle = await rollup({
       input: resolve(tmpDir, "index.d.ts"),
       plugins: [dts({ respectExternal: true })],
-      external: ["vite", "rolldown", "esbuild"],
+      external: EXTERNAL,
     });
-    await bundle.write({
-      file: resolve(distDir, "index.d.ts"),
-      format: "es",
-    });
+    await bundle.write({ file: resolve(distDir, "index.d.ts"), format: "es" });
     await bundle.close();
 
-    // Step 3: Ship fallback type declarations for optional peer deps.
-    // When rolldown/esbuild are installed, TypeScript uses their real types
-    // (the empty interfaces merge non-destructively via declaration merging).
-    // When they are NOT installed, these empty declarations prevent import
-    // resolution errors — and `rolldownOptions`/`esbuildOptions` become
-    // unusable due to excess property checking (correct: the bundler isn't
-    // available either).
+    // Fallback declarations for optional peer deps. When the user has
+    // them installed, TypeScript resolves the real types — empty
+    // interfaces merge non-destructively.
     writeFileSync(
       resolve(distDir, "optional-peer-deps.d.ts"),
       [
         "// Fallback type declarations for optional peer dependencies.",
-        "// When rolldown/esbuild are installed, TypeScript resolves their real types.",
-        "// When they are not, these empty declarations prevent import resolution errors.",
         "",
         'declare module "rolldown" {',
         "  export interface InputOptions {}",
         "  export interface OutputOptions {}",
-        "}",
-        "",
-        'declare module "esbuild" {',
-        "  export interface BuildOptions {}",
+        "  export interface RolldownOptions {}",
         "}",
         "",
       ].join("\n")
     );
 
-    // Prepend a /// reference directive so TypeScript loads the fallback
-    // declarations whenever our package is imported.
     const indexDtsPath = resolve(distDir, "index.d.ts");
     const indexDtsContent = readFileSync(indexDtsPath, "utf8");
     writeFileSync(indexDtsPath, '/// <reference path="./optional-peer-deps.d.ts" />\n' + indexDtsContent);
 
-    // Step 4: Rewrite cjs.d.cts — replace local module references with ./index
-    const cjsContent = readFileSync(resolve(tmpDir, "cjs.d.cts"), "utf8");
-    writeFileSync(
-      resolve(distDir, "cjs.d.cts"),
-      cjsContent
-        .replaceAll('"./plugin"', '"./index"')
-        .replaceAll('"./core/ViteFuse"', '"./index"')
-        .replaceAll('"./types"', '"./index"')
-    );
+    // CJS-side declaration just re-exports — `require()` consumers
+    // share the same type surface as ESM consumers.
+    writeFileSync(resolve(distDir, "index.d.cts"), 'export * from "./index.js";\n');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
-
-  console.timeEnd("Generating type declarations...");
+  console.log(`  index.d.ts (${elapsed(s)})`);
 }
 
-async function buildReadmes() {
-  console.time("Building READMEs...");
-  const { pathToFileURL } = await import("node:url");
-  await import(pathToFileURL(resolve(rootDir, "scripts/build-readme.js")).href);
-  console.timeEnd("Building READMEs...");
-}
-
-// Run all build steps
-console.time("Build completed");
-await Promise.all([buildJavaScriptBundle(), buildCjsBundle(), buildReadmes()]);
+console.log("Building vite-plugin-precooked...");
+await buildBundle();
+generateEsmWrapper();
+copyShippedAssets();
 await generateTypeDeclarations();
-console.timeEnd("Build completed");
+console.log(`Done (${elapsed(t0)})`);

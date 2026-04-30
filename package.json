@@ -18,7 +18,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "typecheck": "tsc -p packages/vite-plugin-fuse/tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && tsc -p test/integration/tsconfig.json --noEmit",
+    "typecheck": "tsc -p packages/vite-plugin-precooked/tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && tsc -p test/integration/tsconfig.json --noEmit",
     "smoke-test": "node scripts/smoke-test.js",
     "docs": "npx typedoc"
   },
