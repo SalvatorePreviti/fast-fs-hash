@@ -256,7 +256,7 @@ function emitMergedSource(uniqueEntryPaths: readonly string[], classified: reado
 }
 
 type RolldownPluginLoadCtx = {
-  load(opts: { id: string }): Promise<{ exports?: string[] } | null>;
+  load(opts: { id: string; resolveDependencies?: boolean }): Promise<{ exports?: string[] } | null>;
 };
 
 export interface BuildMergePluginOptions {
@@ -312,7 +312,13 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         const tasks: Promise<void>[] = new Array(len);
         for (let i = 0; i < len; ++i) {
           const entryPath = uniqueEntryPaths[i] as string;
-          tasks[i] = this.load({ id: entryPath }).then((info) => {
+          // `resolveDependencies: false` — we only need this entry's
+          // own export list, not its imports. Rolldown's main traversal
+          // will resolve the deps later when it walks the merged
+          // module's `from "..."` references. Skipping the dep-resolve
+          // wait per entry shortens the critical path before we can
+          // emit the merged source.
+          tasks[i] = this.load({ id: entryPath, resolveDependencies: false }).then((info) => {
             classified[i] = classifyEntryExports(entryPath, info?.exports, i, readNearestPackageJson);
           });
         }
