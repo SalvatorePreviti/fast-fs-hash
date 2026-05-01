@@ -292,10 +292,22 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
     load: {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
-        // Force-load each entry through rolldown's pipeline so we can
-        // read `info.exports` authoritatively before buildEnd. Wildcards
-        // (`export * from "..."`) appear as one literal `"*"` per
-        // declaration — we forward them verbatim.
+        // We synthesize the merged module's source HERE — before
+        // buildEnd, before rolldown traverses the merged file's
+        // `from "..."` references. To emit `export { x as slot, … }
+        // from "<entry>"` lines, we need each entry's export list.
+        //
+        // `this.load({ id })` walks rolldown's resolveId + load + parse
+        // pipeline for that id and returns `info.exports` (AST-derived
+        // names + literal `"*"` strings per `export *` declaration).
+        // Rolldown caches the loaded module, so when its main traversal
+        // encounters the same id later, the work is reused — we're
+        // moving the parse forward in time, not duplicating it.
+        //
+        // Promise.all because the N entry parses are independent — let
+        // rolldown's worker pool run them concurrently. Sequential
+        // would block the merged-source emission on max(N × parse_time)
+        // instead of max(parse_time).
         const len = uniqueEntryPaths.length;
         const tasks: Promise<void>[] = new Array(len);
         for (let i = 0; i < len; ++i) {
