@@ -136,34 +136,33 @@ function namedSlot(entryIndex: number, name: string, fallbackCounter: number): s
  */
 export function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
   const target = JSON.stringify(bundleFile);
+  // Each emitted statement appends `\n` after itself. Empty result
+  // means side-effect-only entry — fall back to `import "..."`.
   let out = "";
-  const sep = (): string => (out.length > 0 ? "\n" : "");
   if (sub.exports.length > 0) {
     out = emitNamedExportGroup(out, sub.exports, target, false);
+    out += "\n";
   }
   if (sub.hasDefault) {
-    out += sep();
     out += "export { ";
     out += defaultSlot(sub.entryIndex);
     out += " as default } from ";
     out += target;
-    out += ";";
+    out += ";\n";
   }
   if (sub.wildcards) {
     // The entry contains `export *` re-exports whose name set we couldn't
     // enumerate at build time. Forward them verbatim through the merged
     // module (which itself emitted the same `export *` line for the entry).
-    out += sep();
     out += "export * from ";
     out += target;
-    out += ";";
+    out += ";\n";
   }
   if (out.length === 0) {
-    // Defensive fallback for entries whose export set is empty (rare;
-    // side-effect-only modules). `import "specifier"` still works.
-    out = "import " + target + ";";
+    // Side-effect-only fallback. `import "specifier"` still runs the entry.
+    out = "import " + target + ";\n";
   }
-  return out + "\n";
+  return out;
 }
 
 /**
@@ -262,8 +261,9 @@ function emitMergedSource(
   uniqueEntryPaths: readonly string[],
   classified: ReadonlyMap<string, ClassifiedEntry>
 ): string {
+  // Each statement appends `\n` after itself; rolldown's load handler
+  // accepts strings with a trailing newline.
   let out = "";
-  const sep = (): string => (out.length > 0 ? "\n" : "");
   for (let i = 0, ePathsLen = uniqueEntryPaths.length; i < ePathsLen; ++i) {
     const entryPath = uniqueEntryPaths[i] as string;
     const c = classified.get(entryPath);
@@ -272,22 +272,20 @@ function emitMergedSource(
     }
     const target = JSON.stringify(entryPath);
     if (c.exports.length > 0) {
-      out += sep();
       out = emitNamedExportGroup(out, c.exports, target, true);
+      out += "\n";
     }
     if (c.hasDefault) {
-      out += sep();
       out += "export { default as ";
       out += defaultSlot(i);
       out += " } from ";
       out += target;
-      out += ";";
+      out += ";\n";
     }
     if (c.wildcards) {
-      out += sep();
       out += "export * from ";
       out += target;
-      out += ";";
+      out += ";\n";
     }
   }
   return out;
