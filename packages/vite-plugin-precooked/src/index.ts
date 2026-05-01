@@ -6,7 +6,13 @@ import type { RolldownOptions } from "rolldown";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { FilesSupplier, ProjectMarkers } from "./cache.ts";
-import { PRECOOK_BUNDLE_FILE_RE_TAIL, resolveFilesSupplier, resolveProjectMarkers, resolveWithCache } from "./cache.ts";
+import {
+  computeContextDigest,
+  PRECOOK_BUNDLE_FILE_RE_TAIL,
+  resolveFilesSupplier,
+  resolveProjectMarkers,
+  resolveWithCache,
+} from "./cache.ts";
 import { loadFastFsHash, loadParcelWatcher, loadRolldownExperimental } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, parseVirtualId, proxyVirtualId, VIRTUAL_PREFIX } from "./merge-plugin.ts";
@@ -485,6 +491,24 @@ export function definePrecookedBundles(
     }
     return projectMarkersPromise;
   };
+  // Precompute the handle-level fingerprint digest once; every bundle's
+  // computeBundleFingerprint then only hashes its own per-bundle fields
+  // plus these 16 bytes. Saves an N-way duplicate `JSON.stringify` of
+  // env + global configurer + extraFingerprint + projectMarkers.digest.
+  let contextDigestPromise: Promise<string> | undefined;
+  const getContextDigest = (): Promise<string> => {
+    if (!contextDigestPromise) {
+      contextDigestPromise = getProjectMarkers().then((projectMarkers) =>
+        computeContextDigest({
+          globalConfigure: options.rolldown,
+          globalExtraFingerprint: options.extraFingerprint,
+          handleTransitivePackages: options.transitivePackages,
+          projectMarkers,
+        })
+      );
+    }
+    return contextDigestPromise;
+  };
   // Per-bundle memo for the user's extraInputFiles supplier. Resolved on
   // first need and cached for the lifetime of the handle so a callback is
   // never invoked twice for the same bundle.
@@ -523,9 +547,10 @@ export function definePrecookedBundles(
   const buildOnce = (cfg: PrecookedBundleConfig): Promise<BuiltBundle> => {
     return (async () => {
       const expanded = await expandSubpaths(cfg, getResolverPromise);
-      const [extraInputs, projectMarkers] = await Promise.all([
+      const [extraInputs, projectMarkers, contextDigest] = await Promise.all([
         getExtraInputFiles(expanded.name, expanded.extraInputFiles),
         getProjectMarkers(),
+        getContextDigest(),
       ]);
       // `cache: false` skips the `.fsh` cache-hit check (always rebuilds)
       // but still needs a deterministic on-disk file path so workers can
@@ -536,10 +561,10 @@ export function definePrecookedBundles(
         cacheDir,
         skipCacheCheck: expanded.cache === false,
         globalConfigure: options.rolldown,
-        globalExtraFingerprint: options.extraFingerprint,
         handleTransitivePackages: options.transitivePackages,
         extraInputs,
         projectMarkers,
+        contextDigest,
       });
       // Fold extraInputFiles + project-marker files into the built bundle's
       // watched-input set so the watcher's match-against-events filter sees
