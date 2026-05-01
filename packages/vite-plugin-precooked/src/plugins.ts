@@ -33,17 +33,16 @@ export function buildIntrinsicsPlugin() {
 
 /**
  * Resolve a {@link TransitivePackagesOption} static value to a concrete
- * decision. Callbacks are NOT consulted here — they're called separately
- * (async-capable) by the externals plugin. Default (undefined / function /
- * "external") → external; only the explicit "auto"/"bundle" strings flip
- * to bundle-inline.
+ * decision. Callbacks aren't consulted here — they're called separately
+ * (async-capable) by the externals plugin. Default → external; only
+ * "auto"/"bundle" flip to bundle-inline.
  */
 export function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
-  if (opt === "auto" || opt === "bundle") {
-    return "bundle";
-  }
-  return "external";
+  return opt === "auto" || opt === "bundle" ? "bundle" : "external";
 }
+
+/** Windows drive-letter prefix: `C:\` or `C:/`. */
+const WIN_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 
 /** Subset of rolldown's PluginContext we use inside `resolveId`. */
 interface ResolveIdCtx {
@@ -66,48 +65,18 @@ export interface BuildExternalsPluginOptions {
  *   2. Always-external: `node:*` built-ins.
  *   3. Per-bundle `transitivePackages` callback if present.
  *   4. Handle-level `transitivePackages` callback if present.
- *   5. Per-bundle static value, else handle-level static value, else
- *      `"external"` (the default).
+ *   5. Static fallback (per-bundle else handle-level else `"external"`).
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { internalSpecifiers, perBundle, handleLevel } = opts;
-
-  /**
-   * Externalize a bare specifier while preserving the **importer's**
-   * resolution context.
-   *
-   * Returning `{ id: "whatwg-mimetype", external: true }` would emit
-   * `__require("whatwg-mimetype")` in the bundle — which is anchored at
-   * the bundle file's location and could resolve to a *different copy*
-   * than what the source code intended (e.g. jsdom ships its own nested
-   * `whatwg-mimetype@5`; a top-level `@3` would shadow it from the
-   * bundle's path).
-   *
-   * Instead we resolve the specifier NOW, against the importer's source
-   * directory, and emit a runtime `__require("/abs/path/...")`. Node's
-   * `createRequire` resolves absolute paths trivially regardless of the
-   * caller location, so we get the exact version the source code expects.
-   *
-   * Falls back to the bare specifier if resolution fails (the runtime
-   * loader will surface a clear MODULE_NOT_FOUND error).
-   */
-  async function externalizePreservingResolution(
-    ctx: ResolveIdCtx,
-    source: string,
-    importer: string | undefined
-  ): Promise<{ id: string; external: true }> {
-    if (importer) {
-      const resolved = await ctx.resolve(source, importer, { skipSelf: true });
-      if (
-        resolved &&
-        typeof resolved.id === "string" &&
-        (resolved.id.startsWith("/") || /^[A-Za-z]:[\\/]/.test(resolved.id))
-      ) {
-        return { id: resolved.id, external: true };
-      }
-    }
-    return { id: source, external: true };
-  }
+  // Precompute everything that doesn't depend on the per-call `source`.
+  // The handler runs once per bare/`node:` specifier across rolldown's
+  // entire dep traversal — for jsdom-class builds that's hundreds of
+  // calls; pre-extracting callbacks + static decision shaves work off
+  // every one.
+  const cb1 = typeof perBundle === "function" ? perBundle : undefined;
+  const cb2 = typeof handleLevel === "function" ? handleLevel : undefined;
+  const staticIsExternal = staticTransitiveDecision(perBundle ?? handleLevel) === "external";
 
   return {
     name: "vite-plugin-precooked:externals",
@@ -119,7 +88,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       // file rolldown encounters while traversing the dep graph.
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
-        // The user's declared bundle entries are internal even when bare.
+        // User's declared bundle entries are internal even when bare.
         if (internalSpecifiers.has(source)) {
           return null;
         }
@@ -128,26 +97,61 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           return { id: source, external: true };
         }
 
-        // Per-bundle callback wins; then handle-level callback.
-        for (const opt of [perBundle, handleLevel]) {
-          if (typeof opt === "function") {
-            const decision = await opt(source, importer);
-            if (decision === "external") {
-              return externalizePreservingResolution(this, source, importer);
-            }
-            if (decision === "bundle") {
-              return null;
-            }
+        // Per-bundle callback wins, then handle-level callback. Both are
+        // pre-extracted so we don't re-typecheck the option per call.
+        if (cb1) {
+          const decision = await cb1(source, importer);
+          if (decision === "external") {
+            return externalize(this, source, importer);
+          }
+          if (decision === "bundle") {
+            return null;
+          }
+        }
+        if (cb2) {
+          const decision = await cb2(source, importer);
+          if (decision === "external") {
+            return externalize(this, source, importer);
+          }
+          if (decision === "bundle") {
+            return null;
           }
         }
 
-        // Static fallback (per-bundle then handle-level).
-        const staticDecision = staticTransitiveDecision(perBundle ?? handleLevel);
-        if (staticDecision === "external") {
-          return externalizePreservingResolution(this, source, importer);
-        }
-        return null;
+        // Static fallback — `staticIsExternal` was decided once at plugin
+        // construction; no per-call work to recompute it.
+        return staticIsExternal ? externalize(this, source, importer) : null;
       },
     },
   };
+}
+
+/**
+ * Externalize `source` while preserving the **importer's** resolution
+ * context. A bare external would emit `__require("whatwg-mimetype")`
+ * anchored at the bundle file's location, which can resolve to a
+ * different copy than the source intended (e.g. jsdom's nested
+ * `whatwg-mimetype@5` vs a top-level `@3`). We resolve NOW against
+ * the importer's directory and emit `__require("/abs/path/...")` so
+ * version-sensitive deps land where the source expects.
+ *
+ * Falls back to the bare specifier if resolution fails — the runtime
+ * loader surfaces a clear MODULE_NOT_FOUND error.
+ *
+ * Hoisted out of the closure so V8 doesn't reinstantiate it per
+ * `buildExternalsPlugin` call.
+ */
+async function externalize(
+  ctx: ResolveIdCtx,
+  source: string,
+  importer: string | undefined
+): Promise<{ id: string; external: true }> {
+  if (importer !== undefined) {
+    const resolved = await ctx.resolve(source, importer, { skipSelf: true });
+    const id = resolved?.id;
+    if (id !== undefined && (id.charCodeAt(0) === 47 /* '/' */ || WIN_DRIVE_RE.test(id))) {
+      return { id, external: true };
+    }
+  }
+  return { id: source, external: true };
 }
