@@ -1,22 +1,15 @@
 /**
  * Synthetic-merge ESM module + per-specifier proxy.
  *
- * This module owns the surface that turns a multi-entry rolldown build
- * into a single chunk:
- *
- *   1. The plugin builds a synthetic merged module (see
- *      {@link buildMergePlugin}) that lifts every entry's exports into
- *      renamed slots in one ESM file. Rolldown bundles that file plus
- *      its imports into one chunk.
- *   2. For every user-facing specifier (`pkg`, `pkg/sub`, …) the plugin
- *      emits a tiny proxy module (see {@link generateProxyCode}) that
- *      re-exports the matching slots from the on-disk bundle file
- *      under the original user-facing names.
- *
- * The slot rename is what lets multi-entry bundles coexist without
- * name collisions (two entries can both export `default`, two can
- * both export `parse`, …) while ESM live bindings travel through the
- * proxy unchanged.
+ * The plugin builds a synthetic merged module ({@link buildMergePlugin})
+ * that lifts every entry's exports into renamed slots in one ESM file,
+ * so rolldown can bundle the multi-entry build into a single chunk.
+ * For each user-facing specifier, the plugin emits a tiny proxy module
+ * ({@link generateProxyCode}) that re-exports the matching slots from
+ * the on-disk bundle file under the original user-facing names. Slot
+ * rename lets multi-entry bundles coexist without name collisions
+ * (two entries can both export `default`); ESM live bindings travel
+ * through the proxy unchanged.
  */
 import { isIdentifier } from "./js-identifier.ts";
 import { readNearestPackageJson } from "./package-json.ts";
@@ -25,39 +18,36 @@ import { escapeRegex, isCjsSource, isJsonExtension } from "./path-utils.ts";
 export const VIRTUAL_PREFIX = "virtual:precook:";
 
 export interface SubpathExport {
-  /** Original export name as users see it (may be a non-identifier string). */
+  /** Original user-facing export name. */
   name: string;
   /** Identifier-safe slot in the merged module's surface. */
   slot: string;
+  /**
+   * `name` for identifier names, `JSON.stringify(name)` otherwise. Pre-
+   * computed at classification time so the per-emit hot path skips a
+   * fresh `isIdentifier` check per export.
+   */
+  emitName: string;
 }
 
 export interface SubpathInfo {
-  /** This subpath's entry's named exports (excluding `default`), with slot mapping. */
   exports: readonly SubpathExport[];
-  /**
-   * Index of this subpath's entry within the bundle's `uniqueEntryPaths`
-   * order. Multiple specifiers sharing the same entry path share an index.
-   */
+  /** Index in the bundle's `uniqueEntryPaths` order. */
   entryIndex: number;
-  /** True if this subpath's entry has a `default` export. */
   hasDefault: boolean;
   /**
-   * True if this subpath's entry contains one or more `export *` declarations.
-   * Rolldown's plugin API doesn't expose the resolved name list for those
-   * (it returns one literal `"*"` string per declaration), so we forward them
-   * verbatim through the merged module and the proxy. Single-entry barrels
-   * like date-fns, jsdom, or react land here.
+   * True if the entry contains `export *` declarations. Rolldown's
+   * plugin API doesn't expose the resolved name list for those, so we
+   * forward verbatim through the merged module + proxy.
    */
   wildcards: boolean;
 }
 
 /**
- * One entry's export shape after walking its rolldown `info.exports`.
- * CJS sources (rolldown synthesizes `default` plus `module.exports.x`
- * named keys) and JSON sources both report `info.exports = []` through
- * the public hook API — empty CJS-like / JSON entries get treated as
- * having both `default` and a wildcard so `import { x } from "pkg/sub"`
- * resolves through the `export * from <entry>` line at evaluation time.
+ * One entry's export shape. CJS sources (rolldown synthesizes `default`
+ * + named keys) and JSON sources both report `info.exports = []` — we
+ * treat empty entries as having both `default` and a wildcard so
+ * `import { x } from "pkg/sub"` resolves through `export *` at eval time.
  */
 export interface ClassifiedEntry {
   hasDefault: boolean;
@@ -66,22 +56,17 @@ export interface ClassifiedEntry {
 }
 
 /** Parse `virtual:precook:<bundleName>:proxy:<specifier>` into its parts. */
-export function parseVirtualId(id: string): { bundleName: string; kind: "proxy"; specifier: string } | undefined {
+export function parseVirtualId(id: string): { bundleName: string; specifier: string } | undefined {
   const rest = id.slice(VIRTUAL_PREFIX.length);
   const sep = rest.indexOf(":");
-  if (sep < 0) {
+  if (sep < 0 || !rest.startsWith("proxy:", sep + 1)) {
     return undefined;
   }
-  const bundleName = rest.slice(0, sep);
-  const tail = rest.slice(sep + 1);
-  if (tail.startsWith("proxy:")) {
-    return { bundleName, kind: "proxy", specifier: tail.slice("proxy:".length) };
-  }
-  return undefined;
+  return { bundleName: rest.slice(0, sep), specifier: rest.slice(sep + "proxy:".length + 1) };
 }
 
 export function proxyVirtualId(bundleName: string, specifier: string): string {
-  return `${VIRTUAL_PREFIX}${bundleName}:proxy:${specifier}`;
+  return VIRTUAL_PREFIX + bundleName + ":proxy:" + specifier;
 }
 
 // Slot prefix shared by both shapes. Long enough that collisions with
@@ -89,99 +74,78 @@ export function proxyVirtualId(bundleName: string, specifier: string): string {
 const SLOT_PREFIX = "__precooked_";
 
 /**
- * Slot name for an entry's default export. Shape: `__precooked_d_<i36>`,
- * where `<i36>` is the entry index in base-36 (`0-9a-z`) so it stays
- * one or two chars at realistic entry counts.
+ * Slot-name shapes (both prefixed by `__precooked_`):
+ *
+ * - Default:    `d_<i36>`
+ * - Identifier name: `<i36>__<name>`   (double underscore)
+ * - Other names:     `<i36>_<n36>`     (single + per-entry counter)
+ *
+ * The single-vs-double underscore separator means a real identifier
+ * like `x3` lands at `__precooked_0__x3` and never collides with a
+ * fallback slot `__precooked_0_3`.
  */
-function defaultSlot(entryIndex: number): string {
-  return SLOT_PREFIX + "d_" + entryIndex.toString(36);
-}
 
 /**
- * Slot name for one of an entry's named exports.
+ * Generate the proxy module source for one subpath. Re-exports each
+ * named export from the merged bundle file under its original user-
+ * facing name, restoring the slot rename done by the merge plugin.
  *
- * Two distinct shapes, separated by their separator so they cannot collide:
- *
- * - Identifier names use a **double-underscore** separator and the literal
- *   name as suffix: `__precooked_<i36>__<name>` (e.g. `__precooked_0__counter`).
- *   Reads naturally in stack traces.
- * - Non-identifier names (e.g. an `export { foo as "kebab-case" }`
- *   string-name export) use a **single-underscore** separator and a
- *   per-entry base-36 counter: `__precooked_<i36>_<n36>` (e.g.
- *   `__precooked_0_3`, `__precooked_0_z` for the 36th).
- *
- * Because the counter form has only one underscore between `<i>` and the
- * digit and the identifier form has two, a real user identifier like `x3`
- * lands at `__precooked_0__x3` (double underscore) and never collides
- * with a fallback slot `__precooked_0_3`.
- */
-function namedSlot(entryIndex: number, name: string, fallbackCounter: number): string {
-  const i = entryIndex.toString(36);
-  return isIdentifier(name) ? SLOT_PREFIX + i + "__" + name : SLOT_PREFIX + i + "_" + fallbackCounter.toString(36);
-}
-
-/**
- * Generate the proxy module source for a single subpath. Re-exports each
- * named export from the merged bundle file under its original user-facing
- * name, restoring the slot rename done by the merge plugin (see
- * {@link namedSlot} / {@link defaultSlot}).
- *
- * The `export { renamed as name } from "<file>"` form preserves ESM live
- * bindings end-to-end and lets vitest externalize the abs-path import.
- * Non-identifier user names are emitted as ESM string-name exports.
- *
- * Hot path: called once per declared specifier per cold load. Plain
- * string concatenation beats template-string + intermediate array
- * allocations measurably for jsdom-class subpath counts (~80 specifiers).
+ * Hot path: called once per declared specifier per cold load.
  */
 export function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
   const target = JSON.stringify(bundleFile);
-  // Each emitted statement appends `\n` after itself. Empty result
-  // means side-effect-only entry — fall back to `import "..."`.
   let out = "";
   if (sub.exports.length > 0) {
-    out = emitNamedExportGroup(out, sub.exports, target, false);
+    out = emitExportGroup(out, sub.exports, target, false);
     out += "\n";
   }
   if (sub.hasDefault) {
     out += "export { ";
-    out += defaultSlot(sub.entryIndex);
+    out += SLOT_PREFIX + "d_" + sub.entryIndex.toString(36);
     out += " as default } from ";
     out += target;
     out += ";\n";
   }
   if (sub.wildcards) {
-    // The entry contains `export *` re-exports whose name set we couldn't
-    // enumerate at build time. Forward them verbatim through the merged
-    // module (which itself emitted the same `export *` line for the entry).
+    // Forward `export *` declarations verbatim — name set wasn't
+    // enumerable at build time. The merged module emitted the same
+    // line for the entry; live bindings travel through.
     out += "export * from ";
     out += target;
     out += ";\n";
   }
   if (out.length === 0) {
-    // Side-effect-only fallback. `import "specifier"` still runs the entry.
+    // Side-effect-only fallback. `import "specifier"` runs the entry.
     out = "import " + target + ";\n";
   }
   return out;
 }
 
 /**
- * Build the renamed-slot mapping for one entry's named exports.
- * Identifier names get a readable slot (`__precooked_<i>__name`);
- * non-identifier names get a counter-based fallback slot. See
- * {@link namedSlot} for the encoding.
+ * Build {@link SubpathExport}s for one entry's named exports. Computed
+ * once at classification time; the per-emit hot path consumes the
+ * precomputed `slot` + `emitName` directly without re-checking
+ * `isIdentifier`.
  */
 function buildEntryExports(entryIndex: number, names: readonly string[]): SubpathExport[] {
   const len = names.length;
   const result: SubpathExport[] = new Array(len);
-  let nonIdentifierCounter = 0;
+  const idx36 = entryIndex.toString(36);
+  const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
+  const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
+  let nonIdentCount = 0;
   for (let i = 0; i < len; ++i) {
     const name = names[i] as string;
-    const slot = namedSlot(entryIndex, name, nonIdentifierCounter);
-    if (!isIdentifier(name)) {
-      nonIdentifierCounter += 1;
+    if (isIdentifier(name)) {
+      result[i] = { name, slot: slotIdPrefix + name, emitName: name };
+    } else {
+      result[i] = {
+        name,
+        slot: slotFbPrefix + nonIdentCount.toString(36),
+        emitName: JSON.stringify(name),
+      };
+      nonIdentCount += 1;
     }
-    result[i] = { name, slot };
   }
   return result;
 }
@@ -213,32 +177,33 @@ function classifyEntryExports(entryPath: string, all: readonly string[], entryIn
 }
 
 /**
- * Emit `export { a as A, b as B, … } from <target>;` — used both for the
- * `name → slot` rename in {@link emitMergedSource} and (with arguments
- * swapped) for the `slot → name` rename in {@link generateProxyCode}.
+ * Emit `export { a as A, b as B, … } from <target>;`. `nameToSlot=true`
+ * for the merge surface (`name as slot`); `false` for the per-specifier
+ * proxy (`slot as name`). The branch is hoisted out of the inner loop
+ * — two specialized loops are cheaper than checking the flag per export.
  */
-function emitNamedExportGroup(
-  out: string,
-  exports: readonly SubpathExport[],
-  target: string,
-  /** When true, emit `name as slot`; when false, `slot as name`. */
-  nameToSlot: boolean
-): string {
+function emitExportGroup(out: string, exports: readonly SubpathExport[], target: string, nameToSlot: boolean): string {
+  const len = exports.length;
   out += "export { ";
-  for (let k = 0, len = exports.length; k < len; ++k) {
-    const e = exports[k] as SubpathExport;
-    if (k > 0) {
-      out += ", ";
+  if (nameToSlot) {
+    for (let k = 0; k < len; ++k) {
+      const e = exports[k] as SubpathExport;
+      if (k > 0) {
+        out += ", ";
+      }
+      out += e.emitName;
+      out += " as ";
+      out += e.slot;
     }
-    const safeName = isIdentifier(e.name) ? e.name : JSON.stringify(e.name);
-    if (nameToSlot) {
-      out += safeName;
-      out += " as ";
+  } else {
+    for (let k = 0; k < len; ++k) {
+      const e = exports[k] as SubpathExport;
+      if (k > 0) {
+        out += ", ";
+      }
       out += e.slot;
-    } else {
-      out += e.slot;
       out += " as ";
-      out += safeName;
+      out += e.emitName;
     }
   }
   out += " } from ";
@@ -248,21 +213,14 @@ function emitNamedExportGroup(
 }
 
 /**
- * Emit the merged module's source: for each unique entry path, lift
- * its named exports into renamed slots, lift its default into a slot,
- * and forward any `export *` declarations verbatim. `export { x as y }
- * from "..."` preserves ESM live bindings end-to-end.
- *
- * Hot path: called once per cache miss. Single-pass string concat
- * (no intermediate arrays, no templates) keeps allocations to one
- * growing string + one `JSON.stringify` per entry.
+ * Emit the merged module: per unique entry, lift named exports into
+ * renamed slots + default into a slot + forward any `export *`
+ * declarations verbatim. ESM live bindings travel end-to-end.
  */
 function emitMergedSource(
   uniqueEntryPaths: readonly string[],
   classified: ReadonlyMap<string, ClassifiedEntry>
 ): string {
-  // Each statement appends `\n` after itself; rolldown's load handler
-  // accepts strings with a trailing newline.
   let out = "";
   for (let i = 0, ePathsLen = uniqueEntryPaths.length; i < ePathsLen; ++i) {
     const entryPath = uniqueEntryPaths[i] as string;
@@ -272,12 +230,12 @@ function emitMergedSource(
     }
     const target = JSON.stringify(entryPath);
     if (c.exports.length > 0) {
-      out = emitNamedExportGroup(out, c.exports, target, true);
+      out = emitExportGroup(out, c.exports, target, true);
       out += "\n";
     }
     if (c.hasDefault) {
       out += "export { default as ";
-      out += defaultSlot(i);
+      out += SLOT_PREFIX + "d_" + i.toString(36);
       out += " } from ";
       out += target;
       out += ";\n";
@@ -295,10 +253,6 @@ type RolldownPluginLoadCtx = {
   load(opts: { id: string }): Promise<{ exports?: string[] } | null>;
 };
 
-type RolldownPluginEndCtx = {
-  getModuleInfo(id: string): { exports?: string[] } | null;
-};
-
 export interface BuildMergePluginOptions {
   entries: Record<string, string>;
   mergedInputId: string;
@@ -308,16 +262,18 @@ export interface BuildMergePluginOptions {
   subpathInfo: Map<string, SubpathInfo>;
 }
 
+const EMPTY_EXPORTS: readonly SubpathExport[] = [];
+
 /**
- * The merge plugin: turns the synthetic `mergedInputId` into ESM source
- * that re-exports each entry as its own opaque namespace, and collects
- * per-specifier export-name lists at buildEnd into the shared
- * `subpathInfo` map (read later by the proxy generator).
+ * The merge plugin: turns `mergedInputId` into ESM source that
+ * re-exports each entry as its own opaque namespace, and at buildEnd
+ * populates `subpathInfo` with the per-specifier export-name list
+ * (read later by the proxy generator).
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
   const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
-  // Populated during the merge load (when `this.load` is available) and
+  // Populated during merge load (when `this.load` is available) and
   // re-read during buildEnd to populate `subpathInfo`.
   const classified = new Map<string, ClassifiedEntry>();
   return {
@@ -327,14 +283,9 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
         // Force-load each entry through rolldown's pipeline so we can
-        // read its export list authoritatively. The merge module's load
-        // runs before buildEnd, so we need `default` presence and the
-        // named-export list up front to emit the renamed-slot re-exports.
-        //
-        // Rolldown exposes `export * from "..."` as one literal `"*"` per
-        // declaration in `info.exports` — it doesn't resolve the wildcard
-        // chain through the public hook API. For entries with wildcards
-        // we forward them verbatim through the merged module.
+        // read `info.exports` authoritatively before buildEnd. Wildcards
+        // (`export * from "..."`) appear as one literal `"*"` per
+        // declaration — we forward them verbatim.
         await Promise.all(
           uniqueEntryPaths.map(async (entryPath, i) => {
             const info = await this.load({ id: entryPath });
@@ -344,16 +295,15 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         return emitMergedSource(uniqueEntryPaths, classified);
       },
     },
-    buildEnd(this: RolldownPluginEndCtx) {
+    buildEnd() {
       const specifiers = Object.keys(entries);
       for (let i = 0, len = specifiers.length; i < len; ++i) {
         const specifier = specifiers[i] as string;
         const entryPath = entries[specifier] as string;
-        const entryIndex = entryIndexByPath.get(entryPath) ?? 0;
         const c = classified.get(entryPath);
         subpathInfo.set(specifier, {
-          exports: c?.exports ?? [],
-          entryIndex,
+          exports: c?.exports ?? EMPTY_EXPORTS,
+          entryIndex: entryIndexByPath.get(entryPath) ?? 0,
           hasDefault: c?.hasDefault ?? false,
           wildcards: c?.wildcards ?? false,
         });

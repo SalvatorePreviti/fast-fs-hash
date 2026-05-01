@@ -12,8 +12,9 @@ import { buildBundle } from "./build-bundle.ts";
 import { CACHE_VERSION } from "./cache-version.ts";
 import { computeBundleFingerprint } from "./fingerprint.ts";
 import type { BuiltBundle, PrecookedBundleConfig, RolldownConfigure, TransitivePackagesOption } from "./index.ts";
+import { isIdentifier } from "./js-identifier.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
-import type { SubpathInfo } from "./merge-plugin.ts";
+import type { SubpathExport, SubpathInfo } from "./merge-plugin.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 export { CACHE_VERSION } from "./cache-version.ts";
@@ -65,7 +66,7 @@ function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } 
     const flat = new Array<string>(eLen * 2);
     let f = 0;
     for (let k = 0; k < eLen; ++k) {
-      const e = exports[k] as { name: string; slot: string };
+      const e = exports[k] as SubpathExport;
       flat[f++] = e.name;
       flat[f++] = e.slot;
     }
@@ -102,10 +103,15 @@ function builtFromPayload(
   for (let i = 0, len = packedSubpaths.length; i < len; ++i) {
     const [specifier, entryIndex, flags, flat] = packedSubpaths[i] as PackedSubpath;
     const flatLen = flat.length;
-    const exports = new Array<{ name: string; slot: string }>(flatLen >>> 1);
+    const exports = new Array<SubpathExport>(flatLen >>> 1);
     let e = 0;
     for (let f = 0; f < flatLen; f += 2) {
-      exports[e++] = { name: flat[f] as string, slot: flat[f + 1] as string };
+      const exportName = flat[f] as string;
+      exports[e++] = {
+        name: exportName,
+        slot: flat[f + 1] as string,
+        emitName: isIdentifier(exportName) ? exportName : JSON.stringify(exportName),
+      };
     }
     subpaths.set(specifier, {
       exports,

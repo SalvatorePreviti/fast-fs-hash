@@ -923,7 +923,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         // `server.deps.external`, so workers `import()` the bundle
         // natively (skipping vite's SSR transform pipeline entirely).
         const parsed = parseVirtualId(id);
-        if (!parsed || parsed.kind !== "proxy") {
+        if (!parsed) {
           return null;
         }
         const built = resolutionByName.get(parsed.bundleName);
