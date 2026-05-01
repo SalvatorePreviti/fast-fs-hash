@@ -157,18 +157,12 @@ export async function resolveProjectMarkers(
 
 // ─── Fingerprint ────────────────────────────────────────────────────────
 
-// Control-char separators for the flat-string fingerprint encoding.
-// Picked because none of our inputs (file paths, package names,
-// configurer source) realistically contains control chars. Even if a
-// user smuggled one into `cacheKey` / `extraFingerprint`, the worst
-// outcome is a fingerprint collision between two configs — bumping
-// `CACHE_VERSION` is always available as the escape hatch.
-//
-// Two-byte separators at section boundaries guard against accidental
-// ambiguity if a value happens to contain a single control char.
-const SEP_FIELD = "\x01\x01"; // separates top-level fields
-const SEP_ITEM = "\x02"; // separates array items
-const SEP_KV = "\x03"; // separates [key, value] within an entries pair
+// `\0` separates fields throughout the flat-string fingerprint
+// encoding below. None of our inputs (POSIX paths, npm package names,
+// JS source from `.toString()`) can contain a literal null byte, so a
+// single separator is unambiguous. If a user smuggles one into
+// `cacheKey` / `extraFingerprint` and induces a collision,
+// `CACHE_VERSION` bump is the escape hatch.
 
 /** Append `transitivePackages` encoding to `s`. Functions via `.toString()`. */
 function appendTransitive(s: string, v: TransitivePackagesOption | undefined): string {
@@ -189,7 +183,7 @@ function appendExtra(s: string, v: ExtraFingerprint | undefined): string {
   if (Array.isArray(v)) {
     for (let i = 0, len = v.length; i < len; ++i) {
       if (i > 0) {
-        s += SEP_ITEM;
+        s += "\0";
       }
       s += v[i];
     }
@@ -199,7 +193,7 @@ function appendExtra(s: string, v: ExtraFingerprint | undefined): string {
   const keys = Object.keys(obj).sort();
   for (let i = 0, len = keys.length; i < len; ++i) {
     if (i > 0) {
-      s += SEP_ITEM;
+      s += "\0";
     }
     const k = keys[i] as string;
     s += k;
@@ -239,15 +233,15 @@ export interface ContextDigestInput {
  */
 export function computeContextDigest(input: ContextDigestInput): string {
   let s = process.env.NODE_ENV ?? "";
-  s += SEP_FIELD;
+  s += "\0";
   if (input.globalConfigure) {
     s += input.globalConfigure.toString();
   }
-  s += SEP_FIELD;
+  s += "\0";
   s = appendExtra(s, input.globalExtraFingerprint);
-  s += SEP_FIELD;
+  s += "\0";
   s = appendTransitive(s, input.handleTransitivePackages);
-  s += SEP_FIELD;
+  s += "\0";
   s += input.projectMarkers.digest;
   return s;
 }
@@ -274,23 +268,23 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
   const root = ctx.projectMarkers.projectRoot;
 
   let s = ctx.contextDigest;
-  s += SEP_FIELD;
+  s += "\0";
   s += config.name;
-  s += SEP_FIELD;
-  // entries: sorted by key, joined as `key SEP_KV relpath` items.
+  s += "\0";
+  // entries: sorted by key, joined as `key "\0" relpath` items.
   const entries = config.entries;
   const entryKeys = Object.keys(entries).sort();
   for (let i = 0, len = entryKeys.length; i < len; ++i) {
     if (i > 0) {
-      s += SEP_ITEM;
+      s += "\0";
     }
     const k = entryKeys[i] as string;
     s += k;
-    s += SEP_KV;
+    s += "\0";
     const abs = entries[k] as string;
     s += toRelativePath(root, abs) ?? abs;
   }
-  s += SEP_FIELD;
+  s += "\0";
   // extraInputs: project-relative, sorted.
   const extras = ctx.extraInputs;
   const xLen = extras.length;
@@ -303,12 +297,12 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
     rels.sort();
     for (let i = 0; i < xLen; ++i) {
       if (i > 0) {
-        s += SEP_ITEM;
+        s += "\0";
       }
       s += rels[i];
     }
   }
-  s += SEP_FIELD;
+  s += "\0";
   // subpaths: false / true / array.
   const subOpt = config.subpaths;
   if (subOpt === undefined || subOpt === false) {
@@ -318,24 +312,24 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
   } else {
     for (let i = 0, len = subOpt.length; i < len; ++i) {
       if (i > 0) {
-        s += SEP_ITEM;
+        s += "\0";
       }
       s += subOpt[i];
     }
   }
-  s += SEP_FIELD;
+  s += "\0";
   s += config.preservePaths === false ? "0" : "1";
-  s += SEP_FIELD;
+  s += "\0";
   if (config.cacheKey) {
     s += config.cacheKey;
   }
-  s += SEP_FIELD;
+  s += "\0";
   if (config.rolldown) {
     s += config.rolldown.toString();
   }
-  s += SEP_FIELD;
+  s += "\0";
   s = appendTransitive(s, config.transitivePackages);
-  s += SEP_FIELD;
+  s += "\0";
   s = appendExtra(s, config.extraFingerprint);
 
   // `digestString` already returns exactly 16 bytes (xxhash3-128).
