@@ -16,16 +16,15 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import { escapeRegex, isCjsSource, isJsonExtension } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
+const PROXY_INFIX = ":proxy:";
 
 export interface SubpathExport {
-  /** Original user-facing export name. */
   name: string;
   /** Identifier-safe slot in the merged module's surface. */
   slot: string;
   /**
-   * `name` for identifier names, `JSON.stringify(name)` otherwise. Pre-
-   * computed at classification time so the per-emit hot path skips a
-   * fresh `isIdentifier` check per export.
+   * `name` for identifiers, `JSON.stringify(name)` otherwise. Pre-
+   * computed so the per-emit hot path skips an `isIdentifier` check.
    */
   emitName: string;
 }
@@ -57,16 +56,15 @@ export interface ClassifiedEntry {
 
 /** Parse `virtual:precook:<bundleName>:proxy:<specifier>` into its parts. */
 export function parseVirtualId(id: string): { bundleName: string; specifier: string } | undefined {
-  const rest = id.slice(VIRTUAL_PREFIX.length);
-  const sep = rest.indexOf(":");
-  if (sep < 0 || !rest.startsWith("proxy:", sep + 1)) {
+  const proxyAt = id.indexOf(PROXY_INFIX, VIRTUAL_PREFIX.length);
+  if (proxyAt < 0) {
     return undefined;
   }
-  return { bundleName: rest.slice(0, sep), specifier: rest.slice(sep + "proxy:".length + 1) };
+  return { bundleName: id.slice(VIRTUAL_PREFIX.length, proxyAt), specifier: id.slice(proxyAt + PROXY_INFIX.length) };
 }
 
 export function proxyVirtualId(bundleName: string, specifier: string): string {
-  return VIRTUAL_PREFIX + bundleName + ":proxy:" + specifier;
+  return VIRTUAL_PREFIX + bundleName + PROXY_INFIX + specifier;
 }
 
 // Slot prefix shared by both shapes. Long enough that collisions with
@@ -74,7 +72,7 @@ export function proxyVirtualId(bundleName: string, specifier: string): string {
 const SLOT_PREFIX = "__precooked_";
 
 /**
- * Slot-name shapes (both prefixed by `__precooked_`):
+ * Slot-name shapes (all prefixed by `__precooked_`):
  *
  * - Default:    `d_<i36>`
  * - Identifier name: `<i36>__<name>`   (double underscore)
@@ -100,32 +98,19 @@ export function generateProxyCode(bundleFile: string, sub: SubpathInfo): string 
     out += "\n";
   }
   if (sub.hasDefault) {
-    out += "export { ";
-    out += SLOT_PREFIX + "d_" + sub.entryIndex.toString(36);
-    out += " as default } from ";
-    out += target;
-    out += ";\n";
+    out += "export { " + SLOT_PREFIX + "d_" + sub.entryIndex.toString(36) + " as default } from " + target + ";\n";
   }
   if (sub.wildcards) {
-    // Forward `export *` declarations verbatim — name set wasn't
-    // enumerable at build time. The merged module emitted the same
-    // line for the entry; live bindings travel through.
-    out += "export * from ";
-    out += target;
-    out += ";\n";
+    out += "export * from " + target + ";\n";
   }
-  if (out.length === 0) {
-    // Side-effect-only fallback. `import "specifier"` runs the entry.
-    out = "import " + target + ";\n";
-  }
-  return out;
+  // Side-effect-only fallback. `import "specifier"` runs the entry.
+  return out.length === 0 ? "import " + target + ";\n" : out;
 }
 
 /**
- * Build {@link SubpathExport}s for one entry's named exports. Computed
- * once at classification time; the per-emit hot path consumes the
- * precomputed `slot` + `emitName` directly without re-checking
- * `isIdentifier`.
+ * Build {@link SubpathExport}s for one entry. Computed once at
+ * classification time; the per-emit hot path consumes the precomputed
+ * `slot` + `emitName` directly without re-checking `isIdentifier`.
  */
 function buildEntryExports(entryIndex: number, names: readonly string[]): SubpathExport[] {
   const len = names.length;
@@ -139,11 +124,7 @@ function buildEntryExports(entryIndex: number, names: readonly string[]): Subpat
     if (isIdentifier(name)) {
       result[i] = { name, slot: slotIdPrefix + name, emitName: name };
     } else {
-      result[i] = {
-        name,
-        slot: slotFbPrefix + nonIdentCount.toString(36),
-        emitName: JSON.stringify(name),
-      };
+      result[i] = { name, slot: slotFbPrefix + nonIdentCount.toString(36), emitName: JSON.stringify(name) };
       nonIdentCount += 1;
     }
   }
@@ -156,25 +137,28 @@ function classifyEntryExports(
   entryIndex: number,
   readNearestPackageJson: ReadNearestPackageJson
 ): ClassifiedEntry {
-  const allLen = all?.length ?? 0;
-  const isEmpty = allLen === 0;
-  const pkg = readNearestPackageJson(entryPath);
-  const cjsLike =
-    isEmpty && (isCjsSource(entryPath, pkg?.json.type as string | undefined) || isJsonExtension(entryPath));
+  const names = all ?? [];
+  const len = names.length;
+  const isEmpty = len === 0;
   let hasDefault = false;
   let hasWildcard = false;
   const named: string[] = [];
-  if (all) {
-    for (let i = 0; i < allLen; ++i) {
-      const n = all[i] as string;
-      if (n === "default") {
-        hasDefault = true;
-      } else if (n === "*") {
-        hasWildcard = true;
-      } else {
-        named.push(n);
-      }
+  for (let i = 0; i < len; ++i) {
+    const n = names[i] as string;
+    if (n === "default") {
+      hasDefault = true;
+    } else if (n === "*") {
+      hasWildcard = true;
+    } else {
+      named.push(n);
     }
+  }
+  // Empty CJS-like / JSON entries: rolldown synthesizes default +
+  // named keys at codegen time but doesn't surface them via info.exports.
+  let cjsLike = false;
+  if (isEmpty) {
+    const pkg = readNearestPackageJson(entryPath);
+    cjsLike = isCjsSource(entryPath, pkg?.json.type as string | undefined) || isJsonExtension(entryPath);
   }
   return {
     hasDefault: hasDefault || cjsLike,
@@ -186,8 +170,8 @@ function classifyEntryExports(
 /**
  * Emit `export { a as A, b as B, … } from <target>;`. `nameToSlot=true`
  * for the merge surface (`name as slot`); `false` for the per-specifier
- * proxy (`slot as name`). The branch is hoisted out of the inner loop
- * — two specialized loops are cheaper than checking the flag per export.
+ * proxy (`slot as name`). The branch is hoisted out of the inner loop —
+ * two specialized loops are cheaper than checking the flag per export.
  */
 function emitExportGroup(out: string, exports: readonly SubpathExport[], target: string, nameToSlot: boolean): string {
   const len = exports.length;
@@ -198,9 +182,7 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
       if (k > 0) {
         out += ", ";
       }
-      out += e.emitName;
-      out += " as ";
-      out += e.slot;
+      out += e.emitName + " as " + e.slot;
     }
   } else {
     for (let k = 0; k < len; ++k) {
@@ -208,15 +190,10 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
       if (k > 0) {
         out += ", ";
       }
-      out += e.slot;
-      out += " as ";
-      out += e.emitName;
+      out += e.slot + " as " + e.emitName;
     }
   }
-  out += " } from ";
-  out += target;
-  out += ";";
-  return out;
+  return out + " } from " + target + ";";
 }
 
 /**
@@ -224,32 +201,22 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
  * renamed slots + default into a slot + forward any `export *`
  * declarations verbatim. ESM live bindings travel end-to-end.
  *
- * `classified[i]` aligns positionally with `uniqueEntryPaths[i]` —
- * array lookup avoids the Map.get hash-walk per entry.
+ * `classified[i]` aligns positionally with `uniqueEntryPaths[i]`.
  */
 function emitMergedSource(uniqueEntryPaths: readonly string[], classified: readonly ClassifiedEntry[]): string {
   let out = "";
   for (let i = 0, len = uniqueEntryPaths.length; i < len; ++i) {
-    const c = classified[i];
-    if (!c) {
-      continue;
-    }
+    const c = classified[i] as ClassifiedEntry;
     const target = JSON.stringify(uniqueEntryPaths[i] as string);
     if (c.exports.length > 0) {
       out = emitExportGroup(out, c.exports, target, true);
       out += "\n";
     }
     if (c.hasDefault) {
-      out += "export { default as ";
-      out += SLOT_PREFIX + "d_" + i.toString(36);
-      out += " } from ";
-      out += target;
-      out += ";\n";
+      out += "export { default as " + SLOT_PREFIX + "d_" + i.toString(36) + " } from " + target + ";\n";
     }
     if (c.wildcards) {
-      out += "export * from ";
-      out += target;
-      out += ";\n";
+      out += "export * from " + target + ";\n";
     }
   }
   return out;
@@ -266,25 +233,20 @@ export interface BuildMergePluginOptions {
   entryIndexByPath: ReadonlyMap<string, number>;
   /** Output: filled at buildEnd with one record per declared specifier. */
   subpathInfo: Map<string, SubpathInfo>;
-  /** Per-build memoizing package.json reader (lifetime = one build). */
+  /** Per-build memoizing package.json reader. */
   readNearestPackageJson: ReadNearestPackageJson;
 }
-
-const EMPTY_EXPORTS: readonly SubpathExport[] = [];
 
 /**
  * The merge plugin: turns `mergedInputId` into ESM source that
  * re-exports each entry as its own opaque namespace, and at buildEnd
- * populates `subpathInfo` with the per-specifier export-name list
- * (read later by the proxy generator).
+ * populates `subpathInfo` with the per-specifier export shape (read
+ * later by the proxy generator).
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
   const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo, readNearestPackageJson } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
   // `classified[i]` aligns positionally with `uniqueEntryPaths[i]`.
-  // Array indexing beats Map.get on every emit; the dominant work
-  // here is rolldown's `this.load` for each entry — but the hot loop
-  // in emitMergedSource walks this array per entry.
   const classified: ClassifiedEntry[] = new Array(uniqueEntryPaths.length);
   return {
     name: "vite-plugin-precooked:merge",
@@ -292,32 +254,23 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
     load: {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
-        // We synthesize the merged module's source HERE — before
+        // We synthesize the merged module's source HERE, before
         // buildEnd, before rolldown traverses the merged file's
-        // `from "..."` references. To emit `export { x as slot, … }
-        // from "<entry>"` lines, we need each entry's export list.
+        // `from "..."` references. Emitting `export { x as slot, … }
+        // from "<entry>"` lines requires each entry's export list, so
+        // we force-load each through rolldown's pipeline up front.
+        // Rolldown caches loaded modules by id, so its main traversal
+        // reuses these parses — we're moving the work forward in time,
+        // not duplicating it.
         //
-        // `this.load({ id })` walks rolldown's resolveId + load + parse
-        // pipeline for that id and returns `info.exports` (AST-derived
-        // names + literal `"*"` strings per `export *` declaration).
-        // Rolldown caches the loaded module, so when its main traversal
-        // encounters the same id later, the work is reused — we're
-        // moving the parse forward in time, not duplicating it.
-        //
-        // Promise.all because the N entry parses are independent — let
-        // rolldown's worker pool run them concurrently. Sequential
-        // would block the merged-source emission on max(N × parse_time)
-        // instead of max(parse_time).
+        // `resolveDependencies: false`: we only need this entry's own
+        // export list, not its imports — they'll get resolved by the
+        // main traversal of the merged module's `from "..."` references.
+        // Promise.all because the N parses are independent.
         const len = uniqueEntryPaths.length;
         const tasks: Promise<void>[] = new Array(len);
         for (let i = 0; i < len; ++i) {
           const entryPath = uniqueEntryPaths[i] as string;
-          // `resolveDependencies: false` — we only need this entry's
-          // own export list, not its imports. Rolldown's main traversal
-          // will resolve the deps later when it walks the merged
-          // module's `from "..."` references. Skipping the dep-resolve
-          // wait per entry shortens the critical path before we can
-          // emit the merged source.
           tasks[i] = this.load({ id: entryPath, resolveDependencies: false }).then((info) => {
             classified[i] = classifyEntryExports(entryPath, info?.exports, i, readNearestPackageJson);
           });
@@ -327,26 +280,19 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
       },
     },
     buildEnd() {
-      // Build one SubpathInfo per unique entry path, then map every
-      // declared specifier to it. Specifiers that alias the same entry
-      // share the SubpathInfo object — N specifiers, M unique entries,
-      // M < N typically: M allocations instead of N.
+      // One SubpathInfo per unique entry; specifiers that alias the same
+      // entry share the SubpathInfo reference (M unique < N specifiers
+      // typically → M allocations instead of N).
       const len = uniqueEntryPaths.length;
       const infoByEntryIdx: SubpathInfo[] = new Array(len);
       for (let i = 0; i < len; ++i) {
-        const c = classified[i];
-        infoByEntryIdx[i] = {
-          exports: c?.exports ?? EMPTY_EXPORTS,
-          entryIndex: i,
-          hasDefault: c?.hasDefault ?? false,
-          wildcards: c?.wildcards ?? false,
-        };
+        const c = classified[i] as ClassifiedEntry;
+        infoByEntryIdx[i] = { exports: c.exports, entryIndex: i, hasDefault: c.hasDefault, wildcards: c.wildcards };
       }
       const specifiers = Object.keys(entries);
       for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
         const specifier = specifiers[i] as string;
-        const entryPath = entries[specifier] as string;
-        const idx = entryIndexByPath.get(entryPath) ?? 0;
+        const idx = entryIndexByPath.get(entries[specifier] as string) ?? 0;
         subpathInfo.set(specifier, infoByEntryIdx[idx] as SubpathInfo);
       }
     },
