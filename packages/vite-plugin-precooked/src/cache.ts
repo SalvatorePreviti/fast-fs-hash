@@ -21,7 +21,7 @@ import type { SubpathInfo } from "./merge-plugin.ts";
 import { safeRealpath } from "./path-utils.ts";
 
 /** Bumped when the on-disk cache shape changes; forces all caches to regenerate. */
-export const CACHE_VERSION = 7;
+export const CACHE_VERSION = 8;
 
 /** Distinctive infix on every bundle artifact: `<name>.<fp10>.precook.mjs`. */
 export const PRECOOK_INFIX = "precook";
@@ -244,35 +244,45 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
 // ─── Manifest payload ────────────────────────────────────────────────────
 
 /**
- * JSON blob stored in the `.fsh` payload. The bundle artifact + map
- * live on disk independently — only the per-specifier export shape
- * (read by `generateProxyCode` on a cache hit) and the input-files list
- * (read by the watcher) need to round-trip.
+ * Packed positional JSON layout stored in the `.fsh` payload. Object
+ * keys are repeated once per specifier × per export in the natural
+ * Record-shaped form; for jsdom-class bundles (~80 specifiers, ~10
+ * exports each) that's ~20 KB of repeated `"name"`/`"slot"`/`"hasDefault"`
+ * before LZ4. The packed layout drops every key — JSON.parse builds
+ * pure arrays — keeping decode allocation-light on cache-hit cold paths.
+ *
+ * Shape:
+ *   [
+ *     name,           // string
+ *     inputFiles,     // string[]
+ *     subpaths        // [[specifier, entryIndex, flags, [n1, s1, n2, s2, …]], …]
+ *   ]
+ *
+ * `flags` is a bitfield: bit 0 = hasDefault, bit 1 = wildcards.
  */
-interface CacheManifestMeta {
-  name: string;
-  subpaths: Record<string, SubpathInfo>;
-  inputFiles: readonly string[];
-}
+type PackedSubpath = [specifier: string, entryIndex: number, flags: number, exportsFlat: string[]];
+type PackedManifest = [name: string, inputFiles: string[], subpaths: PackedSubpath[]];
 
-/**
- * Encode a built bundle's metadata into FileHashCache write options.
- *
- * The bundle's code and source map live on disk as `<file>` and
- * `<file>.map` — written by rolldown's `bundle.write()`. The `.fsh`
- * cache only carries the small JSON metadata so on a cache hit we
- * can reconstruct the BuiltBundle without re-running rolldown.
- *
- * Layout:
- *   - compressedPayloads[0]: small JSON metadata
- */
+const FLAG_DEFAULT = 1;
+const FLAG_WILDCARDS = 2;
+
 function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } {
-  const subpaths: CacheManifestMeta["subpaths"] = {};
+  const subpaths: PackedSubpath[] = new Array(built.subpaths.size);
+  let i = 0;
   for (const [specifier, info] of built.subpaths) {
-    subpaths[specifier] = info;
+    const exports = info.exports;
+    const eLen = exports.length;
+    const flat = new Array<string>(eLen * 2);
+    for (let k = 0; k < eLen; ++k) {
+      const e = exports[k] as { name: string; slot: string };
+      flat[k * 2] = e.name;
+      flat[k * 2 + 1] = e.slot;
+    }
+    const flags = (info.hasDefault ? FLAG_DEFAULT : 0) | (info.wildcards ? FLAG_WILDCARDS : 0);
+    subpaths[i++] = [specifier, info.entryIndex, flags, flat];
   }
-  const meta: CacheManifestMeta = { name: built.name, subpaths, inputFiles: [...built.inputFiles] };
-  return { compressedPayloads: [Buffer.from(JSON.stringify(meta), "utf8")] };
+  const packed: PackedManifest = [built.name, [...built.inputFiles], subpaths];
+  return { compressedPayloads: [Buffer.from(JSON.stringify(packed), "utf8")] };
 }
 
 /**
@@ -286,18 +296,29 @@ function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): 
   if (!metaBuf) {
     return undefined;
   }
-  let meta: CacheManifestMeta;
+  let packed: PackedManifest;
   try {
-    meta = JSON.parse(metaBuf.toString("utf8")) as CacheManifestMeta;
+    packed = JSON.parse(metaBuf.toString("utf8")) as PackedManifest;
   } catch {
     return undefined;
   }
+  const [name, inputFiles, packedSubpaths] = packed;
   const subpaths = new Map<string, SubpathInfo>();
-  const subpathsObj = meta.subpaths;
-  for (const specifier in subpathsObj) {
-    subpaths.set(specifier, subpathsObj[specifier] as SubpathInfo);
+  for (let i = 0, len = packedSubpaths.length; i < len; ++i) {
+    const [specifier, entryIndex, flags, flat] = packedSubpaths[i] as PackedSubpath;
+    const eCount = flat.length >>> 1;
+    const exports = new Array<{ name: string; slot: string }>(eCount);
+    for (let k = 0; k < eCount; ++k) {
+      exports[k] = { name: flat[k * 2] as string, slot: flat[k * 2 + 1] as string };
+    }
+    subpaths.set(specifier, {
+      exports,
+      entryIndex,
+      hasDefault: (flags & FLAG_DEFAULT) !== 0,
+      wildcards: (flags & FLAG_WILDCARDS) !== 0,
+    });
   }
-  return { name: meta.name, file, subpaths, inputFiles: new Set(meta.inputFiles) };
+  return { name, file, subpaths, inputFiles: new Set(inputFiles) };
 }
 
 // ─── resolveWithCache ────────────────────────────────────────────────────
