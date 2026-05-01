@@ -881,9 +881,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       for (const name of handle._names) {
         const built = await handle.resolve(name);
         resolutionByName.set(name, built);
-        for (const specifier of built.subpaths.keys()) {
+        built.subpaths.forEach((_info, specifier) => {
           specifierToBundle.set(specifier, name);
-        }
+        });
       }
     },
 
@@ -941,12 +941,12 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
           // every per-specifier proxy this server has loaded; vite
           // re-imports them on next consumer request.
           const graph = server.moduleGraph;
-          for (const specifier of built.subpaths.keys()) {
+          built.subpaths.forEach((_info, specifier) => {
             const mod = graph.getModuleById(proxyVirtualId(name, specifier));
             if (mod) {
               graph.invalidateModule(mod);
             }
-          }
+          });
         });
         unsubscribers.push(unsubscribe);
       }

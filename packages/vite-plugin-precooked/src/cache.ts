@@ -269,18 +269,19 @@ const FLAG_WILDCARDS = 2;
 function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } {
   const subpaths: PackedSubpath[] = new Array(built.subpaths.size);
   let i = 0;
-  for (const [specifier, info] of built.subpaths) {
+  built.subpaths.forEach((info, specifier) => {
     const exports = info.exports;
     const eLen = exports.length;
     const flat = new Array<string>(eLen * 2);
+    let f = 0;
     for (let k = 0; k < eLen; ++k) {
       const e = exports[k] as { name: string; slot: string };
-      flat[k * 2] = e.name;
-      flat[k * 2 + 1] = e.slot;
+      flat[f++] = e.name;
+      flat[f++] = e.slot;
     }
     const flags = (info.hasDefault ? FLAG_DEFAULT : 0) | (info.wildcards ? FLAG_WILDCARDS : 0);
     subpaths[i++] = [specifier, info.entryIndex, flags, flat];
-  }
+  });
   const packed: PackedManifest = [built.name, [...built.inputFiles], subpaths];
   return { compressedPayloads: [Buffer.from(JSON.stringify(packed), "utf8")] };
 }
@@ -306,10 +307,11 @@ function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): 
   const subpaths = new Map<string, SubpathInfo>();
   for (let i = 0, len = packedSubpaths.length; i < len; ++i) {
     const [specifier, entryIndex, flags, flat] = packedSubpaths[i] as PackedSubpath;
-    const eCount = flat.length >>> 1;
-    const exports = new Array<{ name: string; slot: string }>(eCount);
-    for (let k = 0; k < eCount; ++k) {
-      exports[k] = { name: flat[k * 2] as string, slot: flat[k * 2 + 1] as string };
+    const flatLen = flat.length;
+    const exports = new Array<{ name: string; slot: string }>(flatLen >>> 1);
+    let e = 0;
+    for (let f = 0; f < flatLen; f += 2) {
+      exports[e++] = { name: flat[f] as string, slot: flat[f + 1] as string };
     }
     subpaths.set(specifier, {
       exports,
