@@ -107,30 +107,6 @@ export function generateProxyCode(bundleFile: string, sub: SubpathInfo): string 
   return out.length === 0 ? "import " + target + ";\n" : out;
 }
 
-/**
- * Build {@link SubpathExport}s for one entry. Computed once at
- * classification time; the per-emit hot path consumes the precomputed
- * `slot` + `emitName` directly without re-checking `isIdentifier`.
- */
-function buildEntryExports(entryIndex: number, names: readonly string[]): SubpathExport[] {
-  const len = names.length;
-  const result: SubpathExport[] = new Array(len);
-  const idx36 = entryIndex.toString(36);
-  const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
-  const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
-  let nonIdentCount = 0;
-  for (let i = 0; i < len; ++i) {
-    const name = names[i] as string;
-    if (isIdentifier(name)) {
-      result[i] = { name, slot: slotIdPrefix + name, emitName: name };
-    } else {
-      result[i] = { name, slot: slotFbPrefix + nonIdentCount.toString(36), emitName: JSON.stringify(name) };
-      nonIdentCount += 1;
-    }
-  }
-  return result;
-}
-
 function classifyEntryExports(
   entryPath: string,
   all: readonly string[] | undefined,
@@ -140,19 +116,36 @@ function classifyEntryExports(
   const names = all ?? [];
   const len = names.length;
   const isEmpty = len === 0;
+  // Build SubpathExport[] directly from the input — skips an
+  // intermediate `string[]` allocation we'd otherwise pass through a
+  // separate `buildEntryExports` step. Pre-size to `len` (upper bound;
+  // `default`/`*` get filtered out and the array is truncated below).
+  const idx36 = entryIndex.toString(36);
+  const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
+  const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
+  const exports: SubpathExport[] = new Array(len);
+  let exportCount = 0;
+  let nonIdentCount = 0;
   let hasDefault = false;
   let hasWildcard = false;
-  const named: string[] = [];
   for (let i = 0; i < len; ++i) {
     const n = names[i] as string;
     if (n === "default") {
       hasDefault = true;
     } else if (n === "*") {
       hasWildcard = true;
+    } else if (isIdentifier(n)) {
+      exports[exportCount++] = { name: n, slot: slotIdPrefix + n, emitName: n };
     } else {
-      named.push(n);
+      exports[exportCount++] = {
+        name: n,
+        slot: slotFbPrefix + nonIdentCount.toString(36),
+        emitName: JSON.stringify(n),
+      };
+      nonIdentCount += 1;
     }
   }
+  exports.length = exportCount;
   // Empty CJS-like / JSON entries: rolldown synthesizes default +
   // named keys at codegen time but doesn't surface them via info.exports.
   let cjsLike = false;
@@ -163,7 +156,7 @@ function classifyEntryExports(
   return {
     hasDefault: hasDefault || cjsLike,
     wildcards: hasWildcard || isEmpty,
-    exports: buildEntryExports(entryIndex, named),
+    exports,
   };
 }
 
@@ -176,21 +169,22 @@ function classifyEntryExports(
 function emitExportGroup(out: string, exports: readonly SubpathExport[], target: string, nameToSlot: boolean): string {
   const len = exports.length;
   out += "export { ";
+  // First element has no leading separator — splitting `k=0` out of
+  // the loop kills the per-iteration `if (k > 0)` branch. Two
+  // specialized loops (nameToSlot / slotToName) so the inner
+  // expression is straight-line.
+  const e0 = exports[0] as SubpathExport;
   if (nameToSlot) {
-    for (let k = 0; k < len; ++k) {
+    out += e0.emitName + " as " + e0.slot;
+    for (let k = 1; k < len; ++k) {
       const e = exports[k] as SubpathExport;
-      if (k > 0) {
-        out += ", ";
-      }
-      out += e.emitName + " as " + e.slot;
+      out += ", " + e.emitName + " as " + e.slot;
     }
   } else {
-    for (let k = 0; k < len; ++k) {
+    out += e0.slot + " as " + e0.emitName;
+    for (let k = 1; k < len; ++k) {
       const e = exports[k] as SubpathExport;
-      if (k > 0) {
-        out += ", ";
-      }
-      out += e.slot + " as " + e.emitName;
+      out += ", " + e.slot + " as " + e.emitName;
     }
   }
   return out + " } from " + target + ";";
