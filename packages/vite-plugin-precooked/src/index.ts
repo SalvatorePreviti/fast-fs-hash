@@ -460,11 +460,14 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // proxy ESM source has to be re-rendered with the new abs-path).
   const populateProxyMaps = (name: string, built: BuiltBundle): void => {
     const proxyIdPrefix = `${VIRTUAL_PREFIX}${name}:proxy:`;
-    const file = built.file;
+    // Quote the bundle file path once for the whole forEach below —
+    // generateProxyCode would otherwise JSON.stringify it once per
+    // specifier (~80x for jsdom-class bundles).
+    const quotedFile = JSON.stringify(built.file);
     built.subpaths.forEach((sub, specifier) => {
       const proxyId = proxyIdPrefix + specifier;
       specifierToProxyId.set(specifier, proxyId);
-      proxyCodeById.set(proxyId, generateProxyCode(file, sub));
+      proxyCodeById.set(proxyId, generateProxyCode(quotedFile, sub));
     });
   };
 
@@ -473,11 +476,18 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     enforce: "pre",
 
     config(): Record<string, unknown> {
-      // Worker processes inherit `process.env` from the parent, so
-      // setting it here lets the setup file read the option without
-      // a separate IPC channel. Setting `"1"` only when opted in
-      // keeps the env free of unset noise for the default case.
-      if (remapAllSourceMaps) {
+      // The worker setup file (`setup-source-maps.mjs`) reads
+      // `PRECOOKED_REMAP_ALL` once at boot — vitest's `setupFiles`
+      // entries are paths with no per-instance config channel, so
+      // process.env is the only IPC available.
+      //
+      // This means the flag is process-global by construction: ANY
+      // precooked() instance opting in flips it on for every worker
+      // in the process. Workers shared across instances see the union
+      // — which matches reasonable expectation ("any test setup wants
+      // remap-all → remap all"). We never unset, so opting out from
+      // one instance can't override another's opt-in.
+      if (remapAllSourceMaps && process.env.PRECOOKED_REMAP_ALL !== "1") {
         process.env.PRECOOKED_REMAP_ALL = "1";
       }
       return {

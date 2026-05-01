@@ -159,9 +159,15 @@ export function definePrecookedBundles(
       // build, so a watch-mode rebuild after a `package.json` edit sees
       // fresh content. Shared across expandSubpaths + the merge plugin.
       const readNearestPackageJson = createPackageJsonReader();
-      const expanded = await expandSubpaths(cfg, getResolverPromise, readNearestPackageJson);
-      const [extraInputs, projectMarkers, contextDigest] = await Promise.all([
-        getExtraInputFiles(expanded.name, expanded.extraInputFiles),
+      // expandSubpaths, extraInputs, projectMarkers, contextDigest are
+      // independent — parallelize the four pre-build awaits. expanded
+      // doesn't change cfg.extraInputFiles (subpath enumeration only
+      // grows the entries map), so we read it from cfg directly to
+      // unblock the extraInputs supplier from waiting on rolldown's
+      // experimental ResolverFactory.
+      const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
+        expandSubpaths(cfg, getResolverPromise, readNearestPackageJson),
+        getExtraInputFiles(cfg.name, cfg.extraInputFiles),
         getProjectMarkers(),
         getContextDigest(),
       ]);

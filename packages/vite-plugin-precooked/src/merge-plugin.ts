@@ -88,23 +88,25 @@ const SLOT_PREFIX = "__precooked_";
  * named export from the merged bundle file under its original user-
  * facing name, restoring the slot rename done by the merge plugin.
  *
- * Hot path: called once per declared specifier per cold load.
+ * `quotedFile` is the already-`JSON.stringify`'d bundle file path —
+ * pre-quote once at the call site when emitting many proxies for the
+ * same bundle file (the common case: N specifiers per bundle all
+ * pointing at one merged artifact).
  */
-export function generateProxyCode(bundleFile: string, sub: SubpathInfo): string {
-  const target = JSON.stringify(bundleFile);
+export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string {
   let out = "";
   if (sub.exports.length > 0) {
-    out = emitExportGroup(out, sub.exports, target, false);
+    out = emitExportGroup(out, sub.exports, quotedFile, false);
     out += "\n";
   }
   if (sub.hasDefault) {
-    out += "export { " + SLOT_PREFIX + "d_" + sub.entryIndex.toString(36) + " as default } from " + target + ";\n";
+    out += "export { " + SLOT_PREFIX + "d_" + sub.entryIndex.toString(36) + " as default } from " + quotedFile + ";\n";
   }
   if (sub.wildcards) {
-    out += "export * from " + target + ";\n";
+    out += "export * from " + quotedFile + ";\n";
   }
   // Side-effect-only fallback. `import "specifier"` runs the entry.
-  return out.length === 0 ? "import " + target + ";\n" : out;
+  return out.length === 0 ? "import " + quotedFile + ";\n" : out;
 }
 
 function classifyEntryExports(
