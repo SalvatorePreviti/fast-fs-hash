@@ -245,7 +245,7 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
 
 /**
  * Packed positional JSON layout stored in the `.fsh` payload. Object
- * keys are repeated once per specifier × per export in the natural
+ * keys would be repeated once per specifier × per export in the natural
  * Record-shaped form; for jsdom-class bundles (~80 specifiers, ~10
  * exports each) that's ~20 KB of repeated `"name"`/`"slot"`/`"hasDefault"`
  * before LZ4. The packed layout drops every key — JSON.parse builds
@@ -254,14 +254,18 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
  * Shape:
  *   [
  *     name,           // string
- *     inputFiles,     // string[]
  *     subpaths        // [[specifier, entryIndex, flags, [n1, s1, n2, s2, …]], …]
  *   ]
  *
  * `flags` is a bitfield: bit 0 = hasDefault, bit 1 = wildcards.
+ *
+ * The input-files list is NOT in the payload — FileHashCache already
+ * stores it (we set `cache.files = [...]` before write); on a hit
+ * `session.files` exposes the same list zero-copy. Storing it twice
+ * was ~20 % of the payload bytes.
  */
 type PackedSubpath = [specifier: string, entryIndex: number, flags: number, exportsFlat: string[]];
-type PackedManifest = [name: string, inputFiles: string[], subpaths: PackedSubpath[]];
+type PackedManifest = [name: string, subpaths: PackedSubpath[]];
 
 const FLAG_DEFAULT = 1;
 const FLAG_WILDCARDS = 2;
@@ -282,17 +286,21 @@ function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } 
     const flags = (info.hasDefault ? FLAG_DEFAULT : 0) | (info.wildcards ? FLAG_WILDCARDS : 0);
     subpaths[i++] = [specifier, info.entryIndex, flags, flat];
   });
-  const packed: PackedManifest = [built.name, [...built.inputFiles], subpaths];
+  const packed: PackedManifest = [built.name, subpaths];
   return { compressedPayloads: [Buffer.from(JSON.stringify(packed), "utf8")] };
 }
 
 /**
- * Reconstruct a BuiltBundle from a cache hit's payload, or `undefined`
- * if it can't be parsed. Format mismatches are handled by bumping
- * {@link CACHE_VERSION} (FileHashCache rejects on version mismatch),
- * so we only guard against corrupt JSON here.
+ * Reconstruct a BuiltBundle from a cache hit's payload + the session's
+ * file list, or `undefined` if the payload can't be parsed. Format
+ * mismatches are handled by bumping {@link CACHE_VERSION} (FileHashCache
+ * rejects on version mismatch), so we only guard against corrupt JSON.
  */
-function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): BuiltBundle | undefined {
+function builtFromPayload(
+  file: string,
+  compressedPayloads: readonly Buffer[],
+  sessionFiles: readonly string[]
+): BuiltBundle | undefined {
   const metaBuf = compressedPayloads[0];
   if (!metaBuf) {
     return undefined;
@@ -303,7 +311,7 @@ function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): 
   } catch {
     return undefined;
   }
-  const [name, inputFiles, packedSubpaths] = packed;
+  const [name, packedSubpaths] = packed;
   const subpaths = new Map<string, SubpathInfo>();
   for (let i = 0, len = packedSubpaths.length; i < len; ++i) {
     const [specifier, entryIndex, flags, flat] = packedSubpaths[i] as PackedSubpath;
@@ -320,7 +328,7 @@ function builtFromPayload(file: string, compressedPayloads: readonly Buffer[]): 
       wildcards: (flags & FLAG_WILDCARDS) !== 0,
     });
   }
-  return { name, file, subpaths, inputFiles: new Set(inputFiles) };
+  return { name, file, subpaths, inputFiles: new Set(sessionFiles) };
 }
 
 // ─── resolveWithCache ────────────────────────────────────────────────────
@@ -380,7 +388,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   const session = await cache.open();
   try {
     if (!ctx.skipCacheCheck && session.status === "upToDate") {
-      const cached = builtFromPayload(bundleFile, session.compressedPayloads);
+      const cached = builtFromPayload(bundleFile, session.compressedPayloads, session.files);
       if (cached) {
         return cached;
       }
