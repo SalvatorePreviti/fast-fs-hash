@@ -1,14 +1,11 @@
 /**
  * Per-bundle rolldown build pipeline.
  *
- *   - {@link expandSubpaths} adds extra `pkg/sub` entries discovered
- *     from each entry's `package.json` `exports` field (subject to the
- *     bundle's `subpaths` option).
+ *   - {@link expandSubpaths} adds extra `pkg/sub` entries discovered from
+ *     each entry's `package.json` `exports` field.
  *   - {@link buildBundle} runs the actual rolldown build: assembles
- *     plugins (merge + externals + intrinsics), composes the user's
- *     handle-level + per-bundle configurers on top of the defaults,
- *     and writes the artifact + sibling map to disk. Returns the
- *     {@link BuiltBundle} consumed by the cache layer.
+ *     plugins, composes the user's configurers on top of the defaults,
+ *     and writes the artifact + sibling map to disk.
  */
 
 import { basename, dirname } from "node:path";
@@ -28,19 +25,18 @@ import { buildMergePlugin } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import { buildExternalsPlugin, buildIntrinsicsPlugin } from "./plugins.ts";
 
+// Char codes for the "./" subpath prefix check (avoids substring alloc).
+const DOT = 46;
+const SLASH = 47;
+
 /**
  * For each entry, walk to its package.json, enumerate the keys of its
  * `exports` field, and (subject to the bundle's `subpaths` option) add
- * additional specifier→entryPath pairs for every declared subpath.
+ * specifier→entryPath pairs for every declared subpath. Resolution to
+ * an on-disk path is delegated to rolldown's `ResolverFactory` (honors
+ * `exports` conditions, `imports` maps, symlinks, …).
  *
- * Resolution of each subpath to its on-disk file is delegated to rolldown's
- * `ResolverFactory`, which honors `exports` conditions, `imports` maps,
- * symlinks, and the rest of the Node resolution algorithm. We only read
- * `package.json` to enumerate the *keys* of `exports` — the resolver tells
- * us where each one points.
- *
- * Returns a new bundle config with the expanded entries map. The original
- * caller-provided entries always take precedence over discovered ones.
+ * Caller-provided entries always take precedence over discovered ones.
  */
 export async function expandSubpaths(
   config: PrecookedBundleConfig,
@@ -55,32 +51,34 @@ export async function expandSubpaths(
   const resolver = await getResolver();
   const allowList = Array.isArray(subpathsOpt) ? new Set(subpathsOpt) : null;
   const expanded: Record<string, string> = { ...config.entries };
-  const tasks: Array<Promise<void>> = [];
-
+  const tasks: Promise<void>[] = [];
   const entries = config.entries;
   const specifiers = Object.keys(entries);
+
   for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
     const specifier = specifiers[i] as string;
-    const entryPath = entries[specifier] as string;
-    const pkg = readNearestPackageJson(entryPath);
-    if (!pkg || typeof pkg.json.exports !== "object" || pkg.json.exports === null) {
+    const pkg = readNearestPackageJson(entries[specifier] as string);
+    if (!pkg) {
       continue;
     }
-    const exportsField = pkg.json.exports as Record<string, unknown>;
-    const exportKeys = Object.keys(exportsField);
+    const exportsField = pkg.json.exports;
+    if (typeof exportsField !== "object" || exportsField === null) {
+      continue;
+    }
+    const exportKeys = Object.keys(exportsField as Record<string, unknown>);
     for (let j = 0, kLen = exportKeys.length; j < kLen; ++j) {
       const exportKey = exportKeys[j] as string;
-      if (exportKey === "." || exportKey.charCodeAt(0) !== 46 || exportKey.charCodeAt(1) !== 47) {
-        // Not "./..."  (46 = '.', 47 = '/').
+      // Skip "." (root) and anything not starting with "./".
+      if (exportKey === "." || exportKey.charCodeAt(0) !== DOT || exportKey.charCodeAt(1) !== SLASH) {
         continue;
       }
       const subpathSuffix = exportKey.slice(2);
       if (allowList && !allowList.has(subpathSuffix)) {
         continue;
       }
-      const subSpecifier = `${specifier}/${subpathSuffix}`;
+      const subSpecifier = specifier + "/" + subpathSuffix;
+      // Caller-provided entry wins.
       if (subSpecifier in expanded) {
-        // Caller-provided entry wins.
         continue;
       }
       tasks.push(
@@ -99,37 +97,34 @@ export async function expandSubpaths(
 
 export interface BuildBundleOptions {
   globalConfigure: RolldownConfigure | undefined;
-  /** Handle-level transitive-packages default; per-bundle wins when both are set. */
+  /** Handle-level transitive-packages default; per-bundle wins. */
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /**
    * Absolute path where the merged bundle file is written. The sibling
-   * `${file}.map` is written alongside it (rolldown's default convention).
-   * Workers `import()` this path directly (vitest externalizes any
-   * `.mjs` under `node_modules/`), bypassing the SSR transform pipeline.
+   * `${file}.map` is written alongside it. Workers `import()` this path
+   * directly (vitest externalizes any `.mjs` under `node_modules/`),
+   * bypassing the SSR transform pipeline.
    */
   file: string;
-  /**
-   * Per-build memoizing package.json reader. Caller controls lifetime
-   * (one reader per `buildBundle` call) so a watch-mode rebuild gets
-   * fresh `package.json` reads after a user edits one.
-   */
+  /** Per-build memoizing package.json reader. */
   readNearestPackageJson: ReadNearestPackageJson;
 }
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, file, readNearestPackageJson } = opts;
-  // Build a single rolldown bundle whose only input is a virtual module
-  // that re-exports from every declared entry. Output is one merged chunk
-  // containing all sources. Per-specifier proxies (generated lazily by the
-  // vite plugin's load hook) re-export only the names each specifier owns.
-  const specifiers = Object.keys(config.entries);
+  // One rolldown bundle whose only input is a synthetic merged module
+  // re-exporting from every declared entry. Output: one merged chunk.
+  // Per-specifier proxies (lazy in the vite plugin's load hook) re-
+  // export only the names each specifier owns.
+  const entries = config.entries;
+  const specifiers = Object.keys(entries);
   const internalSpecifiers = new Set<string>(specifiers);
-  const mergedInputId = `\0precooked-merged:${config.name}`;
+  const mergedInputId = "\0precooked-merged:" + config.name;
   // Multiple specifiers pointing at the same entry path share an index.
   const uniqueEntryPaths: string[] = [];
   const entryIndexByPath = new Map<string, number>();
   for (let i = 0, len = specifiers.length; i < len; ++i) {
-    const entryPath = config.entries[specifiers[i] as string] as string;
+    const entryPath = entries[specifiers[i] as string] as string;
     if (!entryIndexByPath.has(entryPath)) {
       entryIndexByPath.set(entryPath, uniqueEntryPaths.length);
       uniqueEntryPaths.push(entryPath);
@@ -139,24 +134,24 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   const subpathInfo = new Map<string, SubpathInfo>();
   const preservePaths = config.preservePaths !== false;
 
-  const mergePlugin = buildMergePlugin({
-    entries: config.entries,
-    mergedInputId,
-    uniqueEntryPaths,
-    entryIndexByPath,
-    subpathInfo,
-    readNearestPackageJson,
-  });
-
-  const externalsPlugin = buildExternalsPlugin({
-    internalSpecifiers,
-    perBundle: config.transitivePackages,
-    handleLevel: handleTransitivePackages,
-  });
-
-  const plugins: RolldownOptions["plugins"] = preservePaths
-    ? [mergePlugin, externalsPlugin, buildIntrinsicsPlugin()]
-    : [mergePlugin, externalsPlugin];
+  const plugins: RolldownOptions["plugins"] = [
+    buildMergePlugin({
+      entries,
+      mergedInputId,
+      uniqueEntryPaths,
+      entryIndexByPath,
+      subpathInfo,
+      readNearestPackageJson,
+    }),
+    buildExternalsPlugin({
+      internalSpecifiers,
+      perBundle: config.transitivePackages,
+      handleLevel: handleTransitivePackages,
+    }),
+  ];
+  if (preservePaths) {
+    plugins.push(buildIntrinsicsPlugin());
+  }
 
   const defaults: RolldownOptions = {
     input: mergedInputId,
@@ -165,27 +160,16 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     plugins,
     output: {
       format: "esm",
-      // Emit a sibling `<bundle>.<fp>.precook.mjs.map`. Workers that
-      // load the bundle via Node's native ESM loader find it through
-      // the `//# sourceMappingURL=` comment rolldown appends.
+      // Sibling source map; V8 finds it via `//# sourceMappingURL=`.
       sourcemap: true,
-      // Drop `sourcesContent` from the map. Position remap (file:line:col
-      // in stack frames) only needs `mappings`; vitest's code-frame
-      // display reads original source content from disk via
-      // `readFileSync(frame.file)`. For jsdom-class bundles this halves
-      // the map size with no behavioral cost.
+      // Drop `sourcesContent` — position remap (file:line:col in stack
+      // frames) only needs `mappings`. Vitest reads original source
+      // from disk for code-frame display. ~50% map-size cut.
       sourcemapExcludeSources: true,
-      // ESM live bindings across chunks are unnecessary — we emit one
-      // merged chunk per bundle. Disabling lets rolldown emit more
-      // compact re-export forms.
+      // Single merged chunk → no cross-chunk live-binding plumbing.
       externalLiveBindings: false,
-      // Full minify (DCE + simplifications + mangle + whitespace
-      // removal) with **function and class names preserved**. The
-      // mangler still shortens locals (huge size win on jsdom-class
-      // bundles), but `error.stack` keeps showing the original
-      // function/class names — debugging a thrown error doesn't
-      // require source maps just to read the frame name. Override
-      // via the `rolldown` configurer to disable or tighten further.
+      // Full minify, but **preserve function/class names** so
+      // error.stack remains readable without source maps.
       minify: {
         compress: { keepNames: { function: true, class: true } },
         mangle: { keepNames: { function: true, class: true } },
@@ -212,74 +196,53 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     );
   }
 
-  // Pin rolldown's output to <dir>/<basename>: we want the bundle file
-  // at exactly `file` so the plugin can return that abs path from
-  // `resolveId` and Node imports it directly. The sibling map is named
-  // `<basename>.map` by rolldown's default — V8 finds it via the
-  // `//# sourceMappingURL=<basename>.map` comment rolldown appends.
-  const outputDir = dirname(file);
-  const baseName = basename(file);
-  const finalOutputOptions = {
-    ...outputOptions,
-    dir: outputDir,
-    entryFileNames: baseName,
-  };
+  // Pin rolldown's output to exactly `file` so resolveId can return it
+  // verbatim and Node imports it directly. Sibling map gets `.map`.
+  const finalOutputOptions = { ...outputOptions, dir: dirname(file), entryFileNames: basename(file) };
 
   const { rolldown } = await loadRolldown();
   const bundle = await rolldown(inputOptions);
-  // `bundle.write()` emits the entry chunk + its source map to disk
-  // directly. We still need the returned `output` to read the entry
-  // chunk's `moduleIds` for the watcher's input-file set.
   const { output } = await bundle.write(finalOutputOptions);
   await bundle.close();
 
-  const entryChunk = findEntryChunk(output);
-  if (!entryChunk) {
+  const entryModuleIds = findEntryModuleIds(output);
+  if (!entryModuleIds) {
     throw new Error(`vite-plugin-precooked: bundle "${config.name}" produced no entry chunk`);
   }
-  backfillSubpathInfo(specifiers, config.entries, entryIndexByPath, subpathInfo);
+  backfillSubpathInfo(specifiers, entries, entryIndexByPath, subpathInfo);
 
-  // Capture every real source file rolldown consumed (skipping the
-  // synthetic merged virtual id) so the watch hook can match changed
-  // files against the bundle's input set.
+  // Real source files rolldown consumed (skip the synthetic `\0` ids)
+  // so the watch hook can match changed files against the input set.
   const inputFiles = new Set<string>();
-  const ids = entryChunk.moduleIds;
-  for (let i = 0, len = ids.length; i < len; ++i) {
-    const id = ids[i] as string;
+  for (let i = 0, len = entryModuleIds.length; i < len; ++i) {
+    const id = entryModuleIds[i] as string;
     if (id.charCodeAt(0) !== 0) {
       inputFiles.add(id);
     }
   }
 
-  return {
-    name: config.name,
-    file,
-    subpaths: subpathInfo,
-    inputFiles,
-  };
+  return { name: config.name, file, subpaths: subpathInfo, inputFiles };
 }
 
-/**
- * Find the single emitted entry chunk in rolldown's output. With one input
- * we expect exactly one entry chunk; if a custom configurer added more
- * inputs we take the first entry chunk seen.
- */
-function findEntryChunk(
+/** Return the entry chunk's `moduleIds`, or undefined if no entry chunk. */
+function findEntryModuleIds(
   output: ReadonlyArray<{ type: string; isEntry?: boolean; moduleIds?: string[] }>
-): { moduleIds: readonly string[] } | undefined {
+): readonly string[] | undefined {
   for (let i = 0, len = output.length; i < len; ++i) {
     const item = output[i] as (typeof output)[number];
     if (item.type === "chunk" && item.isEntry) {
-      return { moduleIds: item.moduleIds ?? [] };
+      return item.moduleIds ?? [];
     }
   }
   return undefined;
 }
 
+const EMPTY_SUBPATH_EXPORTS: SubpathInfo["exports"] = [];
+
 /**
- * Make sure every declared specifier has an entry in `subpathInfo` even if
- * the merge plugin's buildEnd didn't see its module (defensive — covers
- * user-supplied rolldown configurers that bypass the merge plugin).
+ * Defensive backfill: ensure every declared specifier has a SubpathInfo
+ * entry even if the merge plugin's buildEnd didn't populate it (covers
+ * user configurers that replace our plugins entirely).
  */
 function backfillSubpathInfo(
   specifiers: readonly string[],
@@ -292,8 +255,7 @@ function backfillSubpathInfo(
     if (subpathInfo.has(specifier)) {
       continue;
     }
-    const entryPath = entries[specifier];
-    const entryIndex = (entryPath !== undefined ? entryIndexByPath.get(entryPath) : undefined) ?? 0;
-    subpathInfo.set(specifier, { exports: [], entryIndex, hasDefault: false, wildcards: false });
+    const entryIndex = entryIndexByPath.get(entries[specifier] as string) ?? 0;
+    subpathInfo.set(specifier, { exports: EMPTY_SUBPATH_EXPORTS, entryIndex, hasDefault: false, wildcards: false });
   }
 }
