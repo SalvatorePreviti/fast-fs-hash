@@ -4,10 +4,15 @@ import type { RolldownOptions } from "rolldown";
 import { PRECOOK_BUNDLE_FILE_RE_TAIL } from "./cache.ts";
 import { definePrecookedBundles } from "./define-bundles.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
-import { generateProxyCode, parseVirtualId, proxyVirtualId, VIRTUAL_PREFIX } from "./merge-plugin.ts";
+import { generateProxyCode, parseVirtualId, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { escapeRegex, realpathishDir } from "./path-utils.ts";
 
 export { definePrecookedBundles };
+
+// Resolved once at module load: depends only on `import.meta.url`,
+// stable across every `precooked()` call. Wires the worker-side
+// stack-trace remap; see ./setup-source-maps.mjs for the mechanism.
+const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
 
 /**
  * Shape returned by {@link precooked}. Declared structurally so consumers
@@ -418,7 +423,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // Per-plugin-instance resolution state. Built during configResolved
   // by awaiting the handle's bundles. The handle dedupes the actual builds.
   const resolutionByName = new Map<string, BuiltBundle>();
-  const specifierToBundle = new Map<string, string>();
+  // specifier → fully-formed proxy virtual id. Pre-built so the
+  // resolveId hot path is one Map.get + return — no per-call concat.
+  const specifierToProxyId = new Map<string, string>();
 
   // Loose filter: matches any specifier whose head segment matches a
   // declared key, plus our own proxy virtual ids. Skips the universe
@@ -443,8 +450,6 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     `^${escapeRegex(realpathishDir(handle._cacheDir))}[\\\\/][^\\\\/]+${PRECOOK_BUNDLE_FILE_RE_TAIL}`
   );
 
-  // Wires Error.prepareStackTrace remap; see ./setup-source-maps.mjs for the mechanism.
-  const setupFile = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
   const remapAllSourceMaps = options.remapAllSourceMaps === true;
 
   return {
@@ -461,7 +466,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       }
       return {
         test: {
-          setupFiles: [setupFile],
+          setupFiles: [SETUP_FILE],
           server: {
             deps: {
               external: [externalRe],
@@ -472,11 +477,24 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     },
 
     async configResolved() {
-      for (const name of handle._names) {
-        const built = await handle.resolve(name);
+      // Build every bundle concurrently. The handle dedupes across
+      // plugin instances, but this plugin instance resolves them in
+      // parallel so the slowest bundle bounds the total wait — for
+      // workspaces with N independent precooked bundles, ~N× faster
+      // than the sequential await loop.
+      const names = handle._names;
+      const builds = await Promise.all(names.map((name) => handle.resolve(name)));
+      for (let i = 0, len = names.length; i < len; ++i) {
+        const name = names[i] as string;
+        const built = builds[i] as BuiltBundle;
         resolutionByName.set(name, built);
+        // Pre-build the (bundleName, ":proxy:") prefix for this bundle
+        // so the resolveId hot path's lookup is a string concat with
+        // ONE precomputed prefix instead of three (`VIRTUAL_PREFIX +
+        // name + ":proxy:" + source`).
+        const proxyIdPrefix = `${VIRTUAL_PREFIX}${name}:proxy:`;
         built.subpaths.forEach((_info, specifier) => {
-          specifierToBundle.set(specifier, name);
+          specifierToProxyId.set(specifier, proxyIdPrefix + specifier);
         });
       }
     },
@@ -487,8 +505,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         if (source.startsWith(VIRTUAL_PREFIX)) {
           return source;
         }
-        const bundleName = specifierToBundle.get(source);
-        return bundleName === undefined ? null : proxyVirtualId(bundleName, source);
+        // Pre-built proxy id: zero per-call string allocation when matched.
+        return specifierToProxyId.get(source) ?? null;
       },
     },
 
@@ -526,17 +544,22 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
      * graph for the bundle's virtual ids.
      */
     configureServer(server: Parameters<NonNullable<VitePluginPrecooked["configureServer"]>>[0]) {
-      for (const name of handle._names) {
+      const graph = server.moduleGraph;
+      const names = handle._names;
+      for (let i = 0, len = names.length; i < len; ++i) {
+        const name = names[i] as string;
+        // The (bundleName, ":proxy:") prefix is fixed for this bundle —
+        // build it once so the per-specifier `proxyVirtualId` call inside
+        // the rebuild listener is a single concat.
+        const proxyIdPrefix = `${VIRTUAL_PREFIX}${name}:proxy:`;
         const unsubscribe = handle._subscribe(name, (built) => {
           resolutionByName.set(name, built);
-          // After a rebuild the bundle file's fingerprint suffix changes,
-          // so the proxy modules' `export ... from "<abs-path>"` need to
-          // re-run their load step to pick up the new path. Invalidate
-          // every per-specifier proxy this server has loaded; vite
-          // re-imports them on next consumer request.
-          const graph = server.moduleGraph;
+          // Rebuild changed the bundle file's fingerprint suffix; the
+          // proxies' `export ... from "<abs-path>"` need their load
+          // step to re-run with the new path. Invalidate every loaded
+          // per-specifier proxy; vite re-imports them on next request.
           built.subpaths.forEach((_info, specifier) => {
-            const mod = graph.getModuleById(proxyVirtualId(name, specifier));
+            const mod = graph.getModuleById(proxyIdPrefix + specifier);
             if (mod) {
               graph.invalidateModule(mod);
             }
