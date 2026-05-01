@@ -403,44 +403,4 @@ describe("vite-plugin-precooked: disk cache", () => {
     const fshFiles = readdirSync(cacheDir).filter((f) => f.startsWith("pinned.") && f.endsWith(".fsh"));
     expect(fshFiles).toEqual(["pinned.fsh"]);
   });
-
-  test("extraFingerprint encodes records with sorted keys (insertion order doesn't matter)", async () => {
-    let n = 0;
-    const buildCounter = {
-      name: "counter",
-      buildStart() {
-        n += 1;
-      },
-    };
-    const makeHandle = (extra: Record<string, string>) =>
-      definePrecookedBundles(
-        [
-          {
-            name: "rec",
-            entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
-            extraFingerprint: extra,
-            rolldown: (defaults) => ({
-              ...defaults,
-              plugins: [...(Array.isArray(defaults.plugins) ? defaults.plugins : []), buildCounter],
-            }),
-          },
-        ],
-        { cacheDir }
-      );
-
-    n = 0;
-    await runnerImport(consumerEntry, {
-      configFile: false,
-      plugins: [precooked({ bundles: makeHandle({ a: "1", b: "2" }) })],
-    });
-    expect(n).toBe(1);
-
-    // Same content, different insertion order — should hit the cache.
-    n = 0;
-    await runnerImport(consumerEntry, {
-      configFile: false,
-      plugins: [precooked({ bundles: makeHandle({ b: "2", a: "1" }) })],
-    });
-    expect(n).toBe(0);
-  });
 });

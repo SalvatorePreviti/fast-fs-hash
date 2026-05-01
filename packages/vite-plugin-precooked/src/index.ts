@@ -5,18 +5,14 @@ import type ParcelWatcherNs from "@parcel/watcher";
 import type { RolldownOptions } from "rolldown";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 import { expandSubpaths } from "./build-bundle.ts";
-import type { FilesSupplier, ProjectMarkers } from "./cache.ts";
-import {
-  computeContextDigest,
-  PRECOOK_BUNDLE_FILE_RE_TAIL,
-  resolveFilesSupplier,
-  resolveProjectMarkers,
-  resolveWithCache,
-} from "./cache.ts";
+import { PRECOOK_BUNDLE_FILE_RE_TAIL, resolveWithCache } from "./cache.ts";
+import { computeContextDigest } from "./fingerprint.ts";
 import { loadFastFsHash, loadParcelWatcher, loadRolldownExperimental } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, parseVirtualId, proxyVirtualId, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { escapeRegex, isUnderNodeModules, realpathishDir, safeRealpath } from "./path-utils.ts";
+import type { FilesSupplier, ProjectMarkers } from "./project-markers.ts";
+import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
 
 /**
  * Shape returned by {@link precooked}. Declared structurally so consumers
@@ -77,10 +73,11 @@ export type SubpathsOption = boolean | readonly string[];
  * variables your configurer reads, build-mode flags, secrets-derived defines.
  *
  * - `string`: hashed directly.
- * - `string[]`: hashed in order (encoding is array-stable).
- * - `Record<string,string>`: hashed with sorted keys (key order doesn't matter).
+ * - `string[]`: hashed in order. To get insertion-order-independent
+ *   semantics over a record, sort yourself:
+ *   `Object.entries(rec).sort().map(([k, v]) => k + "=" + v)`.
  */
-export type ExtraFingerprint = string | readonly string[] | Record<string, string>;
+export type ExtraFingerprint = string | readonly string[];
 
 /**
  * Decision returned by a {@link TransitivePackagesResolver} for a single
@@ -178,13 +175,6 @@ export interface PrecookedBundleConfig {
    * loaded from disk instead of rebuilt.
    */
   cache?: boolean | undefined;
-  /**
-   * Optional opaque salt mixed into the cache key. Use when a custom rolldown
-   * configurer changes behavior in a way that depends on values the plugin
-   * cannot see (e.g. environment variables). Different salts → different
-   * cache entries.
-   */
-  cacheKey?: string | undefined;
   /**
    * Override the cache filename for this bundle. By default the cache
    * filename includes a fingerprint hex suffix, so distinct configurations

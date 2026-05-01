@@ -7,21 +7,16 @@
  * persist the manifest + new file list.
  */
 
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { dirname, join } from "node:path";
 import { buildBundle } from "./build-bundle.ts";
-import type {
-  BuiltBundle,
-  ExtraFingerprint,
-  PrecookedBundleConfig,
-  RolldownConfigure,
-  TransitivePackagesOption,
-} from "./index.ts";
+import { CACHE_VERSION } from "./cache-version.ts";
+import { computeBundleFingerprint } from "./fingerprint.ts";
+import type { BuiltBundle, PrecookedBundleConfig, RolldownConfigure, TransitivePackagesOption } from "./index.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
-import { safeRealpath } from "./path-utils.ts";
+import type { ProjectMarkers } from "./project-markers.ts";
 
-/** Bumped when the on-disk cache shape changes; forces all caches to regenerate. */
-export const CACHE_VERSION = 10;
+export { CACHE_VERSION } from "./cache-version.ts";
 
 /** Distinctive infix on every bundle artifact: `<name>.<fp10>.precook.mjs`. */
 export const PRECOOK_INFIX = "precook";
@@ -33,308 +28,6 @@ export const PRECOOK_INFIX = "precook";
  */
 export const PRECOOK_BUNDLE_FILE_RE_TAIL = `\\.[0-9a-f]{10}\\.${PRECOOK_INFIX}\\.mjs$`;
 
-/**
- * Static-list-or-thunk supplier of file paths. Used by `extraConfigFiles`
- * (handle-level) and `extraInputFiles` (per-bundle).
- */
-export type FilesSupplier = readonly string[] | (() => readonly string[] | Promise<readonly string[]>);
-
-// ─── Project markers ─────────────────────────────────────────────────────
-
-/**
- * Auto-discovered project markers (root `package.json` + nearest/root
- * `tsconfig.json`) plus the user's `extraConfigFiles`. Hashed once at
- * handle scope and folded into every bundle's fingerprint. `projectRoot`
- * is the canonical anchor (`gitRoot` if present, else the package.json
- * directory) used to make stored file paths project-relative, so the
- * .fsh survives project relocations.
- */
-export interface ProjectMarkers {
-  projectRoot: string;
-  files: readonly string[];
-  /** Hex string mixed into every bundle's fingerprint. Empty when no markers. */
-  digest: string;
-}
-
-async function discoverProjectMarkers(startPath: string): Promise<{ projectRoot: string; markers: string[] }> {
-  const { findProjectRootSync } = await loadFastFsHash();
-  const project = findProjectRootSync(startPath);
-  const projectRoot = project.gitRoot ?? (project.rootPackageJson ? dirname(project.rootPackageJson) : startPath);
-  const markers: string[] = [];
-  if (project.rootPackageJson) {
-    markers.push(project.rootPackageJson);
-  }
-  if (project.nearestTsconfigJson) {
-    markers.push(project.nearestTsconfigJson);
-  }
-  if (project.rootTsconfigJson && project.rootTsconfigJson !== project.nearestTsconfigJson) {
-    markers.push(project.rootTsconfigJson);
-  }
-  return { projectRoot, markers };
-}
-
-/** Resolve a {@link FilesSupplier} to a concrete absolute-path array, realpath-normalized. */
-export async function resolveFilesSupplier(supplier: FilesSupplier | undefined, startPath: string): Promise<string[]> {
-  if (!supplier) {
-    return [];
-  }
-  const list = typeof supplier === "function" ? await supplier() : supplier;
-  const out: string[] = new Array(list.length);
-  for (let i = 0, len = list.length; i < len; ++i) {
-    out[i] = safeRealpath(resolvePath(startPath, list[i] as string));
-  }
-  return out;
-}
-
-export async function resolveProjectMarkers(
-  startPath: string,
-  cacheDir: string,
-  extraConfigFiles: FilesSupplier | undefined
-): Promise<ProjectMarkers> {
-  const [{ projectRoot, markers: auto }, extras] = await Promise.all([
-    discoverProjectMarkers(startPath),
-    resolveFilesSupplier(extraConfigFiles, startPath),
-  ]);
-  const seen = new Set<string>();
-  const files: string[] = [];
-  for (const f of auto) {
-    if (!seen.has(f)) {
-      seen.add(f);
-      files.push(f);
-    }
-  }
-  for (const f of extras) {
-    if (!seen.has(f)) {
-      seen.add(f);
-      files.push(f);
-    }
-  }
-  if (files.length === 0) {
-    return { projectRoot, files, digest: "" };
-  }
-
-  // One FileHashCache for the whole marker set, reused across every
-  // bundle in the handle. The stat-skip fast path makes the second
-  // and later bundles' fingerprint computation effectively free.
-  const { findCommonRootPath, FileHashCache, XxHash128Stream, hashToHex, toRelativePath } = await loadFastFsHash();
-  const cache = new FileHashCache({
-    cachePath: join(cacheDir, "__project_markers__.fsh"),
-    rootPath: findCommonRootPath(files) || startPath,
-    version: CACHE_VERSION,
-    files,
-  });
-  const session = await cache.open();
-  try {
-    const entries = await session.resolve();
-    const agg = new XxHash128Stream();
-    for (let i = 0, len = entries.length; i < len; ++i) {
-      const entry = entries.get(i);
-      if (entry) {
-        agg.addBuffer(entry.contentHash);
-      }
-    }
-    if (session.wouldNeedWrite) {
-      try {
-        await session.write();
-      } catch {
-        // Cache write failures must not break the fingerprint path.
-      }
-    }
-    // Project-relative paths join the digest so renaming a marker
-    // (without changing content) still invalidates.
-    let relList = "";
-    for (let i = 0, len = files.length; i < len; ++i) {
-      if (i > 0) {
-        relList += "|";
-      }
-      relList += toRelativePath(startPath, files[i] as string) ?? files[i];
-    }
-    return { projectRoot, files, digest: relList + ":" + hashToHex(agg.digest()) };
-  } finally {
-    session[Symbol.dispose]();
-  }
-}
-
-// ─── Fingerprint ────────────────────────────────────────────────────────
-
-// `\0` separates fields throughout the flat-string fingerprint
-// encoding below. None of our inputs (POSIX paths, npm package names,
-// JS source from `.toString()`) can contain a literal null byte, so a
-// single separator is unambiguous. If a user smuggles one into
-// `cacheKey` / `extraFingerprint` and induces a collision,
-// `CACHE_VERSION` bump is the escape hatch.
-
-/** Append `transitivePackages` encoding to `s`. Functions via `.toString()`. */
-function appendTransitive(s: string, v: TransitivePackagesOption | undefined): string {
-  if (v === undefined) {
-    return s;
-  }
-  return typeof v === "function" ? s + "fn:" + v.toString() : s + v;
-}
-
-/** Append `extraFingerprint` encoding to `s`. Records use sorted-key form. */
-function appendExtra(s: string, v: ExtraFingerprint | undefined): string {
-  if (v === undefined) {
-    return s;
-  }
-  if (typeof v === "string") {
-    return s + v;
-  }
-  if (Array.isArray(v)) {
-    for (let i = 0, len = v.length; i < len; ++i) {
-      if (i > 0) {
-        s += "\0";
-      }
-      s += v[i];
-    }
-    return s;
-  }
-  const obj = v as Record<string, string>;
-  const keys = Object.keys(obj).sort();
-  for (let i = 0, len = keys.length; i < len; ++i) {
-    if (i > 0) {
-      s += "\0";
-    }
-    const k = keys[i] as string;
-    s += k;
-    s += "=";
-    s += obj[k];
-  }
-  return s;
-}
-
-/** Inputs that contribute to the handle-level fingerprint prefix. */
-export interface ContextDigestInput {
-  globalConfigure: RolldownConfigure | undefined;
-  globalExtraFingerprint: ExtraFingerprint | undefined;
-  handleTransitivePackages: TransitivePackagesOption | undefined;
-  /** Already hashed at handle scope. */
-  projectMarkers: ProjectMarkers;
-}
-
-/**
- * Precompute the *handle-level* fingerprint prefix as a flat string.
- *
- * Architectural note on what's NOT here: we deliberately don't include
- * `process.platform`, `process.arch`, the Node major version, or the
- * rolldown package version. The cache lives at
- * `node_modules/.vite/precooked/`; `node_modules` itself is platform-
- * and arch-specific (npm install rebuilds native addons per OS), and
- * `package.json` + `package-lock.json` (already in project markers)
- * pin the rolldown version and Node engine.
- *
- * `NODE_ENV` IS here because it flips at the shell prompt without
- * touching any file on disk.
- *
- * Concatenated with each bundle's own flat string before hashing. Bench
- * (jsdom-class workload): flat string is ~2.3× faster than the
- * equivalent JSON.stringify(object) form, plus ~35 % smaller pre-hash
- * bytes.
- */
-export function computeContextDigest(input: ContextDigestInput): string {
-  let s = process.env.NODE_ENV ?? "";
-  s += "\0";
-  if (input.globalConfigure) {
-    s += input.globalConfigure.toString();
-  }
-  s += "\0";
-  s = appendExtra(s, input.globalExtraFingerprint);
-  s += "\0";
-  s = appendTransitive(s, input.handleTransitivePackages);
-  s += "\0";
-  s += input.projectMarkers.digest;
-  return s;
-}
-
-/**
- * 16-byte fingerprint identifying a bundle's *configuration* (entries,
- * subpaths, configurer source, transitivePackages, extraFingerprint).
- * Source files are tracked separately by FileHashCache; the fingerprint
- * changes only when something that affects build output changes.
- *
- * Hot path: called once per bundle per process. Handle-level inputs
- * are precomputed into `ctx.contextDigest`; we only encode the
- * per-bundle fields and concat. Encoding is a flat string with
- * control-char separators — JSON.stringify costs ~2× more for the
- * same uniqueness guarantees.
- *
- * Paths are stored project-relative so the fingerprint survives
- * project relocations. We DO NOT use `normalizeFilePaths` here — it
- * silently drops outside-root paths, which would let extraInputs
- * changes escape the fingerprint.
- */
-async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<Uint8Array> {
-  const { digestString, toRelativePath } = await loadFastFsHash();
-  const root = ctx.projectMarkers.projectRoot;
-
-  let s = ctx.contextDigest;
-  s += "\0";
-  s += config.name;
-  s += "\0";
-  // entries: sorted by key, joined as `key "\0" relpath` items.
-  const entries = config.entries;
-  const entryKeys = Object.keys(entries).sort();
-  for (let i = 0, len = entryKeys.length; i < len; ++i) {
-    if (i > 0) {
-      s += "\0";
-    }
-    const k = entryKeys[i] as string;
-    s += k;
-    s += "\0";
-    const abs = entries[k] as string;
-    s += toRelativePath(root, abs) ?? abs;
-  }
-  s += "\0";
-  // extraInputs: project-relative, sorted.
-  const extras = ctx.extraInputs;
-  const xLen = extras.length;
-  if (xLen > 0) {
-    const rels = new Array<string>(xLen);
-    for (let i = 0; i < xLen; ++i) {
-      const abs = extras[i] as string;
-      rels[i] = toRelativePath(root, abs) ?? abs;
-    }
-    rels.sort();
-    for (let i = 0; i < xLen; ++i) {
-      if (i > 0) {
-        s += "\0";
-      }
-      s += rels[i];
-    }
-  }
-  s += "\0";
-  // subpaths: false / true / array.
-  const subOpt = config.subpaths;
-  if (subOpt === undefined || subOpt === false) {
-    s += "f";
-  } else if (subOpt === true) {
-    s += "t";
-  } else {
-    for (let i = 0, len = subOpt.length; i < len; ++i) {
-      if (i > 0) {
-        s += "\0";
-      }
-      s += subOpt[i];
-    }
-  }
-  s += "\0";
-  s += config.preservePaths === false ? "0" : "1";
-  s += "\0";
-  if (config.cacheKey) {
-    s += config.cacheKey;
-  }
-  s += "\0";
-  if (config.rolldown) {
-    s += config.rolldown.toString();
-  }
-  s += "\0";
-  s = appendTransitive(s, config.transitivePackages);
-  s += "\0";
-  s = appendExtra(s, config.extraFingerprint);
-
-  // `digestString` already returns exactly 16 bytes (xxhash3-128).
-  return digestString(s);
-}
 // ─── Manifest payload ────────────────────────────────────────────────────
 
 /**
@@ -355,8 +48,7 @@ async function computeBundleFingerprint(config: PrecookedBundleConfig, ctx: Reso
  *
  * The input-files list is NOT in the payload — FileHashCache already
  * stores it (we set `cache.files = [...]` before write); on a hit
- * `session.files` exposes the same list zero-copy. Storing it twice
- * was ~20 % of the payload bytes.
+ * `session.files` exposes the same list zero-copy.
  */
 type PackedSubpath = [specifier: string, entryIndex: number, flags: number, exportsFlat: string[]];
 type PackedManifest = [name: string, subpaths: PackedSubpath[]];
@@ -443,13 +135,7 @@ export interface ResolveWithCacheCtx {
   extraInputs: readonly string[];
   /** Handle-level project markers — used for projectRoot anchoring. */
   projectMarkers: ProjectMarkers;
-  /**
-   * Precomputed JSON-serialized prefix of all handle-level fingerprint
-   * inputs (env, project markers, global configurer source, global
-   * extraFingerprint, handle-level transitivePackages). Computed once
-   * per handle by {@link computeContextDigest} and concatenated with
-   * each bundle's own JSON before hashing.
-   */
+  /** Precomputed handle-level fingerprint prefix (see fingerprint.ts). */
   contextDigest: string;
 }
 
