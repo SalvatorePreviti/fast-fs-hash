@@ -25,7 +25,7 @@ import { INTRINSICS_DEFINE } from "./intrinsics.ts";
 import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { buildMergePlugin } from "./merge-plugin.ts";
-import { readNearestPackageJson } from "./package-json.ts";
+import type { ReadNearestPackageJson } from "./package-json.ts";
 import { buildExternalsPlugin, buildIntrinsicsPlugin } from "./plugins.ts";
 
 /**
@@ -44,7 +44,8 @@ import { buildExternalsPlugin, buildIntrinsicsPlugin } from "./plugins.ts";
  */
 export async function expandSubpaths(
   config: PrecookedBundleConfig,
-  getResolver: () => Promise<RolldownExperimentalNs.ResolverFactory>
+  getResolver: () => Promise<RolldownExperimentalNs.ResolverFactory>,
+  readNearestPackageJson: ReadNearestPackageJson
 ): Promise<PrecookedBundleConfig> {
   const subpathsOpt: SubpathsOption = config.subpaths ?? false;
   if (subpathsOpt === false) {
@@ -107,10 +108,16 @@ export interface BuildBundleOptions {
    * `.mjs` under `node_modules/`), bypassing the SSR transform pipeline.
    */
   file: string;
+  /**
+   * Per-build memoizing package.json reader. Caller controls lifetime
+   * (one reader per `buildBundle` call) so a watch-mode rebuild gets
+   * fresh `package.json` reads after a user edits one.
+   */
+  readNearestPackageJson: ReadNearestPackageJson;
 }
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages, file } = opts;
+  const { globalConfigure, handleTransitivePackages, file, readNearestPackageJson } = opts;
   // Build a single rolldown bundle whose only input is a virtual module
   // that re-exports from every declared entry. Output is one merged chunk
   // containing all sources. Per-specifier proxies (generated lazily by the
@@ -138,6 +145,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     uniqueEntryPaths,
     entryIndexByPath,
     subpathInfo,
+    readNearestPackageJson,
   });
 
   const externalsPlugin = buildExternalsPlugin({

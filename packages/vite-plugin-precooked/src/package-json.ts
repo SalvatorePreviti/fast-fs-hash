@@ -1,13 +1,15 @@
 /**
- * Nearest-`package.json` reader with a process-wide memo.
+ * Nearest-`package.json` reader with a per-run memo.
  *
- * Within a single build pass three call sites consult the same start
- * file (subpaths expansion, the merge plugin's load handler, the
- * cache's input file collection); without memoization that's 3× the
- * disk reads + JSON parses. Keyed by absolute start path; never
- * invalidated — consumers rarely mutate vendor `package.json`
- * mid-session, and the file's content drives the bundle fingerprint,
- * so a stale read would also match an unchanged bundle.
+ * Within one `buildBundle` pass several call sites consult the same
+ * start file (subpaths expansion, the merge plugin's load handler);
+ * without memoization that's 2-3× the disk reads + JSON parses.
+ *
+ * The cache is **per call to {@link createPackageJsonReader}**, NOT a
+ * module-level global — vitest 4 keeps the plugin alive across watch
+ * rebuilds, and a process-wide cache would silently serve stale reads
+ * after a user edits a `package.json` mid-watch. Each `buildBundle`
+ * invocation creates its own reader; the cache dies with it.
  */
 
 import { readFileSync } from "node:fs";
@@ -18,29 +20,31 @@ export interface NearestPackageJson {
   json: { exports?: unknown; main?: unknown; type?: unknown; name?: unknown };
 }
 
-const _pkgJsonCache = new Map<string, NearestPackageJson | undefined>();
+export type ReadNearestPackageJson = (startFile: string) => NearestPackageJson | undefined;
 
-export function readNearestPackageJson(startFile: string): NearestPackageJson | undefined {
-  const cached = _pkgJsonCache.get(startFile);
-  if (cached !== undefined || _pkgJsonCache.has(startFile)) {
-    return cached;
-  }
-  let dir = dirname(startFile);
-  for (;;) {
-    try {
-      const pkgPath = `${dir}/package.json`;
-      const raw = readFileSync(pkgPath, "utf8");
-      const result: NearestPackageJson = { dir, json: JSON.parse(raw) };
-      _pkgJsonCache.set(startFile, result);
-      return result;
-    } catch {
-      // not here, walk up
+export function createPackageJsonReader(): ReadNearestPackageJson {
+  const cache = new Map<string, NearestPackageJson | undefined>();
+  return (startFile: string): NearestPackageJson | undefined => {
+    const cached = cache.get(startFile);
+    if (cached !== undefined || cache.has(startFile)) {
+      return cached;
     }
-    const parent = dirname(dir);
-    if (parent === dir) {
-      _pkgJsonCache.set(startFile, undefined);
-      return undefined;
+    let dir = dirname(startFile);
+    for (;;) {
+      try {
+        const raw = readFileSync(`${dir}/package.json`, "utf8");
+        const result: NearestPackageJson = { dir, json: JSON.parse(raw) };
+        cache.set(startFile, result);
+        return result;
+      } catch {
+        // not here, walk up
+      }
+      const parent = dirname(dir);
+      if (parent === dir) {
+        cache.set(startFile, undefined);
+        return undefined;
+      }
+      dir = parent;
     }
-    dir = parent;
-  }
+  };
 }

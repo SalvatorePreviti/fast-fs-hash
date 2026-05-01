@@ -12,7 +12,7 @@
  * through the proxy unchanged.
  */
 import { isIdentifier } from "./js-identifier.ts";
-import { readNearestPackageJson } from "./package-json.ts";
+import type { ReadNearestPackageJson } from "./package-json.ts";
 import { escapeRegex, isCjsSource, isJsonExtension } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
@@ -150,8 +150,13 @@ function buildEntryExports(entryIndex: number, names: readonly string[]): Subpat
   return result;
 }
 
-function classifyEntryExports(entryPath: string, all: readonly string[], entryIndex: number): ClassifiedEntry {
-  const allLen = all.length;
+function classifyEntryExports(
+  entryPath: string,
+  all: readonly string[] | undefined,
+  entryIndex: number,
+  readNearestPackageJson: ReadNearestPackageJson
+): ClassifiedEntry {
+  const allLen = all?.length ?? 0;
   const isEmpty = allLen === 0;
   const pkg = readNearestPackageJson(entryPath);
   const cjsLike =
@@ -159,14 +164,16 @@ function classifyEntryExports(entryPath: string, all: readonly string[], entryIn
   let hasDefault = false;
   let hasWildcard = false;
   const named: string[] = [];
-  for (let i = 0; i < allLen; ++i) {
-    const n = all[i] as string;
-    if (n === "default") {
-      hasDefault = true;
-    } else if (n === "*") {
-      hasWildcard = true;
-    } else {
-      named.push(n);
+  if (all) {
+    for (let i = 0; i < allLen; ++i) {
+      const n = all[i] as string;
+      if (n === "default") {
+        hasDefault = true;
+      } else if (n === "*") {
+        hasWildcard = true;
+      } else {
+        named.push(n);
+      }
     }
   }
   return {
@@ -259,6 +266,8 @@ export interface BuildMergePluginOptions {
   entryIndexByPath: ReadonlyMap<string, number>;
   /** Output: filled at buildEnd with one record per declared specifier. */
   subpathInfo: Map<string, SubpathInfo>;
+  /** Per-build memoizing package.json reader (lifetime = one build). */
+  readNearestPackageJson: ReadNearestPackageJson;
 }
 
 const EMPTY_EXPORTS: readonly SubpathExport[] = [];
@@ -270,7 +279,7 @@ const EMPTY_EXPORTS: readonly SubpathExport[] = [];
  * (read later by the proxy generator).
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
-  const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo } = opts;
+  const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo, readNearestPackageJson } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
   // `classified[i]` aligns positionally with `uniqueEntryPaths[i]`.
   // Array indexing beats Map.get on every emit; the dominant work
@@ -292,7 +301,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         for (let i = 0; i < len; ++i) {
           const entryPath = uniqueEntryPaths[i] as string;
           tasks[i] = this.load({ id: entryPath }).then((info) => {
-            classified[i] = classifyEntryExports(entryPath, info?.exports ?? [], i);
+            classified[i] = classifyEntryExports(entryPath, info?.exports, i, readNearestPackageJson);
           });
         }
         await Promise.all(tasks);

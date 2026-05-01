@@ -10,6 +10,7 @@ import { computeContextDigest } from "./fingerprint.ts";
 import { loadFastFsHash, loadParcelWatcher, loadRolldownExperimental } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, parseVirtualId, proxyVirtualId, VIRTUAL_PREFIX } from "./merge-plugin.ts";
+import { createPackageJsonReader } from "./package-json.ts";
 import { escapeRegex, isUnderNodeModules, realpathishDir, safeRealpath } from "./path-utils.ts";
 import type { FilesSupplier, ProjectMarkers } from "./project-markers.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
@@ -536,7 +537,14 @@ export function definePrecookedBundles(
 
   const buildOnce = (cfg: PrecookedBundleConfig): Promise<BuiltBundle> => {
     return (async () => {
-      const expanded = await expandSubpaths(cfg, getResolverPromise);
+      // One package.json reader per build — its memo dies with the
+      // build, so a watch-mode rebuild after the user edits a
+      // `package.json` mid-session sees fresh content. Shared across
+      // expandSubpaths (subpath enumeration) and the merge plugin
+      // (CJS/JSON detection): same vendor `package.json`s, hit the
+      // memo across both phases.
+      const readNearestPackageJson = createPackageJsonReader();
+      const expanded = await expandSubpaths(cfg, getResolverPromise, readNearestPackageJson);
       const [extraInputs, projectMarkers, contextDigest] = await Promise.all([
         getExtraInputFiles(expanded.name, expanded.extraInputFiles),
         getProjectMarkers(),
@@ -555,6 +563,7 @@ export function definePrecookedBundles(
         extraInputs,
         projectMarkers,
         contextDigest,
+        readNearestPackageJson,
       });
       // Fold extraInputFiles + project-marker files into the built bundle's
       // watched-input set so the watcher's match-against-events filter sees
