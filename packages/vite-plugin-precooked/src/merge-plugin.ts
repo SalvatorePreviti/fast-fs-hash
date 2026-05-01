@@ -18,6 +18,7 @@
  * both export `parse`, …) while ESM live bindings travel through the
  * proxy unchanged.
  */
+import { isIdentifier } from "./js-identifier.ts";
 import { readNearestPackageJson } from "./package-json.ts";
 import { escapeRegex, isCjsSource, isJsonExtension } from "./path-utils.ts";
 
@@ -62,74 +63,6 @@ export interface ClassifiedEntry {
   hasDefault: boolean;
   wildcards: boolean;
   exports: SubpathExport[];
-}
-
-const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-
-/**
- * Reserved words and other names that need quoting when used as the
- * SOURCE side of `export { x as y } from`. The `as` side accepts any
- * IdentifierName (reserved words OK), so we only need to guard the
- * source side. Names that appear here force the JSON-quoted ESM
- * string-name form `export { "switch" as foo }`.
- *
- * `default` is excluded because we route it through the dedicated
- * default-slot path, never as a named export.
- */
-const RESERVED_WORDS = new Set<string>([
-  // Reserved
-  "break",
-  "case",
-  "catch",
-  "class",
-  "const",
-  "continue",
-  "debugger",
-  "delete",
-  "do",
-  "else",
-  "enum",
-  "export",
-  "extends",
-  "false",
-  "finally",
-  "for",
-  "function",
-  "if",
-  "import",
-  "in",
-  "instanceof",
-  "new",
-  "null",
-  "return",
-  "super",
-  "switch",
-  "this",
-  "throw",
-  "true",
-  "try",
-  "typeof",
-  "var",
-  "void",
-  "while",
-  "with",
-  // Strict-mode reserved
-  "implements",
-  "interface",
-  "let",
-  "package",
-  "private",
-  "protected",
-  "public",
-  "static",
-  "yield",
-  // Future / contextual
-  "await",
-  "async",
-]);
-
-function isIdentifier(name: string): boolean {
-  return IDENTIFIER_RE.test(name) && !RESERVED_WORDS.has(name);
 }
 
 /** Parse `virtual:precook:<bundleName>:proxy:<specifier>` into its parts. */
