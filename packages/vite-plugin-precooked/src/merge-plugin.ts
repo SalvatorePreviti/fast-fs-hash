@@ -216,19 +216,18 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
  * Emit the merged module: per unique entry, lift named exports into
  * renamed slots + default into a slot + forward any `export *`
  * declarations verbatim. ESM live bindings travel end-to-end.
+ *
+ * `classified[i]` aligns positionally with `uniqueEntryPaths[i]` —
+ * array lookup avoids the Map.get hash-walk per entry.
  */
-function emitMergedSource(
-  uniqueEntryPaths: readonly string[],
-  classified: ReadonlyMap<string, ClassifiedEntry>
-): string {
+function emitMergedSource(uniqueEntryPaths: readonly string[], classified: readonly ClassifiedEntry[]): string {
   let out = "";
-  for (let i = 0, ePathsLen = uniqueEntryPaths.length; i < ePathsLen; ++i) {
-    const entryPath = uniqueEntryPaths[i] as string;
-    const c = classified.get(entryPath);
+  for (let i = 0, len = uniqueEntryPaths.length; i < len; ++i) {
+    const c = classified[i];
     if (!c) {
       continue;
     }
-    const target = JSON.stringify(entryPath);
+    const target = JSON.stringify(uniqueEntryPaths[i] as string);
     if (c.exports.length > 0) {
       out = emitExportGroup(out, c.exports, target, true);
       out += "\n";
@@ -273,9 +272,11 @@ const EMPTY_EXPORTS: readonly SubpathExport[] = [];
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
   const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
-  // Populated during merge load (when `this.load` is available) and
-  // re-read during buildEnd to populate `subpathInfo`.
-  const classified = new Map<string, ClassifiedEntry>();
+  // `classified[i]` aligns positionally with `uniqueEntryPaths[i]`.
+  // Array indexing beats Map.get on every emit; the dominant work
+  // here is rolldown's `this.load` for each entry — but the hot loop
+  // in emitMergedSource walks this array per entry.
+  const classified: ClassifiedEntry[] = new Array(uniqueEntryPaths.length);
   return {
     name: "vite-plugin-precooked:merge",
     resolveId: { filter, handler: (s: string) => s },
@@ -286,27 +287,40 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         // read `info.exports` authoritatively before buildEnd. Wildcards
         // (`export * from "..."`) appear as one literal `"*"` per
         // declaration — we forward them verbatim.
-        await Promise.all(
-          uniqueEntryPaths.map(async (entryPath, i) => {
-            const info = await this.load({ id: entryPath });
-            classified.set(entryPath, classifyEntryExports(entryPath, info?.exports ?? [], i));
-          })
-        );
+        const len = uniqueEntryPaths.length;
+        const tasks: Promise<void>[] = new Array(len);
+        for (let i = 0; i < len; ++i) {
+          const entryPath = uniqueEntryPaths[i] as string;
+          tasks[i] = this.load({ id: entryPath }).then((info) => {
+            classified[i] = classifyEntryExports(entryPath, info?.exports ?? [], i);
+          });
+        }
+        await Promise.all(tasks);
         return emitMergedSource(uniqueEntryPaths, classified);
       },
     },
     buildEnd() {
-      const specifiers = Object.keys(entries);
-      for (let i = 0, len = specifiers.length; i < len; ++i) {
-        const specifier = specifiers[i] as string;
-        const entryPath = entries[specifier] as string;
-        const c = classified.get(entryPath);
-        subpathInfo.set(specifier, {
+      // Build one SubpathInfo per unique entry path, then map every
+      // declared specifier to it. Specifiers that alias the same entry
+      // share the SubpathInfo object — N specifiers, M unique entries,
+      // M < N typically: M allocations instead of N.
+      const len = uniqueEntryPaths.length;
+      const infoByEntryIdx: SubpathInfo[] = new Array(len);
+      for (let i = 0; i < len; ++i) {
+        const c = classified[i];
+        infoByEntryIdx[i] = {
           exports: c?.exports ?? EMPTY_EXPORTS,
-          entryIndex: entryIndexByPath.get(entryPath) ?? 0,
+          entryIndex: i,
           hasDefault: c?.hasDefault ?? false,
           wildcards: c?.wildcards ?? false,
-        });
+        };
+      }
+      const specifiers = Object.keys(entries);
+      for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
+        const specifier = specifiers[i] as string;
+        const entryPath = entries[specifier] as string;
+        const idx = entryIndexByPath.get(entryPath) ?? 0;
+        subpathInfo.set(specifier, infoByEntryIdx[idx] as SubpathInfo);
       }
     },
   };
