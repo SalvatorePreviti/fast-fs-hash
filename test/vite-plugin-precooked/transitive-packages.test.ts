@@ -10,14 +10,14 @@ const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/l
 const readCode = (built: BuiltBundle): string => readFileSync(built.file, "utf8");
 
 describe("vite-plugin-precooked: transitivePackages option", () => {
-  test("'auto' (opt-in) bundles npm transitive deps inline — bundle is large but self-contained", async () => {
+  test("'bundle' (opt-in) bundles npm transitive deps inline — bundle is large but self-contained", async () => {
     await using handle = definePrecookedBundles([
       {
         name: "auto",
         entries: { jsdom: jsdomEntry },
         cache: false,
         watch: false,
-        transitivePackages: "auto",
+        transitivePackages: "bundle",
       },
     ]);
     const built = await handle.resolve("auto");
@@ -33,10 +33,10 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
 
   test("default ('external') leaves npm transitive deps external — bundle drops the dep source", async () => {
     // Build the same entry both ways and compare sizes; default must
-    // produce a strictly smaller bundle than `transitivePackages: "auto"`
+    // produce a strictly smaller bundle than `transitivePackages: "bundle"`
     // since transitive sources are dropped.
     await using auto = definePrecookedBundles([
-      { name: "auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false, transitivePackages: "auto" },
+      { name: "auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false, transitivePackages: "bundle" },
     ]);
     await using ext = definePrecookedBundles([
       {
@@ -123,7 +123,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
           entries: { jsdom: jsdomEntry },
           cache: false,
           watch: false,
-          transitivePackages: "auto",
+          transitivePackages: "bundle",
         },
       ],
       { transitivePackages: "external" }
@@ -148,13 +148,13 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     expect(readCode(built)).not.toContain("MemoryCookieStore");
   });
 
-  test("handle-level 'auto' applied when per-bundle is omitted", async () => {
+  test("handle-level 'bundle' applied when per-bundle is omitted", async () => {
     // Per-bundle omitted → handle-level "auto" wins → transitives bundled.
     // Verifies the handle-level path actually drives the static fallback
     // when per-bundle has no opinion.
     await using handle = definePrecookedBundles(
       [{ name: "h-auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false }],
-      { transitivePackages: "auto" }
+      { transitivePackages: "bundle" }
     );
     const built = await handle.resolve("h-auto");
 

@@ -16,7 +16,6 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import { escapeRegex, isCjsSource, isJsonExtension } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
-const PROXY_INFIX = ":proxy:";
 
 export interface SubpathExport {
   name: string;
@@ -48,23 +47,10 @@ export interface SubpathInfo {
  * treat empty entries as having both `default` and a wildcard so
  * `import { x } from "pkg/sub"` resolves through `export *` at eval time.
  */
-export interface ClassifiedEntry {
+interface ClassifiedEntry {
   hasDefault: boolean;
   wildcards: boolean;
   exports: SubpathExport[];
-}
-
-/** Parse `virtual:precook:<bundleName>:proxy:<specifier>` into its parts. */
-export function parseVirtualId(id: string): { bundleName: string; specifier: string } | undefined {
-  const proxyAt = id.indexOf(PROXY_INFIX, VIRTUAL_PREFIX.length);
-  if (proxyAt < 0) {
-    return undefined;
-  }
-  return { bundleName: id.slice(VIRTUAL_PREFIX.length, proxyAt), specifier: id.slice(proxyAt + PROXY_INFIX.length) };
-}
-
-export function proxyVirtualId(bundleName: string, specifier: string): string {
-  return VIRTUAL_PREFIX + bundleName + PROXY_INFIX + specifier;
 }
 
 // Slot prefix shared by both shapes. Long enough that collisions with
@@ -219,7 +205,10 @@ function emitMergedSource(uniqueEntryPaths: readonly string[], classified: reado
 }
 
 type RolldownPluginLoadCtx = {
-  load(opts: { id: string; resolveDependencies?: boolean }): Promise<{ exports?: string[] } | null>;
+  load(opts: {
+    id: string;
+    resolveDependencies?: boolean | undefined;
+  }): Promise<{ exports?: string[] | undefined } | null>;
 };
 
 export interface BuildMergePluginOptions {
@@ -288,8 +277,13 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
       const specifiers = Object.keys(entries);
       for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
         const specifier = specifiers[i] as string;
-        const idx = entryIndexByPath.get(entries[specifier] as string) ?? 0;
-        subpathInfo.set(specifier, infoByEntryIdx[idx] as SubpathInfo);
+        const idx = entryIndexByPath.get(entries[specifier] as string);
+        if (idx === undefined) {
+          throw new Error(
+            `vite-plugin-precooked: internal merge invariant failed for specifier ${JSON.stringify(specifier)}`
+          );
+        }
+        subpathInfo.set(specifier, infoByEntryIdx[idx]);
       }
     },
   };

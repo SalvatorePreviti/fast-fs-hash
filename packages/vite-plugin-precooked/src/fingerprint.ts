@@ -34,12 +34,14 @@
  *   - `name`: the .fsh filename already includes the bundle name, so
  *     two bundles with otherwise-identical configs read distinct
  *     files. Hashing the name in just adds bytes for no isolation.
- *
- *   - `cacheKey`: deprecated; `extraFingerprint` covers the same use
- *     case and is more flexible.
  */
 
-import type { ExtraFingerprint, PrecookedBundleConfig, RolldownConfigure, TransitivePackagesOption } from "./index.ts";
+import type {
+  ExtraFingerprint,
+  PrecookedBundleConfig,
+  RolldownConfigure,
+  TransitivePackagesOption,
+} from "./define-bundles-types.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
@@ -106,6 +108,8 @@ export interface BundleFingerprintInput {
   extraInputs: readonly string[];
   /** Used to make absolute paths project-relative for portability. */
   projectMarkers: ProjectMarkers;
+  /** Resolved per-bundle sourcemap-emission flag. */
+  emitSourceMap: boolean;
 }
 
 /**
@@ -183,6 +187,8 @@ export async function computeBundleFingerprint(
   s = appendTransitive(s, config.transitivePackages);
   s += "\0";
   s = appendExtra(s, config.extraFingerprint);
+  s += "\0";
+  s += input.emitSourceMap ? "1" : "0";
 
   // `digestString` already returns exactly 16 bytes (xxhash3-128).
   return digestString(s);

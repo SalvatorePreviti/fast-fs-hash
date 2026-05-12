@@ -1,17 +1,16 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": ["packages/vite-plugin-fuse/src/index.ts"],
+  "entryPoints": ["packages/vite-plugin-precooked/src/index.ts"],
   "out": "docs/api",
-  "name": "vite-plugin-fuse",
-  "readme": "packages/vite-plugin-fuse/README.md",
-  "tsconfig": "packages/vite-plugin-fuse/tsconfig.json",
+  "name": "vite-plugin-precooked",
+  "readme": "README.md",
+  "tsconfig": "packages/vite-plugin-precooked/tsconfig.json",
   "excludePrivate": true,
   "excludeInternal": true,
   "includeVersion": true,
   "githubPages": true,
-  "intentionallyNotExported": ["ViteFuseRef"],
   "navigationLinks": {
-    "GitHub": "https://github.com/SalvatorePreviti/vite-plugin-fuse",
-    "npm": "https://www.npmjs.com/package/vite-plugin-fuse"
+    "GitHub": "https://github.com/SalvatorePreviti/vite-plugin-pre-bundle",
+    "npm": "https://www.npmjs.com/package/vite-plugin-precooked"
   }
 }

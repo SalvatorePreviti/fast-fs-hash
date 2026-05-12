@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(/Users/salvatore.previti/my/vite-plugin-pre-bundle/node_modules/.bin/vitest run *)",
+      "Bash(git -C /Users/salvatore.previti/my/vite-plugin-pre-bundle diff packages/vite-plugin-precooked/src/index.ts)"
+    ]
+  }
+}

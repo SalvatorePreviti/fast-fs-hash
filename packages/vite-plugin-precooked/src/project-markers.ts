@@ -17,7 +17,7 @@
  */
 
 import { dirname, join, resolve as resolvePath } from "node:path";
-import { CACHE_VERSION } from "./cache-version.ts";
+import { CACHE_VERSION } from "./cache.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
 import { safeRealpath } from "./path-utils.ts";
 

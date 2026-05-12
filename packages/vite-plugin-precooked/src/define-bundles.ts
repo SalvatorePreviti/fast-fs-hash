@@ -13,26 +13,28 @@ import type ParcelWatcherNs from "@parcel/watcher";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 import { expandSubpaths } from "./build-bundle.ts";
 import { resolveWithCache } from "./cache.ts";
-import { computeContextDigest } from "./fingerprint.ts";
 import type {
   BuiltBundle,
   DefinePrecookedBundlesOptions,
   PrecookedBundleConfig,
   PrecookedBundleListener,
   PrecookedBundlesHandle,
-} from "./index.ts";
+} from "./define-bundles-types.ts";
+import { computeContextDigest } from "./fingerprint.ts";
 import { loadFastFsHash, loadParcelWatcher, loadRolldownExperimental } from "./lazy-loaders.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { isUnderNodeModules, safeRealpath } from "./path-utils.ts";
 import type { FilesSupplier, ProjectMarkers } from "./project-markers.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
 
+// Defaults — overridable via DefinePrecookedBundlesOptions.
+//
 // Debounce file change → rebuild so a flurry of editor-save events
 // (atomic-write-then-rename, multi-file refactors) coalesces into one.
-const REBUILD_DEBOUNCE_MS = 30;
+const DEFAULT_REBUILD_DEBOUNCE_MS = 30;
 // When the last subscriber leaves, keep the watcher alive briefly so
 // vite config reloads / workspace re-attaches don't churn it.
-const WATCHER_LINGER_MS = 200;
+const DEFAULT_WATCHER_LINGER_MS = 200;
 
 /**
  * Decide whether a bundle's watcher should run. Explicit `cfg.watch`
@@ -97,18 +99,39 @@ export function definePrecookedBundles(
     lingerTimer: NodeJS.Timeout | undefined;
   }
 
+  const rebuildDebounceMs = options.watchDebounceMs ?? DEFAULT_REBUILD_DEBOUNCE_MS;
+  const watcherLingerMs = options.watchLingerMs ?? DEFAULT_WATCHER_LINGER_MS;
+
   const states = new Map<string, BundleState>();
-  const byName = new Map(bundles.map((b) => [b.name, b] as const));
-  const declaredKeys = bundles.flatMap((b) => Object.keys(b.entries));
+  const byName = new Map<string, PrecookedBundleConfig>();
+  const declaredKeys: string[] = [];
+  const names: string[] = new Array(bundles.length);
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    const b = bundles[i] as PrecookedBundleConfig;
+    byName.set(b.name, b);
+    names[i] = b.name;
+    const keys = Object.keys(b.entries);
+    for (let j = 0, kLen = keys.length; j < kLen; ++j) {
+      declaredKeys.push(keys[j] as string);
+    }
+  }
   const cacheDir = options.cacheDir ?? join(process.cwd(), "node_modules/.vite/precooked");
 
   // Project markers (root package.json + tsconfig + extraConfigFiles)
   // are identical across every bundle in the handle — memoize at handle
   // scope: one filesystem walk, one FileHashCache, one digest.
+  // On rejection, drop the memo so the next caller retries — otherwise
+  // a transient FS hiccup poisons the handle for its lifetime.
   let projectMarkersPromise: Promise<ProjectMarkers> | undefined;
   const getProjectMarkers = (): Promise<ProjectMarkers> => {
     if (!projectMarkersPromise) {
-      projectMarkersPromise = resolveProjectMarkers(process.cwd(), cacheDir, options.extraConfigFiles);
+      const p = resolveProjectMarkers(process.cwd(), cacheDir, options.extraConfigFiles);
+      p.catch(() => {
+        if (projectMarkersPromise === p) {
+          projectMarkersPromise = undefined;
+        }
+      });
+      projectMarkersPromise = p;
     }
     return projectMarkersPromise;
   };
@@ -118,7 +141,7 @@ export function definePrecookedBundles(
   let contextDigestPromise: Promise<string> | undefined;
   const getContextDigest = (): Promise<string> => {
     if (!contextDigestPromise) {
-      contextDigestPromise = getProjectMarkers().then((projectMarkers) =>
+      const p = getProjectMarkers().then((projectMarkers) =>
         computeContextDigest({
           globalConfigure: options.rolldown,
           globalExtraFingerprint: options.extraFingerprint,
@@ -126,6 +149,12 @@ export function definePrecookedBundles(
           projectMarkers,
         })
       );
+      p.catch(() => {
+        if (contextDigestPromise === p) {
+          contextDigestPromise = undefined;
+        }
+      });
+      contextDigestPromise = p;
     }
     return contextDigestPromise;
   };
@@ -136,6 +165,11 @@ export function definePrecookedBundles(
     let cached = extraInputsByName.get(name);
     if (!cached) {
       cached = resolveFilesSupplier(supplier, process.cwd());
+      cached.catch(() => {
+        if (extraInputsByName.get(name) === cached) {
+          extraInputsByName.delete(name);
+        }
+      });
       extraInputsByName.set(name, cached);
     }
     return cached;
@@ -148,7 +182,13 @@ export function definePrecookedBundles(
   let resolverPromise: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
   const getResolverPromise = (): Promise<RolldownExperimentalNs.ResolverFactory> => {
     if (!resolverPromise) {
-      resolverPromise = loadRolldownExperimental().then((m) => new m.ResolverFactory());
+      const p = loadRolldownExperimental().then((m) => new m.ResolverFactory());
+      p.catch(() => {
+        if (resolverPromise === p) {
+          resolverPromise = undefined;
+        }
+      });
+      resolverPromise = p;
     }
     return resolverPromise;
   };
@@ -171,11 +211,17 @@ export function definePrecookedBundles(
         getProjectMarkers(),
         getContextDigest(),
       ]);
+      // Per-bundle wins; otherwise handle-level; otherwise default
+      // `"internal"`. Only the false/"none" distinction propagates to
+      // rolldown — the remap-mode is plugin-side.
+      const sourceMapsOpt = cfg.sourceMaps ?? options.sourceMaps;
+      const emitSourceMap = sourceMapsOpt !== false && sourceMapsOpt !== "none";
       const built = await resolveWithCache(expanded, {
         cacheDir,
         skipCacheCheck: expanded.cache === false,
         globalConfigure: options.rolldown,
         handleTransitivePackages: options.transitivePackages,
+        emitSourceMap,
         extraInputs,
         projectMarkers,
         contextDigest,
@@ -197,6 +243,9 @@ export function definePrecookedBundles(
     })();
   };
 
+  const unknownBundleError = (name: string): Error =>
+    new Error(`precooked: unknown bundle "${name}" in handle. Known bundles: ${names.join(", ")}`);
+
   const ensureState = (name: string): BundleState => {
     const existing = states.get(name);
     if (existing) {
@@ -204,7 +253,7 @@ export function definePrecookedBundles(
     }
     const cfg = byName.get(name);
     if (!cfg) {
-      throw new Error(`precooked: unknown bundle "${name}" in handle`);
+      throw unknownBundleError(name);
     }
     const initial = buildOnce(cfg);
     const st: BundleState = {
@@ -224,8 +273,14 @@ export function definePrecookedBundles(
         }
       })
       .catch(() => {
-        // Errors surface to whoever awaits `current`. Watcher path
-        // can recover on a subsequent successful rebuild.
+        // Drop the failed state so the next `ensureState()` rebuilds
+        // — otherwise a transient error (e.g. mid-edit syntax error)
+        // would poison the cache forever, with every test file across
+        // the run seeing the same rejection. Errors still surface to
+        // whoever awaited `current` for this attempt.
+        if (states.get(name) === st) {
+          states.delete(name);
+        }
       });
     return st;
   };
@@ -307,7 +362,7 @@ export function definePrecookedBundles(
           .catch(() => {
             // Build failure on rebuild: keep serving the previous bundle.
           });
-      }, REBUILD_DEBOUNCE_MS);
+      }, rebuildDebounceMs);
     };
 
     try {
@@ -349,7 +404,7 @@ export function definePrecookedBundles(
   const handle: PrecookedBundlesHandle = {
     id: Symbol("PrecookedBundlesHandle"),
     bundles,
-    _names: bundles.map((b) => b.name),
+    _names: names,
     _declaredKeys: declaredKeys,
     _cacheDir: cacheDir,
 
@@ -366,7 +421,7 @@ export function definePrecookedBundles(
       const st = states.get(name);
       if (!st) {
         if (!byName.has(name)) {
-          throw new Error(`precooked: unknown bundle "${name}" in handle`);
+          throw unknownBundleError(name);
         }
         return; // never resolved yet — nothing to drop
       }
@@ -437,7 +492,7 @@ export function definePrecookedBundles(
           if (!disposed && st.listeners.size === 0) {
             void stopWatching(st);
           }
-        }, WATCHER_LINGER_MS);
+        }, watcherLingerMs);
         // Don't keep the event loop alive just for the linger timer.
         st.lingerTimer.unref?.();
       };

@@ -17,21 +17,21 @@ const cacheDir = path.join(repoRoot, "node_modules", ".vite", "precooked-bench-m
 
 const handle = definePrecookedBundles(
   [
-    // Pin transitivePackages: "auto" so this cached-variant bench
+    // Pin transitivePackages: "bundle" so this cached-variant bench
     // measures the same fully-bundled shape as `vitest.multi-precooked.config.ts`.
     {
       name: "date-fns",
       entries: { "date-fns": dateFnsEntry },
       cache: true,
       watch: false,
-      transitivePackages: "auto",
+      transitivePackages: "bundle",
     },
     {
       name: "jsdom",
       entries: { jsdom: jsdomEntry },
       cache: true,
       watch: false,
-      transitivePackages: "auto",
+      transitivePackages: "bundle",
     },
   ],
   { cacheDir }

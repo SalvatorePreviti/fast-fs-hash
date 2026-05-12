@@ -13,7 +13,7 @@ export const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
  * Path segment matcher for "this path lives inside a `node_modules` directory."
  * Bound by separators on both sides so `mynode_modules/foo` doesn't match.
  */
-export const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
+const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
 
 /** Extensions that are unambiguously CJS regardless of package.json `type`. */
 const CJS_EXTENSIONS = new Set([".cjs", ".cts"]);

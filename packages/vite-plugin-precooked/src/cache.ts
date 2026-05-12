@@ -9,16 +9,21 @@
 
 import { dirname, join } from "node:path";
 import { buildBundle } from "./build-bundle.ts";
-import { CACHE_VERSION } from "./cache-version.ts";
+import type {
+  BuiltBundle,
+  PrecookedBundleConfig,
+  RolldownConfigure,
+  TransitivePackagesOption,
+} from "./define-bundles-types.ts";
 import { computeBundleFingerprint } from "./fingerprint.ts";
-import type { BuiltBundle, PrecookedBundleConfig, RolldownConfigure, TransitivePackagesOption } from "./index.ts";
 import { isIdentifier } from "./js-identifier.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
 import type { SubpathExport, SubpathInfo } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
-export { CACHE_VERSION } from "./cache-version.ts";
+/** Bumped when any on-disk cache shape (.fsh payload, fingerprint encoding) changes. */
+export const CACHE_VERSION = 0;
 
 /** Distinctive infix on every bundle artifact: `<name>.<fp10>.precook.mjs`. */
 export const PRECOOK_INFIX = "precook";
@@ -138,6 +143,8 @@ export interface ResolveWithCacheCtx {
   globalConfigure: RolldownConfigure | undefined;
   /** Forwarded to {@link buildBundle} on a cache miss. */
   handleTransitivePackages: TransitivePackagesOption | undefined;
+  /** Forwarded to {@link buildBundle} on a cache miss. */
+  emitSourceMap: boolean;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
   extraInputs: readonly string[];
   /** Handle-level project markers — used for projectRoot anchoring. */
@@ -197,6 +204,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       file: bundleFile,
       globalConfigure: ctx.globalConfigure,
       handleTransitivePackages: ctx.handleTransitivePackages,
+      emitSourceMap: ctx.emitSourceMap,
       readNearestPackageJson: ctx.readNearestPackageJson,
     });
 

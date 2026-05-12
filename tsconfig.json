@@ -24,8 +24,6 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "paths": {
-      "vite-plugin-fuse": ["./packages/vite-plugin-fuse/src/index.ts"],
-      "vite-plugin-fuse/*": ["./packages/vite-plugin-fuse/src/*"],
       "vite-plugin-precooked": ["./packages/vite-plugin-precooked/src/index.ts"],
       "vite-plugin-precooked/*": ["./packages/vite-plugin-precooked/src/*"]
     }

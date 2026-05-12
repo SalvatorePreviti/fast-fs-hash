@@ -17,7 +17,7 @@ import type {
   RolldownConfigure,
   SubpathsOption,
   TransitivePackagesOption,
-} from "./index.ts";
+} from "./define-bundles-types.ts";
 import { INTRINSICS_DEFINE } from "./intrinsics.ts";
 import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
@@ -100,6 +100,13 @@ export interface BuildBundleOptions {
   /** Handle-level transitive-packages default; per-bundle wins. */
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /**
+   * Whether rolldown should emit a sibling `.map` file alongside the
+   * bundle. Resolved by the handle from the per-bundle `sourceMaps`
+   * (per-bundle wins) or the handle-level default. The plugin's
+   * worker-side remapper is independent of this flag.
+   */
+  emitSourceMap: boolean;
+  /**
    * Absolute path where the merged bundle file is written. The sibling
    * `${file}.map` is written alongside it. Workers `import()` this path
    * directly (vitest externalizes any `.mjs` under `node_modules/`),
@@ -111,7 +118,7 @@ export interface BuildBundleOptions {
 }
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages, file, readNearestPackageJson } = opts;
+  const { globalConfigure, handleTransitivePackages, emitSourceMap, file, readNearestPackageJson } = opts;
   // One rolldown bundle whose only input is a synthetic merged module
   // re-exporting from every declared entry. Output: one merged chunk.
   // Per-specifier proxies (lazy in the vite plugin's load hook) re-
@@ -161,13 +168,22 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     output: {
       format: "esm",
       // Sibling source map; V8 finds it via `//# sourceMappingURL=`.
-      sourcemap: true,
+      // Disabled when `sourceMaps: false`/`"none"` for smaller bundles
+      // and faster builds — at the cost of bundled coordinates in
+      // `error.stack`.
+      sourcemap: emitSourceMap,
       // Drop `sourcesContent` — position remap (file:line:col in stack
       // frames) only needs `mappings`. Vitest reads original source
       // from disk for code-frame display. ~50% map-size cut.
       sourcemapExcludeSources: true,
       // Single merged chunk → no cross-chunk live-binding plumbing.
       externalLiveBindings: false,
+      // `var` at top-level scope: rolldown's docs flag this as a
+      // runtime-perf improvement in some environments. Bundles execute
+      // in long-lived vitest workers; every microsecond at top-level
+      // eval multiplies across worker boots. Safe in v1's Node 22+
+      // target (no scoping semantics depend on let/const-at-module-top).
+      topLevelVar: true,
       // Full minify, but **preserve function/class names** so
       // error.stack remains readable without source maps.
       minify: {
@@ -190,26 +206,27 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   }
 
   const { output: outputOptions, ...inputOptions } = resolved;
-  if (Array.isArray(outputOptions)) {
-    throw new Error(
-      `vite-plugin-precooked: bundle "${config.name}" must return a single OutputOptions object, not an array`
-    );
-  }
-
   // Pin rolldown's output to exactly `file` so resolveId can return it
   // verbatim and Node imports it directly. Sibling map gets `.map`.
   const finalOutputOptions = { ...outputOptions, dir: dirname(file), entryFileNames: basename(file) };
 
   const { rolldown } = await loadRolldown();
   const bundle = await rolldown(inputOptions);
-  const { output } = await bundle.write(finalOutputOptions);
-  await bundle.close();
+  // `bundle.close()` runs in `finally` so `bundle.write()` failures
+  // (disk full, EPERM, user-configurer errors) don't leak the rolldown
+  // instance — each leak pins native handles + a worker thread.
+  const { output } = await (async () => {
+    try {
+      return await bundle.write(finalOutputOptions);
+    } finally {
+      await bundle.close();
+    }
+  })();
 
   const entryModuleIds = findEntryModuleIds(output);
   if (!entryModuleIds) {
     throw new Error(`vite-plugin-precooked: bundle "${config.name}" produced no entry chunk`);
   }
-  backfillSubpathInfo(specifiers, entries, entryIndexByPath, subpathInfo);
 
   // Real source files rolldown consumed (skip the synthetic `\0` ids)
   // so the watch hook can match changed files against the input set.
@@ -226,7 +243,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
 
 /** Return the entry chunk's `moduleIds`, or undefined if no entry chunk. */
 function findEntryModuleIds(
-  output: ReadonlyArray<{ type: string; isEntry?: boolean; moduleIds?: string[] }>
+  output: ReadonlyArray<{ type: "chunk" | "asset"; isEntry?: boolean | undefined; moduleIds?: string[] | undefined }>
 ): readonly string[] | undefined {
   for (let i = 0, len = output.length; i < len; ++i) {
     const item = output[i] as (typeof output)[number];
@@ -235,27 +252,4 @@ function findEntryModuleIds(
     }
   }
   return undefined;
-}
-
-const EMPTY_SUBPATH_EXPORTS: SubpathInfo["exports"] = [];
-
-/**
- * Defensive backfill: ensure every declared specifier has a SubpathInfo
- * entry even if the merge plugin's buildEnd didn't populate it (covers
- * user configurers that replace our plugins entirely).
- */
-function backfillSubpathInfo(
-  specifiers: readonly string[],
-  entries: Readonly<Record<string, string>>,
-  entryIndexByPath: ReadonlyMap<string, number>,
-  subpathInfo: Map<string, SubpathInfo>
-): void {
-  for (let i = 0, len = specifiers.length; i < len; ++i) {
-    const specifier = specifiers[i] as string;
-    if (subpathInfo.has(specifier)) {
-      continue;
-    }
-    const entryIndex = entryIndexByPath.get(entries[specifier] as string) ?? 0;
-    subpathInfo.set(specifier, { exports: EMPTY_SUBPATH_EXPORTS, entryIndex, hasDefault: false, wildcards: false });
-  }
 }

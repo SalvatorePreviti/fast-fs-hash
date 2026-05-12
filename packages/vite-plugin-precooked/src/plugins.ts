@@ -13,8 +13,8 @@
  *     intended.
  */
 
-import type { TransitivePackagesDecision, TransitivePackagesOption } from "./index.ts";
-import { buildIntrinsicsBanner, buildIntrinsicsRuntime } from "./intrinsics.ts";
+import type { TransitivePackagesDecision, TransitivePackagesOption } from "./define-bundles-types.ts";
+import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
 import { INTRINSICS_FILE_RE, isCjsSource } from "./path-utils.ts";
 
 export function buildIntrinsicsPlugin() {
@@ -27,7 +27,7 @@ export function buildIntrinsicsPlugin() {
         return banner !== null ? { code: banner + code, map: null } : null;
       },
     },
-    intro: () => buildIntrinsicsRuntime({ isCjsOutput: false, platform: "node" }),
+    intro: () => intrinsicsRuntime,
   };
 }
 
@@ -35,10 +35,10 @@ export function buildIntrinsicsPlugin() {
  * Resolve a {@link TransitivePackagesOption} static value to a concrete
  * decision. Callbacks aren't consulted here — they're called separately
  * (async-capable) by the externals plugin. Default → external; only
- * "auto"/"bundle" flip to bundle-inline.
+ * "bundle" flips to bundle-inline.
  */
-export function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
-  return opt === "auto" || opt === "bundle" ? "bundle" : "external";
+function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
+  return opt === "bundle" ? "bundle" : "external";
 }
 
 /** Windows drive-letter prefix: `C:\` or `C:/`. */

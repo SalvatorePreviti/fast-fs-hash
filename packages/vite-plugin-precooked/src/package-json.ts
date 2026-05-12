@@ -17,7 +17,12 @@ import { dirname } from "node:path";
 
 export interface NearestPackageJson {
   dir: string;
-  json: { exports?: unknown; main?: unknown; type?: unknown; name?: unknown };
+  json: {
+    exports?: unknown | undefined;
+    main?: unknown | undefined;
+    type?: unknown | undefined;
+    name?: unknown | undefined;
+  };
 }
 
 export type ReadNearestPackageJson = (startFile: string) => NearestPackageJson | undefined;

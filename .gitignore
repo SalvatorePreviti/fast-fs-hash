@@ -1,3 +1,5 @@
+tmp
+*.fuse
 # Logs
 *.log
 .custom-cache

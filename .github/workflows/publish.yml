@@ -58,14 +58,11 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Smoke test
-        run: npm run smoke-test -- --no-build
-
       - name: Generate API docs
         run: npx typedoc
 
       - name: Publish to npm
-        run: cd packages/vite-plugin-fuse && npm publish --provenance --access public
+        run: cd packages/vite-plugin-precooked && npm publish --provenance --access public
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

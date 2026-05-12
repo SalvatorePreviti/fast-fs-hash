@@ -2,7 +2,7 @@
 
 A Vite plugin that prebundles dependencies once in the parent process and serves them to vitest workers as virtual modules — eliminating per-worker disk reads of large packages.
 
-This repo is mid-rewrite. The active code is `packages/vite-plugin-fuse` (the old prototype, considered shippable-quality fail and being abandoned). The new package will be `vite-plugin-precooked`, built alongside the old one and replacing it once parity is proven.
+The active package is `packages/vite-plugin-precooked`.
 
 ## What the plugin does
 
@@ -14,18 +14,12 @@ When a user runs vitest on a project that imports heavy packages (e.g. `ag-grid-
 
 The performance claim is "zero disk reads in workers for prebundled packages." First target: a vitest project using ag-grid where ~300s of per-run import time is recoverable.
 
-## Starting point
-
-The rewrite begins on branch **`begin`** (committed clean tree). That branch is the baseline — anything before it is abandoned WIP from the old `vite-plugin-fuse` prototype. The new package and tests grow from `begin` forward.
-
 ## Repo layout
 
-- `packages/vite-plugin-fuse/` — the old prototype. Being abandoned. Do not refactor; do not extend.
-- `packages/vite-plugin-precooked/` — the new implementation (will be created during the rewrite).
-- `test/vite-plugin-fuse/` — old test suite. Used as a **behavior oracle** for the rewrite, not as a structural template.
+- `packages/vite-plugin-precooked/` — the implementation.
 - `test/tmp/` — gitignored scratch space. Currently contains:
   - `test/tmp/worker-config-probe/` — empirical probe that established vitest 4 plugins run in the parent only (across `threads`, `forks`, `vmThreads`).
-  - `test/tmp/behavior-spec.md` — extracted behavior spec from the old test suite (115 scenarios, 18 categories) used as the rewrite contract.
+  - `test/tmp/behavior-spec.md` — historical behavior notes from earlier iterations.
 - `scripts/` — build, smoke-test, and benchmark scripts.
 - `vitest.config.ts` — workspace-level vitest config.
 
@@ -33,7 +27,7 @@ The rewrite begins on branch **`begin`** (committed clean tree). That branch is 
 
 v1 supports **vite 8 + vitest 4 only**. Older versions are explicitly deferred. The design is allowed to use modern APIs (vitest 4 `virtual:` modules, vite 8 environment API) without compatibility shims.
 
-## Hard requirements (preserved from the prototype)
+## Hard requirements
 
 - **Per-file `__dirname` / `__filename` / `import.meta.url` identity**: each source file sees its original on-disk path even after bundling. The existing implementation is non-trivial and works; lift it largely as-is rather than rewrite.
 - **Subpath resolution covers all forms**: bare deep path (`pkg/a/b/c`), CJS `require` of same, and relative paths that land inside the package's source tree (`../../packages/pkg/a/b/c`). Symlink-aware via realpath.

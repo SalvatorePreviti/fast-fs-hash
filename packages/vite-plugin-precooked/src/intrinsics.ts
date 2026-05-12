@@ -18,7 +18,7 @@
  *     prefix prepended to each source file that declares `__precook_meta` by
  *     calling the runtime factory `__precook_defineMeta(<absolute-path>)`. The
  *     factory is injected once per output chunk via Rolldown's `intro`
- *     hook (see {@link buildIntrinsicsRuntime}) — top-level function
+ *     hook (see {@link intrinsicsRuntime}) — top-level function
  *     declarations are hoisted to the chunk scope, so the per-file banner
  *     can call it freely. The banner is one line with no newlines so
  *     every subsequent source line number is preserved literally in
@@ -110,7 +110,7 @@ export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
  *     var __precook_meta=__precook_defineMeta("<absolute-file-path>",__precook_host_meta);
  *
  * `__precook_host_meta` is the chunk's own `import.meta`, captured once at
- * the top of the chunk by the runtime intro (see {@link buildIntrinsicsRuntime}).
+ * the top of the chunk by the runtime intro (see {@link intrinsicsRuntime}).
  * Forwarding it lets host-injected fields like `import.meta.env`,
  * `import.meta.hot`, and `import.meta.glob` flow through the prototype
  * chain into every per-file `__precook_meta` object. We deliberately do NOT
@@ -141,7 +141,7 @@ export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
  * Both forms concatenate to line 1 of the source with no newlines so
  * that all subsequent line numbers survive verbatim in stack traces and
  * sourcemaps. `__precook_defineMeta` itself is injected once per output chunk
- * via the bundler's `intro` hook (see {@link buildIntrinsicsRuntime}),
+ * via the bundler's `intro` hook (see {@link intrinsicsRuntime}),
  * so no `import` or `require` is needed to bring it into scope.
  *
  * Detection uses four native `String.prototype.includes` probes for
@@ -218,102 +218,45 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
  *   (preserves `import.meta.env`/`hot`/`glob`); the require cache
  *   keys NodeRequire instances by file URL.
  */
-// Memo: at most 4 distinct outputs (node|browser × esm|cjs). Each
-// build calls `buildIntrinsicsRuntime` once per chunk via rolldown's
-// `intro` hook; with multiple precooked bundles, the same key recurs.
-// Cached strings are pure data — no closures, no platform branching —
-// so the cache is simply 4 entries keyed by a 2-char string.
-const _runtimeCache = new Map<string, string>();
-
-export function buildIntrinsicsRuntime(options: { isCjsOutput: boolean; platform: "node" | "browser" }): string {
-  const { isCjsOutput, platform } = options;
-  const isNode = platform === "node";
-  const cacheKey = (isNode ? "n" : "b") + (isCjsOutput ? "c" : "e");
-  const cached = _runtimeCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  // All bindings brought into the chunk are namespaced under
-  // `__precook_` to avoid collisions with bundle code.
-  // Pre-minified throughout: terse identifiers (single chars where the
-  // name isn't part of the public-ish API), `var` everywhere, no
-  // unnecessary whitespace. Less work for the bundle's own minify
-  // pass; smaller bytes whether minified or not. Public-shape names
-  // (`__precook_*`) stay intact so debug builds remain readable and
-  // banner code can refer to them.
-  let s = "";
-
-  if (isNode) {
-    // `node:` builtins. `var` for both ESM and CJS — `let`/`const` give
-    // zero observable difference at module top level and `var` is
-    // strictly fewer character classes.
-    s = isCjsOutput
-      ? 'var{createRequire:__precook_createRequire}=require("node:module"),' +
-        '{pathToFileURL:__precook_pathToFileURL}=require("node:url"),' +
-        '{dirname:__precook_path_dirname}=require("node:path");'
-      : 'import{createRequire as __precook_createRequire}from"node:module";' +
-        'import{pathToFileURL as __precook_pathToFileURL}from"node:url";' +
-        'import{dirname as __precook_path_dirname}from"node:path";';
-  }
-
-  //  - `Object.defineProperty` alias (used once for the require lazy
-  // getter; alias is cheaper than the global lookup and pre-shrinks).
-  s += "var __precook_defProp=Object.defineProperty;";
-
-  //  - Host-meta capture (ESM only). The runtime `intro` is not subject
-  // to `transform.define`, so the literal `import.meta` reaches the
-  // chunk verbatim; per-file banners forward the captured name.
-  if (!isCjsOutput) {
-    s += "var __precook_host_meta=import.meta;";
-  }
-
-  //  - NodeRequire cache (Node only). `!r` over `r===undefined` saves
-  // chars and is correct: Map.get returns undefined for misses; a hit
-  // is a NodeRequire (function, truthy). Helper is an arrow.
-  if (isNode) {
-    s +=
-      "var __precook_req_cache=new Map()," +
-      "__precook_get_req=u=>{var r=__precook_req_cache.get(u);if(!r){r=__precook_createRequire(u);__precook_req_cache.set(u,r)}return r};";
-  }
-
-  //  - Browser-only path helpers. `f[1]==":"` is shorter than
-  // `f.charCodeAt(1)===58` and equivalent for the windows-drive check.
-  if (!isNode) {
-    s +=
-      'var __precook_to_url=f=>f[1]==":"?"file:///"+f.replace(/\\\\/g,"/"):"file://"+f,' +
-      '__precook_to_dirname=f=>{var i=f.lastIndexOf("/"),j=f.lastIndexOf("\\\\"),k=i>j?i:j;return k>0?f.slice(0,k):f};';
-  }
-
-  //  - Body of __precook_defineMeta(filePath f, hostMeta h):
-  //   1. Create the per-file object (prototype chains to hostMeta).
-  //   2. Eager data props: filename / url / dirname / resolve. Plain
-  //      assignments; V8 keeps them monomorphic.
-  //   3. Single lazy slot: `require`. The getter self-overwrites the
-  //      property to a plain data prop on first access.
-  // `import.meta.glob` etc. flow through the prototype chain.
-  s += "var __precook_defineMeta=(f,h)=>{var o=h?Object.create(h):{},u=";
-  // urlExpr
-  s += isNode ? "__precook_pathToFileURL(f).href" : "__precook_to_url(f)";
-  s += ";o.filename=f;o.url=u;o.dirname=";
-  // dirnameExpr
-  s += isNode ? "__precook_path_dirname(f)" : "__precook_to_dirname(f)";
-  s += ";o.resolve=";
-  // resolveFnExpr — Node tries URL first, then createRequire fallback;
-  // browser is URL only. Parameterless `catch` shaves bytes.
-  s += isNode
-    ? "s=>{try{return new URL(s,u).href}catch{var r=__precook_get_req(u).resolve(s);" +
-      'return r.startsWith("node:")||r.includes("://")?r:__precook_pathToFileURL(r).href}}'
-    : "s=>new URL(s,u).href";
-  // Method-shorthand `get(){...}` over `get:function(){...}` shaves 9
-  // chars. We need a real method here so `this` binds dynamically to
-  // the meta object — the getter writes a value back onto this.require.
-  s += ';__precook_defProp(o,"require",{configurable:true,enumerable:true,get(){var v=';
-  // requireValueExpr
-  s += isNode ? "__precook_get_req(this.url)" : '()=>{throw Error("require is not available in browser bundles")}';
-  s +=
-    ';__precook_defProp(this,"require",{value:v,writable:true,configurable:true,enumerable:true});return v}});return o};';
-
-  _runtimeCache.set(cacheKey, s);
-  return s;
-}
+// Pre-minified node + ESM intrinsics runtime. Built once at module
+// load — `intro` hook calls this string verbatim, no per-bundle
+// branching, no closures. Browser/CJS variants are a v1 non-goal
+// (vite dev server integration is deferred); reintroduce the
+// parameterization when those ship.
+//
+// Public-shape names (`__precook_*`) are deliberately kept intact so
+// debug builds stay readable and per-file banners can refer to them.
+// Internal locals (single chars) shave bytes from every chunk.
+export const intrinsicsRuntime: string =
+  'import{createRequire as __precook_createRequire}from"node:module";' +
+  'import{pathToFileURL as __precook_pathToFileURL}from"node:url";' +
+  'import{dirname as __precook_path_dirname}from"node:path";' +
+  // Object.defineProperty alias (single use site below; alias is
+  // cheaper than the global lookup and pre-shrinks).
+  "var __precook_defProp=Object.defineProperty;" +
+  // Host-meta capture: rolldown's `transform.define` doesn't reach
+  // the `intro` string, so `import.meta` survives literally and per-
+  // file banners forward this captured name.
+  "var __precook_host_meta=import.meta;" +
+  // NodeRequire cache, keyed by file URL. `!r` is correct: misses
+  // return undefined, hits are functions (always truthy).
+  "var __precook_req_cache=new Map()," +
+  "__precook_get_req=u=>{var r=__precook_req_cache.get(u);if(!r){r=__precook_createRequire(u);__precook_req_cache.set(u,r)}return r};" +
+  // __precook_defineMeta(filePath f, hostMeta h):
+  //   1. Per-file object whose prototype chains to the host meta.
+  //   2. Eager data props (filename/url/dirname/resolve) — plain
+  //      assignments keep V8 monomorphic.
+  //   3. Single lazy slot: `require`. The getter self-overwrites to
+  //      a plain data prop on first access.
+  // `import.meta.glob`/`hot`/`env` flow through the prototype chain.
+  "var __precook_defineMeta=(f,h)=>{var o=h?Object.create(h):{},u=__precook_pathToFileURL(f).href;" +
+  "o.filename=f;o.url=u;o.dirname=__precook_path_dirname(f);" +
+  // resolve: try URL first, then createRequire fallback.
+  // Parameterless `catch` shaves bytes.
+  "o.resolve=s=>{try{return new URL(s,u).href}catch{var r=__precook_get_req(u).resolve(s);" +
+  'return r.startsWith("node:")||r.includes("://")?r:__precook_pathToFileURL(r).href}};' +
+  // require: lazy via self-overwriting getter. Method-shorthand `get(){…}`
+  // (vs `get:function(){…}`) shaves 9 chars; needs a real method so
+  // `this` binds dynamically to the meta object.
+  '__precook_defProp(o,"require",{configurable:true,enumerable:true,get(){var v=__precook_get_req(this.url);' +
+  '__precook_defProp(this,"require",{value:v,writable:true,configurable:true,enumerable:true});return v}});return o};';
