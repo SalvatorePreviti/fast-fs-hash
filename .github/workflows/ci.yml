@@ -1,45 +1,229 @@
+# vite-plugin-precooked CI
+#
+# Two flows:
+#
+#   1. PR / push on main (automatic)
+#      - lint, typecheck, build, test, in-repo smoke test, legacy
+#        compat probe (vite 5.4.19 + vitest 2.1.9). Lightweight gate
+#        for merging PRs.
+#
+#   2. Manual workflow_dispatch (publish pipeline)
+#      - Always runs dry-run verification first.
+#      - Conditionally publishes to npm and/or deploys docs based on
+#        checkboxes. npm publish requires admin permission on the repo.
+#
+# Checkboxes (workflow_dispatch):
+#   - dry-run: Verify the package can be published (no side effects)
+#   - npm:     Publish to npm (implies dry-run, admin-only)
+#   - docs:    Deploy API docs to GitHub Pages
+
 name: CI
 
 on:
   push:
-    branches: [main, build]
+    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Run publish dry-run (verify the package can be published)"
+        type: boolean
+        default: false
+      npm:
+        description: "Publish to npm (implies dry-run, admin-only)"
+        type: boolean
+        default: false
+      docs:
+        description: "Deploy API docs to GitHub Pages"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  #  - Lint, typecheck, test (lightweight gate)
   test:
+    name: Lint & Test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
-
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [22.x]
-
+        # On push/PR: Node 22 only. On workflow_dispatch (full publish
+        # pipeline): also matrix 24 to catch latest-Node regressions
+        # before shipping.
+        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","24"]') || fromJSON('["22"]') }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: "npm"
+          node-version: ${{ matrix.node }}
+          cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run smoke-test -- --no-build
 
-      - name: Lint
-        run: npm run lint
+      # Legacy compat probe: install vite@5.4.19 + vitest@2.1.9 in a
+      # side directory, run the plugin end-to-end against the oldest
+      # supported pair. Gated on VITE_LEGACY_PROBE=1 in the test itself.
+      - run: VITE_LEGACY_PROBE=1 npx vitest run test/vite-plugin-precooked/vite-legacy-compat.test.ts
 
-      - name: Type check
-        run: npm run typecheck
+  #  - Publish pipeline
+  #
+  # Runs when any publish-related checkbox is checked on workflow_dispatch.
+  # Always performs dry-run verification; conditionally publishes / deploys
+  # based on inputs.
+  publish:
+    name: >-
+      Publish
+      ${{ inputs.npm && '→ npm' || '' }}
+      ${{ inputs.docs && '→ docs' || '' }}
+      ${{ !inputs.npm && !inputs.docs && '(dry-run only)' || '' }}
+    if: |
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.dry-run || inputs.npm || inputs.docs)
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      pages: write
+    environment:
+      name: ${{ inputs.npm && 'npm-publish' || 'github-pages' }}
+
+    steps:
+      #  - Permission check: npm publish requires admin
+      - name: Check permissions
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const username = context.actor;
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+            const perm = data.permission;
+            const isAdmin = perm === 'admin';
+            const wantNpm = '${{ inputs.npm }}' === 'true';
+
+            if (wantNpm && !isAdmin) {
+              core.setFailed(`User ${username} has '${perm}' permission — only admins can publish to npm.`);
+            } else if (!['admin', 'write'].includes(perm)) {
+              core.setFailed(`User ${username} has '${perm}' permission — only collaborators can trigger this.`);
+            } else {
+              core.info(`User ${username} has '${perm}' permission — OK`);
+            }
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+          registry-url: "https://registry.npmjs.org"
+
+      - run: npm ci
+
+      - name: Resolve release version + dist-tag
+        id: release
+        shell: bash
+        run: |
+          version=$(node -p "require('./packages/vite-plugin-precooked/package.json').version")
+          tag="v${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${version}"
+
+          # Derive npm dist-tag for prerelease versions.
+          # 1.0.0-rc.1 → dist-tag: rc
+          # 1.0.0-beta.3 → dist-tag: beta
+          # 1.0.0 → dist-tag: latest
+          if [[ "$version" == *-* ]]; then
+            pre="${version#*-}"
+            pre="${pre%%[.0-9]*}"
+            dist_tag="${pre:-next}"
+          else
+            dist_tag="latest"
+          fi
+          echo "dist-tag=${dist_tag}" >> "$GITHUB_OUTPUT"
+          echo "dist-tag: ${dist_tag}"
+
+      - name: Ensure release tag does not already exist
+        if: ${{ inputs.npm }}
+        run: |
+          tag='${{ steps.release.outputs.tag }}'
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::Tag ${tag} already exists. Bump version first."
+            exit 1
+          fi
 
       - name: Build
         run: npm run build
 
-      - name: Test
-        run: npm test
+      # Always dry-run: catches packaging regressions (files map,
+      # exports map, missing README) BEFORE the tarball goes live.
+      - name: Dry-run publish
+        shell: bash
+        run: |
+          tag_flag="--tag ${{ steps.release.outputs.dist-tag }}"
+          pkg_name=$(node -p "require('./packages/vite-plugin-precooked/package.json').name")
+          pkg_version=$(node -p "require('./packages/vite-plugin-precooked/package.json').version")
+          echo "📦 Dry-run: ${pkg_name}@${pkg_version} (dist-tag: ${{ steps.release.outputs.dist-tag }})"
+          npm publish ./packages/vite-plugin-precooked --dry-run --access public $tag_flag
 
-      - name: Smoke test
-        run: npm run smoke-test -- --no-build
+      - name: Publish to npm
+        if: ${{ inputs.npm }}
+        shell: bash
+        run: |
+          tag_flag="--tag ${{ steps.release.outputs.dist-tag }}"
+          pkg_name=$(node -p "require('./packages/vite-plugin-precooked/package.json').name")
+          pkg_version=$(node -p "require('./packages/vite-plugin-precooked/package.json').version")
+
+          # Idempotency: if this version is already on npm, skip.
+          if npm view "${pkg_name}@${pkg_version}" version --json 2>/dev/null | grep -q "${pkg_version}"; then
+            echo "⏭  ${pkg_name}@${pkg_version} already published — skipping"
+            exit 0
+          fi
+
+          echo "📦 Publishing ${pkg_name}@${pkg_version}…"
+          npm publish ./packages/vite-plugin-precooked --provenance --access public $tag_flag
+
+      - name: Create and push git tag
+        if: ${{ inputs.npm }}
+        run: |
+          tag='${{ steps.release.outputs.tag }}'
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${tag}" -m "Release ${tag}"
+          git push origin "${tag}"
+
+      #  - Docs deploy
+      - name: Generate API docs
+        if: ${{ inputs.docs }}
+        run: npx typedoc
+
+      - name: Setup Pages
+        if: ${{ inputs.docs }}
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: ${{ inputs.docs }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/api
+
+      - name: Deploy to GitHub Pages
+        if: ${{ inputs.docs }}
+        id: deployment
+        uses: actions/deploy-pages@v4

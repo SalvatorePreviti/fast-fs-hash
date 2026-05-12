@@ -9,12 +9,11 @@
  */
 
 /// <reference types="node" />
-import { fileURLToPath } from "node:url";
-import { PRECOOK_BUNDLE_FILE_RE_TAIL } from "./cache.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { definePrecookedBundles } from "./define-bundles.ts";
 import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
-import { escapeRegex, realpathishDir } from "./path-utils.ts";
+import { escapeRegex } from "./path-utils.ts";
 import type { PrecookedOptions, VitePluginPrecooked } from "./precooked-plugin-types.ts";
 
 // Resolved once at module load: depends only on `import.meta.url`,
@@ -25,8 +24,9 @@ const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.
 /**
  * The vite-plugin-precooked vite/vitest plugin. Pre-bundles the
  * declared packages once in the parent process and serves them to
- * vitest workers as already-built ESM artifacts — eliminating
- * per-worker disk reads, parses, and evaluations of large dependencies.
+ * vitest workers (and vite dev-server / vite build) as already-built
+ * ESM artifacts — eliminating per-worker disk reads, parses, and
+ * evaluations of large dependencies.
  *
  * For a single project, pass an array of bundle definitions:
  *
@@ -37,7 +37,11 @@ const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.
  * returned handle into every `precooked({ bundles: handle })` — each
  * bundle is then built at most once across all projects.
  *
- * v1 targets vite 8 + vitest 4. Dev-server integration is deferred.
+ * Supports vite ≥ 5.4.19, vitest ≥ 2.1.9, rolldown ≥ 1.0.0, node ≥ 22.
+ * The proxy modules emit `file://` URLs for the bundle artifacts so
+ * they're externalized by Node's native ESM loader uniformly across
+ * every supported vite/vitest version (no `server.deps.external`
+ * regex is required).
  */
 export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const bundles = options.bundles;
@@ -57,6 +61,16 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // Per-bundle specifier sets, used to prune stale mappings when a
   // rebuild removes subpaths/exports.
   const specifiersByBundle = new Map<string, Set<string>>();
+  // Proxy-id prefixes pre-computed once per declared bundle. The set of
+  // bundle names is fixed at handle construction (no new names appear
+  // after definePrecookedBundles returns), so both `populateProxyMaps`
+  // and the rebuild listener can do a single Map.get instead of a
+  // string concatenation on every fire.
+  const proxyIdPrefixByName = new Map<string, string>();
+  for (let i = 0, len = handle._names.length; i < len; ++i) {
+    const n = handle._names[i] as string;
+    proxyIdPrefixByName.set(n, `${VIRTUAL_PREFIX}${n}:proxy:`);
+  }
 
   // Loose filter: matches any specifier whose head segment matches a
   // declared key, plus our own proxy virtual ids. Skips the universe
@@ -78,15 +92,6 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // and called from closeBundle to release watcher state cleanly.
   const unsubscribers: Array<() => void> = [];
 
-  // Match our bundle artifacts so vitest externalizes them — workers
-  // `import()` the file natively, skipping vite's SSR transform.
-  // Anchor on the realpath'd cacheDir (handles macOS's `/tmp` →
-  // `/private/tmp` symlink); the `.precook.mjs` tail keeps the regex
-  // tight so unrelated `.mjs` files in the same dir aren't snagged.
-  const externalRe = new RegExp(
-    `^${escapeRegex(realpathishDir(handle._cacheDir))}[\\\\/][^\\\\/]+${PRECOOK_BUNDLE_FILE_RE_TAIL}`
-  );
-
   // Normalize the source-maps option to one of three concrete modes.
   // `true`/undefined → "internal"; `false`/"none" → "none";
   // `"internal"`/`"all-external"` pass through.
@@ -102,12 +107,18 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // (refresh — `built.file` carries a new fingerprint suffix, so the
   // proxy ESM source has to be re-rendered with the new abs-path).
   const populateProxyMaps = (name: string, built: BuiltBundle): void => {
-    const proxyIdPrefix = `${VIRTUAL_PREFIX}${name}:proxy:`;
+    const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;
     const nextSpecifiers = new Set<string>();
-    // Quote the bundle file path once for the whole forEach below —
-    // generateProxyCode would otherwise JSON.stringify it once per
-    // specifier (~80x for jsdom-class bundles).
-    const quotedFile = JSON.stringify(built.file);
+    // Emit the bundle file as a `file://` URL, not a bare absolute path.
+    // Two reasons:
+    //   1. Node's native ESM loader treats `file://` imports as external
+    //      automatically — no `server.deps.external` regex needed.
+    //   2. Vitest 2.x's `ViteNodeServer` runs absolute paths through
+    //      `toFilePath(id, root)`, which prepends the cwd and mangles
+    //      the location. `file://` URLs bypass that path entirely.
+    // Quoted once for the whole forEach — generateProxyCode would
+    // otherwise JSON.stringify it once per specifier.
+    const quotedFile = JSON.stringify(pathToFileURL(built.file).href);
     built.subpaths.forEach((sub, specifier) => {
       nextSpecifiers.add(specifier);
       const proxyId = proxyIdPrefix + specifier;
@@ -136,6 +147,14 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     enforce: "pre",
 
     config(): Record<string, unknown> {
+      // The proxy code emits `export … from "file:///…"` URLs (not
+      // bare absolute paths), so the bundle artifacts are externalized
+      // by Node's native ESM loader directly — no `server.deps.external`
+      // regex is needed. This is what makes the plugin work uniformly
+      // across vitest 2.x and 4.x: vitest 2's `ViteNodeServer` would
+      // otherwise concatenate the cwd onto an absolute path under
+      // `toFilePath(id, root)`, mangling the bundle location.
+      //
       // The setup file (`setup-source-maps.mjs`) reads
       // `__PRECOOKED_REMAP_ALL__` at module load. Vite's `define`
       // substitutes the identifier with the literal "true" at
@@ -149,17 +168,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       // we want it true — the absence of the define means "not
       // requested," and `typeof __PRECOOKED_REMAP_ALL__ !==
       // "undefined"` in the setup file handles the unset case.
-      const testConfig: Record<string, unknown> = {
-        server: {
-          deps: {
-            external: [externalRe],
-          },
-        },
-      };
+      const config: Record<string, unknown> = {};
       if (sourceMapsMode !== "none") {
-        testConfig.setupFiles = [SETUP_FILE];
+        config.test = { setupFiles: [SETUP_FILE] };
       }
-      const config: Record<string, unknown> = { test: testConfig };
       if (sourceMapsMode === "all-external") {
         config.define = { __PRECOOKED_REMAP_ALL__: "true" };
       }
@@ -216,14 +228,16 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       const names = handle._names;
       for (let i = 0, len = names.length; i < len; ++i) {
         const name = names[i] as string;
+        // Capture per-name closures ONCE per subscribe. The rebuild
+        // listener fires repeatedly across the dev-server's lifetime;
+        // hoisting these lookups + concatenations out of the inner
+        // closure avoids redoing them on every event.
+        const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;
         const unsubscribe = handle._subscribe(name, (built) => {
           // Rebuild changed `built.file` (fingerprint suffix). Re-render
           // every proxy with the new abs-path AND invalidate the
-          // currently-loaded modules so vite re-imports them. One
-          // forEach walk does both: build new proxy code into the cache,
-          // then nudge the module graph.
+          // currently-loaded modules so vite re-imports them.
           populateProxyMaps(name, built);
-          const proxyIdPrefix = `${VIRTUAL_PREFIX}${name}:proxy:`;
           built.subpaths.forEach((_info, specifier) => {
             const mod = graph.getModuleById(proxyIdPrefix + specifier);
             if (mod) {

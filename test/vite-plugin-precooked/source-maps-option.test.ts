@@ -67,16 +67,19 @@ describe("vite-plugin-precooked: sourceMaps option", () => {
 
   test("false: setup file is NOT emitted, no define, no remap installed", () => {
     const plugin = precooked({ bundles: baseBundles, sourceMaps: false }) as PluginShape;
-    const cfg = plugin.config?.() as { test: { setupFiles?: string[] }; define?: Record<string, string> };
+    const cfg = plugin.config?.() as { test?: { setupFiles?: string[] }; define?: Record<string, string> };
     expect(cfg.define).toBeUndefined();
-    expect(cfg.test.setupFiles).toBeUndefined();
+    // Either `test` is absent or `test.setupFiles` is absent — both shapes
+    // mean "no setup file was emitted." Asserting the behavior rather than
+    // a specific shape keeps this test robust to plugin-config refactors.
+    expect(cfg.test?.setupFiles).toBeUndefined();
   });
 
   test('"none" (alias for false): setup file is NOT emitted, no define', () => {
     const plugin = precooked({ bundles: baseBundles, sourceMaps: "none" }) as PluginShape;
-    const cfg = plugin.config?.() as { test: { setupFiles?: string[] }; define?: Record<string, string> };
+    const cfg = plugin.config?.() as { test?: { setupFiles?: string[] }; define?: Record<string, string> };
     expect(cfg.define).toBeUndefined();
-    expect(cfg.test.setupFiles).toBeUndefined();
+    expect(cfg.test?.setupFiles).toBeUndefined();
   });
 
   test('"all-external": process.env.PRECOOKED_REMAP_ALL is NOT mutated', () => {

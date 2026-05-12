@@ -240,9 +240,32 @@ export interface DefinePrecookedBundlesOptions {
    */
   rolldown?: RolldownConfigure | undefined;
   /**
+   * Absolute path to the consumer project's root directory. Used to:
+   *
+   *  - Anchor the default `cacheDir` at `<projectRoot>/node_modules/.precooked`.
+   *  - Resolve relative paths in `extraInputFiles`, `extraConfigFiles`,
+   *    and `invalidate({ filePath: "..." })`.
+   *  - Start the project-markers walk (root `package.json`, `tsconfig.json`).
+   *
+   * When omitted, defaults to the nearest project root discovered via
+   * `fast-fs-hash.findProjectRootSync(process.cwd())` — the innermost
+   * `.git` ancestor, falling back to the directory of the nearest
+   * `package.json`, falling back to `process.cwd()` itself.
+   *
+   * For vite plugin users: passing `import.meta.dirname` (the directory
+   * containing `vitest.config.ts`) is the canonical answer for most
+   * setups. Vite's own `config.root` is not available at handle
+   * construction time, so we lean on this option to bridge the gap.
+   *
+   * Once set on a handle, it is immutable.
+   */
+  projectRoot?: string | undefined;
+  /**
    * Directory where cached bundle files are written. Default
-   * `node_modules/.vite/precooked/` relative to the current working
-   * directory at handle construction.
+   * `<projectRoot>/node_modules/.precooked`, where `projectRoot` comes
+   * from the {@link projectRoot} option (or its auto-detection).
+   * Living outside `node_modules/.vite/` sidesteps vitest 2.x's
+   * hardcoded deps-cache path rewrite (see CLAUDE.md for the rationale).
    */
   cacheDir?: string | undefined;
   /**
@@ -297,6 +320,33 @@ export interface DefinePrecookedBundlesOptions {
    * immediately on unsubscribe.
    */
   watchLingerMs?: number | undefined;
+  /**
+   * Optional structured logger. When set, the handle emits diagnostic
+   * events (build start/end, cache hit/miss, watch fire, errors) to
+   * this logger. Each method is optional; only those defined are
+   * called. See {@link PrecookedLogger}.
+   *
+   * When unset AND `PRECOOKED_DEBUG=1` is in the environment, the
+   * handle installs a default console.error-based logger. When unset
+   * AND `PRECOOKED_DEBUG` is absent, the handle is silent.
+   */
+  logger?: PrecookedLogger | undefined;
+  /**
+   * Called after every successful build (cold or cache-hit). Use for
+   * metrics, structured logging, CI summaries. Errors thrown inside
+   * the callback are caught and forwarded to {@link logger} (or
+   * swallowed if no logger is configured) — they never break the
+   * build pipeline.
+   */
+  onBundleBuilt?: ((bundle: BuiltBundle, context: PrecookedBuildContext) => void) | undefined;
+  /**
+   * Called when a build fails. The error is also propagated to
+   * whoever awaited the failing `resolve()` call — the callback is
+   * for side effects (logging, metrics, alerting), not error handling.
+   * Errors thrown inside the callback follow the same rule as
+   * {@link onBundleBuilt}: swallowed (with a logger.error if present).
+   */
+  onBundleError?: ((error: unknown, context: PrecookedErrorContext) => void) | undefined;
 }
 
 /**
@@ -331,10 +381,81 @@ export interface BuiltBundle {
    * Used by the watch hook to match file change events.
    */
   inputFiles: ReadonlySet<string>;
+  /**
+   * `true` if the bundle was reconstructed from the on-disk cache,
+   * `false` if it was freshly built by rolldown. Distinguishes the
+   * sub-millisecond cache-hit path from the cold-build path — useful
+   * for metrics (separate histograms for "build duration" vs
+   * "cache-hit latency") and for CI diagnostics.
+   */
+  fromCache: boolean;
 }
 
 /** Subscription callback type — fires when the handle's bundle is rebuilt. */
 export type PrecookedBundleListener = (built: BuiltBundle) => void;
+
+/**
+ * Structured logger interface the handle uses to emit diagnostic events.
+ * Pass via {@link DefinePrecookedBundlesOptions.logger}. All methods are
+ * optional — only those a caller wants to receive need to be defined.
+ *
+ * Events are emitted at build start / build end / cache hit / cache miss
+ * / watch fire / watcher start / watcher stop, with structured context
+ * (bundle name, durations, file paths). Errors that occur outside of
+ * `resolve()`'s rejection (watcher failures, listener throws, cache
+ * write failures) flow through `error` rather than crashing the handle.
+ *
+ * When `PRECOOKED_DEBUG=1` is set in the environment AND no `logger`
+ * is provided, the handle installs a default console.error-based
+ * logger that prints every event. With `logger` set, the env var has
+ * no effect — the caller's logger wins.
+ */
+export interface PrecookedLogger {
+  debug?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  info?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  warn?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void) | undefined;
+}
+
+/**
+ * Context passed to {@link DefinePrecookedBundlesOptions.onBundleBuilt}.
+ */
+export interface PrecookedBuildContext {
+  /** Bundle name. */
+  name: string;
+  /** Wall-clock duration of the build (or cache-hit reconstruction) in ms. */
+  durationMs: number;
+  /** `true` if the bundle was served from the on-disk cache (no rolldown). */
+  fromCache: boolean;
+  /**
+   * `true` if this build was triggered by a watch event (vs. the
+   * initial resolve / explicit invalidate / etc.).
+   */
+  fromWatch: boolean;
+}
+
+/**
+ * Context passed to {@link DefinePrecookedBundlesOptions.onBundleError}.
+ */
+export interface PrecookedErrorContext {
+  /** Bundle name. */
+  name: string;
+  /** Wall-clock time spent before the failure, in ms. */
+  durationMs: number;
+  /** `true` if this attempt was triggered by a watch event. */
+  fromWatch: boolean;
+}
+
+/**
+ * `handle.invalidate()` predicate form — invalidate every bundle that
+ * tracks the given file path (i.e. whose `inputFiles` set contains it).
+ * Used by language-server / IDE integrations that know which file
+ * changed and want to drop in-memory bundles in response.
+ */
+export interface InvalidateByFile {
+  /** Absolute path. Relative paths are resolved against process.cwd(). */
+  filePath: string;
+}
 
 /**
  * A set of precooked bundle definitions returned by `definePrecookedBundles`.
@@ -354,13 +475,74 @@ export interface PrecookedBundlesHandle {
   // ── Public API ────────────────────────────────────────────────────────
 
   /**
-   * Drop the in-memory bundle for `name` (or every bundle when called
-   * without arguments) so the next access triggers a fresh build. Does
-   * NOT delete the disk cache; for a hard wipe use `rm -rf <cacheDir>`.
+   * Resolved absolute path to the consumer project's root directory.
+   * Either the value of {@link DefinePrecookedBundlesOptions.projectRoot}
+   * if the user supplied it, or the auto-detected ancestor from
+   * `fast-fs-hash.findProjectRootSync(process.cwd())`.
+   *
+   * This is the anchor for `cacheDir`, `extraInputFiles`,
+   * `extraConfigFiles`, and `invalidate({ filePath })`. Exposed so
+   * users can reason about resolution context (e.g. to log it for
+   * debugging or to verify monorepo layouts).
+   */
+  readonly projectRoot: string;
+  /**
+   * Resolved absolute path to the directory where bundle artifacts
+   * (`.fsh` fingerprint cache files, `.precook.mjs` bundles, and
+   * sibling `.map` source maps) are written.
+   *
+   * Defaults to `<projectRoot>/node_modules/.precooked`. Can be
+   * overridden via {@link DefinePrecookedBundlesOptions.cacheDir}.
+   *
+   * Exposed so users can add it to `.gitignore`, configure CI cache
+   * keys, point cleanup scripts at it, or compute relative paths.
+   */
+  readonly cacheDir: string;
+
+  /**
+   * Drop in-memory bundle state so the next `resolve()` triggers a
+   * fresh build. Three forms:
+   *
+   * - `invalidate()` — drop every bundle's in-memory state.
+   * - `invalidate(name)` — drop the named bundle. Throws if the
+   *   name doesn't match any declared bundle.
+   * - `invalidate({ filePath })` — drop every bundle whose
+   *   `inputFiles` includes the absolute path (relative paths are
+   *   resolved against `process.cwd()`). Bundles that haven't been
+   *   resolved yet are skipped. Useful for IDE / language-server
+   *   integrations that know which file changed.
+   *
+   * None of these forms delete the on-disk cache; use
+   * {@link invalidateDisk} for that, or `rm -rf <cacheDir>` for a
+   * hard wipe.
+   */
+  invalidate(target?: string | InvalidateByFile): void;
+  /**
+   * Delete the on-disk cache artifacts for `name` (or every bundle
+   * when called without arguments): the `.fsh` fingerprint file, the
+   * `.precook.mjs` bundle, and its sibling `.map`. Idempotent —
+   * missing files are silently skipped.
    *
    * Throws if `name` is provided but doesn't match any declared bundle.
+   * Also calls {@link invalidate} for the same name(s) so the next
+   * `resolve()` rebuilds from scratch.
+   *
+   * Returns the number of files actually removed (across all bundles
+   * cleared).
    */
-  invalidate(name?: string): void;
+  invalidateDisk(name?: string): Promise<number>;
+  /**
+   * Eagerly build every declared bundle in parallel. Equivalent to
+   * `Promise.all(handle.bundles.map(b => handle.resolve(b.name)))` but
+   * with a documented intent — typically used in CI to pre-populate
+   * the cache, or at server startup to amortize the first cold build
+   * out of any user-visible latency.
+   *
+   * Returns the built bundles in declaration order. Rejects if any
+   * bundle fails; the rest still get built (use the per-bundle
+   * `onBundleError` callback if you want fail-soft semantics).
+   */
+  warmup(): Promise<readonly BuiltBundle[]>;
 
   /**
    * Tear down the handle: close any active file watchers and clear cached
@@ -401,13 +583,4 @@ export interface PrecookedBundlesHandle {
    * Used to build the resolveId regex filter at plugin construction.
    */
   readonly _declaredKeys: readonly string[];
-  /**
-   * @internal Resolved cache directory where bundle artifacts (.mjs + .map)
-   * and the .fsh fingerprint files live. Used by the plugin's `config`
-   * hook to push a `server.deps.external` regex matching paths in this
-   * directory, so the bundle files get externalized (workers `import()`
-   * them natively) regardless of whether the directory is inside
-   * `node_modules/` or somewhere else.
-   */
-  readonly _cacheDir: string;
 }

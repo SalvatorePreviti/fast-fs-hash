@@ -113,10 +113,18 @@ export interface BuildBundleOptions {
   file: string;
   /** Per-build memoizing package.json reader. */
   readNearestPackageJson: ReadNearestPackageJson;
+  /**
+   * Extra absolute paths to fold into the result's `inputFiles` set so
+   * the watcher reacts to changes in them too. The fingerprint already
+   * captures their content; this just expands the watch surface.
+   * Typically: per-bundle `extraInputFiles` + handle-level project
+   * markers (root package.json, tsconfig.json, …). Pass `null` to skip.
+   */
+  watchExtras: readonly string[] | null;
 }
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages, emitSourceMap, file, readNearestPackageJson } = opts;
+  const { globalConfigure, handleTransitivePackages, emitSourceMap, file, readNearestPackageJson, watchExtras } = opts;
   // One rolldown bundle whose only input is a synthetic merged module
   // re-exporting from every declared entry. Output: one merged chunk.
   // Per-specifier proxies (lazy in the vite plugin's load hook) re-
@@ -163,6 +171,15 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     platform: "node",
     logLevel: "warn",
     plugins,
+    // Smart constant inlining: rolldown inlines `export const FOO = 1`
+    // values at usage sites *only* in branch conditions
+    // (`if`/`?:`/`||`/`&&`/`??`) where it's likely to enable further
+    // DCE. The "all" mode is more aggressive but can bloat bundles
+    // when the same constant is referenced many times; "smart" is the
+    // size-neutral-to-positive choice. One pass is enough — multi-pass
+    // only helps when one inlining unlocks another (rare for the
+    // node-package bundles we target).
+    optimization: { inlineConst: { mode: "smart", pass: 1 } },
     output: {
       format: "esm",
       // Sibling source map; V8 finds it via `//# sourceMappingURL=`.
@@ -176,6 +193,13 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       sourcemapExcludeSources: true,
       // Single merged chunk → no cross-chunk live-binding plumbing.
       externalLiveBindings: false,
+      // Minify the internal cross-source-file re-exports between the
+      // synthetic merged module and entry modules. The proxy module's
+      // public surface (the slot names we emit through `generateProxyCode`)
+      // is unaffected because the proxy is a separate ESM string we
+      // hand-write, not part of rolldown's output graph. Net effect:
+      // smaller merged chunk, no impact on the user-facing API surface.
+      minifyInternalExports: true,
       // `var` at top-level scope: rolldown's docs flag this as a
       // runtime-perf improvement in some environments. Bundles execute
       // in long-lived vitest workers; every microsecond at top-level
@@ -227,7 +251,9 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   }
 
   // Real source files rolldown consumed (skip the synthetic `\0` ids)
-  // so the watch hook can match changed files against the input set.
+  // plus any `watchExtras` (per-bundle extraInputFiles + project
+  // markers) — fold them into a single Set in one pass so the caller
+  // doesn't have to allocate-and-copy after the build returns.
   const inputFiles = new Set<string>();
   for (let i = 0, len = entryModuleIds.length; i < len; ++i) {
     const id = entryModuleIds[i] as string;
@@ -235,8 +261,13 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       inputFiles.add(id);
     }
   }
+  if (watchExtras !== null) {
+    for (let i = 0, len = watchExtras.length; i < len; ++i) {
+      inputFiles.add(watchExtras[i] as string);
+    }
+  }
 
-  return { name: config.name, file, subpaths: subpathInfo, inputFiles };
+  return { name: config.name, file, subpaths: subpathInfo, inputFiles, fromCache: false };
 }
 
 /** Return the entry chunk's `moduleIds`, or undefined if no entry chunk. */

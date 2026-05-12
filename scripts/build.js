@@ -133,6 +133,13 @@ function copyShippedAssets() {
   // `setup-source-maps.mjs` is loaded as a vitest setup file BEFORE any
   // transform runs — it must remain a standalone .mjs, not bundled.
   copyFileSync(resolve(srcDir, "setup-source-maps.mjs"), resolve(distDir, "setup-source-maps.mjs"));
+
+  // Sync the canonical README and CHANGELOG (root) into the package
+  // subtree so the tarball — and the npm/registry landing page — has
+  // them. The package.json `files` list includes both, so these copies
+  // are load-bearing for what users see on https://www.npmjs.com/package/…
+  copyFileSync(resolve(rootDir, "README.md"), resolve(packageDir, "README.md"));
+  copyFileSync(resolve(rootDir, "CHANGELOG.md"), resolve(packageDir, "CHANGELOG.md"));
 }
 
 async function generateTypeDeclarations() {

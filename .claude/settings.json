@@ -2,7 +2,9 @@
   "permissions": {
     "allow": [
       "Bash(/Users/salvatore.previti/my/vite-plugin-pre-bundle/node_modules/.bin/vitest run *)",
-      "Bash(git -C /Users/salvatore.previti/my/vite-plugin-pre-bundle diff packages/vite-plugin-precooked/src/index.ts)"
+      "Bash(git -C /Users/salvatore.previti/my/vite-plugin-pre-bundle diff packages/vite-plugin-precooked/src/index.ts)",
+      "Read(//Users/salvatore.previti/my/fast-fs-hash/.github/workflows/**)",
+      "Read(//Users/salvatore.previti/my/fast-fs-hash/packages/fast-fs-hash/src/**)"
     ]
   }
 }

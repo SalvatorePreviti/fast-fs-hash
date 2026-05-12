@@ -25,7 +25,14 @@ The performance claim is "zero disk reads in workers for prebundled packages." F
 
 ## Version matrix
 
-v1 supports **vite 8 + vitest 4 only**. Older versions are explicitly deferred. The design is allowed to use modern APIs (vitest 4 `virtual:` modules, vite 8 environment API) without compatibility shims.
+Supports **vite ≥ 5.4.19, vitest ≥ 2.1.9, rolldown ≥ 1.0.0, node ≥ 22**.
+
+Two empirical constraints baked into the design that came from the cross-version compatibility work:
+
+- **Proxy code emits `file://` URLs**, not bare absolute paths, for the bundle artifact's `from` target. Vitest 2.x's `ViteNodeServer._fetchModule` runs absolute paths through `toFilePath(id, root)` which prepends the cwd; `file://` URLs bypass that path entirely and Node treats them as externalizable natively. This means no `server.deps.external` regex is required (it used to be).
+- **Cache dir is `node_modules/.precooked/`, not `node_modules/.vite/precooked/`**. Vitest 2.x has hardcoded path-rewriting at `vite-node/dist/server.mjs:474-478` that fires when `id.includes(this.options.deps.cacheDir)` matches — and `deps.cacheDir` defaults to `node_modules/.vite`. Keeping our cache outside `.vite/` sidesteps that rewrite. Users can override via `definePrecookedBundles({ cacheDir })`.
+
+Both are verified by `test/vite-plugin-precooked/vite-legacy-compat.test.ts` (gated on `VITE_LEGACY_PROBE=1`, runs in CI).
 
 ## Hard requirements
 
@@ -36,14 +43,20 @@ v1 supports **vite 8 + vitest 4 only**. Older versions are explicitly deferred. 
 - **fast-fs-hash content-addressed disk cache**: parent-side only; cold-start optimization, not a worker synchronization primitive.
 - **Vitest watch mode**: invalidation handled in the parent; vitest's existing reload pipeline notifies workers.
 
-## Explicit non-goals for v1
+## Scope
 
-- **Vite dev server integration**: deferred to a later version. Plugin focus is vitest.
-- **`virtualize` mode as a separate concept from bundling**: in the new design, deps are precooked into virtual modules — how they got there is an implementation detail.
+**In scope** (production-ready, supported):
+
+- **Vitest 2.1.9 → 4.x** workers as the primary use case.
+- **Vite 5.4.19 → 8.x** dev server (`vite dev`) and `vite build` for resolve + serve. Bare imports of precooked specifiers resolve through the proxy + bundle in all three pipelines.
+
+**Out of scope:**
+
+- **HMR for individual source files inside a precooked bundle**. Edits to a precooked package's sources trigger a full bundle rebuild via the handle's watcher; vite's HMR pipeline picks up the new bundle file as a unit. Granular per-source HMR through the merged-module + proxy boundary is a non-trivial design that has no real user demand yet.
+- **`virtualize` mode as a separate concept from bundling**: deps are precooked into virtual modules; how they got there is an implementation detail.
 - **Per-bundle `outDir` configuration**: one cache location chosen by the plugin.
 - **`disabled: true` flag**: if you don't want the plugin, don't include it.
 - **Custom `onConflictingExport` callbacks**: throw with a useful message instead.
-- **vite 5 / 6 / 7 support**: deferred.
 
 ## Black-box testing principle
 

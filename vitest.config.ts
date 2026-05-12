@@ -23,7 +23,18 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
-      exclude: ["node_modules/**", "dist/**", "packages/**/dist/**", "**/*.test.ts", "**/*.config.ts"],
+      include: ["packages/vite-plugin-precooked/src/**"],
+      exclude: ["**/*.test.ts", "**/*.config.ts", "**/setup-source-maps.mjs"],
+      // Coverage floor. Set ~2 points below current baseline so it
+      // bites only on regression. Bump upward as the suite grows;
+      // never bump downward without a written reason in the commit
+      // message.
+      thresholds: {
+        lines: 85,
+        functions: 84,
+        branches: 72,
+        statements: 86,
+      },
     },
   },
 });

@@ -25,6 +25,21 @@ import type { ProjectMarkers } from "./project-markers.ts";
 /** Bumped when any on-disk cache shape (.fsh payload, fingerprint encoding) changes. */
 export const CACHE_VERSION = 0;
 
+/**
+ * Number of bytes of the 16-byte fingerprint we project into the
+ * artifact filename suffix. 5 bytes → 10 hex chars → ~1M-entry
+ * collision threshold, far beyond realistic project sizes. Pulled out
+ * so the hex slice in `resolveWithCache` and the artifact-match regex
+ * in `invalidateDisk` agree mechanically rather than by coincidence.
+ */
+export const FP_BYTES_IN_FILENAME = 5;
+
+/**
+ * Number of hex chars in the artifact filename's fingerprint portion.
+ * Always `FP_BYTES_IN_FILENAME * 2`.
+ */
+export const FP_HEX_LENGTH = FP_BYTES_IN_FILENAME * 2;
+
 /** Distinctive infix on every bundle artifact: `<name>.<fp10>.precook.mjs`. */
 export const PRECOOK_INFIX = "precook";
 
@@ -33,7 +48,7 @@ export const PRECOOK_INFIX = "precook";
  * artifact filename. Combined with the realpath'd cacheDir prefix
  * into the externalize regex.
  */
-export const PRECOOK_BUNDLE_FILE_RE_TAIL = `\\.[0-9a-f]{10}\\.${PRECOOK_INFIX}\\.mjs$`;
+export const PRECOOK_BUNDLE_FILE_RE_TAIL = `\\.[0-9a-f]{${FP_HEX_LENGTH}}\\.${PRECOOK_INFIX}\\.mjs$`;
 
 // ─── Manifest payload ────────────────────────────────────────────────────
 
@@ -126,7 +141,24 @@ function builtFromPayload(
       wildcards: (flags & FLAG_WILDCARDS) !== 0,
     });
   }
-  return { name, file, subpaths, inputFiles: new Set(sessionFiles) };
+  // `cache.files` is the union of (a) the bundle artifact files
+  // (`<file>` and `<file>.map`) tracked so partial CI cache restores
+  // invalidate, and (b) the watch input set written into `built.inputFiles`.
+  // The watcher only wants (b) — filter out the two artifact paths here.
+  // Using a Set with the right initial size avoids the rehash that a
+  // `new Set(sessionFiles)` then `.delete` would trigger.
+  const mapFile = file + ".map";
+  const inputFiles = new Set<string>();
+  for (let i = 0, len = sessionFiles.length; i < len; ++i) {
+    const f = sessionFiles[i] as string;
+    if (f !== file && f !== mapFile) {
+      inputFiles.add(f);
+    }
+  }
+  // `fromCache: true` — this path is only taken when FileHashCache
+  // reports `upToDate` and the manifest decoded cleanly. Callers
+  // (handle.buildOnce) read this to populate `onBundleBuilt` metrics.
+  return { name, file, subpaths, inputFiles, fromCache: true };
 }
 
 // ─── resolveWithCache ────────────────────────────────────────────────────
@@ -167,7 +199,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   const fingerprint = await computeBundleFingerprint(config, ctx);
   // First 5 bytes (40 bits) of the fingerprint as a hex suffix —
   // ~1M-entry collision threshold, far beyond realistic project sizes.
-  const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, 5).toString("hex");
+  const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
   // `cacheFile` opt-in pins a stable filename (useful for CI artifacts;
   // switching configurations overwrites). Default: fingerprint suffix
   // so distinct configurations coexist on disk.
@@ -200,29 +232,47 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       // Fall through: corrupt payload, rebuild and overwrite.
     }
 
+    // Combine the per-bundle extraInputs and the handle-level project
+    // markers into one `watchExtras` array passed into buildBundle.
+    // buildBundle folds them into `built.inputFiles` directly so we
+    // never allocate a wrapper Set after the build — and `built` is
+    // self-consistent for callers (the watcher reacts to the full set).
+    const markerFiles = ctx.projectMarkers.files;
+    const extras = ctx.extraInputs;
+    let watchExtras: readonly string[] | null = null;
+    if (extras.length + markerFiles.length > 0) {
+      const merged = new Array<string>(extras.length + markerFiles.length);
+      let n = 0;
+      for (let i = 0, len = extras.length; i < len; ++i) {
+        merged[n++] = extras[i] as string;
+      }
+      for (let i = 0, len = markerFiles.length; i < len; ++i) {
+        merged[n++] = markerFiles[i] as string;
+      }
+      watchExtras = merged;
+    }
+
     const built = await buildBundle(config, {
       file: bundleFile,
       globalConfigure: ctx.globalConfigure,
       handleTransitivePackages: ctx.handleTransitivePackages,
       emitSourceMap: ctx.emitSourceMap,
       readNearestPackageJson: ctx.readNearestPackageJson,
+      watchExtras,
     });
 
     if (session.status !== "lockFailed") {
       try {
-        // Track the artifacts (so a partial CI restore invalidates),
-        // rolldown's full input set, and per-bundle extraInputs.
+        // Cache.files: bundle artifacts (so partial CI restores
+        // invalidate) plus the full watch set. `built.inputFiles`
+        // already includes rolldown's inputs + watchExtras (see above).
         const inFiles = built.inputFiles;
-        const extras = ctx.extraInputs;
-        const all = new Array<string>(2 + inFiles.size + extras.length);
+        const all = new Array<string>(2 + inFiles.size);
         let n = 0;
         all[n++] = bundleFile;
         all[n++] = bundleMapFile;
         for (const f of inFiles) {
           all[n++] = f;
-        }
-        for (let i = 0, len = extras.length; i < len; ++i) {
-          all[n++] = extras[i] as string;
         }
         cache.files = all;
         await session.write(payloadFromBuilt(built));

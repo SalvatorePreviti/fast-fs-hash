@@ -1,0 +1,76 @@
+# Smoke test — install vite-plugin-precooked from npm and verify it
+# works end-to-end on Windows, macOS, and Linux.
+#
+# Triggered manually after a publish. Installs the specified version
+# (including rc / pre-release tags) and runs the standalone smoke-test
+# script that exercises the public API + a real build + cache + intrinsics.
+#
+# Designed to catch packaging regressions (files map, exports map,
+# README presence) and platform-specific path / line-ending bugs that
+# a local-only smoke test on macOS wouldn't see.
+
+name: Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version to install (e.g. 1.0.0, 1.0.0-rc.1, latest, rc). Empty = packages/vite-plugin-precooked/package.json version."
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  resolve-version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packages/vite-plugin-precooked/package.json
+      - id: ver
+        run: |
+          input='${{ inputs.version }}'
+          if [ -z "$input" ]; then
+            input=$(node -p "require('./packages/vite-plugin-precooked/package.json').version")
+            echo "Defaulting to package.json version: ${input}"
+          fi
+          echo "version=${input}" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    name: ${{ matrix.name }}
+    needs: [resolve-version]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows
+          - name: win32-x64
+            os: windows-latest
+
+          # macOS
+          - name: darwin-arm64
+            os: macos-latest
+
+          # Linux glibc
+          - name: linux-x64-gnu
+            os: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: test/smoke-test
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install and test
+        shell: bash
+        run: |
+          cd test/smoke-test
+          npm install --no-audit --no-fund "vite-plugin-precooked@${{ needs.resolve-version.outputs.version }}" "rolldown@^1.0.0"
+          node smoke-test.mjs
