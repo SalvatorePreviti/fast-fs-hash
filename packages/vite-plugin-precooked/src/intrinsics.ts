@@ -218,19 +218,25 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
  *   (preserves `import.meta.env`/`hot`/`glob`); the require cache
  *   keys NodeRequire instances by file URL.
  */
-// Pre-minified node + ESM intrinsics runtime. Built once at module
-// load — `intro` hook calls this string verbatim, no per-bundle
-// branching, no closures. Browser/CJS variants are a v1 non-goal
-// (vite dev server integration is deferred); reintroduce the
-// parameterization when those ship.
+// Pre-minified ESM intrinsics runtime. Built once at module load —
+// `intro` hook calls this string verbatim, no per-bundle branching,
+// no closures. The runtime is browser-safe (no static `node:*`
+// imports): in Node it picks up built-ins through
+// `process.getBuiltinModule`, and in browser it falls back to
+// lightweight path/url helpers while disabling `require`.
 //
 // Public-shape names (`__precook_*`) are deliberately kept intact so
 // debug builds stay readable and per-file banners can refer to them.
 // Internal locals (single chars) shave bytes from every chunk.
 export const intrinsicsRuntime: string =
-  'import{createRequire as __precook_createRequire}from"node:module";' +
-  'import{pathToFileURL as __precook_pathToFileURL}from"node:url";' +
-  'import{dirname as __precook_path_dirname}from"node:path";' +
+  // Node helpers are loaded lazily/safely when available. Browser
+  // path uses JS fallbacks and never evaluates `node:*` imports.
+  "var __precook_proc=globalThis.process," +
+  '__precook_get_builtin=__precook_proc&&typeof __precook_proc.getBuiltinModule==="function"?m=>__precook_proc.getBuiltinModule(m):()=>null,' +
+  '__precook_mod=__precook_get_builtin("node:module"),__precook_createRequire=__precook_mod&&__precook_mod.createRequire,' +
+  '__precook_url_mod=__precook_get_builtin("node:url"),__precook_path_mod=__precook_get_builtin("node:path"),' +
+  '__precook_pathToFileURL=__precook_url_mod&&__precook_url_mod.pathToFileURL?__precook_url_mod.pathToFileURL:f=>{if(f.includes("://"))return{href:f};var p=f.replace(/\\\\/g,"/");if(p.length>2&&((p.charCodeAt(0)|32)-97)<26&&p.charCodeAt(1)===58&&p.charCodeAt(2)===47)p="/"+p;return{href:"file://"+encodeURI(p).replace(/[#?]/g,c=>c==="#"?"%23":"%3F")}},' +
+  '__precook_path_dirname=__precook_path_mod&&__precook_path_mod.dirname?__precook_path_mod.dirname:p=>{var s=p.replace(/\\\\/g,"/"),i=s.lastIndexOf("/");return i<0?".":i===0?"/":s.slice(0,i)};' +
   // Object.defineProperty alias (single use site below; alias is
   // cheaper than the global lookup and pre-shrinks).
   "var __precook_defProp=Object.defineProperty;" +
@@ -253,10 +259,10 @@ export const intrinsicsRuntime: string =
   "o.filename=f;o.url=u;o.dirname=__precook_path_dirname(f);" +
   // resolve: try URL first, then createRequire fallback.
   // Parameterless `catch` shaves bytes.
-  "o.resolve=s=>{try{return new URL(s,u).href}catch{var r=__precook_get_req(u).resolve(s);" +
+  'o.resolve=s=>{try{return new URL(s,u).href}catch{if(!__precook_createRequire)throw new Error("vite-plugin-precooked: import.meta.resolve/require.resolve for bare specifiers is unavailable in browser runtime");var r=__precook_get_req(u).resolve(s);' +
   'return r.startsWith("node:")||r.includes("://")?r:__precook_pathToFileURL(r).href}};' +
   // require: lazy via self-overwriting getter. Method-shorthand `get(){…}`
   // (vs `get:function(){…}`) shaves 9 chars; needs a real method so
   // `this` binds dynamically to the meta object.
-  '__precook_defProp(o,"require",{configurable:true,enumerable:true,get(){var v=__precook_get_req(this.url);' +
+  '__precook_defProp(o,"require",{configurable:true,enumerable:true,get(){if(!__precook_createRequire)throw new Error("vite-plugin-precooked: require is unavailable in browser runtime");var v=__precook_get_req(this.url);' +
   '__precook_defProp(this,"require",{value:v,writable:true,configurable:true,enumerable:true});return v}});return o};';
