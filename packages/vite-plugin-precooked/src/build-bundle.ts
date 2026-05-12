@@ -10,7 +10,6 @@
 
 import { basename, dirname } from "node:path";
 import type { RolldownOptions } from "rolldown";
-import type * as RolldownExperimentalNs from "rolldown/experimental";
 import type {
   BuiltBundle,
   PrecookedBundleConfig,
@@ -40,7 +39,7 @@ const SLASH = 47;
  */
 export async function expandSubpaths(
   config: PrecookedBundleConfig,
-  getResolver: () => Promise<RolldownExperimentalNs.ResolverFactory>,
+  resolveSubpath: (importerDir: string, specifier: string) => Promise<string | undefined>,
   readNearestPackageJson: ReadNearestPackageJson
 ): Promise<PrecookedBundleConfig> {
   const subpathsOpt: SubpathsOption = config.subpaths ?? false;
@@ -48,7 +47,6 @@ export async function expandSubpaths(
     return config;
   }
 
-  const resolver = await getResolver();
   const allowList = Array.isArray(subpathsOpt) ? new Set(subpathsOpt) : null;
   const expanded: Record<string, string> = { ...config.entries };
   const tasks: Promise<void>[] = [];
@@ -82,9 +80,9 @@ export async function expandSubpaths(
         continue;
       }
       tasks.push(
-        resolver.async(pkg.dir, subSpecifier).then((result) => {
-          if (!result.error && result.path) {
-            expanded[subSpecifier] = result.path;
+        resolveSubpath(pkg.dir, subSpecifier).then((resolved) => {
+          if (resolved) {
+            expanded[subSpecifier] = resolved;
           }
         })
       );

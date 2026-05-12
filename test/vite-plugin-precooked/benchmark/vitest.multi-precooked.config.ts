@@ -3,7 +3,7 @@
  * bundles, served to every isolated worker as virtual modules. Cache off
  * — measures the cold-build cost across multiple bundles in one handle.
  *
- * `transitivePackages: "auto"` is pinned (overriding the new "external"
+ * `transitivePackages: "bundle"` is pinned (overriding the new "external"
  * default) so this bench measures the **fully-bundled** path; the
  * `external` variant lives in `vitest.multi-precooked-external-deps.config.ts`.
  */
@@ -22,14 +22,14 @@ const handle = definePrecookedBundles([
     entries: { "date-fns": dateFnsEntry },
     cache: false,
     watch: false,
-    transitivePackages: "auto",
+    transitivePackages: "bundle",
   },
   {
     name: "jsdom",
     entries: { jsdom: jsdomEntry },
     cache: false,
     watch: false,
-    transitivePackages: "auto",
+    transitivePackages: "bundle",
   },
 ]);
 

@@ -8,9 +8,9 @@
  * last subscriber leaves so brief vite handoffs don't churn the watcher).
  */
 
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import type ParcelWatcherNs from "@parcel/watcher";
-import type * as RolldownExperimentalNs from "rolldown/experimental";
 import { expandSubpaths } from "./build-bundle.ts";
 import { resolveWithCache } from "./cache.ts";
 import type {
@@ -21,7 +21,7 @@ import type {
   PrecookedBundlesHandle,
 } from "./define-bundles-types.ts";
 import { computeContextDigest } from "./fingerprint.ts";
-import { loadFastFsHash, loadParcelWatcher, loadRolldownExperimental } from "./lazy-loaders.ts";
+import { loadFastFsHash, loadParcelWatcher } from "./lazy-loaders.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { isUnderNodeModules, safeRealpath } from "./path-utils.ts";
 import type { FilesSupplier, ProjectMarkers } from "./project-markers.ts";
@@ -176,21 +176,13 @@ export function definePrecookedBundles(
   };
   let disposed = false;
 
-  // ResolverFactory: lazily constructed inside `expandSubpaths` (which
-  // short-circuits when `subpaths` is off). Held at handle scope so
-  // subsequent bundles re-use the same factory.
-  let resolverPromise: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
-  const getResolverPromise = (): Promise<RolldownExperimentalNs.ResolverFactory> => {
-    if (!resolverPromise) {
-      const p = loadRolldownExperimental().then((m) => new m.ResolverFactory());
-      p.catch(() => {
-        if (resolverPromise === p) {
-          resolverPromise = undefined;
-        }
-      });
-      resolverPromise = p;
+  const resolveSubpath = async (importerDir: string, specifier: string): Promise<string | undefined> => {
+    try {
+      const req = createRequire(join(importerDir, "package.json"));
+      return req.resolve(specifier);
+    } catch {
+      return undefined;
     }
-    return resolverPromise;
   };
 
   const buildOnce = (cfg: PrecookedBundleConfig): Promise<BuiltBundle> => {
@@ -202,11 +194,9 @@ export function definePrecookedBundles(
       // expandSubpaths, extraInputs, projectMarkers, contextDigest are
       // independent — parallelize the four pre-build awaits. expanded
       // doesn't change cfg.extraInputFiles (subpath enumeration only
-      // grows the entries map), so we read it from cfg directly to
-      // unblock the extraInputs supplier from waiting on rolldown's
-      // experimental ResolverFactory.
+      // grows the entries map), so we read it from cfg directly.
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
-        expandSubpaths(cfg, getResolverPromise, readNearestPackageJson),
+        expandSubpaths(cfg, resolveSubpath, readNearestPackageJson),
         getExtraInputFiles(cfg.name, cfg.extraInputFiles),
         getProjectMarkers(),
         getContextDigest(),

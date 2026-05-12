@@ -4,8 +4,6 @@
  *   - `rolldown` (~23 ms native addon)            → first `buildBundle`.
  *   - `fast-fs-hash` (~5 ms native addon)         → cache / fingerprint
  *     / project-markers / watcher-root paths.
- *   - `rolldown/experimental` (ResolverFactory)   → only when a bundle
- *     uses `subpaths: true`.
  *   - `@parcel/watcher` (~3 ms native addon)      → first watcher start.
  *
  * Each loader is a memoized `??=` promise — concurrent calls share one
@@ -15,7 +13,6 @@
 
 import type ParcelWatcherNs from "@parcel/watcher";
 import type * as FastFsHashNs from "fast-fs-hash";
-import type * as RolldownExperimentalNs from "rolldown/experimental";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
 export function loadRolldown(): Promise<typeof import("rolldown")> {
@@ -25,11 +22,6 @@ export function loadRolldown(): Promise<typeof import("rolldown")> {
 let _fastFsHashPromise: Promise<typeof FastFsHashNs> | undefined;
 export function loadFastFsHash(): Promise<typeof FastFsHashNs> {
   return (_fastFsHashPromise ??= import("fast-fs-hash"));
-}
-
-let _experimentalPromise: Promise<typeof RolldownExperimentalNs> | undefined;
-export function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs> {
-  return (_experimentalPromise ??= import("rolldown/experimental"));
 }
 
 let _parcelWatcherPromise: Promise<typeof ParcelWatcherNs> | undefined;
