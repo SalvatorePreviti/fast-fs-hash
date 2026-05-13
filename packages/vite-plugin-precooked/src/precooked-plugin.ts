@@ -28,15 +28,16 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const proxyCodeById = new Map<string, string>();
   const specifiersByBundle = new Map<string, Set<string>>();
   const proxyIdPrefixByName = new Map<string, string>();
-  // Declared-key → bundle name, populated once at construction. Lets
-  // lazy resolveId map an incoming bare specifier (or `pkg/subpath`)
-  // back to the bundle that owns it before any build has happened.
-  // Last-declared wins (matches the eager `populateProxyMaps` write order).
+  // Declared-key → bundle name. Lets the lazy resolveId path map an
+  // incoming bare specifier (or `pkg/subpath`) back to its bundle
+  // BEFORE any build has happened. Last-declared wins on collision
+  // (matches the populate write order).
   const declaredKeyToBundleName = new Map<string, string>();
   for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
     const b = handle.bundles[i] as (typeof handle.bundles)[number];
-    for (const key of Object.keys(b.entries)) {
-      declaredKeyToBundleName.set(key, b.name);
+    const keys = Object.keys(b.entries);
+    for (let k = 0, kLen = keys.length; k < kLen; ++k) {
+      declaredKeyToBundleName.set(keys[k] as string, b.name);
     }
   }
   for (let i = 0, len = handle._names.length; i < len; ++i) {

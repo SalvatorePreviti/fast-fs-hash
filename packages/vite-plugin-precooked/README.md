@@ -1,298 +1,23 @@
 # vite-plugin-precooked
 
-> Precook heavy npm dependencies into virtual modules so vitest workers
-> skip per-file disk reads, parses, and evaluations.
+> Pre-bundle heavy dependencies (or large source trees) once, so
+> vitest workers and dev-server cold starts don't pay the per-file
+> disk-read + parse + evaluate cost on every run.
 
 [![npm](https://img.shields.io/npm/v/vite-plugin-precooked.svg)](https://www.npmjs.com/package/vite-plugin-precooked)
 [![license](https://img.shields.io/npm/l/vite-plugin-precooked.svg)](LICENSE)
 [![node](https://img.shields.io/node/v/vite-plugin-precooked.svg)](package.json)
 
 A [Vitest](https://vitest.dev) / [Vite](https://vite.dev) plugin that
-bundles configured npm packages **once** in the vitest parent process
-and serves them to every worker as a single file. Workers
-import the bundle natively — no per-file disk reads of `node_modules`,
-no re-parses, no re-evaluations.
-
-For projects that import large packages (`jsdom`, `ag-grid-community`,
-`date-fns`, …) across many isolated test files, this can recover
-substantial cold-start time per worker.
-
----
-
-## Status
-
-Production-ready. Supports:
-
-- **Vite ≥ 5.4.19** — dev server (`vite dev`), library build, SSR build, browser build.
-- **Vitest ≥ 2.1.9** — every pool type (`threads`, `forks`, `vmThreads`).
-- **Rolldown ≥ 1.0.0** — peer dep.
-- **Node ≥ 22**.
-
-Both Vite and Vitest are declared as **optional peer dependencies** — `npm i vite-plugin-precooked` installs nothing for them; bring whichever versions you already use.
-
-What's not in scope: per-source HMR through the merged-module + proxy boundary (the watcher rebuilds the whole bundle on edit and vite's reload pipeline picks up the new artifact as a unit — granular HMR through the proxy is intentionally not implemented).
-
----
-
-## Why
-
-Per-worker cold-start cost of a big package compounds across an
-isolated test suite. Vitest's `isolate: true` mode spawns a fresh
-worker per test file; each worker resolves, parses, and evaluates
-every dependency from `node_modules` on its own. For a 2 000-module
-package across 20 isolated test files that's ~40 000 file operations
-the precooked plugin replaces with one bundled `import()` per worker.
-
-The plugin's contract:
-
-- **Build once** in the parent vitest process. The same bundle is
-  reused across every worker and every workspace project that
-  references the shared handle.
-- **Serve as a real `.mjs` on disk** under
-  `node_modules/.vite/precooked/`. Vitest externalizes that path so
-  workers call Node's native ESM loader — they never re-enter vite's
-  transform pipeline.
-- **Per-file identity preserved**: each source file inside the bundle
-  still sees its original `__dirname`, `__filename`, `import.meta.url`,
-  and `require` resolved against its on-disk path. Stack traces remap
-  back to source.
-- **Content-addressed disk cache**: cold starts skip the rebuild when
-  inputs haven't changed.
-
----
-
-## Install
-
-```bash
-npm install --save-dev vite-plugin-precooked rolldown
-```
-
-`rolldown` is a peer dependency; install whichever version satisfies
-`>=1.0.0`.
-
----
-
-## Quick start (single project)
-
-```ts
-// vitest.config.ts
-import { defineConfig } from "vitest/config";
-import { precooked } from "vite-plugin-precooked";
-
-export default defineConfig({
-  plugins: [
-    precooked({
-      bundles: [
-        {
-          name: "date-fns",
-          entries: {
-            "date-fns": "./node_modules/date-fns/index.js",
-          },
-        },
-      ],
-    }),
-  ],
-});
-```
-
-That's the whole integration. Any test file that imports
-`"date-fns"` now resolves into the precooked bundle.
-
----
-
-## Workspace setup (shared bundles)
-
-When multiple vitest projects in a workspace import the same large
-packages, build each bundle once and share it across projects:
-
-```ts
-// vitest.workspace.ts
-import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
-
-// Define once at workspace scope.
-const handle = definePrecookedBundles([
-  {
-    name: "deps",
-    entries: {
-      jsdom: "./node_modules/jsdom/lib/api.js",
-      "date-fns": "./node_modules/date-fns/index.js",
-    },
-  },
-]);
-
-// Reuse the same handle in every project's plugin config.
-export default [
-  { plugins: [precooked({ bundles: handle })], test: { name: "unit" } },
-  { plugins: [precooked({ bundles: handle })], test: { name: "integration" } },
-];
-```
-
-`definePrecookedBundles` memoizes per-bundle builds across plugin
-instances. Two projects referencing the same handle build each bundle
-**at most once total** — they share the in-memory result _and_ the
-on-disk cache.
-
----
-
-## API
-
-### `precooked(options): VitePlugin`
-
-The vite/vitest plugin. Pass either an array of bundle configs
-(internally creates a handle) or a handle from
-`definePrecookedBundles`.
-
-```ts
-interface PrecookedOptions {
-  bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
-  sourceMaps?: "none" | "internal" | "all-external" | boolean | undefined;
-}
-```
-
-### `definePrecookedBundles(bundles, options?): PrecookedBundlesHandle`
-
-Workspace-scoped handle factory. Pure synchronous validation —
-nothing builds until the first `resolve(name)`.
-
-### `PrecookedBundleConfig`
-
-```ts
-interface PrecookedBundleConfig {
-  name: string;                                   // unique within handle
-  entries: Record<string, string>;                // specifier → abs path
-  subpaths?: boolean | readonly string[];         // honor exports subpaths
-  preservePaths?: boolean;                        // per-file __dirname etc.
-  rolldown?: (defaults: RolldownOptions) => RolldownOptions;
-  cache?: boolean;                                // disk cache; default true
-  cacheFile?: string;                             // fixed cache filename
-  extraFingerprint?: string | readonly string[];
-  extraInputFiles?: readonly string[] | (() => …);
-  transitivePackages?: "bundle" | "external" | (id, importer) => …;
-  sourceMaps?: SourceMapsOption;
-  watch?: boolean;                                // default: !node_modules
-}
-```
-
-Full type details: [API docs](https://salvatorepreviti.github.io/vite-plugin-pre-bundle/).
-
----
-
-## Configuration recipes
-
-### Bundle every subpath of a package
-
-```ts
-precooked({
-  bundles: [
-    {
-      name: "date-fns",
-      entries: { "date-fns": "./node_modules/date-fns/index.js" },
-      subpaths: true,
-    },
-  ],
-});
-```
-
-`import { format } from "date-fns/format"` now resolves into the
-precooked bundle. **Note**: enabling subpaths on a large package
-(e.g. `jsdom`) inflates the merged chunk — every internal subpath gets
-pulled in even if no test uses it. Prefer a whitelist:
-
-```ts
-subpaths: ["format", "parseISO"],
-```
-
-### Keep transitive npm deps external (default — recommended)
-
-```ts
-precooked({
-  bundles: [
-    {
-      name: "jsdom",
-      entries: { jsdom: "./node_modules/jsdom/lib/api.js" },
-      // transitivePackages: "external"  ← default
-    },
-  ],
-});
-```
-
-The merged bundle stays small (`~jsdom-only`); transitive packages
-like `tough-cookie`, `whatwg-mimetype`, `undici` are emitted as
-absolute-path `require()` calls. Smaller bundle, faster per-worker
-parse — at the cost of one disk-read per transitive dep on first use.
-
-### Bundle transitives inline for full self-containment
-
-```ts
-precooked({
-  bundles: [
-    {
-      name: "jsdom",
-      entries: { jsdom: "./node_modules/jsdom/lib/api.js" },
-      transitivePackages: "bundle",
-    },
-  ],
-});
-```
-
-One self-contained file. Larger (jsdom + transitives ≈ 6 MB) but no
-runtime `require()` traversal of `node_modules`.
-
-### Selective: bundle some, externalize others
-
-```ts
-transitivePackages: (id) => (id === "tough-cookie" ? "bundle" : undefined),
-```
-
-Returning `undefined` falls through to the static fallback
-(`"external"` by default).
-
-### Source map handling
-
-```ts
-precooked({
-  bundles: [...],
-  sourceMaps: "internal",      // default — rewrites .precook.mjs frames in error.stack
-  // sourceMaps: "all-external",  // also rewrite frames for any externalized file with a Node-known map
-  // sourceMaps: "none",          // skip emit + setup file. Smaller bundles, faster boot, raw bundled coords in stacks.
-});
-```
-
-### Disable the disk cache (per bundle)
-
-```ts
-{ name: "foo", entries: { ... }, cache: false }
-```
-
-Use during plugin / configurer development; leave on (default) in CI.
-
-### Watch mode
-
-By default, watcher starts only when at least one bundle entry lives
-outside `node_modules` (vendor packages don't change mid-session).
-Override per bundle:
-
-```ts
-{ name: "local-pkg", entries: { ... }, watch: true  /* or false */ }
-```
-
-The watcher is owned by the handle, started lazily on first
-subscriber, torn down with a small linger after the last unsubscribe.
-
-### `extraInputFiles` / `extraConfigFiles`
-
-Hook arbitrary files into a bundle's fingerprint and watch input set:
-
-```ts
-definePrecookedBundles(
-  [{ name: "x", entries: { ... }, extraInputFiles: ["./codegen/template.tsx"] }],
-  { extraConfigFiles: ["./babel.config.cjs"] }
-);
-```
-
-Handle-level `extraConfigFiles` hash once per process and are folded
-into every bundle's fingerprint — a `.env` edit invalidates every
-bundle without N stat calls.
+bundles configured packages **once** in the vitest parent process
+and serves them to every worker as a single file. Workers import that
+file natively — no per-file disk reads, no re-parses, no
+re-evaluations.
+
+Useful any time a vite/vitest cold start touches hundreds-to-thousands
+of files for the same set of imports — heavy npm packages (`jsdom`,
+`date-fns`) or large in-repo source trees alike. Across many isolated
+vitest workers the savings compound.
 
 ---
 
@@ -306,116 +31,680 @@ _Run `npm run update-benchmarks` to regenerate this section._
 
 ---
 
-## How it works
+## Built on
 
-```text
-┌─────────────────────────────────────────────────────────────┐
-│ Parent vitest process                                       │
-│                                                             │
-│  precooked()  ──┐                                           │
-│                 │     ┌──────────────────────────────────┐  │
-│                 ├───▶ │ rolldown bundle (per bundle)     │  │
-│                 │     │   merged module + intrinsics     │  │
-│                 │     │   externalized transitives       │  │
-│                 │     └────────────┬─────────────────────┘  │
-│                 │                  │                        │
-│                 │                  ▼                        │
-│                 │  node_modules/.vite/precooked/            │
-│                 │     <name>.<fp10>.precook.mjs             │
-│                 │     <name>.<fp10>.precook.mjs.map         │
-│                 │     <name>.<fp10>.fsh    (manifest)       │
-│                 │                                           │
-│                 │  resolveId(specifier)  ──▶  virtual:precook:<name>:proxy:<specifier>
-│                 │  load(virtual id)      ──▶  proxy ESM source │
-└─────────────────┼─────────────────────────────────────────┘
-                  │
-   vitest IPC to ─┴─▶
-                       Worker 1, Worker 2, …
-                         imports the proxy
-                         proxy re-exports from the .precook.mjs
-                         which is externalized → Node loads natively
-```
-
-Three pieces:
-
-1. **`buildOnce`** — per bundle, one rolldown build producing one merged
-   ESM chunk + sibling source map. Hash-keyed disk cache so subsequent
-   runs skip the build when inputs haven't changed.
-2. **Per-specifier proxies** — `virtual:precook:<bundle>:proxy:<specifier>`
-   modules generated on demand. Each restores the original exported
-   names from the merged bundle's renamed slots.
-3. **Intrinsics rewriter** — every source file in the bundle gets a
-   one-line banner that pins `__dirname`/`__filename`/`import.meta.*`
-   to its original on-disk location. Bundled code behaves as if it
-   were still in its source tree.
+- **[rolldown](https://github.com/rolldown/rolldown)** — the native
+  bundler that produces the merged ESM chunk per precooked bundle.
+  Required peer dep (`>=1.0.0`).
+- **[fast-fs-hash](https://github.com/SalvatorePreviti/fast-fs-hash)**
+  — native xxhash3-128 + LZ4 + content-addressed file cache (`.fsh`).
+  Powers the fingerprint that decides whether to skip the rolldown
+  rebuild on cold start, plus the project-root walker that anchors
+  `cacheDir` / `projectRoot` defaults.
+- **[@parcel/watcher](https://github.com/parcel-bundler/watcher)** —
+  native cross-platform file watcher backing watch-mode rebuilds.
 
 ---
 
-## Compatibility
+## Install
 
-| Tool     | Range            | Notes                                                              |
-| -------- | ---------------- | ------------------------------------------------------------------ |
-| Node     | ≥ 22.0.0         |                                                                    |
-| Vite     | ≥ 5.4.19         | Optional peer dependency.                                          |
-| Vitest   | ≥ 2.1.9          | Optional peer dependency.                                          |
-| Rolldown | ≥ 1.0.0          | Required peer dependency.                                          |
+```bash
+npm install --save-dev vite-plugin-precooked rolldown
+```
 
-The plugin is verified against the **oldest** declared versions in CI
-via a dedicated cross-version probe (`test/vite-plugin-precooked/vite-legacy-compat.test.ts`)
-that installs `vite@5.4.19 + vitest@2.1.9` in a side directory and runs
-the plugin end-to-end. Anything in-range works.
+`rolldown` is a required peer dep (`>=1.0.0`). `vite` and `vitest` are
+optional peer deps — bring whichever versions you already use.
 
-Two implementation details that exist specifically to support the
-older floor:
+**Supported:** Vite ≥ 5.4.19 · Vitest ≥ 2.1.9 · Node ≥ 22 · Rolldown ≥ 1.0.0.
 
-1. Proxy modules emit `file://` URLs (not bare absolute paths) so
-   they're externalized by Node's native ESM loader uniformly across
-   every supported vite/vitest version.
-2. The cache directory is `node_modules/.precooked/`, not under
-   `node_modules/.vite/` — this sidesteps vitest 2.x's hardcoded path
-   rewriting for vite's deps cache.
+---
+
+## Quick start
+
+```ts
+// vitest.config.ts
+import { createRequire } from "node:module";
+import { defineConfig } from "vitest/config";
+import { precooked } from "vite-plugin-precooked";
+
+const require = createRequire(import.meta.url);
+
+export default defineConfig({
+  plugins: [
+    precooked({
+      bundles: [
+        {
+          name: "date-fns",
+          entries: { "date-fns": require.resolve("date-fns") },
+        },
+      ],
+    }),
+  ],
+});
+```
+
+Any test that imports `"date-fns"` now resolves into the precooked
+bundle. `require.resolve` picks the same copy your config would
+otherwise have loaded — including nested versions in a monorepo.
+
+---
+
+## Workspaces (shared bundles)
+
+Multiple vitest projects sharing the same heavy deps? Build each
+bundle once and share it:
+
+```ts
+// vitest.workspace.ts
+import { createRequire } from "node:module";
+import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
+
+const require = createRequire(import.meta.url);
+
+const handle = definePrecookedBundles([
+  {
+    name: "deps",
+    entries: {
+      jsdom: require.resolve("jsdom"),
+      "date-fns": require.resolve("date-fns"),
+    },
+  },
+]);
+
+export default [
+  { plugins: [precooked({ bundles: handle })], test: { name: "unit" } },
+  { plugins: [precooked({ bundles: handle })], test: { name: "integration" } },
+];
+```
+
+Each bundle builds **at most once** across all projects sharing the
+handle — they share the in-memory result and the on-disk cache.
+
+---
+
+## Lazy vs prebuild
+
+By default, bundles build **lazily** on the first matching import. A
+workspace with 10 bundles where only 2 get imported saves the cost of
+building the other 8. Set `prebuild: true` to build eagerly at plugin
+init so no user import ever waits.
+
+Precedence per bundle:
+**per-bundle `prebuild` → handle-level → plugin-level → `false`**.
+
+```ts
+// Lazy everywhere except one critical bundle:
+definePrecookedBundles([
+  { name: "always-used", entries: {...}, prebuild: true },
+  { name: "rarely-used", entries: {...} },              // lazy
+]);
+```
+
+---
+
+## API
+
+The full TypeScript surface auto-generated from source — re-run
+`npm run update-readme-types` after editing the public types.
+
+**`projectRoot`** anchors `cacheDir`, the project-markers walk (root
+`package.json` + `tsconfig.json`), and relative paths in
+`extraInputFiles` / `extraConfigFiles` / `invalidate({ filePath })`.
+Defaults to the nearest `.git` ancestor of `process.cwd()`, falling
+back to the nearest `package.json` directory, falling back to `cwd`
+itself. For monorepos launched from a sub-directory or IDE-launched
+runs, pass `projectRoot: import.meta.dirname` explicitly to pin it.
+
+**`cacheDir`** lives under `node_modules/` (not `.cache/` or
+`os.tmpdir()`) on purpose:
+
+- Already gitignored — no extra `.gitignore` entry.
+- Auto-clears on `rm -rf node_modules && npm i` (dependency reinstall
+  invalidates the cache, as it should).
+- **Not** under `node_modules/.vite/` because vitest 2.x's vite-node
+  has hardcoded path-rewriting for that directory that would mangle
+  the bundle ids. The sibling location dodges it.
+
+<!-- TYPES:START -->
+
+```ts
+export interface PrecookedOptions {
+  /**
+   * Bundles to expose in this project. Pass a handle from
+   * `definePrecookedBundles` to share builds across vitest workspace
+   * projects, or an array shorthand for a single project.
+   */
+  bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
+  /**
+   * Source-map emission and worker-side stack-trace remap.
+   * Default `"internal"`. See {@link SourceMapsOption}.
+   */
+  sourceMaps?: SourceMapsOption;
+  /**
+   * Outermost default for {@link PrecookedBundleConfig.prebuild}. The
+   * effective value for each bundle is resolved as:
+   * per-bundle → handle-level → plugin-level → `false`.
+   *
+   * Default `false` — bundles build on demand at the first matching
+   * `resolveId`. A workspace declaring 10 bundles where only 2 get
+   * imported saves the cost of building the other 8. Set `true` for
+   * dev-server warm-up or CI runs where every bundle is used.
+   */
+  prebuild?: boolean;
+}
+```
+
+```ts
+/**
+ * Structural shape returned by `precooked()`. Declared without
+ * depending on `vite` so consumers don't need vite installed just to
+ * import this package; vite's `Plugin` is a structural superset.
+ */
+export interface VitePluginPrecooked {
+  name: string;
+  enforce?: "pre" | "post";
+  config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
+  configResolved?: () => void | Promise<void>;
+  resolveId?: {
+    filter?: { id?: RegExp | undefined };
+    handler: (source: string) => string | null | undefined | Promise<string | null | undefined>;
+  };
+  load?: {
+    filter?: { id?: RegExp | undefined };
+    handler: (id: string) => string | { code: string; map?: string | null | undefined } | null;
+  };
+  configureServer?: (server: {
+    moduleGraph: {
+      getModuleById(id: string): { id: string } | null;
+      invalidateModule(mod: { id: string }): void;
+    };
+  }) => void;
+  closeBundle?: () => void;
+}
+```
+
+```ts
+export interface PrecookedBundleConfig {
+  /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
+  name: string;
+  /**
+   * Map of bare import specifier -> entry file path.
+   * Multiple entries are bundled together; rolldown dedupes shared dependencies.
+   * Multiple specifiers can point to the same entry (alias).
+   */
+  entries: Record<string, string>;
+  /**
+   * Subpath resolution. See {@link SubpathsOption}. Default `false`.
+   */
+  subpaths?: SubpathsOption;
+  /**
+   * Preserve per-file path intrinsics (`__dirname`, `__filename`,
+   * `import.meta.*`, bare `require`) so each source file sees its
+   * original on-disk path even after bundling. Default `true`.
+   */
+  preservePaths?: boolean;
+  /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
+  rolldown?: RolldownConfigure;
+  /** Disable disk caching for this bundle. Default `true`. */
+  cache?: boolean;
+  /**
+   * Pin the cache filename (no fingerprint suffix). Useful for CI
+   * artifact upload at the cost of switching configurations overwriting
+   * each other. Content fingerprint still drives invalidation.
+   */
+  cacheFile?: string;
+  /** Extra values mixed into this bundle's fingerprint. */
+  extraFingerprint?: ExtraFingerprint;
+  /**
+   * Extra files (no globs) that invalidate this bundle's cache and
+   * trigger watch-mode rebuilds. May be a static array or a sync/async
+   * callback — callbacks are invoked once and the result cached.
+   * Project-wide config belongs in handle-level `extraConfigFiles`.
+   */
+  extraInputFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>);
+  /** Per-bundle override; composes with handle-level `transitivePackages`. */
+  transitivePackages?: TransitivePackagesOption;
+  /** Per-bundle override; composes with handle-level `sourceMaps`. */
+  sourceMaps?: SourceMapsOption;
+  /**
+   * Watch the bundle's source files. When omitted, defaults to `true`
+   * unless every entry resolves inside `node_modules` (vendor packages
+   * don't change mid-session).
+   */
+  watch?: boolean;
+  /**
+   * Build this bundle eagerly at plugin `configResolved` time instead
+   * of lazily on first import. Per-bundle override; composes with the
+   * handle-level and plugin-level `prebuild` defaults. Resolution
+   * precedence: per-bundle → handle-level → plugin-level → `false`.
+   */
+  prebuild?: boolean;
+}
+```
+
+```ts
+export interface DefinePrecookedBundlesOptions {
+  /** Handle-level rolldown configurer; per-bundle composes after. */
+  rolldown?: RolldownConfigure;
+  /**
+   * Project root anchoring `cacheDir`, relative-path resolution, and
+   * the project-markers walk. Defaults to the nearest `.git` ancestor
+   * (then nearest `package.json`, then `process.cwd()`) found via
+   * `fast-fs-hash.findProjectRootSync`. Passing `import.meta.dirname`
+   * from your vite config is the typical explicit form.
+   */
+  projectRoot?: string;
+  /**
+   * Cache directory. Defaults to `<projectRoot>/node_modules/.precooked`
+   * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
+   */
+  cacheDir?: string;
+  /** Handle-level fingerprint extras; per-bundle composes after. */
+  extraFingerprint?: ExtraFingerprint;
+  /**
+   * Project-wide config files (no globs) that invalidate every bundle.
+   * Hashed once per process. Root `package.json` + nearest/root
+   * `tsconfig.json` are tracked automatically.
+   */
+  extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>);
+  /** Handle-level default; per-bundle wins. */
+  transitivePackages?: TransitivePackagesOption;
+  /** Handle-level default; per-bundle wins. */
+  sourceMaps?: SourceMapsOption;
+  /**
+   * Handle-level default for {@link PrecookedBundleConfig.prebuild}.
+   * Per-bundle wins. The plugin-level `precooked({ prebuild })` is the
+   * outermost default when neither per-bundle nor handle-level is set;
+   * when nothing is set anywhere, the final default is `false` (lazy).
+   */
+  prebuild?: boolean;
+  /** Watch-mode debounce window (ms). Default `30`. */
+  watchDebounceMs?: number;
+  /**
+   * Linger time (ms) before tearing down an idle watcher when its
+   * last subscriber leaves. Default `200`; `0` closes immediately.
+   */
+  watchLingerMs?: number;
+  /**
+   * Structured logger for diagnostic events. When unset and
+   * `PRECOOKED_DEBUG=1`, a console.error-based default is installed.
+   */
+  logger?: PrecookedLogger;
+  /**
+   * Called after every successful build (cold or cache-hit). Throws
+   * are swallowed (forwarded to {@link logger}) so they never break
+   * the build pipeline.
+   */
+  onBundleBuilt?: ((bundle: BuiltBundle, context: PrecookedBuildContext) => void);
+  /**
+   * Called when a build fails. Side-effect channel; the error is also
+   * propagated to whoever awaited the failing `resolve()`. Throws are
+   * swallowed (forwarded to {@link logger}).
+   */
+  onBundleError?: ((error: unknown, context: PrecookedErrorContext) => void);
+}
+```
+
+```ts
+/** Result of building one precooked bundle. */
+export interface BuiltBundle {
+  name: string;
+  /** Absolute path to the merged bundle file on disk. */
+  file: string;
+  /**
+   * Per-specifier export info keyed by bare specifier as declared
+   * (`@scope/pkg`, `@scope/pkg/sub`).
+   */
+  subpaths: ReadonlyMap<string, SubpathInfo>;
+  /**
+   * Every source file rolldown consumed, plus any handle-folded
+   * project markers / `extraInputFiles`. Used by the watch hook.
+   */
+  inputFiles: ReadonlySet<string>;
+  /** `true` for a cache-hit reconstruction; `false` for a fresh rolldown build. */
+  fromCache: boolean;
+}
+```
+
+```ts
+/**
+ * Returned by `definePrecookedBundles`. Owns the build lifecycle: each
+ * bundle builds lazily and at most once even when the handle is shared
+ * across multiple vite plugin instances (e.g. vitest workspaces).
+ */
+export interface PrecookedBundlesHandle {
+  /** Identity used by the plugin to look up state. */
+  readonly id: symbol;
+  /** Bundle definitions in declaration order. */
+  readonly bundles: readonly PrecookedBundleConfig[];
+
+  /** Resolved project root — see {@link DefinePrecookedBundlesOptions.projectRoot}. */
+  readonly projectRoot: string;
+  /**
+   * Resolved cache directory. Defaults to
+   * `<projectRoot>/node_modules/.precooked` and can be overridden via
+   * {@link DefinePrecookedBundlesOptions.cacheDir}.
+   */
+  readonly cacheDir: string;
+
+  /**
+   * Drop in-memory bundle state. `invalidate()` drops everything;
+   * `invalidate(name)` drops one bundle (throws on unknown name);
+   * `invalidate({ filePath })` drops every bundle whose `inputFiles`
+   * contains `filePath`. None of these forms touch the disk cache —
+   * use {@link invalidateDisk} for that.
+   */
+  invalidate(target?: string | InvalidateByFile): void;
+  /**
+   * Delete on-disk cache artifacts for `name` (or every bundle when
+   * called without args) and drop in-memory state for the same.
+   * Returns the count of files removed.
+   */
+  invalidateDisk(name?: string): Promise<number>;
+  /** Eagerly build every declared bundle in parallel. */
+  warmup(): Promise<readonly BuiltBundle[]>;
+
+  /** Tear down watchers, clear cached state. Idempotent. */
+  dispose(): Promise<void>;
+
+  /** Async-disposable protocol — delegates to {@link dispose}. */
+  [Symbol.asyncDispose](): Promise<void>;
+
+  /**
+   * Get or build the bundle named `name`. Returns the same Promise
+   * across calls until {@link invalidate} or a watch rebuild replaces it.
+   */
+  readonly resolve: (name: string) => Promise<BuiltBundle>;
+}
+```
+
+```ts
+/**
+ * Source-map emission + worker-side stack-trace remap.
+ * - `false` / `"none"`: nothing emitted; raw bundled stacks.
+ * - `true` / `"internal"` (default): emit `.map` files, remap frames
+ *   inside `.precook.mjs` artifacts back to original coordinates.
+ * - `"all-external"`: also remap externalized files with Node-known
+ *   source maps (slight per-error overhead).
+ */
+export type SourceMapsOption = boolean | "none" | "internal" | "all-external";
+```
+
+```ts
+/**
+ * Subpath resolution.
+ * - `false` (default): only explicit `entries` keys resolve.
+ * - `true`: every declared `exports` subpath of each entry's package
+ *   contributes. Inflates bundles for large packages (e.g. jsdom).
+ * - `string[]`: allow-list of subpath suffixes (no leading `./`).
+ */
+export type SubpathsOption = boolean | readonly string[];
+```
+
+```ts
+/**
+ * Handling for transitive npm deps.
+ * - `"external"` (default): keep them external; absolute-path requires
+ *   resolve version-sensitive deps to the same copy the source intended.
+ * - `"bundle"`: inline every transitive dep into the merged chunk.
+ * - callback: per-id decision (`undefined` defers to the static fallback).
+ */
+export type TransitivePackagesOption = "bundle" | "external" | TransitivePackagesResolver;
+```
+
+```ts
+export type TransitivePackagesDecision = "bundle" | "external";
+```
+
+```ts
+/**
+ * Per-id decision callback. `id` is the unresolved specifier as it
+ * appears in source; `importer` is the absolute path requesting it
+ * (or `undefined` for entry-point edges). Return `undefined` to defer
+ * to the static fallback. Sync or async.
+ */
+export type TransitivePackagesResolver = (
+  id: string,
+  importer: string | undefined
+) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
+```
+
+```ts
+/**
+ * Extra values mixed into the cache fingerprint — anything affecting
+ * output but invisible to the source scan (env-derived defines, etc.).
+ * `string[]` is hashed in given order; sort yourself for order-independence.
+ */
+export type ExtraFingerprint = string | readonly string[];
+```
+
+```ts
+/**
+ * Customize the rolldown configuration. Receives precooked's defaults,
+ * returns the final `RolldownOptions`. Free to replace any field.
+ */
+export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
+```
+
+```ts
+/** Subscription callback — fires when a bundle is rebuilt. */
+export type PrecookedBundleListener = (built: BuiltBundle) => void;
+```
+
+```ts
+/**
+ * Structured logger. All methods optional. Events: build start/end,
+ * cache hit/miss, watch fire, watcher start/stop, error.
+ */
+export interface PrecookedLogger {
+  debug?: ((message: string, context?: Record<string, unknown>) => void);
+  info?: ((message: string, context?: Record<string, unknown>) => void);
+  warn?: ((message: string, context?: Record<string, unknown>) => void);
+  error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void);
+}
+```
+
+```ts
+/** Context for {@link DefinePrecookedBundlesOptions.onBundleBuilt}. */
+export interface PrecookedBuildContext {
+  name: string;
+  durationMs: number;
+  /** `true` for cache-hit reconstructions. */
+  fromCache: boolean;
+  /** `true` when triggered by a watch event (vs. initial resolve / invalidate). */
+  fromWatch: boolean;
+}
+```
+
+```ts
+/** Context for {@link DefinePrecookedBundlesOptions.onBundleError}. */
+export interface PrecookedErrorContext {
+  name: string;
+  durationMs: number;
+  fromWatch: boolean;
+}
+```
+
+```ts
+/** Predicate form: drop every bundle whose `inputFiles` contains `filePath`. */
+export interface InvalidateByFile {
+  /** Absolute or relative to `projectRoot`. */
+  filePath: string;
+}
+```
+
+<!-- TYPES:END -->
+
+Full type details: [API docs](https://salvatorepreviti.github.io/vite-plugin-pre-bundle/).
+
+---
+
+## Recipes
+
+### Subpaths
+
+```ts
+{ name: "date-fns", entries: { "date-fns": ... }, subpaths: true }
+```
+
+Now `import { format } from "date-fns/format"` resolves into the
+bundle too. On large packages this can balloon the bundle — prefer an
+allow-list:
+
+```ts
+subpaths: ["format", "parseISO"];
+```
+
+### Transitive npm deps
+
+By default (`transitivePackages: "external"`) the bundle keeps
+transitives external — emitted as absolute-path `require()` calls.
+Smaller bundle, faster per-worker parse, version-correct.
+
+```ts
+{ name: "jsdom", entries: { jsdom: ... }, transitivePackages: "bundle" }
+```
+
+`"bundle"` inlines every transitive into one self-contained file —
+larger artifact, no runtime `node_modules` traversal.
+
+Callback for selective control:
+
+```ts
+transitivePackages: (id) => (id === "tough-cookie" ? "bundle" : undefined);
+// undefined → falls through to the static fallback ("external")
+```
+
+### Source maps
+
+```ts
+precooked({
+  bundles: [...],
+  // "internal"     (default)    — remap frames inside .precook.mjs artifacts
+  // "all-external"              — also remap frames in externalized files with maps
+  // "none" | false              — no maps emitted; raw bundled coords in stacks
+  sourceMaps: "internal",
+});
+```
+
+### Monorepos with multiple versions of the same dep
+
+This works out of the box. Each project's vite/vitest config calls
+`precooked()` with `entries` resolved against its own `node_modules`
+(via `require.resolve`). Distinct entry paths produce distinct
+bundle artifacts that coexist in the shared cache directory. At
+runtime each bundle hardcodes the absolute paths it was built against
+— Node loads exactly the version the source intended, regardless of
+where the bundle file happens to live.
+
+### Watch mode
+
+The watcher's default tracks whether the bundle's sources are likely
+to change mid-session: it starts only if some entry lives outside
+`node_modules`. Override per bundle:
+
+```ts
+{ name: "local-pkg", entries: { ... }, watch: true /* or false */ }
+```
+
+Set `watch: true` explicitly when precooking an in-repo source tree
+you want to edit-and-rerun against, or `false` to skip watching a
+generated source tree you never edit by hand.
+
+### Cache control
+
+```ts
+{ name: "foo", entries: { ... }, cache: false }
+```
+
+`cache: false` skips the fingerprint-hit check so every run rebuilds.
+The cross-process lock is still acquired (parallel vitest workspace
+projects can't stomp each other), and the bundle artifact itself
+(`.precook.mjs` + sibling `.map`) is still written — workers
+`import()` it directly, it's not optional. The `.fsh` manifest is not
+written when `cache: false` (no point — nobody will read it).
+
+Mostly useful for testing the build pipeline. In normal use, leave it
+on (default `true`): the fingerprint folds in your `entries` paths,
+your `rolldown` configurer's source, `extraFingerprint`, project
+markers (root `package.json` + `tsconfig.json`), and tracked
+`extraInputFiles` — so the cache invalidates correctly whenever
+anything that affects output changes.
+
+To wipe the on-disk cache: `rm -rf node_modules/.precooked`. To drop
+in-memory state but keep the disk cache (next run stays a fast hit):
+`handle.invalidate(name?)`. To delete a specific bundle's on-disk
+artifacts: `await handle.invalidateDisk(name?)`.
+
+### Extra files that should invalidate the cache
+
+```ts
+definePrecookedBundles(
+  [{ name: "x", entries: { ... }, extraInputFiles: ["./codegen/template.tsx"] }],
+  { extraConfigFiles: ["./babel.config.cjs"] }
+);
+```
+
+`extraInputFiles` are per-bundle. `extraConfigFiles` are handle-wide
+— hashed once per process and folded into every bundle's fingerprint.
+
+---
+
+## How it works (short version)
+
+For each declared bundle, the plugin runs **one** rolldown build in
+the vitest parent process. The output is a real `.mjs` file on disk
+(plus sibling `.map`, plus a content-addressed manifest for cache
+invalidation). The plugin intercepts the bundle's declared specifiers
+via `resolveId` and serves a tiny per-specifier proxy module that
+re-exports from the on-disk artifact. Workers import that artifact
+natively via Node's ESM loader — they never re-enter vite's transform
+pipeline for the precooked deps.
+
+**Per-file identity is preserved.** Each source file inside the
+bundle still sees its original `__dirname`, `__filename`,
+`import.meta.url`, and `require()` resolved against its on-disk path.
+Stack traces remap back to source.
+
+**Content-addressed disk cache.** Cold starts skip the rebuild when
+inputs haven't changed.
+
+Cache lives at `<projectRoot>/node_modules/.precooked/` by default.
 
 ---
 
 ## FAQ
 
 **Why "precooked"?**
-The package is bundled (cooked) before workers ever look at it.
+The package is bundled — cooked — before workers ever look at it.
 
-**Does this work with `vite dev` / `vite build` for the browser?**
-Yes. The plugin's resolveId/load hooks route bare specifiers through
-the precooked bundle in `vite dev`, `vite build` (lib + ssr + browser),
-and vitest workers. Per-file HMR for sources _inside_ a precooked
-bundle is not implemented — edits trigger a full bundle rebuild and
-vite reloads the bundle artifact as a unit.
+**Does it work with `vite dev` / `vite build`?**
+Yes. Bare-specifier imports route through the precooked bundle in
+`vite dev`, `vite build` (lib + SSR + browser), and vitest workers.
+Per-file HMR for sources _inside_ a precooked bundle is not
+implemented — edits trigger a full bundle rebuild and vite reloads
+the artifact as a unit.
 
 **Does it work with `vmThreads` / `forks` / `threads` pools?**
-Yes — empirically verified that vitest plugins only run in the parent
-process across all three pool types. Workers fetch the bundle through
-vitest's transform pipeline (which RPCs to the parent) and then
-native-import the externalized `.precook.mjs`.
+Yes, across all three.
 
 **What happens if I edit a precooked package's source mid-watch?**
-The bundle rebuilds via `@parcel/watcher`, and vitest's reload pipeline
-notifies workers. The new bundle file gets a fresh fingerprint suffix
-so Node's module cache picks up the change.
+The bundle rebuilds and vitest's reload pipeline notifies workers.
 
 **Does it bundle CJS packages?**
-Yes. Rolldown's CJS-to-ESM converter handles bundled
-`require("./literal")` calls. Dynamic `require()` and `require.resolve`
-are anchored to each source file's original path through the intrinsics
-rewriter.
+Yes. `require("./literal")` calls are statically converted; dynamic
+`require()` and `require.resolve` resolve against each source file's
+original path.
 
 **What if a bundled package uses `import.meta.glob`?**
-It's forwarded via the prototype chain to the host's `import.meta`,
-which is the least-bad option but not correct (vite glob is a
-compile-time macro that would need rewriting at the caller's site).
-Precooked packages should not use `import.meta.glob`.
+Forwarded to the host's `import.meta` via the prototype chain, which
+is the least-bad option — vite glob is a compile-time macro that
+would need rewriting at the caller's source location. Precooked
+packages should not use `import.meta.glob`.
 
-**How do I clear the cache?**
-`rm -rf node_modules/.precooked`. Or use `handle.invalidate(name?)` to
-drop in-memory state only (keeps the on-disk fingerprint files so the
-next run is still a fast cache hit).
+**Per-source HMR through the proxy?**
+Not implemented. The watcher rebuilds the whole bundle and vite picks
+it up as a unit.
 
 ---
 
@@ -424,8 +713,8 @@ next run is still a fast cache hit).
 ```bash
 npm install
 npm run build       # bundle the package
-npm test            # vitest run (85 tests, ~3.5s)
-npm run typecheck   # tsc --noEmit on src + test
+npm test            # vitest run
+npm run typecheck   # tsc --noEmit
 npm run lint        # biome check
 npm run bench       # vitest bench
 npm run smoke-test  # pack + install + import the dist

@@ -15,7 +15,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 0;
 
 /** Bytes of fingerprint embedded in the artifact filename suffix. */
 const FP_BYTES_IN_FILENAME = 5;
@@ -191,7 +191,11 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       watchExtras,
     });
 
-    if (session.status !== "lockFailed") {
+    // Only write the .fsh manifest when caching is enabled — `cache: false`
+    // disables the hit-check on read, so writing a fingerprint nobody will
+    // read is pure I/O waste. The .mjs / .mjs.map artifacts are written
+    // unconditionally by `buildBundle` (workers `import()` them directly).
+    if (!ctx.skipCacheCheck && session.status !== "lockFailed") {
       try {
         // Track bundle artifacts (for partial CI restores) plus the
         // full watch set already accumulated in `built.inputFiles`.
