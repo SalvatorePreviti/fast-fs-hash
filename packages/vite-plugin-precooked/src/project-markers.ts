@@ -15,17 +15,21 @@ export interface ProjectMarkers {
 
 async function discoverProjectMarkers(startPath: string): Promise<{ projectRoot: string; markers: string[] }> {
   const { findProjectRootSync } = await loadFastFsHash();
-  const project = findProjectRootSync(startPath);
-  const projectRoot = project.gitRoot ?? (project.rootPackageJson ? dirname(project.rootPackageJson) : startPath);
+  const { gitRoot, rootPackageJson, rootLockfile, nearestTsconfigJson, rootTsconfigJson } =
+    findProjectRootSync(startPath);
+  const projectRoot = gitRoot ?? (rootPackageJson ? dirname(rootPackageJson) : startPath);
   const markers: string[] = [];
-  if (project.rootPackageJson) {
-    markers.push(project.rootPackageJson);
+  if (rootPackageJson) {
+    markers.push(rootPackageJson);
+    if (rootLockfile) {
+      markers.push(rootLockfile);
+    }
   }
-  if (project.nearestTsconfigJson) {
-    markers.push(project.nearestTsconfigJson);
+  if (nearestTsconfigJson) {
+    markers.push(nearestTsconfigJson);
   }
-  if (project.rootTsconfigJson && project.rootTsconfigJson !== project.nearestTsconfigJson) {
-    markers.push(project.rootTsconfigJson);
+  if (rootTsconfigJson && rootTsconfigJson !== nearestTsconfigJson) {
+    markers.push(rootTsconfigJson);
   }
   return { projectRoot, markers };
 }

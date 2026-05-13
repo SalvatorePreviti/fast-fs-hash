@@ -13,7 +13,7 @@ import { definePrecookedBundles, precooked } from "../../../packages/vite-plugin
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");
 const jsdomEntry = path.join(repoRoot, "node_modules", "jsdom", "lib", "api.js");
-const cacheDir = path.join(repoRoot, "node_modules", ".vite", "precooked-bench-multi-cached");
+const cacheDir = path.join(repoRoot, "node_modules", ".precooked-bench-multi-cached");
 
 const handle = definePrecookedBundles(
   [

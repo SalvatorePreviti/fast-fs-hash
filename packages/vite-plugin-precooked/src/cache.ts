@@ -136,18 +136,32 @@ export interface ResolveWithCacheCtx {
  * recorded value.
  */
 export async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<BuiltBundle> {
+  // Hoist ctx + config fields the body reads multiple times — keeps the
+  // hot path off the property-lookup chain.
+  const {
+    cacheDir,
+    skipCacheCheck,
+    globalConfigure,
+    handleTransitivePackages,
+    emitSourceMap,
+    extraInputs,
+    projectMarkers,
+    readNearestPackageJson,
+  } = ctx;
+  const { name, cacheFile, entries } = config;
+
   const fingerprint = await computeBundleFingerprint(config, ctx);
   const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
   // `cacheFile` opt-in pins a stable filename; default is fingerprint-
   // suffixed so distinct configurations coexist on disk.
-  const cachePath = join(ctx.cacheDir, config.cacheFile ?? `${config.name}.${fpHex}.fsh`);
-  const bundleFile = join(ctx.cacheDir, `${config.name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
+  const cachePath = join(cacheDir, cacheFile ?? `${name}.${fpHex}.fsh`);
+  const bundleFile = join(cacheDir, `${name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
   // FileHashCache silently drops files outside `rootPath` — pick the
   // narrowest enclosing path: typically the project root, widened to
   // the common ancestor if any input lives outside (e.g. `/tmp` cacheDirs).
   const { FileHashCache, findCommonRootPath } = await loadFastFsHash();
-  const projectRoot = ctx.projectMarkers.projectRoot;
-  const rootSeed = [cachePath, ...Object.values(config.entries), ...ctx.extraInputs];
+  const projectRoot = projectMarkers.projectRoot;
+  const rootSeed = [cachePath, ...Object.values(entries), ...extraInputs];
   const rootPath = findCommonRootPath(rootSeed, projectRoot || undefined) || dirname(cachePath);
 
   // `files: null` reuses the stored list; we update post-build.
@@ -157,8 +171,8 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   // transform `using`.
   const session = await cache.open();
   try {
-    if (!ctx.skipCacheCheck && session.status === "upToDate") {
-      const cached = builtFromPayload(config.name, bundleFile, session.compressedPayloads, session.files);
+    if (!skipCacheCheck && session.status === "upToDate") {
+      const cached = builtFromPayload(name, bundleFile, session.compressedPayloads, session.files);
       if (cached) {
         return cached;
       }
@@ -167,16 +181,17 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
 
     // Fold per-bundle extras + project markers into one watchExtras
     // array; buildBundle merges them into `built.inputFiles` directly.
-    const markerFiles = ctx.projectMarkers.files;
-    const extras = ctx.extraInputs;
+    const markerFiles = projectMarkers.files;
+    const extrasLen = extraInputs.length;
+    const markersLen = markerFiles.length;
     let watchExtras: readonly string[] | null = null;
-    if (extras.length + markerFiles.length > 0) {
-      const merged = new Array<string>(extras.length + markerFiles.length);
+    if (extrasLen + markersLen > 0) {
+      const merged = new Array<string>(extrasLen + markersLen);
       let n = 0;
-      for (let i = 0, len = extras.length; i < len; ++i) {
-        merged[n++] = extras[i] as string;
+      for (let i = 0; i < extrasLen; ++i) {
+        merged[n++] = extraInputs[i] as string;
       }
-      for (let i = 0, len = markerFiles.length; i < len; ++i) {
+      for (let i = 0; i < markersLen; ++i) {
         merged[n++] = markerFiles[i] as string;
       }
       watchExtras = merged;
@@ -184,10 +199,10 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
 
     const built = await buildBundle(config, {
       file: bundleFile,
-      globalConfigure: ctx.globalConfigure,
-      handleTransitivePackages: ctx.handleTransitivePackages,
-      emitSourceMap: ctx.emitSourceMap,
-      readNearestPackageJson: ctx.readNearestPackageJson,
+      globalConfigure,
+      handleTransitivePackages,
+      emitSourceMap,
+      readNearestPackageJson,
       watchExtras,
     });
 
@@ -195,7 +210,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     // disables the hit-check on read, so writing a fingerprint nobody will
     // read is pure I/O waste. The .mjs / .mjs.map artifacts are written
     // unconditionally by `buildBundle` (workers `import()` them directly).
-    if (!ctx.skipCacheCheck && session.status !== "lockFailed") {
+    if (!skipCacheCheck && session.status !== "lockFailed") {
       try {
         // Track bundle artifacts (for partial CI restores) plus the
         // full watch set already accumulated in `built.inputFiles`.

@@ -99,16 +99,18 @@ export interface BuildBundleOptions {
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, emitSourceMap, file, readNearestPackageJson, watchExtras } = opts;
+  // Hoist config fields the body reads multiple times.
+  const { name, entries, transitivePackages: perBundleTransitive, rolldown: perBundleRolldown } = config;
+  const preservePaths = config.preservePaths !== false;
   // One rolldown bundle, input = synthetic merged module re-exporting
   // every entry. Per-specifier proxies (built lazily by the plugin's
   // load hook) re-export only the names each specifier owns.
-  const entries = config.entries;
   const specifiers = Object.keys(entries);
   const internalSpecifiers = new Set<string>(specifiers);
   // `\0` prefix + `virtual:` convention: the null byte tells rollup-style
   // plugins to leave the id alone, the `virtual:precook:` namespace
   // matches the user-facing proxy ids served by the precooked plugin.
-  const mergedInputId = "\0" + VIRTUAL_PREFIX + "merged:" + config.name;
+  const mergedInputId = "\0" + VIRTUAL_PREFIX + "merged:" + name;
   // Multiple specifiers pointing at the same entry path share an index.
   const uniqueEntryPaths: string[] = [];
   const entryIndexByPath = new Map<string, number>();
@@ -121,7 +123,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   }
 
   const subpathInfo = new Map<string, SubpathInfo>();
-  const preservePaths = config.preservePaths !== false;
 
   const plugins: RolldownOptions["plugins"] = [
     buildMergePlugin({
@@ -134,7 +135,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     }),
     buildExternalsPlugin({
       internalSpecifiers,
-      perBundle: config.transitivePackages,
+      perBundle: perBundleTransitive,
       handleLevel: handleTransitivePackages,
     }),
   ];
@@ -186,8 +187,8 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   if (globalConfigure) {
     resolved = globalConfigure(resolved);
   }
-  if (config.rolldown) {
-    resolved = config.rolldown(resolved);
+  if (perBundleRolldown) {
+    resolved = perBundleRolldown(resolved);
   }
 
   const { output: outputOptions, ...inputOptions } = resolved;
@@ -209,7 +210,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
 
   const entryModuleIds = findEntryModuleIds(output);
   if (!entryModuleIds) {
-    throw new Error(`vite-plugin-precooked: bundle "${config.name}" produced no entry chunk`);
+    throw new Error(`vite-plugin-precooked: bundle "${name}" produced no entry chunk`);
   }
 
   // Source files rolldown consumed (skip synthetic `\0` ids) + any

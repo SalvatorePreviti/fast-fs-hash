@@ -2,9 +2,16 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { definePrecookedBundles } from "./define-bundles.ts";
 import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types.ts";
+import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { escapeRegex } from "./path-utils.ts";
 import type { PrecookedOptions, VitePluginPrecooked } from "./precooked-plugin-types.ts";
+
+interface LazyProxy {
+  quotedFile: string;
+  sub: SubpathInfo;
+  code: string | undefined;
+}
 
 const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
 
@@ -23,9 +30,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const handle: PrecookedBundlesHandle = "id" in bundles ? bundles : definePrecookedBundles(bundles);
 
   // resolveId hot path: specifier → proxy virtual id.
-  // load hot path: proxy virtual id → rendered proxy ESM source.
+  // load hot path: proxy virtual id → lazy proxy entry (code generated on first read).
   const specifierToProxyId = new Map<string, string>();
-  const proxyCodeById = new Map<string, string>();
+  const proxyById = new Map<string, LazyProxy>();
   const specifiersByBundle = new Map<string, Set<string>>();
   const proxyIdPrefixByName = new Map<string, string>();
   // Declared-key → bundle name. Lets the lazy resolveId path map an
@@ -33,11 +40,25 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // BEFORE any build has happened. Last-declared wins on collision
   // (matches the populate write order).
   const declaredKeyToBundleName = new Map<string, string>();
+  // Tracks the deepest declared key — used to bound the prefix walk in
+  // `findBundleNameForSource` so we don't keep slicing back past keys
+  // that can't possibly match.
+  let maxDeclaredSlashes = 0;
   for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
     const b = handle.bundles[i] as (typeof handle.bundles)[number];
     const keys = Object.keys(b.entries);
     for (let k = 0, kLen = keys.length; k < kLen; ++k) {
-      declaredKeyToBundleName.set(keys[k] as string, b.name);
+      const key = keys[k] as string;
+      declaredKeyToBundleName.set(key, b.name);
+      let slashes = 0;
+      for (let c = 0, cLen = key.length; c < cLen; ++c) {
+        if (key.charCodeAt(c) === 47 /* '/' */) {
+          slashes += 1;
+        }
+      }
+      if (slashes > maxDeclaredSlashes) {
+        maxDeclaredSlashes = slashes;
+      }
     }
   }
   for (let i = 0, len = handle._names.length; i < len; ++i) {
@@ -83,7 +104,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       nextSpecifiers.add(specifier);
       const proxyId = proxyIdPrefix + specifier;
       specifierToProxyId.set(specifier, proxyId);
-      proxyCodeById.set(proxyId, generateProxyCode(quotedFile, sub));
+      // Defer the proxy ESM source: store the inputs and let `load` fill
+      // `code` on first hit. Workspaces declaring 100+ subpaths but
+      // importing a handful skip the rest entirely.
+      proxyById.set(proxyId, { quotedFile, sub, code: undefined });
     });
 
     const prevSpecifiers = specifiersByBundle.get(name);
@@ -96,7 +120,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         if (specifierToProxyId.get(specifier) === staleProxyId) {
           specifierToProxyId.delete(specifier);
         }
-        proxyCodeById.delete(staleProxyId);
+        proxyById.delete(staleProxyId);
       }
     }
     specifiersByBundle.set(name, nextSpecifiers);
@@ -145,22 +169,30 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
    * Locate the bundle that owns `source`. Match either the exact
    * declared key (`pkg`) or a `pkg/subpath` shape where `pkg` is a
    * declared key. Returns the bundle name or `undefined`.
+   *
+   * Walk back through `/` separators to find the longest declared
+   * prefix, bounded by `maxDeclaredSlashes` — most workspaces declare
+   * only `pkg` (0 slashes) or `@scope/pkg` (1 slash), so the loop
+   * typically tests one prefix or bails immediately.
    */
   const findBundleNameForSource = (source: string): string | undefined => {
     const exact = declaredKeyToBundleName.get(source);
     if (exact !== undefined) {
       return exact;
     }
-    // Walk back through `/` separators to find the longest declared
-    // prefix. Bare specifiers and `@scope/pkg/sub` both work this way.
+    if (maxDeclaredSlashes === 0) {
+      return undefined;
+    }
     let i = source.lastIndexOf("/");
-    while (i > 0) {
+    let remaining = maxDeclaredSlashes;
+    while (i > 0 && remaining > 0) {
       const head = source.slice(0, i);
       const hit = declaredKeyToBundleName.get(head);
       if (hit !== undefined) {
         return hit;
       }
       i = source.lastIndexOf("/", i - 1);
+      remaining -= 1;
     }
     return undefined;
   };
@@ -223,7 +255,16 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     load: {
       filter: { id: loadFilter },
       handler(id) {
-        return proxyCodeById.get(id) ?? null;
+        const entry = proxyById.get(id);
+        if (!entry) {
+          return null;
+        }
+        let code = entry.code;
+        if (code === undefined) {
+          code = generateProxyCode(entry.quotedFile, entry.sub);
+          entry.code = code;
+        }
+        return code;
       },
     },
 

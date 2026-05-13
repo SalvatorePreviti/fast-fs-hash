@@ -1,3 +1,5 @@
+import { RUNTIME_REQUIRE_RE } from "./path-utils.ts";
+
 /**
  * Define map for rolldown's AST-aware `transform.define`. Rewrites
  * `__dirname` / `__filename` / `import.meta.*` to property accesses on
@@ -47,8 +49,9 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
   const needsEsmRequireShadow = !isCjs && hasRequireToken;
   // CJS files: rolldown's CJS-to-ESM emits `__require(...)` for static
   // bundled calls, but `require.resolve` / `require.cache` survive and
-  // need our per-file anchor.
-  const needsRuntimeRequire = hasRequireToken && (code.includes("require.resolve") || code.includes("require.cache"));
+  // need our per-file anchor. One regex test beats two `includes` scans
+  // on hot files.
+  const needsRuntimeRequire = hasRequireToken && RUNTIME_REQUIRE_RE.test(code);
 
   const pathLit = JSON.stringify(filePath);
   let banner = "var __precook_meta=__precook_defineMeta(";

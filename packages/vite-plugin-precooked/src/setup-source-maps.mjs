@@ -24,7 +24,8 @@
  * frame whose file has a Node-known source map. Useful for third-
  * party packages that ship sibling `.map` files.
  */
-import { findSourceMap } from "node:module";
+import { readFileSync } from "node:fs";
+import { SourceMap } from "node:module";
 import { fileURLToPath } from "node:url";
 
 // Resolved at module load. The plugin's `config()` hook returns
@@ -39,9 +40,33 @@ const REMAP_ALL = typeof __PRECOOKED_REMAP_ALL__ !== "undefined" && __PRECOOKED_
 // Hoist function references to local consts. Saves a property lookup
 // on the global object per call. `_previousPrepare` is vite's
 // vitest-worker interceptor (always installed in v1's vitest 4 target).
-const _findSourceMap = findSourceMap;
 const _fileURLToPath = fileURLToPath;
 const _previousPrepare = Error.prepareStackTrace;
+
+// Per-worker cache of parsed source maps keyed by precook.mjs file path.
+// `null` = sibling `.map` missing or unparseable (negative cache).
+// Lazy by design: we DON'T call `process.setSourceMapsEnabled(true)` —
+// that flag makes Node read+parse every module's sourcemap at compile
+// time, which dominates worker startup for big bundles (jsdom is 6MB
+// source + 15MB map). Reading on first error means the cost is paid
+// only when something actually throws.
+const _sourceMapCache = new Map();
+
+function loadSourceMap(file) {
+  let entry = _sourceMapCache.get(file);
+  if (entry !== undefined) {
+    return entry;
+  }
+  entry = null;
+  try {
+    const payload = JSON.parse(readFileSync(file + ".map", "utf8"));
+    entry = new SourceMap(payload);
+  } catch {
+    // Map file missing / unreadable / invalid JSON — fall through to null.
+  }
+  _sourceMapCache.set(file, entry);
+  return entry;
+}
 
 /**
  * Pure-delegator method names — implementation is `return this.cs[name]()`
@@ -152,7 +177,7 @@ SmCache.prototype.get = function (file) {
       return hit;
     }
   }
-  const sm = _findSourceMap(toPath(file)) ?? null;
+  const sm = loadSourceMap(toPath(file));
   if (this.f0 === undefined) {
     this.f0 = file;
     this.sm0 = sm;
@@ -251,10 +276,12 @@ const targetedPrepare = (err, callSites) => {
 const _INSTALL_KEY = Symbol.for("vite-plugin-precooked.setup-source-maps");
 if (!globalThis[_INSTALL_KEY]) {
   globalThis[_INSTALL_KEY] = true;
-  // Vitest's regular worker path doesn't toggle Node's source-map
-  // support; vite installs its own `Error.prepareStackTrace` interceptor
-  // instead. We need Node's machinery active so `findSourceMap()`
-  // returns real entries for our externalized `.precook.mjs` files.
-  process.setSourceMapsEnabled?.(true);
+  // NOTE: deliberately NOT calling `process.setSourceMapsEnabled(true)`.
+  // That flag makes Node read+parse every module's sibling `.map` at
+  // compile time, which dominates worker startup for big bundles (jsdom
+  // is 6MB source / 15MB map — ~50ms per worker × N workers). We read
+  // our own sibling `.map` files lazily on first error via `loadSourceMap`
+  // — same correctness for `.precook.mjs` frames, zero cost when no
+  // errors are thrown.
   Error.prepareStackTrace = REMAP_ALL ? remapAllPrepare : targetedPrepare;
 }

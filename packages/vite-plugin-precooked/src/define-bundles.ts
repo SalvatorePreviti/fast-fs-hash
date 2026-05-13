@@ -175,8 +175,15 @@ export function definePrecookedBundles(
     return result.error ? undefined : result.path;
   };
 
+  // Hoist handle-level options into locals — `buildOnce` reads these
+  // per-build, and `resolveWithCache`/`buildBundle` ultimately use them
+  // as static handle defaults. One read at handle construction beats N
+  // reads through the options object across N builds.
   const onBuiltCb = options.onBundleBuilt;
   const onErrorCb = options.onBundleError;
+  const globalRolldown = options.rolldown;
+  const globalTransitivePackages = options.transitivePackages;
+  const globalSourceMaps = options.sourceMaps;
 
   /**
    * Build a bundle once. `fromWatch=true` means the trigger was a watch
@@ -184,24 +191,25 @@ export function definePrecookedBundles(
    */
   const buildOnce = async (cfg: PrecookedBundleConfig, fromWatch: boolean): Promise<BuiltBundle> => {
     const startedAt = performance.now();
+    const cfgName = cfg.name;
     // Per-build reader — memo dies with the build, so post-edit
     // rebuilds see fresh package.json content.
     const readNearestPackageJson = createPackageJsonReader();
-    logger?.debug?.("build start", { name: cfg.name, fromWatch });
+    logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
         expandSubpaths(cfg, resolveSubpath, readNearestPackageJson),
-        getExtraInputFiles(cfg.name),
+        getExtraInputFiles(cfgName),
         getProjectMarkers(),
         getContextDigest(),
       ]);
-      const sourceMapsOpt = cfg.sourceMaps ?? options.sourceMaps;
+      const sourceMapsOpt = cfg.sourceMaps ?? globalSourceMaps;
       const emitSourceMap = sourceMapsOpt !== false && sourceMapsOpt !== "none";
       const built = await resolveWithCache(expanded, {
         cacheDir,
         skipCacheCheck: expanded.cache === false,
-        globalConfigure: options.rolldown,
-        handleTransitivePackages: options.transitivePackages,
+        globalConfigure: globalRolldown,
+        handleTransitivePackages: globalTransitivePackages,
         emitSourceMap,
         extraInputs,
         projectMarkers,
@@ -210,26 +218,26 @@ export function definePrecookedBundles(
       });
       const durationMs = performance.now() - startedAt;
       logger?.info?.("build complete", {
-        name: cfg.name,
+        name: cfgName,
         durationMs: Math.round(durationMs),
         fromCache: built.fromCache,
         fromWatch,
       });
       if (onBuiltCb) {
         invokeUserCallback("onBundleBuilt", () =>
-          onBuiltCb(built, { name: cfg.name, durationMs, fromCache: built.fromCache, fromWatch })
+          onBuiltCb(built, { name: cfgName, durationMs, fromCache: built.fromCache, fromWatch })
         );
       }
       return built;
     } catch (err) {
       const durationMs = performance.now() - startedAt;
       logger?.error?.("build failed", err, {
-        name: cfg.name,
+        name: cfgName,
         durationMs: Math.round(durationMs),
         fromWatch,
       });
       if (onErrorCb) {
-        invokeUserCallback("onBundleError", () => onErrorCb(err, { name: cfg.name, durationMs, fromWatch }));
+        invokeUserCallback("onBundleError", () => onErrorCb(err, { name: cfgName, durationMs, fromWatch }));
       }
       throw err;
     }

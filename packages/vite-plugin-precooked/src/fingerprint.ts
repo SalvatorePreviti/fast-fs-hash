@@ -53,17 +53,18 @@ export interface ContextDigestInput {
 
 /** Build the handle-level fingerprint prefix. Computed once per handle. */
 export function computeContextDigest(input: ContextDigestInput): string {
+  const { globalConfigure, globalExtraFingerprint, handleTransitivePackages, projectMarkers } = input;
   let s = process.env.NODE_ENV ?? "";
   s += "\0";
-  if (input.globalConfigure) {
-    s += input.globalConfigure.toString();
+  if (globalConfigure) {
+    s += globalConfigure.toString();
   }
   s += "\0";
-  s = appendExtra(s, input.globalExtraFingerprint);
+  s = appendExtra(s, globalExtraFingerprint);
   s += "\0";
-  s = appendTransitive(s, input.handleTransitivePackages);
+  s = appendTransitive(s, handleTransitivePackages);
   s += "\0";
-  s += input.projectMarkers.digest;
+  s += projectMarkers.digest;
   return s;
 }
 
@@ -88,11 +89,21 @@ export async function computeBundleFingerprint(
   input: BundleFingerprintInput
 ): Promise<Uint8Array> {
   const { digestString, toRelativePath } = await loadFastFsHash();
+  // Hoist every field this function reads — saves redundant getter
+  // dispatch through the V8 hidden-class chain and lets local vars sit
+  // in registers across the long string-concat run.
   const root = input.projectMarkers.projectRoot;
+  const entries = config.entries;
+  const extras = input.extraInputs;
+  const subOpt = config.subpaths;
+  const preservePaths = config.preservePaths;
+  const rolldown = config.rolldown;
+  const transitivePackages = config.transitivePackages;
+  const extraFingerprint = config.extraFingerprint;
+  const emitSourceMap = input.emitSourceMap;
 
   let s = input.contextDigest;
   s += "\0";
-  const entries = config.entries;
   const entryKeys = Object.keys(entries).sort();
   for (let i = 0, len = entryKeys.length; i < len; ++i) {
     if (i > 0) {
@@ -105,7 +116,6 @@ export async function computeBundleFingerprint(
     s += toRelativePath(root, abs) ?? abs;
   }
   s += "\0";
-  const extras = input.extraInputs;
   const xLen = extras.length;
   if (xLen > 0) {
     const rels = new Array<string>(xLen);
@@ -122,7 +132,6 @@ export async function computeBundleFingerprint(
     }
   }
   s += "\0";
-  const subOpt = config.subpaths;
   // Shape-tagged: `"f"`/`"t"` collapse boolean-or-undefined; `"a<len>:"`
   // tags the array form so `["f"]` doesn't alias `false`.
   if (subOpt === undefined || subOpt === false) {
@@ -130,8 +139,9 @@ export async function computeBundleFingerprint(
   } else if (subOpt === true) {
     s += "t";
   } else {
-    s += "a" + subOpt.length + ":";
-    for (let i = 0, len = subOpt.length; i < len; ++i) {
+    const subLen = subOpt.length;
+    s += "a" + subLen + ":";
+    for (let i = 0; i < subLen; ++i) {
       if (i > 0) {
         s += "\0";
       }
@@ -139,17 +149,17 @@ export async function computeBundleFingerprint(
     }
   }
   s += "\0";
-  s += config.preservePaths === false ? "0" : "1";
+  s += preservePaths === false ? "0" : "1";
   s += "\0";
-  if (config.rolldown) {
-    s += config.rolldown.toString();
+  if (rolldown) {
+    s += rolldown.toString();
   }
   s += "\0";
-  s = appendTransitive(s, config.transitivePackages);
+  s = appendTransitive(s, transitivePackages);
   s += "\0";
-  s = appendExtra(s, config.extraFingerprint);
+  s = appendExtra(s, extraFingerprint);
   s += "\0";
-  s += input.emitSourceMap ? "1" : "0";
+  s += emitSourceMap ? "1" : "0";
 
   return digestString(s);
 }

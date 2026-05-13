@@ -12,7 +12,7 @@ const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");
 // Dedicated cache dir so this bench's cache state is isolated from
 // production runs and from the other benches.
-const cacheDir = path.join(repoRoot, "node_modules", ".vite", "precooked-bench-cached");
+const cacheDir = path.join(repoRoot, "node_modules", ".precooked-bench-cached");
 
 const handle = definePrecookedBundles(
   [

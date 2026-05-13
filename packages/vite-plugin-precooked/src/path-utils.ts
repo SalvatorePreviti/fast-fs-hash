@@ -11,6 +11,9 @@ export const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
  */
 export const INTRINSICS_CODE_RE = /require|import\.meta|__dirname|__filename/;
 
+/** Sub-filter for files where `require.resolve` / `require.cache` is reachable. */
+export const RUNTIME_REQUIRE_RE = /require\.(?:resolve|cache)/;
+
 const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
 
 /**
