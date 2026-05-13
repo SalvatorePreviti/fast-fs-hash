@@ -1,13 +1,3 @@
-/**
- * Public entry point for vite-plugin-precooked.
- *
- * - Runtime exports: {@link precooked} (the vite plugin),
- *   {@link definePrecookedBundles} (the workspace-level handle factory).
- * - Type exports come from `./define-bundles-types.ts` and
- *   `./precooked-plugin-types.ts`. Internal files import types
- *   from those files directly so they don't pull in this barrel.
- */
-
 export { definePrecookedBundles } from "./define-bundles.ts";
 export type {
   BuiltBundle,

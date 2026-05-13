@@ -1,13 +1,10 @@
 {
-  "extends": "../tsconfig.json",
+  "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "declaration": false,
-    "declarationMap": false,
-    "sourceMap": false,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "types": ["vitest/globals"]
   },
   "include": ["**/*.ts", "**/*.d.ts"],
-  "exclude": ["node_modules"]
+  "exclude": ["node_modules", "tmp"]
 }

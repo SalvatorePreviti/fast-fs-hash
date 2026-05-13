@@ -44,15 +44,14 @@ describe("vite-plugin-precooked: source map", () => {
     expect(matchesEntry).toBe(true);
   });
 
-  test("merged map drops `sourcesContent` to keep the IPC payload small", async () => {
-    // Vitest base64-inlines the load-hook map into the code that
-    // travels through the parent→worker IPC pipe to every isolated
-    // worker. For a jsdom-class bundle, sourcesContent is ~70% of the
-    // map's bytes — stripping it cuts roughly that fraction off the
-    // per-worker payload. Position remap (file:line:col in stack
-    // frames) only needs `mappings`, not `sourcesContent`. The cost
-    // is that error code-frame snippets won't be inlined; the
-    // original source files remain on disk in `node_modules`.
+  test("merged map embeds `sourcesContent` so vite's loader doesn't disk-resolve sources", async () => {
+    // Vite's `injectSourcesContent` (in vite-node + the dev server) tries
+    // to fill in `sourcesContent` from disk when it's missing — but its
+    // package-root check refuses to read files outside the
+    // `node_modules/.precooked/` parent of our `.precook.mjs`. That floods
+    // stderr with "points to a source file outside its package" /
+    // "points to missing source files" warnings on every test run. Embedding
+    // `sourcesContent` short-circuits that path entirely.
     await using handle = definePrecookedBundles([
       {
         name: "sm-content",
@@ -63,9 +62,8 @@ describe("vite-plugin-precooked: source map", () => {
     const built = await handle.resolve("sm-content");
     const map = readMap(built);
 
-    expect(map.sourcesContent).toBeUndefined();
-    // Sanity: mappings is the field that drives the position remap;
-    // it's still present and non-empty.
+    expect(Array.isArray(map.sourcesContent)).toBe(true);
+    expect((map.sourcesContent as readonly (string | null)[]).length).toBeGreaterThan(0);
     expect(typeof map.mappings).toBe("string");
     expect((map.mappings as string).length).toBeGreaterThan(0);
   });

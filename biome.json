@@ -17,7 +17,7 @@
       "complexity": {
         "noExcessiveCognitiveComplexity": {
           "level": "warn",
-          "options": { "maxAllowedComplexity": 25 }
+          "options": { "maxAllowedComplexity": 30 }
         }
       },
       "correctness": {

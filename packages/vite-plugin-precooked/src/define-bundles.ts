@@ -1,17 +1,8 @@
-/**
- * Bundle handle: build lifecycle, watcher state machine, subscriptions.
- *
- * The handle owns one rolldown build per bundle, deduped by name across
- * any number of vite plugin instances that reference it. It also owns
- * the parcel-watcher subscriptions for watch-enabled bundles (started
- * lazily on first subscriber, torn down with a small linger after the
- * last subscriber leaves so brief vite handoffs don't churn the watcher).
- */
-
 import { readdir, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import type ParcelWatcherNs from "@parcel/watcher";
 import { findProjectRootSync } from "fast-fs-hash";
+import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import { FP_HEX_LENGTH, PRECOOK_INFIX, resolveWithCache } from "./cache.ts";
 import type {
@@ -21,29 +12,24 @@ import type {
   PrecookedBundleConfig,
   PrecookedBundleListener,
   PrecookedBundlesHandle,
+  PrecookedLogger,
 } from "./define-bundles-types.ts";
 import { computeContextDigest } from "./fingerprint.ts";
 import { loadFastFsHash, loadParcelWatcher, loadResolverFactory, loadRolldown } from "./lazy-loaders.ts";
-import { defaultLoggerEnabled, hasLoggerLevel, PrecookedDefaultLogger } from "./logger.ts";
+import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { escapeRegex, isUnderNodeModules, safeRealpath } from "./path-utils.ts";
-import type { FilesSupplier, ProjectMarkers } from "./project-markers.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
 
-// Defaults — overridable via DefinePrecookedBundlesOptions.
-//
-// Debounce file change → rebuild so a flurry of editor-save events
-// (atomic-write-then-rename, multi-file refactors) coalesces into one.
+/** Coalesces flurries of save events (atomic-write-rename, multi-file refactors). */
 const DEFAULT_REBUILD_DEBOUNCE_MS = 30;
-// When the last subscriber leaves, keep the watcher alive briefly so
-// vite config reloads / workspace re-attaches don't churn it.
+/** Keep the watcher alive briefly so vite config reloads don't churn it. */
 const DEFAULT_WATCHER_LINGER_MS = 200;
 
 /**
- * Decide whether a bundle's watcher should run. Explicit `cfg.watch`
- * wins; otherwise default to `true` only if some entry lives outside
- * `node_modules` (vendor packages don't change mid-session — saving
- * the per-watch-event cost).
+ * Default `watch` to true only if some entry lives outside `node_modules`
+ * (vendor packages don't change mid-session). Raw-path check first;
+ * realpath only when needed.
  */
 function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
   if (cfg.watch !== undefined) {
@@ -52,7 +38,11 @@ function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
   const entries = cfg.entries;
   const keys = Object.keys(entries);
   for (let i = 0, len = keys.length; i < len; ++i) {
-    if (!isUnderNodeModules(safeRealpath(entries[keys[i] as string] as string))) {
+    const raw = entries[keys[i] as string] as string;
+    if (isUnderNodeModules(raw)) {
+      continue;
+    }
+    if (!isUnderNodeModules(safeRealpath(raw))) {
       return true;
     }
   }
@@ -60,12 +50,9 @@ function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
 }
 
 /**
- * Declare a stable set of precooked bundles. Returns a handle that can
- * be passed to one or more {@link precooked} plugin instances.
- *
- * Pure synchronous validation only — does not read package.json, does
- * not run the resolver, does not start any builds. All async work
- * happens lazily inside the handle's `resolve(name)`.
+ * Declare a set of precooked bundles. Returns a handle passable to one
+ * or more {@link precooked} plugin instances. Validation only — no I/O,
+ * no builds; everything async runs inside the handle.
  */
 export function definePrecookedBundles(
   bundles: readonly PrecookedBundleConfig[],
@@ -109,29 +96,24 @@ export function definePrecookedBundles(
   const byName = new Map<string, PrecookedBundleConfig>();
   const declaredKeys: string[] = [];
   const names: string[] = new Array(bundles.length);
+  // Materialize effective configs: per-bundle `prebuild` wins, else
+  // handle-level `options.prebuild`. Other fields untouched.
+  const effectiveBundles: PrecookedBundleConfig[] = new Array(bundles.length);
   for (let i = 0, len = bundles.length; i < len; ++i) {
     const b = bundles[i] as PrecookedBundleConfig;
-    byName.set(b.name, b);
-    names[i] = b.name;
-    const keys = Object.keys(b.entries);
+    const effective =
+      b.prebuild !== undefined || options.prebuild === undefined ? b : { ...b, prebuild: options.prebuild };
+    effectiveBundles[i] = effective;
+    byName.set(effective.name, effective);
+    names[i] = effective.name;
+    const keys = Object.keys(effective.entries);
     for (let j = 0, kLen = keys.length; j < kLen; ++j) {
       declaredKeys.push(keys[j] as string);
     }
   }
-  // Resolve the project root ONCE at handle construction. All four
-  // cwd-like call sites (cacheDir default, project-markers walk,
-  // extraInputFiles supplier, invalidate({filePath}) resolution) flow
-  // through this anchor — `process.cwd()` is the wrong default for
-  // monorepos, IDE-launched tests, or any flow that doesn't run
-  // `vitest`/`vite` from the project root.
-  //
-  // If the user didn't pass `projectRoot`, walk up from cwd via
-  // fast-fs-hash to find the nearest `.git` ancestor, falling back to
-  // the directory of the nearest `package.json`. The walk caps depth
-  // (128) and bails at $HOME, so this is bounded and cheap (~5ms on
-  // a warm filesystem). Synchronous on purpose: we need this before
-  // anything else, and async would force `definePrecookedBundles` to
-  // become a Promise.
+  // Anchor for cacheDir, project-markers walk, extraInputFiles, and
+  // invalidate({filePath}) resolution. cwd is the wrong default for
+  // monorepos or IDE-launched runs.
   const projectRoot =
     options.projectRoot !== undefined
       ? resolvePath(options.projectRoot)
@@ -141,98 +123,42 @@ export function definePrecookedBundles(
           return found.gitRoot ?? (found.rootPackageJson ? dirname(found.rootPackageJson) : cwd);
         })();
 
-  // Cache lives at `<projectRoot>/node_modules/.precooked/` — NOT under
-  // `.vite/` because vitest 2.x's vite-node would false-match the path
-  // against its built-in deps-cache handler that rewrites our bundle
-  // ids by joining them under the project root.
+  // NOT under `.vite/` — vitest 2.x's vite-node rewrites ids whose path
+  // includes its deps cache dir, mangling our bundle locations.
   const cacheDir = options.cacheDir ?? join(projectRoot, "node_modules/.precooked");
 
-  // Project markers (root package.json + tsconfig + extraConfigFiles)
-  // are identical across every bundle in the handle — memoize at handle
-  // scope: one filesystem walk, one FileHashCache, one digest.
-  // On rejection, drop the memo so the next caller retries — otherwise
-  // a transient FS hiccup poisons the handle for its lifetime.
-  let projectMarkersPromise: Promise<ProjectMarkers> | undefined;
-  const getProjectMarkers = (): Promise<ProjectMarkers> => {
-    if (!projectMarkersPromise) {
-      const p = resolveProjectMarkers(projectRoot, cacheDir, options.extraConfigFiles);
-      p.catch(() => {
-        if (projectMarkersPromise === p) {
-          projectMarkersPromise = undefined;
-        }
-      });
-      projectMarkersPromise = p;
-    }
-    return projectMarkersPromise;
-  };
+  const getProjectMarkers = memoizePromise(() =>
+    resolveProjectMarkers(projectRoot, cacheDir, options.extraConfigFiles)
+  );
 
-  // Precompute the handle-level fingerprint prefix once; per-bundle
-  // fingerprint then only hashes its own per-bundle fields plus this.
-  let contextDigestPromise: Promise<string> | undefined;
-  const getContextDigest = (): Promise<string> => {
-    if (!contextDigestPromise) {
-      const p = getProjectMarkers().then((projectMarkers) =>
-        computeContextDigest({
-          globalConfigure: options.rolldown,
-          globalExtraFingerprint: options.extraFingerprint,
-          handleTransitivePackages: options.transitivePackages,
-          projectMarkers,
-        })
-      );
-      p.catch(() => {
-        if (contextDigestPromise === p) {
-          contextDigestPromise = undefined;
-        }
-      });
-      contextDigestPromise = p;
-    }
-    return contextDigestPromise;
-  };
+  const getContextDigest = memoizePromise(async () =>
+    computeContextDigest({
+      globalConfigure: options.rolldown,
+      globalExtraFingerprint: options.extraFingerprint,
+      handleTransitivePackages: options.transitivePackages,
+      projectMarkers: await getProjectMarkers(),
+    })
+  );
 
-  // Per-bundle memo for the user's extraInputFiles supplier.
-  const extraInputsByName = new Map<string, Promise<readonly string[]>>();
-  const getExtraInputFiles = (name: string, supplier: FilesSupplier | undefined): Promise<readonly string[]> => {
-    let cached = extraInputsByName.get(name);
-    if (!cached) {
-      cached = resolveFilesSupplier(supplier, projectRoot);
-      cached.catch(() => {
-        if (extraInputsByName.get(name) === cached) {
-          extraInputsByName.delete(name);
-        }
-      });
-      extraInputsByName.set(name, cached);
-    }
-    return cached;
-  };
+  const getExtraInputFiles = memoizePromiseByKey<readonly string[]>((name) =>
+    resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot)
+  );
   let disposed = false;
 
-  // Resolved logger: user-provided wins; otherwise, install the default
-  // console.error-based debug logger if `PRECOOKED_DEBUG=1`. When
-  // neither applies, `logger` stays undefined and the call sites
-  // short-circuit on `hasLoggerLevel`.
-  const logger = options.logger ?? (defaultLoggerEnabled() ? new PrecookedDefaultLogger() : undefined);
-  const hasDebug = hasLoggerLevel(logger, "debug");
-  const hasInfo = hasLoggerLevel(logger, "info");
-  const hasError = hasLoggerLevel(logger, "error");
+  const logger: PrecookedLogger | undefined =
+    options.logger ?? (defaultLoggerEnabled() ? new PrecookedDefaultLogger() : undefined);
 
   /** Invoke a user callback, swallow throws (and route them to logger.error). */
   const invokeUserCallback = (label: string, fn: () => void): void => {
     try {
       fn();
     } catch (err) {
-      if (hasError) {
-        logger?.error?.(`user ${label} callback threw`, err);
-      }
+      logger?.error?.(`user ${label} callback threw`, err);
     }
   };
 
-  // Pre-warm native addons in the background. `definePrecookedBundles`
-  // is typically called at vite-config load time; the first
-  // `resolve()` lands microseconds later. Kicking the imports off now
-  // (no await) hides the ~23 ms rolldown + ~5 ms fast-fs-hash native
-  // addon load behind config evaluation. Pre-warming the
-  // ResolverFactory only happens if some bundle actually uses subpaths
-  // — most bundles don't.
+  // Pre-warm native addons in the background — hides the ~23ms rolldown
+  // + ~5ms fast-fs-hash load behind vite config evaluation.
   void loadRolldown().catch(() => undefined);
   void loadFastFsHash().catch(() => undefined);
   for (let i = 0, len = bundles.length; i < len; ++i) {
@@ -242,11 +168,7 @@ export function definePrecookedBundles(
     }
   }
 
-  // Subpath resolver: shared module-level singleton across handles.
-  // See `loadResolverFactory` in lazy-loaders.ts for the rationale
-  // (createRequire is CJS-default and misses the `import` condition;
-  // rolldown's ResolverFactory honors it, and one resolver across all
-  // handles in the process means a shared resolution cache).
+  // Singleton subpath resolver; see loadResolverFactory for rationale.
   const resolveSubpath = async (importerDir: string, specifier: string): Promise<string | undefined> => {
     const resolver = await loadResolverFactory();
     const result = await resolver.async(importerDir, specifier);
@@ -257,41 +179,24 @@ export function definePrecookedBundles(
   const onErrorCb = options.onBundleError;
 
   /**
-   * Build a bundle once. `fromWatch=true` means this is a rebuild
-   * triggered by a watch event (vs. the initial resolve, a manual
-   * invalidate, etc.) — surfaced to user callbacks via
-   * `context.fromWatch`.
+   * Build a bundle once. `fromWatch=true` means the trigger was a watch
+   * event (vs. initial resolve / manual invalidate).
    */
   const buildOnce = async (cfg: PrecookedBundleConfig, fromWatch: boolean): Promise<BuiltBundle> => {
     const startedAt = performance.now();
-    // One package.json reader per build: its memo dies with the
-    // build, so a watch-mode rebuild after a `package.json` edit sees
-    // fresh content. Shared across expandSubpaths + the merge plugin.
+    // Per-build reader — memo dies with the build, so post-edit
+    // rebuilds see fresh package.json content.
     const readNearestPackageJson = createPackageJsonReader();
-    // expandSubpaths, extraInputs, projectMarkers, contextDigest are
-    // independent — parallelize the four pre-build awaits. expanded
-    // doesn't change cfg.extraInputFiles (subpath enumeration only
-    // grows the entries map), so we read it from cfg directly.
-    if (hasDebug) {
-      logger?.debug?.("build start", { name: cfg.name, fromWatch });
-    }
+    logger?.debug?.("build start", { name: cfg.name, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
         expandSubpaths(cfg, resolveSubpath, readNearestPackageJson),
-        getExtraInputFiles(cfg.name, cfg.extraInputFiles),
+        getExtraInputFiles(cfg.name),
         getProjectMarkers(),
         getContextDigest(),
       ]);
-      // Per-bundle wins; otherwise handle-level; otherwise default
-      // `"internal"`. Only the false/"none" distinction propagates to
-      // rolldown — the remap-mode is plugin-side.
       const sourceMapsOpt = cfg.sourceMaps ?? options.sourceMaps;
       const emitSourceMap = sourceMapsOpt !== false && sourceMapsOpt !== "none";
-      // `resolveWithCache` folds `extraInputs` + `projectMarkers.files`
-      // into `built.inputFiles` for us via `buildBundle`'s watchExtras,
-      // so we don't need a post-hoc Set merge here. The returned
-      // BuiltBundle's `fromCache` flag tells us which branch fired
-      // (cache hit vs fresh rolldown build).
       const built = await resolveWithCache(expanded, {
         cacheDir,
         skipCacheCheck: expanded.cache === false,
@@ -304,14 +209,12 @@ export function definePrecookedBundles(
         readNearestPackageJson,
       });
       const durationMs = performance.now() - startedAt;
-      if (hasInfo) {
-        logger?.info?.("build complete", {
-          name: cfg.name,
-          durationMs: Math.round(durationMs),
-          fromCache: built.fromCache,
-          fromWatch,
-        });
-      }
+      logger?.info?.("build complete", {
+        name: cfg.name,
+        durationMs: Math.round(durationMs),
+        fromCache: built.fromCache,
+        fromWatch,
+      });
       if (onBuiltCb) {
         invokeUserCallback("onBundleBuilt", () =>
           onBuiltCb(built, { name: cfg.name, durationMs, fromCache: built.fromCache, fromWatch })
@@ -320,13 +223,11 @@ export function definePrecookedBundles(
       return built;
     } catch (err) {
       const durationMs = performance.now() - startedAt;
-      if (hasError) {
-        logger?.error?.("build failed", err, {
-          name: cfg.name,
-          durationMs: Math.round(durationMs),
-          fromWatch,
-        });
-      }
+      logger?.error?.("build failed", err, {
+        name: cfg.name,
+        durationMs: Math.round(durationMs),
+        fromWatch,
+      });
       if (onErrorCb) {
         invokeUserCallback("onBundleError", () => onErrorCb(err, { name: cfg.name, durationMs, fromWatch }));
       }
@@ -334,18 +235,25 @@ export function definePrecookedBundles(
     }
   };
 
-  const unknownBundleError = (name: string): Error =>
-    new Error(`precooked: unknown bundle "${name}" in handle. Known bundles: ${names.join(", ")}`);
+  /**
+   * Look up a bundle config by name; throw with a useful message if
+   * unknown. Centralizes the "did the user typo a bundle name?" check
+   * so every site that takes a name argument throws the same shape.
+   */
+  const requireBundle = (name: string): PrecookedBundleConfig => {
+    const cfg = byName.get(name);
+    if (!cfg) {
+      throw new Error(`precooked: unknown bundle "${name}" in handle. Known bundles: ${names.join(", ")}`);
+    }
+    return cfg;
+  };
 
   const ensureState = (name: string): BundleState => {
     const existing = states.get(name);
     if (existing) {
       return existing;
     }
-    const cfg = byName.get(name);
-    if (!cfg) {
-      throw unknownBundleError(name);
-    }
+    const cfg = requireBundle(name);
     const initial = buildOnce(cfg, /* fromWatch */ false);
     const st: BundleState = {
       cfg,
@@ -364,11 +272,9 @@ export function definePrecookedBundles(
         }
       })
       .catch(() => {
-        // Drop the failed state so the next `ensureState()` rebuilds
-        // — otherwise a transient error (e.g. mid-edit syntax error)
-        // would poison the cache forever, with every test file across
-        // the run seeing the same rejection. Errors still surface to
-        // whoever awaited `current` for this attempt.
+        // Drop failed state so the next call retries — a transient
+        // mid-edit syntax error otherwise poisons the cache for the
+        // run. The errored promise still surfaces to its awaiter.
         if (states.get(name) === st) {
           states.delete(name);
         }
@@ -376,13 +282,15 @@ export function definePrecookedBundles(
     return st;
   };
 
-  /** Walk up `inputFiles` to find common-root directories to subscribe to. */
+  const unsubscribeAll = (subs: readonly ParcelWatcherNs.AsyncSubscription[]): Promise<unknown> =>
+    Promise.all(subs.map((s) => s.unsubscribe().catch(() => undefined)));
+
   const watchRootsFor = async (inputFiles: ReadonlySet<string>): Promise<string[]> => {
     if (inputFiles.size === 0) {
       return [];
     }
     const { findCommonRootPath } = await loadFastFsHash();
-    const root = findCommonRootPath([...inputFiles]);
+    const root = findCommonRootPath(inputFiles);
     return root ? [root] : [];
   };
 
@@ -406,13 +314,10 @@ export function definePrecookedBundles(
       if (err || disposed) {
         return;
       }
-      // Read the LATEST `inputFiles` each time — `st.latest` is replaced
-      // on every successful rebuild. Capturing the first build's set by
-      // closure here would miss legitimate change events for files that
-      // entered the dep graph in a later rebuild (and trigger spurious
-      // rebuilds for files that have left it). Fall back to the original
-      // build's set if `latest` hasn't been written yet (race between
-      // the dispatched build promise and its `.then` handler).
+      // Read the LATEST inputFiles each time — closure-capturing the
+      // first build's set would miss files added by later rebuilds. Fall
+      // back to the original build's set during the brief window before
+      // the .then below writes `st.latest`.
       const inputFiles = st.latest?.inputFiles ?? built.inputFiles;
       let touched = false;
       for (const ev of events) {
@@ -424,8 +329,6 @@ export function definePrecookedBundles(
       if (!touched) {
         return;
       }
-      // Debounced rebuild: drop the cached promise, kick a fresh build,
-      // notify listeners with the result.
       if (st.rebuildTimer) {
         clearTimeout(st.rebuildTimer);
       }
@@ -449,11 +352,10 @@ export function definePrecookedBundles(
                 /* listener errors must not break the watcher */
               }
             }
-            // The new bundle's inputFiles set may differ. Re-subscribe
-            // if so (parcel/watcher doesn't support adding files to an
-            // existing subscription).
-            const nextRoots = (await watchRootsFor(nextBuilt.inputFiles)).join("|");
-            if (nextRoots !== roots.join("|")) {
+            // Re-subscribe if the watch root set shifted (parcel/watcher
+            // can't add files to an existing subscription).
+            const nextRoots = await watchRootsFor(nextBuilt.inputFiles);
+            if (nextRoots.length !== roots.length || nextRoots[0] !== roots[0]) {
               void resubscribe(st, name);
             }
           })
@@ -466,18 +368,16 @@ export function definePrecookedBundles(
     try {
       const watcher = await loadParcelWatcher();
       if (disposed || st.subscriptions.length > 0 || st.listeners.size === 0) {
-        // Race: state changed while we were dynamic-importing. Bail out.
         return;
       }
       const subs = await Promise.all(roots.map((root) => watcher.subscribe(root, onEvents)));
       if (disposed || st.listeners.size === 0) {
-        // Race: disposed or unsubscribed while subscribing.
-        await Promise.all(subs.map((s) => s.unsubscribe().catch(() => undefined)));
+        await unsubscribeAll(subs);
         return;
       }
       st.subscriptions.push(...subs);
     } catch {
-      // Watcher failed to start; bundle stays usable, just no live updates.
+      // Watcher failed to start; bundle stays usable without live updates.
     }
   };
 
@@ -488,7 +388,7 @@ export function definePrecookedBundles(
     }
     const subs = st.subscriptions;
     st.subscriptions = [];
-    await Promise.all(subs.map((s) => s.unsubscribe().catch(() => undefined)));
+    await unsubscribeAll(subs);
   };
 
   const resubscribe = async (st: BundleState, name: string): Promise<void> => {
@@ -499,11 +399,7 @@ export function definePrecookedBundles(
     await startWatching(st, name);
   };
 
-  /**
-   * Drop the in-memory state for a resolved bundle. Shared by every
-   * form of `invalidate()` and by `invalidateDisk()`. Idempotent —
-   * if the bundle has never been resolved, this is a no-op.
-   */
+  /** Drop in-memory state for a bundle. Idempotent. */
   function _invalidateName(name: string): void {
     const st = states.get(name);
     if (!st) {
@@ -519,7 +415,7 @@ export function definePrecookedBundles(
 
   const handle: PrecookedBundlesHandle = {
     id: Symbol("PrecookedBundlesHandle"),
-    bundles,
+    bundles: effectiveBundles,
     projectRoot,
     cacheDir,
     _names: names,
@@ -529,25 +425,18 @@ export function definePrecookedBundles(
       if (disposed) {
         return;
       }
-      // No arg → invalidate every resolved bundle. Snapshot the keys
-      // before iterating because `_invalidateName` mutates the map.
       if (target === undefined) {
+        // Snapshot keys: _invalidateName mutates the map.
         for (const n of [...states.keys()]) {
           _invalidateName(n);
         }
         return;
       }
-      // String → bundle name.
       if (typeof target === "string") {
-        if (!byName.has(target)) {
-          throw unknownBundleError(target);
-        }
+        requireBundle(target);
         _invalidateName(target);
         return;
       }
-      // { filePath } → walk every resolved bundle's inputFiles. Resolve
-      // relative paths against cwd up-front so the comparison is a
-      // simple `Set.has`.
       const filePath = isAbsolute(target.filePath) ? target.filePath : resolvePath(projectRoot, target.filePath);
       for (const [name, st] of states) {
         if (st.latest?.inputFiles.has(filePath)) {
@@ -557,21 +446,17 @@ export function definePrecookedBundles(
     },
 
     async invalidateDisk(name?: string): Promise<number> {
-      if (name !== undefined && !byName.has(name)) {
-        throw unknownBundleError(name);
+      if (name !== undefined) {
+        requireBundle(name);
       }
-      // First drop in-memory state so the next `resolve()` rebuilds
-      // from scratch instead of returning a now-orphaned BuiltBundle
-      // whose `file` we're about to unlink.
+      // Drop in-memory state first so the next resolve() rebuilds
+      // instead of returning a BuiltBundle whose `file` we're unlinking.
       const targets = name === undefined ? names : [name];
       for (const n of targets) {
         _invalidateName(n);
       }
-      // Find every artifact in cacheDir that belongs to the named
-      // bundle(s). The artifact triple is
-      // `<name>.<fp10>.{fsh, precook.mjs, precook.mjs.map}` where fp10
-      // is 10 hex chars. Matching by regex sweeps every stale
-      // fingerprint suffix from previous configs in one pass.
+      // Matches every artifact for the named bundle(s):
+      // `<name>.<fp10>.{fsh, precook.mjs, precook.mjs.map}`.
       let entries: string[];
       try {
         entries = await readdir(cacheDir);
@@ -582,24 +467,21 @@ export function definePrecookedBundles(
       const artifactRe = new RegExp(
         `^(?:${namesAlt})\\.[0-9a-f]{${FP_HEX_LENGTH}}\\.(?:fsh|${PRECOOK_INFIX}\\.mjs(?:\\.map)?)$`
       );
-      const unlinks: Array<Promise<boolean>> = [];
+      let removed = 0;
+      const unlinks: Array<Promise<void>> = [];
       for (let i = 0, len = entries.length; i < len; ++i) {
         const file = entries[i] as string;
         if (artifactRe.test(file)) {
           unlinks.push(
             unlink(join(cacheDir, file))
-              .then(() => true)
-              .catch(() => false)
+              .then(() => {
+                removed += 1;
+              })
+              .catch(() => undefined)
           );
         }
       }
-      const results = await Promise.all(unlinks);
-      let removed = 0;
-      for (let i = 0, len = results.length; i < len; ++i) {
-        if (results[i]) {
-          removed += 1;
-        }
-      }
+      await Promise.all(unlinks);
       return removed;
     },
 
@@ -644,14 +526,12 @@ export function definePrecookedBundles(
         return () => undefined;
       }
       const st = ensureState(name);
-      // A new subscriber within the linger grace period — keep the
-      // existing watcher alive instead of tearing it down.
+      // New subscriber inside the linger window — cancel the teardown.
       if (st.lingerTimer) {
         clearTimeout(st.lingerTimer);
         st.lingerTimer = undefined;
       }
       st.listeners.add(listener);
-      // First subscriber on a watch-enabled bundle starts the watcher.
       if (st.listeners.size === 1 && st.subscriptions.length === 0) {
         void startWatching(st, name);
       }
@@ -659,8 +539,8 @@ export function definePrecookedBundles(
         if (!st.listeners.delete(listener) || st.listeners.size > 0) {
           return;
         }
-        // Defer the actual close: a new subscriber may arrive within
-        // the grace window.
+        // Linger before teardown so a fast re-subscribe (vite reload)
+        // doesn't churn the watcher.
         if (st.lingerTimer) {
           clearTimeout(st.lingerTimer);
         }
@@ -670,7 +550,6 @@ export function definePrecookedBundles(
             void stopWatching(st);
           }
         }, watcherLingerMs);
-        // Don't keep the event loop alive just for the linger timer.
         st.lingerTimer.unref?.();
       };
     },

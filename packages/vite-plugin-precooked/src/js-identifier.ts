@@ -1,14 +1,3 @@
-/**
- * Whether `name` is a JS identifier safe to emit verbatim as the
- * source side of an `export { x as y } from "..."` clause.
- *
- * ESM grammar accepts any IdentifierName (reserved words included) on
- * either side of `as`, but a few older tools / transformers miscompile
- * `export { switch as foo }`. Rejecting reserved words is conservative
- * and forces the JSON-quoted ESM string-name form, which is universally
- * understood.
- */
-
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 const RESERVED_WORDS = new Set<string>([
@@ -63,6 +52,12 @@ const RESERVED_WORDS = new Set<string>([
   "async",
 ]);
 
+/**
+ * True if `name` is a JS identifier safe to emit verbatim in an
+ * `export { x as y } from "..."` clause. Reserved words are rejected
+ * to force the JSON-quoted string form (some older tools miscompile
+ * `export { switch as foo }`).
+ */
 export function isIdentifier(name: string): boolean {
   return IDENTIFIER_RE.test(name) && !RESERVED_WORDS.has(name);
 }

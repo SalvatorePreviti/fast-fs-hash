@@ -50,11 +50,16 @@ describe("vite-plugin-precooked: subpaths map pruning after rebuild", () => {
       },
     ]);
 
-    const plugin = precooked({ bundles: handle });
+    // `prebuild: true` matches the original eager-warmup semantics this
+    // test was written for. The default is lazy; resolveId would still
+    // trigger the build on first call, but the test reads the post-build
+    // state through resolveId hits anyway, so prebuild keeps the original
+    // shape and avoids interleaving build vs lookup awaits.
+    const plugin = precooked({ bundles: handle, prebuild: true });
     await plugin.configResolved?.();
 
-    const beforeDrop = plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/drop");
-    const beforeKeep = plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/keep");
+    const beforeDrop = await plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/drop");
+    const beforeKeep = await plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/keep");
     expect(beforeDrop).toMatch(/^virtual:precook:/);
     expect(beforeKeep).toMatch(/^virtual:precook:/);
 
@@ -73,8 +78,8 @@ describe("vite-plugin-precooked: subpaths map pruning after rebuild", () => {
     handle.invalidate("prune");
     await plugin.configResolved?.();
 
-    const afterDrop = plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/drop");
-    const afterKeep = plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/keep");
+    const afterDrop = await plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/drop");
+    const afterKeep = await plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/keep");
     expect(afterDrop).toBeNull();
     expect(afterKeep).toMatch(/^virtual:precook:/);
   });

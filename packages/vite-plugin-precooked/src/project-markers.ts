@@ -1,21 +1,3 @@
-/**
- * Project-marker discovery + content hashing.
- *
- * The "project markers" are the files whose content reasonably defines
- * the consumer project's bundle environment: the root `package.json`,
- * the nearest and root `tsconfig.json`, plus any user-supplied
- * `extraConfigFiles`. Hashed once at handle scope and folded into
- * every bundle's fingerprint, so a tsconfig edit invalidates every
- * bundle without us having to re-stat the markers per bundle.
- *
- * `projectRoot` is the canonical anchor: `gitRoot` if present, else
- * the directory of the root `package.json`, else the start path. It's
- * used to (a) anchor FileHashCache rootPaths so stored file paths are
- * project-relative — making `.fsh` files portable across project
- * relocations — and (b) make absolute paths in the bundle fingerprint
- * relative for the same reason.
- */
-
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { CACHE_VERSION } from "./cache.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
@@ -88,9 +70,6 @@ export async function resolveProjectMarkers(
     return { projectRoot, files, digest: "" };
   }
 
-  // One FileHashCache for the whole marker set, reused across every
-  // bundle in the handle. The stat-skip fast path makes the second
-  // and later bundles' fingerprint computation effectively free.
   const { findCommonRootPath, FileHashCache, XxHash128Stream, hashToHex, toRelativePath } = await loadFastFsHash();
   const cache = new FileHashCache({
     cachePath: join(cacheDir, "__project_markers__.fsh"),
@@ -115,8 +94,8 @@ export async function resolveProjectMarkers(
         // Cache write failures must not break the fingerprint path.
       }
     }
-    // Project-relative paths join the digest so renaming a marker
-    // (without changing content) still invalidates.
+    // Mix project-relative paths into the digest so renaming a marker
+    // invalidates even when the content is identical.
     let relList = "";
     for (let i = 0, len = files.length; i < len; ++i) {
       if (i > 0) {

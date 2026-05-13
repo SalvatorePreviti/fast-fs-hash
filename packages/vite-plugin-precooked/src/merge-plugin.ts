@@ -1,30 +1,14 @@
-/**
- * Synthetic-merge ESM module + per-specifier proxy.
- *
- * The plugin builds a synthetic merged module ({@link buildMergePlugin})
- * that lifts every entry's exports into renamed slots in one ESM file,
- * so rolldown can bundle the multi-entry build into a single chunk.
- * For each user-facing specifier, the plugin emits a tiny proxy module
- * ({@link generateProxyCode}) that re-exports the matching slots from
- * the on-disk bundle file under the original user-facing names. Slot
- * rename lets multi-entry bundles coexist without name collisions
- * (two entries can both export `default`); ESM live bindings travel
- * through the proxy unchanged.
- */
 import { isIdentifier } from "./js-identifier.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
-import { escapeRegex, isCjsSource, isJsonExtension } from "./path-utils.ts";
+import { escapeRegex, isCjsOrJsonSource } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
 
 export interface SubpathExport {
   name: string;
-  /** Identifier-safe slot in the merged module's surface. */
+  /** Identifier-safe slot name on the merged module's surface. */
   slot: string;
-  /**
-   * `name` for identifiers, `JSON.stringify(name)` otherwise. Pre-
-   * computed so the per-emit hot path skips an `isIdentifier` check.
-   */
+  /** `name` for identifiers, `JSON.stringify(name)` otherwise. */
   emitName: string;
 }
 
@@ -33,51 +17,33 @@ export interface SubpathInfo {
   /** Index in the bundle's `uniqueEntryPaths` order. */
   entryIndex: number;
   hasDefault: boolean;
-  /**
-   * True if the entry contains `export *` declarations. Rolldown's
-   * plugin API doesn't expose the resolved name list for those, so we
-   * forward verbatim through the merged module + proxy.
-   */
+  /** True if the entry contains `export *` declarations. */
   wildcards: boolean;
 }
 
-/**
- * One entry's export shape. CJS sources (rolldown synthesizes `default`
- * + named keys) and JSON sources both report `info.exports = []` — we
- * treat empty entries as having both `default` and a wildcard so
- * `import { x } from "pkg/sub"` resolves through `export *` at eval time.
- */
 interface ClassifiedEntry {
   hasDefault: boolean;
   wildcards: boolean;
   exports: SubpathExport[];
 }
 
-// Slot prefix shared by both shapes. Long enough that collisions with
-// real user identifiers are not a practical concern.
-const SLOT_PREFIX = "__precooked_";
-
 /**
- * Slot-name shapes (all prefixed by `__precooked_`):
+ * Slot shapes — all prefixed by `__precooked_`:
+ * - default: `d_<i36>`
+ * - identifier name: `<i36>__<name>` (double underscore)
+ * - other names: `<i36>_<n36>` (single + per-entry counter)
  *
- * - Default:    `d_<i36>`
- * - Identifier name: `<i36>__<name>`   (double underscore)
- * - Other names:     `<i36>_<n36>`     (single + per-entry counter)
+ * Single-vs-double underscore separator means `x3` lands at
+ * `__precooked_0__x3` and never collides with fallback `__precooked_0_3`.
  *
- * The single-vs-double underscore separator means a real identifier
- * like `x3` lands at `__precooked_0__x3` and never collides with a
- * fallback slot `__precooked_0_3`.
+ * @internal
  */
+export const SLOT_PREFIX = "__precooked_";
 
 /**
- * Generate the proxy module source for one subpath. Re-exports each
- * named export from the merged bundle file under its original user-
- * facing name, restoring the slot rename done by the merge plugin.
- *
- * `quotedFile` is the already-`JSON.stringify`'d bundle file path —
- * pre-quote once at the call site when emitting many proxies for the
- * same bundle file (the common case: N specifiers per bundle all
- * pointing at one merged artifact).
+ * Proxy module source for one subpath: re-exports each named export
+ * from the merged bundle file under its original user-facing name.
+ * `quotedFile` is the already-`JSON.stringify`'d bundle file path.
  */
 export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string {
   let out = "";
@@ -91,7 +57,7 @@ export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string 
   if (sub.wildcards) {
     out += "export * from " + quotedFile + ";\n";
   }
-  // Side-effect-only fallback. `import "specifier"` runs the entry.
+  // Side-effect-only fallback so `import "specifier"` still runs the entry.
   return out.length === 0 ? "import " + quotedFile + ";\n" : out;
 }
 
@@ -104,10 +70,6 @@ function classifyEntryExports(
   const names = all ?? [];
   const len = names.length;
   const isEmpty = len === 0;
-  // Build SubpathExport[] directly from the input — skips an
-  // intermediate `string[]` allocation we'd otherwise pass through a
-  // separate `buildEntryExports` step. Pre-size to `len` (upper bound;
-  // `default`/`*` get filtered out and the array is truncated below).
   const idx36 = entryIndex.toString(36);
   const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
   const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
@@ -134,12 +96,12 @@ function classifyEntryExports(
     }
   }
   exports.length = exportCount;
-  // Empty CJS-like / JSON entries: rolldown synthesizes default +
-  // named keys at codegen time but doesn't surface them via info.exports.
+  // CJS-like / JSON entries: rolldown synthesizes default + named keys
+  // at codegen but doesn't expose them via info.exports.
   let cjsLike = false;
   if (isEmpty) {
     const pkg = readNearestPackageJson(entryPath);
-    cjsLike = isCjsSource(entryPath, pkg?.json.type as string | undefined) || isJsonExtension(entryPath);
+    cjsLike = isCjsOrJsonSource(entryPath, pkg?.json.type as string | undefined);
   }
   return {
     hasDefault: hasDefault || cjsLike,
@@ -149,18 +111,13 @@ function classifyEntryExports(
 }
 
 /**
- * Emit `export { a as A, b as B, … } from <target>;`. `nameToSlot=true`
- * for the merge surface (`name as slot`); `false` for the per-specifier
- * proxy (`slot as name`). The branch is hoisted out of the inner loop —
- * two specialized loops are cheaper than checking the flag per export.
+ * Emit `export { a as A, b as B, … } from <target>;`.
+ * `nameToSlot=true` for the merge surface (`name as slot`); `false` for
+ * the per-specifier proxy (`slot as name`).
  */
 function emitExportGroup(out: string, exports: readonly SubpathExport[], target: string, nameToSlot: boolean): string {
   const len = exports.length;
   out += "export { ";
-  // First element has no leading separator — splitting `k=0` out of
-  // the loop kills the per-iteration `if (k > 0)` branch. Two
-  // specialized loops (nameToSlot / slotToName) so the inner
-  // expression is straight-line.
   const e0 = exports[0] as SubpathExport;
   if (nameToSlot) {
     out += e0.emitName + " as " + e0.slot;
@@ -179,11 +136,9 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
 }
 
 /**
- * Emit the merged module: per unique entry, lift named exports into
- * renamed slots + default into a slot + forward any `export *`
- * declarations verbatim. ESM live bindings travel end-to-end.
- *
- * `classified[i]` aligns positionally with `uniqueEntryPaths[i]`.
+ * Merged-module source: per unique entry, lift named exports into
+ * renamed slots, default into its own slot, and forward `export *`
+ * verbatim. `classified[i]` aligns with `uniqueEntryPaths[i]`.
  */
 function emitMergedSource(uniqueEntryPaths: readonly string[], classified: readonly ClassifiedEntry[]): string {
   let out = "";
@@ -223,15 +178,13 @@ export interface BuildMergePluginOptions {
 }
 
 /**
- * The merge plugin: turns `mergedInputId` into ESM source that
- * re-exports each entry as its own opaque namespace, and at buildEnd
- * populates `subpathInfo` with the per-specifier export shape (read
- * later by the proxy generator).
+ * Plugin that synthesizes `mergedInputId` as ESM re-exporting each
+ * entry's slots, and at `buildEnd` fills `subpathInfo` with the
+ * per-specifier export shape consumed by the proxy generator.
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
   const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo, readNearestPackageJson } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
-  // `classified[i]` aligns positionally with `uniqueEntryPaths[i]`.
   const classified: ClassifiedEntry[] = new Array(uniqueEntryPaths.length);
   return {
     name: "vite-plugin-precooked:merge",
@@ -239,19 +192,11 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
     load: {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
-        // We synthesize the merged module's source HERE, before
-        // buildEnd, before rolldown traverses the merged file's
-        // `from "..."` references. Emitting `export { x as slot, … }
-        // from "<entry>"` lines requires each entry's export list, so
-        // we force-load each through rolldown's pipeline up front.
-        // Rolldown caches loaded modules by id, so its main traversal
-        // reuses these parses — we're moving the work forward in time,
-        // not duplicating it.
-        //
-        // `resolveDependencies: false`: we only need this entry's own
-        // export list, not its imports — they'll get resolved by the
-        // main traversal of the merged module's `from "..."` references.
-        // Promise.all because the N parses are independent.
+        // Force-load each entry through rolldown's pipeline up front so
+        // we have every entry's export list before emitting the merged
+        // source. Rolldown caches by id, so the main traversal reuses
+        // these parses. `resolveDependencies: false`: we only need this
+        // entry's own exports, not its imports.
         const len = uniqueEntryPaths.length;
         const tasks: Promise<void>[] = new Array(len);
         for (let i = 0; i < len; ++i) {
@@ -265,9 +210,8 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
       },
     },
     buildEnd() {
-      // One SubpathInfo per unique entry; specifiers that alias the same
-      // entry share the SubpathInfo reference (M unique < N specifiers
-      // typically → M allocations instead of N).
+      // One SubpathInfo per unique entry; aliasing specifiers share the
+      // reference (M unique allocations instead of N).
       const len = uniqueEntryPaths.length;
       const infoByEntryIdx: SubpathInfo[] = new Array(len);
       for (let i = 0; i < len; ++i) {

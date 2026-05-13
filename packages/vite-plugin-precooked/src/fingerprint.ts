@@ -1,41 +1,3 @@
-/**
- * Bundle-fingerprint encoding.
- *
- * The fingerprint is a 16-byte xxhash3-128 over a flat string that
- * captures every input affecting bundle output. Two halves:
- *
- *   1. Handle-level (constant across every bundle in one handle):
- *      `NODE_ENV`, the global rolldown configurer source, the global
- *      `extraFingerprint`, the handle-level `transitivePackages`, and
- *      the project-markers digest. Precomputed once via
- *      {@link computeContextDigest} and prefixed onto every bundle's
- *      input string — an N-bundle handle pays the constant block once.
- *
- *   2. Per-bundle: entries (project-relative), extraInputs, subpaths
- *      option, preservePaths, the per-bundle configurer source,
- *      transitivePackages, and extraFingerprint.
- *
- * Encoding: plain string concat with `\0` separators. JSON.stringify
- * is ~2× slower for no extra uniqueness — keys, escapes, and
- * recursive walking aren't needed for a one-way hash. POSIX paths,
- * npm package names, and JS source from `.toString()` can't contain
- * a literal null, so a single separator is unambiguous.
- *
- * What's NOT in the fingerprint, and why:
- *
- *   - `process.platform` / `arch` / Node major / rolldown version:
- *     `node_modules` is itself platform-specific (npm rebuilds native
- *     addons per OS), and `package.json` + `package-lock.json` (in
- *     project markers) pin the rolldown version + Node engine. Adding
- *     these would only catch cases where someone moves a populated
- *     `node_modules` between OSes — a workflow that's broken for
- *     other reasons.
- *
- *   - `name`: the .fsh filename already includes the bundle name, so
- *     two bundles with otherwise-identical configs read distinct
- *     files. Hashing the name in just adds bytes for no isolation.
- */
-
 import type {
   ExtraFingerprint,
   PrecookedBundleConfig,
@@ -45,25 +7,33 @@ import type {
 import { loadFastFsHash } from "./lazy-loaders.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
-// ─── Encoders ────────────────────────────────────────────────────────────
-
-/** Append `transitivePackages` encoding to `s`. Functions via `.toString()`. */
+/**
+ * Append `transitivePackages` encoding with a type-discriminator prefix
+ * so `"external"`/`"bundle"`/function/undefined produce distinct outputs.
+ */
 function appendTransitive(s: string, v: TransitivePackagesOption | undefined): string {
   if (v === undefined) {
-    return s;
+    return s + "u";
   }
-  return typeof v === "function" ? s + "fn:" + v.toString() : s + v;
+  if (typeof v === "function") {
+    return s + "f" + v.toString();
+  }
+  return s + "s" + v;
 }
 
-/** Append `extraFingerprint` encoding to `s`. */
+/**
+ * Append `extraFingerprint` encoding with a shape-discriminator prefix.
+ * Distinguishes `undefined` / `string` / `string[]` so `"foo"` and
+ * `["foo"]` produce distinct hashes.
+ */
 function appendExtra(s: string, v: ExtraFingerprint | undefined): string {
   if (v === undefined) {
-    return s;
+    return s + "u";
   }
   if (typeof v === "string") {
-    return s + v;
+    return s + "s" + v;
   }
-  // string[]
+  s += "a" + v.length + ":";
   for (let i = 0, len = v.length; i < len; ++i) {
     if (i > 0) {
       s += "\0";
@@ -72,8 +42,6 @@ function appendExtra(s: string, v: ExtraFingerprint | undefined): string {
   }
   return s;
 }
-
-// ─── Handle-level prefix ─────────────────────────────────────────────────
 
 export interface ContextDigestInput {
   globalConfigure: RolldownConfigure | undefined;
@@ -99,8 +67,6 @@ export function computeContextDigest(input: ContextDigestInput): string {
   return s;
 }
 
-// ─── Per-bundle hash ─────────────────────────────────────────────────────
-
 export interface BundleFingerprintInput {
   /** Precomputed handle-level prefix from {@link computeContextDigest}. */
   contextDigest: string;
@@ -113,14 +79,9 @@ export interface BundleFingerprintInput {
 }
 
 /**
- * 16-byte fingerprint identifying a bundle's *configuration*. Source
- * files are tracked separately by FileHashCache; the fingerprint
- * changes only when something that affects build output changes.
- *
- * Paths are stored project-relative so the fingerprint survives
- * project relocations. We DO NOT use `normalizeFilePaths` here — it
- * silently drops outside-root paths, which would let extraInputs
- * changes escape the fingerprint.
+ * 16-byte fingerprint over a bundle's *configuration* (source files
+ * are tracked separately by FileHashCache). Paths are project-relative
+ * for relocation portability.
  */
 export async function computeBundleFingerprint(
   config: PrecookedBundleConfig,
@@ -131,7 +92,6 @@ export async function computeBundleFingerprint(
 
   let s = input.contextDigest;
   s += "\0";
-  // entries: sorted by key, joined as `key "\0" relpath` items.
   const entries = config.entries;
   const entryKeys = Object.keys(entries).sort();
   for (let i = 0, len = entryKeys.length; i < len; ++i) {
@@ -145,7 +105,6 @@ export async function computeBundleFingerprint(
     s += toRelativePath(root, abs) ?? abs;
   }
   s += "\0";
-  // extraInputs: project-relative, sorted.
   const extras = input.extraInputs;
   const xLen = extras.length;
   if (xLen > 0) {
@@ -163,13 +122,15 @@ export async function computeBundleFingerprint(
     }
   }
   s += "\0";
-  // subpaths: false / true / array.
   const subOpt = config.subpaths;
+  // Shape-tagged: `"f"`/`"t"` collapse boolean-or-undefined; `"a<len>:"`
+  // tags the array form so `["f"]` doesn't alias `false`.
   if (subOpt === undefined || subOpt === false) {
     s += "f";
   } else if (subOpt === true) {
     s += "t";
   } else {
+    s += "a" + subOpt.length + ":";
     for (let i = 0, len = subOpt.length; i < len; ++i) {
       if (i > 0) {
         s += "\0";
@@ -190,6 +151,5 @@ export async function computeBundleFingerprint(
   s += "\0";
   s += input.emitSourceMap ? "1" : "0";
 
-  // `digestString` already returns exactly 16 bytes (xxhash3-128).
   return digestString(s);
 }

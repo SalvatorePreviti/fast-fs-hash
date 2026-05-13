@@ -49,9 +49,9 @@ The plugin's contract:
   reused across every worker and every workspace project that
   references the shared handle.
 - **Serve as a real `.mjs` on disk** under
-  `node_modules/.vite/precooked/`. Vitest externalizes that path so
-  workers call Node's native ESM loader — they never re-enter vite's
-  transform pipeline.
+  `node_modules/.precooked/`. Vitest externalizes that path so workers
+  call Node's native ESM loader — they never re-enter vite's transform
+  pipeline.
 - **Per-file identity preserved**: each source file inside the bundle
   still sees its original `__dirname`, `__filename`, `import.meta.url`,
   and `require` resolved against its on-disk path. Stack traces remap
@@ -76,8 +76,11 @@ npm install --save-dev vite-plugin-precooked rolldown
 
 ```ts
 // vitest.config.ts
+import { createRequire } from "node:module";
 import { defineConfig } from "vitest/config";
 import { precooked } from "vite-plugin-precooked";
+
+const require = createRequire(import.meta.url);
 
 export default defineConfig({
   plugins: [
@@ -86,7 +89,7 @@ export default defineConfig({
         {
           name: "date-fns",
           entries: {
-            "date-fns": "./node_modules/date-fns/index.js",
+            "date-fns": require.resolve("date-fns"),
           },
         },
       ],
@@ -95,8 +98,10 @@ export default defineConfig({
 });
 ```
 
-That's the whole integration. Any test file that imports
-`"date-fns"` now resolves into the precooked bundle.
+That's the whole integration. Any test file that imports `"date-fns"`
+now resolves into the precooked bundle. `require.resolve` finds the
+copy your config would otherwise have loaded — including the right
+version in a monorepo with nested `node_modules`.
 
 ---
 
@@ -107,15 +112,18 @@ packages, build each bundle once and share it across projects:
 
 ```ts
 // vitest.workspace.ts
+import { createRequire } from "node:module";
 import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
+
+const require = createRequire(import.meta.url);
 
 // Define once at workspace scope.
 const handle = definePrecookedBundles([
   {
     name: "deps",
     entries: {
-      jsdom: "./node_modules/jsdom/lib/api.js",
-      "date-fns": "./node_modules/date-fns/index.js",
+      jsdom: require.resolve("jsdom"),
+      "date-fns": require.resolve("date-fns"),
     },
   },
 ]);
@@ -146,13 +154,33 @@ The vite/vitest plugin. Pass either an array of bundle configs
 interface PrecookedOptions {
   bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
   sourceMaps?: "none" | "internal" | "all-external" | boolean | undefined;
+  prebuild?: boolean; // outermost default — see "Lazy vs prebuild" below
 }
 ```
 
 ### `definePrecookedBundles(bundles, options?): PrecookedBundlesHandle`
 
 Workspace-scoped handle factory. Pure synchronous validation —
-nothing builds until the first `resolve(name)`.
+nothing builds until the first `handle.resolve(name)` (or first
+matching `resolveId` from a plugin in lazy mode).
+
+```ts
+interface DefinePrecookedBundlesOptions {
+  rolldown?: (defaults: RolldownOptions) => RolldownOptions;
+  projectRoot?: string;
+  cacheDir?: string;
+  extraFingerprint?: string | readonly string[];
+  extraConfigFiles?: readonly string[] | (() => …);
+  transitivePackages?: "bundle" | "external" | (id, importer) => …;
+  sourceMaps?: SourceMapsOption;
+  prebuild?: boolean;                             // handle-level default
+  watchDebounceMs?: number;                       // default 30
+  watchLingerMs?: number;                         // default 200
+  logger?: PrecookedLogger;
+  onBundleBuilt?: (built, ctx) => void;
+  onBundleError?: (err, ctx) => void;
+}
+```
 
 ### `PrecookedBundleConfig`
 
@@ -170,10 +198,32 @@ interface PrecookedBundleConfig {
   transitivePackages?: "bundle" | "external" | (id, importer) => …;
   sourceMaps?: SourceMapsOption;
   watch?: boolean;                                // default: !node_modules
+  prebuild?: boolean;                             // per-bundle override
 }
 ```
 
 Full type details: [API docs](https://salvatorepreviti.github.io/vite-plugin-pre-bundle/).
+
+### Lazy vs prebuild
+
+By default, bundles build **lazily** on the first matching import — a
+workspace declaring 10 bundles where only 2 get imported saves the
+cost of building the other 8. Set `prebuild: true` to build eagerly at
+plugin init.
+
+Resolution precedence per bundle:
+**per-bundle `prebuild` → handle-level `prebuild` → plugin-level `prebuild` → `false`**.
+
+```ts
+// Eager everywhere:
+precooked({ bundles: handle, prebuild: true });
+
+// Lazy everywhere except one critical bundle:
+definePrecookedBundles([
+  { name: "always-used", entries: {...}, prebuild: true },
+  { name: "rarely-used", entries: {...} },              // lazy
+]);
+```
 
 ---
 
@@ -294,6 +344,21 @@ Handle-level `extraConfigFiles` hash once per process and are folded
 into every bundle's fingerprint — a `.env` edit invalidates every
 bundle without N stat calls.
 
+### Monorepos with multiple versions of the same dep
+
+Each project's vite/vitest config calls `precooked()` with `entries`
+resolved against that project's own `node_modules` (via
+`require.resolve`). The fingerprint includes entry paths, so two
+projects with `jsdom@5` vs `jsdom@3` produce distinct bundle artifacts
+that coexist in the shared cache directory. At runtime each bundle
+emits absolute-path `require()` calls baked at build time, so Node
+loads exactly the version the source intended — regardless of where
+the `.precook.mjs` artifact happens to live.
+
+Nothing to configure for this — it's the default behavior. The test
+suite includes a `monorepo-versions` fixture that exercises this end
+to end.
+
 ---
 
 ## Benchmarks
@@ -320,7 +385,7 @@ _Run `npm run update-benchmarks` to regenerate this section._
 │                 │     └────────────┬─────────────────────┘  │
 │                 │                  │                        │
 │                 │                  ▼                        │
-│                 │  node_modules/.vite/precooked/            │
+│                 │  node_modules/.precooked/                 │
 │                 │     <name>.<fp10>.precook.mjs             │
 │                 │     <name>.<fp10>.precook.mjs.map         │
 │                 │     <name>.<fp10>.fsh    (manifest)       │
@@ -336,7 +401,7 @@ _Run `npm run update-benchmarks` to regenerate this section._
                          which is externalized → Node loads natively
 ```
 
-Three pieces:
+Four pieces:
 
 1. **`buildOnce`** — per bundle, one rolldown build producing one merged
    ESM chunk + sibling source map. Hash-keyed disk cache so subsequent
@@ -348,6 +413,11 @@ Three pieces:
    one-line banner that pins `__dirname`/`__filename`/`import.meta.*`
    to its original on-disk location. Bundled code behaves as if it
    were still in its source tree.
+4. **Lazy resolution** — by default, bundles build on the first
+   matching `resolveId` hit, not at plugin init. The resolveId filter
+   pre-computes from declared specifier prefixes so every non-matching
+   import skips the JS round-trip in rust. Opt into eager builds with
+   `prebuild: true` per-bundle, handle-level, or plugin-level.
 
 ---
 
@@ -424,7 +494,7 @@ next run is still a fast cache hit).
 ```bash
 npm install
 npm run build       # bundle the package
-npm test            # vitest run (85 tests, ~3.5s)
+npm test            # vitest run
 npm run typecheck   # tsc --noEmit on src + test
 npm run lint        # biome check
 npm run bench       # vitest bench

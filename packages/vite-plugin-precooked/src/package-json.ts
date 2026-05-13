@@ -1,21 +1,7 @@
-/**
- * Nearest-`package.json` reader with a per-run memo.
- *
- * Within one `buildBundle` pass several call sites consult the same
- * start file (subpaths expansion, the merge plugin's load handler);
- * without memoization that's 2-3× the disk reads + JSON parses.
- *
- * The cache is **per call to {@link createPackageJsonReader}**, NOT a
- * module-level global — vitest 4 keeps the plugin alive across watch
- * rebuilds, and a process-wide cache would silently serve stale reads
- * after a user edits a `package.json` mid-watch. Each `buildBundle`
- * invocation creates its own reader; the cache dies with it.
- */
-
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-export interface NearestPackageJson {
+interface NearestPackageJson {
   dir: string;
   json: {
     exports?: unknown | undefined;
@@ -27,29 +13,49 @@ export interface NearestPackageJson {
 
 export type ReadNearestPackageJson = (startFile: string) => NearestPackageJson | undefined;
 
+/**
+ * Nearest-`package.json` reader memoized per call (not module-global —
+ * vitest keeps the plugin alive across watch rebuilds, and a stale
+ * read after a user edits `package.json` would be wrong). Cache is
+ * keyed by directory and backfilled on each walk so adjacent files
+ * share results; sibling packages share negative results for ancestors.
+ */
 export function createPackageJsonReader(): ReadNearestPackageJson {
   const cache = new Map<string, NearestPackageJson | undefined>();
   return (startFile: string): NearestPackageJson | undefined => {
-    const cached = cache.get(startFile);
-    if (cached !== undefined || cache.has(startFile)) {
+    const startDir = dirname(startFile);
+    const cached = cache.get(startDir);
+    if (cached !== undefined || cache.has(startDir)) {
       return cached;
     }
-    let dir = dirname(startFile);
+    const visited: string[] = [startDir];
+    let dir = startDir;
+    let result: NearestPackageJson | undefined;
     for (;;) {
+      // A cached directory terminates the walk — every ancestor shares it.
+      const existing = cache.get(dir);
+      if (existing !== undefined || cache.has(dir)) {
+        result = existing;
+        break;
+      }
       try {
         const raw = readFileSync(`${dir}/package.json`, "utf8");
-        const result: NearestPackageJson = { dir, json: JSON.parse(raw) };
-        cache.set(startFile, result);
-        return result;
+        result = { dir, json: JSON.parse(raw) };
+        break;
       } catch {
-        // not here, walk up
+        // walk up
       }
       const parent = dirname(dir);
       if (parent === dir) {
-        cache.set(startFile, undefined);
-        return undefined;
+        result = undefined;
+        break;
       }
       dir = parent;
+      visited.push(dir);
     }
+    for (let i = 0, len = visited.length; i < len; ++i) {
+      cache.set(visited[i] as string, result);
+    }
+    return result;
   };
 }
