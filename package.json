@@ -24,27 +24,32 @@
     "docs": "npx typedoc"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.15",
+    "@biomejs/biome": "^2.5.5",
     "@testing-library/dom": "^10.4.1",
-    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/jest-dom": "^6.10.0",
     "@types/jsdom": "^28.0.3",
-    "@types/node": "^25.7.0",
-    "@types/react": "^19.2.14",
+    "@types/node": "^25.9.5",
+    "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "@vitest/coverage-v8": "^4.1.6",
-    "date-fns": "^4.1.0",
-    "happy-dom": "^20.9.0",
+    "@vitest/coverage-v8": "^4.1.10",
+    "date-fns": "^4.4.0",
+    "happy-dom": "^20.11.0",
     "jsdom": "^29.1.1",
-    "lefthook": "^2.1.6",
-    "prettier": "3.8.3",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6",
-    "rolldown": "^1.0.0",
-    "rollup": "^4.60.3",
+    "lefthook": "^2.1.10",
+    "prettier": "3.9.6",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "rolldown": "^1.2.0",
+    "rollup": "^4.62.2",
     "rollup-plugin-dts": "^6.4.1",
-    "typedoc": "^0.28.19",
+    "typedoc": "^0.28.20",
     "typescript": "^6.0.3",
-    "vite": "^8.0.12",
-    "vitest": "^4.1.6"
+    "vite": "^8.1.5",
+    "vitest": "^4.1.10"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "fsevents@2.3.3": true,
+    "lefthook@2.1.10": true
   }
 }
