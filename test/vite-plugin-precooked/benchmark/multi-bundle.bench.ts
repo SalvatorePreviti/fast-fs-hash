@@ -3,7 +3,12 @@
  * across 20 isolated vitest workers. Mirrors the real-world workload of
  * a vitest project that imports both date utilities and a DOM emulator.
  *
- * Compares raw vs precooked. Cache off — measures the cold-build path.
+ * Two axes:
+ * - **transitivePackages**: `"bundle"` (jsdom's npm deps inlined into the
+ *   precooked chunk) vs `"external"` (default; jsdom's deps stay as
+ *   external imports, smaller chunk, more module loads).
+ * - **cache**: off (rolldown rebuilds every run) vs on (FileHashCache
+ *   hit, no rolldown work).
  */
 
 import path from "node:path";
@@ -20,7 +25,7 @@ const BENCH_OPTIONS: BenchOptions = {
 
 describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   bench(
-    "raw source (no plugin)",
+    "raw (no plugin)",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-raw.config.ts"));
     },
@@ -28,7 +33,7 @@ describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked, transitives bundled (opt-in 'auto') (cache off — cold build every run)",
+    "precooked, bundled transitives, cold cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked.config.ts"));
     },
@@ -36,7 +41,7 @@ describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked, transitives bundled (opt-in 'auto') (cache on — warm cache every run)",
+    "precooked, bundled transitives, warm cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked-cached.config.ts"));
     },
@@ -44,7 +49,7 @@ describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked, transitives external (DEFAULT) (cache off — jsdom's npm deps stay external)",
+    "precooked, external transitives, cold cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked-external-deps.config.ts"));
     },

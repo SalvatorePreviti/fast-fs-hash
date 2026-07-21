@@ -1,7 +1,8 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
+import type { SourceMapsOption } from "vite-plugin-precooked";
 import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
@@ -23,7 +24,7 @@ interface ResultModule {
   result: { greeting: string; sum: number };
 }
 
-function makeHandle(buildCounter: { n: number }) {
+function makeHandle(buildCounter: { n: number }, sourceMaps?: SourceMapsOption) {
   return definePrecookedBundles(
     [
       {
@@ -43,7 +44,7 @@ function makeHandle(buildCounter: { n: number }) {
         }),
       },
     ],
-    { cacheDir }
+    { cacheDir, sourceMaps }
   );
 }
 
@@ -402,5 +403,49 @@ describe("vite-plugin-precooked: disk cache", () => {
     // distinct artifact paths).
     const fshFiles = readdirSync(cacheDir).filter((f) => f.startsWith("pinned.") && f.endsWith(".fsh"));
     expect(fshFiles).toEqual(["pinned.fsh"]);
+  });
+
+  test("deleting the bundle artifact externally invalidates the cache and rebuilds", async () => {
+    const counter = { n: 0 };
+    await runOnce(makeHandle(counter));
+    expect(counter.n).toBe(1);
+
+    const mjs = readdirSync(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\.precook\.mjs$/.test(f));
+    expect(mjs).toBeDefined();
+    unlinkSync(path.join(cacheDir, mjs as string));
+
+    const counter2 = { n: 0 };
+    await runOnce(makeHandle(counter2));
+    expect(counter2.n).toBe(1);
+  });
+
+  test("modifying the bundle artifact externally invalidates the cache and rebuilds", async () => {
+    const counter = { n: 0 };
+    await runOnce(makeHandle(counter));
+    expect(counter.n).toBe(1);
+
+    const mjs = readdirSync(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\.precook\.mjs$/.test(f));
+    expect(mjs).toBeDefined();
+    appendFileSync(path.join(cacheDir, mjs as string), "\n// externally tampered\n");
+
+    const counter2 = { n: 0 };
+    await runOnce(makeHandle(counter2));
+    expect(counter2.n).toBe(1);
+  });
+
+  test("sourceMaps: 'none' — second run is a clean cache hit (no spurious .map tracking)", async () => {
+    const counter = { n: 0 };
+
+    await runOnce(makeHandle(counter, "none"));
+    expect(counter.n).toBe(1);
+
+    // No .map should have been emitted alongside the .mjs.
+    const files = readdirSync(cacheDir);
+    expect(files.some((f) => f.endsWith(".precook.mjs"))).toBe(true);
+    expect(files.some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
+
+    const counter2 = { n: 0 };
+    await runOnce(makeHandle(counter2, "none"));
+    expect(counter2.n).toBe(0);
   });
 });

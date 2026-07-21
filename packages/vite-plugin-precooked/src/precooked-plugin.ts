@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { definePrecookedBundles } from "./define-bundles.ts";
+import { definePrecookedBundles, resolveSourceMapsMode } from "./define-bundles.ts";
 import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
@@ -86,12 +86,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   const unsubscribers: Array<() => void> = [];
 
-  const sourceMapsMode: "none" | "internal" | "all-external" =
-    options.sourceMaps === false || options.sourceMaps === "none"
-      ? "none"
-      : options.sourceMaps === "all-external"
-        ? "all-external"
-        : "internal";
+  const sourceMapsMode = resolveSourceMapsMode(undefined, options.sourceMaps);
 
   const populateProxyMaps = (name: string, built: BuiltBundle): void => {
     const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;

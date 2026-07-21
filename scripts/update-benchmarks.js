@@ -23,8 +23,6 @@ const README = resolve(rootDir, "README.md");
 const BENCHMARKS_START = "<!-- BENCHMARKS:START -->";
 const BENCHMARKS_END = "<!-- BENCHMARKS:END -->";
 
-//  - Formatting helpers
-
 /** Format a number with thousands separator (1 234) and fixed decimals. */
 function fmt(n, decimals = 0) {
   if (n == null || Number.isNaN(n)) {
@@ -45,8 +43,6 @@ function markdownTable(headers, rows) {
   return `${hdr}\n${sep}\n${body}`;
 }
 
-//  - Benchmark execution
-
 /** Run vitest bench or reuse last output if --skip is passed. */
 function runBenchmarks() {
   if (process.argv.includes("--skip")) {
@@ -60,90 +56,38 @@ function runBenchmarks() {
     console.log("Building package …");
     execSync("npm run build", { cwd: rootDir, stdio: "inherit" });
     console.log("Running benchmarks …");
-    execSync(`npx vitest bench --outputJson ${BENCH_JSON}`, { cwd: rootDir, stdio: "inherit" });
+    execSync(`npx vitest bench --outputJson=${BENCH_JSON}`, { cwd: rootDir, stdio: "inherit" });
   }
   return JSON.parse(readFileSync(BENCH_JSON, "utf8"));
 }
 
-//  - Result extraction
-
-/** Find a benchmark result by name substring. */
-function findBench(data, nameSubstring) {
-  for (const file of data.files) {
-    for (const group of file.groups) {
-      for (const b of group.benchmarks) {
-        if (b.name.includes(nameSubstring) && b.mean != null) {
-          return b;
-        }
-      }
-    }
-  }
-  return null;
+/**
+ * Pull the human-readable section heading out of a group's fullName.
+ * Format: "test/.../foo.bench.ts > vitest run — date-fns, 20 isolated workers".
+ * We want the part after the last ` > `.
+ */
+function groupHeading(fullName) {
+  const idx = fullName.lastIndexOf(" > ");
+  return (idx >= 0 ? fullName.slice(idx + 3) : fullName).trim();
 }
 
-//  - Section builders
-
-/** Build the large-package worker-import comparison section. */
-function buildWorkerImportSection(fused, raw) {
-  const lines = ["### Large package (2 000 modules) — 20 isolated test files", ""];
-  if (!fused || !raw) {
+/** Build a markdown section for one group of benchmarks. */
+function buildGroupSection(heading, benchmarks) {
+  const lines = [`### ${heading}`, ""];
+  if (benchmarks.length === 0) {
     lines.push("_No benchmark data available._");
     return lines;
   }
-  const speedup = raw.mean / fused.mean;
-  const pctReduction = ((1 - fused.mean / raw.mean) * 100).toFixed(0);
-  lines.push(
-    markdownTable(
-      ["Scenario", "Mean (ms)", "Throughput (hz)", "Relative"],
-      [
-        [`**Fused** (single .mjs)`, fmt(fused.mean), fmt(fused.hz, 2), `**${fmt(speedup, 2)}× faster**`],
-        ["Raw source (multi-file)", fmt(raw.mean), fmt(raw.hz, 2), "baseline"],
-      ]
-    )
-  );
-  lines.push("", `**${fmt(speedup, 1)}×** speedup — **~${pctReduction} %** cold-start time reduction per test file.`);
+  // Pick the baseline: the slowest mean (highest ms). Speedup column is
+  // relative to it; the baseline row itself shows "baseline".
+  const slowest = benchmarks.reduce((a, b) => (b.mean > a.mean ? b : a));
+  const rows = benchmarks.map((b) => {
+    const relative = b === slowest ? "baseline" : `**${fmt(slowest.mean / b.mean, 2)}× faster**`;
+    return [b.name, fmt(b.mean), fmt(b.hz, 2), relative];
+  });
+  lines.push(markdownTable(["Scenario", "Mean (ms)", "Throughput (hz)", "Relative"], rows));
   return lines;
 }
-
-/** Build the cache-hit section. */
-function buildCacheHitSection(cacheHit) {
-  const lines = ["### Large package (2 000 modules) — plugin cache hit", ""];
-  if (!cacheHit) {
-    lines.push("_No benchmark data available._");
-    return lines;
-  }
-  lines.push(
-    markdownTable(
-      ["Scenario", "Mean (ms)", "Throughput (hz)"],
-      [["resolveImport (hot cache)", fmt(cacheHit.mean, 1), fmt(cacheHit.hz, 2)]]
-    )
-  );
-  return lines;
-}
-
-/** Build the small-package worker-import comparison section. */
-function buildSmallPackageSection(fused, raw) {
-  const lines = ["### Small package (5 modules) — isolated worker import", ""];
-  if (!fused || !raw) {
-    lines.push("_No benchmark data available._");
-    return lines;
-  }
-  const speedup = raw.mean / fused.mean;
-  const pctReduction = ((1 - fused.mean / raw.mean) * 100).toFixed(0);
-  lines.push(
-    markdownTable(
-      ["Scenario", "Mean (ms)", "Throughput (hz)", "Relative"],
-      [
-        ["Fused (single file)", fmt(fused.mean, 1), fmt(fused.hz, 1), `**${fmt(speedup, 2)}×**`],
-        ["Raw source (multi-file)", fmt(raw.mean, 1), fmt(raw.hz, 1), "baseline"],
-      ]
-    )
-  );
-  lines.push("", `**${fmt(speedup, 1)}×** speedup — **~${pctReduction} %** cold-start time reduction.`);
-  return lines;
-}
-
-//  - README update
 
 /** Replace content between BENCHMARKS:START and BENCHMARKS:END markers. */
 function updateReadme(content) {
@@ -163,27 +107,21 @@ function updateReadme(content) {
   }
 }
 
-//  - Main
-
 const benchData = runBenchmarks();
 
-const chunkyFused = findBench(benchData, "fused (isolated workers)");
-const chunkyRaw = findBench(benchData, "raw source (isolated workers)");
-const cacheHit = findBench(benchData, "resolveImport (hot cache)");
-const simpleFused = findBench(benchData, "fused (single file)");
-const simpleRaw = findBench(benchData, "raw source (multi-file)");
+const sections = [`Results from Node.js ${process.version}.`, ""];
 
-const sections = [
-  `Results from Node.js ${process.version}, Vitest ${benchData.version ?? "4.x"}:`,
-  "",
-  ...buildWorkerImportSection(chunkyFused, chunkyRaw),
-  "",
-  ...buildCacheHitSection(cacheHit),
-  "",
-  ...buildSmallPackageSection(simpleFused, simpleRaw),
-];
+for (const file of benchData.files ?? []) {
+  for (const group of file.groups ?? []) {
+    const benches = (group.benchmarks ?? []).filter((b) => b.mean != null);
+    if (benches.length === 0) {
+      continue;
+    }
+    sections.push(...buildGroupSection(groupHeading(group.fullName), benches), "");
+  }
+}
 
-updateReadme(sections.join("\n"));
+updateReadme(sections.join("\n").trimEnd());
 
 // Propagate to package README.
 execSync("node scripts/build-readme.js", { cwd: rootDir, stdio: "inherit" });

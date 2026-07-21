@@ -47,8 +47,12 @@ describe("vite-plugin-precooked: cache payload shape", () => {
     // uncompressed and grep-friendly on disk.
     const code = readFileSync(path.join(cacheDir, mjsFile as string), "utf8");
     expect(code).toContain("hello from precooked");
-    // The .mjs has the standard sourceMappingURL pointing at the sibling.
-    expect(code).toMatch(new RegExp(`//# sourceMappingURL=${mapFile}`));
+    // No `//# sourceMappingURL=` directive: we use rolldown's "hidden"
+    // sourcemap mode. The sibling .map is still emitted and our worker
+    // setup file reads it via the convention `<file>.map` — but vite's
+    // load pipeline doesn't auto-discover it (which avoids the
+    // injectSourcesContent warnings on third-party source paths).
+    expect(code).not.toMatch(/\/\/# sourceMappingURL=/);
 
     // The .fsh holds the small fingerprint + metadata only (not the code).
     // It should NOT contain the bundled source text.

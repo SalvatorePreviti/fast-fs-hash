@@ -46,14 +46,46 @@ export type TransitivePackagesResolver = (
 export type TransitivePackagesOption = "bundle" | "external" | TransitivePackagesResolver;
 
 /**
- * Source-map emission + worker-side stack-trace remap.
+ * What stack-trace remap covers and what's emitted to disk.
+ *
+ * **String / boolean shorthand** — controls remap behavior only;
+ * disk-emission options use their defaults:
  * - `false` / `"none"`: nothing emitted; raw bundled stacks.
  * - `true` / `"internal"` (default): emit `.map` files, remap frames
  *   inside `.precook.mjs` artifacts back to original coordinates.
  * - `"all-external"`: also remap externalized files with Node-known
  *   source maps (slight per-error overhead).
+ *
+ * **Object form** — set disk-emission knobs explicitly:
+ * - `mode`: one of `"none" | "internal" | "all-external"`. Default `"internal"`.
+ * - `includeSourceMappingURL`: emit the `//# sourceMappingURL=` comment in
+ *   the `.precook.mjs`. Default `false` — vite's loader otherwise reads the
+ *   sibling `.map` on every load and emits "points to a source file outside
+ *   its package" warnings for every original source path. Enable when you
+ *   want browser devtools / Sentry / other external consumers to discover
+ *   the map automatically.
+ * - `includeSourcesContent`: embed the original source text inside the
+ *   `.map`. Default `false` — saves ~70% of map file size; our worker-side
+ *   stack-trace remap only needs file/line/column/name. Enable when you
+ *   want error overlays or external tools to show source snippets.
  */
-export type SourceMapsOption = boolean | "none" | "internal" | "all-external";
+export type SourceMapsOption =
+  | boolean
+  | "none"
+  | "internal"
+  | "all-external"
+  | {
+      mode?: "none" | "internal" | "all-external" | undefined;
+      includeSourceMappingURL?: boolean | undefined;
+      includeSourcesContent?: boolean | undefined;
+    };
+
+/** Normalized {@link SourceMapsOption} produced by `resolveSourceMaps`. */
+export interface ResolvedSourceMaps {
+  mode: "none" | "internal" | "all-external";
+  includeSourceMappingURL: boolean;
+  includeSourcesContent: boolean;
+}
 
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */

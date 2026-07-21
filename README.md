@@ -25,7 +25,24 @@ vitest workers the savings compound.
 
 <!-- BENCHMARKS:START -->
 
-_Run `npm run update-benchmarks` to regenerate this section._
+Results from Node.js v22.22.2.
+
+### vitest run — date-fns, 20 isolated workers
+
+| Scenario              | Mean (ms) | Throughput (hz) | Relative         |
+| --------------------- | --------- | --------------- | ---------------- |
+| raw (no plugin)       | 1 240     | 0.81            | baseline         |
+| precooked, cold cache | 397       | 2.52            | **3.13× faster** |
+| precooked, warm cache | 398       | 2.51            | **3.11× faster** |
+
+### vitest run — date-fns + jsdom, 20 isolated workers
+
+| Scenario                                    | Mean (ms) | Throughput (hz) | Relative         |
+| ------------------------------------------- | --------- | --------------- | ---------------- |
+| raw (no plugin)                             | 2 284     | 0.44            | baseline         |
+| precooked, bundled transitives, cold cache  | 1 115     | 0.90            | **2.05× faster** |
+| precooked, bundled transitives, warm cache  | 843       | 1.19            | **2.71× faster** |
+| precooked, external transitives, cold cache | 1 158     | 0.86            | **1.97× faster** |
 
 <!-- BENCHMARKS:END -->
 
@@ -39,10 +56,13 @@ _Run `npm run update-benchmarks` to regenerate this section._
 - **[fast-fs-hash](https://github.com/SalvatorePreviti/fast-fs-hash)**
   — native xxhash3-128 + LZ4 + content-addressed file cache (`.fsh`).
   Powers the fingerprint that decides whether to skip the rolldown
-  rebuild on cold start, plus the project-root walker that anchors
+  rebuild on cold start, the cross process locking, plus the project-root walker that anchors
   `cacheDir` / `projectRoot` defaults.
 - **[@parcel/watcher](https://github.com/parcel-bundler/watcher)** —
   native cross-platform file watcher backing watch-mode rebuilds.
+- **[@jridgewell/trace-mapping](https://github.com/jridgewell/trace-mapping)**
+  — lazy source-map consumer used by the worker setup file to remap
+  precooked stack frames back to original coordinates on error, to speed up source map loading.
 
 ---
 
@@ -335,13 +355,13 @@ export interface DefinePrecookedBundlesOptions {
    * are swallowed (forwarded to {@link logger}) so they never break
    * the build pipeline.
    */
-  onBundleBuilt?: ((bundle: BuiltBundle, context: PrecookedBuildContext) => void);
+  onBundleBuilt?: (bundle: BuiltBundle, context: PrecookedBuildContext) => void;
   /**
    * Called when a build fails. Side-effect channel; the error is also
    * propagated to whoever awaited the failing `resolve()`. Throws are
    * swallowed (forwarded to {@link logger}).
    */
-  onBundleError?: ((error: unknown, context: PrecookedErrorContext) => void);
+  onBundleError?: (error: unknown, context: PrecookedErrorContext) => void;
 }
 ```
 
@@ -420,14 +440,39 @@ export interface PrecookedBundlesHandle {
 
 ```ts
 /**
- * Source-map emission + worker-side stack-trace remap.
+ * What stack-trace remap covers and what's emitted to disk.
+ *
+ * **String / boolean shorthand** — controls remap behavior only;
+ * disk-emission options use their defaults:
  * - `false` / `"none"`: nothing emitted; raw bundled stacks.
  * - `true` / `"internal"` (default): emit `.map` files, remap frames
  *   inside `.precook.mjs` artifacts back to original coordinates.
  * - `"all-external"`: also remap externalized files with Node-known
  *   source maps (slight per-error overhead).
+ *
+ * **Object form** — set disk-emission knobs explicitly:
+ * - `mode`: one of `"none" | "internal" | "all-external"`. Default `"internal"`.
+ * - `includeSourceMappingURL`: emit the `//# sourceMappingURL=` comment in
+ *   the `.precook.mjs`. Default `false` — vite's loader otherwise reads the
+ *   sibling `.map` on every load and emits "points to a source file outside
+ *   its package" warnings for every original source path. Enable when you
+ *   want browser devtools / Sentry / other external consumers to discover
+ *   the map automatically.
+ * - `includeSourcesContent`: embed the original source text inside the
+ *   `.map`. Default `false` — saves ~70% of map file size; our worker-side
+ *   stack-trace remap only needs file/line/column/name. Enable when you
+ *   want error overlays or external tools to show source snippets.
  */
-export type SourceMapsOption = boolean | "none" | "internal" | "all-external";
+export type SourceMapsOption =
+  | boolean
+  | "none"
+  | "internal"
+  | "all-external"
+  | {
+      mode?: "none" | "internal" | "all-external";
+      includeSourceMappingURL?: boolean;
+      includeSourcesContent?: boolean;
+    };
 ```
 
 ```ts
@@ -465,7 +510,7 @@ export type TransitivePackagesDecision = "bundle" | "external";
  */
 export type TransitivePackagesResolver = (
   id: string,
-  importer: string | undefined
+  importer: string | undefined,
 ) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
 ```
 
@@ -497,10 +542,10 @@ export type PrecookedBundleListener = (built: BuiltBundle) => void;
  * cache hit/miss, watch fire, watcher start/stop, error.
  */
 export interface PrecookedLogger {
-  debug?: ((message: string, context?: Record<string, unknown>) => void);
-  info?: ((message: string, context?: Record<string, unknown>) => void);
-  warn?: ((message: string, context?: Record<string, unknown>) => void);
-  error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void);
+  debug?: (message: string, context?: Record<string, unknown>) => void;
+  info?: (message: string, context?: Record<string, unknown>) => void;
+  warn?: (message: string, context?: Record<string, unknown>) => void;
+  error?: (message: string, error: unknown, context?: Record<string, unknown>) => void;
 }
 ```
 
@@ -587,6 +632,34 @@ precooked({
 });
 ```
 
+**Object form for finer control over what's written to disk:**
+
+```ts
+precooked({
+  bundles: [...],
+  sourceMaps: {
+    mode: "internal",                  // same string union as above
+    includeSourceMappingURL: false,    // default; emit no `//# sourceMappingURL=`
+    includeSourcesContent: false,      // default; strip embedded source text
+  },
+});
+```
+
+Both flags default to `false` because:
+
+- The plugin's worker setup file remaps stack frames itself via a sibling
+  `<file>.map` lookup — it doesn't need the `sourceMappingURL=` comment,
+  and including it makes vite's loader try to consume the map (which then
+  emits "points to a source file outside its package" warnings for every
+  original source path).
+- `sourcesContent` is the original source text inlined into the map. It
+  more than triples map file size (jsdom: 4 MB → 15 MB) and is consumed
+  only by tools that show source snippets (browser devtools, Sentry,
+  error overlays).
+
+Set either flag to `true` when you want external tools to discover and
+display the map automatically.
+
 ### Monorepos with multiple versions of the same dep
 
 This works out of the box. Each project's vite/vitest config calls
@@ -635,6 +708,19 @@ To wipe the on-disk cache: `rm -rf node_modules/.precooked`. To drop
 in-memory state but keep the disk cache (next run stays a fast hit):
 `handle.invalidate(name?)`. To delete a specific bundle's on-disk
 artifacts: `await handle.invalidateDisk(name?)`.
+
+### Faster worker startup with Node's compile cache
+
+Node 22.8+ ships an on-disk V8 compile cache that's process-wide, not
+plugin-scoped — so opt in at the env or process level:
+
+```bash
+NODE_COMPILE_CACHE=node_modules/.precooked/compile-cache npm test
+```
+
+See [`module.enableCompileCache()`](https://nodejs.org/api/module.html#moduleenablecompilecachecachedir).
+First run pays a small write cost on every module; subsequent runs
+skip V8 parse on the precooked bundle (~70ms/worker for a 6MB jsdom).
 
 ### Extra files that should invalidate the cache
 

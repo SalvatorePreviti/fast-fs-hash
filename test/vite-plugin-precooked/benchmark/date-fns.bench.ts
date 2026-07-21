@@ -31,7 +31,7 @@ const BENCH_OPTIONS: BenchOptions = {
 
 describe("vitest run — date-fns, 20 isolated workers", () => {
   bench(
-    "raw source (no plugin)",
+    "raw (no plugin)",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.raw.config.ts"));
     },
@@ -39,7 +39,7 @@ describe("vitest run — date-fns, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked (cache off — cold build every run)",
+    "precooked, cold cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.precooked.config.ts"));
     },
@@ -47,7 +47,7 @@ describe("vitest run — date-fns, 20 isolated workers", () => {
   );
 
   bench(
-    "precooked (cache on — warm cache every run)",
+    "precooked, warm cache",
     async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.precooked-cached.config.ts"));
     },

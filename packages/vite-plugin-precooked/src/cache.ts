@@ -3,6 +3,7 @@ import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
   PrecookedBundleConfig,
+  ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
 } from "./define-bundles-types.ts";
@@ -119,7 +120,8 @@ export interface ResolveWithCacheCtx {
   skipCacheCheck: boolean;
   globalConfigure: RolldownConfigure | undefined;
   handleTransitivePackages: TransitivePackagesOption | undefined;
-  emitSourceMap: boolean;
+  /** Normalized source-map config (mode + disk-emission knobs). */
+  sourceMaps: ResolvedSourceMaps;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
   extraInputs: readonly string[];
   projectMarkers: ProjectMarkers;
@@ -143,11 +145,12 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     skipCacheCheck,
     globalConfigure,
     handleTransitivePackages,
-    emitSourceMap,
+    sourceMaps,
     extraInputs,
     projectMarkers,
     readNearestPackageJson,
   } = ctx;
+  const emitSourceMap = sourceMaps.mode !== "none";
   const { name, cacheFile, entries } = config;
 
   const fingerprint = await computeBundleFingerprint(config, ctx);
@@ -201,7 +204,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       file: bundleFile,
       globalConfigure,
       handleTransitivePackages,
-      emitSourceMap,
+      sourceMaps,
       readNearestPackageJson,
       watchExtras,
     });
@@ -212,13 +215,19 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     // unconditionally by `buildBundle` (workers `import()` them directly).
     if (!skipCacheCheck && session.status !== "lockFailed") {
       try {
-        // Track bundle artifacts (for partial CI restores) plus the
-        // full watch set already accumulated in `built.inputFiles`.
+        // Track bundle artifacts (so a hit re-verifies the .mjs / .map
+        // haven't been deleted or modified externally) plus the full
+        // watch set already accumulated in `built.inputFiles`. Only
+        // track the .map when sourcemaps were emitted — otherwise the
+        // file doesn't exist and every subsequent open would miss.
         const inFiles = built.inputFiles;
-        const all = new Array<string>(2 + inFiles.size);
+        const artifactCount = emitSourceMap ? 2 : 1;
+        const all = new Array<string>(artifactCount + inFiles.size);
         let n = 0;
         all[n++] = bundleFile;
-        all[n++] = bundleFile + ".map";
+        if (emitSourceMap) {
+          all[n++] = bundleFile + ".map";
+        }
         for (const f of inFiles) {
           all[n++] = f;
         }

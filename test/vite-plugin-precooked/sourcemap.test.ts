@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { BuiltBundle } from "vite-plugin-precooked";
+import type { BuiltBundle, SourceMapsOption } from "vite-plugin-precooked";
 import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 
@@ -18,15 +18,15 @@ interface SourceMapV3 {
 const readMap = (built: BuiltBundle): SourceMapV3 =>
   JSON.parse(readFileSync(`${built.file}.map`, "utf8")) as SourceMapV3;
 
+/** Single-bundle handle for the throwing-pkg fixture. */
+const makeHandle = (name: string, sourceMaps?: SourceMapsOption) =>
+  definePrecookedBundles([
+    { name, entries: { "@precooked-fixtures/throwing-pkg": fixtureEntry }, cache: false, sourceMaps },
+  ]);
+
 describe("vite-plugin-precooked: source map", () => {
   test("merged bundle ships a v3 source map with original sources and non-empty mappings", async () => {
-    await using handle = definePrecookedBundles([
-      {
-        name: "sm",
-        entries: { "@precooked-fixtures/throwing-pkg": fixtureEntry },
-        cache: false,
-      },
-    ]);
+    await using handle = makeHandle("sm");
     const built = await handle.resolve("sm");
 
     const map = readMap(built);
@@ -44,27 +44,52 @@ describe("vite-plugin-precooked: source map", () => {
     expect(matchesEntry).toBe(true);
   });
 
-  test("merged map embeds `sourcesContent` so vite's loader doesn't disk-resolve sources", async () => {
-    // Vite's `injectSourcesContent` (in vite-node + the dev server) tries
-    // to fill in `sourcesContent` from disk when it's missing — but its
-    // package-root check refuses to read files outside the
-    // `node_modules/.precooked/` parent of our `.precook.mjs`. That floods
-    // stderr with "points to a source file outside its package" /
-    // "points to missing source files" warnings on every test run. Embedding
-    // `sourcesContent` short-circuits that path entirely.
-    await using handle = definePrecookedBundles([
-      {
-        name: "sm-content",
-        entries: { "@precooked-fixtures/throwing-pkg": fixtureEntry },
-        cache: false,
-      },
-    ]);
+  test("bundle has no `//# sourceMappingURL=` directive by default (hidden mode)", async () => {
+    await using handle = makeHandle("sm-hidden");
+    const built = await handle.resolve("sm-hidden");
+    const bundleSource = readFileSync(built.file, "utf8");
+    expect(bundleSource).not.toMatch(/\/\/# sourceMappingURL=/);
+  });
+
+  test("merged map omits `sourcesContent` by default — only external tools need it", async () => {
+    await using handle = makeHandle("sm-content");
     const built = await handle.resolve("sm-content");
     const map = readMap(built);
 
-    expect(Array.isArray(map.sourcesContent)).toBe(true);
-    expect((map.sourcesContent as readonly (string | null)[]).length).toBeGreaterThan(0);
     expect(typeof map.mappings).toBe("string");
     expect((map.mappings as string).length).toBeGreaterThan(0);
+    if (map.sourcesContent !== undefined) {
+      for (const c of map.sourcesContent) {
+        expect(c).toBeNull();
+      }
+    }
+  });
+
+  test("opt-in: `sourceMaps.includeSourceMappingURL: true` emits the directive", async () => {
+    await using handle = makeHandle("sm-url-on", { includeSourceMappingURL: true });
+    const built = await handle.resolve("sm-url-on");
+    const bundleSource = readFileSync(built.file, "utf8");
+    expect(bundleSource).toMatch(/\/\/# sourceMappingURL=sm-url-on\.[0-9a-f]+\.precook\.mjs\.map/);
+  });
+
+  test("opt-in: `sourceMaps.includeSourcesContent: true` embeds original source text", async () => {
+    await using handle = makeHandle("sm-content-on", { includeSourcesContent: true });
+    const built = await handle.resolve("sm-content-on");
+    const map = readMap(built);
+
+    expect(Array.isArray(map.sourcesContent)).toBe(true);
+    const contents = map.sourcesContent as readonly (string | null)[];
+    expect(contents.length).toBeGreaterThan(0);
+    expect(contents.some((c) => typeof c === "string" && c.length > 0)).toBe(true);
+  });
+
+  test("toggling sourceMaps shape invalidates the fingerprint (different cache files)", async () => {
+    await using h1 = makeHandle("sm-fp", {});
+    await using h2 = makeHandle("sm-fp", { includeSourceMappingURL: true });
+    await using h3 = makeHandle("sm-fp", { includeSourcesContent: true });
+    const [b1, b2, b3] = await Promise.all([h1.resolve("sm-fp"), h2.resolve("sm-fp"), h3.resolve("sm-fp")]);
+    expect(b1.file).not.toBe(b2.file);
+    expect(b1.file).not.toBe(b3.file);
+    expect(b2.file).not.toBe(b3.file);
   });
 });

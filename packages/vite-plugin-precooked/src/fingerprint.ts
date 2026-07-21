@@ -1,6 +1,7 @@
 import type {
   ExtraFingerprint,
   PrecookedBundleConfig,
+  ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
 } from "./define-bundles-types.ts";
@@ -75,8 +76,8 @@ export interface BundleFingerprintInput {
   extraInputs: readonly string[];
   /** Used to make absolute paths project-relative for portability. */
   projectMarkers: ProjectMarkers;
-  /** Resolved per-bundle sourcemap-emission flag. */
-  emitSourceMap: boolean;
+  /** Normalized source-map config; toggling any field invalidates the cache. */
+  sourceMaps: ResolvedSourceMaps;
 }
 
 /**
@@ -100,7 +101,7 @@ export async function computeBundleFingerprint(
   const rolldown = config.rolldown;
   const transitivePackages = config.transitivePackages;
   const extraFingerprint = config.extraFingerprint;
-  const emitSourceMap = input.emitSourceMap;
+  const sourceMaps = input.sourceMaps;
 
   let s = input.contextDigest;
   s += "\0";
@@ -159,7 +160,10 @@ export async function computeBundleFingerprint(
   s += "\0";
   s = appendExtra(s, extraFingerprint);
   s += "\0";
-  s += emitSourceMap ? "1" : "0";
+  s += sourceMaps.mode;
+  s += "\0";
+  s += sourceMaps.includeSourceMappingURL ? "1" : "0";
+  s += sourceMaps.includeSourcesContent ? "1" : "0";
 
   return digestString(s);
 }

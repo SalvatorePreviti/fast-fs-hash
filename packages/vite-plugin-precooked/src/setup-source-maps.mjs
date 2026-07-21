@@ -25,8 +25,26 @@
  * party packages that ship sibling `.map` files.
  */
 import { readFileSync } from "node:fs";
-import { SourceMap } from "node:module";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+
+/**
+ * Lazy holder for `@jridgewell/trace-mapping`. We don't `import` it at
+ * the top because every vitest worker boot would pay the ~5ms require
+ * + ~2ms V8 parse cost even when no test ever throws. Loading it on
+ * first error keeps no-error runs free. Uses `createRequire` because
+ * `prepareStackTrace` is synchronous and can't `await import()`.
+ */
+const _require = createRequire(import.meta.url);
+let _TraceMap;
+let _originalPositionFor;
+function ensureTraceMapping() {
+  if (_originalPositionFor === undefined) {
+    const tm = _require("@jridgewell/trace-mapping");
+    _TraceMap = tm.TraceMap;
+    _originalPositionFor = tm.originalPositionFor;
+  }
+}
 
 // Resolved at module load. The plugin's `config()` hook returns
 // `define: { __PRECOOKED_REMAP_ALL__: "true" }` when ANY precooked()
@@ -43,13 +61,10 @@ const REMAP_ALL = typeof __PRECOOKED_REMAP_ALL__ !== "undefined" && __PRECOOKED_
 const _fileURLToPath = fileURLToPath;
 const _previousPrepare = Error.prepareStackTrace;
 
-// Per-worker cache of parsed source maps keyed by precook.mjs file path.
-// `null` = sibling `.map` missing or unparseable (negative cache).
-// Lazy by design: we DON'T call `process.setSourceMapsEnabled(true)` —
-// that flag makes Node read+parse every module's sourcemap at compile
-// time, which dominates worker startup for big bundles (jsdom is 6MB
-// source + 15MB map). Reading on first error means the cost is paid
-// only when something actually throws.
+// We deliberately don't call `process.setSourceMapsEnabled(true)` —
+// that would make Node parse every module's sourcemap at compile time
+// (huge cost on big precooked bundles). Lazy load here means the cost
+// is only paid when an error actually fires.
 const _sourceMapCache = new Map();
 
 function loadSourceMap(file) {
@@ -59,8 +74,8 @@ function loadSourceMap(file) {
   }
   entry = null;
   try {
-    const payload = JSON.parse(readFileSync(file + ".map", "utf8"));
-    entry = new SourceMap(payload);
+    ensureTraceMapping();
+    entry = new _TraceMap(readFileSync(file + ".map", "utf8"));
   } catch {
     // Map file missing / unreadable / invalid JSON — fall through to null.
   }
@@ -209,6 +224,7 @@ const remapAllPrepare = (err, callSites) => {
   }
   let stack = callSites;
   const smCache = new SmCache();
+  ensureTraceMapping();
   for (let i = firstMatch; i < len; i++) {
     const cs = callSites[i];
     const file = cs.getFileName();
@@ -219,15 +235,17 @@ const remapAllPrepare = (err, callSites) => {
     if (sm === null) {
       continue;
     }
-    // V8 reports 1-based line/col; SourceMap.findEntry expects 0-based.
-    const entry = sm.findEntry(cs.getLineNumber() - 1, cs.getColumnNumber() - 1);
-    if (entry === undefined || entry.originalSource === undefined) {
+    // V8 reports 1-based line/col; trace-mapping uses 1-based line, 0-based
+    // column natively, so column needs -1 in and the result.column is
+    // already 0-based — we +1 it for the CallSite.
+    const entry = _originalPositionFor(sm, { line: cs.getLineNumber(), column: cs.getColumnNumber() - 1 });
+    if (entry.source === null) {
       continue;
     }
     if (stack === callSites) {
       stack = callSites.slice();
     }
-    stack[i] = new CallSiteRemap(cs, entry.originalSource, entry.originalLine + 1, entry.originalColumn + 1);
+    stack[i] = new CallSiteRemap(cs, entry.source, entry.line, entry.column + 1);
   }
   return _previousPrepare(err, stack);
 };
@@ -247,6 +265,7 @@ const targetedPrepare = (err, callSites) => {
   }
   let stack = callSites;
   const smCache = new SmCache();
+  ensureTraceMapping();
   for (let i = firstMatch; i < len; i++) {
     const cs = callSites[i];
     const file = cs.getFileName();
@@ -257,14 +276,14 @@ const targetedPrepare = (err, callSites) => {
     if (sm === null) {
       continue;
     }
-    const entry = sm.findEntry(cs.getLineNumber() - 1, cs.getColumnNumber() - 1);
-    if (entry === undefined || entry.originalSource === undefined) {
+    const entry = _originalPositionFor(sm, { line: cs.getLineNumber(), column: cs.getColumnNumber() - 1 });
+    if (entry.source === null) {
       continue;
     }
     if (stack === callSites) {
       stack = callSites.slice();
     }
-    stack[i] = new CallSiteRemap(cs, entry.originalSource, entry.originalLine + 1, entry.originalColumn + 1);
+    stack[i] = new CallSiteRemap(cs, entry.source, entry.line, entry.column + 1);
   }
   return _previousPrepare(err, stack);
 };

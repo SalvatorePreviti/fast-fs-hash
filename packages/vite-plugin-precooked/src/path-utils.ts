@@ -11,8 +11,12 @@ export const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
  */
 export const INTRINSICS_CODE_RE = /require|import\.meta|__dirname|__filename/;
 
-/** Sub-filter for files where `require.resolve` / `require.cache` is reachable. */
-export const RUNTIME_REQUIRE_RE = /require\.(?:resolve|cache)/;
+/**
+ * Banner-decision sub-filter: matches the three rare tokens (everything in
+ * {@link INTRINSICS_CODE_RE} except `require`). Used to detect comment-only
+ * matches when `require` itself isn't present in a file.
+ */
+export const NON_REQUIRE_INTRINSIC_RE = /import\.meta|__dirname|__filename/;
 
 const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
 

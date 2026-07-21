@@ -3,6 +3,7 @@ import type { RolldownOptions } from "rolldown";
 import type {
   BuiltBundle,
   PrecookedBundleConfig,
+  ResolvedSourceMaps,
   RolldownConfigure,
   SubpathsOption,
   TransitivePackagesOption,
@@ -84,8 +85,8 @@ export interface BuildBundleOptions {
   globalConfigure: RolldownConfigure | undefined;
   /** Handle-level transitive-packages default; per-bundle wins. */
   handleTransitivePackages: TransitivePackagesOption | undefined;
-  /** Whether to emit a sibling `.map` file. */
-  emitSourceMap: boolean;
+  /** Normalized source-map config (mode + disk-emission knobs). */
+  sourceMaps: ResolvedSourceMaps;
   /** Absolute path for the merged bundle artifact. */
   file: string;
   readNearestPackageJson: ReadNearestPackageJson;
@@ -98,7 +99,8 @@ export interface BuildBundleOptions {
 }
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages, emitSourceMap, file, readNearestPackageJson, watchExtras } = opts;
+  const { globalConfigure, handleTransitivePackages, sourceMaps, file, readNearestPackageJson, watchExtras } = opts;
+  const emitSourceMap = sourceMaps.mode !== "none";
   // Hoist config fields the body reads multiple times.
   const { name, entries, transitivePackages: perBundleTransitive, rolldown: perBundleRolldown } = config;
   const preservePaths = config.preservePaths !== false;
@@ -143,38 +145,37 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     plugins.push(buildIntrinsicsPlugin());
   }
 
+  // `"hidden"` suppresses the `//# sourceMappingURL=` comment. Otherwise
+  // vite reads our map on every load and warns "points to a source file
+  // outside its package" for each original source — our worker setup
+  // file reads `<file>.map` directly so the directive is only useful to
+  // external consumers (devtools, Sentry) that have to opt back in.
+  const sourcemap = !emitSourceMap ? false : sourceMaps.includeSourceMappingURL ? true : "hidden";
+
   const defaults: RolldownOptions = {
     input: mergedInputId,
     platform: "node",
     logLevel: "warn",
     plugins,
-    // "smart" inlines `export const` values only at branch conditions
-    // where further DCE is likely; one pass is enough for node packages.
-    optimization: { inlineConst: { mode: "smart", pass: 1 } },
+    optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },
     output: {
       format: "esm",
-      sourcemap: emitSourceMap,
-      // Embed `sourcesContent` so vite's `injectSourcesContent` skips the
-      // disk-read path. Otherwise it tries to resolve every source through
-      // `getNodeModulesPackageRoot(<bundle>.precook.mjs)`, fails the
-      // is-inside-package check for source files outside `node_modules/.precooked/`,
-      // and floods stderr with "points to a source file outside its package"
-      // / "points to missing source files" warnings on every test run.
-      // Map artifacts are larger on disk but never load at runtime — they're
-      // only read on errors / debug.
-      sourcemapExcludeSources: false,
+      sourcemap,
+      sourcemapExcludeSources: !sourceMaps.includeSourcesContent,
       externalLiveBindings: false,
+      // Mirrors vite's dep-cache (`legalComments: "none"`).
+      // `comments.annotation` left so `@__PURE__` markers survive.
+      comments: { legal: false, annotation: true, jsdoc: false },
       // Mangles the merged↔entries cross-file re-exports. Proxy
       // surface (hand-written ESM string) is unaffected.
       minifyInternalExports: true,
       // Top-level `var` is faster than `let`/`const` at evaluation in
       // long-lived vitest workers; safe under Node 22+.
       topLevelVar: true,
-      // Preserve function/class names so error.stack stays readable
-      // without source maps.
       minify: {
+        // `keepNames`: error.stack stays readable when source maps are off.
         compress: { keepNames: { function: true, class: true } },
-        mangle: { keepNames: { function: true, class: true } },
+        mangle: { keepNames: { function: true, class: true }, toplevel: true },
         codegen: { removeWhitespace: true },
       },
     },

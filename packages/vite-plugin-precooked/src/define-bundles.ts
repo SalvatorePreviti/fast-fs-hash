@@ -13,6 +13,8 @@ import type {
   PrecookedBundleListener,
   PrecookedBundlesHandle,
   PrecookedLogger,
+  ResolvedSourceMaps,
+  SourceMapsOption,
 } from "./define-bundles-types.ts";
 import { computeContextDigest } from "./fingerprint.ts";
 import { loadFastFsHash, loadParcelWatcher, loadResolverFactory, loadRolldown } from "./lazy-loaders.ts";
@@ -25,6 +27,74 @@ import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.t
 const DEFAULT_REBUILD_DEBOUNCE_MS = 30;
 /** Keep the watcher alive briefly so vite config reloads don't churn it. */
 const DEFAULT_WATCHER_LINGER_MS = 200;
+
+/**
+ * Extract just the `mode` from a {@link SourceMapsOption}, or `undefined`
+ * if the option doesn't specify one (object form with `mode` omitted).
+ * Allocation-free — used by the plugin construction path that only
+ * needs `mode`, and by {@link resolveSourceMaps} internally.
+ */
+function extractSourceMapsMode(opt: SourceMapsOption | undefined): ResolvedSourceMaps["mode"] | undefined {
+  if (opt === undefined) {
+    return undefined;
+  }
+  if (opt === false || opt === "none") {
+    return "none";
+  }
+  if (opt === true || opt === "internal") {
+    return "internal";
+  }
+  if (opt === "all-external") {
+    return "all-external";
+  }
+  return opt.mode;
+}
+
+/**
+ * Resolve just the mode (used by the plugin construction site, which
+ * doesn't need the `include*` toggles). Allocation-free.
+ */
+export function resolveSourceMapsMode(
+  perBundle: SourceMapsOption | undefined,
+  handleLevel: SourceMapsOption | undefined
+): ResolvedSourceMaps["mode"] {
+  return extractSourceMapsMode(perBundle) ?? extractSourceMapsMode(handleLevel) ?? "internal";
+}
+
+/**
+ * Normalize the user-facing {@link SourceMapsOption} union into the
+ * three independent knobs the build path actually consumes. Per-bundle
+ * overrides win over handle-level; handle-level wins over the default
+ * `"internal"` mode with both `include*` toggles off.
+ */
+export function resolveSourceMaps(
+  perBundle: SourceMapsOption | undefined,
+  handleLevel: SourceMapsOption | undefined
+): ResolvedSourceMaps {
+  const out: ResolvedSourceMaps = { mode: "internal", includeSourceMappingURL: false, includeSourcesContent: false };
+  applySourceMaps(out, handleLevel);
+  applySourceMaps(out, perBundle);
+  return out;
+}
+
+function applySourceMaps(out: ResolvedSourceMaps, opt: SourceMapsOption | undefined): void {
+  if (opt === undefined) {
+    return;
+  }
+  if (typeof opt !== "object") {
+    out.mode = extractSourceMapsMode(opt) ?? out.mode;
+    return;
+  }
+  if (opt.mode !== undefined) {
+    out.mode = opt.mode;
+  }
+  if (opt.includeSourceMappingURL !== undefined) {
+    out.includeSourceMappingURL = opt.includeSourceMappingURL;
+  }
+  if (opt.includeSourcesContent !== undefined) {
+    out.includeSourcesContent = opt.includeSourcesContent;
+  }
+}
 
 /**
  * Default `watch` to true only if some entry lives outside `node_modules`
@@ -203,14 +273,13 @@ export function definePrecookedBundles(
         getProjectMarkers(),
         getContextDigest(),
       ]);
-      const sourceMapsOpt = cfg.sourceMaps ?? globalSourceMaps;
-      const emitSourceMap = sourceMapsOpt !== false && sourceMapsOpt !== "none";
+      const sourceMaps = resolveSourceMaps(cfg.sourceMaps, globalSourceMaps);
       const built = await resolveWithCache(expanded, {
         cacheDir,
         skipCacheCheck: expanded.cache === false,
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
-        emitSourceMap,
+        sourceMaps,
         extraInputs,
         projectMarkers,
         contextDigest,
