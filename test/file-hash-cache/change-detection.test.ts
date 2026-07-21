@@ -527,9 +527,12 @@ describe("FileHashCache change detection [native]", () => {
         using s = await cache.open();
         expect(s.status).not.toBe("upToDate");
         const entries = await s.resolve();
-        const changedPaths = new Set(changed.map((i) => fixtureFile(names[i])));
+        // Cache normalizes separators to '/' (see normalizeFilePaths); fixtureFile()
+        // uses path.join (backslashes on Windows), so compare separator-agnostically.
+        const toPosix = (p: string) => p.replace(/\\/g, "/");
+        const changedPaths = new Set(changed.map((i) => toPosix(fixtureFile(names[i]))));
         for (const e of entries) {
-          expect(e.changed).toBe(changedPaths.has(e.path));
+          expect(e.changed).toBe(changedPaths.has(toPosix(e.path)));
         }
         await s.write();
       }
