@@ -24,6 +24,7 @@
     "build:native": "node scripts/build-native.js",
     "test": "node scripts/run-test.js",
     "bench": "node scripts/run-bench.js",
+    "bench:ci": "node scripts/run-bench.js --smoke",
     "update-benchmarks": "node scripts/update-benchmarks.js",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",

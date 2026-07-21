@@ -22,7 +22,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: package.json
       - id: ver
@@ -53,48 +53,42 @@ jobs:
             os: macos-latest
             arch: x64
 
-          # Linux glibc
+          # Linux glibc (both arches have native runners)
           - name: linux-x64-gnu
             os: ubuntu-24.04
           - name: linux-arm64-gnu
-            os: ubuntu-24.04
-            use-docker: true
-            use-qemu: true
-            docker-platform: linux/arm64
-            docker-image: node:24-bookworm
+            os: ubuntu-24.04-arm
 
-          # Linux musl
+          # Linux musl (Docker on the matching-arch native runner — no QEMU)
           - name: linux-x64-musl
             os: ubuntu-24.04
             use-docker: true
-            docker-image: node:24-alpine
+            docker-image: node:26-alpine
           - name: linux-arm64-musl
-            os: ubuntu-24.04
+            os: ubuntu-24.04-arm
             use-docker: true
-            use-qemu: true
-            docker-platform: linux/arm64
-            docker-image: node:24-alpine
+            docker-image: node:26-alpine
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: test/smoke-test
 
       # Direct (non-Docker) platforms
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: ${{ !matrix.use-docker && !matrix.arch }}
         with:
-          node-version: "24"
+          node-version: "26"
 
       # x64 Node via Rosetta 2 (darwin-x64 on arm64 runner)
       - name: Ensure Rosetta 2 is available
         if: ${{ matrix.arch == 'x64' }}
         run: softwareupdate --install-rosetta --agree-to-license 2>/dev/null || true
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: ${{ matrix.arch == 'x64' }}
         with:
-          node-version: "24"
+          node-version: "26"
           architecture: x64
 
       - name: Install and test
@@ -105,18 +99,11 @@ jobs:
           npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
           node smoke-test.mjs
 
-      # QEMU for cross-arch Docker
-      - name: Set up QEMU
-        if: ${{ matrix.use-qemu }}
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
-      # Docker platforms (musl + arm64 glibc)
+      # musl: Alpine container on the matching-arch native runner
       - name: Install and test (Docker)
         if: ${{ matrix.use-docker }}
         run: |
-          docker run --rm ${{ matrix.docker-platform && format('--platform {0}', matrix.docker-platform) || '' }} \
+          docker run --rm \
             -v "$PWD/test/smoke-test:/smoke-test" -w /smoke-test ${{ matrix.docker-image }} sh -c '
             npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}" &&
             node smoke-test.mjs
@@ -127,12 +114,12 @@ jobs:
     needs: [resolve-version]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: test/smoke-test
 
       - name: Install and test in FreeBSD VM
-        uses: cross-platform-actions/action@v0.32.0
+        uses: cross-platform-actions/action@v1.3.0
         with:
           operating_system: freebsd
           version: "14.3"
@@ -141,6 +128,9 @@ jobs:
           cpu_count: 2
           shell: bash
           run: |
+            # Refresh the VM's baked pkg catalog — the quarterly branch rotates
+            # and stale entries 404 without this.
+            sudo pkg update -f
             sudo pkg install -y node22 npm-node22
             cd test/smoke-test
             npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"

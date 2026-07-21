@@ -23,12 +23,20 @@ if (!process.stdout.isTTY) {
   process.env.NO_COLOR = "1";
 }
 
-// Build vitest command with pass-through args and JSON output.
-const extraArgs = process.argv.slice(2).join(" ");
+// `--smoke` turns the suite into a run-once CI gate (see test/bench/_bench-options.ts);
+// it's consumed here, not passed through to vitest.
+const args = process.argv.slice(2);
+const smoke = args.includes("--smoke");
+const extraArgs = args.filter((a) => a !== "--smoke").join(" ");
 const cmd = `npx vitest bench --outputJson ${VITEST_JSON} ${extraArgs}`.trim();
 
+const env = { ...process.env };
+if (smoke) {
+  env.FAST_FS_HASH_BENCH_SMOKE = "1";
+}
+
 try {
-  execSync(cmd, { cwd: ROOT_DIR, stdio: "inherit", env: { ...process.env } });
+  execSync(cmd, { cwd: ROOT_DIR, stdio: "inherit", env });
 } catch (e) {
   // vitest exits with non-zero on benchmark failure — still save the report if JSON was written.
   if (!existsSync(VITEST_JSON)) {
