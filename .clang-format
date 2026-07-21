@@ -4,7 +4,7 @@ IndentWidth: 2
 UseTab: Never
 ColumnLimit: 125
 NamespaceIndentation: All
-AlignAfterOpenBracket: AlwaysBreak
+AlignAfterOpenBracket: BlockIndent
 AlignConsecutiveAssignments: false
 AlignConsecutiveBitFields: false
 AlignConsecutiveDeclarations: false

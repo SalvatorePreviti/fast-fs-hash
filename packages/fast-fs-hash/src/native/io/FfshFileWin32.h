@@ -21,7 +21,6 @@ namespace fast_fs_hash {
     size_t iov_len;
   };
 
-
   /** Opaque file handle token — the CRT fd itself. -1 = invalid. */
   using FfshFileHandle = int32_t;
   static constexpr FfshFileHandle FFSH_FILE_HANDLE_INVALID = -1;
@@ -116,9 +115,7 @@ namespace fast_fs_hash {
       if (this->fd >= 0) {
         close_fd(this->fd);
       }
-      if (this->lockHandle_ != INVALID_HANDLE_VALUE) {
-        CloseHandle(this->lockHandle_);
-      }
+      this->close_lock_handle_();
     }
 
     FfshFile(FfshFile && other) noexcept : fd(other.fd), lockHandle_(other.lockHandle_) {
@@ -131,9 +128,7 @@ namespace fast_fs_hash {
         if (this->fd >= 0) {
           close_fd(this->fd);
         }
-        if (this->lockHandle_ != INVALID_HANDLE_VALUE) {
-          CloseHandle(this->lockHandle_);
-        }
+        this->close_lock_handle_();
         this->fd = other.fd;
         this->lockHandle_ = other.lockHandle_;
         other.fd = -1;
@@ -145,17 +140,19 @@ namespace fast_fs_hash {
     /** Returns true if the file was opened successfully. */
     FSH_FORCE_INLINE explicit operator bool() const noexcept { return this->fd >= 0; }
 
-    /** Close the fd and lock handle. Safe to call multiple times. */
+    /** Close the fd, then release+close the lock handle. Safe to call multiple times. */
     inline void close() noexcept {
       if (this->fd >= 0) {
         close_fd(this->fd);
         this->fd = -1;
       }
-      if (this->lockHandle_ != INVALID_HANDLE_VALUE) {
-        CloseHandle(this->lockHandle_);
-        this->lockHandle_ = INVALID_HANDLE_VALUE;
-      }
+      this->close_lock_handle_();
     }
+
+    /** Alias of close(): the explicit UnlockFileEx-before-close now lives in the
+     *  close chokepoint (see close_lock_handle_). Kept so lock-holding call
+     *  sites read as intentional and match the POSIX signature. */
+    inline void unlock_close() noexcept { this->close(); }
 
     /** Release ownership of the fd without closing. Caller is responsible for closing.
      *  NOTE: lockHandle_ is NOT released — it stays with this object. */
@@ -264,10 +261,7 @@ namespace fast_fs_hash {
      * @param cancel    Optional LockCancel — fire() signals cancellation via CancelIoEx.
      * @return FfshFile with locked handle, or invalid on failure.
      */
-    static FSH_NO_INLINE FfshFile open_locked(
-      const char * path,
-      int timeoutMs,
-      LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE FfshFile open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       FfshFile f;
 
       if (!path || path[0] == '\0') [[unlikely]] {
@@ -351,7 +345,8 @@ namespace fast_fs_hash {
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
-        nullptr);
+        nullptr
+      );
       if (hFile == INVALID_HANDLE_VALUE) [[unlikely]] {
         return false;
       }
@@ -380,8 +375,7 @@ namespace fast_fs_hash {
      * @param cancel     Optional LockCancel — fire() signals cancellation via CancelIoEx.
      * @return true if the file is (now) unlocked, false on timeout/cancel/error.
      */
-    static FSH_NO_INLINE bool wait_unlocked(
-      const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
         return true;
       }
@@ -397,7 +391,8 @@ namespace fast_fs_hash {
         nullptr,
         OPEN_EXISTING,
         FILE_FLAG_OVERLAPPED,
-        nullptr);
+        nullptr
+      );
       if (hFile == INVALID_HANDLE_VALUE) [[unlikely]] {
         return true;  // Can't open → not locked (or doesn't exist)
       }
@@ -447,6 +442,10 @@ namespace fast_fs_hash {
       }
       return static_cast<int64_t>(total);
     }
+
+    /** Sequential-read prefetch hint — no-op on Win32: files are already opened
+     *  with FILE_FLAG_SEQUENTIAL_SCAN, which is the equivalent readahead hint. */
+    FSH_FORCE_INLINE void advise_read(int64_t /*offset*/, int64_t /*len*/) const noexcept {}
 
     /**
      * Positional read: like {@link read_at_most} but takes an explicit file
@@ -636,7 +635,8 @@ namespace fast_fs_hash {
       FILE_BASIC_INFO basicInfo;
       if (
         !GetFileInformationByHandle(h, &info) ||
-        !GetFileInformationByHandleEx(h, FileBasicInfo, &basicInfo, sizeof(basicInfo))) [[unlikely]] {
+        !GetFileInformationByHandleEx(h, FileBasicInfo, &basicInfo, sizeof(basicInfo))
+      ) [[unlikely]] {
         entry.clearStat();
         return false;
       }
@@ -659,6 +659,23 @@ namespace fast_fs_hash {
    private:
     /** Overlapped handle that holds the byte-range lock. INVALID_HANDLE_VALUE when unused. */
     HANDLE lockHandle_ = INVALID_HANDLE_VALUE;
+
+    /** Release the byte-range lock, then close its handle. lockHandle_ is only
+     *  ever set once the lock is held, so unlocking is always correct here.
+     *  Windows does NOT guarantee CloseHandle drops outstanding locks
+     *  synchronously (MSDN), so — like the POSIX flock(LOCK_UN)-before-close —
+     *  we UnlockFileEx first, so a racing isLocked()/open probe sees the lock
+     *  gone by the time the awaited promise resolves. */
+    FSH_FORCE_INLINE void close_lock_handle_() noexcept {
+      if (this->lockHandle_ != INVALID_HANDLE_VALUE) {
+        OVERLAPPED ov{};
+        ov.Offset = LOCK_OFFSET_LOW;
+        ov.OffsetHigh = LOCK_OFFSET_HIGH;
+        UnlockFileEx(this->lockHandle_, 0, 1, 0, &ov);
+        CloseHandle(this->lockHandle_);
+        this->lockHandle_ = INVALID_HANDLE_VALUE;
+      }
+    }
 
     /** Get the Win32 HANDLE from the CRT fd via _get_osfhandle. */
     FSH_FORCE_INLINE HANDLE get_handle() const noexcept {
@@ -698,7 +715,8 @@ namespace fast_fs_hash {
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-        nullptr);
+        nullptr
+      );
       if (h == INVALID_HANDLE_VALUE) {
         return -1;
       }
@@ -719,7 +737,8 @@ namespace fast_fs_hash {
         nullptr,
         OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL,
-        nullptr);
+        nullptr
+      );
     }
 
     /** Open/create a file with FILE_FLAG_OVERLAPPED — for async lock acquisition. */
@@ -731,7 +750,8 @@ namespace fast_fs_hash {
         nullptr,
         OPEN_ALWAYS,
         FILE_FLAG_OVERLAPPED,
-        nullptr);
+        nullptr
+      );
     }
 
     static FSH_NO_INLINE bool mkdirW_(const wchar_t * wpath, int wlen) noexcept {
@@ -794,9 +814,8 @@ namespace fast_fs_hash {
      * @return true if lock was acquired.
      */
     static FSH_NO_INLINE bool acquire_lock_(
-      HANDLE hFile, DWORD lockFlags, int timeoutMs,
-      LockCancel * cancel = nullptr) noexcept {
-
+      HANDLE hFile, DWORD lockFlags, int timeoutMs, LockCancel * cancel = nullptr
+    ) noexcept {
       if (cancel && cancel->is_fired()) [[unlikely]] {
         return false;
       }
@@ -859,7 +878,8 @@ namespace fast_fs_hash {
     }
 
     static FSH_FORCE_INLINE bool stat_query_(
-      const wchar_t * wpath, BY_HANDLE_FILE_INFORMATION & info, FILE_BASIC_INFO & basicInfo) noexcept {
+      const wchar_t * wpath, BY_HANDLE_FILE_INFORMATION & info, FILE_BASIC_INFO & basicInfo
+    ) noexcept {
       HANDLE h = CreateFileW(
         wpath,
         FILE_READ_ATTRIBUTES,
@@ -867,7 +887,8 @@ namespace fast_fs_hash {
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
-        nullptr);
+        nullptr
+      );
 
       if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
         return false;
@@ -887,7 +908,8 @@ namespace fast_fs_hash {
     }
 
     static FSH_FORCE_INLINE bool stat_write_(
-      const BY_HANDLE_FILE_INFORMATION & info, const FILE_BASIC_INFO & basicInfo, CacheEntry & entry) noexcept {
+      const BY_HANDLE_FILE_INFORMATION & info, const FILE_BASIC_INFO & basicInfo, CacheEntry & entry
+    ) noexcept {
       const uint64_t sz64 = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
 
       static constexpr uint64_t EPOCH_DIFF = 116444736000000000ULL;
@@ -972,7 +994,8 @@ namespace fast_fs_hash {
     /** Combined stat + hash: opens file once, fstats the fd, then reads and hashes.
      *  Saves one syscall vs separate stat_into() + hash_file(). */
     FSH_FORCE_INLINE bool stat_and_hash_file(
-      CacheEntry & entry, Hash128 & dest, unsigned char * rbuf, size_t rbs) const noexcept {
+      CacheEntry & entry, Hash128 & dest, unsigned char * rbuf, size_t rbs
+    ) const noexcept {
       FfshFile rf = this->open_file();
       if (!rf) [[unlikely]] {
         entry.clearStat();

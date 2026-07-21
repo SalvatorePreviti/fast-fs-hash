@@ -28,10 +28,7 @@ namespace fast_fs_hash {
    * @param dataBuf     Existing in-memory cache buffer.
    * @return true if the file lists are identical.
    */
-  inline bool pathsMatch(
-      const uint8_t * encoded, size_t encodedLen, uint32_t fileCount,
-      const uint8_t * dataBuf) noexcept {
-
+  inline bool pathsMatch(const uint8_t * encoded, size_t encodedLen, uint32_t fileCount, const uint8_t * dataBuf) noexcept {
     if (fileCount == 0 || fileCount > CACHE_MAX_FILE_COUNT) {
       return false;
     }
@@ -85,15 +82,18 @@ namespace fast_fs_hash {
    * On failure, returns an empty OwnedBuf.
    */
   inline OwnedBuf<> buildCacheDataBuf(
-      const uint8_t * encoded_paths, size_t encoded_len, uint32_t fileCount,
-      uint32_t compressedItemCount = 0, uint32_t compressedPayloadsLen = 0,
-      uint32_t uncompressedItemCount = 0, uint32_t uncompressedPayloadsLen = 0) noexcept {
-
+    const uint8_t * encoded_paths,
+    size_t encoded_len,
+    uint32_t fileCount,
+    uint32_t compressedItemCount = 0,
+    uint32_t compressedPayloadsLen = 0,
+    uint32_t uncompressedItemCount = 0,
+    uint32_t uncompressedPayloadsLen = 0
+  ) noexcept {
     if (fileCount == 0) {
       // Even with zero files we may still need to allocate space for the
       // uncompressed payloads section so that the header slots match.
-      const size_t extras =
-        static_cast<size_t>(uncompressedItemCount) * 4 + uncompressedPayloadsLen;
+      const size_t extras = static_cast<size_t>(uncompressedItemCount) * 4 + uncompressedPayloadsLen;
       if (extras == 0) {
         return OwnedBuf<>::calloc(CacheHeader::SIZE);
       }
@@ -122,13 +122,9 @@ namespace fast_fs_hash {
       return {};
     }
 
-    const size_t total = CacheHeader::SIZE
-      + static_cast<size_t>(uncompressedItemCount) * 4
-      + uncompressedPayloadsLen
-      + static_cast<size_t>(fileCount) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE)
-      + static_cast<size_t>(compressedItemCount) * 4
-      + totalPathBytes
-      + compressedPayloadsLen;
+    const size_t total = CacheHeader::SIZE + static_cast<size_t>(uncompressedItemCount) * 4 + uncompressedPayloadsLen +
+      static_cast<size_t>(fileCount) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) +
+      static_cast<size_t>(compressedItemCount) * 4 + totalPathBytes + compressedPayloadsLen;
     auto * raw = static_cast<uint8_t *>(calloc(1, total));
     if (!raw) [[unlikely]] {
       return {};
@@ -142,8 +138,7 @@ namespace fast_fs_hash {
     const uint8_t * const encodedEnd = encoded_paths + encoded_len;
     for (size_t i = 0; i < fileCount; ++i) {
       const auto * seg = reinterpret_cast<const uint8_t *>(idx.segments[i]);
-      const auto * next =
-        (i + 1 < fileCount) ? reinterpret_cast<const uint8_t *>(idx.segments[i + 1]) : encodedEnd;
+      const auto * next = (i + 1 < fileCount) ? reinterpret_cast<const uint8_t *>(idx.segments[i + 1]) : encodedEnd;
       const size_t segLen = static_cast<size_t>(next - seg) - 1;
 
       memcpy(pathsDst + cumulativeOffset, seg, segLen);

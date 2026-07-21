@@ -23,27 +23,27 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
     this->paths_len_ = len;
   }
 
-  void setExternalOutput(uint8_t * ptr, size_t available, Napi::ObjectReference ref) {
-    this->external_ptr_ = ptr;
+  void setExternalOutput(uint32_t offset, size_t available, Napi::ObjectReference ref) {
+    this->external_offset_ = offset;
     this->external_available_ = available;
     this->external_ref_ = std::move(ref);
   }
 
   void Execute() override {
     if (this->external_available_ < 16) [[unlikely]] {
-      signal("digestFilesParallelTo: output buffer too small"); return;
+      signal("digestFilesParallelTo: output buffer too small");
+      return;
     }
 
     this->paths_index_.init(this->paths_data_, this->paths_len_);
     if (this->paths_index_.oom()) [[unlikely]] {
-      signal("digestFilesParallelTo: out of memory"); return;
+      signal("digestFilesParallelTo: out of memory");
+      return;
     }
 
     const size_t fileCount = this->paths_index_.count;
     if (fileCount == 0) [[unlikely]] {
-      XXH128_canonicalFromHash(
-        reinterpret_cast<XXH128_canonical_t *>(this->external_ptr_),
-        XXH3_128bits(nullptr, 0));
+      XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits(nullptr, 0));
       this->signal();
       return;
     }
@@ -52,7 +52,8 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
     const size_t perFileBytes = fileCount * 16;
     this->tmp_ = AlignedPtr<uint8_t>(fast_fs_hash::OUTPUT_ALIGNMENT, perFileBytes);
     if (!this->tmp_) [[unlikely]] {
-      signal("digestFilesParallelTo: out of memory"); return;
+      signal("digestFilesParallelTo: out of memory");
+      return;
     }
 
     this->worker_.init(this->paths_index_.segments, fileCount, this->tmp_.ptr);
@@ -65,7 +66,15 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
   void OnOK() override {
     auto env = Napi::Env(this->env);
     Napi::HandleScope scope(env);
-    this->deferred.Resolve(this->external_ref_.Value());
+    // Copy the aggregate digest into the live backing store on the JS thread —
+    // it may have been detached/resized while pending; re-check bounds.
+    auto out = this->external_ref_.Value().As<Napi::Uint8Array>();
+    uint8_t * p = out.Data();
+    const size_t len = out.ByteLength();
+    if (p && static_cast<size_t>(this->external_offset_) + 16 <= len) {
+      memcpy(p + this->external_offset_, this->digest_, 16);
+    }
+    this->deferred.Resolve(out);
   }
 
  private:
@@ -74,9 +83,10 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
   size_t paths_len_ = 0;
   int concurrency_ = 0;
   bool throw_on_error_;
-  uint8_t * external_ptr_ = nullptr;
+  uint32_t external_offset_ = 0;
   size_t external_available_ = 0;
   Napi::ObjectReference external_ref_;
+  uint8_t digest_[16] = {};
 
   size_t fileCount_ = 0;
   PathIndex<> paths_index_;
@@ -93,8 +103,8 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
 
     const size_t perFileBytes = self->fileCount_ * 16;
     XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(self->external_ptr_),
-      XXH3_128bits(self->tmp_.ptr, perFileBytes));
+      reinterpret_cast<XXH128_canonical_t *>(self->digest_), XXH3_128bits(self->tmp_.ptr, perFileBytes)
+    );
 
     self->signal();
   }

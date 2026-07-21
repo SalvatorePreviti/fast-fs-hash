@@ -26,7 +26,9 @@ if (args.mode === "lock-and-hang") {
     version: 1,
   });
   const session = await cache.open();
-  process.send({ acquired: true, disposed: session.disposed });
+  // Report the real acquisition result, not a hardcoded true — a lockFailed
+  // open must surface as acquired:false so the parent test fails fast.
+  process.send({ acquired: session.status !== "lockFailed", disposed: session.disposed });
 
   // Listen for parent's "release" command to gracefully close the cache
   process.on("message", async (msg) => {

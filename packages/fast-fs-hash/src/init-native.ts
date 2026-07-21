@@ -6,6 +6,7 @@
  */
 
 import { resolve } from "node:path";
+import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import type { NearestProjectFiles, ProjectRoot } from "./public-types";
 import { DIST_DIR } from "./utils";
 
@@ -57,24 +58,26 @@ export interface BindingExportNative {
   cacheOpen(
     stateBuf: Uint8Array,
     encodedPaths: Uint8Array,
-    rootPath: string,
+    rootPath: Uint8Array,
     dirtyPaths?: Uint8Array | null,
     dirtyCount?: number
   ): Promise<Buffer>;
+  cacheOpenLockOnly(stateBuf: Uint8Array): Promise<void>;
   cacheWrite(
     stateBuf: Uint8Array,
     dataBuf: Uint8Array,
     encodedPaths: Uint8Array | null,
-    rootPath: string,
+    rootPath: Uint8Array,
     compressedPayloads: readonly Uint8Array[] | null | undefined,
     uncompressedPayloads: readonly Uint8Array[] | null | undefined
   ): Promise<number>;
   cacheWriteNew(
     stateBuf: Uint8Array,
     encodedPaths: Uint8Array,
-    rootPath: string,
+    rootPath: Uint8Array,
     compressedPayloads: readonly Uint8Array[] | null | undefined,
-    uncompressedPayloads: readonly Uint8Array[] | null | undefined
+    uncompressedPayloads: readonly Uint8Array[] | null | undefined,
+    useHeldFd?: boolean
   ): Promise<number>;
   cacheClose(stateBuf: Uint8Array): boolean;
   cacheIsLocked(cachePath: string): boolean;
@@ -116,6 +119,9 @@ export interface BindingExportNative {
   lz4ReadAndCompress(path: string): Promise<{ data: Buffer; uncompressedSize: number }>;
   lz4DecompressAndWrite(compressedData: Uint8Array, uncompressedSize: number, path: string): Promise<boolean>;
   getCpuFeatures(): { avx2: boolean; avx512: boolean };
+  cacheAbiVersion: number;
+  cacheAbiStateHeaderSize: number;
+  cacheAbiHeaderSize: number;
 }
 
 function loadBinding(): BindingExportNative {
@@ -213,4 +219,22 @@ function loadBinding(): BindingExportNative {
   return baseline;
 }
 
+/** Fail loudly if the loaded `.node` predates the current JS cache layout —
+ *  a mismatch silently misreads state-buffer fields (e.g. corrupts cachePath). */
+function assertNativeAbi(b: BindingExportNative): void {
+  if (
+    b.cacheAbiVersion !== CACHE_ABI_VERSION ||
+    b.cacheAbiStateHeaderSize !== STATE_HEADER_SIZE ||
+    b.cacheAbiHeaderSize !== HEADER_SIZE
+  ) {
+    throw new Error(
+      `fast-fs-hash: native binding ABI mismatch — the compiled addon is out of sync with the JavaScript. ` +
+        `Rebuild the native addon (\`npm run build:native\`). ` +
+        `native: v${b.cacheAbiVersion} state=${b.cacheAbiStateHeaderSize} header=${b.cacheAbiHeaderSize}; ` +
+        `expected: v${CACHE_ABI_VERSION} state=${STATE_HEADER_SIZE} header=${HEADER_SIZE}.`
+    );
+  }
+}
+
 export const binding = loadBinding();
+assertNativeAbi(binding);

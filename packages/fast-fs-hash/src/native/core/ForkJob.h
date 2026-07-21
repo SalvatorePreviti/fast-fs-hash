@@ -24,7 +24,6 @@ namespace fast_fs_hash {
    */
   template <typename Derived, int MaxTasks>
   struct ForkJob {
-
     /** Per-slot task that dispatches to Derived::forkWork() via CRTP.
      *  The last thread to decrement remaining triggers Derived::forkDone(). */
     struct ForkTask : AddonTask {
@@ -43,8 +42,11 @@ namespace fast_fs_hash {
     /** Number of threads still running. When it reaches 0, forkDone() fires. */
     alignas(64) std::atomic<int> remaining{0};
 
-    /** Next task slot for expand(). Equal to initial count after submit(). */
-    std::atomic<int> nextSlot{0};
+    /** Next task slot for expand(). Equal to initial count after submit().
+     *  Own cache line: expand() (CacheOpen hash-detect path) hammers this with
+     *  fetch_add while every seat decrements `remaining` — sharing a line would
+     *  ping-pong the two hot counters across cores. */
+    alignas(64) std::atomic<int> nextSlot{0};
 
     /** Task slots — indexed [0..MaxTasks). Each slot is used by exactly one thread. */
     alignas(64) ForkTask tasks[MaxTasks];

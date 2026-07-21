@@ -8,12 +8,17 @@
 class InstanceHashWorker final : public fast_fs_hash::AddonWorker {
  public:
   InstanceHashWorker(
-    Napi::Env env, Napi::Promise::Deferred deferred,
-    Napi::ObjectReference state_ref, uint8_t * state_ptr,
-    int concurrency, bool throw_on_error = true) :
+    Napi::Env env,
+    Napi::Promise::Deferred deferred,
+    Napi::ObjectReference state_ref,
+    uint8_t * state_ptr,
+    int concurrency,
+    bool throw_on_error = true
+  ) :
     AddonWorker(env, deferred),
     state_ref_(std::move(state_ref)),
-    state_ptr_(state_ptr), concurrency_(concurrency),
+    state_ptr_(state_ptr),
+    concurrency_(concurrency),
     throw_on_error_(throw_on_error) {}
 
   void setPaths(Napi::ObjectReference paths_ref, const uint8_t * data, size_t len) {

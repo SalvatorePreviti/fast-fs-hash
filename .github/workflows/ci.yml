@@ -475,6 +475,12 @@ jobs:
       - name: Package platform binaries
         run: node scripts/package-platforms.js
 
+      # Reused artifacts come from an earlier run's commit; fail if their ABI no
+      # longer matches the freshly-built JS instead of publishing a mismatch.
+      - name: Verify reused native ABI matches current source
+        if: ${{ inputs.reuse-run-id }}
+        run: node scripts/verify-native-abi.js
+
       - name: Inject optionalDependencies for publish
         run: node scripts/prepublish.js
 

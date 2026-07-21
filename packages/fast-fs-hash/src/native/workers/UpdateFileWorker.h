@@ -24,7 +24,8 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
     Napi::ObjectReference state_ref,
     uint8_t * state_ptr,
     std::string path,
-    bool throw_on_error = true) :
+    bool throw_on_error = true
+  ) :
     AddonWorker(env, deferred),
     state_ref_(std::move(state_ref)),
     state_ptr_(state_ptr),
@@ -33,7 +34,8 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
 
   static_assert(
     fast_fs_hash::READ_BUFFER_SIZE <= fast_fs_hash::ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
-    "read buffer exceeds pool thread usable stack");
+    "read buffer exceeds pool thread usable stack"
+  );
 
   void Execute() override {
     fast_fs_hash::FfshFile fh(this->path_.c_str());
@@ -74,7 +76,9 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
           }
           return;
         }
-        if (n == 0) { break; }
+        if (n == 0) {
+          break;
+        }
         XXH3_128bits_update(state, rbuf, static_cast<size_t>(n));
       }
     }

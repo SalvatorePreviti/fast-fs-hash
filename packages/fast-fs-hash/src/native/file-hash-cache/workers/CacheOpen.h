@@ -15,8 +15,9 @@
 
 namespace fast_fs_hash {
 
-  static_assert(CACHE_MAX_FILE_SIZE <= static_cast<size_t>(INT_MAX),
-    "compressedSize fits in int — required by LZ4_decompress_safe");
+  static_assert(
+    CACHE_MAX_FILE_SIZE <= static_cast<size_t>(INT_MAX), "compressedSize fits in int — required by LZ4_decompress_safe"
+  );
 
   /**
    * Acquires an exclusive lock on the cache file, then reads,
@@ -37,7 +38,9 @@ namespace fast_fs_hash {
       Napi::ObjectReference && pathsRef,
       uint32_t fileCount,
       const char * cachePath,
-      std::string rootPath,
+      const char * rootPath,
+      size_t rootPathLen,
+      Napi::ObjectReference && rootPathRef,
       uint32_t version,
       const uint8_t * fingerprint,
       int timeoutMs,
@@ -45,7 +48,8 @@ namespace fast_fs_hash {
       size_t dirtyLen = 0,
       uint32_t dirtyCount = 0,
       bool hasDirtyHint = false,
-      Napi::ObjectReference && dirtyRef = {}) :
+      Napi::ObjectReference && dirtyRef = {}
+    ) :
       AddonWorker(env, deferred),
       state_(state),
       encodedPaths_(encodedPaths),
@@ -59,7 +63,9 @@ namespace fast_fs_hash {
       dirtyCount_(dirtyCount),
       hasDirtyHint_(hasDirtyHint),
       cachePath_(cachePath),
-      rootPath_(std::move(rootPath)),
+      rootPath_(rootPath),
+      rootPathLen_(rootPathLen),
+      rootPathRef_(std::move(rootPathRef)),
       pathsRef_(std::move(pathsRef)),
       stateRef_(std::move(stateRef)),
       dirtyRef_(std::move(dirtyRef)) {
@@ -152,7 +158,8 @@ namespace fast_fs_hash {
     bool hasDirtyHint_;
 
     const char * cachePath_;  // Points into stateBuf (pinned by stateRef_)
-    std::string rootPath_;
+    const char * rootPath_;  // Null-terminated, points into the rootPath buffer (pinned by rootPathRef_)
+    size_t rootPathLen_;
 
     FfshFile::LockCancel cancel_;
     FfshFile lockedFile_;
@@ -189,8 +196,8 @@ namespace fast_fs_hash {
         std::string_view name;
         uint32_t idx;  // index into runEntries_
       };
-      std::string dirPath;          // absolute path (rootPath + relative dir)
-      std::vector<Entry> entries;   // sorted by Entry::name (memcmp ascending)
+      std::string dirPath;  // absolute path (rootPath + relative dir)
+      std::vector<Entry> entries;  // sorted by Entry::name (memcmp ascending)
     };
 
     /** Per-entry Phase-A slot for processBulkDir_. ino == 0 marks unset;
@@ -207,9 +214,12 @@ namespace fast_fs_hash {
      *  When dirJobs_ is empty this is just [0..fileCount_) for compat. */
     std::vector<uint32_t> entryQueueIdx_;
 
+    // Each on its own cache line: the Phase-2 stat loop hammers nextIndex_ with
+    // fetch_add while reading matchResult_ every batch; sharing a line makes the
+    // read re-fetch after every peer's RMW. nextDirJob_ is the Phase-1 cursor.
     alignas(64) mutable std::atomic<size_t> nextDirJob_{0};
-    mutable std::atomic<size_t> nextIndex_{0};
-    mutable std::atomic<MatchResult> matchResult_{MatchResult::OK};
+    alignas(64) mutable std::atomic<size_t> nextIndex_{0};
+    alignas(64) mutable std::atomic<MatchResult> matchResult_{MatchResult::OK};
 
     struct Job : ForkJob<Job, MAX_CACHE_IO_THREADS> {
       CacheOpen * owner;
@@ -220,13 +230,15 @@ namespace fast_fs_hash {
 
     // - JS-thread-only fields
 
+    Napi::ObjectReference rootPathRef_;  // pins the rootPath byte buffer
     Napi::ObjectReference pathsRef_;
     Napi::ObjectReference stateRef_;
     Napi::ObjectReference dirtyRef_;
 
     static_assert(
       READ_BUFFER_SIZE + sizeof(PathResolver) <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
-      "buffers exceed pool thread usable stack");
+      "buffers exceed pool thread usable stack"
+    );
 
     Napi::Buffer<uint8_t> makeDataBuf_(Napi::Env napiEnv) {
       const size_t len = this->dataBuf_.len;
@@ -334,6 +346,10 @@ namespace fast_fs_hash {
 
       CacheEntry * entries = entriesOf(buf, uncCount, uncLen);
 
+      // Set when the dirty set is small enough that entryQueueIdx_ is filled
+      // directly with the dirty entries (skipping buildWorkUnits_).
+      bool directQueue = false;
+
       // Disk entries have the high 3 bits cleared (CacheWriter strips
       // INO_STATE_MASK | INO_CHANGED_BIT before writing). We can OR-in the
       // initial state without masking — the load-OR-store fuses to a single
@@ -366,6 +382,20 @@ namespace fast_fs_hash {
         }
         std::sort(dirtyList.begin(), dirtyList.end());
 
+        // With fewer dirty paths than the bulk-stat promotion threshold, no
+        // directory can reach it, so dir-clustering can't help. Collect the
+        // dirty indices as we classify and skip buildWorkUnits_ + the full
+        // entry scan in processStat_ — O(dirty) instead of O(fileCount).
+        // Non-Apple has no bulk path at all, so it always goes direct.
+#ifdef __APPLE__
+        directQueue = this->dirtyCount_ < statBulkThreshold_();
+#else
+        directQueue = true;
+#endif
+        if (directQueue) {
+          this->entryQueueIdx_.reserve(this->dirtyCount_);
+        }
+
         const uint32_t * pathEnds = pathEndsOf(buf, fc, compCount, uncCount, uncLen);
         const uint8_t * packedPaths = pathsOf(buf, fc, compCount, uncCount, uncLen);
         uint32_t prevEnd = 0;
@@ -376,6 +406,9 @@ namespace fast_fs_hash {
           prevEnd = pEnd;
           const bool isDirty = std::binary_search(dirtyList.begin(), dirtyList.end(), path);
           entries[i].ino |= isDirty ? CACHE_S_HAS_OLD : CACHE_S_DONE;
+          if (isDirty && directQueue) {
+            this->entryQueueIdx_.push_back(i);
+          }
         }
       } else {
         for (uint32_t i = 0; i < fc; ++i) {
@@ -388,14 +421,29 @@ namespace fast_fs_hash {
       this->runPackedPaths_ = pathsOf(buf, fc, compCount, uncCount, uncLen);
       this->runPackedPathsSize_ = hdr->pathsLen;
 
-      // Build work units. By default each entry is a per-file job. On
-      // macOS, entries whose parent directory holds many siblings are
-      // grouped into a BulkDirJob so workers can stat the whole dir in one
-      // getattrlistbulk syscall.
-      this->buildWorkUnits_();
+      if (directQueue) {
+        // entryQueueIdx_ already holds exactly the dirty entries; no dir-jobs.
+        if (this->entryQueueIdx_.empty()) {
+          // Dirty hint matched no tracked file → nothing to re-stat.
+          this->finish_(CacheStatus::UP_TO_DATE);
+          return;
+        }
+      } else {
+        // Build work units. By default each entry is a per-file job. On
+        // macOS, entries whose parent directory holds many siblings are
+        // grouped into a BulkDirJob so workers can stat the whole dir in one
+        // getattrlistbulk syscall.
+        this->buildWorkUnits_();
+      }
 
-      int threadCount = ThreadPool::compute_threads(0, fc, MAX_OPEN_THREADS, 64);
-      this->workBatch_ = computeBatchSize(threadCount, fc);
+      // Size the pool to the actual parallel work units, not the file count:
+      // each BulkDirJob is one claimable unit (however many entries it absorbed)
+      // plus the leftover per-file entries. Files clustered into a few big dirs
+      // would otherwise over-provision threads that find nothing to steal.
+      const size_t workCount =
+        directQueue ? this->entryQueueIdx_.size() : this->dirJobs_.size() + this->entryQueueIdx_.size();
+      int threadCount = ThreadPool::compute_threads(0, workCount, MAX_OPEN_THREADS, 64);
+      this->workBatch_ = computeBatchSize(threadCount, workCount);
       this->nextDirJob_.store(0, std::memory_order_relaxed);
       this->nextIndex_.store(0, std::memory_order_relaxed);
       this->matchResult_.store(MatchResult::OK, std::memory_order_relaxed);
@@ -403,7 +451,7 @@ namespace fast_fs_hash {
       // Open the root directory fd ONCE on this thread, instead of once per
       // worker thread. processStat_ workers read from runDirFd_ instead of
       // opening their own DirFd. Saves (threadCount - 1) openat syscalls.
-      this->runDirFd_ = DirFd(this->rootPath_.c_str(), fc);
+      this->runDirFd_ = DirFd(this->rootPath_, fc);
 
       this->job_.owner = this;
       this->addon->pool.submit(this->job_, threadCount);
@@ -439,11 +487,7 @@ namespace fast_fs_hash {
      *     check; may still be downgraded to CHANGED by the caller's
      *     subsequent path-match step.
      */
-    CacheStatus readOldCache_(
-      OwnedBuf<> & oldBuf,
-      const CacheHeader *& hdr,
-      uint32_t & fc,
-      size_t & bodyLen) noexcept {
+    CacheStatus readOldCache_(OwnedBuf<> & oldBuf, const CacheHeader *& hdr, uint32_t & fc, size_t & bodyLen) noexcept {
       const int lockFd = this->lockedFile_.fd;
       if (lockFd < 0) [[unlikely]] {
         return CacheStatus::MISSING;
@@ -553,8 +597,8 @@ namespace fast_fs_hash {
 
       // Read uncompressed section directly to its final position.
       if (uncSectionSize > 0) {
-        const int64_t un = this->lockedFile_.pread_at_most(
-          oldBuf.ptr + CacheHeader::SIZE, uncSectionSize, CacheHeader::SIZE);
+        const int64_t un =
+          this->lockedFile_.pread_at_most(oldBuf.ptr + CacheHeader::SIZE, uncSectionSize, CacheHeader::SIZE);
         if (un < 0 || static_cast<size_t>(un) < uncSectionSize) [[unlikely]] {
           oldBuf.reset();
           return CacheStatus::MISSING;
@@ -564,8 +608,7 @@ namespace fast_fs_hash {
       if (uncompBodySize > 0) {
         if (bodyFormat == BodyFormat::PLAIN) {
           // No decompression. One pread directly into final body position.
-          const int64_t bn =
-            this->lockedFile_.pread_at_most(oldBuf.ptr + diskPrefix, onDiskBodyLen, diskPrefix);
+          const int64_t bn = this->lockedFile_.pread_at_most(oldBuf.ptr + diskPrefix, onDiskBodyLen, diskPrefix);
           if (bn < 0 || static_cast<size_t>(bn) < onDiskBodyLen) [[unlikely]] {
             oldBuf.reset();
             return CacheStatus::MISSING;
@@ -582,7 +625,8 @@ namespace fast_fs_hash {
             reinterpret_cast<const char *>(compDst),
             reinterpret_cast<char *>(oldBuf.ptr + diskPrefix),
             static_cast<int>(onDiskBodyLen),
-            static_cast<int>(uncompBodySize));
+            static_cast<int>(uncompBodySize)
+          );
           if (decompressed < 0 || static_cast<size_t>(decompressed) != uncompBodySize) [[unlikely]] {
             oldBuf.reset();
             return CacheStatus::MISSING;
@@ -603,8 +647,8 @@ namespace fast_fs_hash {
     }
 
     FSH_FORCE_INLINE static bool statMatchHashFile_(
-      PathResolver & resolver, CacheEntry & entry, const Hash128 & oldContentHash,
-      unsigned char * readBuf) {
+      PathResolver & resolver, CacheEntry & entry, const Hash128 & oldContentHash, unsigned char * readBuf
+    ) {
       resolver.hash_file(entry.contentHash, readBuf, READ_BUFFER_SIZE);
       return entry.contentHash == oldContentHash;
     }
@@ -657,14 +701,27 @@ namespace fast_fs_hash {
       this->entryQueueIdx_.clear();
       this->entryQueueIdx_.reserve(fc);
 
-#  ifdef __APPLE__
-      if (this->cancel_.is_fired()) [[unlikely]] {
+#ifdef __APPLE__
+      const size_t threshold = statBulkThreshold_();
+
+      // fc < threshold: no directory can hold enough files to be promoted, so
+      // the whole bucketing pass is wasted work — send every entry to the
+      // per-file queue. (A dirty hint implies fc >= threshold, since a smaller
+      // dirty set takes the directQueue path, so this only fires on the
+      // non-dirty full scan where every entry is HAS_OLD.)
+      if (this->cancel_.is_fired() || fc < threshold) [[unlikely]] {
         for (uint32_t i = 0; i < fc; ++i) {
           this->entryQueueIdx_.push_back(i);
         }
         return;
       }
-      const size_t threshold = statBulkThreshold_();
+
+      // With a dirty hint, cluster only entries that still need a stat
+      // (HAS_OLD); the clean (DONE) majority is skipped so a directory is
+      // promoted to a bulk job only when its DIRTY count crosses the threshold.
+      // A sparse dirty set in a big dir then stays on cheap per-file fstatat
+      // instead of a whole-directory getattrlistbulk enumeration.
+      const bool filterDirty = this->hasDirtyHint_;
 
       // Per-prefix bucket. unordered_map wins over sort-then-scan here in
       // the typical case: many files share few parent dirs, so hashmap is
@@ -685,6 +742,10 @@ namespace fast_fs_hash {
         const size_t pathLen = static_cast<size_t>(end - prevEnd);
         prevEnd = end;
 
+        if (filterDirty && (this->runEntries_[i].ino & INO_STATE_MASK) != CACHE_S_HAS_OLD) {
+          continue;  // clean entry (dirty hint) — no stat needed, don't cluster it
+        }
+
         const size_t slashPos = lastSlash_(pathStart, pathLen);
         const size_t prefixLen = (slashPos == pathLen) ? 0 : slashPos;
         const size_t baseStart = (slashPos == pathLen) ? 0 : slashPos + 1;
@@ -702,7 +763,7 @@ namespace fast_fs_hash {
         });
       }
 
-      const size_t rootLen = this->rootPath_.size();
+      const size_t rootLen = this->rootPathLen_;
       const bool rootHasTrailingSlash = rootLen > 0 && this->rootPath_[rootLen - 1] == '/';
 
       for (auto & kv : buckets) {
@@ -714,11 +775,12 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        // Build the absolute directory path for the bloat probe (and, if we
-        // proceed, for the BulkDirJob itself).
+        // Build the absolute directory path for the BulkDirJob. The dir-bloat
+        // guard now runs inside bulk_stat_dir on the opened fd (opt: one fewer
+        // path resolution — no separate probe here).
         std::string dirPath;
         dirPath.reserve(rootLen + 1 + b.prefixLen);
-        dirPath.assign(this->rootPath_);
+        dirPath.assign(this->rootPath_, rootLen);
         if (b.prefixLen > 0) {
           if (!rootHasTrailingSlash) {
             dirPath.push_back('/');
@@ -726,37 +788,26 @@ namespace fast_fs_hash {
           dirPath.append(reinterpret_cast<const char *>(b.prefixPtr), b.prefixLen);
         }
 
-        // Dir-bloat check: skip bulk when the directory holds vastly more
-        // entries than we care about (~1 µs per probed dir).
-        const size_t totalEntries = FfshFile::dir_entry_count(dirPath.c_str());
-        if (totalEntries != SIZE_MAX && totalEntries > bucketSize * STAT_BULK_MAX_DIR_BLOAT) {
-          for (const auto & e : b.entries) {
-            this->entryQueueIdx_.push_back(e.idx);
-          }
-          continue;
-        }
-
         // Promote: sort by basename so the bulk callback can use lower_bound.
         BulkDirJob job;
         job.dirPath = std::move(dirPath);
         job.entries = std::move(b.entries);
-        std::sort(job.entries.begin(), job.entries.end(),
-                  [](const BulkDirJob::Entry & a, const BulkDirJob::Entry & b) {
-                    return a.name < b.name;
-                  });
+        std::sort(job.entries.begin(), job.entries.end(), [](const BulkDirJob::Entry & a, const BulkDirJob::Entry & b) {
+          return a.name < b.name;
+        });
         this->dirJobs_.push_back(std::move(job));
       }
-#  else
+#else
       // Non-Apple: no bulk-stat path yet. All entries go to the per-entry queue.
       for (uint32_t i = 0; i < fc; ++i) {
         this->entryQueueIdx_.push_back(i);
       }
-#  endif
+#endif
     }
 
     /** Outcome of comparing fresh stat data against the cached values. */
     enum class ReconcileAction : uint8_t {
-      CONTINUE,     // entry handled; caller should move on
+      CONTINUE,  // entry handled; caller should move on
       ABORT_BATCH,  // matchResult became CHANGED; caller should bail out of its batch
     };
 
@@ -780,7 +831,8 @@ namespace fast_fs_hash {
       uint64_t oldSize,
       bool statOk,
       PathResolver & resolver,
-      unsigned char * readBuf) const noexcept {
+      unsigned char * readBuf
+    ) const noexcept {
       if (!statOk) [[unlikely]] {
         entry.contentHash.set_zero();
         entry.ino |= CACHE_S_STAT_DONE;
@@ -829,8 +881,8 @@ namespace fast_fs_hash {
      *  the worker should bail (matchResult became CHANGED, cancel fired, or
      *  pool shutdown). Empty dirJobs_ → instant CONTINUE. */
     FSH_FORCE_INLINE ReconcileAction processStatDirJobs_(
-      PathResolver & resolver, size_t maxSegCap, unsigned char * readBuf,
-      std::vector<BulkStat> & bulkData) const noexcept {
+      PathResolver & resolver, size_t maxSegCap, unsigned char * readBuf, std::vector<BulkStat> & bulkData
+    ) const noexcept {
       const size_t dirJobCount = this->dirJobs_.size();
       if (dirJobCount == 0) {
         return ReconcileAction::CONTINUE;
@@ -863,9 +915,8 @@ namespace fast_fs_hash {
       const FfshFile::LockCancel * cancel = &this->cancel_;
       ThreadPool & pool = this->addon->pool;
 
-      const std::string & rootRef = this->rootPath_;
-      const char * rootPath = rootRef.c_str();
-      const size_t rootPathLen = rootRef.size();
+      const char * rootPath = this->rootPath_;
+      const size_t rootPathLen = this->rootPathLen_;
       // Use the shared root DirFd opened in doOpen_, instead of opening
       // a per-thread one. Saves (threadCount - 1) openat syscalls per call.
       PathResolver resolver;
@@ -961,7 +1012,7 @@ namespace fast_fs_hash {
     done:;
     }
 
-#  ifdef __APPLE__
+#ifdef __APPLE__
     /** Bulk-stat one directory in two phases. Phase A collects stat data
      *  via getattrlistbulk into per-entry slots; Phase B walks the slots
      *  and reconciles (with fstatat fallback for slots Phase A missed:
@@ -970,8 +1021,12 @@ namespace fast_fs_hash {
      *  `bulkData` is reused across calls — caller-owned scratch grows
      *  monotonically to fit the largest dir, eliminating per-call malloc. */
     FSH_NO_INLINE void processBulkDir_(
-      const BulkDirJob & job, PathResolver & resolver, size_t maxSegCap,
-      unsigned char * readBuf, std::vector<BulkStat> & bulkData) const noexcept {
+      const BulkDirJob & job,
+      PathResolver & resolver,
+      size_t maxSegCap,
+      unsigned char * readBuf,
+      std::vector<BulkStat> & bulkData
+    ) const noexcept {
       CacheEntry * FSH_RESTRICT const entries = this->runEntries_;
       const uint32_t * FSH_RESTRICT const pathEnds = this->runPathEnds_;
       const uint8_t * FSH_RESTRICT const packedPaths = this->runPackedPaths_;
@@ -986,24 +1041,33 @@ namespace fast_fs_hash {
       const size_t maxRecords = n * STAT_BULK_MAX_DIR_BLOAT + 64;
 
       constexpr size_t BULK_BUF_SIZE = 32 * 1024;
-      static_assert(BULK_BUF_SIZE >= FfshFile::BULK_BUF_MIN_SIZE,
-        "bulk iter buf below documented minimum");
-      static_assert(BULK_BUF_SIZE <= READ_BUFFER_SIZE,
-        "bulk iter buf must fit inside the shared readBuf");
+      static_assert(BULK_BUF_SIZE >= FfshFile::BULK_BUF_MIN_SIZE, "bulk iter buf below documented minimum");
+      static_assert(BULK_BUF_SIZE <= READ_BUFFER_SIZE, "bulk iter buf must fit inside the shared readBuf");
+      // Bloat guard runs on the already-open dir fd inside bulk_stat_dir (one
+      // fewer path resolution than a separate probe): reject the dir when it
+      // holds more than bloat × n total entries — bulk would enumerate mostly
+      // untracked siblings, so fstatat wins (got < 0 → fallback below).
+      const size_t bloatLimit = n * STAT_BULK_MAX_DIR_BLOAT;
       const int got = FfshFile::bulk_stat_dir(
-        job.dirPath.c_str(), readBuf, BULK_BUF_SIZE, maxRecords,
-        [&](const char * name, size_t name_len, uint64_t ino, uint64_t mtime_ns,
-            uint64_t ctime_ns, uint64_t size) {
+        job.dirPath.c_str(),
+        readBuf,
+        BULK_BUF_SIZE,
+        maxRecords,
+        bloatLimit,
+        [&](const char * name, size_t name_len, uint64_t ino, uint64_t mtime_ns, uint64_t ctime_ns, uint64_t size) {
           const std::string_view key(name, name_len);
           auto it = std::lower_bound(
-            job.entries.begin(), job.entries.end(), key,
-            [](const BulkDirJob::Entry & e, std::string_view k) { return e.name < k; });
+            job.entries.begin(), job.entries.end(), key, [](const BulkDirJob::Entry & e, std::string_view k) {
+              return e.name < k;
+            }
+          );
           if (it == job.entries.end() || it->name != key) {
             return;
           }
           const size_t local = static_cast<size_t>(it - job.entries.begin());
           bulkData[local] = {ino, mtime_ns, ctime_ns, size};
-        });
+        }
+      );
 
       const bool bulkAborted = (got < 0);
 
@@ -1042,12 +1106,12 @@ namespace fast_fs_hash {
         (void)this->reconcileStat_(entry, oldIno, oldMtime, oldCtime, oldSize, statOk, resolver, readBuf);
       }
     }
-#  else
+#else
     // Stub for non-Apple — never called (dirJobs_ is always empty).
     FSH_FORCE_INLINE void processBulkDir_(
-      const BulkDirJob &, PathResolver &, size_t, unsigned char *,
-      std::vector<BulkStat> &) const noexcept {}
-#  endif
+      const BulkDirJob &, PathResolver &, size_t, unsigned char *, std::vector<BulkStat> &
+    ) const noexcept {}
+#endif
   };
 
 }  // namespace fast_fs_hash

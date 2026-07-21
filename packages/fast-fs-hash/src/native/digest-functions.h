@@ -53,7 +53,8 @@ namespace digest_functions {
     }
 
     XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset), XXH3_128bits(buf_ptr, buf_len));
+      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset), XXH3_128bits(buf_ptr, buf_len)
+    );
     return info[1];
   }
 
@@ -79,7 +80,9 @@ namespace digest_functions {
       napi_get_value_uint32(env, info[4], &outOffset);
     }
 
-    if (static_cast<size_t>(offset) + length > buf_len) [[unlikely]] {
+    // Subtractive form avoids offset+length wrapping on 32-bit size_t builds
+    // (matches streamAddBuffer). buf_len == 0 → any nonzero length/offset fails.
+    if (length > buf_len || offset > buf_len - length) [[unlikely]] {
       Napi::RangeError::New(env, "digestBufferRangeTo: offset + length exceeds buffer size").ThrowAsJavaScriptException();
       return Napi::Value(env, nullptr);
     }
@@ -88,7 +91,8 @@ namespace digest_functions {
     }
     XXH128_canonicalFromHash(
       reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset),
-      XXH3_128bits(static_cast<const uint8_t *>(buf_ptr) + offset, length));
+      XXH3_128bits(static_cast<const uint8_t *>(buf_ptr) + offset, length)
+    );
     return info[3];
   }
 
@@ -110,8 +114,8 @@ namespace digest_functions {
     }
 
     XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset),
-      fast_hash_string(env, info[0], 0));
+      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset), fast_hash_string(env, info[0], 0)
+    );
     return info[1];
   }
 
@@ -137,7 +141,7 @@ namespace digest_functions {
 
     auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new HashFileWorker(env, deferred, info[0].As<Napi::String>().Utf8Value(), throw_on_error);
-    worker->setExternalOutput(out.Data() + outOffset, Napi::ObjectReference::New(out, 1));
+    worker->setExternalOutput(outOffset, Napi::ObjectReference::New(out, 1));
     worker->Queue();
     return deferred.Promise();
   }
@@ -169,7 +173,7 @@ namespace digest_functions {
     auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new StaticHashFilesWorker(env, deferred, concurrency, throw_on_error);
     worker->setPaths(Napi::ObjectReference::New(paths, 1), paths.Data(), paths.ElementLength());
-    worker->setExternalOutput(output.Data() + outputOffset, available, Napi::ObjectReference::New(output, 1));
+    worker->setExternalOutput(outputOffset, available, Napi::ObjectReference::New(output, 1));
     worker->Queue();
     return deferred.Promise();
   }
@@ -200,7 +204,7 @@ namespace digest_functions {
     auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new HashSequentialWorker(env, deferred, throw_on_error);
     worker->setPaths(Napi::ObjectReference::New(paths, 1), paths.Data(), paths.ElementLength());
-    worker->setExternalOutput(output.Data() + outputOffset, available, Napi::ObjectReference::New(output, 1));
+    worker->setExternalOutput(outputOffset, available, Napi::ObjectReference::New(output, 1));
     worker->Queue();
     return deferred.Promise();
   }

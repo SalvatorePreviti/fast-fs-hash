@@ -5,7 +5,7 @@
  * file list add/remove.
  */
 
-import { rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import type { FileHashCacheSession } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -487,6 +487,86 @@ describe("FileHashCache change detection [native]", () => {
       // Clean up
       for (const name of fileNames) {
         rmSync(fixtureFile(name), { force: true });
+      }
+    });
+
+    it("large dirty hint + bulk-stat: detects changes among invalidated files, keeps clean ones", async () => {
+      // 30 files in one directory. Invalidating >= STAT_BULK_PER_DIR_MIN (20) of
+      // them takes the dirty-hint bulk path (buildWorkUnits_ with filterDirty),
+      // where clean/DONE entries must be excluded from clustering while the
+      // dirty subset is still stat-matched correctly.
+      mkdirSync(fixtureFile("bulk-dirty"), { recursive: true });
+      const names = Array.from({ length: 30 }, (_, i) => `bulk-dirty/f${String(i).padStart(3, "0")}.txt`);
+      for (const name of names) {
+        writeWithMtime(fixtureFile(name), `original-${name}`);
+      }
+      const files = names.map(fixtureFile);
+      const cp = cachePath("bulk-dirty");
+
+      const cache = new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 1 });
+      {
+        using s = await cache.open();
+        await s.write();
+      }
+      {
+        using s = await cache.open();
+        expect(s.status).toBe("upToDate");
+      }
+
+      // Modify 4 scattered files, then invalidate 25 of the 30 (the changed
+      // ones are all within the invalidated set — a dirty hint only re-checks
+      // invalidated files by contract). dirtyCount 25 >= 20 → bulk path with 5
+      // clean/DONE entries excluded from clustering.
+      const changed = [1, 9, 17, 23];
+      for (const i of changed) {
+        writeWithMtime(fixtureFile(names[i]), `modified-${names[i]}-${epochCounter}`);
+      }
+      cache.invalidate(names.slice(0, 25).map(fixtureFile));
+
+      {
+        using s = await cache.open();
+        expect(s.status).not.toBe("upToDate");
+        const entries = await s.resolve();
+        const changedPaths = new Set(changed.map((i) => fixtureFile(names[i])));
+        for (const e of entries) {
+          expect(e.changed).toBe(changedPaths.has(e.path));
+        }
+        await s.write();
+      }
+      {
+        using s = await cache.open();
+        expect(s.status).toBe("upToDate");
+      }
+
+      rmSync(fixtureFile("bulk-dirty"), { recursive: true, force: true });
+    });
+  });
+
+  describe("config change persisted by write()", () => {
+    it("a version change between open() and write() is persisted to disk", async () => {
+      const cp = cachePath("version-on-write");
+      const files = [fixtureFile("a.txt")];
+      writeWithMtime(fixtureFile("a.txt"), "alpha");
+
+      const cache = new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 1 });
+      {
+        using s = await cache.open();
+        await s.write();
+      }
+      // Open at v1 (dataBuf header stamped v1), bump the version, then write —
+      // the write must persist v2, not the open-time v1.
+      {
+        using s = await cache.open();
+        expect(s.status).toBe("upToDate");
+        cache.version = 2;
+        await s.write();
+      }
+      // A fresh instance at v2 must see the on-disk version as 2 and be upToDate.
+      {
+        const verify = new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 2 });
+        using s = await verify.open();
+        expect(s.diskVersion).toBe(2);
+        expect(s.status).toBe("upToDate");
       }
     });
   });

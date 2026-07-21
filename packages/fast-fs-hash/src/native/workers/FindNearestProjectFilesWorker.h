@@ -43,16 +43,15 @@ namespace fast_fs_hash {
   class FindNearestProjectFilesWorker final : public AddonWorker {
    public:
     FindNearestProjectFilesWorker(
-        Napi::Env env, Napi::Promise::Deferred deferred,
-        std::string startPath, std::string homePath, std::string stopPath) :
+      Napi::Env env, Napi::Promise::Deferred deferred, std::string startPath, std::string homePath, std::string stopPath
+    ) :
       AddonWorker(env, deferred),
       startPath_(std::move(startPath)),
       homePath_(std::move(homePath)),
       stopPath_(std::move(stopPath)) {}
 
     void Execute() override {
-      walkNearestProjectFiles(
-        this->startPath_.c_str(), this->homePath_.c_str(), this->stopPath_.c_str(), this->result_);
+      walkNearestProjectFiles(this->startPath_.c_str(), this->homePath_.c_str(), this->stopPath_.c_str(), this->result_);
       if (this->result_.error) {
         this->signal(this->result_.error);
         return;
@@ -63,8 +62,9 @@ namespace fast_fs_hash {
     void OnOK() override {
       napi_value obj = buildNearestProjectFilesObject(this->env, this->result_);
       if (!obj) {
-        this->deferred.Reject(Napi::Error::New(
-          Napi::Env(this->env), "findNearestProjectFiles: failed to build result object").Value());
+        this->deferred.Reject(
+          Napi::Error::New(Napi::Env(this->env), "findNearestProjectFiles: failed to build result object").Value()
+        );
         return;
       }
       this->deferred.Resolve(Napi::Value(this->env, obj));

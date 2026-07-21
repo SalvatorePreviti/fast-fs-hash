@@ -17,6 +17,9 @@ import { hashToHex } from "./functions";
  *
  * Returned by {@link FileHashCacheSession.resolve}. Each entry contains the file's
  * current stat metadata and content hash, decoded lazily from the native dataBuf.
+ *
+ * Entry objects are constructed lazily on {@link get}/{@link find}/iteration, so a
+ * snapshot the caller never fully walks costs no per-entry allocation.
  */
 export class FileHashCacheEntries {
   /** The session that produced this snapshot. */
@@ -25,41 +28,76 @@ export class FileHashCacheEntries {
   /** Number of file entries. */
   public readonly length: number;
 
-  /** Pre-allocated array of entry objects. Properties are lazy-loaded from dataBuf. */
-  readonly #items: readonly FileHashCacheEntry[];
+  readonly #dataBuf: Buffer;
+  readonly #files: readonly string[];
+
+  /** Volatile `changed` bit snapshotted eagerly: write() masks the ino state bits
+   *  in dataBuf in place, so a later lazy read would see them cleared. */
+  readonly #changed: Uint8Array;
+
+  /** Lazily constructed entries, indexed by position. Allocated on first access. */
+  #items: (FileHashCacheEntry | undefined)[] | null = null;
+
+  /** path → index, built lazily on first {@link find} to avoid O(n) scans. */
+  #byPath: Map<string, number> | null = null;
 
   /** @internal */
   public constructor(session: FileHashCacheSession, dataBuf: Buffer) {
-    this.session = session;
     const files = session.files;
     const fc = files.length;
+    this.session = session;
     this.length = fc;
-    const items = new Array<FileHashCacheEntry>(fc);
+    this.#dataBuf = dataBuf;
+    this.#files = files;
+    const changed = new Uint8Array(fc);
     for (let i = 0; i < fc; i++) {
-      items[i] = new FileHashCacheEntry(dataBuf, i, files[i]);
+      changed[i] = dataBuf[HEADER_SIZE + i * ENTRY_STRIDE + 7] & 0x20;
     }
-    this.#items = items;
+    this.#changed = changed;
+  }
+
+  #entryAt(index: number): FileHashCacheEntry {
+    let items = this.#items;
+    if (items === null) {
+      items = new Array<FileHashCacheEntry | undefined>(this.length);
+      this.#items = items;
+    }
+    let e = items[index];
+    if (e === undefined) {
+      e = new FileHashCacheEntry(this.#dataBuf, index, this.#files[index], this.#changed[index] !== 0);
+      items[index] = e;
+    }
+    return e;
   }
 
   /** Get a file entry by index. Returns `undefined` if out of range. */
   public get(index: number): FileHashCacheEntry | undefined {
-    return this.#items[index];
+    return Number.isInteger(index) && index >= 0 && index < this.length ? this.#entryAt(index) : undefined;
   }
 
   /** Find a file entry by absolute path. Returns `undefined` if not found. */
   public find(path: string): FileHashCacheEntry | undefined {
-    const items = this.#items;
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].path === path) {
-        return items[i];
+    let byPath = this.#byPath;
+    if (byPath === null) {
+      byPath = new Map<string, number>();
+      const files = this.#files;
+      // First occurrence wins, matching the previous first-match linear scan.
+      for (let i = 0; i < files.length; i++) {
+        if (!byPath.has(files[i])) {
+          byPath.set(files[i], i);
+        }
       }
+      this.#byPath = byPath;
     }
-    return undefined;
+    const idx = byPath.get(path);
+    return idx === undefined ? undefined : this.#entryAt(idx);
   }
 
   /** Iterate all entries. */
-  public [Symbol.iterator](): IterableIterator<FileHashCacheEntry> {
-    return this.#items[Symbol.iterator]();
+  public *[Symbol.iterator](): IterableIterator<FileHashCacheEntry> {
+    for (let i = 0; i < this.length; i++) {
+      yield this.#entryAt(i);
+    }
   }
 }
 
@@ -94,17 +132,15 @@ export class FileHashCacheEntry {
 
   #hashHex: string | null;
 
-  /** @internal */
-  public constructor(dataBuf: Buffer, index: number, path: string) {
+  /** @internal — `changed` is passed in because write() clears its source bit in dataBuf. */
+  public constructor(dataBuf: Buffer, index: number, path: string, changed: boolean) {
     const offset = HEADER_SIZE + index * ENTRY_STRIDE;
     this.path = path;
     this.index = index;
     this.size = dataBuf.readUInt32LE(offset + 24) + dataBuf.readUInt32LE(offset + 28) * 0x100000000;
     this.mtimeMs = (dataBuf.readUInt32LE(offset + 8) + dataBuf.readUInt32LE(offset + 12) * 0x100000000) / 1e6;
     this.ctimeMs = (dataBuf.readUInt32LE(offset + 16) + dataBuf.readUInt32LE(offset + 20) * 0x100000000) / 1e6;
-    // Direct indexing is slightly faster than readUInt8 (skips bounds check);
-    // the offset is always in range because dataBuf was sized by C++ to fit fc entries.
-    this.changed = (dataBuf[offset + 7] & 0x20) !== 0;
+    this.changed = changed;
     this.contentHash = dataBuf.subarray(offset + 32, offset + 48);
     this.#hashHex = null;
   }

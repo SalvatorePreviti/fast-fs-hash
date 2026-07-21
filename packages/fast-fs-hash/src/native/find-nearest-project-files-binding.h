@@ -19,8 +19,7 @@ namespace fast_fs_hash {
   static Napi::Value bindFindNearestProjectFilesSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (info.Length() < 1 || !info[0].IsString()) {
-      Napi::TypeError::New(
-        env, "findNearestProjectFilesSync: startPath must be a string").ThrowAsJavaScriptException();
+      Napi::TypeError::New(env, "findNearestProjectFilesSync: startPath must be a string").ThrowAsJavaScriptException();
       return env.Undefined();
     }
     std::string startPath = info[0].As<Napi::String>().Utf8Value();
@@ -36,8 +35,7 @@ namespace fast_fs_hash {
 
     napi_value obj = buildNearestProjectFilesObject(env, result);
     if (!obj) {
-      Napi::Error::New(
-        env, "findNearestProjectFiles: failed to build result object").ThrowAsJavaScriptException();
+      Napi::Error::New(env, "findNearestProjectFiles: failed to build result object").ThrowAsJavaScriptException();
       return env.Undefined();
     }
     return Napi::Value(env, obj);
@@ -48,15 +46,12 @@ namespace fast_fs_hash {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
     if (info.Length() < 1 || !info[0].IsString()) {
-      deferred.Reject(Napi::TypeError::New(
-        env, "findNearestProjectFiles: startPath must be a string").Value());
+      deferred.Reject(Napi::TypeError::New(env, "findNearestProjectFiles: startPath must be a string").Value());
       return deferred.Promise();
     }
     auto * worker = new FindNearestProjectFilesWorker(
-      env, deferred,
-      info[0].As<Napi::String>().Utf8Value(),
-      extractStringArg(info, 1),
-      extractStringArg(info, 2));
+      env, deferred, info[0].As<Napi::String>().Utf8Value(), extractStringArg(info, 1), extractStringArg(info, 2)
+    );
     worker->Queue();
     return deferred.Promise();
   }

@@ -65,9 +65,9 @@ namespace fast_fs_hash {
     static constexpr int MAX_DEPTH = 128;
 
     /** Length of the three interest probes. */
-    static constexpr size_t GIT_LEN = 4;         // "/.git"  (5 with slash)
-    static constexpr size_t PKG_LEN = 12;        // "/package.json"
-    static constexpr size_t TSCFG_LEN = 13;      // "/tsconfig.json"
+    static constexpr size_t GIT_LEN = 4;  // "/.git"  (5 with slash)
+    static constexpr size_t PKG_LEN = 12;  // "/package.json"
+    static constexpr size_t TSCFG_LEN = 13;  // "/tsconfig.json"
 
     /** Probe suffixes — the leading separator is platform-native so emitted
      *  paths match what Node's `path.join` produces (backslash on Win32). */
@@ -238,8 +238,8 @@ namespace fast_fs_hash {
      *  home-directory boundary and the user-provided stopPath. An empty
      *  boundary is treated as "no boundary" (always returns false). */
     inline bool is_at_or_above_boundary(
-        const char * dir, size_t dir_len,
-        const char * boundary, size_t boundary_len) noexcept {
+      const char * dir, size_t dir_len, const char * boundary, size_t boundary_len
+    ) noexcept {
       if (boundary_len == 0) {
         return false;
       }
@@ -249,8 +249,7 @@ namespace fast_fs_hash {
       if (dir_len < boundary_len) {
         // dir may be an ancestor of boundary:
         //   boundary[0..dir_len] == dir AND boundary[dir_len] is a separator.
-        if (path_equal(dir, dir_len, boundary, dir_len)
-            && (boundary[dir_len] == '/' || boundary[dir_len] == '\\')) {
+        if (path_equal(dir, dir_len, boundary, dir_len) && (boundary[dir_len] == '/' || boundary[dir_len] == '\\')) {
           return true;
         }
       }
@@ -439,8 +438,8 @@ namespace fast_fs_hash {
       }
       // FILETIME = 100ns ticks since 1601-01-01. Convert to ns since 1970.
       // 11644473600 seconds between the two epochs.
-      const uint64_t ticks = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32)
-        | static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
+      const uint64_t ticks = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+        static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
       *mtime_ns_out = (ticks - 116444736000000000ULL) * 100ULL;
       return true;
 #else
@@ -452,11 +451,10 @@ namespace fast_fs_hash {
         return false;
       }
 #  if defined(__APPLE__)
-      *mtime_ns_out = static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL
-        + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+      *mtime_ns_out =
+        static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
 #  else
-      *mtime_ns_out = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL
-        + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+      *mtime_ns_out = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
 #  endif
       return true;
 #endif
@@ -526,8 +524,8 @@ namespace fast_fs_hash {
    *  Useful for scoping searches to a known workspace root or halting at a
    *  pre-discovered marker. Empty string disables the boundary. */
   inline void walkProjectRoot(
-      const char * input, const char * homePath, const char * stopPath,
-      ProjectRootResult & out) noexcept {
+    const char * input, const char * homePath, const char * stopPath, ProjectRootResult & out
+  ) noexcept {
     using namespace find_project_root_detail;
 
     if (!input || !*input) {
@@ -609,8 +607,7 @@ namespace fast_fs_hash {
       // above gitRoot), they're part of a superproject we don't belong to.
       // The gitRoot directory itself is still in-bounds and may contribute
       // both nearest* and root* values.
-      const bool in_repo = !git_bounded
-        || (out.gitRoot.size() == buf_len && memcmp(out.gitRoot.data(), buf, buf_len) == 0);
+      const bool in_repo = !git_bounded || (out.gitRoot.size() == buf_len && memcmp(out.gitRoot.data(), buf, buf_len) == 0);
 
       if (in_repo) {
         // Probe package.json
