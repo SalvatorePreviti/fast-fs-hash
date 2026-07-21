@@ -9,6 +9,7 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { lz4CompressBlock, lz4DecompressBlock } from "fast-fs-hash";
 import { bench, describe } from "vitest";
+import { getBenchOptions } from "./_bench-options";
 
 function makeTestData(size: number): Buffer {
   const chunk = Buffer.from(
@@ -36,23 +37,39 @@ for (const { label, size } of sizes) {
 
   describe(`LZ4 vs deflate — ${label}`, () => {
     describe(`compress ${label}`, () => {
-      bench(`native LZ4 [${lz4Ratio}%]`, () => {
-        lz4CompressBlock(input);
-      });
+      bench(
+        `native LZ4 [${lz4Ratio}%]`,
+        () => {
+          lz4CompressBlock(input);
+        },
+        getBenchOptions()
+      );
 
-      bench(`Node.js deflate level=1 [${deflateRatio}%]`, () => {
-        deflateRawSync(input, { level: 1 });
-      });
+      bench(
+        `Node.js deflate level=1 [${deflateRatio}%]`,
+        () => {
+          deflateRawSync(input, { level: 1 });
+        },
+        getBenchOptions()
+      );
     });
 
     describe(`decompress ${label}`, () => {
-      bench("native LZ4", () => {
-        lz4DecompressBlock(lz4Compressed, input.length);
-      });
+      bench(
+        "native LZ4",
+        () => {
+          lz4DecompressBlock(lz4Compressed, input.length);
+        },
+        getBenchOptions()
+      );
 
-      bench("Node.js deflate", () => {
-        inflateRawSync(deflateCompressed);
-      });
+      bench(
+        "Node.js deflate",
+        () => {
+          inflateRawSync(deflateCompressed);
+        },
+        getBenchOptions()
+      );
     });
   });
 }

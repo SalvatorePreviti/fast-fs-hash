@@ -13,6 +13,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as native from "fast-fs-hash";
 import { bench, describe } from "vitest";
+import { getBenchOptions } from "./_bench-options";
 
 function nodeCryptoMd5To(data: Buffer, out: Buffer): void {
   createHash("md5").update(data).digest().copy(out);
@@ -25,32 +26,56 @@ describe("digestBufferTo() — in-memory buffer", () => {
   const out = Buffer.alloc(16);
 
   describe("2 KB buffer", () => {
-    bench("native XXH3-128", () => {
-      native.digestBufferTo(small, out);
-    });
+    bench(
+      "native XXH3-128",
+      () => {
+        native.digestBufferTo(small, out);
+      },
+      getBenchOptions()
+    );
 
-    bench("Node.js crypto md5", () => {
-      nodeCryptoMd5To(small, out);
-    });
+    bench(
+      "Node.js crypto md5",
+      () => {
+        nodeCryptoMd5To(small, out);
+      },
+      getBenchOptions()
+    );
   });
 
   describe("64 KB buffer", () => {
-    bench("native XXH3-128", () => {
-      native.digestBufferTo(medium, out);
-    });
+    bench(
+      "native XXH3-128",
+      () => {
+        native.digestBufferTo(medium, out);
+      },
+      getBenchOptions()
+    );
 
-    bench("Node.js crypto md5", () => {
-      nodeCryptoMd5To(medium, out);
-    });
+    bench(
+      "Node.js crypto md5",
+      () => {
+        nodeCryptoMd5To(medium, out);
+      },
+      getBenchOptions()
+    );
   });
 
   describe("1 MB buffer", () => {
-    bench("native XXH3-128", () => {
-      native.digestBufferTo(large, out);
-    });
+    bench(
+      "native XXH3-128",
+      () => {
+        native.digestBufferTo(large, out);
+      },
+      getBenchOptions()
+    );
 
-    bench("Node.js crypto md5", () => {
-      nodeCryptoMd5To(large, out);
-    });
+    bench(
+      "Node.js crypto md5",
+      () => {
+        nodeCryptoMd5To(large, out);
+      },
+      getBenchOptions()
+    );
   });
 });

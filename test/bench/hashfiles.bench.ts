@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as native from "fast-fs-hash";
 import { bench, describe } from "vitest";
+import { getBenchOptions } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
   generate: () => { files: string[]; modFilePath: string; cacheDir: string };
@@ -41,11 +42,19 @@ describe("digestFilesParallel", async () => {
   // Pre-warm the OS page cache
   await Promise.all(files.map((f) => readFile(f)));
 
-  bench("native", async () => {
-    await native.digestFilesParallel(files);
-  });
+  bench(
+    "native",
+    async () => {
+      await native.digestFilesParallel(files);
+    },
+    getBenchOptions()
+  );
 
-  bench("Node.js crypto (md5)", async () => {
-    await rawNodeCryptoHash(files);
-  });
+  bench(
+    "Node.js crypto (md5)",
+    async () => {
+      await rawNodeCryptoHash(files);
+    },
+    getBenchOptions()
+  );
 });

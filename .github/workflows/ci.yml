@@ -3,11 +3,11 @@
 # Two flows:
 #
 #   1. PR / push on main (automatic)
-#      - lint-and-test: lint, typecheck, build, test+bench with Node 24
+#      - lint-and-test: lint, typecheck, build, test+bench with Node 26
 #      - Lightweight gate for merging PRs
 #
 #   2. Manual workflow_dispatch: full release pipeline
-#      - lint-and-test (Node 22+24), build-native (all platforms),
+#      - lint-and-test (Node 22+26), build-native (all platforms),
 #        build-freebsd, test-musl
 #      - publish job (unified): always runs dry-run; optionally publishes
 #        to npm and/or deploys docs based on checkboxes
@@ -51,8 +51,8 @@ concurrency:
 jobs:
   #  - Lint, typecheck & test
   #
-  # On push/PR: Node 24 only (lightweight gate).
-  # On workflow_dispatch (without reuse-run-id): Node 22 + 24.
+  # On push/PR: Node 26 only (lightweight gate).
+  # On workflow_dispatch (without reuse-run-id): Node 22 + 26.
   #
   lint-and-test:
     if: ${{ !inputs.reuse-run-id }}
@@ -60,12 +60,12 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","24"]') || fromJSON('["24"]') }}
+        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","26"]') || fromJSON('["26"]') }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -76,16 +76,17 @@ jobs:
       - run: npm test -- --reporter=verbose
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
-      - run: npm run bench
+      - run: npm run bench:ci
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
   #  - Build + test native addon for every platform
   #
   # Only runs on workflow_dispatch (manual trigger).
-  # Every entry builds the .node file. Entries that can execute on the
-  # runner also run the full test suite WITH the native binding loaded.
-  # Cross-compiled targets (win32-arm64) can only verify the build succeeds.
+  # Every entry builds the .node file and runs the full test suite WITH the
+  # native binding loaded — each target now has a native runner (x64/arm64 for
+  # Linux glibc & Windows, Apple silicon for macOS). darwin-x64 is cross-built
+  # and tested under Rosetta 2; musl bindings are tested in the test-musl job.
   #
   build-native:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
@@ -100,10 +101,10 @@ jobs:
           - target: win32-x64-msvc
             os: windows-latest
             can-test: true
-          #  - Windows arm64 (cross-compile only, no arm64 runner)
+          #  - Windows arm64 (build + test natively on the free WoA runner)
           - target: win32-arm64-msvc
-            os: windows-latest
-            target-arch: arm64
+            os: windows-11-arm
+            can-test: true
 
           #  - macOS arm64 (build + test natively)
           - target: darwin-arm64
@@ -115,39 +116,33 @@ jobs:
             target-arch: x64
             can-test-rosetta: true
 
-          #  - Linux glibc (build + test natively)
+          #  - Linux glibc (build + test natively — x64 and arm64 both have native runners)
           - target: linux-x64-gnu
             os: ubuntu-24.04
             can-test: true
           - target: linux-arm64-gnu
-            os: ubuntu-24.04
-            use-docker: true
-            use-qemu: true
-            docker-platform: linux/arm64
-            docker-image: node:22-bookworm
-            docker-setup: apt-get update && apt-get install -y --no-install-recommends cmake make g++
+            os: ubuntu-24.04-arm
+            can-test: true
 
-          #  - Linux musl (build in Docker, test in separate job)
+          #  - Linux musl (build in Docker on the matching-arch native runner, test in separate job)
           - target: linux-x64-musl
             os: ubuntu-24.04
             use-docker: true
             docker-image: node:22-alpine
             docker-setup: apk add --no-cache cmake make g++
           - target: linux-arm64-musl
-            os: ubuntu-24.04
+            os: ubuntu-24.04-arm
             use-docker: true
-            use-qemu: true
-            docker-platform: linux/arm64
             docker-image: node:22-alpine
             docker-setup: apk add --no-cache cmake make g++
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
       #  - Direct builds (macOS, Linux glibc, Windows)
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: ${{ !matrix.use-docker }}
         with:
           node-version: "22"
@@ -174,7 +169,7 @@ jobs:
 
       - name: Run benchmarks
         if: ${{ matrix.can-test }}
-        run: npm run bench
+        run: npm run bench:ci
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
@@ -189,7 +184,7 @@ jobs:
 
       - name: Set up x64 Node.js (Rosetta 2)
         if: ${{ matrix.can-test-rosetta }}
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           architecture: x64
@@ -213,22 +208,16 @@ jobs:
 
       - name: Run benchmarks (Rosetta 2)
         if: ${{ matrix.can-test-rosetta }}
-        run: npm run bench
+        run: npm run bench:ci
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
-      #  - Set up QEMU for cross-arch Docker builds
-      - name: Set up QEMU
-        if: ${{ matrix.use-qemu }}
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
-      #  - Docker builds (Linux musl via Alpine, Linux arm64 glibc)
+      #  - Docker builds (Linux musl via Alpine) — runs on the matching-arch
+      #    native runner, so the container is the host arch (no QEMU emulation).
       - name: Build native addon (Docker)
         if: ${{ matrix.use-docker }}
         run: |
-          docker run --rm ${{ matrix.docker-platform && format('--platform {0}', matrix.docker-platform) || '' }} \
+          docker run --rm \
             -e CI=true -v "$PWD:/workspace" -w /workspace ${{ matrix.docker-image }} sh -c "
             ${{ matrix.docker-setup }} &&
             npm ci &&
@@ -251,7 +240,7 @@ jobs:
 
       #  - Upload (all .node variants)
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: binding-${{ matrix.target }}
           path: packages/fast-fs-hash/build/Release/fast_fs_hash*.node
@@ -262,35 +251,29 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
     name: Test ${{ matrix.target }}
     needs: [build-native]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: linux-x64-musl
+            os: ubuntu-24.04
           - target: linux-arm64-musl
-            use-qemu: true
-            docker-platform: linux/arm64
+            os: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
-      - name: Set up QEMU
-        if: ${{ matrix.use-qemu }}
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
       - name: Download artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: binding-${{ matrix.target }}
           path: packages/fast-fs-hash/build/Release
 
       - name: Test inside Alpine (native via simulated install)
         run: |
-          docker run --rm ${{ matrix.docker-platform && format('--platform {0}', matrix.docker-platform) || '' }} \
+          docker run --rm \
             -e CI=true \
             -e FAST_FS_HASH_NO_NATIVE=fatal \
             -v "$PWD:/workspace" -w /workspace node:22-alpine sh -c '
@@ -307,7 +290,7 @@ jobs:
             echo "Simulated native install:" && ls -lh "$pkg_dir/" &&
 
             npm test -- --reporter=verbose &&
-            npm run bench
+            npm run bench:ci
           '
 
   #  - FreeBSD (build + test inside FreeBSD VMs)
@@ -326,12 +309,12 @@ jobs:
           - arch: arm64
             architecture: arm64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
       - name: Build & test in FreeBSD VM
-        uses: cross-platform-actions/action@v0.32.0
+        uses: cross-platform-actions/action@v1.3.0
         with:
           operating_system: freebsd
           version: "14.3"
@@ -340,14 +323,17 @@ jobs:
           cpu_count: 3
           shell: bash
           run: |
+            # Refresh the VM's baked pkg catalog — the quarterly branch rotates
+            # and stale entries 404 (e.g. an old cmake build) without this.
+            sudo pkg update -f
             sudo pkg install -y cmake node22 npm-node22 git
             npm ci
             ${{ matrix.can-test && 'npm run build:all' || 'npm run build:native' }}
             ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
-            ${{ matrix.can-test && 'export FAST_FS_HASH_NO_NATIVE=fatal && npm test -- --reporter=verbose && npm run bench' || 'echo "Cross-build only — skipping tests"' }}
+            ${{ matrix.can-test && 'export FAST_FS_HASH_NO_NATIVE=fatal && npm test -- --reporter=verbose && npm run bench:ci' || 'echo "Cross-build only — skipping tests"' }}
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: binding-freebsd-${{ matrix.arch }}
           path: packages/fast-fs-hash/build/Release/fast_fs_hash*.node
@@ -389,7 +375,7 @@ jobs:
     steps:
       #  - Permission check: npm publish requires admin
       - name: Check permissions
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -407,14 +393,14 @@ jobs:
               core.info(`User ${username} has '${perm}' permission — OK`);
             }
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: true
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           registry-url: "https://registry.npmjs.org"
 
@@ -460,13 +446,13 @@ jobs:
 
       - name: Download all native bindings (from current run)
         if: ${{ !inputs.reuse-run-id }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
       - name: Download all native bindings (from previous run)
         if: ${{ inputs.reuse-run-id }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           run-id: ${{ inputs.reuse-run-id }}
@@ -555,15 +541,15 @@ jobs:
 
       - name: Setup Pages
         if: ${{ inputs.docs }}
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload Pages artifact
         if: ${{ inputs.docs }}
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs/api
 
       - name: Deploy to GitHub Pages
         if: ${{ inputs.docs }}
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
