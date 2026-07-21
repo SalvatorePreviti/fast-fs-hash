@@ -195,13 +195,15 @@ export class XxHash128Stream {
   public reset(seedLow?: number, seedHigh?: number): void {
     const sl = seedLow ?? this.seedLow;
     const sh = seedHigh ?? this.seedHigh;
+    // Reset native state first: it throws if busy, leaving the seed fields
+    // untouched (else the instance would report a seed the state never used).
+    streamReset(this.#state, sl, sh);
     if (seedLow !== undefined) {
       this.seedLow = sl;
     }
     if (seedHigh !== undefined) {
       this.seedHigh = sh;
     }
-    streamReset(this.#state, sl, sh);
   }
 
   /**

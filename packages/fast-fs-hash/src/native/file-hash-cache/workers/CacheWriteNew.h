@@ -30,7 +30,9 @@ namespace fast_fs_hash {
       Napi::ObjectReference && pathsRef,
       uint32_t fileCount,
       const char * cachePath,
-      std::string rootPath,
+      const char * rootPath,
+      size_t rootPathLen,
+      Napi::ObjectReference && rootPathRef,
       uint32_t version,
       const uint8_t * fingerprint,
       double userValue0,
@@ -39,7 +41,9 @@ namespace fast_fs_hash {
       double userValue3,
       ParsedPayloads && compressedPayloads,
       ParsedPayloads && uncompressedPayloads,
-      int timeoutMs) :
+      int timeoutMs,
+      FfshFile && heldFile = {}
+    ) :
       AddonWorker(env, deferred),
       state_(state),
       encodedPaths_(encodedPaths),
@@ -53,9 +57,12 @@ namespace fast_fs_hash {
       userValue2_(userValue2),
       userValue3_(userValue3),
       cachePath_(cachePath),
-      rootPath_(std::move(rootPath)),
+      rootPath_(rootPath),
+      rootPathLen_(rootPathLen),
+      rootPathRef_(std::move(rootPathRef)),
       compressedPayloads_(std::move(compressedPayloads)),
       uncompressedPayloads_(std::move(uncompressedPayloads)),
+      lockedFile_(std::move(heldFile)),
       pathsRef_(std::move(pathsRef)),
       stateRef_(std::move(stateRef)) {
       if (fingerprint) {
@@ -81,13 +88,20 @@ namespace fast_fs_hash {
     void Execute() override {
       AddonData * d = this->addon;
       if (this->cancel_.is_fired() || d->pool.is_shutdown()) [[unlikely]] {
-        this->signal();
+        // A held fd (lock-only promote-to-write) must be unlocked BEFORE we
+        // signal JS, same as every other exit — signalAndClose_ is a no-op
+        // when no fd is held (open-and-lock path hasn't run yet).
+        this->signalAndClose_();
         return;
       }
-      this->lockedFile_ = FfshFile::open_locked(this->cachePath_, this->timeoutMs_, &this->cancel_);
-      if (!this->lockedFile_) [[unlikely]] {
-        this->signal();
-        return;
+      // If a held fd was passed in (lock-only promote-to-write path), reuse it
+      // — no need to release and re-acquire the OS lock. Otherwise open + lock.
+      if (!this->lockedFile_) {
+        this->lockedFile_ = FfshFile::open_locked(this->cachePath_, this->timeoutMs_, &this->cancel_);
+        if (!this->lockedFile_) [[unlikely]] {
+          this->signal();
+          return;
+        }
       }
       this->doWriteNew_();
     }
@@ -117,7 +131,9 @@ namespace fast_fs_hash {
     double userValue3_;
 
     const char * cachePath_;  // Points into stateBuf (pinned by stateRef_)
-    std::string rootPath_;
+    const char * rootPath_;  // Null-terminated, points into the rootPath buffer (pinned by rootPathRef_)
+    size_t rootPathLen_;
+    Napi::ObjectReference rootPathRef_;
 
     ParsedPayloads compressedPayloads_;
     ParsedPayloads uncompressedPayloads_;
@@ -154,18 +170,20 @@ namespace fast_fs_hash {
 
     static_assert(
       READ_BUFFER_SIZE + sizeof(PathResolver) <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
-      "buffers exceed pool thread usable stack");
+      "buffers exceed pool thread usable stack"
+    );
 
-    // Close the locked fd BEFORE signaling JS so that any fresh open()+flock
-    // probe on the JS thread (e.g. FileHashCache.isLocked) is guaranteed to
-    // see the lock as released by the time the awaited promise resolves.
+    // Unlock + close the fd BEFORE signaling JS so a fresh open()+flock probe
+    // on the JS thread (e.g. FileHashCache.isLocked) sees the lock released by
+    // the time the awaited promise resolves. Explicit unlock, not bare close:
+    // macOS release-on-close can lag a concurrent flock() under heavy load.
     void signalAndClose_() noexcept {
-      this->lockedFile_.close();
+      this->lockedFile_.unlock_close();
       this->signal();
     }
 
     void signalAndClose_(const char * error) noexcept {
-      this->lockedFile_.close();
+      this->lockedFile_.unlock_close();
       this->signal(error);
     }
 
@@ -215,7 +233,7 @@ namespace fast_fs_hash {
       // Open the root directory fd ONCE on this thread, instead of once per
       // worker thread. processHash_ workers read from runDirFd_ instead of
       // opening their own DirFd. Saves (threadCount - 1) openat syscalls.
-      this->runDirFd_ = DirFd(this->rootPath_.c_str(), fc);
+      this->runDirFd_ = DirFd(this->rootPath_, fc);
 
       this->job_.owner = this;
       this->addon->pool.submit(this->job_, threadCount);
@@ -230,12 +248,32 @@ namespace fast_fs_hash {
     }
 
     void writeFile_(uint8_t * buf, CacheHeader * hdr, uint32_t fc) noexcept {
+      // Fast path (the common no-payload write): the dataBuf body is already
+      // [entries][pathEnds][paths] in exact on-disk order (built with
+      // compCount=0), so assembleAndWriteCache's separate body buffer + full
+      // body memcpy would be pure copy. dataBuf is disposable here, so mask the
+      // ino state bits in place and compress straight from it. Byte-identical
+      // output, minus one body-sized malloc and memcpy.
+      if (this->compressedPayloads_.count() == 0 && this->uncompressedPayloads_.count() == 0) {
+        hdr->compressedPayloadItemCount = 0;
+        hdr->compressedPayloadsLen = 0;
+        hdr->uncompressedPayloadItemCount = 0;
+        hdr->uncompressedPayloadsLen = 0;
+        CacheEntry * entries = entriesOf(buf, 0, 0);
+        for (uint32_t i = 0; i < fc; ++i) {
+          entries[i].ino &= INO_VALUE_MASK;
+        }
+        const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
+        const size_t bodyTotal = static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
+        this->writeSuccess_ =
+          compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
+        return;
+      }
       // Fresh dataBuf: no existing compressed/uncompressed sections, so the
       // "previous" counts are all zero.
       this->writeSuccess_ = assembleAndWriteCache(
-        buf, hdr, fc, 0, 0, 0,
-        this->compressedPayloads_, this->uncompressedPayloads_,
-        this->lockedFile_, this->resultStat_);
+        buf, hdr, fc, 0, 0, 0, this->compressedPayloads_, this->uncompressedPayloads_, this->lockedFile_, this->resultStat_
+      );
     }
 
     static void hashProc_(CacheWriteNew * self) {
@@ -254,9 +292,8 @@ namespace fast_fs_hash {
       const FfshFile::LockCancel * cancel = &this->cancel_;
       ThreadPool & pool = this->addon->pool;
 
-      const std::string & rootRef = this->rootPath_;
-      const char * rootPath = rootRef.c_str();
-      const size_t rootPathLen = rootRef.size();
+      const char * rootPath = this->rootPath_;
+      const size_t rootPathLen = this->rootPathLen_;
 
       // Use the shared root DirFd opened in doWriteNew_, instead of opening
       // a per-thread one. Saves (threadCount - 1) openat syscalls per call.

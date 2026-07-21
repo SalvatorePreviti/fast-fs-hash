@@ -399,6 +399,37 @@ describe("user files vs disk files priority", () => {
       expect(cache.fileCount).toBe(2); // user's files, not disk's 3
     }
   });
+
+  it("overwrite() after a reuse-open writes the adopted file count, not 0", async () => {
+    const cacheFile = cp();
+    const files = [fx("a.txt"), fx("b.txt"), fx("c.txt")];
+
+    // Seed a cache with 3 files.
+    {
+      const w = new FileHashCache({ cachePath: cacheFile, files, rootPath: FIXTURE_DIR });
+      using s = await w.open();
+      await s.write();
+    }
+
+    // Reuse-mode instance: open adopts the 3 disk files, then a STANDALONE
+    // overwrite(). The stateBuf S_FILE_COUNT slot was synced to 0 before the
+    // adopt; overwrite() must force a re-sync, else C++ writes a 0-entry cache.
+    const cache = new FileHashCache({ cachePath: cacheFile, rootPath: FIXTURE_DIR });
+    {
+      using s = await cache.open();
+      expect(s.fileCount).toBe(3);
+    }
+    expect(await cache.overwrite()).toBe(true);
+
+    // A fresh open with the same 3 files must be upToDate — proving 3 entries
+    // were written, not 0.
+    {
+      const verify = new FileHashCache({ cachePath: cacheFile, files, rootPath: FIXTURE_DIR });
+      using s = await verify.open();
+      expect(s.fileCount).toBe(3);
+      expect(s.status).toBe("upToDate");
+    }
+  });
 });
 
 // - Session old* properties

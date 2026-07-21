@@ -15,6 +15,13 @@ const CHILD_SCRIPT = path.resolve(import.meta.dirname, "../_child-process-helper
 /** Set of active children — call cleanupChildren() in afterEach. */
 export const activeChildren: Set<ChildProcess> = new Set();
 
+/** `true` while the child is still running (hasn't exited on its own). Cross-process
+ *  lock assertions must hold only while the lock holder is alive; a child that exited
+ *  released its lock, so a "not locked" observation is environmental, not a bug. */
+export function childAlive(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
 /** Kill all active children. Use in afterEach(). */
 export function cleanupChildren(): void {
   for (const child of activeChildren) {
@@ -33,12 +40,23 @@ export function lockInChild(
     const args = JSON.stringify({ mode: "lock-and-hang", cachePath: cp, rootPath, files });
     const child = fork(CHILD_SCRIPT, [args], { stdio: "pipe" });
     activeChildren.add(child);
+    let settled = false;
     child.on("message", (msg: { acquired: boolean }) => {
+      settled = true;
       resolve({ child, acquired: msg.acquired });
     });
-    child.on("error", reject);
-    child.on("exit", () => {
+    child.on("error", (err) => {
+      settled = true;
+      reject(err);
+    });
+    child.on("exit", (code, signal) => {
       activeChildren.delete(child);
+      // Exit before the "acquired" message ⇒ startup crash / OS-killed under
+      // load. Settle now with a clear error instead of hanging to the timeout.
+      if (!settled) {
+        settled = true;
+        reject(new Error(`lock child exited before acquiring (code=${code}, signal=${signal})`));
+      }
     });
   });
 }

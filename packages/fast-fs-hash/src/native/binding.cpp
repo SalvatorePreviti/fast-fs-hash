@@ -53,9 +53,11 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
   // File-hashing functions (standalone)
   exports.Set(
-    "encodedPathsDigestFilesParallelTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesParallelTo));
+    "encodedPathsDigestFilesParallelTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesParallelTo)
+  );
   exports.Set(
-    "encodedPathsDigestFilesSequentialTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesSequentialTo));
+    "encodedPathsDigestFilesSequentialTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesSequentialTo)
+  );
   exports.Set("digestFileTo", Napi::Function::New(env, digest_functions::digestFileTo));
 
   // Stream functions (state-buffer based, no ObjectWrap)
@@ -72,8 +74,16 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
   // Cache functions (always-locking: open acquires lock, write uses locked fd)
   exports.Set("cacheOpen", Napi::Function::New(env, fast_fs_hash::bindCacheOpen));
+  exports.Set("cacheOpenLockOnly", Napi::Function::New(env, fast_fs_hash::bindCacheOpenLockOnly));
   exports.Set("cacheWrite", Napi::Function::New(env, fast_fs_hash::bindCacheWrite));
   exports.Set("cacheWriteNew", Napi::Function::New(env, fast_fs_hash::bindCacheWriteNew));
+
+  // ABI guard — JS asserts these against its own constants at load, so a stale
+  // native binary paired with newer JS fails loudly instead of misreading fields.
+  exports.Set("cacheAbiVersion", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CACHE_ABI_VERSION)));
+  exports.Set(
+    "cacheAbiStateHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheStateBuf::HEADER_SIZE)));
+  exports.Set("cacheAbiHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheHeader::SIZE)));
 
   // Cache close / query / cancel
   exports.Set("cacheClose", Napi::Function::New(env, fast_fs_hash::bindCacheClose));
@@ -91,10 +101,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("findProjectRootSync", Napi::Function::New(env, fast_fs_hash::bindFindProjectRootSync));
 
   // Nearest project files (faster — no gitRoot / no root* / early-exit)
-  exports.Set(
-    "findNearestProjectFiles", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFiles));
-  exports.Set(
-    "findNearestProjectFilesSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFilesSync));
+  exports.Set("findNearestProjectFiles", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFiles));
+  exports.Set("findNearestProjectFilesSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFilesSync));
 
   // Pool management
   exports.Set("poolTrim", Napi::Function::New(env, poolTrim));

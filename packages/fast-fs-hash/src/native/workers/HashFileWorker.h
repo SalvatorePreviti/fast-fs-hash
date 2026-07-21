@@ -18,16 +18,20 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
   HashFileWorker(Napi::Env env, Napi::Promise::Deferred deferred, std::string path, bool throw_on_error = true) :
     AddonWorker(env, deferred), path_(std::move(path)), throw_on_error_(throw_on_error) {}
 
-  /** Attach an externally-owned output buffer — digest written at `data`. */
-  void setExternalOutput(uint8_t * data, Napi::ObjectReference ref) {
-    this->output_data_ = data;
+  /** Attach an externally-owned output buffer — the digest is written at
+   *  `offset` into the referenced typed array in OnOK (JS thread), NOT on the
+   *  pool thread, so a detach/resize while the promise is pending can't corrupt
+   *  freed memory. Bounds are re-checked against the live buffer in OnOK. */
+  void setExternalOutput(uint32_t offset, Napi::ObjectReference ref) {
+    this->output_offset_ = offset;
     this->output_ref_ = std::move(ref);
     this->has_external_ = true;
   }
 
   static_assert(
     fast_fs_hash::READ_BUFFER_SIZE <= fast_fs_hash::ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
-    "read buffer exceeds pool thread usable stack");
+    "read buffer exceeds pool thread usable stack"
+  );
 
   void Execute() override {
     fast_fs_hash::FfshFile fh(this->path_.c_str());
@@ -56,10 +60,10 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
     const size_t bytes = static_cast<size_t>(n);
     if (bytes < fast_fs_hash::READ_BUFFER_SIZE) [[likely]] {
       // Entire file in one read — one-shot hash (fast path).
-      XXH128_canonicalFromHash(
-        reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits(rbuf, bytes));
+      XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits(rbuf, bytes));
     } else {
-      // Large file — streaming.
+      // Large file — streaming. Prefetch the remainder to EOF while we hash buf 0.
+      fh.advise_read(static_cast<int64_t>(bytes), 0);
       XXH3_state_t state;
       XXH3_128bits_reset(&state);
       XXH3_128bits_update(&state, rbuf, bytes);
@@ -84,12 +88,8 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
     }
 
     this->hashed_ = true;
-
-    // Write to external output if provided.
-    if (this->has_external_) {
-      memcpy(this->output_data_, this->digest_, 16);
-    }
-
+    // The digest lives in digest_; the external buffer is written in OnOK on
+    // the JS thread (digest_ stays zero when the file couldn't be hashed).
     this->signal();
   }
 
@@ -97,11 +97,16 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
     auto env = Napi::Env(this->env);
     Napi::HandleScope scope(env);
     if (this->has_external_) {
-      // When not hashed (throwOnError=false, file error), zero the output.
-      if (!this->hashed_) {
-        memset(this->output_data_, 0, 16);
+      // Re-resolve the backing store on the JS thread: the ArrayBuffer may have
+      // been detached/resized while the async op was pending. digest_ is zeroed
+      // at construction, so the not-hashed (throwOnError=false) case writes zero.
+      auto out = this->output_ref_.Value().As<Napi::Uint8Array>();
+      uint8_t * p = out.Data();
+      const size_t len = out.ByteLength();
+      if (p && static_cast<size_t>(this->output_offset_) + 16 <= len) {
+        memcpy(p + this->output_offset_, this->digest_, 16);
       }
-      this->deferred.Resolve(this->output_ref_.Value());
+      this->deferred.Resolve(out);
     } else {
       this->deferred.Resolve(Napi::Buffer<uint8_t>::Copy(env, this->digest_, 16));
     }
@@ -112,7 +117,7 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
   bool throw_on_error_;
   bool has_external_ = false;
   bool hashed_ = false;
-  uint8_t * output_data_ = nullptr;
+  uint32_t output_offset_ = 0;
   Napi::ObjectReference output_ref_;
   uint8_t digest_[16] = {};
 };

@@ -1,6 +1,6 @@
 {
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
   "workspaces": [
     "packages/fast-fs-hash"
@@ -34,19 +34,19 @@
     "docs": "npx typedoc"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.15",
-    "@types/node": "^25.7.0",
-    "ansis": "^4.3.0",
+    "@biomejs/biome": "^2.5.5",
+    "@types/node": "^26.1.1",
+    "ansis": "^4.3.1",
     "cmake-js": "^8.0.0",
-    "lefthook": "^2.1.6",
-    "node-addon-api": "^8.7.0",
-    "prettier": "^3.8.3",
-    "rolldown": "^1.0.0",
+    "lefthook": "^2.1.10",
+    "node-addon-api": "^8.9.0",
+    "prettier": "^3.9.6",
+    "rolldown": "^1.2.0",
     "rollup-plugin-dts": "^6.4.1",
-    "tsx": "^4.21.0",
-    "typedoc": "^0.28.19",
+    "tsx": "^4.23.1",
+    "typedoc": "^0.28.20",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.6"
+    "vitest": "^4.1.10"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -54,5 +54,10 @@
   "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash#readme",
   "bugs": {
     "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
+  },
+  "allowScripts": {
+    "fsevents@2.3.3": true,
+    "lefthook@2.1.10": true,
+    "esbuild@0.28.1": true
   }
 }

@@ -50,7 +50,8 @@
  *
  * Allocated once per FileHashCache JS instance. Fixed 96-byte header followed
  * by the null-terminated UTF-8 cache path. JS writes config fields before each
- * C++ call; C++ writes result fields in OnOK (JS thread).
+ * C++ call; C++ writes result fields in OnOK (JS thread). rootPath is passed
+ * separately as a pre-encoded byte buffer (like encodedPaths), read zero-copy.
  *
  *   Offset  Size  Field
  *   ------  ----  ------------------------------------------------
@@ -133,7 +134,7 @@ namespace fast_fs_hash {
    * `packages/fast-fs-hash/src/file-hash-cache-format.ts`.
    */
   enum class BodyFormat : uint8_t {
-    LZ4 = 0,    // body is LZ4-frame compressed (default; matches pre-v0.0.3 layout)
+    LZ4 = 0,  // body is LZ4-frame compressed (default; matches pre-v0.0.3 layout)
     PLAIN = 1,  // body is stored uncompressed (writer chose this when LZ4 didn't help)
   };
 
@@ -164,15 +165,11 @@ namespace fast_fs_hash {
     static constexpr uint8_t MAX_BODY_FORMAT = static_cast<uint8_t>(BodyFormat::PLAIN);
 
     /** Build a magic word combining the format ID and a body encoding. */
-    static constexpr uint32_t makeMagic(BodyFormat fmt) noexcept {
-      return MAGIC_ID | (static_cast<uint32_t>(fmt) << 24);
-    }
+    static constexpr uint32_t makeMagic(BodyFormat fmt) noexcept { return MAGIC_ID | (static_cast<uint32_t>(fmt) << 24); }
 
     /** Extract the body encoding from the magic. Returns the raw byte;
      *  caller compares against BodyFormat values. */
-    FSH_FORCE_INLINE uint8_t bodyFormatByte() const noexcept {
-      return static_cast<uint8_t>(this->magic >> 24);
-    }
+    FSH_FORCE_INLINE uint8_t bodyFormatByte() const noexcept { return static_cast<uint8_t>(this->magic >> 24); }
 
     /** Byte length of the uncompressed payloads section (dir + bytes).
      *  Sits between the header and the body section on disk and in memory. */
@@ -188,9 +185,7 @@ namespace fast_fs_hash {
     }
 
     /** Full dataBuf length: header + uncompressed section + body. */
-    FSH_FORCE_INLINE size_t totalSize() const noexcept {
-      return SIZE + this->uncompressedSectionSize() + this->bodySize();
-    }
+    FSH_FORCE_INLINE size_t totalSize() const noexcept { return SIZE + this->uncompressedSectionSize() + this->bodySize(); }
 
     /** Validate header fields are within safe limits. Accepts any known
      *  BodyFormat; unknown formats are rejected (future-compat: a v0.0.3
@@ -202,8 +197,7 @@ namespace fast_fs_hash {
         this->compressedPayloadItemCount <= CACHE_MAX_FILE_COUNT &&
         this->compressedPayloadsLen <= CACHE_MAX_COMPRESSED_PAYLOADS &&
         this->uncompressedPayloadItemCount <= CACHE_MAX_FILE_COUNT &&
-        this->uncompressedPayloadsLen <= CACHE_MAX_UNCOMPRESSED_PAYLOADS &&
-        this->bodySize() <= CACHE_MAX_BODY_SIZE;
+        this->uncompressedPayloadsLen <= CACHE_MAX_UNCOMPRESSED_PAYLOADS && this->bodySize() <= CACHE_MAX_BODY_SIZE;
     }
 
     /** Validate packed-paths: monotonically increasing offsets, within bounds, no traversal. */
@@ -276,6 +270,10 @@ namespace fast_fs_hash {
   static_assert(offsetof(CacheStateBuf, flags) == 92);
   static_assert(CacheStateBuf::HEADER_SIZE == 96);
 
+  // Bump on any state-buffer / on-disk layout change so a stale native binary
+  // paired with newer JS fails the load-time guard instead of misreading fields.
+  static constexpr uint32_t CACHE_ABI_VERSION = 1;
+
   // STALE vs STALE_VERSION: both keep the on-disk buffer readable so callers
   // can migrate payloads. STALE = fingerprint differs (same version);
   // STALE_VERSION = version differs (caller may need version-aware migration).
@@ -332,65 +330,86 @@ namespace fast_fs_hash {
     return buf + bodyOffset(uncompressedItemCount, uncompressedPayloadsLen);
   }
   FSH_FORCE_INLINE const uint8_t * bodyOf(
-    const uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    const uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
+  ) {
     return buf + bodyOffset(uncompressedItemCount, uncompressedPayloadsLen);
   }
 
-  FSH_FORCE_INLINE CacheEntry * entriesOf(
-    uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+  FSH_FORCE_INLINE CacheEntry * entriesOf(uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
     return reinterpret_cast<CacheEntry *>(bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen));
   }
   FSH_FORCE_INLINE const CacheEntry * entriesOf(
-    const uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    const uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
+  ) {
     return reinterpret_cast<const CacheEntry *>(bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen));
   }
 
   FSH_FORCE_INLINE uint8_t * compressedPayloadDirOf(
-    uint8_t * buf, size_t fileCount, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    uint8_t * buf, size_t fileCount, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
+  ) {
     return bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) + fileCount * CacheEntry::STRIDE;
   }
   FSH_FORCE_INLINE const uint8_t * compressedPayloadDirOf(
-    const uint8_t * buf, size_t fileCount, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    const uint8_t * buf, size_t fileCount, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
+  ) {
     return bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) + fileCount * CacheEntry::STRIDE;
   }
 
   FSH_FORCE_INLINE uint32_t * pathEndsOf(
-    uint8_t * buf, size_t fileCount, size_t compressedItemCount,
-    size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    uint8_t * buf, size_t fileCount, size_t compressedItemCount, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
+  ) {
     return reinterpret_cast<uint32_t *>(
-      bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) + fileCount * CacheEntry::STRIDE +
-      compressedItemCount * 4);
+      bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) + fileCount * CacheEntry::STRIDE + compressedItemCount * 4
+    );
   }
   FSH_FORCE_INLINE const uint32_t * pathEndsOf(
-    const uint8_t * buf, size_t fileCount, size_t compressedItemCount,
-    size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    const uint8_t * buf,
+    size_t fileCount,
+    size_t compressedItemCount,
+    size_t uncompressedItemCount,
+    size_t uncompressedPayloadsLen
+  ) {
     return reinterpret_cast<const uint32_t *>(
-      bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) + fileCount * CacheEntry::STRIDE +
-      compressedItemCount * 4);
+      bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) + fileCount * CacheEntry::STRIDE + compressedItemCount * 4
+    );
   }
 
   FSH_FORCE_INLINE uint8_t * pathsOf(
-    uint8_t * buf, size_t fileCount, size_t compressedItemCount,
-    size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    uint8_t * buf, size_t fileCount, size_t compressedItemCount, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
+  ) {
     return bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) +
       fileCount * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + compressedItemCount * 4;
   }
   FSH_FORCE_INLINE const uint8_t * pathsOf(
-    const uint8_t * buf, size_t fileCount, size_t compressedItemCount,
-    size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    const uint8_t * buf,
+    size_t fileCount,
+    size_t compressedItemCount,
+    size_t uncompressedItemCount,
+    size_t uncompressedPayloadsLen
+  ) {
     return bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) +
       fileCount * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + compressedItemCount * 4;
   }
 
   FSH_FORCE_INLINE uint8_t * compressedPayloadBytesOf(
-    uint8_t * buf, size_t fileCount, size_t compressedItemCount, size_t pathsLen,
-    size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    uint8_t * buf,
+    size_t fileCount,
+    size_t compressedItemCount,
+    size_t pathsLen,
+    size_t uncompressedItemCount,
+    size_t uncompressedPayloadsLen
+  ) {
     return bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) +
       fileCount * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + compressedItemCount * 4 + pathsLen;
   }
   FSH_FORCE_INLINE const uint8_t * compressedPayloadBytesOf(
-    const uint8_t * buf, size_t fileCount, size_t compressedItemCount, size_t pathsLen,
-    size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
+    const uint8_t * buf,
+    size_t fileCount,
+    size_t compressedItemCount,
+    size_t pathsLen,
+    size_t uncompressedItemCount,
+    size_t uncompressedPayloadsLen
+  ) {
     return bodyOf(buf, uncompressedItemCount, uncompressedPayloadsLen) +
       fileCount * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + compressedItemCount * 4 + pathsLen;
   }
@@ -429,7 +448,8 @@ namespace fast_fs_hash {
   // (Update the TS enum + MAX_BODY_FORMAT_BYTE alongside.)
   static_assert(
     CacheHeader::MAX_BODY_FORMAT == static_cast<uint8_t>(BodyFormat::PLAIN),
-    "MAX_BODY_FORMAT must equal the highest declared BodyFormat value");
+    "MAX_BODY_FORMAT must equal the highest declared BodyFormat value"
+  );
 
 }  // namespace fast_fs_hash
 

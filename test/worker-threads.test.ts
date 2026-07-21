@@ -21,7 +21,7 @@ const H_HELLO_WORLD_LF = "eefac9d87100cd1336b2e733a5484425";
 
 //  - Fixtures
 
-const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures-worker-threads");
+const FIXTURES_DIR = path.resolve(import.meta.dirname, "tmp/fixtures-worker-threads");
 const fileA = () => path.join(FIXTURES_DIR, "a.txt");
 
 const WORKER_SCRIPT = path.resolve(import.meta.dirname, "_worker-thread-helper.mjs");
@@ -150,22 +150,45 @@ describe("Worker Threads", () => {
         const worker = new Worker(WORKER_SCRIPT, {
           workerData: { mode: "lock-then-release", cachePath, files, rootPath },
         });
+        let settled = false;
         worker.once("message", (msg: { acquired: boolean }) => {
+          settled = true;
           resolve({ worker, acquired: msg.acquired });
         });
-        worker.on("error", reject);
+        worker.on("error", (err) => {
+          settled = true;
+          reject(err);
+        });
+        worker.on("exit", (code) => {
+          // Exit before the "acquired" message ⇒ crash under load. Settle now
+          // with a clear error instead of hanging to the test timeout.
+          if (!settled) {
+            settled = true;
+            reject(new Error(`lock worker exited before acquiring (code=${code})`));
+          }
+        });
       });
     }
 
     function releaseAndTerminate(worker: Worker): Promise<void> {
       return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            resolve();
+          }
+        };
         const onMsg = (msg: { released?: boolean }) => {
           if (msg.released) {
             worker.removeListener("message", onMsg);
-            void worker.terminate().then(() => resolve());
+            void worker.terminate().then(finish, finish);
           }
         };
         worker.on("message", onMsg);
+        // If the worker exits or errors before confirming release, don't hang.
+        worker.on("exit", finish);
+        worker.on("error", finish);
         worker.postMessage("release");
       });
     }

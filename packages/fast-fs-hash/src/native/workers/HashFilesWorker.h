@@ -18,6 +18,7 @@ namespace fast_fs_hash {
    * lives only on this frame, not on the hot-path stack.
    */
   FSH_NO_INLINE inline void hashLargeFile(unsigned char * rbuf, size_t initial_bytes, FfshFile & file, uint8_t * dest) {
+    file.advise_read(static_cast<int64_t>(initial_bytes), 0);  // prefetch remainder to EOF
     XXH3_state_t state;
     XXH3_128bits_reset(&state);
     XXH3_128bits_update(&state, rbuf, initial_bytes);

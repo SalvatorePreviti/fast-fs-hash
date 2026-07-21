@@ -250,7 +250,11 @@ namespace fast_fs_hash {
     alignas(64) Semaphore wake_;
 
     alignas(64) std::mutex mu_;
-    std::atomic<uint32_t> state_{STATE_RUNNING};
+    // Own cache line: on Linux sizeof(std::mutex) is 40B, so these dispatch-hot
+    // atomics (state_ read every idle-loop turn, thread_count_ acquire-read on
+    // every submit) would otherwise share mu_'s line and get invalidated by
+    // every lock/unlock futex write.
+    alignas(64) std::atomic<uint32_t> state_{STATE_RUNNING};
     std::atomic<uint32_t> trim_gen_{0};
     std::atomic<int> thread_count_{0};
 
@@ -387,6 +391,14 @@ namespace fast_fs_hash {
       }
 
       std::lock_guard<std::mutex> lock(this->mu_);
+      // Re-check UNDER the lock: shutdown() sets STATE_SHUTDOWN before taking mu_
+      // and zeroes thread_count_, so a lock-free check above can race and spawn
+      // threads that shutdown's join loop already passed — leaked/unjoined
+      // threads that outlive the pool (use-after-free on teardown). The mutex
+      // makes shutdown's state store visible here, closing the window.
+      if (this->state_.load(std::memory_order_relaxed) == STATE_SHUTDOWN) {
+        return;
+      }
       const int current = this->thread_count_.load(std::memory_order_relaxed);
       const int cap = max_threads_();
       const int target = needed < cap ? needed : cap;

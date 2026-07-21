@@ -39,11 +39,13 @@ import {
   cacheClose,
   cacheIsLocked,
   cacheOpen,
+  cacheOpenLockOnly,
   cacheStatHash,
   cacheWaitUnlocked,
   cacheWriteNew,
   decodeEncodedPaths,
   emptyBuf,
+  encodeRootPath,
   extractEncodedPaths,
   setupCancel,
   teardownCancel,
@@ -75,6 +77,8 @@ export { FileHashCacheSession } from "./FileHashCacheSession";
  *                       See `FileHashCacheSession.diskVersion` for the disk version.
  * - `'missing'`       — no cache file, OR the file is unreadable / malformed (bad
  *                       magic, truncated, corrupt body, etc.). Nothing to recover.
+ *                       Also the status of a session returned by {@link FileHashCache.lock}
+ *                       (lock-only) — only the lock is held, no data was read.
  * - `'lockFailed'`    — could not acquire the lock (timeout, non-blocking, or cancelled).
  */
 export type CacheStatus = "upToDate" | "statsDirty" | "changed" | "stale" | "staleVersion" | "missing" | "lockFailed";
@@ -182,6 +186,9 @@ interface PathMutexSlot {
  */
 let _pathMutexMap: Map<string, PathMutexSlot | null> | undefined;
 
+/** Shared frozen empty file list — returned by `files` for an explicit empty set. */
+const EMPTY_FILES: readonly string[] = Object.freeze([]);
+
 /**
  * Get (or lazily allocate) the wait slot for an entry that may currently be
  * `null` (i.e. uncontended holder, no waiters yet).
@@ -243,6 +250,10 @@ export class FileHashCache {
   readonly #stateBuf: Buffer;
 
   #rootPath: string;
+  /** rootPath pre-encoded as a null-terminated UTF-8 buffer, passed zero-copy to
+   *  C++ (like #encodedPaths). Built lazily by {@link #getRootPathBuf} on first
+   *  use, nulled on rootPath change — coalesces repeated changes into one encode. */
+  #rootPathBuf: Buffer | null = null;
   #version: number;
   #fingerprint: Uint8Array | null = null;
   #lockTimeoutMs: number;
@@ -252,6 +263,11 @@ export class FileHashCache {
   #fileCount: number;
   /** Absolute paths — lazily populated from #encodedPaths + #rootPath. */
   #absoluteFiles: readonly string[] | null;
+  /** `true` when constructed/configured WITHOUT a file list (reuse-from-disk).
+   *  Distinguishes an explicit empty list (writable) from reuse mode with no
+   *  adopted files yet (write must throw). Since #absoluteFiles is now lazy,
+   *  it can no longer serve as that marker. */
+  #reuseMode: boolean;
 
   /**
    * Dirty-tracking state, merged into a single field:
@@ -302,7 +318,11 @@ export class FileHashCache {
       this.#rootPath = root;
       resolvedCachePath = pathResolve(root, cachePath);
       const normalized = normalizeFilePaths(root, files);
-      this.#absoluteFiles = toAbsolutePaths(root, normalized);
+      // Don't build absolute paths eagerly — the `files` getter reconstructs
+      // them lazily from #encodedPaths. The common flow (set files → open →
+      // never read .files) skips this N-string allocation entirely.
+      this.#absoluteFiles = null;
+      this.#reuseMode = false;
       this.#encodedPaths = encodeNormalizedPaths(normalized);
       this.#fileCount = normalized.length;
     } else {
@@ -315,6 +335,7 @@ export class FileHashCache {
         resolvedCachePath = pathResolve(root, cachePath);
       }
       this.#absoluteFiles = null;
+      this.#reuseMode = true;
       this.#encodedPaths = emptyBuf();
       this.#fileCount = 0;
     }
@@ -374,8 +395,14 @@ export class FileHashCache {
       return;
     }
     this.#rootPath = root;
+    this.#rootPathBuf = null;
     this.#absoluteFiles = null;
     this.#dirty = "all";
+  }
+
+  /** Return #rootPathBuf, encoding it on first use after construction/change. */
+  #getRootPathBuf(): Buffer {
+    return (this.#rootPathBuf ??= encodeRootPath(this.#rootPath));
   }
 
   /** User-defined cache version (u32). */
@@ -421,7 +448,11 @@ export class FileHashCache {
    */
   public get files(): readonly string[] | null {
     let f = this.#absoluteFiles;
-    if (!f && this.#fileCount > 0) {
+    if (!f) {
+      if (this.#fileCount === 0) {
+        // Reuse mode → null; explicit empty file list → empty array.
+        return this.#reuseMode ? null : EMPTY_FILES;
+      }
       f = toAbsolutePaths(this.#rootPath, decodeEncodedPaths(this.#encodedPaths, this.#fileCount));
       this.#absoluteFiles = f;
     }
@@ -439,11 +470,14 @@ export class FileHashCache {
         throw new Error("FileHashCache: rootPath must be set before setting files, or pass files to the constructor");
       }
       const normalized = normalizeFilePaths(root, value);
-      this.#absoluteFiles = toAbsolutePaths(root, normalized);
+      // Lazy: the `files` getter rebuilds absolute paths on demand (see ctor).
+      this.#absoluteFiles = null;
+      this.#reuseMode = false;
       this.#encodedPaths = encodeNormalizedPaths(normalized);
       this.#fileCount = normalized.length;
     } else {
       this.#absoluteFiles = null;
+      this.#reuseMode = true;
       this.#encodedPaths = emptyBuf();
       this.#fileCount = 0;
     }
@@ -601,20 +635,48 @@ export class FileHashCache {
     if (typeof acquired === "number") {
       return this.#doOpen(signal, lockTimeoutMs, acquired);
     }
-    return this.#openSlow(signal, lockTimeoutMs, acquired);
+    return this.#openSlow(signal, lockTimeoutMs, acquired, false);
+  }
+
+  /**
+   * Acquire the OS lock without reading or parsing the cache file.
+   *
+   * Use this when you only need cross-process mutual exclusion on the cache
+   * path — no entries, no payloads, no stat loop. The returned session has
+   * status `'missing'` and `lockOnly === true`; its data accessors return empty
+   * defaults. The cache file is created (0 bytes) if it doesn't exist; its
+   * contents are not read.
+   *
+   * Callers may still call {@link FileHashCacheSession.write} on the returned
+   * session to write a fresh cache (equivalent to {@link overwrite}, but
+   * reusing the already-held lock — no release / re-acquire dance).
+   *
+   * @param signal Optional AbortSignal to cancel the lock wait.
+   * @returns A session with status `'missing'` (or `'lockFailed'`).
+   */
+  public lock(signal?: AbortSignal | null): Promise<FileHashCacheSession> {
+    const lockTimeoutMs = this.#lockTimeoutMs;
+    const acquired = this.#acquire(signal, lockTimeoutMs);
+    if (typeof acquired === "number") {
+      return this.#doOpenLockOnly(signal, lockTimeoutMs, acquired);
+    }
+    return this.#openSlow(signal, lockTimeoutMs, acquired, true);
   }
 
   async #openSlow(
     signal: AbortSignal | null | undefined,
     lockTimeoutMs: number,
-    acquireP: Promise<number>
+    acquireP: Promise<number>,
+    lockOnly: boolean
   ): Promise<FileHashCacheSession> {
     const elapsed = await acquireP;
     if (elapsed < 0) {
       this.#detachActiveSession();
       return this.#makeLockFailedSession();
     }
-    return this.#doOpen(signal, lockTimeoutMs, elapsed);
+    return lockOnly
+      ? this.#doOpenLockOnly(signal, lockTimeoutMs, elapsed)
+      : this.#doOpen(signal, lockTimeoutMs, elapsed);
   }
 
   /**
@@ -622,6 +684,10 @@ export class FileHashCache {
    *
    * Uses the current cache configuration (files, version, fingerprint, rootPath).
    * Call {@link configure} or set properties before calling this method.
+   *
+   * Returns `false` if the lock could not be acquired (timeout/cancel) or the C++
+   * write failed. Throws if no files are configured — that's a programmer error,
+   * not a runtime condition.
    *
    * @param options Optional write options (payload values, payload data, signal, lockTimeoutMs).
    */
@@ -636,39 +702,62 @@ export class FileHashCache {
     }
     try {
       this.#detachActiveSession();
-      if (this.#absoluteFiles === null && this.#fileCount === 0) {
-        throw new Error("FileHashCache: files must be set before calling overwrite");
-      }
-      const sb = this.#stateBuf;
-      this.#syncStateBuf(deductTimeout(lockTimeoutMs, elapsed));
-      if (options) {
-        sb.writeDoubleLE(options.payloadValue0 ?? 0, S_PAYLOAD0);
-        sb.writeDoubleLE(options.payloadValue1 ?? 0, S_PAYLOAD1);
-        sb.writeDoubleLE(options.payloadValue2 ?? 0, S_PAYLOAD2);
-        sb.writeDoubleLE(options.payloadValue3 ?? 0, S_PAYLOAD3);
-      } else {
-        sb.fill(0, S_PAYLOAD0, S_PAYLOAD3 + 8);
-      }
-      const cancelCb = setupCancel(sb, sig);
-      let result: number;
-      try {
-        result = await cacheWriteNew(
-          sb,
-          this.#encodedPaths,
-          this.#rootPath,
-          options?.compressedPayloads ?? null,
-          options?.uncompressedPayloads ?? null
-        );
-      } finally {
-        teardownCancel(sig, cancelCb);
-      }
-      if (result === 0) {
-        this._recordWriteSuccess();
-      }
-      return result === 0;
+      return await this.#runOverwrite(options ?? null, sig, deductTimeout(lockTimeoutMs, elapsed), false);
     } finally {
       this.#release();
     }
+  }
+
+  /** @internal — invoked by a lock-only session's write() to promote to a
+   *  full write reusing the already-held fd. Caller holds the JS path mutex. */
+  public async _overwriteWithHeldFd(
+    options: FileHashCacheWriteOptions | null | undefined,
+    signal: AbortSignal | null | undefined,
+    lockTimeoutMs: number
+  ): Promise<boolean> {
+    return this.#runOverwrite(options ?? null, signal ?? null, lockTimeoutMs, true);
+  }
+
+  /** Shared body for overwrite + lock-only promote-to-write. Caller has already
+   *  acquired the JS path mutex (or holds it via a lock-only session) and is
+   *  responsible for releasing it. */
+  async #runOverwrite(
+    options: FileHashCacheWriteOptions | null,
+    sig: AbortSignal | null | undefined,
+    lockTimeoutMs: number,
+    useHeldFd: boolean
+  ): Promise<boolean> {
+    if (this.#reuseMode && this.#fileCount === 0) {
+      throw new Error("FileHashCache: files must be set before writing");
+    }
+    const sb = this.#stateBuf;
+    this.#syncStateBuf(lockTimeoutMs);
+    if (options) {
+      sb.writeDoubleLE(options.payloadValue0 ?? 0, S_PAYLOAD0);
+      sb.writeDoubleLE(options.payloadValue1 ?? 0, S_PAYLOAD1);
+      sb.writeDoubleLE(options.payloadValue2 ?? 0, S_PAYLOAD2);
+      sb.writeDoubleLE(options.payloadValue3 ?? 0, S_PAYLOAD3);
+    } else {
+      sb.fill(0, S_PAYLOAD0, S_PAYLOAD3 + 8);
+    }
+    const cancelCb = setupCancel(sb, sig);
+    let result: number;
+    try {
+      result = await cacheWriteNew(
+        sb,
+        this.#encodedPaths,
+        this.#getRootPathBuf(),
+        options?.compressedPayloads ?? null,
+        options?.uncompressedPayloads ?? null,
+        useHeldFd
+      );
+    } finally {
+      teardownCancel(sig, cancelCb);
+    }
+    if (result === 0) {
+      this._recordWriteSuccess();
+    }
+    return result === 0;
   }
 
   /**
@@ -747,6 +836,11 @@ export class FileHashCache {
     return this.#stateBuf;
   }
 
+  /** @internal rootPath pre-encoded as a null-terminated UTF-8 buffer (lazy). */
+  public get _rootPathBuf(): Buffer {
+    return this.#getRootPathBuf();
+  }
+
   /** @internal Called by session after a successful write to record clean state. */
   public _recordWriteSuccess(): void {
     this.#opened = true;
@@ -775,12 +869,8 @@ export class FileHashCache {
   #syncStateBuf(lockTimeoutMs: number): void {
     const sb = this.#stateBuf;
     if (this.#sbInSync) {
-      // Config slots are already correct. Only re-write lockTimeoutMs if
-      // the value we need this call differs from what's there.
-      if (this.#sbLastLockTimeoutMs !== lockTimeoutMs) {
-        sb.writeInt32LE(lockTimeoutMs, S_LOCK_TIMEOUT);
-        this.#sbLastLockTimeoutMs = lockTimeoutMs;
-      }
+      // Config slots are already correct — only refresh lockTimeoutMs.
+      this.#syncLockTimeout(lockTimeoutMs);
       return;
     }
     const fp = this.#fingerprint;
@@ -794,6 +884,15 @@ export class FileHashCache {
     }
     this.#sbLastLockTimeoutMs = lockTimeoutMs;
     this.#sbInSync = true;
+  }
+
+  /** Write lockTimeoutMs into stateBuf only when it differs from the last-synced
+   *  value. Shared by #syncStateBuf's hot path and the lock-only open. */
+  #syncLockTimeout(lockTimeoutMs: number): void {
+    if (this.#sbLastLockTimeoutMs !== lockTimeoutMs) {
+      this.#stateBuf.writeInt32LE(lockTimeoutMs, S_LOCK_TIMEOUT);
+      this.#sbLastLockTimeoutMs = lockTimeoutMs;
+    }
   }
 
   /** Detach (and close) the previously installed session without releasing the JS slot. */
@@ -1069,7 +1168,7 @@ export class FileHashCache {
         // abort during the C++ work cannot leak the listener.
         const cancelCb = setupCancel(sb, signal);
         try {
-          dataBuf = await cacheOpen(sb, this.#encodedPaths, this.#rootPath, dirtyBuf, dirtyCount);
+          dataBuf = await cacheOpen(sb, this.#encodedPaths, this.#getRootPathBuf(), dirtyBuf, dirtyCount);
         } finally {
           teardownCancel(signal, cancelCb);
         }
@@ -1077,7 +1176,7 @@ export class FileHashCache {
         // Hot path: no signal, no listener to tear down. Inline the cancel
         // flag clear (single 4-byte write) and skip the inner try/finally.
         sb.writeUInt32LE(0, S_CANCEL_FLAG);
-        dataBuf = await cacheOpen(sb, this.#encodedPaths, this.#rootPath, dirtyBuf, dirtyCount);
+        dataBuf = await cacheOpen(sb, this.#encodedPaths, this.#getRootPathBuf(), dirtyBuf, dirtyCount);
       }
 
       this.#dirty = null;
@@ -1090,6 +1189,10 @@ export class FileHashCache {
           this.#encodedPaths = extractEncodedPaths(dataBuf, diskFc);
           this.#fileCount = diskFc;
           this.#absoluteFiles = null;
+          // stateBuf's S_FILE_COUNT slot still holds the pre-adoption 0. Force a
+          // full re-sync so a later standalone overwrite() (which trusts the hot
+          // path when #sbInSync) rewrites the adopted count instead of writing 0.
+          this.#sbInSync = false;
         }
       }
 
@@ -1105,6 +1208,47 @@ export class FileHashCache {
     } catch (e) {
       // If cacheOpen acquired the OS lock but a later sync step threw, release
       // the held fd. cacheClose is a no-op when fileHandle is still invalid.
+      cacheClose(this.#stateBuf);
+      this.#release();
+      throw e;
+    }
+  }
+
+  /**
+   * Lock-only open: acquire the OS lock without reading or parsing the file.
+   * Mirrors {@link #doOpen}'s try/finally lock release pattern but skips the
+   * stat loop and dataBuf — the session carries no cache data.
+   */
+  async #doOpenLockOnly(
+    signal: AbortSignal | null | undefined,
+    lockTimeoutMs: number,
+    elapsedWaitMs: number
+  ): Promise<FileHashCacheSession> {
+    try {
+      if (this.#activeSession !== null) {
+        this.#detachActiveSession();
+      }
+      // Only lockTimeoutMs needs to be fresh in stateBuf; the rest of the
+      // config slots are unused by the lock-only worker.
+      const sb = this.#stateBuf;
+      this.#syncLockTimeout(deductTimeout(lockTimeoutMs, elapsedWaitMs));
+
+      if (signal) {
+        const cancelCb = setupCancel(sb, signal);
+        try {
+          await cacheOpenLockOnly(sb);
+        } finally {
+          teardownCancel(signal, cancelCb);
+        }
+      } else {
+        sb.writeUInt32LE(0, S_CANCEL_FLAG);
+        await cacheOpenLockOnly(sb);
+      }
+
+      const session = new FileHashCacheSession(this, null, sb, this.#rootPath, this.#lockTimeoutMs);
+      this.#activeSession = session;
+      return session;
+    } catch (e) {
       cacheClose(this.#stateBuf);
       this.#release();
       throw e;

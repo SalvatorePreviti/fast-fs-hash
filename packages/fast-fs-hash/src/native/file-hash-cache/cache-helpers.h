@@ -86,9 +86,10 @@ namespace fast_fs_hash {
     const uint8_t * body,
     size_t bodyLen,
     FfshFile & file,
-    double * statOut) noexcept {
+    double * statOut
+  ) noexcept {
     if (bodyLen > CACHE_MAX_BODY_SIZE) [[unlikely]] {
-      file.close();
+      file.unlock_close();
       return false;
     }
 
@@ -105,15 +106,12 @@ namespace fast_fs_hash {
       const int maxCompressed = LZ4_compressBound(srcSize);
       lz4Scratch = OwnedBuf<>::alloc(static_cast<size_t>(maxCompressed));
       if (!lz4Scratch) [[unlikely]] {
-        file.close();
+        file.unlock_close();
         return false;
       }
       const int compressedSize = LZ4_compress_fast(
-        reinterpret_cast<const char *>(body),
-        reinterpret_cast<char *>(lz4Scratch.ptr),
-        srcSize,
-        maxCompressed,
-        2);
+        reinterpret_cast<const char *>(body), reinterpret_cast<char *>(lz4Scratch.ptr), srcSize, maxCompressed, 2
+      );
 
       if (compressedSize > 0 && static_cast<size_t>(compressedSize) + LZ4_WIN_MARGIN_BYTES < bodyLen) {
         fmt = BodyFormat::LZ4;
@@ -152,7 +150,7 @@ namespace fast_fs_hash {
       stampCacheFileStat(statOut, file.fd);
     }
 
-    file.close();
+    file.unlock_close();
     return ok;
   }
 
@@ -188,7 +186,8 @@ namespace fast_fs_hash {
     const ParsedPayloads & compressed,
     const ParsedPayloads & uncompressed,
     FfshFile & file,
-    double * statOut) noexcept {
+    double * statOut
+  ) noexcept {
     // - Compute new compressed section sizes
     const size_t newCompCount = compressed.count();
     const auto * compItems = compressed.data();
@@ -203,7 +202,7 @@ namespace fast_fs_hash {
         cumulative += compItems[i].len;
       }
       if (cumulative > CACHE_MAX_COMPRESSED_PAYLOADS) [[unlikely]] {
-        file.close();
+        file.unlock_close();
         return false;
       }
       compBytesLen = static_cast<size_t>(cumulative);
@@ -223,7 +222,7 @@ namespace fast_fs_hash {
         cumulative += uncItems[i].len;
       }
       if (cumulative > CACHE_MAX_UNCOMPRESSED_PAYLOADS) [[unlikely]] {
-        file.close();
+        file.unlock_close();
         return false;
       }
       uncBytesLen = static_cast<size_t>(cumulative);
@@ -252,7 +251,7 @@ namespace fast_fs_hash {
     if (uncSectionSize > 0) {
       uncBuf = OwnedBuf<>::alloc(uncSectionSize);
       if (!uncBuf) [[unlikely]] {
-        file.close();
+        file.unlock_close();
         return false;
       }
       uncPtr = uncBuf.ptr;
@@ -277,7 +276,7 @@ namespace fast_fs_hash {
     }
     OwnedBuf<> body = OwnedBuf<>::alloc(bodyTotal);
     if (!body) [[unlikely]] {
-      file.close();
+      file.unlock_close();
       return false;
     }
 

@@ -43,15 +43,18 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     this->state_ptr_ = state_ptr;
   }
 
-  /** Static/digest mode: write final hash to an external output buffer. */
-  void setExternalOutput(uint8_t * ptr, size_t available, Napi::ObjectReference ref) {
-    this->external_ptr_ = ptr;
+  /** Static/digest mode: write final hash to an external output buffer. The
+   *  digest is copied in OnOK (JS thread), not on the pool thread — see
+   *  HashFileWorker::setExternalOutput. */
+  void setExternalOutput(uint32_t offset, size_t available, Napi::ObjectReference ref) {
+    this->external_offset_ = offset;
     this->external_available_ = available;
     this->external_ref_ = std::move(ref);
+    this->has_external_ = true;
   }
 
   void Execute() override {
-    const bool is_static = this->external_ptr_ != nullptr;
+    const bool is_static = this->has_external_;
 
     if (is_static && this->external_available_ < 16) [[unlikely]] {
       this->signal("hashFilesSequential: output buffer too small");
@@ -78,9 +81,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     if (fileCount == 0) [[unlikely]] {
       if (is_static) {
         XXH3_128bits_reset(state);
-        XXH128_canonicalFromHash(
-          reinterpret_cast<XXH128_canonical_t *>(this->external_ptr_),
-          XXH3_128bits_digest(state));
+        XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits_digest(state));
       }
       this->signal();
       return;
@@ -111,6 +112,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
         continue;
       }
 
+      bool advised = false;
       for (;;) {
         const int64_t n = file.read(rbuf.ptr, fast_fs_hash::READ_BUFFER_SIZE);
         if (n < 0) [[unlikely]] {
@@ -120,15 +122,20 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
           }
           break;
         }
-        if (n == 0) { break; }
+        if (n == 0) {
+          break;
+        }
+        if (!advised && n == static_cast<int64_t>(fast_fs_hash::READ_BUFFER_SIZE)) [[unlikely]] {
+          // First read filled the buffer → large file: prefetch the remainder to EOF.
+          file.advise_read(static_cast<int64_t>(fast_fs_hash::READ_BUFFER_SIZE), 0);
+          advised = true;
+        }
         XXH3_128bits_update(state, rbuf.ptr, static_cast<size_t>(n));
       }
     }
 
     if (is_static) {
-      XXH128_canonicalFromHash(
-        reinterpret_cast<XXH128_canonical_t *>(this->external_ptr_),
-        XXH3_128bits_digest(state));
+      XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits_digest(state));
     }
 
     this->signal();
@@ -141,8 +148,16 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     auto env = Napi::Env(this->env);
     Napi::HandleScope scope(env);
 
-    if (this->external_ptr_) {
-      this->deferred.Resolve(this->external_ref_.Value());
+    if (this->has_external_) {
+      // Copy the digest into the live backing store on the JS thread — it may
+      // have been detached/resized while pending; re-check bounds.
+      auto out = this->external_ref_.Value().As<Napi::Uint8Array>();
+      uint8_t * p = out.Data();
+      const size_t len = out.ByteLength();
+      if (p && static_cast<size_t>(this->external_offset_) + 16 <= len) {
+        memcpy(p + this->external_offset_, this->digest_, 16);
+      }
+      this->deferred.Resolve(out);
     } else {
       this->deferred.Resolve(env.Null());
     }
@@ -168,9 +183,11 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
   uint8_t * state_ptr_ = nullptr;
 
   // Static/digest mode
-  uint8_t * external_ptr_ = nullptr;
+  bool has_external_ = false;
+  uint32_t external_offset_ = 0;
   size_t external_available_ = 0;
   Napi::ObjectReference external_ref_;
+  uint8_t digest_[16] = {};
 };
 
 #endif

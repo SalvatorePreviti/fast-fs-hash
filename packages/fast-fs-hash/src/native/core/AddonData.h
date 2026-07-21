@@ -46,7 +46,9 @@ namespace fast_fs_hash {
       if (key < 0) [[unlikely]] {
         return FFSH_FILE_HANDLE_INVALID;
       }
-      this->heldFiles.emplace(key, std::move(f));
+      // Overwrite, not emplace: a stale entry for a reused fd number must not
+      // shadow the live handle, or its lock leaks.
+      this->heldFiles.insert_or_assign(key, std::move(f));
       return key;
     }
 
@@ -70,7 +72,11 @@ namespace fast_fs_hash {
       if (key == FFSH_FILE_HANDLE_INVALID) [[unlikely]] {
         return;
       }
-      this->heldFiles.erase(key);  // FfshFile destructor closes the fd
+      auto it = this->heldFiles.find(key);
+      if (it != this->heldFiles.end()) {
+        it->second.unlock_close();  // explicit unlock so the release isn't lagged
+        this->heldFiles.erase(it);
+      }
     }
 
     /** Retrieve the AddonData for the current napi_env. */

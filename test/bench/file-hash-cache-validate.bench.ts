@@ -10,6 +10,7 @@
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { bench, describe } from "vitest";
+import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
   generate: () => { files: string[]; modFilePath: string; cacheDir: string };
@@ -48,6 +49,6 @@ describe("FileHashCache — no change", async () => {
       benchCache.invalidateAll();
       using _session = await benchCache.open();
     },
-    { warmupIterations: 1, throws: true }
+    IO_BENCH_OPTS
   );
 });

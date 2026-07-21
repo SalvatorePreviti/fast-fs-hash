@@ -24,8 +24,8 @@ namespace fast_fs_hash {
       AddonWorker(env, deferred), pathA_(std::move(pathA)), pathB_(std::move(pathB)) {}
 
     static_assert(
-      READ_BUFFER_SIZE <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
-      "read buffer exceeds pool thread usable stack");
+      READ_BUFFER_SIZE <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024, "read buffer exceeds pool thread usable stack"
+    );
 
     void Execute() override {
       // Open both files

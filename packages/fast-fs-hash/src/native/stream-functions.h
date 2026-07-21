@@ -252,7 +252,8 @@ namespace stream_functions {
     }
 
     XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + offset), XXH3_128bits_digest(state));
+      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + offset), XXH3_128bits_digest(state)
+    );
     return info[1];
   }
 
@@ -277,7 +278,8 @@ namespace stream_functions {
       Napi::ObjectReference::New(info[0].As<Napi::Object>(), 1),
       state_ptr,
       info[1].As<Napi::String>().Utf8Value(),
-      throw_on_error);
+      throw_on_error
+    );
     worker->Queue();
     busy_guard.release();
     return deferred.Promise();
@@ -305,7 +307,8 @@ namespace stream_functions {
       Napi::ObjectReference::New(info[0].As<Napi::Object>(), 1),
       state_ptr,
       info[2].As<Napi::Number>().Int32Value(),
-      throw_on_error);
+      throw_on_error
+    );
     worker->setPaths(Napi::ObjectReference::New(paths, 1), paths.Data(), paths.ElementLength());
     worker->Queue();
     busy_guard.release();

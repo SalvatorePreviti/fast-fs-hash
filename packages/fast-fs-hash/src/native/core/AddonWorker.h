@@ -19,8 +19,8 @@ namespace fast_fs_hash {
    */
   class AddonWorker : public AddonTask {
    public:
-    AddonWorker(Napi::Env pEnv, Napi::Promise::Deferred pDeferred) noexcept
-      : deferred(pDeferred), addon(AddonData::get(pEnv)), env(pEnv) {}
+    AddonWorker(Napi::Env pEnv, Napi::Promise::Deferred pDeferred) noexcept :
+      deferred(pDeferred), addon(AddonData::get(pEnv)), env(pEnv) {}
 
     /** Queue on the compute thread pool. Ref's the event loop handle. */
     void Queue() {
@@ -33,9 +33,7 @@ namespace fast_fs_hash {
       d->pool.enqueue(*this);
     }
 
-    void run() noexcept override {
-      this->Execute();
-    }
+    void run() noexcept override { this->Execute(); }
 
    protected:
     Napi::Promise::Deferred deferred;
@@ -44,9 +42,7 @@ namespace fast_fs_hash {
 
     virtual void Execute() = 0;
     virtual void OnOK() = 0;
-    virtual void OnError(const Napi::Error & e) {
-      this->deferred.Reject(e.Value());
-    }
+    virtual void OnError(const Napi::Error & e) { this->deferred.Reject(e.Value()); }
 
     /** Signal successful completion. `this` may be deleted after this call. */
     void signal() {
@@ -59,8 +55,7 @@ namespace fast_fs_hash {
       AddonWorker * head = d->head.load(std::memory_order_relaxed);
       for (;;) {
         this->next_ = head;
-        if (d->head.compare_exchange_weak(head, this,
-            std::memory_order_release, std::memory_order_relaxed)) [[likely]] {
+        if (d->head.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed)) [[likely]] {
           break;
         }
         cpu_pause();
