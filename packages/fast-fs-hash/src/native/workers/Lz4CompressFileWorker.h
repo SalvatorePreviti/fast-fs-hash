@@ -88,7 +88,8 @@ namespace fast_fs_hash {
       }
 
       this->outLen_ = LZ4_compress_default(
-        reinterpret_cast<const char *>(this->fileBuf_), reinterpret_cast<char *>(this->outBuf_), srcSize, maxDst);
+        reinterpret_cast<const char *>(this->fileBuf_), reinterpret_cast<char *>(this->outBuf_), srcSize, maxDst
+      );
 
       // Free file buffer immediately — we only need the compressed output now
       free(this->fileBuf_);

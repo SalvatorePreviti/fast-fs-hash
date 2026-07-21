@@ -12,7 +12,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { cleanupChildren, killChild, lockInChild, releaseChild } from "./_child-lock-utils";
+import { childAlive, cleanupChildren, killChild, lockInChild, releaseChild } from "./_child-lock-utils";
 
 const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-is-locked");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
@@ -61,6 +61,9 @@ describe("FileHashCache.isLocked", () => {
     const { child, acquired } = await lockInChild(cp, files, FIXTURE_DIR);
     try {
       expect(acquired).toBe(true);
+      // Guard: isLocked can only be true while the holder is alive. If the child
+      // exited, its lock was released by the OS — that's environmental, not a bug.
+      expect(childAlive(child)).toBe(true);
       expect(FileHashCache.isLocked(cp)).toBe(true);
     } finally {
       await releaseChild(child);

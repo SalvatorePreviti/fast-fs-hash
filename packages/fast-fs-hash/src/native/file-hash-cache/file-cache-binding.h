@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_FILE_CACHE_BINDING_H
 
 #include "CacheOpen.h"
+#include "CacheOpenLockOnly.h"
 #include "CacheWriter.h"
 #include "CacheWriteNew.h"
 #include "CacheWaitUnlocked.h"
@@ -28,6 +29,7 @@ namespace fast_fs_hash {
    *   → Promise<Buffer<dataBuf>>
    *
    * Reads version, fingerprint, lockTimeoutMs, fileCount, cachePath from stateBuf.
+   * rootPath is a null-terminated UTF-8 byte buffer (read zero-copy, pinned by its ref).
    * Writes status, fileHandle, cacheFileStat0/1 to stateBuf on completion.
    */
   inline Napi::Value bindCacheOpen(const Napi::CallbackInfo & info) {
@@ -37,7 +39,7 @@ namespace fast_fs_hash {
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 3 || !info[1].IsTypedArray() || !info[2].IsString()) [[unlikely]] {
+    if (!state || info.Length() < 3 || !info[1].IsTypedArray() || !info[2].IsTypedArray()) [[unlikely]] {
       auto buf = Napi::Buffer<uint8_t>::New(env, CacheHeader::SIZE);
       memset(buf.Data(), 0, CacheHeader::SIZE);
       if (state) {
@@ -49,14 +51,20 @@ namespace fast_fs_hash {
     }
 
     auto pathsBuf = info[1].As<Napi::Uint8Array>();
-    std::string rootPath = info[2].As<Napi::String>().Utf8Value();
+    auto rootBuf = info[2].As<Napi::Uint8Array>();
 
-    // Read config from stateBuf (JS thread — safe)
+    // Read config from stateBuf (JS thread — safe).
     const uint32_t version = state->version;
     const uint8_t * fingerprint = state->hasFingerprint() ? state->fingerprint.bytes : nullptr;
     const int timeoutMs = state->lockTimeoutMs;
     const uint32_t fileCount = state->fileCount;
     const char * cachePath = state->cachePath();
+    // rootPath: null-terminated UTF-8 bytes, read zero-copy (pinned by rootRef).
+    // Guard the empty buffer: Data() may be null at length 0 — fall back to a
+    // valid empty C string so DirFd/PathResolver never dereferences null.
+    const char * rootPath = rootBuf.ByteLength() > 0 ? reinterpret_cast<const char *>(rootBuf.Data()) : "";
+    const size_t rootPathLen = rootBuf.ByteLength() > 0 ? rootBuf.ByteLength() - 1 : 0;
+    auto root_ref = Napi::ObjectReference::New(rootBuf, 1);
 
     // Optional dirty paths buffer (arg 3) and dirty count (arg 4)
     const uint8_t * dirtyPaths = nullptr;
@@ -78,11 +86,54 @@ namespace fast_fs_hash {
     auto paths_ref = Napi::ObjectReference::New(pathsBuf, 1);
 
     auto * worker = new CacheOpen(
-      env, deferred, state, std::move(stateRef),
-      pathsBuf.Data(), pathsBuf.ByteLength(), std::move(paths_ref),
-      fileCount, cachePath, std::move(rootPath),
-      version, fingerprint, timeoutMs,
-      dirtyPaths, dirtyLen, dirtyCount, hasDirtyHint, std::move(dirtyRef));
+      env,
+      deferred,
+      state,
+      std::move(stateRef),
+      pathsBuf.Data(),
+      pathsBuf.ByteLength(),
+      std::move(paths_ref),
+      fileCount,
+      cachePath,
+      rootPath,
+      rootPathLen,
+      std::move(root_ref),
+      version,
+      fingerprint,
+      timeoutMs,
+      dirtyPaths,
+      dirtyLen,
+      dirtyCount,
+      hasDirtyHint,
+      std::move(dirtyRef)
+    );
+    worker->Start();
+    return deferred.Promise();
+  }
+
+  /**
+   * cacheOpenLockOnly(stateBuf) -> Promise<undefined>
+   *
+   * Acquire only the OS lock — no read, no body parsing, no stat loop.
+   * Reads lockTimeoutMs, cachePath from stateBuf.
+   * Writes status (LOCKED on success, LOCK_FAILED on failure) and fileHandle.
+   */
+  inline Napi::Value bindCacheOpenLockOnly(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    auto deferred = Napi::Promise::Deferred::New(env);
+
+    Napi::ObjectReference stateRef;
+    CacheStateBuf * state = parseStateBuf(info, stateRef);
+
+    if (!state) [[unlikely]] {
+      deferred.Resolve(env.Undefined());
+      return deferred.Promise();
+    }
+
+    const int timeoutMs = state->lockTimeoutMs;
+    const char * cachePath = state->cachePath();
+
+    auto * worker = new CacheOpenLockOnly(env, deferred, state, std::move(stateRef), cachePath, timeoutMs);
     worker->Start();
     return deferred.Promise();
   }
@@ -91,7 +142,8 @@ namespace fast_fs_hash {
    * cacheWrite(stateBuf, dataBuf, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads)
    *   → Promise<number>
    *
-   * Reads fileHandle, fileCount, cachePath from stateBuf.
+   * Reads fileHandle, fileCount, cachePath from stateBuf. rootPath is a
+   * null-terminated UTF-8 byte buffer (read zero-copy, pinned by its ref).
    * Writes cacheFileStat0/1 to stateBuf on success.
    */
   inline Napi::Value bindCacheWrite(const Napi::CallbackInfo & info) {
@@ -101,7 +153,7 @@ namespace fast_fs_hash {
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 6 || !info[1].IsTypedArray()) [[unlikely]] {
+    if (!state || info.Length() < 6 || !info[1].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
       deferred.Resolve(Napi::Number::New(env, -1));
       return deferred.Promise();
     }
@@ -121,7 +173,13 @@ namespace fast_fs_hash {
       paths_ref = Napi::ObjectReference::New(pathsBuf, 1);
     }
 
-    std::string rootPath = info[3].IsString() ? info[3].As<Napi::String>().Utf8Value() : std::string();
+    // rootPath: null-terminated UTF-8 bytes, read zero-copy (pinned by rootRef).
+    auto rootBuf = info[3].As<Napi::Uint8Array>();
+    // Guard the empty buffer: Data() may be null at length 0 — fall back to a
+    // valid empty C string so DirFd/PathResolver never dereferences null.
+    const char * rootPath = rootBuf.ByteLength() > 0 ? reinterpret_cast<const char *>(rootBuf.Data()) : "";
+    const size_t rootPathLen = rootBuf.ByteLength() > 0 ? rootBuf.ByteLength() - 1 : 0;
+    auto root_ref = Napi::ObjectReference::New(rootBuf, 1);
 
     ParsedPayloads compressedPayloads(info, 4, CACHE_MAX_COMPRESSED_PAYLOADS, "compressed");
     if (compressedPayloads.has_error) {
@@ -147,22 +205,40 @@ namespace fast_fs_hash {
     }
 
     auto * worker = new CacheWriter(
-      env, deferred, state, std::move(stateRef),
-      dataPtr, dataLen, std::move(data_ref),
-      encoded_paths, encoded_len, std::move(paths_ref),
-      fileCount, std::move(rootPath),
-      std::move(compressedPayloads), std::move(uncompressedPayloads),
-      std::move(lockedFile), resolveOnly);
+      env,
+      deferred,
+      state,
+      std::move(stateRef),
+      dataPtr,
+      dataLen,
+      std::move(data_ref),
+      encoded_paths,
+      encoded_len,
+      std::move(paths_ref),
+      fileCount,
+      rootPath,
+      rootPathLen,
+      std::move(root_ref),
+      std::move(compressedPayloads),
+      std::move(uncompressedPayloads),
+      std::move(lockedFile),
+      resolveOnly
+    );
     worker->Queue();
     return deferred.Promise();
   }
 
   /**
-   * cacheWriteNew(stateBuf, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads)
+   * cacheWriteNew(stateBuf, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads, useHeldFd?)
    *   → Promise<number>
    *
    * Reads version, fingerprint, lockTimeoutMs, fileCount, userValue0-3, cachePath from stateBuf.
+   * rootPath is a null-terminated UTF-8 byte buffer (read zero-copy, pinned by its ref).
    * Writes cacheFileStat0/1 to stateBuf on success.
+   *
+   * When `useHeldFd` is truthy, takes the locked fd registered in
+   * AddonData (set by a prior cacheOpenLockOnly) instead of acquiring a new
+   * lock. The held fd is consumed regardless of write outcome.
    */
   inline Napi::Value bindCacheWriteNew(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -171,14 +247,21 @@ namespace fast_fs_hash {
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 5 || !info[1].IsTypedArray() || !info[2].IsString()) [[unlikely]] {
+    if (!state || info.Length() < 5 || !info[1].IsTypedArray() || !info[2].IsTypedArray()) [[unlikely]] {
       deferred.Resolve(Napi::Number::New(env, -1));
       return deferred.Promise();
     }
 
     auto pathsBuf = info[1].As<Napi::Uint8Array>();
     auto paths_ref = Napi::ObjectReference::New(pathsBuf, 1);
-    std::string rootPath = info[2].As<Napi::String>().Utf8Value();
+
+    // rootPath: null-terminated UTF-8 bytes, read zero-copy (pinned by rootRef).
+    auto rootBuf = info[2].As<Napi::Uint8Array>();
+    // Guard the empty buffer: Data() may be null at length 0 — fall back to a
+    // valid empty C string so DirFd/PathResolver never dereferences null.
+    const char * rootPath = rootBuf.ByteLength() > 0 ? reinterpret_cast<const char *>(rootBuf.Data()) : "";
+    const size_t rootPathLen = rootBuf.ByteLength() > 0 ? rootBuf.ByteLength() - 1 : 0;
+    auto root_ref = Napi::ObjectReference::New(rootBuf, 1);
 
     ParsedPayloads compressedPayloads(info, 3, CACHE_MAX_COMPRESSED_PAYLOADS, "compressed");
     if (compressedPayloads.has_error) {
@@ -189,20 +272,48 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
 
-    // Read all config from stateBuf
+    // Read all config from stateBuf.
     const uint32_t fileCount = state->fileCount;
     const uint32_t version = state->version;
     const uint8_t * fingerprint = state->hasFingerprint() ? state->fingerprint.bytes : nullptr;
     const int timeoutMs = state->lockTimeoutMs;
     const char * cachePath = state->cachePath();
 
+    // Optional: take ownership of a held fd (lock-only promote-to-write).
+    FfshFile heldFile;
+    if (info.Length() > 5 && info[5].ToBoolean()) {
+      const int32_t fileHandle = state->fileHandle;
+      state->fileHandle = FFSH_FILE_HANDLE_INVALID;
+      auto * addon = AddonData::get(env);
+      if (addon) [[likely]] {
+        heldFile = addon->takeHeldFile(fileHandle);
+      }
+    }
+
     auto * worker = new CacheWriteNew(
-      env, deferred, state, std::move(stateRef),
-      pathsBuf.Data(), pathsBuf.ByteLength(), std::move(paths_ref),
-      fileCount, cachePath, std::move(rootPath),
-      version, fingerprint,
-      state->userValue0, state->userValue1, state->userValue2, state->userValue3,
-      std::move(compressedPayloads), std::move(uncompressedPayloads), timeoutMs);
+      env,
+      deferred,
+      state,
+      std::move(stateRef),
+      pathsBuf.Data(),
+      pathsBuf.ByteLength(),
+      std::move(paths_ref),
+      fileCount,
+      cachePath,
+      rootPath,
+      rootPathLen,
+      std::move(root_ref),
+      version,
+      fingerprint,
+      state->userValue0,
+      state->userValue1,
+      state->userValue2,
+      state->userValue3,
+      std::move(compressedPayloads),
+      std::move(uncompressedPayloads),
+      timeoutMs,
+      std::move(heldFile)
+    );
     worker->Start();
     return deferred.Promise();
   }
@@ -269,9 +380,8 @@ namespace fast_fs_hash {
       napi_get_value_int32(env, info[1], &timeoutMs);
     }
 
-    auto * worker = new CacheWaitUnlocked(
-      env, deferred, state->cachePath(), timeoutMs,
-      state->cancelByte(), std::move(stateRef));
+    auto * worker =
+      new CacheWaitUnlocked(env, deferred, state->cachePath(), timeoutMs, state->cancelByte(), std::move(stateRef));
     worker->Queue();
     return deferred.Promise();
   }

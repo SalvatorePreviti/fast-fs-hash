@@ -16,6 +16,7 @@ import {
   H_PAYLOAD1_BYTE,
   H_PAYLOAD2_BYTE,
   H_PAYLOAD3_BYTE,
+  H_VERSION,
   S_CANCEL_FLAG,
   S_FILE_COUNT,
   S_FLAGS,
@@ -80,7 +81,9 @@ export class FileHashCacheSession {
   readonly #cache: FileHashCache;
   /** 0 = open, 1 = writing, 2 = closed */
   #state: number;
-  readonly #dataBuf: Buffer;
+  /** `null` for lock-only sessions (see {@link lockOnly}): no cache data was
+   *  read, only the OS lock is held. */
+  readonly #dataBuf: Buffer | null;
   readonly #stateBuf: Buffer;
   readonly #lockTimeoutMs: number;
   #files: readonly string[] | null;
@@ -91,7 +94,7 @@ export class FileHashCacheSession {
   /** @internal */
   public constructor(
     cache: FileHashCache,
-    dataBuf: Buffer,
+    dataBuf: Buffer | null,
     stateBuf: Buffer,
     openRootPath: string,
     lockTimeoutMs: number
@@ -109,13 +112,23 @@ export class FileHashCacheSession {
     this.status = STATUS_MAP[stateBuf.readUInt32LE(S_STATUS)] ?? "missing";
     const callerVersion = cache.version;
     this.version = callerVersion;
+    this.rootPath = openRootPath;
+
+    if (!dataBuf) {
+      this.diskVersion = callerVersion;
+      this.payloadValue0 = 0;
+      this.payloadValue1 = 0;
+      this.payloadValue2 = 0;
+      this.payloadValue3 = 0;
+      return;
+    }
+
     // C++ open returns the disk version through S_VERSION; restore the slot
     // so any subsequent cacheWrite reads the caller's version.
     this.diskVersion = stateBuf.readUInt32LE(S_VERSION);
     if (this.diskVersion !== callerVersion) {
       stateBuf.writeUInt32LE(callerVersion, S_VERSION);
     }
-    this.rootPath = openRootPath;
     this.payloadValue0 = dataBuf.readDoubleLE(H_PAYLOAD0_BYTE);
     this.payloadValue1 = dataBuf.readDoubleLE(H_PAYLOAD1_BYTE);
     this.payloadValue2 = dataBuf.readDoubleLE(H_PAYLOAD2_BYTE);
@@ -137,9 +150,18 @@ export class FileHashCacheSession {
     return this.#state === 1;
   }
 
-  /** `true` if the session holds the lock and the status indicates a write is needed. */
+  /** `true` if this open (non-busy) data session should be written to persist
+   *  detected on-disk changes. Always `false` for a lock-only session (pure mutex,
+   *  no data) and after write/close. Ignores config changes — for the broad
+   *  "would write() do anything" check use {@link wouldNeedWrite}. */
   public get needsWrite(): boolean {
-    return this.#state === 0 && this.status !== "upToDate" && this.status !== "lockFailed";
+    return this.#state === 0 && this.#dataBuf !== null && this.status !== "upToDate" && this.status !== "lockFailed";
+  }
+
+  /** `true` if this session was opened via {@link FileHashCache.lock} (lock-only).
+   *  No cache data is available; only the OS lock is held. */
+  public get lockOnly(): boolean {
+    return this.#dataBuf === null;
   }
 
   /** Number of tracked files (from disk, or from the constructor when status is `'missing'`). */
@@ -152,9 +174,13 @@ export class FileHashCacheSession {
    * Lazily decoded, zero-copy.
    */
   public get compressedPayloads(): readonly Buffer[] {
+    const dataBuf = this.#dataBuf;
+    if (!dataBuf) {
+      return [];
+    }
     let d = this.#compressedPayloads;
     if (!d) {
-      d = readCompressedPayloads(this.#dataBuf);
+      d = readCompressedPayloads(dataBuf);
       this.#compressedPayloads = d;
     }
     return d;
@@ -166,9 +192,13 @@ export class FileHashCacheSession {
    * if none. Lazily decoded, zero-copy.
    */
   public get uncompressedPayloads(): readonly Buffer[] {
+    const dataBuf = this.#dataBuf;
+    if (!dataBuf) {
+      return [];
+    }
     let d = this.#uncompressedPayloads;
     if (!d) {
-      d = readUncompressedPayloads(this.#dataBuf);
+      d = readUncompressedPayloads(dataBuf);
       this.#uncompressedPayloads = d;
     }
     return d;
@@ -182,7 +212,7 @@ export class FileHashCacheSession {
     let f = this.#files;
     if (!f) {
       f = this.#cache.files ?? [];
-      if (f.length === 0) {
+      if (f.length === 0 && this.#dataBuf) {
         const rel = decodeFilePathsFromBuf(this.#dataBuf);
         if (rel.length > 0) {
           const rp = this.rootPath;
@@ -211,7 +241,9 @@ export class FileHashCacheSession {
       this.#stateBuf.writeUInt32LE(1, S_CANCEL_FLAG);
     }
     const cache = this.#cache;
-    if (needsInvalidate) {
+    // Skip for lock-only sessions (#dataBuf null): they carry no data and make
+    // no changes, so invalidating would force a needless full re-stat next open.
+    if (needsInvalidate && this.#dataBuf) {
       const s = this.status;
       if (s !== "upToDate" && s !== "lockFailed") {
         cache.invalidateAll();
@@ -241,6 +273,10 @@ export class FileHashCacheSession {
    * @returns Readonly snapshot of all file entries.
    */
   public async resolve(signal?: AbortSignal | null): Promise<FileHashCacheEntries> {
+    const dataBuf = this.#dataBuf;
+    if (!dataBuf) {
+      throw new Error("FileHashCacheSession: resolve() is not available on a lock-only session");
+    }
     if (this.#resolvedEntries) {
       return this.#resolvedEntries;
     }
@@ -250,12 +286,11 @@ export class FileHashCacheSession {
     this.#state = 1;
     const cache = this.#cache;
     const sb = this.#stateBuf;
-    const dataBuf = this.#dataBuf;
     sb.writeUInt32LE(cache.fileCount, S_FILE_COUNT);
     sb.writeUInt32LE(1, S_FLAGS); // resolveOnly
     const cancelCb = setupCancel(sb, signal);
     try {
-      await cacheWrite(sb, dataBuf, cache._encodedPaths, cache.rootPath, null, null);
+      await cacheWrite(sb, dataBuf, cache._encodedPaths, cache._rootPathBuf, null, null);
     } finally {
       teardownCancel(signal, cancelCb);
       sb.writeUInt32LE(0, S_FLAGS);
@@ -284,7 +319,9 @@ export class FileHashCacheSession {
    * Check if a write is needed — either because the cache status indicates changes
    * on disk, or because the cache configuration was modified since this session was opened.
    *
-   * Equivalent to `session.status !== 'upToDate' || session.configChanged`.
+   * Equivalent to `session.status !== 'upToDate' || session.configChanged`. Reflects
+   * raw status, so it is `true` for a lock-only session (status `'missing'`) — unlike
+   * {@link needsWrite}, which is always `false` for lock-only.
    */
   public get wouldNeedWrite(): boolean {
     return this.status !== "upToDate" || this.#cache.needsOpen;
@@ -311,6 +348,33 @@ export class FileHashCacheSession {
 
     const cache = this.#cache;
     const signal = options?.signal;
+    const dataBuf = this.#dataBuf;
+
+    if (dataBuf === null) {
+      // Lock-only session has no dataBuf to merge with — write a fresh cache
+      // from the supplied options, reusing the already-held lock (no release /
+      // re-acquire). The session is closed after the write completes (success
+      // or failure). The JS path mutex is held by this session and released
+      // by close() in the finally block.
+      try {
+        return await cache._overwriteWithHeldFd(
+          options ?? null,
+          signal ?? null,
+          options?.lockTimeoutMs ?? this.#lockTimeoutMs
+        );
+      } finally {
+        // Close the held fd here, not in close(): a reject BEFORE the C++ write
+        // consumes it (e.g. #runOverwrite throws "files must be set", or a
+        // malformed-payload early-return) leaves the fd registered and the lock
+        // held. cacheClose is a no-op once the fd was consumed (C++ invalidates
+        // fileHandle in the shared stateBuf) and releases it otherwise. Mark
+        // closed so a later close() doesn't double-release.
+        this.#state = 2;
+        cache._clearSession(this);
+        cacheClose(this.#stateBuf);
+      }
+    }
+
     const p0 = options?.payloadValue0 ?? this.payloadValue0;
     const p1 = options?.payloadValue1 ?? this.payloadValue1;
     const p2 = options?.payloadValue2 ?? this.payloadValue2;
@@ -329,7 +393,6 @@ export class FileHashCacheSession {
           : null;
     const encoded = cache._encodedPaths;
     const fc = cache.fileCount;
-    const root = cache.rootPath;
     const sb = this.#stateBuf;
     const fp = cache.fingerprint;
 
@@ -351,12 +414,16 @@ export class FileHashCacheSession {
       });
     }
 
-    const dataBuf = this.#dataBuf;
-
+    // dataBuf is non-null here: the lock-only (dataBuf === null) branch returned above.
     dataBuf.writeDoubleLE(p0, H_PAYLOAD0_BYTE);
     dataBuf.writeDoubleLE(p1, H_PAYLOAD1_BYTE);
     dataBuf.writeDoubleLE(p2, H_PAYLOAD2_BYTE);
     dataBuf.writeDoubleLE(p3, H_PAYLOAD3_BYTE);
+
+    // Persist the CURRENT caller version, not the one stamped into dataBuf at
+    // open time — cacheWrite copies the header version verbatim, so a version
+    // change between open() and write() would otherwise be silently dropped.
+    dataBuf.writeUInt32LE(cache.version, H_VERSION);
 
     // fp is already validated (length === 16) by FileHashCache.fingerprint setter.
     if (fp) {
@@ -368,7 +435,7 @@ export class FileHashCacheSession {
     sb.writeUInt32LE(fc, S_FILE_COUNT);
     const cancelCb = setupCancel(sb, signal);
     try {
-      const result = await cacheWrite(sb, dataBuf, encoded, root, compressed, uncompressed);
+      const result = await cacheWrite(sb, dataBuf, encoded, cache._rootPathBuf, compressed, uncompressed);
       if (result === 0) {
         cache._recordWriteSuccess();
       }

@@ -120,9 +120,9 @@ FSH_FORCE_INLINE void aligned_free(void * ptr) noexcept {
 /** Maximum file path length.  Uses the OS-defined PATH_MAX when available,
  *  otherwise falls back to a safe 4096-byte default (covers all major platforms). */
 #ifdef PATH_MAX
-  static constexpr size_t FSH_MAX_PATH = PATH_MAX;
+static constexpr size_t FSH_MAX_PATH = PATH_MAX;
 #else
-  static constexpr size_t FSH_MAX_PATH = 4096;
+static constexpr size_t FSH_MAX_PATH = 4096;
 #endif
 
 namespace fast_fs_hash {

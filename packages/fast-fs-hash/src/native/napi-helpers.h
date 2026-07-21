@@ -27,7 +27,8 @@ static constexpr size_t STRING_LARGE_BUF = 65536;
  * only ONE napi_get_value_string_utf8 call.
  */
 FSH_NO_INLINE static size_t fast_encode_string(
-  napi_env env, napi_value str_val, char * small_buf, char * large_buf, const char *& out_ptr) {
+  napi_env env, napi_value str_val, char * small_buf, char * large_buf, const char *& out_ptr
+) {
   size_t written = 0;
   napi_get_value_string_utf8(env, str_val, small_buf, STRING_SMALL_BUF, &written);
 

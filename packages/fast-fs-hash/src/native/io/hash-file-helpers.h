@@ -12,7 +12,10 @@
 /** Large-file streaming hash — cold path, kept out-of-line to avoid
  *  putting the 576-byte XXH3_state_t on every caller's stack frame. */
 static FSH_NO_INLINE void hash_large_file(
-  FfshFile & rf, Hash128 & dest, unsigned char * rbuf, size_t initial_bytes, size_t rbs) noexcept {
+  FfshFile & rf, Hash128 & dest, unsigned char * rbuf, size_t initial_bytes, size_t rbs
+) noexcept {
+  // Readahead is issued by the caller (stat_and_hash_file) with the exact size
+  // before the first read — don't re-issue a blind to-EOF hint here.
   XXH3_state_t state;
   XXH3_128bits_reset(&state);
   XXH3_128bits_update(&state, rbuf, initial_bytes);

@@ -19,7 +19,8 @@ namespace lz4_functions {
 
   /** Extract (ptr, len) from a typed array arg, applying optional offset+length range. */
   static FSH_FORCE_INLINE bool resolveRange(
-    napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, int lenArg, const uint8_t *& ptr, size_t & len) {
+    napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, int lenArg, const uint8_t *& ptr, size_t & len
+  ) {
     size_t bufLen = 0;
     void * bufPtr = nullptr;
     napi_get_typedarray_info(env, info[argIdx], nullptr, &bufLen, &bufPtr, nullptr, nullptr);
@@ -59,7 +60,8 @@ namespace lz4_functions {
 
   /** Resolve output (ptr, available) from typed array + offset arg. */
   static FSH_FORCE_INLINE bool resolveOutput(
-    napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, uint8_t *& ptr, size_t & available) {
+    napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, uint8_t *& ptr, size_t & available
+  ) {
     size_t bufLen = 0;
     void * bufPtr = nullptr;
     napi_get_typedarray_info(env, info[argIdx], nullptr, &bufLen, &bufPtr, nullptr, nullptr);
@@ -113,6 +115,11 @@ namespace lz4_functions {
       return Napi::Value(env, nullptr);
     }
 
+    // Shrink to the compressed size so the JS Buffer doesn't retain the full
+    // compressBound allocation (can be ~srcSize of slack for compressible input).
+    if (uint8_t * shrunk = static_cast<uint8_t *>(realloc(tmp, static_cast<size_t>(compressedSize)))) {
+      tmp = shrunk;
+    }
     auto result = Napi::Buffer<uint8_t>::New(env, tmp, static_cast<size_t>(compressedSize), [](Napi::Env, uint8_t * p) {
       free(p);
     });
@@ -146,7 +153,8 @@ namespace lz4_functions {
       reinterpret_cast<const char *>(src),
       reinterpret_cast<char *>(dst),
       static_cast<int>(srcLen),
-      static_cast<int>(dstAvail));
+      static_cast<int>(dstAvail)
+    );
 
     if (compressedSize <= 0) [[unlikely]] {
       Napi::Error::New(env, "lz4CompressBlockTo: output buffer too small or compression failed")
@@ -188,7 +196,8 @@ namespace lz4_functions {
       reinterpret_cast<const char *>(src),
       reinterpret_cast<char *>(outBuf.Data()),
       static_cast<int>(srcLen),
-      static_cast<int>(uncompSize));
+      static_cast<int>(uncompSize)
+    );
 
     if (decompressed < 0 || static_cast<uint32_t>(decompressed) != uncompSize) [[unlikely]] {
       Napi::Error::New(env, "lz4DecompressBlock: decompression failed").ThrowAsJavaScriptException();
@@ -233,7 +242,8 @@ namespace lz4_functions {
       reinterpret_cast<const char *>(src),
       reinterpret_cast<char *>(dst),
       static_cast<int>(srcLen),
-      static_cast<int>(uncompSize));
+      static_cast<int>(uncompSize)
+    );
 
     if (decompressed < 0 || static_cast<uint32_t>(decompressed) != uncompSize) [[unlikely]] {
       Napi::Error::New(env, "lz4DecompressBlockTo: decompression failed").ThrowAsJavaScriptException();
@@ -257,8 +267,18 @@ namespace lz4_functions {
   class Lz4CompressWorker final : public fast_fs_hash::AddonWorker {
    public:
     Lz4CompressWorker(
-      Napi::Env env, Napi::Promise::Deferred deferred, Napi::ObjectReference inputRef, const uint8_t * data, size_t len) :
+      Napi::Env env, Napi::Promise::Deferred deferred, Napi::ObjectReference inputRef, const uint8_t * data, size_t len
+    ) :
       AddonWorker(env, deferred), inputRef_(std::move(inputRef)), data_(data), len_(len) {}
+
+    // Frees outBuf_ if it was never handed to a JS Buffer — e.g. env teardown
+    // deletes the worker after signal() but before OnOK drains. OnOK nulls
+    // outBuf_ on the success path, so this never double-frees.
+    ~Lz4CompressWorker() override {
+      if (this->outBuf_) {
+        free(this->outBuf_);
+      }
+    }
 
     void Execute() override {
       if (this->len_ == 0) {
@@ -277,7 +297,8 @@ namespace lz4_functions {
         return;
       }
       this->outLen_ = LZ4_compress_default(
-        reinterpret_cast<const char *>(this->data_), reinterpret_cast<char *>(this->outBuf_), srcSize, maxDst);
+        reinterpret_cast<const char *>(this->data_), reinterpret_cast<char *>(this->outBuf_), srcSize, maxDst
+      );
       if (this->outLen_ <= 0) [[unlikely]] {
         free(this->outBuf_);
         this->outBuf_ = nullptr;
@@ -291,10 +312,17 @@ namespace lz4_functions {
       auto env = Napi::Env(this->env);
       Napi::HandleScope scope(env);
       if (this->outBuf_ && this->outLen_ > 0) {
+        // Transfer ownership to the JS Buffer: null outBuf_ first so ~worker
+        // doesn't double-free the block the finalizer now owns.
+        uint8_t * buf = this->outBuf_;
+        this->outBuf_ = nullptr;
+        // Shrink off the compressBound slack so the Buffer doesn't retain it.
+        if (uint8_t * shrunk = static_cast<uint8_t *>(realloc(buf, static_cast<size_t>(this->outLen_)))) {
+          buf = shrunk;
+        }
         this->deferred.Resolve(
-          Napi::Buffer<uint8_t>::New(env, this->outBuf_, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) {
-            free(p);
-          }));
+          Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) { free(p); })
+        );
       } else {
         this->deferred.Resolve(Napi::Buffer<uint8_t>::New(env, 0));
       }
@@ -316,16 +344,24 @@ namespace lz4_functions {
       Napi::ObjectReference inputRef,
       const uint8_t * data,
       size_t len,
-      uint32_t uncompSize) :
+      uint32_t uncompSize
+    ) :
       AddonWorker(env, deferred), inputRef_(std::move(inputRef)), data_(data), len_(len), uncompSize_(uncompSize) {}
+
+    // Frees outBuf_ if teardown deletes the worker after signal() but before
+    // OnOK drains. OnOK nulls outBuf_ on success, so this never double-frees.
+    ~Lz4DecompressWorker() override {
+      if (this->outBuf_) {
+        free(this->outBuf_);
+      }
+    }
 
     void Execute() override {
       if (this->uncompSize_ == 0) {
         this->signal();
         return;
       }
-      if (this->len_ > static_cast<size_t>(INT32_MAX) ||
-          this->uncompSize_ > static_cast<uint32_t>(INT32_MAX)) [[unlikely]] {
+      if (this->len_ > static_cast<size_t>(INT32_MAX) || this->uncompSize_ > static_cast<uint32_t>(INT32_MAX)) [[unlikely]] {
         this->signal("lz4DecompressBlockAsync: size exceeds INT_MAX");
         return;
       }
@@ -338,7 +374,8 @@ namespace lz4_functions {
         reinterpret_cast<const char *>(this->data_),
         reinterpret_cast<char *>(this->outBuf_),
         static_cast<int>(this->len_),
-        static_cast<int>(this->uncompSize_));
+        static_cast<int>(this->uncompSize_)
+      );
       if (result < 0 || static_cast<uint32_t>(result) != this->uncompSize_) [[unlikely]] {
         free(this->outBuf_);
         this->outBuf_ = nullptr;
@@ -352,7 +389,11 @@ namespace lz4_functions {
       auto env = Napi::Env(this->env);
       Napi::HandleScope scope(env);
       if (this->outBuf_) {
-        this->deferred.Resolve(Napi::Buffer<uint8_t>::New(env, this->outBuf_, this->uncompSize_, [](Napi::Env, uint8_t * p) {
+        // Transfer ownership to the JS Buffer: null outBuf_ first so ~worker
+        // doesn't double-free the block the finalizer now owns.
+        uint8_t * buf = this->outBuf_;
+        this->outBuf_ = nullptr;
+        this->deferred.Resolve(Napi::Buffer<uint8_t>::New(env, buf, this->uncompSize_, [](Napi::Env, uint8_t * p) {
           free(p);
         }));
       } else {
@@ -414,8 +455,7 @@ namespace lz4_functions {
   static Napi::Value lz4CompressFile(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
-    auto * worker =
-      new fast_fs_hash::Lz4CompressFileWorker(env, deferred, info[0].As<Napi::String>().Utf8Value());
+    auto * worker = new fast_fs_hash::Lz4CompressFileWorker(env, deferred, info[0].As<Napi::String>().Utf8Value());
     worker->Queue();
     return deferred.Promise();
   }
@@ -428,6 +468,13 @@ namespace lz4_functions {
     uint32_t uncompSize = 0;
     napi_get_value_uint32(env, info[1], &uncompSize);
 
+    // Cap the decompressed size like lz4DecompressBlockAsync — bounds the
+    // worker's malloc to 256 MiB instead of the ~2 GiB an unchecked u32 allows.
+    if (uncompSize > LZ4_MAX_DECOMPRESS) [[unlikely]] {
+      Napi::RangeError::New(env, "lz4DecompressAndWrite: size exceeds 256 MiB").ThrowAsJavaScriptException();
+      return Napi::Value(env, nullptr);
+    }
+
     auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new fast_fs_hash::Lz4DecompressAndWriteWorker(
       env,
@@ -436,7 +483,8 @@ namespace lz4_functions {
       input.Data(),
       input.ElementLength(),
       uncompSize,
-      Napi::ObjectReference::New(input, 1));
+      Napi::ObjectReference::New(input, 1)
+    );
     worker->Queue();
     return deferred.Promise();
   }

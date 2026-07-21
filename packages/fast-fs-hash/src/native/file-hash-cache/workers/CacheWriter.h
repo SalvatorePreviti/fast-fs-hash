@@ -33,11 +33,14 @@ namespace fast_fs_hash {
       size_t encodedLen,
       Napi::ObjectReference && pathsRef,
       uint32_t fileCount,
-      std::string rootPath,
+      const char * rootPath,
+      size_t rootPathLen,
+      Napi::ObjectReference && rootPathRef,
       ParsedPayloads && compressedPayloads,
       ParsedPayloads && uncompressedPayloads,
       FfshFile && lockedFile,
-      bool resolveOnly = false) :
+      bool resolveOnly = false
+    ) :
       AddonWorker(env, deferred),
       resolveOnly_(resolveOnly),
       state_(state),
@@ -47,7 +50,9 @@ namespace fast_fs_hash {
       encodedLen_(encodedLen),
       fileCount_(fileCount),
       lockedFile_(std::move(lockedFile)),
-      rootPath_(std::move(rootPath)),
+      rootPath_(rootPath),
+      rootPathLen_(rootPathLen),
+      rootPathRef_(std::move(rootPathRef)),
       compressedPayloads_(std::move(compressedPayloads)),
       uncompressedPayloads_(std::move(uncompressedPayloads)),
       dataRef_(std::move(dataRef)),
@@ -123,7 +128,9 @@ namespace fast_fs_hash {
 
     FfshFile lockedFile_;
 
-    std::string rootPath_;
+    const char * rootPath_;  // Null-terminated, points into the rootPath buffer (pinned by rootPathRef_)
+    size_t rootPathLen_;
+    Napi::ObjectReference rootPathRef_;
 
     ParsedPayloads compressedPayloads_;
     ParsedPayloads uncompressedPayloads_;
@@ -161,18 +168,20 @@ namespace fast_fs_hash {
 
     static_assert(
       READ_BUFFER_SIZE + sizeof(PathResolver) <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
-      "buffers exceed pool thread usable stack");
+      "buffers exceed pool thread usable stack"
+    );
 
-    // Close the locked fd BEFORE signaling JS so that any fresh open()+flock
-    // probe on the JS thread (e.g. FileHashCache.isLocked) is guaranteed to
-    // see the lock as released by the time the awaited promise resolves.
+    // Unlock + close the fd BEFORE signaling JS so a fresh open()+flock probe
+    // on the JS thread (e.g. FileHashCache.isLocked) sees the lock released by
+    // the time the awaited promise resolves. Explicit unlock, not bare close:
+    // macOS release-on-close can lag a concurrent flock() under heavy load.
     void signalAndClose_() noexcept {
-      this->lockedFile_.close();
+      this->lockedFile_.unlock_close();
       this->signal();
     }
 
     void signalAndClose_(const char * error) noexcept {
-      this->lockedFile_.close();
+      this->lockedFile_.unlock_close();
       this->signal(error);
     }
 
@@ -182,8 +191,7 @@ namespace fast_fs_hash {
       const uint32_t uncCount = prevHdr->uncompressedPayloadItemCount;
       const uint32_t uncLen = prevHdr->uncompressedPayloadsLen;
 
-      this->newBuf_ = buildCacheDataBuf(
-        this->encodedPaths_, this->encodedLen_, newFc, compCount, compLen, uncCount, uncLen);
+      this->newBuf_ = buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, newFc, compCount, compLen, uncCount, uncLen);
 
       if (!this->newBuf_) {
         this->signalAndClose_("cacheWrite: failed to build dataBuf");
@@ -217,12 +225,14 @@ namespace fast_fs_hash {
         memcpy(
           compressedPayloadDirOf(newPtr, newFc, uncCount, uncLen),
           compressedPayloadDirOf(this->dataBuf_, oldFc, uncCount, uncLen),
-          static_cast<size_t>(compCount) * 4);
+          static_cast<size_t>(compCount) * 4
+        );
         if (compLen > 0) {
           memcpy(
             compressedPayloadBytesOf(newPtr, newFc, compCount, newHdr->pathsLen, uncCount, uncLen),
             compressedPayloadBytesOf(this->dataBuf_, oldFc, compCount, prevHdr->pathsLen, uncCount, uncLen),
-            compLen);
+            compLen
+          );
         }
       }
 
@@ -285,7 +295,7 @@ namespace fast_fs_hash {
       // Open the root directory fd ONCE on this thread, instead of once per
       // worker thread. processHash_ workers read from runDirFd_ instead of
       // opening their own DirFd. Saves (threadCount - 1) openat syscalls.
-      this->runDirFd_ = DirFd(this->rootPath_.c_str(), fc);
+      this->runDirFd_ = DirFd(this->rootPath_, fc);
 
       this->job_.owner = this;
       this->addon->pool.submit(this->job_, threadCount);
@@ -307,14 +317,45 @@ namespace fast_fs_hash {
       const uint32_t prevCompCount = hdr->compressedPayloadItemCount;
       const uint32_t prevUncCount = hdr->uncompressedPayloadItemCount;
       const uint32_t prevUncLen = hdr->uncompressedPayloadsLen;
+
+      // Fast path (common watch-mode rewrite): with no payloads on either side the
+      // dataBuf body is already in on-disk order, so we compress it in place and skip
+      // assembleAndWriteCache's body-sized malloc + memcpy. Mirrors CacheWriteNew.
+      if (prevCompCount == 0 && prevUncCount == 0 && this->compressedPayloads_.count() == 0 &&
+          this->uncompressedPayloads_.count() == 0) {
+        hdr->compressedPayloadItemCount = 0;
+        hdr->compressedPayloadsLen = 0;
+        hdr->uncompressedPayloadItemCount = 0;
+        hdr->uncompressedPayloadsLen = 0;
+        CacheEntry * entries = entriesOf(buf, 0, 0);
+        for (uint32_t i = 0; i < fc; ++i) {
+          entries[i].ino &= INO_VALUE_MASK;
+        }
+        const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
+        const size_t bodyTotal =
+          static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
+        this->writeSuccess_ =
+          compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
+        return;
+      }
+
       this->writeSuccess_ = assembleAndWriteCache(
-        buf, hdr, fc, prevCompCount, prevUncCount, prevUncLen,
-        this->compressedPayloads_, this->uncompressedPayloads_,
-        this->lockedFile_, this->resultStat_);
+        buf,
+        hdr,
+        fc,
+        prevCompCount,
+        prevUncCount,
+        prevUncLen,
+        this->compressedPayloads_,
+        this->uncompressedPayloads_,
+        this->lockedFile_,
+        this->resultStat_
+      );
     }
 
     static void remapEntries_(
-      const uint8_t * FSH_RESTRICT oldData, uint32_t oldFc, uint8_t * FSH_RESTRICT newData, uint32_t newFc) noexcept {
+      const uint8_t * FSH_RESTRICT oldData, uint32_t oldFc, uint8_t * FSH_RESTRICT newData, uint32_t newFc
+    ) noexcept {
       const CacheHeader * oldHdr = headerOf(oldData);
       const uint32_t oldCompCount = oldHdr->compressedPayloadItemCount;
       const uint32_t oldUncCount = oldHdr->uncompressedPayloadItemCount;
@@ -385,9 +426,8 @@ namespace fast_fs_hash {
       const FfshFile::LockCancel * cancel = &this->cancel_;
       ThreadPool & pool = this->addon->pool;
 
-      const std::string & rootRef = this->rootPath_;
-      const char * rootPath = rootRef.c_str();
-      const size_t rootPathLen = rootRef.size();
+      const char * rootPath = this->rootPath_;
+      const size_t rootPathLen = this->rootPathLen_;
 
       // Use the shared root DirFd opened in completeAndWrite_, instead of
       // opening a per-thread one. Saves (threadCount - 1) openat syscalls.
@@ -451,7 +491,8 @@ namespace fast_fs_hash {
             const bool statOk = resolver.stat_into(entry);
             if (
               statOk && entry.ino == oldIno && entry.mtimeNs == oldMtime && entry.ctimeNs == oldCtime &&
-              entry.size == oldSize) [[likely]] {
+              entry.size == oldSize
+            ) [[likely]] {
               continue;  // stat unchanged → content unchanged
             }
             if (!statOk) [[unlikely]] {

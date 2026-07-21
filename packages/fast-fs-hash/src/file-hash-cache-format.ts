@@ -111,6 +111,10 @@ export const CACHE_MAX_UNCOMPRESSED_PAYLOADS_SIZE = 128 * 1024 * 1024;
 /** Fixed header size of the state buffer (excluding variable-length cachePath). */
 export const STATE_HEADER_SIZE = 96;
 
+/** Must match the native `CACHE_ABI_VERSION`; asserted at load so a stale binary
+ *  can't silently misread the layout. Bump alongside any layout change here. */
+export const CACHE_ABI_VERSION = 1;
+
 /** State byte 0: fingerprint (16 bytes, JS→C++). */
 export const S_FINGERPRINT = 0;
 

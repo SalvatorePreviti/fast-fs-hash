@@ -50,8 +50,8 @@ namespace fast_fs_hash {
    *  `homePath` and `stopPath` follow the same semantics as walkProjectRoot —
    *  empty string disables the boundary. */
   inline void walkNearestProjectFiles(
-      const char * input, const char * homePath, const char * stopPath,
-      NearestProjectFilesResult & out) noexcept {
+    const char * input, const char * homePath, const char * stopPath, NearestProjectFilesResult & out
+  ) noexcept {
     using namespace find_project_root_detail;
 
     if (!input || !*input) {

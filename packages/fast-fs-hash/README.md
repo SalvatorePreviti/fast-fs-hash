@@ -66,18 +66,26 @@ On the next invocation, it checks whether any input changed in **sub-millisecond
 - **CI artifact caching**: validate whether a cached artifact is still fresh before uploading
   or downloading a new one
 - **Multi-step pipelines**: each stage writes its own cache file, checked independently
+- **Standalone hashing & compression**: the same fast native **xxHash3-128** and **LZ4** that
+  power the cache are exported directly — hash buffers, strings, or files, or LZ4-compress data
+  on their own
 
 The cache file also supports **user data** — opaque binary payloads stored alongside the
 file hashes. This lets you embed build output manifests, dependency graphs, or configuration
 snapshots directly in the cache, so a single `open()` tells you both "did anything change?"
 and "what was the previous result?" — no separate metadata files needed.
 
-### Why not just hash everything?
+**Why it's fast — and safe:**
 
-Hashing is fast, but reading thousands of files from disk is not. `FileHashCache` avoids
-re-reading files that haven't changed by comparing `stat()` metadata first. Only files with
-changed stat are re-hashed. This makes cache validation **O(n × stat)** instead of
-**O(n × read + hash)** — typically 10-100× faster for warm caches.
+- **Stat-first validation** — a warm check is one `stat()` per file (**O(n)**), not a read + hash
+  of every byte (**O(Σ file sizes)**); only files whose stat changed are re-hashed. Typically
+  10-100× faster for warm caches.
+- **Fast native XXH3 + LZ4** — SIMD xxHash3-128 (AVX2/AVX-512 auto-dispatch) and LZ4, run on a
+  work-stealing thread pool in a single `open → fstat → read` pass with overlapped readahead and
+  zero-copy buffers — multiple GB/s per core. Both are exported as standalone APIs too.
+- **Concurrency-safe** — an OS-level `flock` (exclusive to write, shared to read) means no build
+  ever sees a half-written cache, with cancellable, `lockTimeoutMs`-bounded acquisition and no
+  lockfiles to leak. `lock()` exposes the same lock as a standalone cross-process mutex.
 
 ### FileHashCache benchmarks (705 files, ~24 MiB)
 
@@ -87,17 +95,17 @@ changed stat are re-hashed. This makes cache validation **O(n × stat)** instead
 
 | Scenario           | Mean                | Hz         | Files/s           | Throughput |
 | ------------------ | ------------------- | ---------- | ----------------- | ---------- |
-| no change          | 0.6 ms (611.7 µs)   | 1 635 op/s | 1 152 586 files/s | —          |
-| 1 file changed     | 0.9 ms (945.8 µs)   | 1 057 op/s | 745 419 files/s   | —          |
-| many files changed | 2.6 ms (2 578.0 µs) | 388 op/s   | 273 468 files/s   | 9.6 GB/s   |
-| no existing cache  | 7.8 ms (7 785.3 µs) | 128 op/s   | 90 555 files/s    | 3.2 GB/s   |
-| overwrite          | 7.9 ms (7 877.9 µs) | 127 op/s   | 89 491 files/s    | 3.1 GB/s   |
+| no change          | 0.4 ms (441.2 µs)   | 2 266 op/s | 1 597 850 files/s | —          |
+| 1 file changed     | 0.7 ms (668.6 µs)   | 1 496 op/s | 1 054 488 files/s | —          |
+| many files changed | 2.2 ms (2 242.3 µs) | 446 op/s   | 314 413 files/s   | 11.0 GB/s  |
+| no existing cache  | 9.9 ms (9 913.7 µs) | 101 op/s   | 71 114 files/s    | 2.5 GB/s   |
+| overwrite          | 9.8 ms (9 799.9 µs) | 102 op/s   | 71 940 files/s    | 2.5 GB/s   |
 
 <!-- FHC_BENCHMARKS:END -->
 
 <!-- BENCH_ENV:START -->
 
-> Node.js v22.22.2, Vitest 4.x — Apple M4 Max, macOS 25.4.0 (arm64), with anti-virus.
+> Node.js v22.22.2, Vitest 4.x — Apple M4 Max, macOS 25.5.0 (arm64), with anti-virus.
 >
 > _Results vary by hardware, file sizes, and OS cache state._
 
@@ -181,9 +189,17 @@ if (session.status === "upToDate") {
 - Setters: `cache.files`, `cache.rootPath`, `cache.version`, `cache.fingerprint`, `cache.lockTimeoutMs`
 - `needsOpen` — `true` when config changed since last open, or cache was never opened
 
+**Cache properties (read-only):**
+
+- `cachePath` — the cache file path
+- `fileCount` — number of configured files
+- `busy` — `true` while an async cache operation (`open`/`lock`/`overwrite`) is in flight
+- `activeSession` — the currently-open `FileHashCacheSession`, or `null`
+
 **Cache methods:**
 
 - **`open(signal?)`** — acquires an exclusive lock, reads from disk, validates version/fingerprint, stat-matches entries. Returns a `FileHashCacheSession`.
+- **`lock(signal?)`** — acquires the exclusive lock **without** reading or parsing the cache file (no entries, no payloads, no stat loop). Returns a lock-only `FileHashCacheSession` (`status === 'missing'`, `lockOnly === true`). Use it when you only need cross-process mutual exclusion on the cache path. Calling `write(options)` on the returned session writes a fresh cache reusing the already-held lock — equivalent to `overwrite()` but without a release / re-acquire round-trip. See [Lock-only sessions](#lock-only-sessions).
 - **`overwrite(options?)`** — writes a brand-new cache without reading the old one. Options: `payloadValue0..3`, `compressedPayloads`, `uncompressedPayloads`, `signal`, `lockTimeoutMs`.
 - **`invalidate(paths)`** / **`invalidateAll()`** — mark files as dirty for the next open (watch mode).
 - **`isLocked()`** / **`waitUnlocked(timeout?, signal?)`** — check or wait for lock.
@@ -192,6 +208,8 @@ if (session.status === "upToDate") {
 **Session properties (read-only, from disk):**
 
 - `status` — see [Cache status](#cache-status) below
+- `lockOnly` — `true` when opened via `cache.lock()`: the session holds only the OS lock and carries no cache data. Its disk-backed accessors (`compressedPayloads`, `uncompressedPayloads`) return empty, `needsWrite` is `false`, and `resolve()` throws. `files` still reflects the configured file list (status is `'missing'`)
+- `cache` — the parent `FileHashCache`
 - `needsWrite` — `true` if the session holds the lock and the status indicates changes
 - `configChanged` — `true` if cache config was modified since this session was opened
 - `wouldNeedWrite` — `true` if either files changed on disk or config changed
@@ -218,7 +236,7 @@ if (session.status === "upToDate") {
 
 **Session methods:**
 
-- **`write(options?)`** — hashes unresolved entries, compresses, writes to disk, releases lock. Can only be called once. Options: `payloadValue0..3`, `compressedPayloads`, `uncompressedPayloads`, `signal`.
+- **`write(options?)`** — hashes unresolved entries, compresses, writes to disk, releases lock. Can only be called once. Options: `payloadValue0..3`, `compressedPayloads`, `uncompressedPayloads`, `signal`. On a lock-only session (`lockOnly === true`) it writes a fresh cache from the supplied options, reusing the already-held lock.
 - **`resolve(signal?)`** — completes stat + hash for ALL files, returns `FileHashCacheEntries`. Can be called before `write()`. See below.
 - **`close()`** — releases the lock. Also called automatically by `using`.
 
@@ -276,6 +294,30 @@ Each `FileHashCacheEntry` provides:
 `FileHashCacheEntries` supports `get(index)`, `find(path)`, and iteration.
 The result is cached — subsequent calls to `resolve()` return the same snapshot.
 
+### Lock-only sessions
+
+`cache.lock()` acquires the cross-process lock **without** reading or parsing
+the cache file — no entries, no payloads, no stat loop. Use it when you only
+need mutual exclusion on the cache path, or to write a fresh cache while holding
+the lock the whole time (no release / re-acquire between deciding and writing).
+
+```ts
+using session = await cache.lock();
+
+if (session.status === "lockFailed") {
+  // another holder owns the lock — retry later
+} else {
+  // session.lockOnly === true, session.status === "missing"
+  // write a fresh cache reusing the already-held lock:
+  await session.write({ payloadValue0: Date.now() });
+}
+```
+
+The returned session carries no disk-backed cache data: `compressedPayloads`
+and `uncompressedPayloads` return empty, `needsWrite` is `false`, and
+`resolve()` throws. `files` still reflects the configured file list (status is
+`'missing'`). `close()` (or `using`) releases the lock as usual.
+
 ---
 
 ## xxHash128 — Direct hashing
@@ -292,22 +334,22 @@ hood, but they are fully usable on their own.
 
 | Scenario             | Mean              | Hz          | Throughput | Relative        |
 | -------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native               | 0.04 ms (43.5 µs) | 23 004 op/s | 4.5 GB/s   | **6.6× faster** |
-| Node.js crypto (md5) | 0.3 ms (285.8 µs) | 3 499 op/s  | 690 MB/s   | baseline        |
+| native               | 0.04 ms (41.0 µs) | 24 378 op/s | 4.8 GB/s   | **6.5× faster** |
+| Node.js crypto (md5) | 0.3 ms (266.3 µs) | 3 755 op/s  | 741 MB/s   | baseline        |
 
 **medium file (~49.9 KB):**
 
 | Scenario             | Mean              | Hz          | Throughput | Relative        |
 | -------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native               | 0.03 ms (29.1 µs) | 34 413 op/s | 1.7 GB/s   | **3.9× faster** |
-| Node.js crypto (md5) | 0.1 ms (114.4 µs) | 8 740 op/s  | 436 MB/s   | baseline        |
+| native               | 0.03 ms (27.2 µs) | 36 720 op/s | 1.8 GB/s   | **3.9× faster** |
+| Node.js crypto (md5) | 0.1 ms (106.1 µs) | 9 428 op/s  | 470 MB/s   | baseline        |
 
 **small file (~1.0 KB):**
 
 | Scenario             | Mean              | Hz          | Relative        |
 | -------------------- | ----------------- | ----------- | --------------- |
-| native               | 0.02 ms (24.2 µs) | 41 358 op/s | **2.4× faster** |
-| Node.js crypto (md5) | 0.06 ms (56.8 µs) | 17 591 op/s | baseline        |
+| native               | 0.02 ms (21.4 µs) | 46 774 op/s | **2.6× faster** |
+| Node.js crypto (md5) | 0.05 ms (54.6 µs) | 18 313 op/s | baseline        |
 
 <!-- HASHFILE_BENCHMARKS:END -->
 
@@ -315,10 +357,10 @@ hood, but they are fully usable on their own.
 
 <!-- BENCHMARKS:START -->
 
-| Scenario             | Mean                  | Hz       | Throughput | Relative        |
-| -------------------- | --------------------- | -------- | ---------- | --------------- |
-| native               | 7.7 ms (7 728.3 µs)   | 129 op/s | 3.2 GB/s   | **4.6× faster** |
-| Node.js crypto (md5) | 35.2 ms (35 241.8 µs) | 28 op/s  | 701 MB/s   | baseline        |
+| Scenario             | Mean                  | Hz      | Throughput | Relative        |
+| -------------------- | --------------------- | ------- | ---------- | --------------- |
+| native               | 10.1 ms (10 139.0 µs) | 99 op/s | 2.4 GB/s   | **3.4× faster** |
+| Node.js crypto (md5) | 34.5 ms (34 487.8 µs) | 29 op/s | 716 MB/s   | baseline        |
 
 <!-- BENCHMARKS:END -->
 
@@ -330,15 +372,15 @@ hood, but they are fully usable on their own.
 
 | Scenario           | Mean              | Hz           | Throughput | Relative         |
 | ------------------ | ----------------- | ------------ | ---------- | ---------------- |
-| native XXH3-128    | 0.001 ms (1.4 µs) | 702 200 op/s | 46.0 GB/s  | **48.3× faster** |
-| Node.js crypto md5 | 0.07 ms (68.7 µs) | 14 547 op/s  | 953 MB/s   | baseline         |
+| native XXH3-128    | 0.001 ms (1.4 µs) | 734 103 op/s | 48.1 GB/s  | **48.9× faster** |
+| Node.js crypto md5 | 0.07 ms (66.6 µs) | 15 024 op/s  | 985 MB/s   | baseline         |
 
 **1 MB buffer:**
 
 | Scenario           | Mean                | Hz          | Throughput | Relative         |
 | ------------------ | ------------------- | ----------- | ---------- | ---------------- |
-| native XXH3-128    | 0.02 ms (22.0 µs)   | 45 497 op/s | 47.7 GB/s  | **49.7× faster** |
-| Node.js crypto md5 | 1.1 ms (1 091.5 µs) | 916 op/s    | 961 MB/s   | baseline         |
+| native XXH3-128    | 0.02 ms (21.2 µs)   | 47 181 op/s | 49.5 GB/s  | **49.9× faster** |
+| Node.js crypto md5 | 1.1 ms (1 057.6 µs) | 946 op/s    | 991 MB/s   | baseline         |
 
 <!-- HASH_BUFFER_BENCHMARKS:END -->
 
@@ -400,6 +442,33 @@ const d2 = digestString("hello world");
 console.log(d2.toString("hex"));
 ```
 
+Range variant hashes a slice: `digestBufferRange(input, offset, length?)`.
+
+### Zero-allocation `…To` variants
+
+Every `digest*` function has a `…To` sibling that writes the 16-byte digest into
+a caller-provided `out` buffer (at `outOffset`, default 0) instead of allocating
+a fresh `Buffer`, and returns `out`. Use these on hot paths to avoid per-call
+allocation — e.g. packing many digests into one large buffer.
+
+```ts
+import { digestBufferTo, digestFileTo } from "fast-fs-hash";
+
+const out = Buffer.allocUnsafe(32);
+digestBufferTo(a, out, 0); // first 16 bytes
+digestBufferTo(b, out, 16); // next 16 bytes
+await digestFileTo("package.json", out, 0); // async file variant
+```
+
+| Function                                                          | Writes into `out` the digest of…             |
+| ----------------------------------------------------------------- | -------------------------------------------- |
+| `digestBufferTo(input, out, outOffset?)`                          | a whole buffer                               |
+| `digestBufferRangeTo(input, offset, length, out, outOffset?)`     | a buffer slice                               |
+| `digestStringTo(input, out, outOffset?)`                          | a UTF-8 string                               |
+| `digestFileTo(path, out, outOffset?, throwOnError?)`              | a file (async)                               |
+| `digestFilesSequentialTo(paths, out, outOffset?, throwOnError?)`  | files hashed sequentially (async)            |
+| `digestFilesParallelTo(paths, out, outOffset?, concurrency?, …?)` | files hashed in parallel, aggregated (async) |
+
 ### Streaming class
 
 For combining file hashes with extra data (config, environment, etc.):
@@ -427,6 +496,28 @@ await promise;
 console.log(h.busy); // false — safe to use again
 ```
 
+**Seeding:** `new XxHash128Stream(seedLow?, seedHigh?)` seeds the hash with two
+32-bit halves (default `0`); the current seed is exposed via the `seedLow` /
+`seedHigh` fields.
+
+**Full method list:**
+
+| Method                                      | Description                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------- |
+| `addBuffer(input)`                          | Feed a whole buffer (sync)                                          |
+| `addBufferRange(input, offset, length?)`    | Feed a buffer slice (sync)                                          |
+| `addString(input)`                          | Feed a UTF-8 string (sync)                                          |
+| `addFile(path, throwOnError?)`              | Read and feed a file (async)                                        |
+| `addFiles(paths, throwOnError?)`            | Read and feed files sequentially (async)                            |
+| `addFilesParallel(paths, concurrency?, …?)` | Read and feed files in parallel (async)                             |
+| `digest()`                                  | Finalize → 16-byte `Buffer` (does not consume state)                |
+| `digestTo(out, outOffset?)`                 | Finalize into a caller-provided buffer (zero-alloc), returns `out`  |
+| `reset(seedLow?, seedHigh?)`                | Reset to empty, optionally reseed — reuse the instance              |
+| `clone()`                                   | Deep-copy the current hashing state into a new independent instance |
+| `XxHash128Stream.hash(input)` _(static)_    | One-shot digest of a buffer or string                               |
+
+The class also mirrors the standalone functions as statics (`XxHash128Stream.digestBuffer`, `.digestFile`, `.digestFilesParallelTo`, …). The `IXxHash128Functions` type describes this shared surface.
+
 ---
 
 ## LZ4 Block Compression
@@ -443,29 +534,29 @@ compressed data and pass it to the decompression function.
 
 | Scenario                | Ratio | Mean              | Hz           | Throughput | Relative        |
 | ----------------------- | ----- | ----------------- | ------------ | ---------- | --------------- |
-| native LZ4              | 0.7%  | 0.003 ms (3.5 µs) | 287 745 op/s | 18.9 GB/s  | **7.4× faster** |
-| Node.js deflate level=1 | 1.0%  | 0.03 ms (25.7 µs) | 38 932 op/s  | 2.6 GB/s   | baseline        |
+| native LZ4              | 0.7%  | 0.003 ms (2.8 µs) | 362 658 op/s | 23.8 GB/s  | **8.7× faster** |
+| Node.js deflate level=1 | 1.0%  | 0.02 ms (23.9 µs) | 41 918 op/s  | 2.7 GB/s   | baseline        |
 
 **decompress 64 KB:**
 
 | Scenario        | Mean              | Hz           | Throughput | Relative        |
 | --------------- | ----------------- | ------------ | ---------- | --------------- |
-| native LZ4      | 0.002 ms (2.0 µs) | 489 721 op/s | 32.1 GB/s  | **3.9× faster** |
-| Node.js deflate | 0.008 ms (7.9 µs) | 127 080 op/s | 8.3 GB/s   | baseline        |
+| native LZ4      | 0.002 ms (1.9 µs) | 521 795 op/s | 34.2 GB/s  | **3.8× faster** |
+| Node.js deflate | 0.007 ms (7.3 µs) | 137 867 op/s | 9.0 GB/s   | baseline        |
 
 **compress 1 MB:**
 
-| Scenario                | Ratio | Mean              | Hz          | Throughput | Relative        |
-| ----------------------- | ----- | ----------------- | ----------- | ---------- | --------------- |
-| native LZ4              | 0.4%  | 0.04 ms (35.2 µs) | 28 435 op/s | 29.8 GB/s  | **9.9× faster** |
-| Node.js deflate level=1 | 0.7%  | 0.3 ms (348.6 µs) | 2 869 op/s  | 3.0 GB/s   | baseline        |
+| Scenario                | Ratio | Mean              | Hz          | Throughput | Relative         |
+| ----------------------- | ----- | ----------------- | ----------- | ---------- | ---------------- |
+| native LZ4              | 0.4%  | 0.03 ms (32.2 µs) | 31 011 op/s | 32.5 GB/s  | **10.2× faster** |
+| Node.js deflate level=1 | 0.7%  | 0.3 ms (327.4 µs) | 3 054 op/s  | 3.2 GB/s   | baseline         |
 
 **decompress 1 MB:**
 
 | Scenario        | Mean              | Hz          | Throughput | Relative        |
 | --------------- | ----------------- | ----------- | ---------- | --------------- |
-| native LZ4      | 0.03 ms (32.2 µs) | 31 055 op/s | 32.6 GB/s  | **2.4× faster** |
-| Node.js deflate | 0.08 ms (76.4 µs) | 13 086 op/s | 13.7 GB/s  | baseline        |
+| native LZ4      | 0.03 ms (31.5 µs) | 31 759 op/s | 33.3 GB/s  | **2.3× faster** |
+| Node.js deflate | 0.07 ms (71.3 µs) | 14 016 op/s | 14.7 GB/s  | baseline        |
 
 <!-- LZ4_BENCHMARKS:END -->
 
@@ -497,7 +588,8 @@ console.log(decompressed.toString()); // "Hello, LZ4!"
 | `lz4DecompressAndWrite(compressedData, uncompressedSize, path)`                                    | Decompress and write to file on pool thread (creates dirs) → `Promise<boolean>`      |
 
 > **Note:** LZ4 block compression supports inputs up to ~1.9 GiB (`LZ4_MAX_INPUT_SIZE = 0x7E000000`).
-> `lz4ReadAndCompress` and `lz4DecompressAndWrite` support files up to 512 MiB.
+> `lz4ReadAndCompress` caps the source file at 512 MiB; `lz4DecompressAndWrite` caps
+> `uncompressedSize` at 256 MiB.
 
 ### Read and compress a file
 
@@ -535,29 +627,29 @@ either file cannot be opened/read or if sizes differ — never throws.
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.04 ms (43.2 µs) | 23 143 op/s | 1.2 GB/s   | **2.5× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (106.3 µs) | 9 411 op/s  | 470 MB/s   | baseline        |
+| native                             | 0.04 ms (43.7 µs) | 22 901 op/s | 1.1 GB/s   | **2.5× faster** |
+| Node.js (fs.open + read + compare) | 0.1 ms (107.2 µs) | 9 324 op/s  | 465 MB/s   | baseline        |
 
 **equal files (~197.3 KB):**
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.05 ms (49.4 µs) | 20 244 op/s | 4.0 GB/s   | **3.0× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (148.9 µs) | 6 715 op/s  | 1.3 GB/s   | baseline        |
+| native                             | 0.05 ms (49.7 µs) | 20 112 op/s | 4.0 GB/s   | **3.0× faster** |
+| Node.js (fs.open + read + compare) | 0.2 ms (151.3 µs) | 6 610 op/s  | 1.3 GB/s   | baseline        |
 
 **different content, same size (~49.9 KB):**
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.04 ms (39.5 µs) | 25 307 op/s | 1.3 GB/s   | **2.6× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (102.2 µs) | 9 784 op/s  | 488 MB/s   | baseline        |
+| native                             | 0.04 ms (39.5 µs) | 25 287 op/s | 1.3 GB/s   | **2.6× faster** |
+| Node.js (fs.open + read + compare) | 0.1 ms (104.5 µs) | 9 572 op/s  | 478 MB/s   | baseline        |
 
 **different sizes (early exit):**
 
 | Scenario                           | Mean              | Hz          | Relative        |
 | ---------------------------------- | ----------------- | ----------- | --------------- |
-| native                             | 0.04 ms (36.5 µs) | 27 397 op/s | **2.5× faster** |
-| Node.js (fs.open + read + compare) | 0.09 ms (89.8 µs) | 11 136 op/s | baseline        |
+| native                             | 0.04 ms (37.2 µs) | 26 889 op/s | **2.3× faster** |
+| Node.js (fs.open + read + compare) | 0.09 ms (86.8 µs) | 11 519 op/s | baseline        |
 
 <!-- FILES_EQUAL_BENCHMARKS:END -->
 
@@ -595,26 +687,26 @@ markers are returned as `null` rather than thrown.
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.04 ms (45.0 µs) | 22 240 op/s | **6.2× faster** |
-| native (async)              | 0.06 ms (55.7 µs) | 17 968 op/s | **5.0× faster** |
-| Node.js (sync, fs.statSync) | 0.1 ms (115.2 µs) | 8 682 op/s  | **2.4× faster** |
-| Node.js (async, fs.stat)    | 0.3 ms (280.7 µs) | 3 562 op/s  | baseline        |
+| native (sync)               | 0.04 ms (41.4 µs) | 24 176 op/s | **6.2× faster** |
+| native (async)              | 0.05 ms (51.4 µs) | 19 451 op/s | **5.0× faster** |
+| Node.js (sync, fs.statSync) | 0.1 ms (109.1 µs) | 9 168 op/s  | **2.4× faster** |
+| Node.js (async, fs.stat)    | 0.3 ms (257.9 µs) | 3 877 op/s  | baseline        |
 
 **deep (12 levels deep):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.09 ms (92.6 µs) | 10 804 op/s | **7.9× faster** |
-| native (async)              | 0.1 ms (104.3 µs) | 9 586 op/s  | **7.0× faster** |
-| Node.js (sync, fs.statSync) | 0.3 ms (322.9 µs) | 3 096 op/s  | **2.3× faster** |
-| Node.js (async, fs.stat)    | 0.7 ms (730.4 µs) | 1 369 op/s  | baseline        |
+| native (sync)               | 0.09 ms (85.5 µs) | 11 699 op/s | **8.1× faster** |
+| native (async)              | 0.10 ms (95.4 µs) | 10 483 op/s | **7.2× faster** |
+| Node.js (sync, fs.statSync) | 0.3 ms (313.0 µs) | 3 194 op/s  | **2.2× faster** |
+| Node.js (async, fs.stat)    | 0.7 ms (691.0 µs) | 1 447 op/s  | baseline        |
 
 **missing start path (tolerant fallback):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.06 ms (56.8 µs) | 17 614 op/s | **2.4× faster** |
-| Node.js (sync, fs.statSync) | 0.1 ms (136.7 µs) | 7 315 op/s  | baseline        |
+| native (sync)               | 0.05 ms (51.1 µs) | 19 576 op/s | **2.5× faster** |
+| Node.js (sync, fs.statSync) | 0.1 ms (129.9 µs) | 7 700 op/s  | baseline        |
 
 <!-- FIND_PROJECT_ROOT_BENCHMARKS:END -->
 
@@ -669,26 +761,26 @@ returned as `null` rather than throwing.
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.03 ms (31.3 µs) | 31 911 op/s | **4.2× faster** |
-| native (async)              | 0.04 ms (42.8 µs) | 23 368 op/s | **3.1× faster** |
-| Node.js (sync, fs.statSync) | 0.05 ms (54.9 µs) | 18 224 op/s | **2.4× faster** |
-| Node.js (async, fs.stat)    | 0.1 ms (132.4 µs) | 7 553 op/s  | baseline        |
+| native (sync)               | 0.03 ms (28.8 µs) | 34 687 op/s | **4.3× faster** |
+| native (async)              | 0.04 ms (38.6 µs) | 25 877 op/s | **3.2× faster** |
+| Node.js (sync, fs.statSync) | 0.05 ms (52.1 µs) | 19 211 op/s | **2.4× faster** |
+| Node.js (async, fs.stat)    | 0.1 ms (122.8 µs) | 8 141 op/s  | baseline        |
 
 **deep (12 levels deep):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.07 ms (70.3 µs) | 14 216 op/s | **6.8× faster** |
-| native (async)              | 0.08 ms (80.1 µs) | 12 483 op/s | **5.9× faster** |
-| Node.js (sync, fs.statSync) | 0.2 ms (217.5 µs) | 4 598 op/s  | **2.2× faster** |
-| Node.js (async, fs.stat)    | 0.5 ms (476.3 µs) | 2 100 op/s  | baseline        |
+| native (sync)               | 0.06 ms (64.7 µs) | 15 460 op/s | **6.9× faster** |
+| native (async)              | 0.07 ms (74.2 µs) | 13 483 op/s | **6.0× faster** |
+| Node.js (sync, fs.statSync) | 0.2 ms (200.5 µs) | 4 988 op/s  | **2.2× faster** |
+| Node.js (async, fs.stat)    | 0.4 ms (443.1 µs) | 2 257 op/s  | baseline        |
 
 **missing start path (tolerant fallback):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.03 ms (34.4 µs) | 29 045 op/s | **2.1× faster** |
-| Node.js (sync, fs.statSync) | 0.07 ms (72.0 µs) | 13 894 op/s | baseline        |
+| native (sync)               | 0.03 ms (31.5 µs) | 31 726 op/s | **2.2× faster** |
+| Node.js (sync, fs.statSync) | 0.07 ms (68.5 µs) | 14 595 op/s | baseline        |
 
 <!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:END -->
 
@@ -800,12 +892,6 @@ See `package.json` for the full list of available build scripts.
 - **`publish`** — release branch. Pushing to `publish` triggers the full CI pipeline. After all builds and tests pass, a dry-run publish verifies all packages. An admin must then manually approve the publish job (via the `npm-publish` GitHub environment) to publish to npm, create a git tag, and deploy docs.
 
 npm packages are published with [provenance attestations](https://docs.npmjs.com/generating-provenance-statements) via GitHub Actions OIDC — no npm tokens are stored in CI.
-
-### Required GitHub repository settings
-
-- **Branch protection on `publish`**: require PR reviews, require status checks to pass, restrict push access to admins only.
-- **Environment `npm-publish`**: create under Settings → Environments with "Required reviewers" restricted to trusted maintainers.
-- **npm trusted publishing**: configure each `@fast-fs-hash/*` package on npmjs.com to trust the `npm-publish` environment from this repository.
 
 ## License
 

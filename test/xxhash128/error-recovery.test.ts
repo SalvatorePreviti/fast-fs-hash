@@ -24,13 +24,20 @@
  * to restore the working slab state from backup (bug 2).
  */
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import type { BackendInstance } from "./_helpers_new";
 import { ALL_BACKENDS, hex, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
 
 setupFixtures("error-recovery");
+
+const READ_ERROR_ROOT = path.resolve(import.meta.dirname, "..", "tmp", "_new-impl-error-recovery");
+
+// Not managed by setupFixtures — clean up so it doesn't accumulate under test/tmp.
+afterAll(() => {
+  rmSync(READ_ERROR_ROOT, { recursive: true, force: true });
+});
 
 /**
  * A directory path that can be opened with `fs.open(path, 'r')` but
@@ -38,7 +45,7 @@ setupFixtures("error-recovery");
  * This triggers the *read-error* code path (not the *open-error* path).
  */
 function readErrorDir(): string {
-  const dir = path.join(path.resolve(import.meta.dirname, "..", "tmp", "_new-impl-error-recovery"), "read-error-dir");
+  const dir = path.join(READ_ERROR_ROOT, "read-error-dir");
   mkdirSync(dir, { recursive: true });
   return dir;
 }

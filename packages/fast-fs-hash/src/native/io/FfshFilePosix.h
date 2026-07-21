@@ -52,6 +52,13 @@ namespace fast_fs_hash {
    public:
     int fd = -1;
 
+   private:
+    /** True once open_locked() acquired an flock(LOCK_EX) on `fd`. On macOS this
+     *  drives an explicit LOCK_UN before close (release-on-close can lag a
+     *  concurrent flock() probe); Linux/BSD release synchronously in close(). */
+    bool locked_ = false;
+
+   public:
     /** Open by absolute path (UTF-8) for sequential reading. */
     explicit FfshFile(const char * path) noexcept { this->fd = open_rd(path); }
 
@@ -71,21 +78,20 @@ namespace fast_fs_hash {
 
     FfshFile() noexcept = default;
 
-    ~FfshFile() noexcept {
-      if (this->fd >= 0) {
-        close_fd(this->fd);
-      }
-    }
+    ~FfshFile() noexcept { this->close_locked_(); }
 
-    FfshFile(FfshFile && other) noexcept : fd(other.fd) { other.fd = -1; }
+    FfshFile(FfshFile && other) noexcept : fd(other.fd), locked_(other.locked_) {
+      other.fd = -1;
+      other.locked_ = false;
+    }
 
     FfshFile & operator=(FfshFile && other) noexcept {
       if (this != &other) {
-        if (this->fd >= 0) {
-          close_fd(this->fd);
-        }
+        this->close_locked_();
         this->fd = other.fd;
+        this->locked_ = other.locked_;
         other.fd = -1;
+        other.locked_ = false;
       }
       return *this;
     }
@@ -93,13 +99,16 @@ namespace fast_fs_hash {
     /** Returns true if the file was opened successfully. */
     FSH_FORCE_INLINE explicit operator bool() const noexcept { return this->fd >= 0; }
 
-    /** Close the fd (releases any flock). Safe to call multiple times. */
+    /** Close the fd. A held flock is dropped explicitly first (see locked_).
+     *  Safe to call multiple times. */
     inline void close() noexcept {
-      if (this->fd >= 0) {
-        close_fd(this->fd);
-        this->fd = -1;
-      }
+      this->close_locked_();
+      this->fd = -1;
     }
+
+    /** Alias of close(): the lock release is now handled by the close
+     *  chokepoint. Kept so lock-holding call sites read as intentional. */
+    inline void unlock_close() noexcept { this->close(); }
 
     /** Release ownership of the fd without closing. Caller is responsible for closing. */
     inline int release() noexcept {
@@ -134,9 +143,7 @@ namespace fast_fs_hash {
       }
 
       /** Signal cancellation. Safe to call from any thread, multiple times. */
-      void fire() noexcept {
-        this->fired_.store(true, std::memory_order_release);
-      }
+      void fire() noexcept { this->fired_.store(true, std::memory_order_release); }
     };
 
     /** JS-thread-only doubly-linked list of active LockCancel tokens.
@@ -204,10 +211,7 @@ namespace fast_fs_hash {
      * @param cancel    Optional LockCancel — fire() sets fired_ flag; poll_lock_ exits within one sleep.
      * @return FfshFile with the locked fd, or invalid on failure.
      */
-    static FSH_NO_INLINE FfshFile open_locked(
-      const char * path,
-      int timeoutMs,
-      LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE FfshFile open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       FfshFile f;
 
       if (!path || path[0] == '\0') [[unlikely]] {
@@ -248,6 +252,7 @@ namespace fast_fs_hash {
         }
       }
 
+      f.locked_ = true;
       return f;
     }
 
@@ -294,8 +299,7 @@ namespace fast_fs_hash {
      * @param cancel     Optional LockCancel — fire() sets fired_ flag; poll exits within one sleep.
      * @return true if the file is (now) unlocked, false on timeout/cancel/error.
      */
-    static FSH_NO_INLINE bool wait_unlocked(
-      const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
         return true;
       }
@@ -461,6 +465,24 @@ namespace fast_fs_hash {
     /** Seek to a position from the beginning of the file. Returns true on success. */
     inline bool seek(size_t offset) noexcept { return ::lseek(this->fd, static_cast<off_t>(offset), SEEK_SET) >= 0; }
 
+    /** Advisory hint: prefetch [offset, offset+len) for sequential reading.
+     *  Best-effort — issued only on the large-file streaming path so it never
+     *  adds a syscall to the small-file fast path. len<=0 means "to EOF".
+     *  macOS: async F_RDADVISE. Linux/BSD: posix_fadvise(SEQUENTIAL). */
+    FSH_FORCE_INLINE void advise_read(int64_t offset, int64_t len) const noexcept {
+#  if defined(__APPLE__) && defined(F_RDADVISE)
+      // An unbounded (INT_MAX) F_RDADVISE is a net-negative prefetch — measurably
+      // slower than no hint. Cap the "to EOF" (len<=0) case to a sane window.
+      static constexpr int64_t RDADVISE_MAX = 64 * 1024 * 1024;
+      struct radvisory ra;
+      ra.ra_offset = static_cast<off_t>(offset);
+      ra.ra_count = static_cast<int>(len > 0 && len < RDADVISE_MAX ? len : RDADVISE_MAX);
+      ::fcntl(this->fd, F_RDADVISE, &ra);
+#  else
+      ::posix_fadvise(this->fd, static_cast<off_t>(offset), static_cast<off_t>(len > 0 ? len : 0), POSIX_FADV_SEQUENTIAL);
+#  endif
+    }
+
     /** Close a raw fd. */
     static inline void close_fd(int f) noexcept { ::close(f); }
 
@@ -492,31 +514,6 @@ namespace fast_fs_hash {
     }
 
 #  ifdef __APPLE__
-    /**
-     * Cheap directory-entry-count probe (one syscall, ~1 µs).
-     *
-     * Used to skip bulk-stat for directories whose total entry count vastly
-     * exceeds our tracked subset (the bulk syscall returns ALL siblings; if
-     * 99% of them are untracked, the per-file fstatat path wins).
-     *
-     * Returns the exact entry count (regular files + subdirs + symlinks +
-     * dotfiles), or `SIZE_MAX` if the probe failed (caller falls back to
-     * bulk-stat anyway when this happens).
-     */
-    static FSH_NO_INLINE size_t dir_entry_count(const char * dir_path) noexcept {
-      struct attrlist attrs{};
-      attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
-      attrs.dirattr = ATTR_DIR_ENTRYCOUNT;
-      struct __attribute__((packed)) {
-        uint32_t length;
-        uint32_t entrycount;
-      } reply;
-      if (::getattrlist(dir_path, &attrs, &reply, sizeof(reply), 0) != 0) [[unlikely]] {
-        return SIZE_MAX;
-      }
-      return static_cast<size_t>(reply.entrycount);
-    }
-
     /** Minimum acceptable buffer size for `bulk_stat_dir`. 4 KiB is one
      *  filesystem block — below that, getattrlistbulk can fail to fit even
      *  one record on long-name directories. Callers must pass at least
@@ -538,20 +535,26 @@ namespace fast_fs_hash {
      * records per syscall). No heap allocations performed — the pool worker
      * passes a slice of its hash readBuf so this path is fully stack-resident.
      *
+     * When `bloatLimit > 0`, a one-syscall `fgetattrlist(ATTR_DIR_ENTRYCOUNT)`
+     * on the already-open dir fd rejects directories holding more than
+     * `bloatLimit` total entries (returns -1 → caller runs fstatat fallback).
+     * This folds the old separate path-based bloat probe into the same open —
+     * one fewer path resolution per promoted directory. `0` disables it.
+     *
      * Returns:
      *   >= 0: total regular-file callbacks invoked (may be partial if the
      *         record cap fired — caller treats this same as a partial-match
      *         success and runs the fstatat fallback for unhandled entries).
-     *     -1: failure (could not open dir, or getattrlistbulk errored before
-     *         any records). Caller falls back to per-file fstatat.
+     *     -1: failure (could not open dir, dir too bloated, or getattrlistbulk
+     *         errored before any records). Caller falls back to per-file fstatat.
      *
      * Non-regular entries (subdirs, symlinks, etc.) are skipped silently —
      * they won't satisfy our use case (tracked-file stats) anyway.
      */
     template <typename Cb>
     static FSH_NO_INLINE int bulk_stat_dir(
-      const char * dir_path, void * buf_ptr, size_t buf_size,
-      size_t maxRecords, Cb && cb) noexcept {
+      const char * dir_path, void * buf_ptr, size_t buf_size, size_t maxRecords, size_t bloatLimit, Cb && cb
+    ) noexcept {
       if (!buf_ptr || buf_size < BULK_BUF_MIN_SIZE) [[unlikely]] {
         return -1;
       }
@@ -560,10 +563,28 @@ namespace fast_fs_hash {
         return -1;
       }
 
+      // Dir-bloat probe on the already-open fd (no second path resolution):
+      // reject dirs with far more entries than we track — bulk would burn CPU
+      // enumerating untracked siblings, so fstatat wins. Probe failure is
+      // non-fatal: fall through to bulk.
+      if (bloatLimit > 0) {
+        struct attrlist dattrs{};
+        dattrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+        dattrs.dirattr = ATTR_DIR_ENTRYCOUNT;
+        struct __attribute__((packed)) {
+          uint32_t length;
+          uint32_t entrycount;
+        } dreply;
+        if (::fgetattrlist(dir_fd, &dattrs, &dreply, sizeof(dreply), 0) == 0 && dreply.entrycount > bloatLimit) {
+          ::close(dir_fd);
+          return -1;
+        }
+      }
+
       struct attrlist attrs{};
       attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
-      attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE
-        | ATTR_CMN_FILEID | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME;
+      attrs.commonattr =
+        ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME;
       attrs.fileattr = ATTR_FILE_DATALENGTH;
 
       char * const buf = static_cast<char *>(buf_ptr);
@@ -657,6 +678,22 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Close `fd` (if open), dropping a held flock synchronously first.
+     *  Leaves `fd` unchanged — callers reset it. */
+    FSH_FORCE_INLINE void close_locked_() noexcept {
+      if (this->fd >= 0) {
+        if (this->locked_) {
+#  if defined(__APPLE__)
+          // macOS release-on-close can lag a concurrent flock() probe, so unlock
+          // synchronously. Linux/BSD drop the OFD lock in close() — skip the syscall.
+          flock_op_(this->fd, LOCK_UN);
+#  endif
+          this->locked_ = false;
+        }
+        close_fd(this->fd);
+      }
+    }
+
     /** Apply a flock(2) operation, retrying on EINTR.
      *  `op` is one of LOCK_SH/LOCK_EX/LOCK_UN, optionally OR'd with LOCK_NB.
      *  Returns 0 on success, -1 on error (errno set). For LOCK_NB contention,
@@ -806,8 +843,7 @@ namespace fast_fs_hash {
      * @param cancel    Optional cancellation token.
      * @return 0 on success, -1 on timeout/cancel/error.
      */
-    static FSH_NO_INLINE int poll_lock_(
-      int fd, int lock_type, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE int poll_lock_(int fd, int lock_type, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       if (cancel && cancel->is_fired()) [[unlikely]] {
         return -1;
       }
@@ -903,7 +939,8 @@ namespace fast_fs_hash {
 #  endif
 
       entry.writeStat(
-        static_cast<uint64_t>(st.st_ino) & INO_VALUE_MASK, mtimeNs, ctimeNs, static_cast<uint64_t>(st.st_size));
+        static_cast<uint64_t>(st.st_ino) & INO_VALUE_MASK, mtimeNs, ctimeNs, static_cast<uint64_t>(st.st_size)
+      );
       return true;
     }
   };
@@ -1017,7 +1054,8 @@ namespace fast_fs_hash {
     /** Combined stat + hash: opens file once, fstats the fd, then reads and hashes.
      *  Saves one syscall vs separate stat_into() + hash_file(). */
     FSH_FORCE_INLINE bool stat_and_hash_file(
-      CacheEntry & entry, Hash128 & dest, unsigned char * rbuf, size_t rbs) const noexcept {
+      CacheEntry & entry, Hash128 & dest, unsigned char * rbuf, size_t rbs
+    ) const noexcept {
       FfshFile rf = this->open_file();
       if (!rf) [[unlikely]] {
         entry.clearStat();
@@ -1028,15 +1066,11 @@ namespace fast_fs_hash {
         dest.set_zero();
         return false;
       }
-#  if defined(__APPLE__) && defined(F_RDADVISE)
-      // Kick off kernel readahead for large files while we set up hashing.
+      // Exact readahead issued before the first read so prefetch overlaps hashing.
+      // Gated on size so the small-file fast path pays no extra syscall.
       if (entry.size > rbs) {
-        struct radvisory ra;
-        ra.ra_offset = 0;
-        ra.ra_count = static_cast<int>(entry.size <= INT_MAX ? entry.size : INT_MAX);
-        ::fcntl(rf.fd, F_RDADVISE, &ra);
+        rf.advise_read(0, static_cast<int64_t>(entry.size));
       }
-#  endif
       hash_open_file(rf, dest, rbuf, rbs);
       return true;
     }

@@ -20,11 +20,9 @@ namespace fast_fs_hash {
       const char * cachePath,
       int timeoutMs,
       const volatile uint8_t * cancelByte = nullptr,
-      Napi::ObjectReference && cancelRef = {}) :
-      AddonWorker(env, deferred),
-      timeoutMs_(timeoutMs),
-      cachePath_(cachePath),
-      cancelRef_(std::move(cancelRef)) {
+      Napi::ObjectReference && cancelRef = {}
+    ) :
+      AddonWorker(env, deferred), timeoutMs_(timeoutMs), cachePath_(cachePath), cancelRef_(std::move(cancelRef)) {
       this->cancel_.cancelByte_ = cancelByte;
       AddonData * d = this->addon;
       if (d) {
@@ -49,9 +47,7 @@ namespace fast_fs_hash {
       this->signal();
     }
 
-    void OnOK() override {
-      this->deferred.Resolve(Napi::Boolean::New(Napi::Env(this->env), this->result_));
-    }
+    void OnOK() override { this->deferred.Resolve(Napi::Boolean::New(Napi::Env(this->env), this->result_)); }
 
    private:
     // - Pool-thread fields

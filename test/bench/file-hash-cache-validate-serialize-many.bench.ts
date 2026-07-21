@@ -12,6 +12,7 @@ import { copyFileSync } from "node:fs";
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { bench, describe } from "vitest";
+import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate, mutateMultipleFiles } = require("./generate-raw-data.cjs") as {
   generate: () => { files: string[]; modFilePath: string; cacheDir: string };
@@ -63,6 +64,6 @@ describe("FileHashCache — many files changed", async () => {
       }
       await session.write();
     },
-    { warmupIterations: 1, throws: true }
+    IO_BENCH_OPTS
   );
 });

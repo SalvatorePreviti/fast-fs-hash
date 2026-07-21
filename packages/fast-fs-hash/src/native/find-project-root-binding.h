@@ -61,10 +61,8 @@ namespace fast_fs_hash {
       return deferred.Promise();
     }
     auto * worker = new FindProjectRootWorker(
-      env, deferred,
-      info[0].As<Napi::String>().Utf8Value(),
-      extractStringArg(info, 1),
-      extractStringArg(info, 2));
+      env, deferred, info[0].As<Napi::String>().Utf8Value(), extractStringArg(info, 1), extractStringArg(info, 2)
+    );
     worker->Queue();
     return deferred.Promise();
   }

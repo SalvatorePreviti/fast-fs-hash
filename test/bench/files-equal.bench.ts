@@ -14,6 +14,7 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import * as native from "fast-fs-hash";
 import { bench, describe } from "vitest";
+import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
   generate: () => { files: string[]; modFilePath: string; cacheDir: string };
@@ -104,7 +105,7 @@ describe("filesEqual", async () => {
   // reported throughput.
   await native.filesEqual(medium.file, mediumCopy);
 
-  const benchOpts = { warmupIterations: 5, throws: true } as const;
+  const benchOpts = IO_BENCH_OPTS;
 
   // -- Equal files (medium)
 

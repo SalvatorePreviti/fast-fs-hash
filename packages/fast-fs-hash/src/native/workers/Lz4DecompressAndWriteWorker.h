@@ -28,7 +28,8 @@ namespace fast_fs_hash {
       const uint8_t * compData,
       size_t compLen,
       uint32_t uncompSize,
-      Napi::ObjectReference && inputRef) :
+      Napi::ObjectReference && inputRef
+    ) :
       AddonWorker(env, deferred),
       path_(std::move(path)),
       compData_(compData),
@@ -41,8 +42,8 @@ namespace fast_fs_hash {
       uint8_t * outBuf = nullptr;
       if (this->uncompSize_ > 0) {
         // LZ4_decompress_safe takes int — reject sizes that would overflow.
-        if (this->uncompSize_ > static_cast<uint32_t>(INT_MAX) ||
-            this->compLen_ > static_cast<size_t>(INT_MAX)) [[unlikely]] {
+        if (this->uncompSize_ > static_cast<uint32_t>(INT_MAX) || this->compLen_ > static_cast<size_t>(INT_MAX))
+          [[unlikely]] {
           this->signal("lz4DecompressAndWrite: size exceeds INT_MAX");
           return;
         }
@@ -57,7 +58,8 @@ namespace fast_fs_hash {
           reinterpret_cast<const char *>(this->compData_),
           reinterpret_cast<char *>(outBuf),
           static_cast<int>(this->compLen_),
-          static_cast<int>(this->uncompSize_));
+          static_cast<int>(this->uncompSize_)
+        );
 
         if (result < 0 || static_cast<uint32_t>(result) != this->uncompSize_) [[unlikely]] {
           free(outBuf);

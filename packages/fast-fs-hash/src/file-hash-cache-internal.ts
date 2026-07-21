@@ -24,6 +24,7 @@ import { binding } from "./init-native";
 
 export const {
   cacheOpen,
+  cacheOpenLockOnly,
   cacheWrite,
   cacheWriteNew,
   cacheIsLocked,
@@ -105,6 +106,18 @@ export function decodeFilePathsFromBuf(buf: Buffer): string[] {
     prevEnd = clampedEnd;
   }
   return result;
+}
+
+/** Encode rootPath as a null-terminated UTF-8 buffer for zero-copy C++ reads
+ *  (bufferAlloc zero-fills, so the trailing NUL is already set). Empty rootPath
+ *  → a single NUL byte, which C++ reads as "" with length 0. */
+export function encodeRootPath(rootPath: string): Buffer {
+  const bytes = rootPath.length === 0 ? 0 : Buffer.byteLength(rootPath, "utf8");
+  const buf = bufferAlloc(bytes + 1);
+  if (bytes > 0) {
+    buf.write(rootPath, 0, bytes, "utf8");
+  }
+  return buf;
 }
 
 /** Convert an array of relative paths to absolute by prepending rootPath. */
