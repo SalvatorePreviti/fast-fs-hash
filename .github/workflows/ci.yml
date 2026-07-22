@@ -48,19 +48,26 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege by default; the publish job elevates what it needs.
+permissions:
+  contents: read
+
 jobs:
   #  - Lint, typecheck & test
   #
   # On push/PR: Node 26 only (lightweight gate).
-  # On workflow_dispatch (without reuse-run-id): Node 22 + 26.
+  # On workflow_dispatch (without reuse-run-id): full LTS matrix 22 + 24 + 26
+  # (Maintenance LTS, Active LTS, Current).
   #
   lint-and-test:
     if: ${{ !inputs.reuse-run-id }}
     name: Lint & Test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
-        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","26"]') || fromJSON('["26"]') }}
+        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","24","26"]') || fromJSON('["26"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -84,15 +91,17 @@ jobs:
   #
   # Only runs on workflow_dispatch (manual trigger).
   # Every entry builds the .node file and runs the full test suite WITH the
-  # native binding loaded — each target now has a native runner (x64/arm64 for
-  # Linux glibc & Windows, Apple silicon for macOS). darwin-x64 is cross-built
-  # and tested under Rosetta 2; musl bindings are built + tested in Alpine within build-native.
+  # native binding loaded. Windows & macOS build+test natively; darwin-x64 is
+  # cross-built and tested under Rosetta 2. Linux runs in a container on the
+  # matching-arch native runner (no QEMU): glibc in manylinux_2_28 (2.28 floor),
+  # musl in Alpine — each built AND tested inside its container.
   #
   build-native:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
     name: Build ${{ matrix.target }}
     needs: [lint-and-test]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -116,13 +125,23 @@ jobs:
             target-arch: x64
             can-test-rosetta: true
 
-          #  - Linux glibc (build + test natively — x64 and arm64 both have native runners)
+          #  - Linux glibc (build + test in a manylinux_2_28 container on the
+          #    matching-arch native runner). glibc 2.28 is Node 22's own binary
+          #    floor (Node builds on RHEL 8), so the prebuild loads anywhere
+          #    Node 22 runs. Building on the ubuntu-24.04 host (glibc 2.39) would
+          #    require glibc >= 2.39 at load time and exclude RHEL/Debian/Ubuntu
+          #    LTS + Amazon Linux 2023. Node isn't in the image, so docker-setup
+          #    installs the official Node 22 tarball (needs glibc 2.28 — satisfied).
           - target: linux-x64-gnu
             os: ubuntu-24.04
-            can-test: true
+            use-docker: true
+            docker-image: quay.io/pypa/manylinux_2_28_x86_64
+            docker-setup: 'curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)'
           - target: linux-arm64-gnu
             os: ubuntu-24.04-arm
-            can-test: true
+            use-docker: true
+            docker-image: quay.io/pypa/manylinux_2_28_aarch64
+            docker-setup: 'curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)'
 
           #  - Linux musl (build + test in Docker/Alpine on the matching-arch native runner)
           - target: linux-x64-musl
@@ -257,6 +276,10 @@ jobs:
     name: Build ${{ matrix.can-test && '& Test ' || '' }}freebsd-${{ matrix.arch }}
     needs: [lint-and-test]
     runs-on: ubuntu-latest
+    # Bounds the VM: a stuck pkg prompt (see IGNORE_OSVERSION below) or slow
+    # arm64 emulation would otherwise run to the 6-hour default. Extra headroom
+    # vs native jobs because emulated-VM runtime varies the most.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -283,8 +306,12 @@ jobs:
           run: |
             # Refresh the VM's baked pkg catalog — the quarterly branch rotates
             # and stale entries 404 (e.g. an old cmake build) without this.
-            sudo pkg update -f
-            sudo pkg install -y cmake node22 npm-node22 git
+            # IGNORE_OSVERSION: the VM image's userland minor (14.3) lags the
+            # repo's build version (14.4), which pkg otherwise rejects with an
+            # interactive prompt that hangs on non-interactive stdin. `sudo env`
+            # sets it in the root child regardless of the sudoers env policy.
+            sudo env IGNORE_OSVERSION=yes pkg update -f
+            sudo env IGNORE_OSVERSION=yes pkg install -y cmake node22 npm-node22 git
             npm ci
             ${{ matrix.can-test && 'npm run build:all' || 'npm run build:native' }}
             ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
@@ -323,6 +350,7 @@ jobs:
       ))
     needs: [lint-and-test, build-native, build-freebsd]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
