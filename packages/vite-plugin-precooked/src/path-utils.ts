@@ -81,3 +81,42 @@ export function safeRealpath(p: string): string {
 export function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+const IS_WINDOWS = process.platform === "win32";
+
+/**
+ * Canonical form for comparing paths that originate in DIFFERENT subsystems —
+ * rolldown module ids, @parcel/watcher events, the oxc resolver, user input —
+ * which on Windows disagree on separator (`\` vs `/`) and drive-letter case, so
+ * `Set.has`/`Map.get` between them silently miss. Forward-slash + lowercased
+ * drive letter on win32; identity on posix (case-sensitive, native `/`). This is
+ * a COMPARISON key only — never build a real filesystem path from it.
+ */
+export function toComparablePath(p: string): string {
+  if (!IS_WINDOWS) {
+    return p;
+  }
+  const s = p.replace(/\\/g, "/");
+  return s.length > 1 && s.charCodeAt(1) === 58 /* : */ ? s[0].toLowerCase() + s.slice(1) : s;
+}
+
+/**
+ * `files.has(filePath)`, but separator/drive-case robust on Windows (the set and
+ * the query can come from different subsystems). Fast path is a direct `has`;
+ * only a win32 miss pays the comparable scan.
+ */
+export function inputFilesContain(files: ReadonlySet<string>, filePath: string): boolean {
+  if (files.has(filePath)) {
+    return true;
+  }
+  if (!IS_WINDOWS) {
+    return false;
+  }
+  const cmp = toComparablePath(filePath);
+  for (const f of files) {
+    if (toComparablePath(f) === cmp) {
+      return true;
+    }
+  }
+  return false;
+}

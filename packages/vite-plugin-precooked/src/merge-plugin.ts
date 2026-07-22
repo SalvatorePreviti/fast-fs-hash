@@ -1,6 +1,6 @@
 import { isIdentifier } from "./js-identifier.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
-import { escapeRegex, isCjsOrJsonSource } from "./path-utils.ts";
+import { escapeRegex, isCjsOrJsonSource, toComparablePath } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
 
@@ -19,6 +19,13 @@ export interface SubpathInfo {
   hasDefault: boolean;
   /** True if the entry contains `export *` declarations. */
   wildcards: boolean;
+  /**
+   * Expose the entry's default as the chunk's NATIVE `default` (not a
+   * `__precooked_D<i>` slot). Only for a bundle's single declared wildcard
+   * entry — `export *` skips `default`, so the proxy's wildcard no longer
+   * re-grabs the slot into `import * as ns`. See generateProxyCode.
+   */
+  nativeDefault: boolean;
 }
 
 interface ClassifiedEntry {
@@ -54,7 +61,9 @@ export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string 
     out += "\n";
   }
   if (sub.hasDefault) {
-    out += "export { " + defaultSlot(sub.entryIndex) + " as default } from " + quotedFile + ";\n";
+    out += sub.nativeDefault
+      ? "export { default } from " + quotedFile + ";\n"
+      : "export { " + defaultSlot(sub.entryIndex) + " as default } from " + quotedFile + ";\n";
   }
   if (sub.wildcards) {
     out += "export * from " + quotedFile + ";\n";
@@ -139,7 +148,11 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
  * Merged-module source re-exporting every unique entry's slots.
  * `classified[i]` aligns with `uniqueEntryPaths[i]`.
  */
-function emitMergedSource(uniqueEntryPaths: readonly string[], classified: readonly ClassifiedEntry[]): string {
+function emitMergedSource(
+  uniqueEntryPaths: readonly string[],
+  classified: readonly ClassifiedEntry[],
+  nativeDefaultIdx: number
+): string {
   let out = "";
   for (let i = 0, len = uniqueEntryPaths.length; i < len; ++i) {
     const c = classified[i] as ClassifiedEntry;
@@ -152,7 +165,12 @@ function emitMergedSource(uniqueEntryPaths: readonly string[], classified: reado
       out += "\n";
     }
     if (c.hasDefault) {
-      out += "export { default as " + defaultSlot(i) + " } from " + target + ";\n";
+      // The single wildcard entry keeps the chunk's native `default` so the
+      // proxy's `export *` skips it; all others get an isolated slot.
+      out +=
+        i === nativeDefaultIdx
+          ? "export { default } from " + target + ";\n"
+          : "export { default as " + defaultSlot(i) + " } from " + target + ";\n";
     }
     if (c.wildcards) {
       out += "export * from " + target + ";\n";
@@ -236,6 +254,10 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
     }
   }
   const classified: ClassifiedEntry[] = [];
+  // Entry index that uses the chunk's native `default` (leak-free) instead of a
+  // `__precooked_D<i>` slot: only when there's a single declared wildcard+default
+  // entry. -1 disables it. Set in `load`, consumed in `emitMergedSource`/`buildEnd`.
+  let nativeDefaultIdx = -1;
 
   return {
     name: "vite-plugin-precooked:merge",
@@ -257,6 +279,10 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
             readNearestPackageJson
           );
         }
+        // A lone wildcard+default entry can own the chunk's native `default`,
+        // which `export *` skips — killing the default-slot namespace leak.
+        const first = classified[0];
+        nativeDefaultIdx = declaredCount === 1 && first && first.wildcards && first.hasDefault ? 0 : -1;
 
         if (cherryPick) {
           // Walk the reachable graph in THIS build. `this.load` parses each module
@@ -281,7 +307,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
             }
           }
         }
-        return emitMergedSource(uniqueEntryPaths, classified);
+        return emitMergedSource(uniqueEntryPaths, classified, nativeDefaultIdx);
       },
     },
     buildEnd() {
@@ -290,7 +316,13 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
       const infoByEntryIdx: SubpathInfo[] = new Array(len);
       for (let i = 0; i < len; ++i) {
         const c = classified[i] as ClassifiedEntry;
-        infoByEntryIdx[i] = { exports: c.exports, entryIndex: i, hasDefault: c.hasDefault, wildcards: c.wildcards };
+        infoByEntryIdx[i] = {
+          exports: c.exports,
+          entryIndex: i,
+          hasDefault: c.hasDefault,
+          wildcards: c.wildcards,
+          nativeDefault: i === nativeDefaultIdx,
+        };
       }
       for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
         const specifier = specifiers[i] as string;
@@ -303,9 +335,11 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         subpathInfo.set(specifier, infoByEntryIdx[idx] as SubpathInfo);
       }
       // Path-keyed: every reachable module → its export shape, for deep imports.
+      // Keyed by comparable path so the serve-side resolver lookup matches on
+      // Windows (its path may differ in separator/drive-case from the walk id).
       if (moduleSubpaths) {
         for (const [path, idx] of entryIndexByPath) {
-          moduleSubpaths.set(path, infoByEntryIdx[idx] as SubpathInfo);
+          moduleSubpaths.set(toComparablePath(path), infoByEntryIdx[idx] as SubpathInfo);
         }
       }
     },

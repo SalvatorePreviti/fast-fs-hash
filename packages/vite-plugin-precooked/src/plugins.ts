@@ -109,7 +109,14 @@ async function externalize(
   if (importer !== undefined) {
     const resolved = await ctx.resolve(source, importer, { skipSelf: true });
     const id = resolved?.id;
-    if (id !== undefined && (id.charCodeAt(0) === 47 /* '/' */ || WIN_DRIVE_RE.test(id))) {
+    // Absolute id: POSIX `/…` (incl. `//`-UNC), a Windows drive `C:\…`, or a
+    // `\\server\share` UNC path (leading `\\`, charCode 92).
+    if (
+      id !== undefined &&
+      (id.charCodeAt(0) === 47 /* '/' */ ||
+        (id.charCodeAt(0) === 92 /* '\' */ && id.charCodeAt(1) === 92) ||
+        WIN_DRIVE_RE.test(id))
+    ) {
       externalIds?.add(id);
       return { id, external: true };
     }

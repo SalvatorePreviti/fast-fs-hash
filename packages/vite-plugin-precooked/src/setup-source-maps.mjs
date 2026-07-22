@@ -7,6 +7,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -47,6 +48,17 @@ function _defaultPrepare(err, callSites) {
 
 function _callPrevious(err, callSites) {
   return (_previousPrepare ?? _defaultPrepare)(err, callSites);
+}
+
+// Map `sources` are emitted RELATIVE to the bundle/.map directory, so across
+// filesystem branches they read as `../../../../Users/...`. Resolve them back to
+// an absolute path against the bundle dir so tools (vitest, devtools) show a
+// clean location; URL-form sources are left untouched.
+function resolveSource(bundleFile, source) {
+  if (source.length === 0 || source.includes("://")) {
+    return source;
+  }
+  return resolvePath(dirname(toPath(bundleFile)), source);
 }
 
 const _sourceMapCache = new Map();
@@ -209,7 +221,7 @@ const remapAllPrepare = (err, callSites) => {
     if (stack === callSites) {
       stack = callSites.slice();
     }
-    stack[i] = new CallSiteRemap(cs, entry.source, entry.line, entry.column + 1);
+    stack[i] = new CallSiteRemap(cs, resolveSource(file, entry.source), entry.line, entry.column + 1);
   }
   return _callPrevious(err, stack);
 };
@@ -247,7 +259,7 @@ const targetedPrepare = (err, callSites) => {
     if (stack === callSites) {
       stack = callSites.slice();
     }
-    stack[i] = new CallSiteRemap(cs, entry.source, entry.line, entry.column + 1);
+    stack[i] = new CallSiteRemap(cs, resolveSource(file, entry.source), entry.line, entry.column + 1);
   }
   return _callPrevious(err, stack);
 };

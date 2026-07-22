@@ -6,7 +6,7 @@ import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types
 import { loadResolverFactory } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
-import { escapeRegex, safeRealpath } from "./path-utils.ts";
+import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
 
 interface LazyProxy {
@@ -186,11 +186,11 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     if (resolved === undefined) {
       return undefined;
     }
-    let sub = mm.moduleSubpaths.get(resolved);
+    let sub = mm.moduleSubpaths.get(toComparablePath(resolved));
     if (sub === undefined) {
       const real = safeRealpath(resolved);
       if (real !== resolved) {
-        sub = mm.moduleSubpaths.get(real);
+        sub = mm.moduleSubpaths.get(toComparablePath(real));
       }
     }
     if (sub === undefined) {

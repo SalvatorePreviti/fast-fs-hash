@@ -16,7 +16,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
-export const CACHE_VERSION = 3;
+export const CACHE_VERSION = 4;
 
 /** Bytes of fingerprint embedded in the artifact filename suffix. */
 const FP_BYTES_IN_FILENAME = 5;
@@ -39,6 +39,7 @@ type CachePayload = [PackedEntry[], PackedEntry[]];
 
 const FLAG_DEFAULT = 1;
 const FLAG_WILDCARDS = 2;
+const FLAG_NATIVE_DEFAULT = 4;
 
 function packMap(map: ReadonlyMap<string, SubpathInfo>): PackedEntry[] {
   const out: PackedEntry[] = new Array(map.size);
@@ -50,7 +51,10 @@ function packMap(map: ReadonlyMap<string, SubpathInfo>): PackedEntry[] {
     for (let k = 0; k < eLen; ++k) {
       names[k] = exports[k].name;
     }
-    const flags = (info.hasDefault ? FLAG_DEFAULT : 0) | (info.wildcards ? FLAG_WILDCARDS : 0);
+    const flags =
+      (info.hasDefault ? FLAG_DEFAULT : 0) |
+      (info.wildcards ? FLAG_WILDCARDS : 0) |
+      (info.nativeDefault ? FLAG_NATIVE_DEFAULT : 0);
     out[i++] = [key, info.entryIndex, flags, names];
   });
   return out;
@@ -83,6 +87,7 @@ function unpackMap(packed: PackedEntry[] | undefined): Map<string, SubpathInfo> 
       entryIndex,
       hasDefault: (flags & FLAG_DEFAULT) !== 0,
       wildcards: (flags & FLAG_WILDCARDS) !== 0,
+      nativeDefault: (flags & FLAG_NATIVE_DEFAULT) !== 0,
     });
   }
   return map;
