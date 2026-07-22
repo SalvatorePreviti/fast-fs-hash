@@ -1,5 +1,4 @@
 import type ParcelWatcherNs from "@parcel/watcher";
-import type * as FastFsHashNs from "fast-fs-hash";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
@@ -26,13 +25,13 @@ function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs | und
 }
 
 /**
- * Process-wide singleton `ResolverFactory`. Probes stable `rolldown` first
- * (forward-compat for when it graduates out of `/experimental`), then falls back;
- * throws with a clear message if neither exposes it.
+ * The `ResolverFactory` constructor. Probes stable `rolldown` first (forward-compat
+ * for when it graduates out of `/experimental`), then falls back; throws with a
+ * clear message if neither exposes it.
  */
-let _resolverFactoryPromise: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
-export function loadResolverFactory(): Promise<RolldownExperimentalNs.ResolverFactory> {
-  return (_resolverFactoryPromise ??= (async () => {
+let _resolverCtorPromise: Promise<typeof RolldownExperimentalNs.ResolverFactory> | undefined;
+function loadResolverCtor(): Promise<typeof RolldownExperimentalNs.ResolverFactory> {
+  return (_resolverCtorPromise ??= (async () => {
     const stable = (await loadRolldown()) as unknown as {
       ResolverFactory?: typeof RolldownExperimentalNs.ResolverFactory;
     };
@@ -47,13 +46,25 @@ export function loadResolverFactory(): Promise<RolldownExperimentalNs.ResolverFa
           "or `rolldown/experimental`. Update vite-plugin-precooked or pin a compatible rolldown version."
       );
     }
-    return new Ctor({ conditionNames: ["import", "node", "default"] });
+    return Ctor;
   })());
 }
 
-let _fastFsHashPromise: Promise<typeof FastFsHashNs> | undefined;
-export function loadFastFsHash(): Promise<typeof FastFsHashNs> {
-  return (_fastFsHashPromise ??= import("fast-fs-hash"));
+// One singleton factory per target: browser resolves the `browser` export
+// condition (matching the browser build's platform), node keeps `node`.
+let _resolverFactoryNode: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
+let _resolverFactoryBrowser: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
+
+/** Process-wide singleton `ResolverFactory` for the given target's export conditions. */
+export function loadResolverFactory(browser = false): Promise<RolldownExperimentalNs.ResolverFactory> {
+  if (browser) {
+    return (_resolverFactoryBrowser ??= loadResolverCtor().then(
+      (Ctor) => new Ctor({ conditionNames: ["browser", "import", "default"] })
+    ));
+  }
+  return (_resolverFactoryNode ??= loadResolverCtor().then(
+    (Ctor) => new Ctor({ conditionNames: ["import", "node", "default"] })
+  ));
 }
 
 let _parcelWatcherPromise: Promise<typeof ParcelWatcherNs> | undefined;

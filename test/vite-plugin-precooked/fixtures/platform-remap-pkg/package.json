@@ -1,0 +1,8 @@
+{
+  "name": "@precooked-fixtures/platform-remap-pkg",
+  "type": "module",
+  "exports": "./index.mjs",
+  "browser": {
+    "./impl.mjs": "./impl.browser.mjs"
+  }
+}

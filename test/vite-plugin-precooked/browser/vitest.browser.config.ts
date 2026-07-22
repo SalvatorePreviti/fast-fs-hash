@@ -1,0 +1,33 @@
+/**
+ * Browser-mode E2E (Phase 3b): precook a dependency-free, browser-safe package
+ * (date-fns) and prove, in a real browser, that it loads and that its sourcemap
+ * maps error positions back to source. Exercises the client branch — served
+ * `/@fs/` proxy target (not `file://`), sourcemap URL + content, NO Node setup.
+ */
+import path from "node:path";
+import { playwright } from "@vitest/browser-playwright";
+import { defineConfig } from "vitest/config";
+import { precooked } from "../../../packages/vite-plugin-precooked/src/index";
+
+const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
+const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");
+
+export default defineConfig({
+  plugins: [
+    precooked({
+      bundles: [{ name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false }],
+    }),
+  ],
+  // Pre-bundle the map consumer the source-map test imports; otherwise vite's
+  // dep optimizer discovers it mid-run and reloads a test (flaky).
+  optimizeDeps: { include: ["@jridgewell/trace-mapping"] },
+  test: {
+    include: ["test/vite-plugin-precooked/browser/*.browser.test.ts"],
+    browser: {
+      enabled: true,
+      provider: playwright(),
+      headless: true,
+      instances: [{ browser: "chromium" }],
+    },
+  },
+});

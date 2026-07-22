@@ -217,8 +217,8 @@ export interface BuiltBundle {
   subpaths: ReadonlyMap<string, SubpathInfo>;
   /**
    * Export info for every reachable module the bundle exposes, keyed by the
-   * module's absolute realpath. Populated only under `subpaths` (the two-pass
-   * build); lets a deep import resolve through the shared chunk. Empty otherwise.
+   * module's absolute realpath. Populated only under `subpaths` (the build's
+   * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
    */
   moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
   /**
@@ -311,17 +311,21 @@ export interface PrecookedBundlesHandle {
   [Symbol.asyncDispose](): Promise<void>;
 
   /**
-   * Get or build the bundle named `name`. Returns the same Promise
-   * across calls until {@link invalidate} or a watch rebuild replaces it.
+   * Get or build the bundle named `name` for the target runtime (`browser`
+   * resolves browser export conditions and emits a browser-consumable map;
+   * default node). Each (name, target) memoizes to a distinct artifact, so
+   * one shared handle can serve a browser project and a node project at once.
+   * Returns the same Promise across calls until {@link invalidate} or a watch
+   * rebuild replaces it.
    */
-  readonly resolve: (name: string) => Promise<BuiltBundle>;
+  readonly resolve: (name: string, browser?: boolean) => Promise<BuiltBundle>;
 
   /**
-   * @internal Subscribe to rebuild events. First subscription on a
-   * watch-enabled bundle starts its file watcher; last unsubscribe
-   * closes it (after the linger window).
+   * @internal Subscribe to rebuild events for one (name, target). First
+   * subscription on a watch-enabled bundle starts its file watcher; last
+   * unsubscribe closes it (after the linger window).
    */
-  readonly _subscribe: (name: string, listener: PrecookedBundleListener) => () => void;
+  readonly _subscribe: (name: string, listener: PrecookedBundleListener, browser?: boolean) => () => void;
   /** @internal Bundle names in declaration order. */
   readonly _names: readonly string[];
   /** @internal Declared specifier keys across all bundles. */

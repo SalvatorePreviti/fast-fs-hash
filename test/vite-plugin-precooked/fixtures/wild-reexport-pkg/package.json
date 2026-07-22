@@ -1,0 +1,6 @@
+{
+  "name": "@precooked-fixtures/wild-reexport-pkg",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": "./index.js"
+}

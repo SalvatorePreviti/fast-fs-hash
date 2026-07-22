@@ -7,7 +7,7 @@ import { loadResolverFactory } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { escapeRegex, safeRealpath } from "./path-utils.ts";
-import type { PrecookedOptions, VitePluginPrecooked } from "./precooked-plugin-types.ts";
+import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
 
 interface LazyProxy {
   quotedFile: string;
@@ -21,7 +21,61 @@ interface ModuleMap {
   moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
 }
 
+/**
+ * A distinct build+serving target. The artifact differs by `browser` (export
+ * conditions + sourcemap emission); the served proxy string differs by all three:
+ * `server` → `file://` (Node externalizes), `client-dev` → `/@fs/` (dev server
+ * fetches), `client-build` → real path (rollup bundles it into production output).
+ */
+type ProxyMode = "server" | "client-dev" | "client-build";
+
+const modeIsBrowser = (mode: ProxyMode): boolean => mode !== "server";
+
+/**
+ * Proxy maps for one {@link ProxyMode}. Kept per-target because one plugin
+ * instance can serve several environments at once (vite 6 Environment API):
+ * the same specifier resolves to a different artifact + proxy id per target.
+ */
+interface TargetState {
+  mode: ProxyMode;
+  browser: boolean;
+  proxyIdPrefixByName: Map<string, string>;
+  specifierToProxyId: Map<string, string>;
+  specifiersByBundle: Map<string, Set<string>>;
+  moduleMapsByBundle: Map<string, ModuleMap>;
+  cherryAddedByBundle: Map<string, Set<string>>;
+  /** Shares an in-flight build+populate across concurrent resolveId calls. */
+  populateInFlight: Map<string, Promise<void>>;
+}
+
 const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
+
+/** Vite's dev-server path for an on-disk file, so a browser can fetch the artifact. */
+const fsServedUrl = (file: string): string => "/@fs/" + file.replace(/^[/\\]+/, "").replace(/\\/g, "/");
+
+interface ViteConfigEnv {
+  command?: "build" | "serve" | undefined;
+  isSsrBuild?: boolean | undefined;
+  ssrBuild?: boolean | undefined;
+}
+
+/**
+ * Is this run browser-targeted (client) by default? Under vitest, only browser
+ * mode is; node pools stay server. Plain vite: `serve`/client-`build` are client,
+ * `build --ssr` is server. Refined per-request via the Environment API when present.
+ */
+const detectClientMode = (
+  userConfig: { test?: { browser?: { enabled?: boolean } } } | undefined,
+  env: ViteConfigEnv | undefined
+): boolean => {
+  if (process.env.VITEST) {
+    return userConfig?.test?.browser?.enabled === true;
+  }
+  if (env?.command === "build") {
+    return !(env.isSsrBuild ?? env.ssrBuild ?? false);
+  }
+  return true;
+};
 
 /**
  * The vite-plugin-precooked vite/vitest plugin. Pre-bundles the declared
@@ -31,26 +85,70 @@ const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.
  * For a single project, pass an array of bundle definitions; for a
  * workspace, call {@link definePrecookedBundles} once at workspace scope
  * and pass the resulting handle into every `precooked()` so each bundle
- * is built at most once across all projects.
+ * is built at most once (per target) across all projects.
  */
 export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const bundles = options.bundles;
   const handle: PrecookedBundlesHandle = "id" in bundles ? bundles : definePrecookedBundles(bundles);
+  // Detected in the `config` hook. `baseClientMode` is the instance default
+  // (used by vite 5 and by `configResolved`); `isBuild` distinguishes a
+  // production `vite build` (bundle by real path) from a dev server (`/@fs/`).
+  let baseClientMode = false;
+  let isBuild = false;
 
-  const specifierToProxyId = new Map<string, string>();
+  // Proxy code (a tiny module) is target-independent given its inputs, so keep
+  // it in one instance-wide map keyed by the (mode-qualified) proxy id.
   const proxyById = new Map<string, LazyProxy>();
-  const specifiersByBundle = new Map<string, Set<string>>();
-  const proxyIdPrefixByName = new Map<string, string>();
-  // Reading B: per-bundle module map + the cherry-pick specifiers resolved
-  // on-demand against it (tracked so a rebuild can drop the stale ones).
-  const moduleMapsByBundle = new Map<string, ModuleMap>();
-  const cherryAddedByBundle = new Map<string, Set<string>>();
+  const targetStates = new Map<ProxyMode, TargetState>();
 
-  // Resolve `specifier` to an absolute module path from `baseDir`. Returns
-  // undefined on any resolution failure.
-  const resolveModuleFrom = async (baseDir: string, specifier: string): Promise<string | undefined> => {
+  const createTargetState = (mode: ProxyMode): TargetState => {
+    const proxyIdPrefixByName = new Map<string, string>();
+    for (let i = 0, len = handle._names.length; i < len; ++i) {
+      const n = handle._names[i] as string;
+      proxyIdPrefixByName.set(n, `${VIRTUAL_PREFIX}${n}:${mode}:proxy:`);
+    }
+    return {
+      mode,
+      browser: modeIsBrowser(mode),
+      proxyIdPrefixByName,
+      specifierToProxyId: new Map(),
+      specifiersByBundle: new Map(),
+      moduleMapsByBundle: new Map(),
+      cherryAddedByBundle: new Map(),
+      populateInFlight: new Map(),
+    };
+  };
+
+  const getTargetState = (mode: ProxyMode): TargetState => {
+    let ts = targetStates.get(mode);
+    if (ts === undefined) {
+      ts = createTargetState(mode);
+      targetStates.set(mode, ts);
+    }
+    return ts;
+  };
+
+  // The mode for THIS request: prefer the per-environment consumer (vite 6+),
+  // else the instance default. Build-vs-serve is instance-global (a dev server
+  // is always serve; a build always build), so only client-vs-server varies.
+  const modeFor = (consumer: "client" | "server" | undefined): ProxyMode => {
+    const client = consumer !== undefined ? consumer === "client" : baseClientMode;
+    if (!client) {
+      return "server";
+    }
+    return isBuild ? "client-build" : "client-dev";
+  };
+
+  // Resolve `specifier` to an absolute module path from `baseDir` using the
+  // target's export conditions (so a browser cherry-pick matches the browser
+  // build's module set). Returns undefined on any resolution failure.
+  const resolveModuleFrom = async (
+    baseDir: string,
+    specifier: string,
+    browser: boolean
+  ): Promise<string | undefined> => {
     try {
-      const resolver = await loadResolverFactory();
+      const resolver = await loadResolverFactory(browser);
       const result = await resolver.async(baseDir, specifier);
       return result.error ? undefined : result.path;
     } catch {
@@ -69,19 +167,20 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // Serve a deep import as a cherry-pick from `name`'s shared chunk if it
   // resolves to one of the bundle's reachable modules. Returns the proxy id.
   const resolveCherryPick = async (
+    ts: TargetState,
     name: string,
     bare: string,
     importer: string | undefined
   ): Promise<string | undefined> => {
-    const mm = moduleMapsByBundle.get(name);
+    const mm = ts.moduleMapsByBundle.get(name);
     if (!mm || mm.moduleSubpaths.size === 0) {
       return undefined;
     }
     // Self-reference from inside the package first (covers bare deep specifiers
     // via the package's own exports); fall back to the importer for relative ids.
-    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare);
+    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare, ts.browser);
     if (resolved === undefined && importer !== undefined) {
-      resolved = await resolveModuleFrom(dirname(importer), bare);
+      resolved = await resolveModuleFrom(dirname(importer), bare, ts.browser);
     }
     if (resolved === undefined) {
       return undefined;
@@ -96,14 +195,14 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     if (sub === undefined) {
       return undefined;
     }
-    const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;
+    const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
     const proxyId = proxyIdPrefix + bare;
-    specifierToProxyId.set(bare, proxyId);
+    ts.specifierToProxyId.set(bare, proxyId);
     proxyById.set(proxyId, { quotedFile: mm.quotedFile, sub, code: undefined });
-    let added = cherryAddedByBundle.get(name);
+    let added = ts.cherryAddedByBundle.get(name);
     if (added === undefined) {
       added = new Set();
-      cherryAddedByBundle.set(name, added);
+      ts.cherryAddedByBundle.set(name, added);
     }
     added.add(bare);
     return proxyId;
@@ -118,13 +217,6 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       declaredKeyToBundleName.set(keys[k] as string, b.name);
     }
   }
-  for (let i = 0, len = handle._names.length; i < len; ++i) {
-    const n = handle._names[i] as string;
-    proxyIdPrefixByName.set(n, `${VIRTUAL_PREFIX}${n}:proxy:`);
-  }
-  // Shares in-flight build+populate across concurrent resolveId calls for distinct
-  // specifiers of the same bundle.
-  const populateInFlight = new Map<string, Promise<void>>();
 
   // Loose filter: declared-key head segments plus our virtual prefix.
   // Sort by length-desc so longer prefixes win the alternation (avoids
@@ -158,71 +250,74 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   const sourceMapsMode = resolveSourceMapsMode(undefined, options.sourceMaps);
 
-  const populateProxyMaps = (name: string, built: BuiltBundle): void => {
-    const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;
+  const populateProxyMaps = (ts: TargetState, name: string, built: BuiltBundle): void => {
+    const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
     const nextSpecifiers = new Set<string>();
-    // Bundle file is emitted as a `file://` URL: Node's loader externalizes
-    // those automatically (no `server.deps.external` regex needed), and it
-    // bypasses vitest 2.x's `toFilePath(id, root)` cwd-prepending mangle.
-    const quotedFile = JSON.stringify(pathToFileURL(built.file).href);
+    const target =
+      ts.mode === "server"
+        ? pathToFileURL(built.file).href
+        : ts.mode === "client-build"
+          ? built.file
+          : fsServedUrl(built.file);
+    const quotedFile = JSON.stringify(target);
     built.subpaths.forEach((sub, specifier) => {
       nextSpecifiers.add(specifier);
       const proxyId = proxyIdPrefix + specifier;
-      specifierToProxyId.set(specifier, proxyId);
+      ts.specifierToProxyId.set(specifier, proxyId);
       // Defer the proxy ESM source: store the inputs and let `load` fill
       // `code` on first hit. Workspaces declaring 100+ subpaths but
       // importing a handful skip the rest entirely.
       proxyById.set(proxyId, { quotedFile, sub, code: undefined });
     });
 
-    const prevSpecifiers = specifiersByBundle.get(name);
+    const prevSpecifiers = ts.specifiersByBundle.get(name);
     if (prevSpecifiers) {
       for (const specifier of prevSpecifiers) {
         if (nextSpecifiers.has(specifier)) {
           continue;
         }
         const staleProxyId = proxyIdPrefix + specifier;
-        if (specifierToProxyId.get(specifier) === staleProxyId) {
-          specifierToProxyId.delete(specifier);
+        if (ts.specifierToProxyId.get(specifier) === staleProxyId) {
+          ts.specifierToProxyId.delete(specifier);
         }
         proxyById.delete(staleProxyId);
       }
     }
-    specifiersByBundle.set(name, nextSpecifiers);
+    ts.specifiersByBundle.set(name, nextSpecifiers);
 
     // Drop cherry-picks resolved against the previous build (their file/slots
     // may have changed), then refresh the module map for on-demand resolution.
-    const prevCherry = cherryAddedByBundle.get(name);
+    const prevCherry = ts.cherryAddedByBundle.get(name);
     if (prevCherry) {
       for (const specifier of prevCherry) {
         const staleProxyId = proxyIdPrefix + specifier;
-        if (specifierToProxyId.get(specifier) === staleProxyId) {
-          specifierToProxyId.delete(specifier);
+        if (ts.specifierToProxyId.get(specifier) === staleProxyId) {
+          ts.specifierToProxyId.delete(specifier);
         }
         proxyById.delete(staleProxyId);
       }
       prevCherry.clear();
     }
-    moduleMapsByBundle.set(name, { quotedFile, moduleSubpaths: built.moduleSubpaths });
+    ts.moduleMapsByBundle.set(name, { quotedFile, moduleSubpaths: built.moduleSubpaths });
   };
 
   /**
-   * Build (or await an in-flight build of) `name`, then populate proxies.
-   * Stampede-safe: concurrent callers share one promise. Cleared on settle so a
-   * post-invalidate call rebuilds and re-prunes stale specifiers.
+   * Build (or await an in-flight build of) `name` for `ts`'s target, then
+   * populate proxies. Stampede-safe: concurrent callers share one promise.
+   * Cleared on settle so a post-invalidate call rebuilds and re-prunes.
    */
-  const ensurePopulated = (name: string): Promise<void> => {
-    const existing = populateInFlight.get(name);
+  const ensurePopulated = (ts: TargetState, name: string): Promise<void> => {
+    const existing = ts.populateInFlight.get(name);
     if (existing) {
       return existing;
     }
-    const task = handle.resolve(name).then((built) => {
-      populateProxyMaps(name, built);
+    const task = handle.resolve(name, ts.browser).then((built) => {
+      populateProxyMaps(ts, name, built);
     });
-    populateInFlight.set(name, task);
+    ts.populateInFlight.set(name, task);
     const clear = (): void => {
-      if (populateInFlight.get(name) === task) {
-        populateInFlight.delete(name);
+      if (ts.populateInFlight.get(name) === task) {
+        ts.populateInFlight.delete(name);
       }
     };
     task.then(clear, clear);
@@ -265,16 +360,21 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     name: "vite-plugin-precooked",
     enforce: "pre",
 
-    config(): Record<string, unknown> {
-      // Emit `define` only when true: vite merges every instance's define (last
-      // wins), so emitting `false` could clobber another instance's opt-in. The
-      // setup file's `typeof` guard covers the unset case.
+    config(userConfig?: { test?: { browser?: { enabled?: boolean } } }, env?: ViteConfigEnv): Record<string, unknown> {
+      baseClientMode = detectClientMode(userConfig, env);
+      isBuild = env?.command === "build";
+      // Browser runtimes map natively from the artifact's `//# sourceMappingURL`;
+      // the Node-only setup file (createRequire/process/prepareStackTrace) would
+      // throw there, so it's server-only.
       const config: Record<string, unknown> = {};
-      if (sourceMapsMode !== "none") {
+      if (!baseClientMode && sourceMapsMode !== "none") {
+        // Emit `define` only when true: vite merges every instance's define (last
+        // wins), so emitting `false` could clobber another instance's opt-in. The
+        // setup file's `typeof` guard covers the unset case.
         config.test = { setupFiles: [SETUP_FILE] };
-      }
-      if (sourceMapsMode === "all-external") {
-        config.define = { __PRECOOKED_REMAP_ALL__: "true" };
+        if (sourceMapsMode === "all-external") {
+          config.define = { __PRECOOKED_REMAP_ALL__: "true" };
+        }
       }
       return config;
     },
@@ -284,20 +384,22 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       if (prebuildNames.length === 0) {
         return;
       }
-      await Promise.all(prebuildNames.map(ensurePopulated));
+      const ts = getTargetState(modeFor(undefined));
+      await Promise.all(prebuildNames.map((name) => ensurePopulated(ts, name)));
     },
 
     resolveId: {
       filter: { id: resolveIdFilter },
-      async handler(source: string, importer?: string) {
+      async handler(this: PrecookedPluginContext, source: string, importer?: string) {
         const [bare, suffix] = splitSuffix(source);
         if (bare.startsWith(VIRTUAL_PREFIX)) {
           return source;
         }
+        const ts = getTargetState(modeFor(this?.environment?.config?.consumer));
         // Fast path: already populated (prebuilt at configResolved, or
         // lazily populated by a prior import of this specifier or any
-        // sibling specifier in the same bundle).
-        const cached = specifierToProxyId.get(bare);
+        // sibling specifier in the same bundle) for this target.
+        const cached = ts.specifierToProxyId.get(bare);
         if (cached !== undefined) {
           return cached + suffix;
         }
@@ -306,14 +408,14 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         if (name === undefined) {
           return null;
         }
-        await ensurePopulated(name);
-        const proxyId = specifierToProxyId.get(bare);
+        await ensurePopulated(ts, name);
+        const proxyId = ts.specifierToProxyId.get(bare);
         if (proxyId !== undefined) {
           return proxyId + suffix;
         }
         // Not a declared specifier — under `subpaths`, a deep import may still be
         // a reachable module in the chunk. Resolve → realpath → moduleSubpaths.
-        const cherry = await resolveCherryPick(name, bare, importer);
+        const cherry = await resolveCherryPick(ts, name, bare, importer);
         return cherry === undefined ? null : cherry + suffix;
       },
     },
@@ -336,26 +438,35 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     },
 
     /**
-     * Subscribe to handle-level rebuild events. The handle owns one
-     * watcher per bundle; each plugin instance refreshes its own maps
-     * and invalidates its server's module graph.
+     * Subscribe to handle-level rebuild events. A dev server may serve both a
+     * server (SSR) and a client environment, so subscribe each name for both
+     * targets; the callback refreshes that target's maps and invalidates its
+     * server module graph. Passive subscriptions on an unused target are inert.
      */
     configureServer(server: Parameters<NonNullable<VitePluginPrecooked["configureServer"]>>[0]) {
       const graph = server.moduleGraph;
       const names = handle._names;
+      const devModes: ProxyMode[] = ["server", "client-dev"];
       for (let i = 0, len = names.length; i < len; ++i) {
         const name = names[i] as string;
-        const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;
-        const unsubscribe = handle._subscribe(name, (built) => {
-          populateProxyMaps(name, built);
-          for (const specifier of built.subpaths.keys()) {
-            const mod = graph.getModuleById(proxyIdPrefix + specifier);
-            if (mod) {
-              graph.invalidateModule(mod);
-            }
-          }
-        });
-        unsubscribers.push(unsubscribe);
+        for (let m = 0; m < devModes.length; ++m) {
+          const ts = getTargetState(devModes[m] as ProxyMode);
+          const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
+          const unsubscribe = handle._subscribe(
+            name,
+            (built) => {
+              populateProxyMaps(ts, name, built);
+              for (const specifier of built.subpaths.keys()) {
+                const mod = graph.getModuleById(proxyIdPrefix + specifier);
+                if (mod) {
+                  graph.invalidateModule(mod);
+                }
+              }
+            },
+            ts.browser
+          );
+          unsubscribers.push(unsubscribe);
+        }
       }
     },
 

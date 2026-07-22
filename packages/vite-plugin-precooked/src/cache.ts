@@ -1,4 +1,5 @@
 import { dirname, join, resolve as resolvePath } from "node:path";
+import { FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
@@ -9,7 +10,6 @@ import type {
 } from "./define-bundles-types.ts";
 import { computeBundleFingerprint } from "./fingerprint.ts";
 import { isIdentifier } from "./js-identifier.ts";
-import { loadFastFsHash } from "./lazy-loaders.ts";
 import type { SubpathExport, SubpathInfo } from "./merge-plugin.ts";
 import { SLOT_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
@@ -141,6 +141,8 @@ export interface ResolveWithCacheCtx {
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
+  /** Target runtime: browser export conditions vs node's. In the fingerprint. */
+  browser: boolean;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
   extraInputs: readonly string[];
   projectMarkers: ProjectMarkers;
@@ -179,7 +181,6 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   // FileHashCache silently drops files outside `rootPath` — pick the
   // narrowest enclosing path: typically the project root, widened to
   // the common ancestor if any input lives outside (e.g. `/tmp` cacheDirs).
-  const { FileHashCache, findCommonRootPath } = await loadFastFsHash();
   const projectRoot = projectMarkers.projectRoot;
   const rootSeed = [cachePath, ...Object.values(entries), ...extraInputs];
   const rootPath = findCommonRootPath(rootSeed, projectRoot || undefined) || dirname(cachePath);
@@ -223,6 +224,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       globalConfigure,
       handleTransitivePackages,
       sourceMaps,
+      browser: ctx.browser,
       readNearestPackageJson,
       watchExtras,
     });

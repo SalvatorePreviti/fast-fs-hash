@@ -48,3 +48,5 @@ test/tmp/
 # Vite
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+.vitest-attachments
+**/__screenshots__

@@ -1,3 +1,4 @@
+import { digestString, toRelativePath } from "fast-fs-hash";
 import type {
   ExtraFingerprint,
   PrecookedBundleConfig,
@@ -5,7 +6,6 @@ import type {
   RolldownConfigure,
   TransitivePackagesOption,
 } from "./define-bundles-types.ts";
-import { loadFastFsHash } from "./lazy-loaders.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /**
@@ -85,6 +85,8 @@ export interface BundleFingerprintInput {
   projectMarkers: ProjectMarkers;
   /** Normalized source-map config; toggling any field invalidates the cache. */
   sourceMaps: ResolvedSourceMaps;
+  /** Target runtime — browser and node builds resolve differently, so must not share a cache entry. */
+  browser: boolean;
 }
 
 /**
@@ -96,7 +98,6 @@ export async function computeBundleFingerprint(
   config: PrecookedBundleConfig,
   input: BundleFingerprintInput
 ): Promise<Uint8Array> {
-  const { digestString, toRelativePath } = await loadFastFsHash();
   // Hoist fields read repeatedly below out of the property-lookup chain.
   const root = input.projectMarkers.projectRoot;
   const entries = config.entries;
@@ -169,6 +170,7 @@ export async function computeBundleFingerprint(
   s += "\0";
   s += sourceMaps.includeSourceMappingURL ? "1" : "0";
   s += sourceMaps.includeSourcesContent ? "1" : "0";
+  s += input.browser ? "b" : "n";
 
   return digestString(s);
 }

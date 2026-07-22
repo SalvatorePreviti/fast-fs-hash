@@ -46,7 +46,10 @@ const defaultSlot = (i: number): string => SLOT_PREFIX + "D" + i.toString(36);
  */
 export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string {
   let out = "";
-  if (sub.exports.length > 0) {
+  // For a wildcard entry the `export *` below already forwards every named
+  // export (raw), so named slots are redundant — and re-exporting them here
+  // is exactly what leaks `__precooked_*` internals into `import * as ns`.
+  if (sub.exports.length > 0 && !sub.wildcards) {
     out = emitExportGroup(out, sub.exports, quotedFile, false);
     out += "\n";
   }
@@ -141,7 +144,10 @@ function emitMergedSource(uniqueEntryPaths: readonly string[], classified: reado
   for (let i = 0, len = uniqueEntryPaths.length; i < len; ++i) {
     const c = classified[i] as ClassifiedEntry;
     const target = JSON.stringify(uniqueEntryPaths[i] as string);
-    if (c.exports.length > 0) {
+    // Wildcard entries forward their named exports via `export *` (below), so
+    // skip the slots here — creating them only re-exports internals that would
+    // then leak through the proxy's `export *` (see generateProxyCode).
+    if (c.exports.length > 0 && !c.wildcards) {
       out = emitExportGroup(out, c.exports, target, true);
       out += "\n";
     }

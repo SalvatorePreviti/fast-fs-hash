@@ -1,7 +1,7 @@
 import { join, resolve as resolvePath } from "node:path";
 import type { ProjectRoot } from "fast-fs-hash";
+import { FileHashCache, findCommonRootPath, hashToHex, toRelativePath, XxHash128Stream } from "fast-fs-hash";
 import { CACHE_VERSION } from "./cache.ts";
-import { loadFastFsHash } from "./lazy-loaders.ts";
 import { safeRealpath } from "./path-utils.ts";
 
 /** Static-list-or-thunk supplier for `extraConfigFiles` / `extraInputFiles`. */
@@ -72,7 +72,6 @@ export async function resolveProjectMarkers(
     return { projectRoot, files, digest: "" };
   }
 
-  const { findCommonRootPath, FileHashCache, XxHash128Stream, hashToHex, toRelativePath } = await loadFastFsHash();
   const cache = new FileHashCache({
     cachePath: join(cacheDir, "__project_markers__.fsh"),
     rootPath: findCommonRootPath(files) || projectRoot,
