@@ -8,7 +8,7 @@
 #
 #   2. Manual workflow_dispatch: full release pipeline
 #      - lint-and-test (Node 22+26), build-native (all platforms),
-#        build-freebsd, test-musl
+#        build-freebsd
 #      - publish job (unified): always runs dry-run; optionally publishes
 #        to npm and/or deploys docs based on checkboxes
 #      - reuse-run-id: skip builds, reuse artifacts from a previous run
@@ -86,7 +86,7 @@ jobs:
   # Every entry builds the .node file and runs the full test suite WITH the
   # native binding loaded — each target now has a native runner (x64/arm64 for
   # Linux glibc & Windows, Apple silicon for macOS). darwin-x64 is cross-built
-  # and tested under Rosetta 2; musl bindings are tested in the test-musl job.
+  # and tested under Rosetta 2; musl bindings are built + tested in Alpine within build-native.
   #
   build-native:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
@@ -124,7 +124,7 @@ jobs:
             os: ubuntu-24.04-arm
             can-test: true
 
-          #  - Linux musl (build in Docker on the matching-arch native runner, test in separate job)
+          #  - Linux musl (build + test in Docker/Alpine on the matching-arch native runner)
           - target: linux-x64-musl
             os: ubuntu-24.04
             use-docker: true
@@ -212,16 +212,21 @@ jobs:
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
-      #  - Docker builds (Linux musl via Alpine) — runs on the matching-arch
-      #    native runner, so the container is the host arch (no QEMU emulation).
-      - name: Build native addon (Docker)
+      #  - Docker build + test (Linux musl via Alpine). A musl .node can't load on
+      #    the glibc host, so it's built AND tested inside Alpine — same as the
+      #    glibc targets test from the build tree. Runs on the matching-arch native
+      #    runner, so the container is the host arch (no QEMU emulation).
+      - name: Build & test native addon (Docker)
         if: ${{ matrix.use-docker }}
         run: |
           docker run --rm \
             -e CI=true -v "$PWD:/workspace" -w /workspace ${{ matrix.docker-image }} sh -c "
             ${{ matrix.docker-setup }} &&
             npm ci &&
-            npm run build:native
+            npm run build:native &&
+            npm run build:ts &&
+            FAST_FS_HASH_NO_NATIVE=fatal npm test -- --reporter=verbose &&
+            FAST_FS_HASH_NO_NATIVE=fatal npm run bench:ci
           "
 
       #  - Print binary sizes (baseline + x64 variants)
@@ -245,53 +250,6 @@ jobs:
           name: binding-${{ matrix.target }}
           path: packages/fast-fs-hash/build/Release/fast_fs_hash*.node
           if-no-files-found: error
-
-  #  - Test musl bindings (run test suite inside Alpine containers)
-  test-musl:
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
-    name: Test ${{ matrix.target }}
-    needs: [build-native]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64-musl
-            os: ubuntu-24.04
-          - target: linux-arm64-musl
-            os: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-
-      - name: Download artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: binding-${{ matrix.target }}
-          path: packages/fast-fs-hash/build/Release
-
-      - name: Test inside Alpine (native via simulated install)
-        run: |
-          docker run --rm \
-            -e CI=true \
-            -e FAST_FS_HASH_NO_NATIVE=fatal \
-            -v "$PWD:/workspace" -w /workspace node:22-alpine sh -c '
-            npm ci &&
-            npm run build:ts &&
-
-            # Simulate native install: create the scoped package directory
-            pkg_dir="node_modules/@fast-fs-hash/fast-fs-hash-node-${{ matrix.target }}"
-            mkdir -p "$pkg_dir"
-            cp "npm/fast-fs-hash-node-${{ matrix.target }}/package.json" "$pkg_dir/package.json"
-            for f in packages/fast-fs-hash/build/Release/fast_fs_hash*.node; do
-              cp "$f" "$pkg_dir/"
-            done
-            echo "Simulated native install:" && ls -lh "$pkg_dir/" &&
-
-            npm test -- --reporter=verbose &&
-            npm run bench:ci
-          '
 
   #  - FreeBSD (build + test inside FreeBSD VMs)
   build-freebsd:
@@ -361,10 +319,9 @@ jobs:
       (inputs.reuse-run-id || (
         needs.lint-and-test.result == 'success' &&
         needs.build-native.result == 'success' &&
-        needs.build-freebsd.result == 'success' &&
-        needs.test-musl.result == 'success'
+        needs.build-freebsd.result == 'success'
       ))
-    needs: [lint-and-test, build-native, build-freebsd, test-musl]
+    needs: [lint-and-test, build-native, build-freebsd]
     runs-on: ubuntu-latest
     permissions:
       contents: write

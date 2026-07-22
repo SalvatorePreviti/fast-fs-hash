@@ -49,4 +49,22 @@ static FSH_FORCE_INLINE void hash_open_file(FfshFile & rf, Hash128 & dest, unsig
   hash_large_file(rf, dest, rbuf, rbs, rbs);
 }
 
+/** Like hash_open_file but the file size is already known (e.g. from a preceding
+ *  fstat). Reading exactly `size` when it fits the buffer avoids the extra
+ *  EOF-confirming read() that a to-`rbs` read of a smaller file would issue. */
+static FSH_FORCE_INLINE void hash_open_file_sized(
+  FfshFile & rf, Hash128 & dest, unsigned char * rbuf, size_t rbs, uint64_t size
+) noexcept {
+  if (size <= rbs) {
+    const int64_t n = rf.read_at_most(rbuf, static_cast<size_t>(size));
+    if (n < 0) [[unlikely]] {
+      dest.set_zero();
+      return;
+    }
+    dest.from_xxh128(XXH3_128bits(rbuf, static_cast<size_t>(n)));
+    return;
+  }
+  hash_open_file(rf, dest, rbuf, rbs);
+}
+
 #endif

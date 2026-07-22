@@ -12,9 +12,11 @@ import type { BenchOptions } from "vitest";
  *  timings are recorded separately by `update-benchmarks.js`. */
 const CI_SPEED_RUN = process.env.FAST_FS_HASH_BENCH_SMOKE === "1";
 
-/** CI override: a 20 ms timed run (no separate warmup budget) — long enough to
- *  exercise each bench, short enough to keep the suite fast. `throws` makes a
- *  failing bench a hard error so CI actually gates on it. */
+/** CI override: a short timed run — long enough to exercise each bench, short
+ *  enough to keep the suite fast. `iterations: 1` is the sample floor: tinybench
+ *  stops only once BOTH time and iterations are met, so without it the default
+ *  (10) would force ≥10 samples and make slow benches run ~10× longer. `throws`
+ *  makes a failing bench a hard error so CI actually gates on it. */
 const CI_SPEED_RUN_OPTS: BenchOptions = {
   warmupTime: 0,
   warmupIterations: 1,

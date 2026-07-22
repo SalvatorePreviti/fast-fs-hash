@@ -109,56 +109,78 @@ struct PathIndex : NonCopyable {
     }
 
     const uint8_t * const end = buf + len;
+    size_t maxLen = 0;
 
-    // Determine allocation size: bounded -> maxCount, unbounded -> count nulls.
-    size_t n;
     if (maxCount != SIZE_MAX) {
-      n = maxCount;
-    } else {
-      n = 0;
-      for (const uint8_t * p = buf; p < end;) {
-        p = static_cast<const uint8_t *>(memchr(p, 0, static_cast<size_t>(end - p)));
-        if (!p) {
-          break;
-        }
-        ++n;
-        ++p;
-      }
-      if (n == 0) {
+      // Bounded: exact upfront allocation (n + 1 slots: n pointers + sentinel),
+      // single memchr fill pass tracking the longest segment.
+      this->segments = static_cast<const char **>(malloc((maxCount + 1) * sizeof(const char *)));
+      if (!this->segments) [[unlikely]] {
+        this->oom_ = true;
         return;
       }
-    }
-
-    // Allocate n + 1 slots (n pointers + nullptr sentinel for prefetch).
-    this->segments = static_cast<const char **>(malloc((n + 1) * sizeof(const char *)));
-    if (!this->segments) [[unlikely]] {
-      this->oom_ = true;
-      return;
-    }
-
-    // Single fill pass — also track the longest segment.
-    const char ** dst = this->segments;
-    const char ** const dstEnd = this->segments + n;
-    size_t maxLen = 0;
-    for (const uint8_t * p = buf; p < end && dst < dstEnd;) {
-      const uint8_t * nul = static_cast<const uint8_t *>(memchr(p, 0, static_cast<size_t>(end - p)));
-      if (!nul) {
-        break;
-      }
-      *dst++ = reinterpret_cast<const char *>(p);
-      const size_t segLen = static_cast<size_t>(nul - p);
-      if (segLen > maxLen) {
-        maxLen = segLen;
-      }
-      // Validate path safety during the same pass (compile-time branch).
-      if constexpr (ValidatePaths) {
-        if (!this->has_unsafe_ && is_unsafe_relative_path(p, segLen)) {
-          this->has_unsafe_ = true;
+      const char ** dst = this->segments;
+      const char ** const dstEnd = this->segments + maxCount;
+      for (const uint8_t * p = buf; p < end && dst < dstEnd;) {
+        const uint8_t * nul = static_cast<const uint8_t *>(memchr(p, 0, static_cast<size_t>(end - p)));
+        if (!nul) {
+          break;
         }
+        *dst++ = reinterpret_cast<const char *>(p);
+        const size_t segLen = static_cast<size_t>(nul - p);
+        if (segLen > maxLen) {
+          maxLen = segLen;
+        }
+        if constexpr (ValidatePaths) {
+          if (!this->has_unsafe_ && is_unsafe_relative_path(p, segLen)) {
+            this->has_unsafe_ = true;
+          }
+        }
+        p = nul + 1;
       }
-      p = nul + 1;
+      this->count = static_cast<size_t>(dst - this->segments);
+    } else {
+      // Unbounded: single pass into a geometrically-growing array — avoids the
+      // separate memchr counting pass that walked the whole buffer a second time.
+      const char ** segs = nullptr;
+      size_t cap = 0;
+      size_t cnt = 0;
+      for (const uint8_t * p = buf; p < end;) {
+        const uint8_t * nul = static_cast<const uint8_t *>(memchr(p, 0, static_cast<size_t>(end - p)));
+        if (!nul) {
+          break;
+        }
+        if (cnt == cap) {
+          const size_t newCap = cap ? cap * 2 : 16;
+          auto * grown = static_cast<const char **>(realloc(segs, (newCap + 1) * sizeof(const char *)));
+          if (!grown) [[unlikely]] {
+            free(segs);
+            this->oom_ = true;
+            return;
+          }
+          segs = grown;
+          cap = newCap;
+        }
+        segs[cnt++] = reinterpret_cast<const char *>(p);
+        const size_t segLen = static_cast<size_t>(nul - p);
+        if (segLen > maxLen) {
+          maxLen = segLen;
+        }
+        if constexpr (ValidatePaths) {
+          if (!this->has_unsafe_ && is_unsafe_relative_path(p, segLen)) {
+            this->has_unsafe_ = true;
+          }
+        }
+        p = nul + 1;
+      }
+      if (cnt == 0) {
+        free(segs);
+        return;
+      }
+      this->segments = segs;
+      this->count = cnt;
     }
-    this->count = static_cast<size_t>(dst - this->segments);
+
     this->max_seg_len = maxLen;
     this->segments[this->count] = nullptr;  // sentinel
   }

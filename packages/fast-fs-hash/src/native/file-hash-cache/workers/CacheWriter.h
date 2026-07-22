@@ -83,6 +83,16 @@ namespace fast_fs_hash {
       uint8_t * buf = this->dataBuf_;
       size_t len = this->dataLen_;
 
+      // dataBuf is caller-owned; validate its header against the real length before
+      // any fileCount/paths-driven indexing. The JS wrapper always passes a
+      // well-formed buffer, but a truncated/replaced one would otherwise read OOB.
+      // (SIZE check is first so validateLimits()/totalSize() never deref past the end.)
+      const CacheHeader * dhdr = headerOf(this->dataBuf_);
+      if (len < CacheHeader::SIZE || !dhdr->validateLimits() || len < dhdr->totalSize()) [[unlikely]] {
+        this->signalAndClose_();
+        return;
+      }
+
       if (this->encodedPaths_ && this->encodedLen_ > 0) {
         const uint32_t newFc = this->fileCount_;
         const CacheHeader * prevHdr = headerOf(this->dataBuf_);
@@ -258,13 +268,20 @@ namespace fast_fs_hash {
       const uint32_t uncCount = hdr->uncompressedPayloadItemCount;
       const uint32_t uncLen = hdr->uncompressedPayloadsLen;
 
-      // Count entries that still need stat/hash
+      // Count entries that still need stat/hash. workNeeded only sizes the pool,
+      // and compute_threads saturates at MAX_CACHE_IO_THREADS once work reaches
+      // MAX_CACHE_IO_THREADS * kMinPerThread — so stop counting there (a full
+      // sweep is only needed to distinguish "0 work" for the clean-rewrite path).
+      constexpr int kMinPerThread = 4;
       size_t workNeeded = 0;
       if (fc > 0) {
         const CacheEntry * ents = entriesOf(dbuf, uncCount, uncLen);
+        const size_t saturate = static_cast<size_t>(MAX_CACHE_IO_THREADS) * kMinPerThread;
         for (uint32_t i = 0; i < fc; ++i) {
           if ((ents[i].ino & INO_STATE_MASK) != CACHE_S_DONE) {
-            ++workNeeded;
+            if (++workNeeded >= saturate) {
+              break;
+            }
           }
         }
       }
@@ -288,7 +305,7 @@ namespace fast_fs_hash {
       this->runPackedPathsSize_ = hdr->pathsLen;
       this->dataBuf_ = dbuf;
 
-      int threadCount = ThreadPool::compute_threads(0, workNeeded, MAX_CACHE_IO_THREADS, 4);
+      int threadCount = ThreadPool::compute_threads(0, workNeeded, MAX_CACHE_IO_THREADS, kMinPerThread);
       this->workBatch_ = computeBatchSize(threadCount, fc);
       this->nextIndex_.store(0, std::memory_order_relaxed);
 

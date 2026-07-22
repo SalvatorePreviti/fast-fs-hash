@@ -30,6 +30,15 @@ namespace fast_fs_hash {
     uv_async_init(loop, handle, drain_cb_);
     uv_unref(reinterpret_cast<uv_handle_t *>(handle));
 
+    // Stable async resource reused by every drain_cb_ callback scope.
+    d->env_ = env;
+    napi_value resource;
+    napi_create_object(env, &resource);
+    napi_value resourceName;
+    napi_create_string_utf8(env, "fast_fs_hash", NAPI_AUTO_LENGTH, &resourceName);
+    napi_async_init(env, resource, resourceName, &d->async_context_);
+    napi_create_reference(env, resource, 1, &d->async_resource_ref_);
+
     napi_set_instance_data(env, d, nullptr, nullptr);
     napi_add_async_cleanup_hook(env, async_cleanup_hook_, d, nullptr);
   }
@@ -45,19 +54,47 @@ namespace fast_fs_hash {
     }
 
     AddonWorker * head = d->head.exchange(nullptr, std::memory_order_acquire);
+    if (!head) [[unlikely]] {
+      return;
+    }
+
+    // All workers on this list share one napi_env (instance data is per-env).
+    Napi::Env env(head->env);
+    Napi::HandleScope scope(env);
+
+    // Without an open callback scope, resolving a Deferred from a raw uv callback
+    // doesn't drain V8 microtasks, so awaits hang until unrelated loop activity
+    // flushes them (reliable on Node 26+). See napi_open_callback_scope.
+    napi_value asyncResource;
+    napi_get_reference_value(env, d->async_resource_ref_, &asyncResource);
+    napi_callback_scope callbackScope;
+    napi_open_callback_scope(env, asyncResource, d->async_context_, &callbackScope);
+
     while (head) {
       auto * next = static_cast<AddonWorker *>(head->next_);
-      Napi::Env env(head->env);
-      Napi::HandleScope scope(env);
-      if (head->error_) {
-        head->OnError(Napi::Error::New(env, head->error_));
-      } else {
-        head->OnOK();
+      {
+        // Per-worker scope: a batch can settle thousands of promises — one shared
+        // scope would keep every result's handles alive until the batch finished.
+        Napi::HandleScope workerScope(env);
+        if (head->error_) {
+          head->OnError(Napi::Error::New(env, head->error_));
+        } else {
+          head->OnOK();
+        }
+        // A pending exception (e.g. OOM in OnOK) silently no-ops every later
+        // Resolve/Reject, hanging those promises. Surface it as uncaughtException
+        // (which also clears it) so the rest of the batch still settles.
+        if (env.IsExceptionPending()) [[unlikely]] {
+          Napi::Error pendingError = env.GetAndClearPendingException();
+          napi_fatal_exception(env, pendingError.Value());
+        }
       }
       d->unref_pending();
       delete head;
       head = next;
     }
+
+    napi_close_callback_scope(env, callbackScope);
   }
 
   inline void AddonData::async_cleanup_hook_(napi_async_cleanup_hook_handle hook, void * data) {
@@ -80,6 +117,14 @@ namespace fast_fs_hash {
     // Close any locked files still held by this env (e.g., abandoned FileHashCache instances).
     // FfshFile destructors release locks and close fds.
     d->heldFiles.clear();
+
+    // Release the drain callback-scope resource while the env is still valid.
+    if (d->async_context_) {
+      napi_async_destroy(d->env_, d->async_context_);
+    }
+    if (d->async_resource_ref_) {
+      napi_delete_reference(d->env_, d->async_resource_ref_);
+    }
 
     d->cleanup_hook_ = hook;
     uv_close(reinterpret_cast<uv_handle_t *>(d->async), on_async_close_);

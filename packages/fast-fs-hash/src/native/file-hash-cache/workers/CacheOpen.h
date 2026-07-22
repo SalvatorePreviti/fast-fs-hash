@@ -213,6 +213,14 @@ namespace fast_fs_hash {
     /** Entry indices NOT covered by dirJobs_ — walked by the per-entry path.
      *  When dirJobs_ is empty this is just [0..fileCount_) for compat. */
     std::vector<uint32_t> entryQueueIdx_;
+    /** Dirty entry indices collected during classification (macOS large-dirty,
+     *  !directQueue). Lets buildWorkUnits_ bucket just these instead of
+     *  re-scanning all fileCount_ entries. Empty when there is no dirty hint. */
+    std::vector<uint32_t> dirtyIdx_;
+    /** True once classification has populated dirtyIdx_ — buildWorkUnits_ then
+     *  iterates it rather than all fileCount_ entries. Distinguishes the
+     *  classified path from the all-HAS_OLD full scan (where dirtyIdx_ is empty). */
+    bool usedDirtyIdx_ = false;
 
     // Each on its own cache line: the Phase-2 stat loop hammers nextIndex_ with
     // fetch_add while reading matchResult_ every batch; sharing a line makes the
@@ -220,6 +228,19 @@ namespace fast_fs_hash {
     alignas(64) mutable std::atomic<size_t> nextDirJob_{0};
     alignas(64) mutable std::atomic<size_t> nextIndex_{0};
     alignas(64) mutable std::atomic<MatchResult> matchResult_{MatchResult::OK};
+
+    /** Raise matchResult_ to `level`, never lowering it — fork workers race and a
+     *  CHANGED must not be masked by a peer's later STAT_DIRTY. Returns true only
+     *  for the call that raised it from below, so expand() fires exactly once. */
+    FSH_FORCE_INLINE bool escalateMatch_(MatchResult level) const noexcept {
+      MatchResult cur = this->matchResult_.load(std::memory_order_relaxed);
+      while (cur < level) {
+        if (this->matchResult_.compare_exchange_weak(cur, level, std::memory_order_relaxed)) {
+          return true;
+        }
+      }
+      return false;
+    }
 
     struct Job : ForkJob<Job, MAX_CACHE_IO_THREADS> {
       CacheOpen * owner;
@@ -394,6 +415,9 @@ namespace fast_fs_hash {
 #endif
         if (directQueue) {
           this->entryQueueIdx_.reserve(this->dirtyCount_);
+        } else {
+          this->dirtyIdx_.reserve(this->dirtyCount_);
+          this->usedDirtyIdx_ = true;
         }
 
         const uint32_t * pathEnds = pathEndsOf(buf, fc, compCount, uncCount, uncLen);
@@ -406,8 +430,10 @@ namespace fast_fs_hash {
           prevEnd = pEnd;
           const bool isDirty = std::binary_search(dirtyList.begin(), dirtyList.end(), path);
           entries[i].ino |= isDirty ? CACHE_S_HAS_OLD : CACHE_S_DONE;
-          if (isDirty && directQueue) {
-            this->entryQueueIdx_.push_back(i);
+          // Record dirty indices so buildWorkUnits_ (!directQueue) buckets just
+          // these; directQueue instead uses entryQueueIdx_ as its final queue.
+          if (isDirty) {
+            (directQueue ? this->entryQueueIdx_ : this->dirtyIdx_).push_back(i);
           }
         }
       } else {
@@ -649,7 +675,8 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE static bool statMatchHashFile_(
       PathResolver & resolver, CacheEntry & entry, const Hash128 & oldContentHash, unsigned char * readBuf
     ) {
-      resolver.hash_file(entry.contentHash, readBuf, READ_BUFFER_SIZE);
+      // entry.size is the fresh stat size (== oldSize here), so read exactly it.
+      resolver.hash_file(entry.contentHash, readBuf, READ_BUFFER_SIZE, entry.size);
       return entry.contentHash == oldContentHash;
     }
 
@@ -716,12 +743,12 @@ namespace fast_fs_hash {
         return;
       }
 
-      // With a dirty hint, cluster only entries that still need a stat
-      // (HAS_OLD); the clean (DONE) majority is skipped so a directory is
-      // promoted to a bulk job only when its DIRTY count crosses the threshold.
-      // A sparse dirty set in a big dir then stays on cheap per-file fstatat
-      // instead of a whole-directory getattrlistbulk enumeration.
-      const bool filterDirty = this->hasDirtyHint_;
+      // With a dirty hint, cluster only entries that still need a stat (the
+      // dirty/HAS_OLD set); the clean majority is never enumerated, so a
+      // directory is promoted to a bulk job only when its DIRTY count crosses
+      // the threshold. A sparse dirty set in a big dir then stays on cheap
+      // per-file fstatat instead of a whole-directory getattrlistbulk scan.
+      const bool useDirtyIdx = this->usedDirtyIdx_;
 
       // Per-prefix bucket. unordered_map wins over sort-then-scan here in
       // the typical case: many files share few parent dirs, so hashmap is
@@ -735,17 +762,7 @@ namespace fast_fs_hash {
       std::unordered_map<std::string_view, Bucket> buckets;
       buckets.reserve(fc / 4);
 
-      uint32_t prevEnd = 0;
-      for (uint32_t i = 0; i < fc; ++i) {
-        const uint32_t end = this->runPathEnds_[i];
-        const uint8_t * pathStart = this->runPackedPaths_ + prevEnd;
-        const size_t pathLen = static_cast<size_t>(end - prevEnd);
-        prevEnd = end;
-
-        if (filterDirty && (this->runEntries_[i].ino & INO_STATE_MASK) != CACHE_S_HAS_OLD) {
-          continue;  // clean entry (dirty hint) — no stat needed, don't cluster it
-        }
-
+      auto bucketEntry = [&](uint32_t i, const uint8_t * pathStart, size_t pathLen) {
         const size_t slashPos = lastSlash_(pathStart, pathLen);
         const size_t prefixLen = (slashPos == pathLen) ? 0 : slashPos;
         const size_t baseStart = (slashPos == pathLen) ? 0 : slashPos + 1;
@@ -761,6 +778,28 @@ namespace fast_fs_hash {
           std::string_view(reinterpret_cast<const char *>(pathStart + baseStart), baseLen),
           i,
         });
+      };
+
+      const uint32_t * const pathEnds = this->runPathEnds_;
+      const uint8_t * const packedPaths = this->runPackedPaths_;
+      if (useDirtyIdx) {
+        // Classification already collected the dirty (HAS_OLD) entries; bucket
+        // just those — O(dirty) — deriving each path's bounds by random access
+        // into pathEnds instead of re-walking and skip-testing all fc.
+        for (const uint32_t i : this->dirtyIdx_) {
+          const uint32_t start = i == 0 ? 0 : pathEnds[i - 1];
+          const uint32_t end = pathEnds[i];
+          bucketEntry(i, packedPaths + start, static_cast<size_t>(end - start));
+        }
+      } else {
+        uint32_t prevEnd = 0;
+        for (uint32_t i = 0; i < fc; ++i) {
+          const uint32_t end = pathEnds[i];
+          const uint8_t * pathStart = packedPaths + prevEnd;
+          const size_t pathLen = static_cast<size_t>(end - prevEnd);
+          prevEnd = end;
+          bucketEntry(i, pathStart, pathLen);
+        }
       }
 
       const size_t rootLen = this->rootPathLen_;
@@ -836,7 +875,7 @@ namespace fast_fs_hash {
       if (!statOk) [[unlikely]] {
         entry.contentHash.set_zero();
         entry.ino |= CACHE_S_STAT_DONE;
-        this->matchResult_.store(MatchResult::CHANGED, std::memory_order_relaxed);
+        this->escalateMatch_(MatchResult::CHANGED);
         return ReconcileAction::ABORT_BATCH;
       }
 
@@ -846,14 +885,13 @@ namespace fast_fs_hash {
         return ReconcileAction::CONTINUE;
       }
 
-      if (this->matchResult_.load(std::memory_order_relaxed) < MatchResult::STAT_DIRTY) {
-        this->matchResult_.store(MatchResult::STAT_DIRTY, std::memory_order_relaxed);
+      if (this->escalateMatch_(MatchResult::STAT_DIRTY)) {
         this->addon->pool.expand(this->job_, 1);
       }
 
       if (entry.size != oldSize) {
         entry.ino |= CACHE_S_STAT_DONE;
-        this->matchResult_.store(MatchResult::CHANGED, std::memory_order_relaxed);
+        this->escalateMatch_(MatchResult::CHANGED);
         return ReconcileAction::ABORT_BATCH;
       }
 
@@ -864,7 +902,7 @@ namespace fast_fs_hash {
         if (entry.contentHash == oldContentHash) {
           return ReconcileAction::CONTINUE;
         }
-        this->matchResult_.store(MatchResult::CHANGED, std::memory_order_relaxed);
+        this->escalateMatch_(MatchResult::CHANGED);
         return ReconcileAction::ABORT_BATCH;
       }
       if (statMatchHashFile_(resolver, entry, oldContentHash, readBuf)) {
@@ -872,7 +910,7 @@ namespace fast_fs_hash {
         return ReconcileAction::CONTINUE;
       }
       entry.ino |= CACHE_S_DONE;
-      this->matchResult_.store(MatchResult::CHANGED, std::memory_order_relaxed);
+      this->escalateMatch_(MatchResult::CHANGED);
       return ReconcileAction::ABORT_BATCH;
     }
 

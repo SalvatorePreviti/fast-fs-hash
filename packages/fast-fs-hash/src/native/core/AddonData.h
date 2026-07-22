@@ -23,6 +23,13 @@ namespace fast_fs_hash {
     std::atomic<AddonWorker *> head{nullptr};
     std::atomic<int> pending{0};
     napi_async_cleanup_hook_handle cleanup_hook_ = nullptr;
+
+    /** JS env — JS/loop-thread-only, so no synchronization is needed on it. */
+    napi_env env_ = nullptr;
+    /** Async resource for drain_cb_'s callback scope. Held once (not re-created
+     *  per drain) to avoid async_hooks churn; resource_ref_ pins its object. */
+    napi_async_context async_context_ = nullptr;
+    napi_ref async_resource_ref_ = nullptr;
     /** Set true at the start of async_cleanup_hook_. Guards drain_cb_ against
      *  calling napi functions (Resolve/Reject) after the env starts tearing
      *  down. uv_async_send may queue a drain callback that fires during loop

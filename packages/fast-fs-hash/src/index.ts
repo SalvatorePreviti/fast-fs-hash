@@ -196,7 +196,9 @@ export const lz4CompressBlockTo: (
 
 /**
  * Compress on a pool thread (asynchronous, non-blocking).
- * @param input Data to compress.
+ * @param input Data to compress. Read on a pool thread — do not detach or resize
+ *   its backing ArrayBuffer until the returned promise settles, or the read may
+ *   see freed/truncated memory.
  * @param offset Start offset in bytes. Default 0.
  * @param length Number of bytes to compress. Default rest of buffer.
  */
@@ -237,7 +239,9 @@ export const lz4DecompressBlockTo: (
 
 /**
  * Decompress on a pool thread (asynchronous, non-blocking). `uncompressedSize` must match exactly.
- * @param input Compressed data.
+ * @param input Compressed data. Read on a pool thread — do not detach or resize
+ *   its backing ArrayBuffer until the returned promise settles, or the read may
+ *   see freed/truncated memory.
  * @param uncompressedSize Expected decompressed size in bytes.
  * @param offset Start offset in `input`. Default 0.
  * @param length Number of compressed bytes. Default rest of buffer.
@@ -382,7 +386,8 @@ export const lz4ReadAndCompress: (path: string) => Promise<{ data: Buffer; uncom
 /**
  * Decompress LZ4 data and write to a file asynchronously on a pool thread.
  * Creates parent directories if needed. The inverse of {@link lz4ReadAndCompress}.
- * @param compressedData LZ4-compressed data.
+ * @param compressedData LZ4-compressed data. Read on a pool thread — do not detach
+ *   or resize its backing ArrayBuffer until the returned promise settles.
  * @param uncompressedSize Original uncompressed size (from lz4ReadAndCompress).
  * @param path Output file path.
  */
