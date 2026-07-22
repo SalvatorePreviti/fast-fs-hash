@@ -50,12 +50,19 @@ export interface ContextDigestInput {
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /** Already hashed at handle scope. */
   projectMarkers: ProjectMarkers;
+  /**
+   * rolldown's `VERSION`. Bundle bytes depend on it (minify/codegen), and a
+   * lockfile marker can't catch upgrades on Bun / lockfile-less projects.
+   */
+  rolldownVersion: string;
 }
 
 /** Build the handle-level fingerprint prefix. Computed once per handle. */
 export function computeContextDigest(input: ContextDigestInput): string {
   const { globalConfigure, globalExtraFingerprint, handleTransitivePackages, projectMarkers } = input;
   let s = process.env.NODE_ENV ?? "";
+  s += "\0";
+  s += input.rolldownVersion;
   s += "\0";
   if (globalConfigure) {
     s += globalConfigure.toString();
@@ -90,9 +97,7 @@ export async function computeBundleFingerprint(
   input: BundleFingerprintInput
 ): Promise<Uint8Array> {
   const { digestString, toRelativePath } = await loadFastFsHash();
-  // Hoist every field this function reads — saves redundant getter
-  // dispatch through the V8 hidden-class chain and lets local vars sit
-  // in registers across the long string-concat run.
+  // Hoist fields read repeatedly below out of the property-lookup chain.
   const root = input.projectMarkers.projectRoot;
   const entries = config.entries;
   const extras = input.extraInputs;

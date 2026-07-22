@@ -16,7 +16,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
-export const CACHE_VERSION = 1;
+export const CACHE_VERSION = 2;
 
 /** Bytes of fingerprint embedded in the artifact filename suffix. */
 const FP_BYTES_IN_FILENAME = 5;
@@ -132,10 +132,8 @@ export interface ResolveWithCacheCtx {
 }
 
 /**
- * Try to satisfy a bundle from disk; fall back to building. Hit
- * conditions are validated by FileHashCache.open: version matches,
- * fingerprint matches, every tracked input still hashes to its
- * recorded value.
+ * Try to satisfy a bundle from disk; fall back to building. FileHashCache.open
+ * decides a hit (version + fingerprint + every tracked input unchanged).
  */
 export async function resolveWithCache(config: PrecookedBundleConfig, ctx: ResolveWithCacheCtx): Promise<BuiltBundle> {
   // Hoist ctx + config fields the body reads multiple times — keeps the
@@ -209,17 +207,12 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       watchExtras,
     });
 
-    // Only write the .fsh manifest when caching is enabled — `cache: false`
-    // disables the hit-check on read, so writing a fingerprint nobody will
-    // read is pure I/O waste. The .mjs / .mjs.map artifacts are written
-    // unconditionally by `buildBundle` (workers `import()` them directly).
+    // Write the .fsh manifest only when caching is enabled — `cache: false`
+    // skips the read-side hit-check, so the fingerprint would never be read.
     if (!skipCacheCheck && session.status !== "lockFailed") {
       try {
-        // Track bundle artifacts (so a hit re-verifies the .mjs / .map
-        // haven't been deleted or modified externally) plus the full
-        // watch set already accumulated in `built.inputFiles`. Only
-        // track the .map when sourcemaps were emitted — otherwise the
-        // file doesn't exist and every subsequent open would miss.
+        // Track bundle artifacts (re-verify .mjs/.map weren't deleted/edited) plus
+        // the watch set; skip .map when not emitted or every open would miss.
         const inFiles = built.inputFiles;
         const artifactCount = emitSourceMap ? 2 : 1;
         const all = new Array<string>(artifactCount + inFiles.size);

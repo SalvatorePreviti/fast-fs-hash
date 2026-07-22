@@ -28,12 +28,7 @@ const DEFAULT_REBUILD_DEBOUNCE_MS = 30;
 /** Keep the watcher alive briefly so vite config reloads don't churn it. */
 const DEFAULT_WATCHER_LINGER_MS = 200;
 
-/**
- * Extract just the `mode` from a {@link SourceMapsOption}, or `undefined`
- * if the option doesn't specify one (object form with `mode` omitted).
- * Allocation-free — used by the plugin construction path that only
- * needs `mode`, and by {@link resolveSourceMaps} internally.
- */
+/** Extract just `mode` from a {@link SourceMapsOption}; `undefined` when the object form omits it. Allocation-free. */
 function extractSourceMapsMode(opt: SourceMapsOption | undefined): ResolvedSourceMaps["mode"] | undefined {
   if (opt === undefined) {
     return undefined;
@@ -62,10 +57,8 @@ export function resolveSourceMapsMode(
 }
 
 /**
- * Normalize the user-facing {@link SourceMapsOption} union into the
- * three independent knobs the build path actually consumes. Per-bundle
- * overrides win over handle-level; handle-level wins over the default
- * `"internal"` mode with both `include*` toggles off.
+ * Normalize {@link SourceMapsOption} into the three knobs the build path
+ * consumes. Precedence: per-bundle > handle-level > default `"internal"`.
  */
 export function resolveSourceMaps(
   perBundle: SourceMapsOption | undefined,
@@ -98,8 +91,7 @@ function applySourceMaps(out: ResolvedSourceMaps, opt: SourceMapsOption | undefi
 
 /**
  * Default `watch` to true only if some entry lives outside `node_modules`
- * (vendor packages don't change mid-session). Raw-path check first;
- * realpath only when needed.
+ * (vendor packages don't change mid-session).
  */
 function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
   if (cfg.watch !== undefined) {
@@ -149,15 +141,21 @@ export function definePrecookedBundles(
     current: Promise<BuiltBundle>;
     /** The most recently resolved build, if any. */
     latest: BuiltBundle | undefined;
-    /** Subscribers awaiting rebuild notifications. */
-    listeners: Set<PrecookedBundleListener>;
     /** Active @parcel/watcher subscriptions (one per watched root directory). */
     subscriptions: ParcelWatcherNs.AsyncSubscription[];
+    /** Reservation guard: a watch setup is in-flight or its subs are live. */
+    watching: boolean;
     /** Scheduled debounced rebuild, if pending. */
     rebuildTimer: NodeJS.Timeout | undefined;
     /** Linger timer scheduled when listener count drops to zero. */
     lingerTimer: NodeJS.Timeout | undefined;
   }
+
+  // Listeners live here, keyed by name, NOT on BundleState — a state is
+  // freely deleted on invalidate / first-build failure, but subscribers
+  // (the plugin's watch wiring) outlive it and must re-arm the next build.
+  const listenersByName = new Map<string, Set<PrecookedBundleListener>>();
+  const listenerCount = (name: string): number => listenersByName.get(name)?.size ?? 0;
 
   const rebuildDebounceMs = options.watchDebounceMs ?? DEFAULT_REBUILD_DEBOUNCE_MS;
   const watcherLingerMs = options.watchLingerMs ?? DEFAULT_WATCHER_LINGER_MS;
@@ -181,12 +179,9 @@ export function definePrecookedBundles(
       declaredKeys.push(keys[j] as string);
     }
   }
-  // Single native project-root walk — `findProjectRootSync` is the fast
-  // C++ probe, and its result seeds both `projectRoot` and marker
-  // discovery so nothing walks twice. An explicit `projectRoot` wins over
-  // the walked gitRoot, keeping the cacheDir root and the fingerprint's
-  // relative-path base from diverging. cwd is the wrong default for
-  // monorepos or IDE-launched runs, hence the walk.
+  // Single native root walk seeds both projectRoot and marker discovery.
+  // Explicit projectRoot wins so cacheDir root and fingerprint base can't
+  // diverge; cwd is wrong for monorepos / IDE-launched runs.
   const explicitRoot = options.projectRoot !== undefined ? resolvePath(options.projectRoot) : undefined;
   const rootWalkStart = explicitRoot ?? process.cwd();
   const rootInfo = findProjectRootSync(rootWalkStart);
@@ -201,14 +196,16 @@ export function definePrecookedBundles(
     resolveProjectMarkers(projectRoot, rootInfo, cacheDir, options.extraConfigFiles)
   );
 
-  const getContextDigest = memoizePromise(async () =>
-    computeContextDigest({
+  const getContextDigest = memoizePromise(async () => {
+    const [rolldownNs, projectMarkers] = await Promise.all([loadRolldown(), getProjectMarkers()]);
+    return computeContextDigest({
       globalConfigure: options.rolldown,
       globalExtraFingerprint: options.extraFingerprint,
       handleTransitivePackages: options.transitivePackages,
-      projectMarkers: await getProjectMarkers(),
-    })
-  );
+      projectMarkers,
+      rolldownVersion: (rolldownNs as { VERSION?: string }).VERSION ?? "",
+    });
+  });
 
   const getExtraInputFiles = memoizePromiseByKey<readonly string[]>((name) =>
     resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot)
@@ -245,10 +242,7 @@ export function definePrecookedBundles(
     return result.error ? undefined : result.path;
   };
 
-  // Hoist handle-level options into locals — `buildOnce` reads these
-  // per-build, and `resolveWithCache`/`buildBundle` ultimately use them
-  // as static handle defaults. One read at handle construction beats N
-  // reads through the options object across N builds.
+  // Hoist handle-level options read on every build into locals.
   const onBuiltCb = options.onBundleBuilt;
   const onErrorCb = options.onBundleError;
   const globalRolldown = options.rolldown;
@@ -312,11 +306,7 @@ export function definePrecookedBundles(
     }
   };
 
-  /**
-   * Look up a bundle config by name; throw with a useful message if
-   * unknown. Centralizes the "did the user typo a bundle name?" check
-   * so every site that takes a name argument throws the same shape.
-   */
+  /** Look up a bundle config by name; throw one consistent "unknown bundle" error so every name-taking site fails the same way. */
   const requireBundle = (name: string): PrecookedBundleConfig => {
     const cfg = byName.get(name);
     if (!cfg) {
@@ -336,8 +326,8 @@ export function definePrecookedBundles(
       cfg,
       current: initial,
       latest: undefined,
-      listeners: new Set(),
       subscriptions: [],
+      watching: false,
       rebuildTimer: undefined,
       lingerTimer: undefined,
     };
@@ -346,6 +336,11 @@ export function definePrecookedBundles(
       .then((built) => {
         if (states.get(name) === st) {
           st.latest = built;
+          // First build done — arm the watcher if anyone subscribed while
+          // it was still building (or before it started).
+          if (listenerCount(name) > 0) {
+            void startWatching(name);
+          }
         }
       })
       .catch(() => {
@@ -371,17 +366,27 @@ export function definePrecookedBundles(
     return root ? [root] : [];
   };
 
-  const startWatching = async (st: BundleState, name: string): Promise<void> => {
-    if (resolveWatchSetting(st.cfg) === false || disposed || st.subscriptions.length > 0) {
+  /** True once the state was deleted, disposed, or lost all listeners. */
+  const watchAborted = (st: BundleState, name: string): boolean =>
+    disposed || states.get(name) !== st || listenerCount(name) === 0;
+
+  const startWatching = async (name: string): Promise<void> => {
+    const st = states.get(name);
+    // `watching` reserved synchronously so two concurrent starts (e.g. the
+    // ensureState arm racing a fresh _subscribe) can't double-subscribe.
+    if (!st || st.watching || resolveWatchSetting(st.cfg) === false || watchAborted(st, name)) {
       return;
     }
+    st.watching = true;
     let built: BuiltBundle;
     try {
       built = await st.current;
     } catch {
-      return; // build failed; nothing to watch yet
+      st.watching = false; // build failed; nothing to watch yet
+      return;
     }
-    if (disposed || st.subscriptions.length > 0 || st.listeners.size === 0) {
+    if (watchAborted(st, name)) {
+      st.watching = false;
       return;
     }
 
@@ -391,10 +396,8 @@ export function definePrecookedBundles(
       if (err || disposed) {
         return;
       }
-      // Read the LATEST inputFiles each time — closure-capturing the
-      // first build's set would miss files added by later rebuilds. Fall
-      // back to the original build's set during the brief window before
-      // the .then below writes `st.latest`.
+      // Read the LATEST inputFiles each time — the first build's set would miss
+      // files added by later rebuilds; fall back to it until st.latest is set.
       const inputFiles = st.latest?.inputFiles ?? built.inputFiles;
       let touched = false;
       for (const ev of events) {
@@ -422,18 +425,21 @@ export function definePrecookedBundles(
               return;
             }
             st.latest = nextBuilt;
-            for (const cb of st.listeners) {
-              try {
-                cb(nextBuilt);
-              } catch {
-                /* listener errors must not break the watcher */
+            const listeners = listenersByName.get(name);
+            if (listeners) {
+              for (const cb of listeners) {
+                try {
+                  cb(nextBuilt);
+                } catch {
+                  /* listener errors must not break the watcher */
+                }
               }
             }
             // Re-subscribe if the watch root set shifted (parcel/watcher
             // can't add files to an existing subscription).
             const nextRoots = await watchRootsFor(nextBuilt.inputFiles);
             if (nextRoots.length !== roots.length || nextRoots[0] !== roots[0]) {
-              void resubscribe(st, name);
+              void resubscribe(name);
             }
           })
           .catch(() => {
@@ -444,21 +450,25 @@ export function definePrecookedBundles(
 
     try {
       const watcher = await loadParcelWatcher();
-      if (disposed || st.subscriptions.length > 0 || st.listeners.size === 0) {
+      if (watchAborted(st, name)) {
+        st.watching = false;
         return;
       }
       const subs = await Promise.all(roots.map((root) => watcher.subscribe(root, onEvents)));
-      if (disposed || st.listeners.size === 0) {
+      if (watchAborted(st, name)) {
         await unsubscribeAll(subs);
+        st.watching = false;
         return;
       }
       st.subscriptions.push(...subs);
     } catch {
       // Watcher failed to start; bundle stays usable without live updates.
+      st.watching = false;
     }
   };
 
   const stopWatching = async (st: BundleState): Promise<void> => {
+    st.watching = false;
     if (st.rebuildTimer) {
       clearTimeout(st.rebuildTimer);
       st.rebuildTimer = undefined;
@@ -468,12 +478,16 @@ export function definePrecookedBundles(
     await unsubscribeAll(subs);
   };
 
-  const resubscribe = async (st: BundleState, name: string): Promise<void> => {
-    await stopWatching(st);
-    if (disposed || st.listeners.size === 0) {
+  const resubscribe = async (name: string): Promise<void> => {
+    const st = states.get(name);
+    if (!st) {
       return;
     }
-    await startWatching(st, name);
+    await stopWatching(st);
+    if (disposed || listenerCount(name) === 0) {
+      return;
+    }
+    await startWatching(name);
   };
 
   /** Drop in-memory state for a bundle. Idempotent. */
@@ -574,13 +588,13 @@ export function definePrecookedBundles(
         return;
       }
       disposed = true;
+      listenersByName.clear();
       const tasks: Array<Promise<void>> = [];
       for (const st of states.values()) {
         if (st.lingerTimer) {
           clearTimeout(st.lingerTimer);
           st.lingerTimer = undefined;
         }
-        st.listeners.clear();
         tasks.push(stopWatching(st));
       }
       await Promise.all(tasks);
@@ -602,32 +616,48 @@ export function definePrecookedBundles(
       if (disposed) {
         return () => undefined;
       }
-      const st = ensureState(name);
-      // New subscriber inside the linger window — cancel the teardown.
-      if (st.lingerTimer) {
-        clearTimeout(st.lingerTimer);
-        st.lingerTimer = undefined;
+      requireBundle(name);
+      let set = listenersByName.get(name);
+      if (!set) {
+        set = new Set();
+        listenersByName.set(name, set);
       }
-      st.listeners.add(listener);
-      if (st.listeners.size === 1 && st.subscriptions.length === 0) {
-        void startWatching(st, name);
-      }
-      return () => {
-        if (!st.listeners.delete(listener) || st.listeners.size > 0) {
-          return;
-        }
-        // Linger before teardown so a fast re-subscribe (vite reload)
-        // doesn't churn the watcher.
+      set.add(listener);
+      // Do NOT build here — subscribing is passive. A bundle builds lazily
+      // on first `resolve()`; that build arms the watcher. If it's already
+      // built, arm now (and cancel any pending linger teardown).
+      const st = states.get(name);
+      if (st) {
         if (st.lingerTimer) {
           clearTimeout(st.lingerTimer);
-        }
-        st.lingerTimer = setTimeout(() => {
           st.lingerTimer = undefined;
-          if (!disposed && st.listeners.size === 0) {
-            void stopWatching(st);
+        }
+        void startWatching(name);
+      }
+      return () => {
+        const current = listenersByName.get(name);
+        if (!current) {
+          return;
+        }
+        if (!current.delete(listener) || current.size > 0) {
+          return;
+        }
+        // Last listener gone — linger before tearing the watcher down so a
+        // fast re-subscribe (vite reload) doesn't churn it.
+        const s = states.get(name);
+        if (!s) {
+          return;
+        }
+        if (s.lingerTimer) {
+          clearTimeout(s.lingerTimer);
+        }
+        s.lingerTimer = setTimeout(() => {
+          s.lingerTimer = undefined;
+          if (!disposed && listenerCount(name) === 0) {
+            void stopWatching(s);
           }
         }, watcherLingerMs);
-        st.lingerTimer.unref?.();
+        s.lingerTimer.unref?.();
       };
     },
   };

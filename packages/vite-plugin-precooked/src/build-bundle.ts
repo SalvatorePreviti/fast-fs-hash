@@ -20,10 +20,8 @@ const DOT = 46;
 const SLASH = 47;
 
 /**
- * For each entry, enumerate its package.json `exports` keys and add
- * `specifier/subpath → entryPath` pairs (filtered by the bundle's
- * `subpaths` option). Caller-provided entries always win. Resolution
- * is delegated to rolldown's `ResolverFactory`.
+ * Expands each entry's package.json `exports` into `specifier/subpath →
+ * path` pairs (filtered by the `subpaths` option). Caller entries win.
  */
 export async function expandSubpaths(
   config: PrecookedBundleConfig,
@@ -91,9 +89,8 @@ export interface BuildBundleOptions {
   file: string;
   readNearestPackageJson: ReadNearestPackageJson;
   /**
-   * Extra absolute paths folded into `built.inputFiles` so the watcher
-   * reacts to them too. Typically: per-bundle `extraInputFiles` +
-   * project markers. `null` to skip.
+   * Extra absolute paths folded into `built.inputFiles` so the watcher reacts
+   * to them (per-bundle `extraInputFiles` + project markers). `null` to skip.
    */
   watchExtras: readonly string[] | null;
 }
@@ -101,17 +98,14 @@ export interface BuildBundleOptions {
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, sourceMaps, file, readNearestPackageJson, watchExtras } = opts;
   const emitSourceMap = sourceMaps.mode !== "none";
-  // Hoist config fields the body reads multiple times.
   const { name, entries, transitivePackages: perBundleTransitive, rolldown: perBundleRolldown } = config;
   const preservePaths = config.preservePaths !== false;
-  // One rolldown bundle, input = synthetic merged module re-exporting
-  // every entry. Per-specifier proxies (built lazily by the plugin's
-  // load hook) re-export only the names each specifier owns.
+  // One rolldown bundle whose input is a synthetic module re-exporting every
+  // entry; per-specifier proxies (lazy, in the load hook) re-export their own names.
   const specifiers = Object.keys(entries);
   const internalSpecifiers = new Set<string>(specifiers);
-  // `\0` prefix + `virtual:` convention: the null byte tells rollup-style
-  // plugins to leave the id alone, the `virtual:precook:` namespace
-  // matches the user-facing proxy ids served by the precooked plugin.
+  // `\0` tells rollup-style plugins to leave the id alone; `virtual:precook:`
+  // matches the user-facing proxy ids.
   const mergedInputId = "\0" + VIRTUAL_PREFIX + "merged:" + name;
   // Multiple specifiers pointing at the same entry path share an index.
   const uniqueEntryPaths: string[] = [];
@@ -145,11 +139,9 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     plugins.push(buildIntrinsicsPlugin());
   }
 
-  // `"hidden"` suppresses the `//# sourceMappingURL=` comment. Otherwise
-  // vite reads our map on every load and warns "points to a source file
-  // outside its package" for each original source — our worker setup
-  // file reads `<file>.map` directly so the directive is only useful to
-  // external consumers (devtools, Sentry) that have to opt back in.
+  // "hidden" drops the //# sourceMappingURL= directive so vite doesn't warn
+  // "outside its package" on every load; our worker setup reads <file>.map
+  // directly. Only external consumers (devtools, Sentry) need the directive.
   const sourcemap = !emitSourceMap ? false : sourceMaps.includeSourceMappingURL ? true : "hidden";
 
   const defaults: RolldownOptions = {
@@ -232,7 +224,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   return { name: config.name, file, subpaths: subpathInfo, inputFiles, fromCache: false };
 }
 
-/** Return the entry chunk's `moduleIds`, or undefined if no entry chunk. */
 function findEntryModuleIds(
   output: ReadonlyArray<{ type: "chunk" | "asset"; isEntry?: boolean | undefined; moduleIds?: string[] | undefined }>
 ): readonly string[] | undefined {

@@ -68,6 +68,60 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     expect(events.some((c) => c.includes("v2"))).toBe(true);
   });
 
+  test("subscribing does NOT trigger a build; the bundle stays lazy until resolve", async () => {
+    const { entry } = makePkg("v1");
+
+    let builds = 0;
+    await using handle = definePrecookedBundles(
+      [{ name: "lazy", entries: { "@precooked-fixtures/pkg": entry }, cache: false }],
+      { onBundleBuilt: () => (builds += 1) }
+    );
+
+    // Passive subscribe — must not kick off a build.
+    handle._subscribe("lazy", () => undefined);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(builds).toBe(0);
+
+    // First resolve is what actually builds it.
+    await handle.resolve("lazy");
+    expect(builds).toBe(1);
+  });
+
+  test("watch survives handle.invalidate(): the watcher re-arms on the rebuilt bundle", async () => {
+    const { entry } = makePkg("v1");
+
+    await using handle = definePrecookedBundles([
+      { name: "rearm", entries: { "@precooked-fixtures/pkg": entry }, cache: false },
+    ]);
+
+    await handle.resolve("rearm");
+
+    const seen: string[] = [];
+    const sawV2 = new Promise<void>((resolve) => {
+      handle._subscribe("rearm", (built) => {
+        const code = readFileSync(built.file, "utf8");
+        seen.push(code);
+        if (code.includes("v2")) {
+          resolve();
+        }
+      });
+    });
+
+    // Drop all in-memory state — the old code stranded the listener here.
+    handle.invalidate();
+    // Rebuild: the surviving listener must re-arm the watcher.
+    await handle.resolve("rearm");
+
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(entry, `export const value = "v2";\n`);
+
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("watcher did not re-arm within 4s")), 4000)
+    );
+    await Promise.race([sawV2, timeout]);
+    expect(seen.some((c) => c.includes("v2"))).toBe(true);
+  });
+
   test("watch: false skips watcher startup; no events fire on file change", async () => {
     const { entry } = makePkg("a");
 

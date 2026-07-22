@@ -53,10 +53,8 @@ const RESERVED_WORDS = new Set<string>([
 ]);
 
 /**
- * True if `name` is a JS identifier safe to emit verbatim in an
- * `export { x as y } from "..."` clause. Reserved words are rejected
- * to force the JSON-quoted string form (some older tools miscompile
- * `export { switch as foo }`).
+ * True if `name` can be emitted verbatim in `export { x as y }`. Reserved
+ * words are rejected (some older tools miscompile `export { switch as foo }`).
  */
 export function isIdentifier(name: string): boolean {
   return IDENTIFIER_RE.test(name) && !RESERVED_WORDS.has(name);

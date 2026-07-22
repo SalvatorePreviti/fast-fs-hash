@@ -26,10 +26,9 @@ function formatContext(context: Record<string, unknown> | undefined): string {
 }
 
 /**
- * Default logger when `PRECOOKED_DEBUG` is set and no user logger was
- * supplied. Writes one line per event to `console.error`. Override any
- * level in a subclass and call `super` to delegate; or pass any object
- * matching {@link PrecookedLogger}.
+ * Default logger when `PRECOOKED_DEBUG` is set and no user logger was supplied.
+ * One `console.error` line per event; subclass a level and call `super`, or pass
+ * any object matching {@link PrecookedLogger}.
  */
 export class PrecookedDefaultLogger implements PrecookedLogger {
   protected prefix: string = "precooked";

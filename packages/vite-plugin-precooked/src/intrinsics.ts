@@ -1,14 +1,12 @@
 import { NON_REQUIRE_INTRINSIC_RE } from "./path-utils.ts";
 
 /**
- * Define map for rolldown's AST-aware `transform.define`. Rewrites
- * `__dirname` / `__filename` / `import.meta.*` / `require.resolve` /
- * `require.cache` to property accesses on the per-file `__precook_m`
- * object. Bare `require(...)` is intentionally not in this map — define
- * rewrites property accesses, not call sites, so for ESM the banner
- * shadows the `require` identifier with a `var` declaration; for CJS
- * the original `require` survives so rolldown's CJS-to-ESM converter
- * can statically inline `require("./literal")` calls.
+ * Define map for rolldown's AST-aware `transform.define`, rewriting the
+ * __dirname/__filename/import.meta.x/require.resolve/require.cache
+ * intrinsics to `__precook_m` accesses. Bare `require(...)` is excluded
+ * on purpose — define rewrites property accesses, not call sites: ESM
+ * shadows `require` via the banner, CJS keeps the original so rolldown's
+ * CJS→ESM converter can inline `require("./literal")`.
  */
 export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
   __dirname: "__precook_m.dirname",
@@ -23,25 +21,17 @@ export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
 };
 
 /**
- * Single-line banner declaring `__precook_m` for one source file,
- * or `null` if the rust filter let the file through on a comment-only
- * match. The banner stays on line 1 so source line numbers survive
- * verbatim in stack traces.
- *
- * Banner shapes:
- * - CJS:           `var __precook_m=__precook_d(path);`
- * - ESM:           `var __precook_m=__precook_d(path,1);`
- *   The `1` flag tells the factory to prototype-chain the per-file meta
- *   to the chunk's host `import.meta` so `env`/`hot`/`glob` etc. flow
- *   through. CJS source files don't get a host (their `import.meta`
- *   would be undefined anyway).
- * - ESM-with-require: appends `var require=__precook_m.require;` to
- *   shadow bare `require(...)` call sites (which define can't rewrite).
+ * Single-line banner declaring `__precook_m` for one source file, or
+ * `null` when the rust filter matched only inside a comment. Kept on
+ * line 1 so source line numbers survive in stack traces. The `,1` flag
+ * prototype-chains ESM files' meta to the chunk's host `import.meta`
+ * (env/hot/glob flow through); CJS files get none. ESM files that use
+ * bare `require(...)` also shadow it with a `var` — define can't
+ * rewrite call sites.
  */
 export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boolean): string | null {
-  // `require` covers ~91% of jsdom files; check it first and short-circuit.
-  // The remaining three tokens are rare and folded into one regex test so
-  // the no-require path is also a single scan.
+  // `require` covers ~91% of jsdom files; check it first. The other three
+  // tokens are rare, folded into one regex so the no-require path stays a single scan.
   const hasRequireToken = code.includes("require");
   if (!hasRequireToken && !NON_REQUIRE_INTRINSIC_RE.test(code)) {
     return null;
@@ -60,32 +50,20 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
 }
 
 /**
- * Pre-minified runtime injected via rolldown's `intro` once per output
- * chunk. Browser-safe: picks up Node built-ins via
- * `process.getBuiltinModule` and falls back to lightweight JS helpers
- * (with `require` disabled) when those built-ins aren't available.
+ * Pre-minified runtime injected via rolldown's `intro` once per chunk.
+ * Browser-safe: uses `process.getBuiltinModule` where present, else
+ * lightweight JS fallbacks with `require` disabled.
  *
- * `dirname` / `url` / `resolve` are eager data props (keeps V8 monomorphic);
- * `require` is the only lazy slot via a self-overwriting getter, since
- * `createRequire(url)` is ~10-50 µs and most files never need it.
- *
- * Only `__precook_d` lives at module scope (per-file banners
- * reference it); the chunk's `import.meta` and all helpers are closed
- * over inside the IIFE so 1-2 char names can't collide with module-scope
- * vars rolldown emits from bundled source.
- *
- * The factory takes `(f, wh)`: `f` is the source file path; `wh` is a
- * truthy flag indicating "prototype-chain to chunk's `import.meta`"
- * (used for ESM source files so `env`/`hot`/`glob` etc. flow through).
- * CJS source files pass no second arg and get a plain `{}`.
+ * `require` is the only lazy slot (self-overwriting getter) since
+ * `createRequire(url)` is ~10-50µs and most files never need it; the
+ * rest are eager data props (keeps V8 monomorphic). Only `__precook_d`
+ * is module-scope; helpers hide in the IIFE so 1-2 char names can't
+ * collide with rolldown's bundled vars.
  */
 export const intrinsicsRuntime: string =
   "var __precook_d=(()=>{" +
-  // Single `var` chain. `h` is the chunk's host `import.meta` (captured
-  // once, reused per file). `g` is `getBuiltinModule.bind(process)` (Node)
-  // or `null` (browser); folded into the chain by initializing it from
-  // `globalThis.process` in-place and reassigning to the bound form
-  // before subsequent slots read it.
+  // `h` = chunk's host import.meta (captured once); `g` =
+  // getBuiltinModule bound to process (Node) or null (browser).
   "var h=import.meta," +
   'g=(g=globalThis.process)&&typeof g.getBuiltinModule==="function"?g.getBuiltinModule.bind(g):null,' +
   'cr=g&&g("node:module").createRequire,' +
@@ -95,9 +73,7 @@ export const intrinsicsRuntime: string =
   "rc=new Map()," +
   "dp=Object.defineProperty," +
   "gr=u=>{var r=rc.get(u);if(!r){r=cr(u);rc.set(u,r)}return r};" +
-  // defineMeta(f,wh): per-file object, prototype-chained to host
-  // import.meta when `wh` is truthy. Eager data props; `require` is the
-  // only lazy slot (self-overwriting getter, createRequire is ~10-50µs).
+  // Per-file meta; prototype-chained to host import.meta when wh is truthy.
   "return (f,wh)=>{var o=wh?Object.create(h):{},u=pu(f).href;" +
   "o.filename=f;o.url=u;o.dirname=pd(f);" +
   // resolve: URL ctor first (handles `./relative`, `file:`, `node:` literals),

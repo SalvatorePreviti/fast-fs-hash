@@ -29,20 +29,14 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const bundles = options.bundles;
   const handle: PrecookedBundlesHandle = "id" in bundles ? bundles : definePrecookedBundles(bundles);
 
-  // resolveId hot path: specifier → proxy virtual id.
-  // load hot path: proxy virtual id → lazy proxy entry (code generated on first read).
   const specifierToProxyId = new Map<string, string>();
   const proxyById = new Map<string, LazyProxy>();
   const specifiersByBundle = new Map<string, Set<string>>();
   const proxyIdPrefixByName = new Map<string, string>();
-  // Declared-key → bundle name. Lets the lazy resolveId path map an
-  // incoming bare specifier (or `pkg/subpath`) back to its bundle
-  // BEFORE any build has happened. Last-declared wins on collision
-  // (matches the populate write order).
+  // Declared-key → bundle name, so lazy resolveId maps a bare specifier (or
+  // `pkg/subpath`) to its bundle before any build. Last-declared wins on collision.
   const declaredKeyToBundleName = new Map<string, string>();
-  // Tracks the deepest declared key — used to bound the prefix walk in
-  // `findBundleNameForSource` so we don't keep slicing back past keys
-  // that can't possibly match.
+  // Deepest declared key — bounds the prefix walk in `findBundleNameForSource`.
   let maxDeclaredSlashes = 0;
   for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
     const b = handle.bundles[i] as (typeof handle.bundles)[number];
@@ -65,9 +59,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     const n = handle._names[i] as string;
     proxyIdPrefixByName.set(n, `${VIRTUAL_PREFIX}${n}:proxy:`);
   }
-  // Lazy-mode coordination: tracks bundles whose proxies are populated,
-  // and shares in-flight build+populate work across concurrent resolveId
-  // calls for distinct specifiers of the same bundle.
+  // Shares in-flight build+populate across concurrent resolveId calls for distinct
+  // specifiers of the same bundle.
   const populateInFlight = new Map<string, Promise<void>>();
 
   // Loose filter: declared-key head segments plus our virtual prefix.
@@ -78,11 +71,25 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     .map(escapeRegex)
     .join("|");
   const escapedVirtualPrefix = escapeRegex(VIRTUAL_PREFIX);
+  // A declared key matches only at a `/`, `?`, `#`, or end boundary so
+  // `react` can't swallow `react-dom`.
   const resolveIdFilter =
     handle._declaredKeys.length > 0
-      ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*)?|${escapedVirtualPrefix})`)
+      ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`)
       : new RegExp(`^${escapedVirtualPrefix}`);
   const loadFilter = new RegExp(`^${escapedVirtualPrefix}`);
+
+  // Split a `?query` / `#hash` suffix so map lookups hit the bare specifier;
+  // a suffixed id (e.g. `pkg/sub?raw`, `virtual:…?v=`) otherwise misses.
+  const splitSuffix = (id: string): [bare: string, suffix: string] => {
+    for (let i = 0, len = id.length; i < len; ++i) {
+      const c = id.charCodeAt(i);
+      if (c === 63 /* ? */ || c === 35 /* # */) {
+        return [id.slice(0, i), id.slice(i)];
+      }
+    }
+    return [id, ""];
+  };
 
   const unsubscribers: Array<() => void> = [];
 
@@ -122,12 +129,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
-   * Build (or wait for an in-flight build of) `name`, then populate
-   * proxies. Stampede-safe: concurrent callers share the same promise.
-   * Cleared on settle (success or failure) — `handle.resolve` already
-   * memoizes successful builds, and clearing lets a post-invalidate
-   * call trigger a fresh build that re-runs `populateProxyMaps`
-   * (whose pruning loop drops stale specifiers).
+   * Build (or await an in-flight build of) `name`, then populate proxies.
+   * Stampede-safe: concurrent callers share one promise. Cleared on settle so a
+   * post-invalidate call rebuilds and re-prunes stale specifiers.
    */
   const ensurePopulated = (name: string): Promise<void> => {
     const existing = populateInFlight.get(name);
@@ -147,10 +151,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return task;
   };
 
-  // Resolution precedence per bundle: per-bundle → handle-level → plugin-level → false.
-  // - per-bundle and handle-level are already merged onto `handle.bundles[i].prebuild`
-  //   by `definePrecookedBundles` (handle factory applies handle-level as the default).
-  // - plugin-level (`options.prebuild`) is the outermost fallback applied here.
+  // Prebuild precedence: per-bundle → handle-level (already merged onto
+  // `b.prebuild` by definePrecookedBundles) → plugin-level → false.
   const pluginLevelPrebuild = options.prebuild;
   const prebuildNames: string[] = [];
   for (let i = 0, len = handle.bundles.length; i < len; ++i) {
@@ -161,14 +163,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   }
 
   /**
-   * Locate the bundle that owns `source`. Match either the exact
-   * declared key (`pkg`) or a `pkg/subpath` shape where `pkg` is a
-   * declared key. Returns the bundle name or `undefined`.
-   *
-   * Walk back through `/` separators to find the longest declared
-   * prefix, bounded by `maxDeclaredSlashes` — most workspaces declare
-   * only `pkg` (0 slashes) or `@scope/pkg` (1 slash), so the loop
-   * typically tests one prefix or bails immediately.
+   * Bundle owning `source`: exact declared key, or `pkg/subpath` whose `pkg` is a
+   * declared key. Walk is bounded by `maxDeclaredSlashes` (most declare 0–1
+   * slashes). Returns the bundle name or `undefined`.
    */
   const findBundleNameForSource = (source: string): string | undefined => {
     const exact = declaredKeyToBundleName.get(source);
@@ -197,10 +194,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     enforce: "pre",
 
     config(): Record<string, unknown> {
-      // Only emit `define` when we want it `true`: vite merges every
-      // instance's define (last setter wins), so emitting `false` could
-      // override another instance's opt-in. `typeof … !== "undefined"`
-      // in the setup file handles the unset case.
+      // Emit `define` only when true: vite merges every instance's define (last
+      // wins), so emitting `false` could clobber another instance's opt-in. The
+      // setup file's `typeof` guard covers the unset case.
       const config: Record<string, unknown> = {};
       if (sourceMapsMode !== "none") {
         config.test = { setupFiles: [SETUP_FILE] };
@@ -212,9 +208,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     },
 
     async configResolved() {
-      // Prebuild only the subset opted in by per-bundle / handle-level /
-      // plugin-level `prebuild`. The rest stay lazy and are built on
-      // first matching `resolveId` via `ensurePopulated`.
+      // Only prebuild opt-ins; the rest build lazily on first matching resolveId.
       if (prebuildNames.length === 0) {
         return;
       }
@@ -224,33 +218,34 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     resolveId: {
       filter: { id: resolveIdFilter },
       async handler(source) {
-        if (source.startsWith(VIRTUAL_PREFIX)) {
+        const [bare, suffix] = splitSuffix(source);
+        if (bare.startsWith(VIRTUAL_PREFIX)) {
           return source;
         }
         // Fast path: already populated (prebuilt at configResolved, or
         // lazily populated by a prior import of this specifier or any
         // sibling specifier in the same bundle).
-        const cached = specifierToProxyId.get(source);
+        const cached = specifierToProxyId.get(bare);
         if (cached !== undefined) {
-          return cached;
+          return cached + suffix;
         }
-        // Lazy path: identify the owning bundle and build it on demand.
-        // If the matched bundle was prebuilt and the specifier still
-        // isn't in `specifierToProxyId`, it didn't survive subpath
-        // expansion — fall through to vite's default resolution.
-        const name = findBundleNameForSource(source);
+        // Lazy path: build the owning bundle on demand. A prebuilt bundle whose
+        // specifier still isn't mapped didn't survive subpath expansion — fall through.
+        const name = findBundleNameForSource(bare);
         if (name === undefined) {
           return null;
         }
         await ensurePopulated(name);
-        return specifierToProxyId.get(source) ?? null;
+        const proxyId = specifierToProxyId.get(bare);
+        return proxyId === undefined ? null : proxyId + suffix;
       },
     },
 
     load: {
       filter: { id: loadFilter },
       handler(id) {
-        const entry = proxyById.get(id);
+        const [bare] = splitSuffix(id);
+        const entry = proxyById.get(bare);
         if (!entry) {
           return null;
         }

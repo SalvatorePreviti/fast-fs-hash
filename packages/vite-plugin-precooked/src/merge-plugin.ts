@@ -28,22 +28,21 @@ interface ClassifiedEntry {
 }
 
 /**
- * Slot shapes — all prefixed by `__precooked_`:
- * - default: `d_<i36>`
- * - identifier name: `<i36>__<name>` (double underscore)
- * - other names: `<i36>_<n36>` (single + per-entry counter)
- *
- * Single-vs-double underscore separator means `x3` lands at
- * `__precooked_0__x3` and never collides with fallback `__precooked_0_3`.
- *
+ * Slot names, all prefixed `__precooked_`: default `D<i36>`, identifier
+ * `<i36>__<name>` (double underscore), other `<i36>_<n36>` (single).
+ * Double-vs-single separator keeps identifier and fallback disjoint;
+ * the capital `D` (base36 emits only lowercase) keeps the default family
+ * disjoint from entry-index families — otherwise `d_0` would alias
+ * entry-13's fallback `<13->36=d>_0`.
  * @internal
  */
 export const SLOT_PREFIX = "__precooked_";
+/** Default-export slot for entry index `i`. Capital `D` — see {@link SLOT_PREFIX}. */
+const defaultSlot = (i: number): string => SLOT_PREFIX + "D" + i.toString(36);
 
 /**
- * Proxy module source for one subpath: re-exports each named export
- * from the merged bundle file under its original user-facing name.
- * `quotedFile` is the already-`JSON.stringify`'d bundle file path.
+ * Proxy module for one subpath: re-exports the merged bundle's names
+ * under their user-facing names. `quotedFile` is already `JSON.stringify`'d.
  */
 export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string {
   let out = "";
@@ -52,7 +51,7 @@ export function generateProxyCode(quotedFile: string, sub: SubpathInfo): string 
     out += "\n";
   }
   if (sub.hasDefault) {
-    out += "export { " + SLOT_PREFIX + "d_" + sub.entryIndex.toString(36) + " as default } from " + quotedFile + ";\n";
+    out += "export { " + defaultSlot(sub.entryIndex) + " as default } from " + quotedFile + ";\n";
   }
   if (sub.wildcards) {
     out += "export * from " + quotedFile + ";\n";
@@ -96,24 +95,22 @@ function classifyEntryExports(
     }
   }
   exports.length = exportCount;
-  // CJS-like / JSON entries: rolldown synthesizes default + named keys
-  // at codegen but doesn't expose them via info.exports.
-  let cjsLike = false;
-  if (isEmpty) {
-    const pkg = readNearestPackageJson(entryPath);
-    cjsLike = isCjsOrJsonSource(entryPath, pkg?.json.type as string | undefined);
-  }
+  // Node's CJS↔ESM interop ALWAYS exposes `default = module.exports`, even
+  // when the module also has named `exports.x` keys (so info.exports is
+  // non-empty). Deciding hasDefault from source kind — not from emptiness —
+  // is what fixes `import def from "cjs-pkg-with-named-exports"`.
+  const pkg = readNearestPackageJson(entryPath);
+  const isCjsOrJson = isCjsOrJsonSource(entryPath, pkg?.json.type as string | undefined);
   return {
-    hasDefault: hasDefault || cjsLike,
+    hasDefault: hasDefault || isCjsOrJson,
     wildcards: hasWildcard || isEmpty,
     exports,
   };
 }
 
 /**
- * Emit `export { a as A, b as B, … } from <target>;`.
- * `nameToSlot=true` for the merge surface (`name as slot`); `false` for
- * the per-specifier proxy (`slot as name`).
+ * `nameToSlot=true` emits `name as slot` (merge surface); `false` emits
+ * `slot as name` (per-specifier proxy).
  */
 function emitExportGroup(out: string, exports: readonly SubpathExport[], target: string, nameToSlot: boolean): string {
   const len = exports.length;
@@ -136,9 +133,8 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
 }
 
 /**
- * Merged-module source: per unique entry, lift named exports into
- * renamed slots, default into its own slot, and forward `export *`
- * verbatim. `classified[i]` aligns with `uniqueEntryPaths[i]`.
+ * Merged-module source re-exporting every unique entry's slots.
+ * `classified[i]` aligns with `uniqueEntryPaths[i]`.
  */
 function emitMergedSource(uniqueEntryPaths: readonly string[], classified: readonly ClassifiedEntry[]): string {
   let out = "";
@@ -150,7 +146,7 @@ function emitMergedSource(uniqueEntryPaths: readonly string[], classified: reado
       out += "\n";
     }
     if (c.hasDefault) {
-      out += "export { default as " + SLOT_PREFIX + "d_" + i.toString(36) + " } from " + target + ";\n";
+      out += "export { default as " + defaultSlot(i) + " } from " + target + ";\n";
     }
     if (c.wildcards) {
       out += "export * from " + target + ";\n";
@@ -178,9 +174,8 @@ export interface BuildMergePluginOptions {
 }
 
 /**
- * Plugin that synthesizes `mergedInputId` as ESM re-exporting each
- * entry's slots, and at `buildEnd` fills `subpathInfo` with the
- * per-specifier export shape consumed by the proxy generator.
+ * Synthesizes `mergedInputId` and, at `buildEnd`, fills `subpathInfo`
+ * with the per-specifier export shape the proxy generator consumes.
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
   const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo, readNearestPackageJson } = opts;
@@ -192,11 +187,9 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
     load: {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
-        // Force-load each entry through rolldown's pipeline up front so
-        // we have every entry's export list before emitting the merged
-        // source. Rolldown caches by id, so the main traversal reuses
-        // these parses. `resolveDependencies: false`: we only need this
-        // entry's own exports, not its imports.
+        // Force-load every entry up front to get its export list before emitting
+        // the merged source; rolldown caches by id so the main traversal reuses
+        // these parses. `resolveDependencies: false` — we need only own exports.
         const len = uniqueEntryPaths.length;
         const tasks: Promise<void>[] = new Array(len);
         for (let i = 0; i < len; ++i) {

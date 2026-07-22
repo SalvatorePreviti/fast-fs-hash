@@ -1,39 +1,18 @@
 /**
- * Vitest worker-boot setup file shipped with vite-plugin-precooked.
- * The plugin's `config` hook adds this file to `test.setupFiles`, so
- * vitest loads it once per worker before any test runs.
- *
- * What this fixes
- * ---------------
- * Vitest installs vite's `Error.prepareStackTrace` interceptor in
- * workers. That interceptor only knows about modules in vite's module
- * graph; our bundle artifacts (`<bundle>.<fp>.precook.mjs` files,
- * loaded natively by Node via the `server.deps.external` regex) are
- * outside the graph. Result: `error.stack` for a throw inside a
- * precooked package shows bundled coordinates instead of original
- * source coordinates.
- *
- * We turn on Node's native source-map support and wrap vite's
- * interceptor: for frames inside our `.precook.mjs` files we remap
- * via `module.findSourceMap(file).findEntry(...)`; other frames pass
- * through unchanged.
- *
- * When the plugin's `remapAllSourceMaps` option is enabled, vite's
- * `define` substitutes `__PRECOOKED_REMAP_ALL__` to `true` here at
- * transform time and we drop the filename filter — remapping any
- * frame whose file has a Node-known source map. Useful for third-
- * party packages that ship sibling `.map` files.
+ * Vitest worker setup, added to `test.setupFiles` by the plugin's `config` hook.
+ * Vitest's `Error.prepareStackTrace` interceptor only remaps modules in vite's
+ * graph; our `.precook.mjs` bundles load natively (file:// URLs) outside it, so
+ * throws would show bundled coordinates. We wrap the interceptor to remap
+ * `.precook.mjs` frames (all frames when `__PRECOOKED_REMAP_ALL__`).
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 /**
- * Lazy holder for `@jridgewell/trace-mapping`. We don't `import` it at
- * the top because every vitest worker boot would pay the ~5ms require
- * + ~2ms V8 parse cost even when no test ever throws. Loading it on
- * first error keeps no-error runs free. Uses `createRequire` because
- * `prepareStackTrace` is synchronous and can't `await import()`.
+ * Lazy `@jridgewell/trace-mapping` — a top-level import costs every worker boot
+ * ~7ms even when nothing throws. `createRequire` because `prepareStackTrace` is
+ * sync and can't `await import()`.
  */
 const _require = createRequire(import.meta.url);
 let _TraceMap;
@@ -46,25 +25,30 @@ function ensureTraceMapping() {
   }
 }
 
-// Resolved at module load. The plugin's `config()` hook returns
-// `define: { __PRECOOKED_REMAP_ALL__: "true" }` when ANY precooked()
-// instance opts in; vite's transform inlines that literal here at
-// build time. When no instance opts in, the identifier remains
-// undefined — the `typeof` guard handles both cases. The hot path
-// then checks against this boolean const, not against
-// `globalThis`/`process.env` per call.
+// Inlined by vite's `define` when any precooked() instance opts in; the `typeof`
+// guard handles the unset case. Checked once here, not per call.
 const REMAP_ALL = typeof __PRECOOKED_REMAP_ALL__ !== "undefined" && __PRECOOKED_REMAP_ALL__;
 
-// Hoist function references to local consts. Saves a property lookup
-// on the global object per call. `_previousPrepare` is vite's
-// vitest-worker interceptor (always installed in v1's vitest 4 target).
+// Hoisted to locals to skip a global lookup per error. `_previousPrepare` is
+// vite's vitest-worker interceptor — but it is `undefined` if our setup runs
+// before that interceptor is installed (not guaranteed across the vitest
+// 2.1.9→4.x matrix), so calling it unguarded would TypeError on every stack.
 const _fileURLToPath = fileURLToPath;
 const _previousPrepare = Error.prepareStackTrace;
 
-// We deliberately don't call `process.setSourceMapsEnabled(true)` —
-// that would make Node parse every module's sourcemap at compile time
-// (huge cost on big precooked bundles). Lazy load here means the cost
-// is only paid when an error actually fires.
+// V8's default `Error.prepareStackTrace` output when no prior formatter exists.
+function _defaultPrepare(err, callSites) {
+  let out = `${err.name || "Error"}: ${err.message || ""}`;
+  for (let i = 0, len = callSites.length; i < len; ++i) {
+    out += `\n    at ${callSites[i]}`;
+  }
+  return out;
+}
+
+function _callPrevious(err, callSites) {
+  return (_previousPrepare ?? _defaultPrepare)(err, callSites);
+}
+
 const _sourceMapCache = new Map();
 
 function loadSourceMap(file) {
@@ -83,10 +67,7 @@ function loadSourceMap(file) {
   return entry;
 }
 
-/**
- * Pure-delegator method names — implementation is `return this.cs[name]()`
- * for each. Attached programmatically below.
- */
+/** CallSite methods with no position remap — forwarded to the original. */
 const DELEGATED_METHODS = [
   "getFunctionName",
   "getMethodName",
@@ -102,13 +83,10 @@ const DELEGATED_METHODS = [
 ];
 
 /**
- * CallSite-shaped object exposing remapped position getters and
- * delegating everything else to the original CallSite. Vite's
- * `cloneCallSite` walks `Object.getOwnPropertyNames(Object.getPrototypeOf(frame))`
- * to copy methods, so methods MUST live on the prototype — own
- * properties wouldn't be visible to it. Receiver-typed methods like
- * `isNative()` forward to the original so V8's runtime `this`-check
- * is satisfied.
+ * CallSite proxy with remapped positions. Methods MUST live on the prototype:
+ * vite's `cloneCallSite` copies via `getOwnPropertyNames(getPrototypeOf(frame))`.
+ * Receiver-typed methods (isNative…) forward to the original to satisfy V8's
+ * `this`-check.
  */
 function CallSiteRemap(cs, file, line, col) {
   this.cs = cs;
@@ -141,18 +119,9 @@ for (let i = 0; i < DELEGATED_METHODS.length; i++) {
   };
 }
 
-/**
- * Convert a `file://...` URL to a path. The native `fileURLToPath`
- * handles edge cases (Windows drive letters, percent-encoding); we
- * only call it when the value actually starts with `file://` so
- * plain absolute paths (which V8 sometimes produces) skip the call.
- *
- * Hand-rolled startsWith via charCodeAt — `String.prototype.startsWith`
- * has prototype-lookup overhead; the 7-char prefix check is fixed and
- * trivial inline.
- */
+/** `file://` URL → path, only when the prefix matches so the plain absolute
+ * paths V8 sometimes emits skip the conversion. */
 const toPath = (s) => {
-  // Cheap prefix check: 'f' 'i' 'l' 'e' ':' '/' '/'
   if (
     s.length > 7 &&
     s.charCodeAt(0) === 102 /* f */ &&
@@ -168,10 +137,8 @@ const toPath = (s) => {
   return s;
 };
 
-// Tiny per-error source-map cache. Almost every real stack has ≤2
-// distinct precooked files, so the inline 2-slot cache (`f0`, `f1`)
-// services the entire stack with no Map allocation. Map is created
-// only when a third distinct file appears.
+// Per-error 2-slot inline cache — real stacks touch ≤2 precooked files; the Map
+// spill is allocated only when a third appears.
 function SmCache() {
   this.f0 = undefined;
   this.sm0 = undefined;
@@ -205,11 +172,8 @@ SmCache.prototype.get = function (file) {
   return sm;
 };
 
-// Two prepareStackTrace bodies, picked once at module load. The
-// candidate predicate (REMAP_ALL: `file !== null`; targeted: suffix
-// check) is inlined per body so V8 specializes both. Per-error
-// allocation is just one SmCache; the `stack` clone is deferred until
-// the first frame is actually rewritten.
+// Two bodies chosen once at load so V8 specializes each; the candidate predicate
+// (REMAP_ALL vs `.precook.mjs` suffix) is inlined per body.
 const remapAllPrepare = (err, callSites) => {
   const len = callSites.length;
   let firstMatch = -1;
@@ -220,7 +184,7 @@ const remapAllPrepare = (err, callSites) => {
     }
   }
   if (firstMatch === -1) {
-    return _previousPrepare(err, callSites);
+    return _callPrevious(err, callSites);
   }
   let stack = callSites;
   const smCache = new SmCache();
@@ -247,7 +211,7 @@ const remapAllPrepare = (err, callSites) => {
     }
     stack[i] = new CallSiteRemap(cs, entry.source, entry.line, entry.column + 1);
   }
-  return _previousPrepare(err, stack);
+  return _callPrevious(err, stack);
 };
 
 const targetedPrepare = (err, callSites) => {
@@ -261,7 +225,7 @@ const targetedPrepare = (err, callSites) => {
     }
   }
   if (firstMatch === -1) {
-    return _previousPrepare(err, callSites);
+    return _callPrevious(err, callSites);
   }
   let stack = callSites;
   const smCache = new SmCache();
@@ -285,22 +249,17 @@ const targetedPrepare = (err, callSites) => {
     }
     stack[i] = new CallSiteRemap(cs, entry.source, entry.line, entry.column + 1);
   }
-  return _previousPrepare(err, stack);
+  return _callPrevious(err, stack);
 };
 
-// Idempotency guard: vitest may load this setup file more than once
-// per worker (test isolation, watch reload). Without this, each load
-// captures the *previous* wrapper as `_previousPrepare`, so every
-// error walks N layers of remapping after N loads.
+// Idempotency guard: vitest may load this setup >1× per worker (isolation, watch
+// reload); without it each load captures the prior wrapper and errors walk N
+// remap layers.
 const _INSTALL_KEY = Symbol.for("vite-plugin-precooked.setup-source-maps");
 if (!(_INSTALL_KEY in globalThis)) {
   globalThis[_INSTALL_KEY] = true;
-  // NOTE: deliberately NOT calling `process.setSourceMapsEnabled(true)`.
-  // That flag makes Node read+parse every module's sibling `.map` at
-  // compile time, which dominates worker startup for big bundles (jsdom
-  // is 6MB source / 15MB map — ~50ms per worker × N workers). We read
-  // our own sibling `.map` files lazily on first error via `loadSourceMap`
-  // — same correctness for `.precook.mjs` frames, zero cost when no
-  // errors are thrown.
+  // Deliberately NOT `process.setSourceMapsEnabled(true)`: it parses every
+  // module's sibling `.map` at compile time (~50ms/worker for big bundles like
+  // jsdom's 15MB map). We read our own `.map` lazily on first error instead.
   Error.prepareStackTrace = REMAP_ALL ? remapAllPrepare : targetedPrepare;
 }

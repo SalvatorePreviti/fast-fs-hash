@@ -6,10 +6,8 @@ export function buildIntrinsicsPlugin() {
   return {
     name: "vite-plugin-precooked:intrinsics",
     transform: {
-      // Both filters apply in rust before the JS handler runs. `code`
-      // skips files with zero intrinsic tokens; the `=== null` guard
-      // below is a safety net for files where the only matches are in
-      // comments.
+      // Both filters run in rust pre-handler; `code` skips files with no intrinsic
+      // tokens. Banner returns null for comment-only matches (the `!== null` guard).
       filter: { id: INTRINSICS_FILE_RE, code: INTRINSICS_CODE_RE },
       handler(code: string, id: string): { code: string; map: null } | null {
         const banner = buildIntrinsicsBanner(code, id, isCjsSource(id, undefined));
@@ -90,11 +88,9 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
 }
 
 /**
- * Externalize `source` resolved against the **importer's** location.
- * A bare external would anchor at the bundle file's directory and could
- * resolve to a different copy than the source intended (e.g. jsdom's
- * nested `whatwg-mimetype@5` vs a top-level `@3`). Falls back to the
- * bare specifier if resolution fails.
+ * Externalize `source` against the **importer's** location — a bare external
+ * anchors at the bundle dir and can hit a different copy (e.g. jsdom's nested
+ * `whatwg-mimetype@5` vs top-level `@3`). Falls back to the bare specifier.
  */
 async function externalize(
   ctx: ResolveIdCtx,

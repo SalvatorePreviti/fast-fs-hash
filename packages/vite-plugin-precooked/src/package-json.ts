@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { findNearestProjectFilesSync } from "fast-fs-hash";
 
 interface NearestPackageJson {
   dir: string;
@@ -14,11 +15,9 @@ interface NearestPackageJson {
 export type ReadNearestPackageJson = (startFile: string) => NearestPackageJson | undefined;
 
 /**
- * Nearest-`package.json` reader memoized per call (not module-global —
- * vitest keeps the plugin alive across watch rebuilds, and a stale
- * read after a user edits `package.json` would be wrong). Cache is
- * keyed by directory and backfilled on each walk so adjacent files
- * share results; sibling packages share negative results for ancestors.
+ * Nearest-`package.json` reader, memoized per call — not module-global:
+ * vitest keeps the plugin alive across watch rebuilds, so a cached read
+ * would go stale after a user edits `package.json`.
  */
 export function createPackageJsonReader(): ReadNearestPackageJson {
   const cache = new Map<string, NearestPackageJson | undefined>();
@@ -28,34 +27,25 @@ export function createPackageJsonReader(): ReadNearestPackageJson {
     if (cached !== undefined || cache.has(startDir)) {
       return cached;
     }
-    const visited: string[] = [startDir];
-    let dir = startDir;
+    // One native upward pass instead of an ENOENT-throwing readFileSync
+    // per level — cheaper for deep entry files under `subpaths: true`.
     let result: NearestPackageJson | undefined;
-    for (;;) {
-      // A cached directory terminates the walk — every ancestor shares it.
-      const existing = cache.get(dir);
-      if (existing !== undefined || cache.has(dir)) {
-        result = existing;
-        break;
+    const pkgPath = findNearestProjectFilesSync(startDir).packageJson;
+    if (pkgPath) {
+      const dir = dirname(pkgPath);
+      const dirCached = cache.get(dir);
+      if (dirCached !== undefined || cache.has(dir)) {
+        result = dirCached;
+      } else {
+        try {
+          result = { dir, json: JSON.parse(readFileSync(pkgPath, "utf8")) };
+        } catch {
+          result = undefined;
+        }
+        cache.set(dir, result);
       }
-      try {
-        const raw = readFileSync(`${dir}/package.json`, "utf8");
-        result = { dir, json: JSON.parse(raw) };
-        break;
-      } catch {
-        // walk up
-      }
-      const parent = dirname(dir);
-      if (parent === dir) {
-        result = undefined;
-        break;
-      }
-      dir = parent;
-      visited.push(dir);
     }
-    for (let i = 0, len = visited.length; i < len; ++i) {
-      cache.set(visited[i] as string, result);
-    }
+    cache.set(startDir, result);
     return result;
   };
 }

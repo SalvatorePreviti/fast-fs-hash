@@ -8,10 +8,8 @@ export function loadRolldown(): Promise<typeof import("rolldown")> {
 }
 
 /**
- * Try to load `rolldown/experimental`. Resolves to the namespace if the
- * subpath exists, or `undefined` if it has been removed in a future
- * rolldown release. Anything other than a module-resolution miss
- * (syntax errors, native addon load failures) still rejects.
+ * Load `rolldown/experimental`, or `undefined` if the subpath was removed in a
+ * future rolldown. Only a resolution miss is swallowed; other errors reject.
  */
 let _experimentalPromise: Promise<typeof RolldownExperimentalNs | undefined> | undefined;
 function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs | undefined> {
@@ -28,10 +26,9 @@ function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs | und
 }
 
 /**
- * Process-wide singleton `ResolverFactory`. Probes the stable `rolldown`
- * entry first (forward-compat for when `ResolverFactory` graduates out
- * of `/experimental`) and falls back to `rolldown/experimental`. Throws
- * with a clear message if neither entry exposes it.
+ * Process-wide singleton `ResolverFactory`. Probes stable `rolldown` first
+ * (forward-compat for when it graduates out of `/experimental`), then falls back;
+ * throws with a clear message if neither exposes it.
  */
 let _resolverFactoryPromise: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
 export function loadResolverFactory(): Promise<RolldownExperimentalNs.ResolverFactory> {

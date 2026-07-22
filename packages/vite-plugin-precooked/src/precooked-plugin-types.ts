@@ -1,9 +1,8 @@
 import type { PrecookedBundleConfig, PrecookedBundlesHandle, SourceMapsOption } from "./define-bundles-types.ts";
 
 /**
- * Structural shape returned by `precooked()`. Declared without
- * depending on `vite` so consumers don't need vite installed just to
- * import this package; vite's `Plugin` is a structural superset.
+ * Structural shape returned by `precooked()`, declared without a `vite`
+ * dependency so consumers needn't install vite to import this package.
  */
 export interface VitePluginPrecooked {
   name: string;
@@ -40,14 +39,9 @@ export interface PrecookedOptions {
    */
   sourceMaps?: SourceMapsOption | undefined;
   /**
-   * Outermost default for {@link PrecookedBundleConfig.prebuild}. The
-   * effective value for each bundle is resolved as:
-   * per-bundle → handle-level → plugin-level → `false`.
-   *
-   * Default `false` — bundles build on demand at the first matching
-   * `resolveId`. A workspace declaring 10 bundles where only 2 get
-   * imported saves the cost of building the other 8. Set `true` for
-   * dev-server warm-up or CI runs where every bundle is used.
+   * Outermost default for {@link PrecookedBundleConfig.prebuild}: per-bundle →
+   * handle-level → plugin-level → `false`. Default `false` (bundles build on first
+   * matching resolveId); set `true` for dev warm-up or CI where every bundle runs.
    */
   prebuild?: boolean | undefined;
 }
