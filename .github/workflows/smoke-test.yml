@@ -15,10 +15,14 @@ on:
         default: ""
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   resolve-version:
     name: Resolve version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
@@ -38,6 +42,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: [resolve-version]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +118,7 @@ jobs:
     name: freebsd-x64
     needs: [resolve-version]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,9 +135,12 @@ jobs:
           shell: bash
           run: |
             # Refresh the VM's baked pkg catalog — the quarterly branch rotates
-            # and stale entries 404 without this.
-            sudo pkg update -f
-            sudo pkg install -y node22 npm-node22
+            # and stale entries 404 without this. IGNORE_OSVERSION: the VM image's
+            # userland minor lags the repo's build version, which pkg otherwise
+            # rejects via an interactive prompt that hangs on non-interactive
+            # stdin. `sudo env` sets it regardless of the sudoers env policy.
+            sudo env IGNORE_OSVERSION=yes pkg update -f
+            sudo env IGNORE_OSVERSION=yes pkg install -y node22 npm-node22
             cd test/smoke-test
             npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
             node smoke-test.mjs
