@@ -10,9 +10,13 @@ export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
 /**
  * Subpath resolution.
  * - `false` (default): only explicit `entries` keys resolve.
- * - `true`: every declared `exports` subpath of each entry's package
- *   contributes. Inflates bundles for large packages (e.g. jsdom).
- * - `string[]`: allow-list of subpath suffixes (no leading `./`).
+ * - `true`: every declared concrete `exports` subpath of each entry's package
+ *   contributes, plus any module reachable from an entry (cherry-pick). Inflates
+ *   bundles for large packages (e.g. jsdom). `./*` PATTERN exports are not
+ *   enumerated (that could bundle the whole tree) — reach them via the allow-list.
+ * - `string[]`: allow-list of subpath suffixes (no leading `./`). Each named
+ *   suffix is resolved through the package, so this also exposes specific `./*`
+ *   pattern subpaths that aren't otherwise statically reachable.
  */
 export type SubpathsOption = boolean | readonly string[];
 

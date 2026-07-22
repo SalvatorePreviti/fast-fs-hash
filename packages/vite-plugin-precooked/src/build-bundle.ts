@@ -33,11 +33,28 @@ export async function expandSubpaths(
     return config;
   }
 
-  const allowList = Array.isArray(subpathsOpt) ? new Set(subpathsOpt) : null;
+  const allowList = Array.isArray(subpathsOpt) ? subpathsOpt : null;
+  const allowSet = allowList ? new Set(allowList) : null;
   const expanded: Record<string, string> = { ...config.entries };
   const tasks: Promise<void>[] = [];
   const entries = config.entries;
   const specifiers = Object.keys(entries);
+  // Seeded with caller entries so they win and neither pass re-resolves them.
+  const queued = new Set<string>(Object.keys(expanded));
+
+  const queueResolve = (importerDir: string, subSpecifier: string): void => {
+    if (queued.has(subSpecifier)) {
+      return;
+    }
+    queued.add(subSpecifier);
+    tasks.push(
+      resolveSubpath(importerDir, subSpecifier).then((resolved) => {
+        if (resolved) {
+          expanded[subSpecifier] = resolved;
+        }
+      })
+    );
+  };
 
   for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
     const specifier = specifiers[i] as string;
@@ -52,26 +69,37 @@ export async function expandSubpaths(
     const exportKeys = Object.keys(exportsField as Record<string, unknown>);
     for (let j = 0, kLen = exportKeys.length; j < kLen; ++j) {
       const exportKey = exportKeys[j] as string;
-      // Skip "." (root) and anything not starting with "./".
-      if (exportKey === "." || exportKey.charCodeAt(0) !== DOT || exportKey.charCodeAt(1) !== SLASH) {
+      // Skip "." (root), non-"./" keys, and `*` patterns — a literal `*` can't
+      // be resolved; concrete pattern subpaths arrive via the allow-list pass.
+      if (
+        exportKey === "." ||
+        exportKey.charCodeAt(0) !== DOT ||
+        exportKey.charCodeAt(1) !== SLASH ||
+        exportKey.includes("*")
+      ) {
         continue;
       }
       const subpathSuffix = exportKey.slice(2);
-      if (allowList && !allowList.has(subpathSuffix)) {
+      if (allowSet && !allowSet.has(subpathSuffix)) {
         continue;
       }
-      const subSpecifier = specifier + "/" + subpathSuffix;
-      // Caller-provided entry wins.
-      if (subSpecifier in expanded) {
-        continue;
+      queueResolve(pkg.dir, specifier + "/" + subpathSuffix);
+    }
+  }
+
+  // Allow-list pass: resolve each named suffix against every entry's package.
+  // Unlike the export-key scan this covers `./*` PATTERN exports (the resolver
+  // expands them) and packages with no `exports` field — but only for suffixes
+  // the user named, so a broad `./*` can't bloat the merged chunk.
+  if (allowList) {
+    for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
+      const specifier = specifiers[i] as string;
+      const entryPath = entries[specifier] as string;
+      const pkg = readNearestPackageJson(entryPath);
+      const importerDir = pkg ? pkg.dir : dirname(entryPath);
+      for (let k = 0, aLen = allowList.length; k < aLen; ++k) {
+        queueResolve(importerDir, specifier + "/" + (allowList[k] as string));
       }
-      tasks.push(
-        resolveSubpath(pkg.dir, subSpecifier).then((resolved) => {
-          if (resolved) {
-            expanded[subSpecifier] = resolved;
-          }
-        })
-      );
     }
   }
 
@@ -165,7 +193,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       minifyInternalExports: true,
       minify: {
         // keepNames: error.stack stays readable when source maps are off.
-        compress: { keepNames: { function: true, class: true } },
+        compress: { keepNames: { function: true, class: true }, joinVars: true, unused: true },
         mangle: { keepNames: { function: true, class: true }, toplevel: true },
         codegen: { removeWhitespace: true },
       },
