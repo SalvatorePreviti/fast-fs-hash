@@ -27,13 +27,16 @@ const t0 = performance.now();
 
 const rootPkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, "package.json"), "utf8"));
 const version = rootPkg.version;
-const { homepage, bugs, engines, repository } = rootPkg;
+const { homepage, bugs, engines, repository, license } = rootPkg;
 
 logInfo(`Version: ${version}`);
 
 /** Apply synced fields to a package.json object. */
 function syncFields(pkg) {
   pkg.version = version;
+  if (license) {
+    pkg.license = license;
+  }
   if (homepage) {
     pkg.homepage = homepage;
   }
