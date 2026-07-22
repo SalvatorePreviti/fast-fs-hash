@@ -1051,6 +1051,16 @@ namespace fast_fs_hash {
       hash_open_file(rf, dest, rbuf, rbs);
     }
 
+    /** hash_file when the size is already known (skips the EOF-confirming read). */
+    FSH_FORCE_INLINE void hash_file(Hash128 & dest, unsigned char * rbuf, size_t rbs, uint64_t size) const noexcept {
+      FfshFile rf = this->open_file();
+      if (!rf) [[unlikely]] {
+        dest.set_zero();
+        return;
+      }
+      hash_open_file_sized(rf, dest, rbuf, rbs, size);
+    }
+
     /** Combined stat + hash: opens file once, fstats the fd, then reads and hashes.
      *  Saves one syscall vs separate stat_into() + hash_file(). */
     FSH_FORCE_INLINE bool stat_and_hash_file(
@@ -1071,7 +1081,7 @@ namespace fast_fs_hash {
       if (entry.size > rbs) {
         rf.advise_read(0, static_cast<int64_t>(entry.size));
       }
-      hash_open_file(rf, dest, rbuf, rbs);
+      hash_open_file_sized(rf, dest, rbuf, rbs, entry.size);
       return true;
     }
   };

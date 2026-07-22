@@ -102,18 +102,21 @@ namespace fast_fs_hash {
     BodyFormat fmt = BodyFormat::PLAIN;
     size_t bodyOutLen = bodyLen;
     const uint8_t * bodyOutPtr = body;
-    if (bodyLen > LZ4_WIN_MARGIN_BYTES) {
-      const int maxCompressed = LZ4_compressBound(srcSize);
-      lz4Scratch = OwnedBuf<>::alloc(static_cast<size_t>(maxCompressed));
+    // Cap the LZ4 output at the accept threshold (must beat plain by the margin):
+    // LZ4 then returns 0 the moment it can't fit — exactly the "use PLAIN" outcome —
+    // and the scratch allocates below srcSize instead of the worst-case compressBound.
+    const int lz4DstCap = srcSize - static_cast<int>(LZ4_WIN_MARGIN_BYTES) - 1;
+    if (lz4DstCap > 0) {
+      lz4Scratch = OwnedBuf<>::alloc(static_cast<size_t>(lz4DstCap));
       if (!lz4Scratch) [[unlikely]] {
         file.unlock_close();
         return false;
       }
       const int compressedSize = LZ4_compress_fast(
-        reinterpret_cast<const char *>(body), reinterpret_cast<char *>(lz4Scratch.ptr), srcSize, maxCompressed, 2
+        reinterpret_cast<const char *>(body), reinterpret_cast<char *>(lz4Scratch.ptr), srcSize, lz4DstCap, 2
       );
 
-      if (compressedSize > 0 && static_cast<size_t>(compressedSize) + LZ4_WIN_MARGIN_BYTES < bodyLen) {
+      if (compressedSize > 0) {
         fmt = BodyFormat::LZ4;
         bodyOutLen = static_cast<size_t>(compressedSize);
         bodyOutPtr = lz4Scratch.ptr;
