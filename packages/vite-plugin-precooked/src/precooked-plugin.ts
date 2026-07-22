@@ -1,16 +1,24 @@
 /// <reference types="node" />
+import { dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { definePrecookedBundles, resolveSourceMapsMode } from "./define-bundles.ts";
 import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types.ts";
+import { loadResolverFactory } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
-import { escapeRegex } from "./path-utils.ts";
+import { escapeRegex, safeRealpath } from "./path-utils.ts";
 import type { PrecookedOptions, VitePluginPrecooked } from "./precooked-plugin-types.ts";
 
 interface LazyProxy {
   quotedFile: string;
   sub: SubpathInfo;
   code: string | undefined;
+}
+
+/** Per-bundle inputs for on-demand cherry-pick resolution (Reading B). */
+interface ModuleMap {
+  quotedFile: string;
+  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
 }
 
 const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
@@ -33,26 +41,81 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const proxyById = new Map<string, LazyProxy>();
   const specifiersByBundle = new Map<string, Set<string>>();
   const proxyIdPrefixByName = new Map<string, string>();
+  // Reading B: per-bundle module map + the cherry-pick specifiers resolved
+  // on-demand against it (tracked so a rebuild can drop the stale ones).
+  const moduleMapsByBundle = new Map<string, ModuleMap>();
+  const cherryAddedByBundle = new Map<string, Set<string>>();
+
+  // Resolve `specifier` to an absolute module path from `baseDir`. Returns
+  // undefined on any resolution failure.
+  const resolveModuleFrom = async (baseDir: string, specifier: string): Promise<string | undefined> => {
+    try {
+      const resolver = await loadResolverFactory();
+      const result = await resolver.async(baseDir, specifier);
+      return result.error ? undefined : result.path;
+    } catch {
+      return undefined;
+    }
+  };
+
+  // A directory inside the bundle's package, so a bare deep specifier resolves
+  // by self-reference (the package's own `exports`, incl. `./*` patterns).
+  const entryDirForBundle = (name: string): string => {
+    const cfg = handle.bundles.find((b) => b.name === name);
+    const first = cfg && Object.values(cfg.entries)[0];
+    return first ? dirname(first) : handle.projectRoot;
+  };
+
+  // Serve a deep import as a cherry-pick from `name`'s shared chunk if it
+  // resolves to one of the bundle's reachable modules. Returns the proxy id.
+  const resolveCherryPick = async (
+    name: string,
+    bare: string,
+    importer: string | undefined
+  ): Promise<string | undefined> => {
+    const mm = moduleMapsByBundle.get(name);
+    if (!mm || mm.moduleSubpaths.size === 0) {
+      return undefined;
+    }
+    // Self-reference from inside the package first (covers bare deep specifiers
+    // via the package's own exports); fall back to the importer for relative ids.
+    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare);
+    if (resolved === undefined && importer !== undefined) {
+      resolved = await resolveModuleFrom(dirname(importer), bare);
+    }
+    if (resolved === undefined) {
+      return undefined;
+    }
+    let sub = mm.moduleSubpaths.get(resolved);
+    if (sub === undefined) {
+      const real = safeRealpath(resolved);
+      if (real !== resolved) {
+        sub = mm.moduleSubpaths.get(real);
+      }
+    }
+    if (sub === undefined) {
+      return undefined;
+    }
+    const proxyIdPrefix = proxyIdPrefixByName.get(name) as string;
+    const proxyId = proxyIdPrefix + bare;
+    specifierToProxyId.set(bare, proxyId);
+    proxyById.set(proxyId, { quotedFile: mm.quotedFile, sub, code: undefined });
+    let added = cherryAddedByBundle.get(name);
+    if (added === undefined) {
+      added = new Set();
+      cherryAddedByBundle.set(name, added);
+    }
+    added.add(bare);
+    return proxyId;
+  };
   // Declared-key → bundle name, so lazy resolveId maps a bare specifier (or
   // `pkg/subpath`) to its bundle before any build. Last-declared wins on collision.
   const declaredKeyToBundleName = new Map<string, string>();
-  // Deepest declared key — bounds the prefix walk in `findBundleNameForSource`.
-  let maxDeclaredSlashes = 0;
   for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
     const b = handle.bundles[i] as (typeof handle.bundles)[number];
     const keys = Object.keys(b.entries);
     for (let k = 0, kLen = keys.length; k < kLen; ++k) {
-      const key = keys[k] as string;
-      declaredKeyToBundleName.set(key, b.name);
-      let slashes = 0;
-      for (let c = 0, cLen = key.length; c < cLen; ++c) {
-        if (key.charCodeAt(c) === 47 /* '/' */) {
-          slashes += 1;
-        }
-      }
-      if (slashes > maxDeclaredSlashes) {
-        maxDeclaredSlashes = slashes;
-      }
+      declaredKeyToBundleName.set(keys[k] as string, b.name);
     }
   }
   for (let i = 0, len = handle._names.length; i < len; ++i) {
@@ -126,6 +189,21 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       }
     }
     specifiersByBundle.set(name, nextSpecifiers);
+
+    // Drop cherry-picks resolved against the previous build (their file/slots
+    // may have changed), then refresh the module map for on-demand resolution.
+    const prevCherry = cherryAddedByBundle.get(name);
+    if (prevCherry) {
+      for (const specifier of prevCherry) {
+        const staleProxyId = proxyIdPrefix + specifier;
+        if (specifierToProxyId.get(specifier) === staleProxyId) {
+          specifierToProxyId.delete(specifier);
+        }
+        proxyById.delete(staleProxyId);
+      }
+      prevCherry.clear();
+    }
+    moduleMapsByBundle.set(name, { quotedFile, moduleSubpaths: built.moduleSubpaths });
   };
 
   /**
@@ -163,28 +241,22 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   }
 
   /**
-   * Bundle owning `source`: exact declared key, or `pkg/subpath` whose `pkg` is a
-   * declared key. Walk is bounded by `maxDeclaredSlashes` (most declare 0–1
-   * slashes). Returns the bundle name or `undefined`.
+   * Bundle owning `source`: exact declared key, or the longest `/`-boundary
+   * prefix that is a declared key (covers arbitrarily deep cherry-pick paths).
+   * The resolveId filter already gates entry to plausibly-precooked specifiers.
    */
   const findBundleNameForSource = (source: string): string | undefined => {
     const exact = declaredKeyToBundleName.get(source);
     if (exact !== undefined) {
       return exact;
     }
-    if (maxDeclaredSlashes === 0) {
-      return undefined;
-    }
     let i = source.lastIndexOf("/");
-    let remaining = maxDeclaredSlashes;
-    while (i > 0 && remaining > 0) {
-      const head = source.slice(0, i);
-      const hit = declaredKeyToBundleName.get(head);
+    while (i > 0) {
+      const hit = declaredKeyToBundleName.get(source.slice(0, i));
       if (hit !== undefined) {
         return hit;
       }
       i = source.lastIndexOf("/", i - 1);
-      remaining -= 1;
     }
     return undefined;
   };
@@ -217,7 +289,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
     resolveId: {
       filter: { id: resolveIdFilter },
-      async handler(source) {
+      async handler(source: string, importer?: string) {
         const [bare, suffix] = splitSuffix(source);
         if (bare.startsWith(VIRTUAL_PREFIX)) {
           return source;
@@ -229,15 +301,20 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         if (cached !== undefined) {
           return cached + suffix;
         }
-        // Lazy path: build the owning bundle on demand. A prebuilt bundle whose
-        // specifier still isn't mapped didn't survive subpath expansion — fall through.
+        // Lazy path: build the owning bundle on demand.
         const name = findBundleNameForSource(bare);
         if (name === undefined) {
           return null;
         }
         await ensurePopulated(name);
         const proxyId = specifierToProxyId.get(bare);
-        return proxyId === undefined ? null : proxyId + suffix;
+        if (proxyId !== undefined) {
+          return proxyId + suffix;
+        }
+        // Not a declared specifier — under `subpaths`, a deep import may still be
+        // a reachable module in the chunk. Resolve → realpath → moduleSubpaths.
+        const cherry = await resolveCherryPick(name, bare, importer);
+        return cherry === undefined ? null : cherry + suffix;
       },
     },
 

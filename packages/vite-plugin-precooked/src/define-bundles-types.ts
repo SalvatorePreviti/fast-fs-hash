@@ -216,6 +216,12 @@ export interface BuiltBundle {
    */
   subpaths: ReadonlyMap<string, SubpathInfo>;
   /**
+   * Export info for every reachable module the bundle exposes, keyed by the
+   * module's absolute realpath. Populated only under `subpaths` (the two-pass
+   * build); lets a deep import resolve through the shared chunk. Empty otherwise.
+   */
+  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
+  /**
    * Every source file rolldown consumed, plus any handle-folded
    * project markers / `extraInputFiles`. Used by the watch hook.
    */

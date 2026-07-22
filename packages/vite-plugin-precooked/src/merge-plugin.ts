@@ -169,6 +169,12 @@ export interface BuildMergePluginOptions {
   entryIndexByPath: ReadonlyMap<string, number>;
   /** Output: filled at buildEnd with one record per declared specifier. */
   subpathInfo: Map<string, SubpathInfo>;
+  /**
+   * Output: filled at buildEnd with one record per unique entry PATH (keyed by
+   * the entry/module path). In the two-pass build this is every reachable
+   * module, so a deep import can resolve through the shared chunk.
+   */
+  moduleSubpaths?: Map<string, SubpathInfo> | undefined;
   /** Per-build memoizing package.json reader. */
   readNearestPackageJson: ReadNearestPackageJson;
 }
@@ -178,7 +184,15 @@ export interface BuildMergePluginOptions {
  * with the per-specifier export shape the proxy generator consumes.
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
-  const { entries, mergedInputId, uniqueEntryPaths, entryIndexByPath, subpathInfo, readNearestPackageJson } = opts;
+  const {
+    entries,
+    mergedInputId,
+    uniqueEntryPaths,
+    entryIndexByPath,
+    subpathInfo,
+    moduleSubpaths,
+    readNearestPackageJson,
+  } = opts;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
   const classified: ClassifiedEntry[] = new Array(uniqueEntryPaths.length);
   return {
@@ -221,6 +235,13 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
           );
         }
         subpathInfo.set(specifier, infoByEntryIdx[idx]);
+      }
+      // Path-keyed map: every unique entry path (in the two-pass build, every
+      // reachable module) → its export shape, for deep-import resolution.
+      if (moduleSubpaths) {
+        for (const [path, idx] of entryIndexByPath) {
+          moduleSubpaths.set(path, infoByEntryIdx[idx] as SubpathInfo);
+        }
       }
     },
   };

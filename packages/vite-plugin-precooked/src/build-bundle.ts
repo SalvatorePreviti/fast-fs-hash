@@ -119,109 +119,143 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   }
 
   const subpathInfo = new Map<string, SubpathInfo>();
-
-  const plugins: RolldownOptions["plugins"] = [
-    buildMergePlugin({
-      entries,
-      mergedInputId,
-      uniqueEntryPaths,
-      entryIndexByPath,
-      subpathInfo,
-      readNearestPackageJson,
-    }),
-    buildExternalsPlugin({
-      internalSpecifiers,
-      perBundle: perBundleTransitive,
-      handleLevel: handleTransitivePackages,
-    }),
-  ];
-  if (preservePaths) {
-    plugins.push(buildIntrinsicsPlugin());
-  }
+  const moduleSubpaths = new Map<string, SubpathInfo>();
 
   // "hidden" drops the //# sourceMappingURL= directive so vite doesn't warn
   // "outside its package" on every load; our worker setup reads <file>.map
   // directly. Only external consumers (devtools, Sentry) need the directive.
   const sourcemap = !emitSourceMap ? false : sourceMaps.includeSourceMappingURL ? true : "hidden";
 
-  const defaults: RolldownOptions = {
-    input: mergedInputId,
-    platform: "node",
-    logLevel: "warn",
-    plugins,
-    optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },
-    output: {
-      format: "esm",
-      sourcemap,
-      sourcemapExcludeSources: !sourceMaps.includeSourcesContent,
-      externalLiveBindings: false,
-      // Mirrors vite's dep-cache (`legalComments: "none"`).
-      // `comments.annotation` left so `@__PURE__` markers survive.
-      comments: { legal: false, annotation: true, jsdoc: false },
-      // Mangles the merged↔entries cross-file re-exports. Proxy
-      // surface (hand-written ESM string) is unaffected.
-      minifyInternalExports: true,
-      // Top-level `var` is faster than `let`/`const` at evaluation in
-      // long-lived vitest workers; safe under Node 22+.
-      topLevelVar: true,
-      minify: {
-        // `keepNames`: error.stack stays readable when source maps are off.
-        compress: { keepNames: { function: true, class: true } },
-        mangle: { keepNames: { function: true, class: true }, toplevel: true },
-        codegen: { removeWhitespace: true },
-      },
-    },
-  };
-  if (preservePaths) {
-    defaults.transform = { define: { ...INTRINSICS_DEFINE } };
-  }
-
-  let resolved = defaults;
-  if (globalConfigure) {
-    resolved = globalConfigure(resolved);
-  }
-  if (perBundleRolldown) {
-    resolved = perBundleRolldown(resolved);
-  }
-
-  const { output: outputOptions, ...inputOptions } = resolved;
-  // Pin rolldown's output to exactly `file` so resolveId can return it
-  // verbatim and Node imports it directly. Sibling map gets `.map`.
-  const finalOutputOptions = { ...outputOptions, dir: dirname(file), entryFileNames: basename(file) };
-
-  const { rolldown } = await loadRolldown();
-  const bundle = await rolldown(inputOptions);
-  // bundle.close() in finally so write() failures don't leak the
-  // native rolldown instance (pins handles + a worker thread).
-  let writeResult: Awaited<ReturnType<typeof bundle.write>>;
-  try {
-    writeResult = await bundle.write(finalOutputOptions);
-  } finally {
-    await bundle.close();
-  }
-  const { output } = writeResult;
-
-  const entryModuleIds = findEntryModuleIds(output);
-  if (!entryModuleIds) {
-    throw new Error(`vite-plugin-precooked: bundle "${name}" produced no entry chunk`);
-  }
-
-  // Source files rolldown consumed (skip synthetic `\0` ids) + any
-  // watchExtras, in one allocation.
-  const inputFiles = new Set<string>();
-  for (let i = 0, len = entryModuleIds.length; i < len; ++i) {
-    const id = entryModuleIds[i] as string;
-    if (id.charCodeAt(0) !== 0) {
-      inputFiles.add(id);
+  // Run one rolldown pass re-exporting `passEntryPaths` from the single merged
+  // input. `write` persists the .mjs; pass 1 of the two-pass build only needs
+  // the reachable module list, so it generates without touching disk.
+  const runPass = async (
+    passEntryPaths: readonly string[],
+    passIndexByPath: ReadonlyMap<string, number>,
+    passSubpathInfo: Map<string, SubpathInfo>,
+    passModuleSubpaths: Map<string, SubpathInfo> | undefined,
+    write: boolean
+  ): Promise<readonly string[]> => {
+    const plugins: RolldownOptions["plugins"] = [
+      buildMergePlugin({
+        entries,
+        mergedInputId,
+        uniqueEntryPaths: passEntryPaths,
+        entryIndexByPath: passIndexByPath,
+        subpathInfo: passSubpathInfo,
+        moduleSubpaths: passModuleSubpaths,
+        readNearestPackageJson,
+      }),
+      buildExternalsPlugin({
+        internalSpecifiers,
+        perBundle: perBundleTransitive,
+        handleLevel: handleTransitivePackages,
+      }),
+    ];
+    if (preservePaths) {
+      plugins.push(buildIntrinsicsPlugin());
     }
+    const defaults: RolldownOptions = {
+      input: mergedInputId,
+      platform: "node",
+      logLevel: "warn",
+      plugins,
+      optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },
+      output: {
+        format: "esm",
+        sourcemap,
+        sourcemapExcludeSources: !sourceMaps.includeSourcesContent,
+        externalLiveBindings: false,
+        // Mirrors vite's dep-cache; `comments.annotation` left so `@__PURE__` survives.
+        comments: { legal: false, annotation: true, jsdoc: false },
+        // Mangles the merged↔entries cross-file re-exports; the hand-written proxy is unaffected.
+        minifyInternalExports: true,
+        // Top-level `var` evaluates faster than let/const in long-lived workers; safe on Node 22+.
+        topLevelVar: true,
+        minify: {
+          // keepNames: error.stack stays readable when source maps are off.
+          compress: { keepNames: { function: true, class: true } },
+          mangle: { keepNames: { function: true, class: true }, toplevel: true },
+          codegen: { removeWhitespace: true },
+        },
+      },
+    };
+    if (preservePaths) {
+      defaults.transform = { define: { ...INTRINSICS_DEFINE } };
+    }
+    let resolved = defaults;
+    if (globalConfigure) {
+      resolved = globalConfigure(resolved);
+    }
+    if (perBundleRolldown) {
+      resolved = perBundleRolldown(resolved);
+    }
+    const { output: outputOptions, ...inputOptions } = resolved;
+    // Pin output to exactly `file` so resolveId returns it verbatim and Node imports it directly.
+    const finalOutputOptions = { ...outputOptions, dir: dirname(file), entryFileNames: basename(file) };
+    const { rolldown } = await loadRolldown();
+    const bundle = await rolldown(inputOptions);
+    // close() in finally so a write failure doesn't leak the native instance.
+    let output: Awaited<ReturnType<typeof bundle.write>>["output"];
+    try {
+      const result = write ? await bundle.write(finalOutputOptions) : await bundle.generate(finalOutputOptions);
+      output = result.output;
+    } finally {
+      await bundle.close();
+    }
+    const entryModuleIds = findEntryModuleIds(output);
+    if (!entryModuleIds) {
+      throw new Error(`vite-plugin-precooked: bundle "${name}" produced no entry chunk`);
+    }
+    return entryModuleIds;
+  };
+
+  // The package's own bundled source files (skip the synthetic `\0` merged id
+  // and any externalized transitive deps).
+  const sourceModulesOf = (ids: readonly string[]): string[] => {
+    const out: string[] = [];
+    for (let i = 0, len = ids.length; i < len; ++i) {
+      const id = ids[i] as string;
+      if (id.charCodeAt(0) !== 0) {
+        out.push(id);
+      }
+    }
+    return out;
+  };
+
+  const cherryPick = config.subpaths !== undefined && config.subpaths !== false;
+
+  // Pass 1: declared entries, tree-shaken. Under cherry-pick we only need the
+  // reachable module list, so this pass generates instead of writing.
+  let sourceModules = sourceModulesOf(
+    await runPass(uniqueEntryPaths, entryIndexByPath, subpathInfo, cherryPick ? undefined : moduleSubpaths, !cherryPick)
+  );
+
+  if (cherryPick) {
+    // Pass 2: add every reachable module as a re-exported entry so a deep import
+    // resolves through the shared chunk. Still one input → one chunk; still
+    // tree-shaken (unreachable files never entered pass 1's graph).
+    const passEntryPaths = uniqueEntryPaths.slice();
+    const passIndexByPath = new Map(entryIndexByPath);
+    for (let i = 0, len = sourceModules.length; i < len; ++i) {
+      const m = sourceModules[i] as string;
+      if (!passIndexByPath.has(m)) {
+        passIndexByPath.set(m, passEntryPaths.length);
+        passEntryPaths.push(m);
+      }
+    }
+    subpathInfo.clear();
+    sourceModules = sourceModulesOf(await runPass(passEntryPaths, passIndexByPath, subpathInfo, moduleSubpaths, true));
   }
+
+  const inputFiles = new Set<string>(sourceModules);
   if (watchExtras !== null) {
     for (let i = 0, len = watchExtras.length; i < len; ++i) {
       inputFiles.add(watchExtras[i] as string);
     }
   }
 
-  return { name: config.name, file, subpaths: subpathInfo, inputFiles, fromCache: false };
+  return { name: config.name, file, subpaths: subpathInfo, moduleSubpaths, inputFiles, fromCache: false };
 }
 
 function findEntryModuleIds(

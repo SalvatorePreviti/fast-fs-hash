@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
@@ -16,7 +16,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 
 /** Bytes of fingerprint embedded in the artifact filename suffix. */
 const FP_BYTES_IN_FILENAME = 5;
@@ -28,20 +28,22 @@ export const FP_HEX_LENGTH = FP_BYTES_IN_FILENAME * 2;
 export const PRECOOK_INFIX = "precook";
 
 /**
- * Packed positional JSON: `[[specifier, entryIndex, flags, names[]], …]`.
- * `flags` bit 0 = hasDefault, bit 1 = wildcards. Slots are recomputed
- * deterministically on read — same scheme as `classifyEntryExports`.
+ * Packed positional entry: `[key, entryIndex, flags, names[]]` — key is a
+ * specifier (subpaths) or a module path (moduleSubpaths). `flags` bit 0 =
+ * hasDefault, bit 1 = wildcards. Slots are recomputed deterministically on
+ * read, same scheme as `classifyEntryExports`.
  */
-type PackedSubpath = [specifier: string, entryIndex: number, flags: number, names: string[]];
-type PackedManifest = PackedSubpath[];
+type PackedEntry = [key: string, entryIndex: number, flags: number, names: string[]];
+/** compressedPayloads[0] JSON: `[packedSubpaths, packedModuleSubpaths]`. */
+type CachePayload = [PackedEntry[], PackedEntry[]];
 
 const FLAG_DEFAULT = 1;
 const FLAG_WILDCARDS = 2;
 
-function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } {
-  const packed: PackedManifest = new Array(built.subpaths.size);
+function packMap(map: ReadonlyMap<string, SubpathInfo>): PackedEntry[] {
+  const out: PackedEntry[] = new Array(map.size);
   let i = 0;
-  built.subpaths.forEach((info, specifier) => {
+  map.forEach((info, key) => {
     const exports = info.exports;
     const eLen = exports.length;
     const names = new Array<string>(eLen);
@@ -49,35 +51,18 @@ function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } 
       names[k] = exports[k].name;
     }
     const flags = (info.hasDefault ? FLAG_DEFAULT : 0) | (info.wildcards ? FLAG_WILDCARDS : 0);
-    packed[i++] = [specifier, info.entryIndex, flags, names];
+    out[i++] = [key, info.entryIndex, flags, names];
   });
-  return { compressedPayloads: [Buffer.from(JSON.stringify(packed), "utf8")] };
+  return out;
 }
 
-/**
- * Reconstruct a BuiltBundle from the cache hit payload + session file
- * list. Returns `undefined` on corrupt JSON (cache-version mismatches
- * are filtered upstream by FileHashCache).
- */
-function builtFromPayload(
-  name: string,
-  file: string,
-  compressedPayloads: readonly Buffer[],
-  sessionFiles: readonly string[]
-): BuiltBundle | undefined {
-  const metaBuf = compressedPayloads[0];
-  if (!metaBuf) {
-    return undefined;
+function unpackMap(packed: PackedEntry[] | undefined): Map<string, SubpathInfo> {
+  const map = new Map<string, SubpathInfo>();
+  if (!packed) {
+    return map;
   }
-  let packed: PackedManifest;
-  try {
-    packed = JSON.parse(metaBuf.toString("utf8")) as PackedManifest;
-  } catch {
-    return undefined;
-  }
-  const subpaths = new Map<string, SubpathInfo>();
   for (let i = 0, len = packed.length; i < len; ++i) {
-    const [specifier, entryIndex, flags, names] = packed[i] as PackedSubpath;
+    const [key, entryIndex, flags, names] = packed[i] as PackedEntry;
     const nLen = names.length;
     const exports = new Array<SubpathExport>(nLen);
     const idx36 = entryIndex.toString(36);
@@ -93,25 +78,59 @@ function builtFromPayload(
         emitName: isIdent ? exportName : JSON.stringify(exportName),
       };
     }
-    subpaths.set(specifier, {
+    map.set(key, {
       exports,
       entryIndex,
       hasDefault: (flags & FLAG_DEFAULT) !== 0,
       wildcards: (flags & FLAG_WILDCARDS) !== 0,
     });
   }
-  // `sessionFiles` is the union of bundle artifacts (so partial CI restores
-  // invalidate) and the watch input set. The watcher only wants the latter,
-  // so drop the two artifact paths.
-  const mapFile = file + ".map";
+  return map;
+}
+
+function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } {
+  // [subpaths, moduleSubpaths] — inputFiles is the .fsh's own tracked list.
+  const payload: CachePayload = [packMap(built.subpaths), packMap(built.moduleSubpaths)];
+  return { compressedPayloads: [Buffer.from(JSON.stringify(payload), "utf8")] };
+}
+
+/**
+ * Reconstruct a BuiltBundle from the cache-hit payload. `sessionFiles` is the
+ * .fsh's tracked list — which IS the input set, since only inputs are tracked.
+ * Returns `undefined` on corrupt JSON (version mismatches filtered upstream).
+ */
+function builtFromPayload(
+  name: string,
+  file: string,
+  compressedPayloads: readonly Buffer[],
+  sessionFiles: readonly string[]
+): BuiltBundle | undefined {
+  const metaBuf = compressedPayloads[0];
+  if (!metaBuf) {
+    return undefined;
+  }
+  let payload: CachePayload;
+  try {
+    payload = JSON.parse(metaBuf.toString("utf8")) as CachePayload;
+  } catch {
+    return undefined;
+  }
+  const subpaths = unpackMap(payload[0]);
+  const moduleSubpaths = unpackMap(payload[1]);
+  // inputFiles = tracked files minus the two output artifacts. Compare via
+  // path.resolve so a Windows separator / `.`-segment difference can't leave
+  // an artifact in the watch set (which would loop the watcher on its output).
+  const artifact = resolvePath(file);
+  const artifactMap = resolvePath(file + ".map");
   const inputFiles = new Set<string>();
   for (let i = 0, len = sessionFiles.length; i < len; ++i) {
     const f = sessionFiles[i] as string;
-    if (f !== file && f !== mapFile) {
+    const r = resolvePath(f);
+    if (r !== artifact && r !== artifactMap) {
       inputFiles.add(f);
     }
   }
-  return { name, file, subpaths, inputFiles, fromCache: true };
+  return { name, file, subpaths, moduleSubpaths, inputFiles, fromCache: true };
 }
 
 export interface ResolveWithCacheCtx {
@@ -168,9 +187,10 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   // `files: null` reuses the stored list; we update post-build.
   const cache = new FileHashCache({ cachePath, rootPath, version: CACHE_VERSION, fingerprint, files: null });
 
-  // Plain try/finally because Node's type-stripping loader doesn't
-  // transform `using`.
-  const session = await cache.open();
+  // `cache: false` never reads the manifest, so `lock()` takes the mutex
+  // without the read + parse + stat-loop that `open()` would waste.
+  // Plain try/finally because Node's type-stripping loader can't transform `using`.
+  const session = skipCacheCheck ? await cache.lock() : await cache.open();
   try {
     if (!skipCacheCheck && session.status === "upToDate") {
       const cached = builtFromPayload(name, bundleFile, session.compressedPayloads, session.files);
@@ -211,8 +231,9 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     // skips the read-side hit-check, so the fingerprint would never be read.
     if (!skipCacheCheck && session.status !== "lockFailed") {
       try {
-        // Track bundle artifacts (re-verify .mjs/.map weren't deleted/edited) plus
-        // the watch set; skip .map when not emitted or every open would miss.
+        // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
+        // alongside the input set; builtFromPayload excludes them on read. Skip
+        // the .map when unemitted — else every open would miss a nonexistent file.
         const inFiles = built.inputFiles;
         const artifactCount = emitSourceMap ? 2 : 1;
         const all = new Array<string>(artifactCount + inFiles.size);
