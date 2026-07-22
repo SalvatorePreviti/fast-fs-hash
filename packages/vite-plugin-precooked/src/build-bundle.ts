@@ -163,8 +163,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       comments: { legal: false, annotation: true, jsdoc: false },
       // Mangles the merged↔entries cross-file re-exports; the hand-written proxy is unaffected.
       minifyInternalExports: true,
-      // Top-level `var` evaluates faster than let/const in long-lived workers; safe on Node 22+.
-      topLevelVar: true,
       minify: {
         // keepNames: error.stack stays readable when source maps are off.
         compress: { keepNames: { function: true, class: true } },
@@ -173,6 +171,11 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       },
     },
   };
+  // One merged chunk is the invariant: `output.codeSplitting: false` inlines
+  // internal `import()` instead of splitting into sibling chunks (each a fresh
+  // worker disk read + parse, defeating the point); external dynamic imports stay
+  // external. Valid rolldown 1.2 output option the shipped typings still omit.
+  (defaults.output as { codeSplitting?: boolean }).codeSplitting = false;
   if (preservePaths) {
     defaults.transform = { define: { ...INTRINSICS_DEFINE } };
   }

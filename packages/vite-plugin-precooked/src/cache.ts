@@ -170,13 +170,12 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     readNearestPackageJson,
   } = ctx;
   const emitSourceMap = sourceMaps.mode !== "none";
-  const { name, cacheFile, entries } = config;
+  const { name, entries } = config;
 
   const fingerprint = await computeBundleFingerprint(config, ctx);
   const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
-  // `cacheFile` opt-in pins a stable filename; default is fingerprint-
-  // suffixed so distinct configurations coexist on disk.
-  const cachePath = join(cacheDir, cacheFile ?? `${name}.${fpHex}.fsh`);
+  // Fingerprint-suffixed so distinct configurations coexist on disk.
+  const cachePath = join(cacheDir, `${name}.${fpHex}.fsh`);
   const bundleFile = join(cacheDir, `${name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
   // FileHashCache silently drops files outside `rootPath` — pick the
   // narrowest enclosing path: typically the project root, widened to

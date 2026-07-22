@@ -57,4 +57,10 @@ export interface PrecookedOptions {
    * matching resolveId); set `true` for dev warm-up or CI where every bundle runs.
    */
   prebuild?: boolean | undefined;
+  /**
+   * Cache directory, forwarded to `definePrecookedBundles` only when `bundles`
+   * is the array shorthand. Ignored when `bundles` is a pre-built handle — set
+   * `cacheDir` on the handle instead. Default `<projectRoot>/node_modules/.precooked`.
+   */
+  cacheDir?: string | undefined;
 }

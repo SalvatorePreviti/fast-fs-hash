@@ -89,7 +89,8 @@ const detectClientMode = (
  */
 export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const bundles = options.bundles;
-  const handle: PrecookedBundlesHandle = "id" in bundles ? bundles : definePrecookedBundles(bundles);
+  const handle: PrecookedBundlesHandle =
+    "id" in bundles ? bundles : definePrecookedBundles(bundles, { cacheDir: options.cacheDir });
   // Detected in the `config` hook. `baseClientMode` is the instance default
   // (used by vite 5 and by `configResolved`); `isBuild` distinguishes a
   // production `vite build` (bundle by real path) from a dev server (`/@fs/`).

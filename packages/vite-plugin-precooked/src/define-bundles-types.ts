@@ -110,12 +110,6 @@ export interface PrecookedBundleConfig {
   rolldown?: RolldownConfigure | undefined;
   /** Disable disk caching for this bundle. Default `true`. */
   cache?: boolean | undefined;
-  /**
-   * Pin the cache filename (no fingerprint suffix). Useful for CI
-   * artifact upload at the cost of switching configurations overwriting
-   * each other. Content fingerprint still drives invalidation.
-   */
-  cacheFile?: string | undefined;
   /** Extra values mixed into this bundle's fingerprint. */
   extraFingerprint?: ExtraFingerprint | undefined;
   /**
