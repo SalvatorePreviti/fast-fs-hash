@@ -34,6 +34,13 @@ export interface BuildExternalsPluginOptions {
   internalSpecifiers: ReadonlySet<string>;
   perBundle: TransitivePackagesOption | undefined;
   handleLevel: TransitivePackagesOption | undefined;
+  /**
+   * Populated with every id externalized during the build. The merge plugin's
+   * single-pass graph walk consults it to skip externals — `this.load` on an
+   * external id hangs, and externals resolve to absolute paths indistinguishable
+   * from internal source files.
+   */
+  externalIds?: Set<string> | undefined;
 }
 
 /**
@@ -45,7 +52,7 @@ export interface BuildExternalsPluginOptions {
  * 5. Static fallback (per-bundle ?? handle-level ?? "external").
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { internalSpecifiers, perBundle, handleLevel } = opts;
+  const { internalSpecifiers, perBundle, handleLevel, externalIds } = opts;
   const cb1 = typeof perBundle === "function" ? perBundle : undefined;
   const cb2 = typeof handleLevel === "function" ? handleLevel : undefined;
   const staticIsExternal = staticTransitiveDecision(perBundle ?? handleLevel) === "external";
@@ -61,12 +68,13 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           return null;
         }
         if (source.startsWith("node:")) {
+          externalIds?.add(source);
           return { id: source, external: true };
         }
         if (cb1) {
           const decision = await cb1(source, importer);
           if (decision === "external") {
-            return externalize(this, source, importer);
+            return externalize(this, source, importer, externalIds);
           }
           if (decision === "bundle") {
             return null;
@@ -75,13 +83,13 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (cb2) {
           const decision = await cb2(source, importer);
           if (decision === "external") {
-            return externalize(this, source, importer);
+            return externalize(this, source, importer, externalIds);
           }
           if (decision === "bundle") {
             return null;
           }
         }
-        return staticIsExternal ? externalize(this, source, importer) : null;
+        return staticIsExternal ? externalize(this, source, importer, externalIds) : null;
       },
     },
   };
@@ -95,14 +103,17 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
 async function externalize(
   ctx: ResolveIdCtx,
   source: string,
-  importer: string | undefined
+  importer: string | undefined,
+  externalIds: Set<string> | undefined
 ): Promise<{ id: string; external: true }> {
   if (importer !== undefined) {
     const resolved = await ctx.resolve(source, importer, { skipSelf: true });
     const id = resolved?.id;
     if (id !== undefined && (id.charCodeAt(0) === 47 /* '/' */ || WIN_DRIVE_RE.test(id))) {
+      externalIds?.add(id);
       return { id, external: true };
     }
   }
+  externalIds?.add(source);
   return { id: source, external: true };
 }

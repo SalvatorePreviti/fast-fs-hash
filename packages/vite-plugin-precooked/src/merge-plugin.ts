@@ -155,77 +155,137 @@ function emitMergedSource(uniqueEntryPaths: readonly string[], classified: reado
   return out;
 }
 
+interface LoadedModuleInfo {
+  exports?: string[] | undefined;
+  importedIds?: readonly string[] | undefined;
+  dynamicallyImportedIds?: readonly string[] | undefined;
+}
 type RolldownPluginLoadCtx = {
-  load(opts: {
-    id: string;
-    resolveDependencies?: boolean | undefined;
-  }): Promise<{ exports?: string[] | undefined } | null>;
+  load(opts: { id: string; resolveDependencies?: boolean | undefined }): Promise<LoadedModuleInfo | null>;
 };
+
+/** Queue a module's static + dynamic imports for the walk, skipping externals. */
+function enqueueDeps(
+  info: LoadedModuleInfo,
+  queue: string[],
+  visited: Set<string>,
+  externalIds: ReadonlySet<string>
+): void {
+  const push = (id: string): void => {
+    if (!visited.has(id) && !externalIds.has(id) && id.charCodeAt(0) !== 0 && !id.startsWith("node:")) {
+      visited.add(id);
+      queue.push(id);
+    }
+  };
+  const imported = info.importedIds;
+  if (imported) {
+    for (let i = 0, len = imported.length; i < len; ++i) {
+      push(imported[i] as string);
+    }
+  }
+  const dyn = info.dynamicallyImportedIds;
+  if (dyn) {
+    for (let i = 0, len = dyn.length; i < len; ++i) {
+      push(dyn[i] as string);
+    }
+  }
+}
 
 export interface BuildMergePluginOptions {
   entries: Record<string, string>;
   mergedInputId: string;
-  uniqueEntryPaths: readonly string[];
-  entryIndexByPath: ReadonlyMap<string, number>;
   /** Output: filled at buildEnd with one record per declared specifier. */
   subpathInfo: Map<string, SubpathInfo>;
   /**
-   * Output: filled at buildEnd with one record per unique entry PATH (keyed by
-   * the entry/module path). In the two-pass build this is every reachable
-   * module, so a deep import can resolve through the shared chunk.
+   * Output keyed by module path. Its PRESENCE enables cherry-pick: a single-pass
+   * graph walk exposes every reachable module so deep imports resolve through the
+   * shared chunk. Omit for declared-entries-only (`subpaths` off).
    */
   moduleSubpaths?: Map<string, SubpathInfo> | undefined;
+  /** Populated by the externals plugin during the build; the walk skips these. */
+  externalIds: ReadonlySet<string>;
   /** Per-build memoizing package.json reader. */
   readNearestPackageJson: ReadNearestPackageJson;
 }
 
 /**
- * Synthesizes `mergedInputId` and, at `buildEnd`, fills `subpathInfo`
- * with the per-specifier export shape the proxy generator consumes.
+ * Synthesizes `mergedInputId` re-exporting every entry (and, under cherry-pick,
+ * every reachable module) as renamed slots; at `buildEnd` fills `subpathInfo`
+ * (and `moduleSubpaths`) with the export shape the proxy generator consumes.
  */
 export function buildMergePlugin(opts: BuildMergePluginOptions) {
-  const {
-    entries,
-    mergedInputId,
-    uniqueEntryPaths,
-    entryIndexByPath,
-    subpathInfo,
-    moduleSubpaths,
-    readNearestPackageJson,
-  } = opts;
+  const { entries, mergedInputId, subpathInfo, moduleSubpaths, externalIds, readNearestPackageJson } = opts;
+  const cherryPick = moduleSubpaths !== undefined;
   const filter = { id: new RegExp(`^${escapeRegex(mergedInputId)}$`) };
-  const classified: ClassifiedEntry[] = new Array(uniqueEntryPaths.length);
+
+  // Declared unique entry paths + index; the walk appends reachable modules.
+  const specifiers = Object.keys(entries);
+  const uniqueEntryPaths: string[] = [];
+  const entryIndexByPath = new Map<string, number>();
+  for (let i = 0, len = specifiers.length; i < len; ++i) {
+    const p = entries[specifiers[i] as string] as string;
+    if (!entryIndexByPath.has(p)) {
+      entryIndexByPath.set(p, uniqueEntryPaths.length);
+      uniqueEntryPaths.push(p);
+    }
+  }
+  const classified: ClassifiedEntry[] = [];
+
   return {
     name: "vite-plugin-precooked:merge",
     resolveId: { filter, handler: (s: string) => s },
     load: {
       filter,
       async handler(this: RolldownPluginLoadCtx): Promise<string> {
-        // Force-load every entry up front to get its export list before emitting
-        // the merged source; rolldown caches by id so the main traversal reuses
-        // these parses. `resolveDependencies: false` — we need only own exports.
-        const len = uniqueEntryPaths.length;
-        const tasks: Promise<void>[] = new Array(len);
-        for (let i = 0; i < len; ++i) {
-          const entryPath = uniqueEntryPaths[i] as string;
-          tasks[i] = this.load({ id: entryPath, resolveDependencies: false }).then((info) => {
-            classified[i] = classifyEntryExports(entryPath, info?.exports, i, readNearestPackageJson);
-          });
+        // Force-load declared entries. Under cherry-pick, resolveDependencies so
+        // we can walk the graph; else we need only each entry's own exports.
+        const declaredCount = uniqueEntryPaths.length;
+        const infos = await Promise.all(
+          uniqueEntryPaths.map((id) => this.load({ id, resolveDependencies: cherryPick }))
+        );
+        for (let i = 0; i < declaredCount; ++i) {
+          classified[i] = classifyEntryExports(
+            uniqueEntryPaths[i] as string,
+            infos[i]?.exports,
+            i,
+            readNearestPackageJson
+          );
         }
-        await Promise.all(tasks);
+
+        if (cherryPick) {
+          // Walk the reachable graph in THIS build. `this.load` parses each module
+          // once (rolldown caches; the main traversal reuses), so it's one build,
+          // not two. Externals are skipped — `this.load` on an external hangs.
+          const visited = new Set<string>(uniqueEntryPaths);
+          const queue: string[] = [];
+          for (const info of infos) {
+            if (info) {
+              enqueueDeps(info, queue, visited, externalIds);
+            }
+          }
+          for (let head = 0; head < queue.length; ++head) {
+            const id = queue[head] as string;
+            const info = await this.load({ id, resolveDependencies: true });
+            const idx = uniqueEntryPaths.length;
+            entryIndexByPath.set(id, idx);
+            uniqueEntryPaths.push(id);
+            classified[idx] = classifyEntryExports(id, info?.exports, idx, readNearestPackageJson);
+            if (info) {
+              enqueueDeps(info, queue, visited, externalIds);
+            }
+          }
+        }
         return emitMergedSource(uniqueEntryPaths, classified);
       },
     },
     buildEnd() {
-      // One SubpathInfo per unique entry; aliasing specifiers share the
-      // reference (M unique allocations instead of N).
+      // One SubpathInfo per unique entry; aliasing specifiers share the reference.
       const len = uniqueEntryPaths.length;
       const infoByEntryIdx: SubpathInfo[] = new Array(len);
       for (let i = 0; i < len; ++i) {
         const c = classified[i] as ClassifiedEntry;
         infoByEntryIdx[i] = { exports: c.exports, entryIndex: i, hasDefault: c.hasDefault, wildcards: c.wildcards };
       }
-      const specifiers = Object.keys(entries);
       for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
         const specifier = specifiers[i] as string;
         const idx = entryIndexByPath.get(entries[specifier] as string);
@@ -234,10 +294,9 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
             `vite-plugin-precooked: internal merge invariant failed for specifier ${JSON.stringify(specifier)}`
           );
         }
-        subpathInfo.set(specifier, infoByEntryIdx[idx]);
+        subpathInfo.set(specifier, infoByEntryIdx[idx] as SubpathInfo);
       }
-      // Path-keyed map: every unique entry path (in the two-pass build, every
-      // reachable module) → its export shape, for deep-import resolution.
+      // Path-keyed: every reachable module → its export shape, for deep imports.
       if (moduleSubpaths) {
         for (const [path, idx] of entryIndexByPath) {
           moduleSubpaths.set(path, infoByEntryIdx[idx] as SubpathInfo);
