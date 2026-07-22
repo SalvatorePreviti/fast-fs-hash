@@ -38,7 +38,7 @@
   "dependencies": {
     "@jridgewell/trace-mapping": "^0.3.31",
     "@parcel/watcher": "^2.6.0",
-    "fast-fs-hash": "^0.0.2"
+    "fast-fs-hash": "^0.0.3"
   },
   "peerDependencies": {
     "rolldown": ">=1.2.0",

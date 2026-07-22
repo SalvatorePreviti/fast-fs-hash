@@ -31,18 +31,18 @@ Results from Node.js v22.22.2.
 
 | Scenario              | Mean (ms) | Throughput (hz) | Relative         |
 | --------------------- | --------- | --------------- | ---------------- |
-| raw (no plugin)       | 1 240     | 0.81            | baseline         |
-| precooked, cold cache | 397       | 2.52            | **3.13× faster** |
-| precooked, warm cache | 398       | 2.51            | **3.11× faster** |
+| raw (no plugin)       | 1 245     | 0.80            | baseline         |
+| precooked, cold cache | 399       | 2.51            | **3.12× faster** |
+| precooked, warm cache | 394       | 2.54            | **3.16× faster** |
 
 ### vitest run — date-fns + jsdom, 20 isolated workers
 
 | Scenario                                    | Mean (ms) | Throughput (hz) | Relative         |
 | ------------------------------------------- | --------- | --------------- | ---------------- |
-| raw (no plugin)                             | 2 284     | 0.44            | baseline         |
-| precooked, bundled transitives, cold cache  | 1 115     | 0.90            | **2.05× faster** |
-| precooked, bundled transitives, warm cache  | 843       | 1.19            | **2.71× faster** |
-| precooked, external transitives, cold cache | 1 158     | 0.86            | **1.97× faster** |
+| raw (no plugin)                             | 2 326     | 0.43            | baseline         |
+| precooked, bundled transitives, cold cache  | 1 116     | 0.90            | **2.08× faster** |
+| precooked, bundled transitives, warm cache  | 847       | 1.18            | **2.75× faster** |
+| precooked, external transitives, cold cache | 1 107     | 0.90            | **2.10× faster** |
 
 <!-- BENCHMARKS:END -->
 

@@ -16,7 +16,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
-export const CACHE_VERSION = 0;
+export const CACHE_VERSION = 1;
 
 /** Bytes of fingerprint embedded in the artifact filename suffix. */
 const FP_BYTES_IN_FILENAME = 5;

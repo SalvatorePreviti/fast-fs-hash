@@ -181,24 +181,24 @@ export function definePrecookedBundles(
       declaredKeys.push(keys[j] as string);
     }
   }
-  // Anchor for cacheDir, project-markers walk, extraInputFiles, and
-  // invalidate({filePath}) resolution. cwd is the wrong default for
-  // monorepos or IDE-launched runs.
+  // Single native project-root walk — `findProjectRootSync` is the fast
+  // C++ probe, and its result seeds both `projectRoot` and marker
+  // discovery so nothing walks twice. An explicit `projectRoot` wins over
+  // the walked gitRoot, keeping the cacheDir root and the fingerprint's
+  // relative-path base from diverging. cwd is the wrong default for
+  // monorepos or IDE-launched runs, hence the walk.
+  const explicitRoot = options.projectRoot !== undefined ? resolvePath(options.projectRoot) : undefined;
+  const rootWalkStart = explicitRoot ?? process.cwd();
+  const rootInfo = findProjectRootSync(rootWalkStart);
   const projectRoot =
-    options.projectRoot !== undefined
-      ? resolvePath(options.projectRoot)
-      : (() => {
-          const cwd = process.cwd();
-          const found = findProjectRootSync(cwd);
-          return found.gitRoot ?? (found.rootPackageJson ? dirname(found.rootPackageJson) : cwd);
-        })();
+    explicitRoot ?? rootInfo.gitRoot ?? (rootInfo.rootPackageJson ? dirname(rootInfo.rootPackageJson) : rootWalkStart);
 
   // NOT under `.vite/` — vitest 2.x's vite-node rewrites ids whose path
   // includes its deps cache dir, mangling our bundle locations.
   const cacheDir = options.cacheDir ?? join(projectRoot, "node_modules/.precooked");
 
   const getProjectMarkers = memoizePromise(() =>
-    resolveProjectMarkers(projectRoot, cacheDir, options.extraConfigFiles)
+    resolveProjectMarkers(projectRoot, rootInfo, cacheDir, options.extraConfigFiles)
   );
 
   const getContextDigest = memoizePromise(async () =>
@@ -227,10 +227,10 @@ export function definePrecookedBundles(
     }
   };
 
-  // Pre-warm native addons in the background — hides the ~23ms rolldown
-  // + ~5ms fast-fs-hash load behind vite config evaluation.
+  // Pre-warm rolldown in the background — hides its ~23ms load behind
+  // vite config evaluation. fast-fs-hash is already resident: the static
+  // `findProjectRootSync` import loaded its native addon above.
   void loadRolldown().catch(() => undefined);
-  void loadFastFsHash().catch(() => undefined);
   for (let i = 0, len = bundles.length; i < len; ++i) {
     if ((bundles[i] as PrecookedBundleConfig).subpaths) {
       void loadResolverFactory().catch(() => undefined);

@@ -293,7 +293,7 @@ const targetedPrepare = (err, callSites) => {
 // captures the *previous* wrapper as `_previousPrepare`, so every
 // error walks N layers of remapping after N loads.
 const _INSTALL_KEY = Symbol.for("vite-plugin-precooked.setup-source-maps");
-if (!globalThis[_INSTALL_KEY]) {
+if (!(_INSTALL_KEY in globalThis)) {
   globalThis[_INSTALL_KEY] = true;
   // NOTE: deliberately NOT calling `process.setSourceMapsEnabled(true)`.
   // That flag makes Node read+parse every module's sibling `.map` at

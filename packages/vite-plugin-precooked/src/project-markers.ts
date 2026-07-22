@@ -1,4 +1,5 @@
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
+import type { ProjectRoot } from "fast-fs-hash";
 import { CACHE_VERSION } from "./cache.ts";
 import { loadFastFsHash } from "./lazy-loaders.ts";
 import { safeRealpath } from "./path-utils.ts";
@@ -13,11 +14,9 @@ export interface ProjectMarkers {
   digest: string;
 }
 
-async function discoverProjectMarkers(startPath: string): Promise<{ projectRoot: string; markers: string[] }> {
-  const { findProjectRootSync } = await loadFastFsHash();
-  const { gitRoot, rootPackageJson, rootLockfile, nearestTsconfigJson, rootTsconfigJson } =
-    findProjectRootSync(startPath);
-  const projectRoot = gitRoot ?? (rootPackageJson ? dirname(rootPackageJson) : startPath);
+/** Config-marker files from the single native project-root walk — no I/O. */
+function collectMarkerFiles(info: ProjectRoot): string[] {
+  const { rootPackageJson, rootLockfile, nearestTsconfigJson, rootTsconfigJson } = info;
   const markers: string[] = [];
   if (rootPackageJson) {
     markers.push(rootPackageJson);
@@ -31,7 +30,7 @@ async function discoverProjectMarkers(startPath: string): Promise<{ projectRoot:
   if (rootTsconfigJson && rootTsconfigJson !== nearestTsconfigJson) {
     markers.push(rootTsconfigJson);
   }
-  return { projectRoot, markers };
+  return markers;
 }
 
 /** Resolve a {@link FilesSupplier} to absolute paths, realpath-normalized. */
@@ -48,14 +47,13 @@ export async function resolveFilesSupplier(supplier: FilesSupplier | undefined, 
 }
 
 export async function resolveProjectMarkers(
-  startPath: string,
+  projectRoot: string,
+  rootInfo: ProjectRoot,
   cacheDir: string,
   extraConfigFiles: FilesSupplier | undefined
 ): Promise<ProjectMarkers> {
-  const [{ projectRoot, markers: auto }, extras] = await Promise.all([
-    discoverProjectMarkers(startPath),
-    resolveFilesSupplier(extraConfigFiles, startPath),
-  ]);
+  const auto = collectMarkerFiles(rootInfo);
+  const extras = await resolveFilesSupplier(extraConfigFiles, projectRoot);
   const seen = new Set<string>();
   const files: string[] = [];
   for (const f of auto) {
@@ -77,7 +75,7 @@ export async function resolveProjectMarkers(
   const { findCommonRootPath, FileHashCache, XxHash128Stream, hashToHex, toRelativePath } = await loadFastFsHash();
   const cache = new FileHashCache({
     cachePath: join(cacheDir, "__project_markers__.fsh"),
-    rootPath: findCommonRootPath(files) || startPath,
+    rootPath: findCommonRootPath(files) || projectRoot,
     version: CACHE_VERSION,
     files,
   });
@@ -105,7 +103,7 @@ export async function resolveProjectMarkers(
       if (i > 0) {
         relList += "|";
       }
-      relList += toRelativePath(startPath, files[i] as string) ?? files[i];
+      relList += toRelativePath(projectRoot, files[i] as string) ?? files[i];
     }
     return { projectRoot, files, digest: relList + ":" + hashToHex(agg.digest()) };
   } finally {
