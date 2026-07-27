@@ -4,6 +4,93 @@
  * @module
  */
 
+/** Result of {@link pruneFiles} / {@link pruneFilesSync}. */
+export interface PruneResult {
+  /** Candidate files examined (`0` when the size guard skipped the scan entirely). */
+  scanned: number;
+  /** Files deleted — or, with `dryRun`, that would have been deleted. */
+  deleted: number;
+  /** Sum of the deleted files' sizes in bytes, as a `bigint`. */
+  deletedBytes: bigint;
+  /** Files slated for deletion that could not be unlinked (in-use / permission). `0` in `dryRun`. */
+  errors: number;
+  /** Candidate files deliberately retained (policy survivors + `maxDeletes` leftovers). */
+  kept: number;
+}
+
+/** Result of {@link dirStats} / {@link dirStatsSync}. */
+export interface DirStats {
+  /** Total matched entries (`files + dirs + others`). */
+  count: number;
+  /** Number of regular files among the matches. */
+  files: number;
+  /** Number of directories among the matches. */
+  dirs: number;
+  /** Number of other entries (symlinks, fifos, sockets, …) among the matches. */
+  others: number;
+  /** Sum of the matched regular files' sizes in bytes, as a `bigint` (handles multi-TB totals). */
+  bytes: bigint;
+}
+
+/** Options for {@link countFiles} / {@link countFilesSync} / {@link dirStats} / {@link dirStatsSync}. */
+export interface CountFilesOptions {
+  /** Glob pattern(s) matched against each entry's file name (git/rsync-style, e.g. `"*.ts"`). */
+  match?: string | readonly string[];
+  /** Extension(s) to match, with or without the leading dot (e.g. `"ts"` or `".ts"`). Case-sensitive. */
+  extensions?: string | readonly string[];
+  /** Stop counting once this many entries match. `0`/omitted = no limit. */
+  max?: number;
+  /** Recurse into subdirectories. Default `false` (direct entries only). */
+  recursive?: boolean;
+  /**
+   * Count only regular files — exclude directories, symlinks, and other entries.
+   * Default `false` (every entry counts). Note: enabling this opts out of the
+   * macOS O(1) fast path (it must enumerate to classify entries).
+   */
+  onlyFiles?: boolean;
+  /**
+   * Exclude dot-prefixed names (and, when recursive, don't descend dot-directories).
+   * Default `false` (hidden entries are included). Enabling this opts out of the
+   * macOS O(1) fast path.
+   */
+  skipHidden?: boolean;
+}
+
+/** Options for {@link pruneFiles} / {@link pruneFilesSync}. */
+export interface PruneFilesOptions {
+  /** Glob pattern(s) selecting which file names are prune candidates (e.g. `"*.tmp"`). */
+  match?: string | readonly string[];
+  /** Extension(s) selecting candidates, with or without the leading dot. Case-sensitive. */
+  extensions?: string | readonly string[];
+  /**
+   * Suffixes that group several files into one unit pruned together — the unit's
+   * age is its newest member's mtime (e.g. `[".mjs", ".mjs.map", ".fsh"]` keeps a
+   * built artifact's sidecars with it). Omitted ⇒ each file is its own unit.
+   */
+  group?: string | readonly string[];
+  /** Keep at most this many newest units; delete the rest. `0`/omitted = no count limit. */
+  maxCount?: number;
+  /** Delete units whose newest file is older than this many milliseconds. `0`/omitted = no age limit. */
+  maxAgeMs?: number;
+  /** Keep newest units until their cumulative size would exceed this many bytes. `0`/omitted = no size limit. */
+  maxTotalBytes?: number | bigint;
+  /**
+   * Delete oldest units until the directory's filesystem has at least this many
+   * bytes free (measured on the first directory's volume). `0`/omitted = disabled.
+   */
+  minFreeBytes?: number | bigint;
+  /** Cap the number of files deleted in this call (bounds latency on a big backlog). `0`/omitted = unlimited. */
+  maxDeletes?: number;
+  /**
+   * Skip pruning entirely unless the directory holds at least this many entries —
+   * an O(1) check on macOS (`getattrlist`). Defaults to `maxCount + 1` in the
+   * count-only case (nothing can exceed the budget below it), else no guard.
+   */
+  minEntries?: number;
+  /** Report what would be deleted (`scanned`/`deleted`/`deletedBytes`) without deleting anything. */
+  dryRun?: boolean;
+}
+
 /**
  * Result of {@link findProjectRoot} / {@link findProjectRootSync}.
  *

@@ -13,6 +13,10 @@ via a native C++ addon with SIMD acceleration.
 [xxHash3](https://en.wikipedia.org/wiki/XxHash) is a **non-cryptographic** hash function — it is not
 suitable for security purposes, but it is more than enough for cache invalidation, deduplication, and change detection, which is what this library is designed for.
 
+It also ships a **native, cross-platform [file watcher](#file-watcher)** — recursive OS-event
+watching (FSEvents / inotify / ReadDirectoryChangesW / kqueue) with built-in debounce, coalescing,
+a "watched-set" change signal, and stat-metadata change confirmation (size/mtime/inode).
+
 **Zero external dependencies.** Requires Node.js >= 22.
 
 ## Installation
@@ -93,19 +97,19 @@ and "what was the previous result?" — no separate metadata files needed.
 
 **Native (C++ addon):**
 
-| Scenario           | Mean                | Hz         | Files/s           | Throughput |
-| ------------------ | ------------------- | ---------- | ----------------- | ---------- |
-| no change          | 0.5 ms (473.5 µs)   | 2 112 op/s | 1 488 775 files/s | —          |
-| 1 file changed     | 0.7 ms (713.0 µs)   | 1 403 op/s | 988 793 files/s   | —          |
-| many files changed | 2.2 ms (2 158.7 µs) | 463 op/s   | 326 591 files/s   | 11.4 GB/s  |
-| no existing cache  | 9.9 ms (9 876.3 µs) | 101 op/s   | 71 383 files/s    | 2.5 GB/s   |
-| overwrite          | 9.8 ms (9 767.7 µs) | 102 op/s   | 72 177 files/s    | 2.5 GB/s   |
+| Scenario           | Mean                  | Hz         | Files/s           | Throughput |
+| ------------------ | --------------------- | ---------- | ----------------- | ---------- |
+| no change          | 0.5 ms (473.2 µs)     | 2 113 op/s | 1 489 738 files/s | —          |
+| 1 file changed     | 0.7 ms (741.3 µs)     | 1 349 op/s | 951 065 files/s   | —          |
+| many files changed | 2.3 ms (2 271.0 µs)   | 440 op/s   | 310 432 files/s   | 10.9 GB/s  |
+| no existing cache  | 10.5 ms (10 492.7 µs) | 95 op/s    | 67 189 files/s    | 2.4 GB/s   |
+| overwrite          | 10.4 ms (10 399.9 µs) | 96 op/s    | 67 789 files/s    | 2.4 GB/s   |
 
 <!-- FHC_BENCHMARKS:END -->
 
 <!-- BENCH_ENV:START -->
 
-> Node.js v26.5.0, Vitest 4.x — Apple M4 Max, macOS 25.5.0 (arm64), with anti-virus.
+> Node.js v22.23.1, Vitest 4.x — Apple M4 Max, macOS 25.5.0 (arm64), with anti-virus.
 >
 > _Results vary by hardware, file sizes, and OS cache state._
 
@@ -320,6 +324,163 @@ and `uncompressedPayloads` return empty, `needsWrite` is `false`, and
 
 ---
 
+## File Watcher
+
+A first-class, native, cross-platform file watcher with a high-level design tuned for incremental
+build tools. It watches recursive directory roots (or a known **set of files**) and delivers
+**batched, coalesced, debounced** change events to a callback.
+
+### Highlights
+
+- **Native OS backends** — FSEvents (macOS), inotify (Linux), ReadDirectoryChangesW (Windows),
+  kqueue (BSD), with a portable **poll** fallback. Same `.node`, no extra packages.
+- **Watched-set "signal" mode** — pass the known `files` set and get one coalesced `onChange` per
+  debounce window, fired only when a set member actually changed. Replaces hand-rolled membership
+  loops + debounce timers.
+- **Content-aware** — stat-metadata gating suppresses no-op saves (touch, rewrite-in-place,
+  formatters that change nothing) so you don't rebuild for nothing.
+- **Dynamic set updates** — `setFiles`/`add`/`remove`/`setPaths` mutate a live watcher with no
+  teardown / re-subscribe.
+- **Built-in debounce + coalescing** — `debounceMs` / `maxDebounceMs` / `leading`, per-path merge
+  (create+delete cancels, delete+create → update).
+- **Normalized paths** — forward-slash, absolute, comparable by identity to bundler ids.
+- **Lifecycle for dev servers** — `unref` by default (never holds the process open), idempotent
+  `close()`, `Symbol.dispose` / `Symbol.asyncDispose`, `AbortSignal`.
+
+### Basic usage
+
+```ts
+import { watch } from "fast-fs-hash";
+
+// `watch(options)` constructs and starts in one call (both are synchronous).
+const w = watch({
+  paths: "./src",
+  ignore: ["node_modules", ".git", /\.log$/],
+  onChange(batch) {
+    for (const ev of batch.events) {
+      console.log(ev.type, ev.path); // "create" | "update" | "delete", absolute forward-slash path
+    }
+  },
+});
+
+// …later
+w.close();
+```
+
+Or use the class directly (`new Watcher(options)` then `w.start()`), and consume events
+however you like — a callback, `for await (const batch of w)`, or `await w.once("change")`.
+
+### Watched-set signal mode (the headline for build tools)
+
+Pass the exact files you care about; get one debounced signal only when a member really changes:
+
+```ts
+const w = new Watcher({
+  files: inputFiles, // roots auto-derived from the set
+  debounceMs: 30,
+  onChange() {
+    rebuild(); // fires once per debounced burst, only if a member actually changed
+  },
+});
+w.start();
+
+// After each rebuild the input set may shift — update it live, no re-subscribe:
+w.setFiles(nextInputFiles);
+```
+
+### Ignore rules
+
+`ignore` accepts a mix of:
+
+- **bare names** (e.g. `"node_modules"`, `".git"`) — a name with no path separator is ignored
+  **anywhere** in the tree (expanded to `**/name` + `**/name/**`), the way `.gitignore` behaves;
+- **glob strings** (e.g. `"**/*.log"`, `"dist/**"`) — matched against the root-relative path with a
+  vendored git/rsync-style globstar matcher ([wildmatch](https://github.com/davvid/wildmatch),
+  BSD 3-Clause) — no `std::regex`, identical behavior on every OS;
+- **path strings with a separator** (e.g. `"src/generated"`) — matched as an absolute prefix and used
+  to **prune** the watched tree (never recursed into);
+- **`RegExp`** — applied to delivered event paths.
+
+### Dispose
+
+```ts
+// The class exposes the standard disposal symbols. With a transpiler (TypeScript,
+// esbuild, …) or a Node that supports the syntax, `using` auto-closes it:
+using w = new Watcher({ paths: "./src", onChange }).start();
+// ...auto-closed at scope exit.
+// Otherwise call w.close() (or w[Symbol.dispose]()) explicitly — the methods work on Node 22.
+```
+
+### Snapshot / since (offline change detection)
+
+Detect what changed while nothing was watching:
+
+```ts
+import { writeWatchSnapshot, getWatchEventsSince } from "fast-fs-hash";
+
+await writeWatchSnapshot("./src", ".cache/watch.snap");
+// …later, or on the next run:
+const batch = await getWatchEventsSince("./src", ".cache/watch.snap"); // create/update/delete since
+```
+
+Change detection is stat-metadata based (size / mtime / inode) — more accurate than mtime-only.
+
+### Live cache invalidation with `FileHashCache.watch()`
+
+Bind a watcher to a [`FileHashCache`](#filehashcache--binary-cache-invalidation) to turn it into a
+live incremental-build primitive. Changes to tracked files auto-invalidate the cache; the next
+`open()` re-validates authoritatively (so a no-op save never forces a rebuild, and no file is read
+twice). It's lock-safe — the cache's lock is only ever on the cache file, never on the source files,
+so the watcher never contends with `open()`/`write()`.
+
+The cache owns the watcher (one at a time) and keeps the watched set in sync with
+`configure({ files })` automatically — reach it via `cache.watcher` for `pause`/`ref`, and stop with
+`cache.closeWatcher()`.
+
+```ts
+const cache = new FileHashCache({
+  cachePath: ".cache/build.fsh",
+  files: sourceFiles,
+});
+using session = await cache.open();
+await session.write();
+
+cache.watch({ onChange: () => rebuild() }); // watches the tracked set; invalidates on change
+// cache.configure({ files: nextFiles }) updates the watched set automatically.
+// cache.watch({ extraFiles: ["tsconfig.json"] }) also watches files outside the set.
+
+cache.closeWatcher(); // when done
+```
+
+### Watcher options
+
+| Option           | Type                         | Default | Description                                                                  |
+| ---------------- | ---------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `paths`          | `string \| string[]`         | —       | Directories (recursive) and/or files to watch.                               |
+| `files`          | `string[]`                   | —       | Known set → signal mode; roots auto-derived; filters events to members.      |
+| `ignore`         | `(string \| RegExp \| fn)[]` | —       | Bare names, globs, path prefixes, RegExps, `(path, isDir) => boolean` fns.   |
+| `debounceMs`     | `number`                     | `30`    | Debounce window before a batch is delivered.                                 |
+| `maxDebounceMs`  | `number`                     | `300`   | Hard cap on how long debouncing may delay a batch.                           |
+| `leading`        | `boolean`                    | `false` | Deliver the first change of a burst immediately, then debounce.              |
+| `normalizePaths` | `boolean`                    | `true`  | Emit forward-slash, absolute paths.                                          |
+| `followSymlinks` | `boolean`                    | `false` | Follow symlinked directories (cycle-guarded).                                |
+| `directories`    | `boolean`                    | `false` | Also emit directory create/delete (`isDir`). Supported on all backends.      |
+| `polling`        | `boolean`                    | `false` | Force the portable poll fallback instead of the OS-event backend.            |
+| `pollIntervalMs` | `number`                     | `50`    | Poll interval for the poll/fallback backend.                                 |
+| `maxQueue`       | `number`                     | `4096`  | Max batches buffered for a `for await` consumer before oldest drop→overflow. |
+| `ref`            | `boolean`                    | `false` | Keep the process alive while watching.                                       |
+| `signal`         | `AbortSignal`                | —       | Abort `start()` and close the watcher.                                       |
+| `onChange`       | `(batch) => void`            | —       | Change listener (also attachable via `.on("change", …)`).                    |
+| `onError`        | `(err) => void`              | —       | Error listener.                                                              |
+
+Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], paths: string[], overflow: boolean }`.
+
+The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
+paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped synchronously (`w.start()` / `w.close()`).
+While paused, events keep coalescing; `w.flush()` force-delivers what's buffered so far without lifting the pause.
+
+---
+
 ## xxHash128 — Direct hashing
 
 When you don't need a persistent cache file — or you want raw xxHash3-128 digests to
@@ -334,22 +495,22 @@ hood, but they are fully usable on their own.
 
 | Scenario             | Mean              | Hz          | Throughput | Relative        |
 | -------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native               | 0.04 ms (42.1 µs) | 23 773 op/s | 4.7 GB/s   | **6.5× faster** |
-| Node.js crypto (md5) | 0.3 ms (274.3 µs) | 3 646 op/s  | 719 MB/s   | baseline        |
+| native               | 0.04 ms (39.9 µs) | 25 057 op/s | 4.9 GB/s   | **7.6× faster** |
+| Node.js crypto (md5) | 0.3 ms (305.3 µs) | 3 276 op/s  | 646 MB/s   | baseline        |
 
 **medium file (~49.9 KB):**
 
 | Scenario             | Mean              | Hz          | Throughput | Relative        |
 | -------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native               | 0.03 ms (29.4 µs) | 34 014 op/s | 1.7 GB/s   | **3.7× faster** |
-| Node.js crypto (md5) | 0.1 ms (109.7 µs) | 9 118 op/s  | 455 MB/s   | baseline        |
+| native               | 0.02 ms (24.7 µs) | 40 460 op/s | 2.0 GB/s   | **4.6× faster** |
+| Node.js crypto (md5) | 0.1 ms (113.5 µs) | 8 808 op/s  | 440 MB/s   | baseline        |
 
 **small file (~1.0 KB):**
 
 | Scenario             | Mean              | Hz          | Relative        |
 | -------------------- | ----------------- | ----------- | --------------- |
-| native               | 0.03 ms (25.7 µs) | 38 957 op/s | **2.1× faster** |
-| Node.js crypto (md5) | 0.05 ms (54.7 µs) | 18 292 op/s | baseline        |
+| native               | 0.03 ms (25.3 µs) | 39 527 op/s | **2.3× faster** |
+| Node.js crypto (md5) | 0.06 ms (57.0 µs) | 17 532 op/s | baseline        |
 
 <!-- HASHFILE_BENCHMARKS:END -->
 
@@ -359,8 +520,8 @@ hood, but they are fully usable on their own.
 
 | Scenario             | Mean                  | Hz      | Throughput | Relative        |
 | -------------------- | --------------------- | ------- | ---------- | --------------- |
-| native               | 10.3 ms (10 310.0 µs) | 97 op/s | 2.4 GB/s   | **3.4× faster** |
-| Node.js crypto (md5) | 35.2 ms (35 195.0 µs) | 28 op/s | 702 MB/s   | baseline        |
+| native               | 11.4 ms (11 419.4 µs) | 88 op/s | 2.2 GB/s   | **3.1× faster** |
+| Node.js crypto (md5) | 35.9 ms (35 912.3 µs) | 28 op/s | 688 MB/s   | baseline        |
 
 <!-- BENCHMARKS:END -->
 
@@ -372,15 +533,15 @@ hood, but they are fully usable on their own.
 
 | Scenario           | Mean              | Hz           | Throughput | Relative         |
 | ------------------ | ----------------- | ------------ | ---------- | ---------------- |
-| native XXH3-128    | 0.001 ms (1.4 µs) | 722 786 op/s | 47.4 GB/s  | **48.1× faster** |
-| Node.js crypto md5 | 0.07 ms (66.6 µs) | 15 026 op/s  | 985 MB/s   | baseline         |
+| native XXH3-128    | 0.001 ms (1.4 µs) | 703 423 op/s | 46.1 GB/s  | **48.7× faster** |
+| Node.js crypto md5 | 0.07 ms (69.3 µs) | 14 435 op/s  | 946 MB/s   | baseline         |
 
 **1 MB buffer:**
 
 | Scenario           | Mean                | Hz          | Throughput | Relative         |
 | ------------------ | ------------------- | ----------- | ---------- | ---------------- |
-| native XXH3-128    | 0.02 ms (21.6 µs)   | 46 213 op/s | 48.5 GB/s  | **48.9× faster** |
-| Node.js crypto md5 | 1.1 ms (1 057.3 µs) | 946 op/s    | 992 MB/s   | baseline         |
+| native XXH3-128    | 0.02 ms (22.0 µs)   | 45 500 op/s | 47.7 GB/s  | **49.3× faster** |
+| Node.js crypto md5 | 1.1 ms (1 083.0 µs) | 923 op/s    | 968 MB/s   | baseline         |
 
 <!-- HASH_BUFFER_BENCHMARKS:END -->
 
@@ -534,29 +695,29 @@ compressed data and pass it to the decompression function.
 
 | Scenario                | Ratio | Mean              | Hz           | Throughput | Relative        |
 | ----------------------- | ----- | ----------------- | ------------ | ---------- | --------------- |
-| native LZ4              | 0.7%  | 0.003 ms (2.9 µs) | 343 714 op/s | 22.5 GB/s  | **8.4× faster** |
-| Node.js deflate level=1 | 1.0%  | 0.02 ms (24.6 µs) | 40 720 op/s  | 2.7 GB/s   | baseline        |
+| native LZ4              | 0.7%  | 0.003 ms (3.0 µs) | 337 885 op/s | 22.1 GB/s  | **8.7× faster** |
+| Node.js deflate level=1 | 1.0%  | 0.03 ms (25.7 µs) | 38 926 op/s  | 2.6 GB/s   | baseline        |
 
 **decompress 64 KB:**
 
 | Scenario        | Mean              | Hz           | Throughput | Relative        |
 | --------------- | ----------------- | ------------ | ---------- | --------------- |
-| native LZ4      | 0.002 ms (2.1 µs) | 483 373 op/s | 31.7 GB/s  | **4.0× faster** |
-| Node.js deflate | 0.008 ms (8.3 µs) | 120 029 op/s | 7.9 GB/s   | baseline        |
+| native LZ4      | 0.002 ms (2.2 µs) | 446 120 op/s | 29.2 GB/s  | **4.3× faster** |
+| Node.js deflate | 0.010 ms (9.7 µs) | 103 034 op/s | 6.8 GB/s   | baseline        |
 
 **compress 1 MB:**
 
 | Scenario                | Ratio | Mean              | Hz          | Throughput | Relative         |
 | ----------------------- | ----- | ----------------- | ----------- | ---------- | ---------------- |
-| native LZ4              | 0.4%  | 0.03 ms (33.5 µs) | 29 854 op/s | 31.3 GB/s  | **10.1× faster** |
-| Node.js deflate level=1 | 0.7%  | 0.3 ms (337.8 µs) | 2 960 op/s  | 3.1 GB/s   | baseline         |
+| native LZ4              | 0.4%  | 0.03 ms (34.7 µs) | 28 778 op/s | 30.2 GB/s  | **10.2× faster** |
+| Node.js deflate level=1 | 0.7%  | 0.4 ms (354.4 µs) | 2 821 op/s  | 3.0 GB/s   | baseline         |
 
 **decompress 1 MB:**
 
 | Scenario        | Mean              | Hz          | Throughput | Relative        |
 | --------------- | ----------------- | ----------- | ---------- | --------------- |
-| native LZ4      | 0.03 ms (29.1 µs) | 34 329 op/s | 36.0 GB/s  | **2.9× faster** |
-| Node.js deflate | 0.08 ms (83.5 µs) | 11 975 op/s | 12.6 GB/s  | baseline        |
+| native LZ4      | 0.03 ms (32.5 µs) | 30 762 op/s | 32.3 GB/s  | **2.3× faster** |
+| Node.js deflate | 0.08 ms (76.0 µs) | 13 157 op/s | 13.8 GB/s  | baseline        |
 
 <!-- LZ4_BENCHMARKS:END -->
 
@@ -627,29 +788,29 @@ either file cannot be opened/read or if sizes differ — never throws.
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.04 ms (43.4 µs) | 23 061 op/s | 1.2 GB/s   | **2.4× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (105.0 µs) | 9 525 op/s  | 475 MB/s   | baseline        |
+| native                             | 0.04 ms (44.8 µs) | 22 310 op/s | 1.1 GB/s   | **2.5× faster** |
+| Node.js (fs.open + read + compare) | 0.1 ms (110.5 µs) | 9 048 op/s  | 451 MB/s   | baseline        |
 
 **equal files (~197.3 KB):**
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.05 ms (53.1 µs) | 18 815 op/s | 3.7 GB/s   | **2.8× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (148.0 µs) | 6 755 op/s  | 1.3 GB/s   | baseline        |
+| native                             | 0.05 ms (54.3 µs) | 18 418 op/s | 3.6 GB/s   | **2.9× faster** |
+| Node.js (fs.open + read + compare) | 0.2 ms (156.8 µs) | 6 379 op/s  | 1.3 GB/s   | baseline        |
 
 **different content, same size (~49.9 KB):**
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.04 ms (44.2 µs) | 22 607 op/s | 1.1 GB/s   | **2.3× faster** |
-| Node.js (fs.open + read + compare) | 0.10 ms (99.6 µs) | 10 039 op/s | 501 MB/s   | baseline        |
+| native                             | 0.04 ms (41.2 µs) | 24 257 op/s | 1.2 GB/s   | **2.7× faster** |
+| Node.js (fs.open + read + compare) | 0.1 ms (113.2 µs) | 8 834 op/s  | 441 MB/s   | baseline        |
 
 **different sizes (early exit):**
 
 | Scenario                           | Mean              | Hz          | Relative        |
 | ---------------------------------- | ----------------- | ----------- | --------------- |
-| native                             | 0.04 ms (42.8 µs) | 23 372 op/s | **2.0× faster** |
-| Node.js (fs.open + read + compare) | 0.08 ms (84.7 µs) | 11 807 op/s | baseline        |
+| native                             | 0.04 ms (38.5 µs) | 25 985 op/s | **2.3× faster** |
+| Node.js (fs.open + read + compare) | 0.09 ms (89.0 µs) | 11 234 op/s | baseline        |
 
 <!-- FILES_EQUAL_BENCHMARKS:END -->
 
@@ -687,26 +848,26 @@ markers are returned as `null` rather than thrown.
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.04 ms (44.2 µs) | 22 647 op/s | **5.9× faster** |
-| native (async)              | 0.05 ms (53.2 µs) | 18 804 op/s | **4.9× faster** |
-| Node.js (sync, fs.statSync) | 0.1 ms (114.0 µs) | 8 771 op/s  | **2.3× faster** |
-| Node.js (async, fs.stat)    | 0.3 ms (259.6 µs) | 3 853 op/s  | baseline        |
+| native (sync)               | 0.05 ms (45.5 µs) | 21 954 op/s | **6.6× faster** |
+| native (async)              | 0.06 ms (56.6 µs) | 17 653 op/s | **5.3× faster** |
+| Node.js (sync, fs.statSync) | 0.1 ms (119.8 µs) | 8 345 op/s  | **2.5× faster** |
+| Node.js (async, fs.stat)    | 0.3 ms (301.1 µs) | 3 322 op/s  | baseline        |
 
 **deep (12 levels deep):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.09 ms (89.7 µs) | 11 143 op/s | **7.7× faster** |
-| native (async)              | 0.10 ms (99.3 µs) | 10 070 op/s | **6.9× faster** |
-| Node.js (sync, fs.statSync) | 0.3 ms (329.8 µs) | 3 032 op/s  | **2.1× faster** |
-| Node.js (async, fs.stat)    | 0.7 ms (689.9 µs) | 1 449 op/s  | baseline        |
+| native (sync)               | 0.10 ms (95.7 µs) | 10 452 op/s | **7.9× faster** |
+| native (async)              | 0.1 ms (105.3 µs) | 9 494 op/s  | **7.2× faster** |
+| Node.js (sync, fs.statSync) | 0.3 ms (340.5 µs) | 2 937 op/s  | **2.2× faster** |
+| Node.js (async, fs.stat)    | 0.8 ms (754.4 µs) | 1 326 op/s  | baseline        |
 
 **missing start path (tolerant fallback):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.05 ms (53.3 µs) | 18 773 op/s | **2.5× faster** |
-| Node.js (sync, fs.statSync) | 0.1 ms (134.9 µs) | 7 416 op/s  | baseline        |
+| native (sync)               | 0.06 ms (55.4 µs) | 18 045 op/s | **2.5× faster** |
+| Node.js (sync, fs.statSync) | 0.1 ms (141.1 µs) | 7 088 op/s  | baseline        |
 
 <!-- FIND_PROJECT_ROOT_BENCHMARKS:END -->
 
@@ -761,26 +922,26 @@ returned as `null` rather than throwing.
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.03 ms (29.8 µs) | 33 579 op/s | **4.2× faster** |
-| native (async)              | 0.04 ms (39.3 µs) | 25 439 op/s | **3.2× faster** |
-| Node.js (sync, fs.statSync) | 0.06 ms (56.8 µs) | 17 608 op/s | **2.2× faster** |
-| Node.js (async, fs.stat)    | 0.1 ms (124.0 µs) | 8 066 op/s  | baseline        |
+| native (sync)               | 0.03 ms (30.9 µs) | 32 353 op/s | **4.3× faster** |
+| native (async)              | 0.04 ms (42.1 µs) | 23 739 op/s | **3.2× faster** |
+| Node.js (sync, fs.statSync) | 0.06 ms (56.2 µs) | 17 797 op/s | **2.4× faster** |
+| Node.js (async, fs.stat)    | 0.1 ms (134.2 µs) | 7 450 op/s  | baseline        |
 
 **deep (12 levels deep):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.07 ms (67.6 µs) | 14 802 op/s | **6.6× faster** |
-| native (async)              | 0.08 ms (76.7 µs) | 13 034 op/s | **5.8× faster** |
-| Node.js (sync, fs.statSync) | 0.2 ms (217.1 µs) | 4 605 op/s  | **2.1× faster** |
-| Node.js (async, fs.stat)    | 0.4 ms (448.0 µs) | 2 232 op/s  | baseline        |
+| native (sync)               | 0.07 ms (73.3 µs) | 13 643 op/s | **6.5× faster** |
+| native (async)              | 0.08 ms (82.1 µs) | 12 187 op/s | **5.8× faster** |
+| Node.js (sync, fs.statSync) | 0.2 ms (216.6 µs) | 4 617 op/s  | **2.2× faster** |
+| Node.js (async, fs.stat)    | 0.5 ms (475.3 µs) | 2 104 op/s  | baseline        |
 
 **missing start path (tolerant fallback):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.03 ms (33.1 µs) | 30 249 op/s | **2.2× faster** |
-| Node.js (sync, fs.statSync) | 0.07 ms (71.2 µs) | 14 041 op/s | baseline        |
+| native (sync)               | 0.03 ms (33.8 µs) | 29 577 op/s | **2.2× faster** |
+| Node.js (sync, fs.statSync) | 0.07 ms (74.3 µs) | 13 466 op/s | baseline        |
 
 <!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:END -->
 
@@ -816,6 +977,261 @@ The returned `NearestProjectFiles` object has these fields (each `string | null`
 
 ---
 
+## Count Files
+
+Count the entries in a directory on the native thread pool — faster than `fs.readdir`, which always
+materializes the full entry array (and allocates a `Dirent` per entry with `withFileTypes`) even when
+you only want a number. The native scanner reads each entry's type straight from the directory read
+(no per-entry `stat` on the common path), applies the extension/glob filters inline, and can stop
+early once `max` is reached.
+
+By default **every** entry is counted — files, directories, symlinks, and hidden entries, exactly like
+`readdir`. Pass `onlyFiles` to count just regular files, `skipHidden` to drop dot-prefixed names, and
+`recursive` to descend the tree. On macOS the default (count everything, one level, unfiltered) skips
+enumeration entirely — it reads the count straight from directory metadata via `getattrlist` in O(1).
+Tolerant — a missing or unreadable directory contributes `0` rather than throwing. Pass an array of
+directories to sum their counts in a single scan (sharing one `max` budget).
+
+<!-- COUNT_FILES_BENCHMARKS:START -->
+
+**flat directory, files only (5000):**
+
+| Scenario                               | Mean                | Hz       | Relative        |
+| -------------------------------------- | ------------------- | -------- | --------------- |
+| native (async)                         | 1.2 ms (1 219.3 µs) | 820 op/s | **1.6× faster** |
+| native (sync)                          | 1.3 ms (1 250.3 µs) | 800 op/s | **1.6× faster** |
+| Node.js (async, readdir withFileTypes) | 1.9 ms (1 858.0 µs) | 538 op/s | **1.1× faster** |
+| Node.js (sync, readdir withFileTypes)  | 2.0 ms (1 984.2 µs) | 504 op/s | baseline        |
+
+**recursive tree, files only (~5000):**
+
+| Scenario                           | Mean                  | Hz       | Relative        |
+| ---------------------------------- | --------------------- | -------- | --------------- |
+| native (sync)                      | 2.0 ms (1 976.5 µs)   | 506 op/s | **7.7× faster** |
+| native (async)                     | 2.0 ms (1 993.0 µs)   | 502 op/s | **7.7× faster** |
+| Node.js (async, readdir recursive) | 3.5 ms (3 509.2 µs)   | 285 op/s | **4.3× faster** |
+| Node.js (sync, readdir recursive)  | 15.2 ms (15 247.8 µs) | 66 op/s  | baseline        |
+
+**all entries — macOS O(1) fast path (5000):**
+
+| Scenario                 | Mean                | Hz           | Relative          |
+| ------------------------ | ------------------- | ------------ | ----------------- |
+| native (sync)            | 0.003 ms (2.8 µs)   | 357 506 op/s | **659.0× faster** |
+| native (async)           | 0.01 ms (11.4 µs)   | 87 557 op/s  | **161.4× faster** |
+| Node.js (sync, readdir)  | 1.8 ms (1 842.9 µs) | 543 op/s     | **1.0× faster**   |
+| Node.js (async, readdir) | 1.8 ms (1 843.4 µs) | 542 op/s     | baseline          |
+
+<!-- COUNT_FILES_BENCHMARKS:END -->
+
+> **macOS fast path:** the default — `countFiles(dir)` with no narrowing options, non-recursive —
+> reads the count straight from APFS/HFS+ directory metadata via `getattrlist`, an O(1) lookup with no
+> enumeration. On a 5000-entry directory that's **hundreds of times faster** — ~740× vs `fs.readdir` in
+> the table above (a few microseconds vs ~2 ms). Adding `onlyFiles`, `skipHidden`, a filter, or
+> `recursive` opts back into enumeration; it also falls back on volumes that don't expose the attribute
+> (network / FAT), and other platforms always enumerate.
+
+```ts
+import { countFiles, countFilesSync } from "fast-fs-hash";
+
+// Every direct entry (files + dirs + hidden) — O(1) on macOS
+const n = await countFiles("src");
+
+// Just the regular files, ignoring hidden ones
+const files = await countFiles("src", { onlyFiles: true, skipHidden: true });
+
+// Filter by extension(s) — case-sensitive, dot optional
+const tsFiles = await countFiles("src", { extensions: ["ts", "tsx"] });
+
+// Filter by glob on the file name (git/rsync-style)
+const tests = await countFiles("src", { match: "*.test.*" });
+
+// Recurse, and stop as soon as 100 match (early exit)
+const some = await countFiles("src", { recursive: true, max: 100 });
+
+// Sum across several directories in one scan
+const total = await countFiles(["src", "test"], { extensions: "ts" });
+
+// Sync variant — blocks the JS thread
+const direct = countFilesSync("src");
+```
+
+| Function                        | Description                                          |
+| ------------------------------- | ---------------------------------------------------- |
+| `countFiles(dir, options?)`     | Count entries on the pool thread → `Promise<number>` |
+| `countFilesSync(dir, options?)` | Count entries synchronously → `number`               |
+
+`dir` is a directory path or an array of them. `options`:
+
+| Option       | Type                 | Default | Description                                                            |
+| ------------ | -------------------- | ------- | ---------------------------------------------------------------------- |
+| `match`      | `string \| string[]` | —       | Glob(s) matched against each entry's file name.                        |
+| `extensions` | `string \| string[]` | —       | Extension(s), dot optional (`"ts"`/`".ts"`). Case-sensitive.           |
+| `max`        | `number`             | `0`     | Stop once this many match. `0` = no limit.                             |
+| `recursive`  | `boolean`            | `false` | Descend into subdirectories.                                           |
+| `onlyFiles`  | `boolean`            | `false` | Count only regular files (exclude dirs / symlinks). Opts out of O(1).  |
+| `skipHidden` | `boolean`            | `false` | Exclude dot-prefixed names (don't descend dot-dirs). Opts out of O(1). |
+
+---
+
+## Directory Stats
+
+Count entries — broken down into **files / dirs / others** — and sum the files' sizes in a single native
+pass. That's the count-plus-total-bytes you'd otherwise build from a `readdir` + a `stat` per file (each
+`stat` a separate syscall / async round-trip). `bytes` is a `bigint`, so multi-terabyte trees never lose
+precision. On Windows the size comes free from the directory read; on POSIX only regular files are `lstat`'d.
+
+Takes the exact same options as [`countFiles`](#count-files) (`match`, `extensions`, `max`, `recursive`,
+`onlyFiles`, `skipHidden`) and accepts an array of directories to sum across them. Every entry is tallied
+by default; `bytes` always sums regular-file sizes only. Tolerant — a missing or unreadable directory
+yields all-zeros.
+
+The result is `{ count, files, dirs, others, bytes }`: `count` = total matched entries, `files` /
+`dirs` / `others` = the per-type breakdown (others = symlinks / fifos / …), and `bytes` = summed
+regular-file size as a `bigint`.
+
+<!-- DIR_STATS_BENCHMARKS:START -->
+
+**flat directory (5000 files):**
+
+| Scenario                           | Mean                  | Hz      | Relative        |
+| ---------------------------------- | --------------------- | ------- | --------------- |
+| native (async)                     | 13.8 ms (13 816.0 µs) | 72 op/s | **4.0× faster** |
+| native (sync)                      | 14.0 ms (14 026.5 µs) | 71 op/s | **3.9× faster** |
+| Node.js (sync, readdir + statSync) | 18.2 ms (18 189.4 µs) | 55 op/s | **3.0× faster** |
+| Node.js (async, readdir + stat)    | 54.9 ms (54 921.7 µs) | 18 op/s | baseline        |
+
+**recursive tree (~5000 files):**
+
+| Scenario                           | Mean                  | Hz      | Relative        |
+| ---------------------------------- | --------------------- | ------- | --------------- |
+| native (sync)                      | 13.4 ms (13 420.4 µs) | 75 op/s | **4.2× faster** |
+| native (async)                     | 13.5 ms (13 456.5 µs) | 74 op/s | **4.2× faster** |
+| Node.js (sync, readdir + statSync) | 31.3 ms (31 255.4 µs) | 32 op/s | **1.8× faster** |
+| Node.js (async, readdir + stat)    | 56.2 ms (56 151.0 µs) | 18 op/s | baseline        |
+
+<!-- DIR_STATS_BENCHMARKS:END -->
+
+```ts
+import { dirStats, dirStatsSync } from "fast-fs-hash";
+
+const { count, files, dirs, bytes } = await dirStats("dist", {
+  recursive: true,
+});
+console.log(`${count} entries (${files} files, ${dirs} dirs), ${bytes} bytes`); // bytes is a bigint
+
+// Total size of just the .js bundles
+const js = await dirStats("dist", { recursive: true, extensions: "js" });
+console.log(
+  `${(Number(js.bytes) / 1e6).toFixed(1)} MB across ${js.files} files`,
+);
+
+// Sync variant
+const here = dirStatsSync(".");
+```
+
+| Function                      | Description                                                      |
+| ----------------------------- | ---------------------------------------------------------------- |
+| `dirStats(dir, options?)`     | Breakdown + summed size on the pool thread → `Promise<DirStats>` |
+| `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`               |
+
+`DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`.
+
+---
+
+## Prune Files
+
+Delete the surplus files from a directory on the native thread pool — the cache/temp/log eviction you'd
+otherwise hand-roll with `readdir` + a `stat` per file + a sort + `unlink`s. One C++ pass enumerates the
+direct regular files, orders them newest-first by mtime, and removes whatever the retention policy
+rejects. Combine any of four limits (**most-restrictive wins**):
+
+- `maxCount` — keep at most N newest files.
+- `maxAgeMs` — delete anything older than a cutoff.
+- `maxTotalBytes` — keep newest files until a cumulative byte budget is hit.
+- `minFreeBytes` — delete oldest until the _volume_ has that many bytes free (`statvfs` / `GetDiskFreeSpaceEx`).
+
+`group` lets an artifact's sidecar files prune as one unit — a group's age is its newest member (e.g.
+`[".mjs", ".mjs.map", ".fsh"]` keeps the map + manifest with their bundle). Only direct regular files
+are ever deleted — directories and symlinks are never touched, subdirectories are never entered.
+
+The common "cache not full yet" call is made cheap: below `minEntries` (default `maxCount + 1` in the
+count-only case) it bails **before any `stat`, sort, or delete** — an O(1) directory-size read on macOS
+(`getattrlist`). `dryRun` reports what _would_ be removed without touching disk. Tolerant — unreadable
+directories and in-use files (e.g. a Windows open handle) are left in place. Pass an array of directories
+to prune them together under one shared budget.
+
+<!-- PRUNE_FILES_BENCHMARKS:START -->
+
+**prune scan — over budget, dryRun (5000):**
+
+| Scenario                               | Mean                  | Hz      | Relative        |
+| -------------------------------------- | --------------------- | ------- | --------------- |
+| native (async)                         | 11.8 ms (11 756.3 µs) | 85 op/s | **1.4× faster** |
+| native (sync)                          | 12.9 ms (12 895.7 µs) | 78 op/s | **1.3× faster** |
+| Node.js (async, readdir + stat + sort) | 14.8 ms (14 764.8 µs) | 68 op/s | **1.1× faster** |
+| Node.js (sync, readdir + stat + sort)  | 16.9 ms (16 948.5 µs) | 59 op/s | baseline        |
+
+**nothing to prune — macOS O(1) guard (5000):**
+
+| Scenario                       | Mean                | Hz           | Relative          |
+| ------------------------------ | ------------------- | ------------ | ----------------- |
+| native (sync)                  | 0.003 ms (3.2 µs)   | 310 818 op/s | **627.1× faster** |
+| native (async)                 | 0.010 ms (9.8 µs)   | 102 199 op/s | **206.2× faster** |
+| Node.js (sync, readdir count)  | 1.9 ms (1 915.0 µs) | 522 op/s     | **1.1× faster**   |
+| Node.js (async, readdir count) | 2.0 ms (2 017.6 µs) | 496 op/s     | baseline          |
+
+<!-- PRUNE_FILES_BENCHMARKS:END -->
+
+```ts
+import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
+
+// Keep the 10 newest builds, delete older ones (with their .map sidecars)
+const { deleted, deletedBytes } = await pruneFiles("dist", {
+  match: "*.mjs",
+  group: [".mjs", ".mjs.map"],
+  maxCount: 10,
+});
+console.log(`removed ${deleted} files, freed ${deletedBytes} bytes`); // deletedBytes is a bigint
+
+// Evict cache entries older than a week
+await pruneFiles(cacheDir, { maxAgeMs: 7 * 24 * 60 * 60 * 1000 });
+
+// Cap the cache at 500 MB, deleting the oldest to fit
+await pruneFiles(cacheDir, { maxTotalBytes: 500 * 1024 * 1024 });
+
+// Under disk pressure: free the volume up to 1 GiB, oldest first
+await pruneFiles(cacheDir, { minFreeBytes: 1024 * 1024 * 1024 });
+
+// Preview only — nothing is deleted
+const plan = await pruneFilesSync("dist", { maxCount: 10, dryRun: true });
+```
+
+| Function                        | Description                                                     |
+| ------------------------------- | --------------------------------------------------------------- |
+| `pruneFiles(dir, options?)`     | Prune surplus files on the pool thread → `Promise<PruneResult>` |
+| `pruneFilesSync(dir, options?)` | Prune synchronously → `PruneResult`                             |
+
+`dir` is a directory path or an array of them. `options`:
+
+| Option          | Type                 | Default | Description                                                              |
+| --------------- | -------------------- | ------- | ------------------------------------------------------------------------ |
+| `match`         | `string \| string[]` | —       | Glob(s) selecting which file names are candidates.                       |
+| `extensions`    | `string \| string[]` | —       | Extension(s) selecting candidates, dot optional. Case-sensitive.         |
+| `group`         | `string \| string[]` | —       | Suffixes that group sidecar files into one unit pruned together.         |
+| `maxCount`      | `number`             | `0`     | Keep at most N newest units. `0` = no count limit.                       |
+| `maxAgeMs`      | `number`             | `0`     | Delete units older than this many ms. `0` = no age limit.                |
+| `maxTotalBytes` | `number \| bigint`   | `0`     | Keep newest units under this byte budget. `0` = no size limit.           |
+| `minFreeBytes`  | `number \| bigint`   | `0`     | Delete oldest until the volume has this many bytes free. `0` = disabled. |
+| `maxDeletes`    | `number`             | `0`     | Cap files deleted per call (bounds latency). `0` = unlimited.            |
+| `minEntries`    | `number`             | auto    | Skip unless the dir holds ≥ this many entries (O(1) on macOS).           |
+| `dryRun`        | `boolean`            | `false` | Report what would be deleted without deleting anything.                  |
+
+`PruneResult` is `{ scanned: number; deleted: number; deletedBytes: bigint; errors: number; kept: number }` —
+`errors` counts files that were slated for deletion but could not be unlinked (in-use / permission), so a
+fully successful prune has `errors: 0`.
+
+---
+
 ## Utility Functions
 
 | Function                                             | Description                                                          |
@@ -846,6 +1262,9 @@ The native C++ backend uses:
   ([BSD 2-Clause License](https://github.com/Cyan4973/xxHash/blob/dev/LICENSE))
 - [LZ4](https://github.com/lz4/lz4) by Yann Collet — block compression
   ([BSD 2-Clause License](https://github.com/lz4/lz4/blob/dev/LICENSE))
+- [wildmatch](https://github.com/davvid/wildmatch) by David Aguilar (OpenBSD `fnmatch` lineage) —
+  git/rsync-style glob matching for the file watcher's `ignore` rules
+  ([BSD 3-Clause License](https://github.com/davvid/wildmatch/blob/main/LICENSE))
 
 See [NOTICES.md](NOTICES.md) for full license texts.
 

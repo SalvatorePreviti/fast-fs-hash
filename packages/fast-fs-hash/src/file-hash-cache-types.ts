@@ -1,0 +1,126 @@
+/**
+ * Shared public types for the file hash cache — the option bags and status
+ * union used across {@link FileHashCache}, its session, and its engine.
+ *
+ * @module
+ */
+
+import type { WatchOptions } from "./watcher-types";
+
+/** Options for {@link FileHashCache.watch}. A subset of {@link WatchOptions}
+ *  (the watched set is the cache's tracked `files`; changes drive `invalidate`). */
+export type WatchCacheOptions = Pick<
+  WatchOptions,
+  | "ignore"
+  | "debounceMs"
+  | "leading"
+  | "maxDebounceMs"
+  | "polling"
+  | "ref"
+  | "pollIntervalMs"
+  | "followSymlinks"
+  | "onChange"
+  | "onError"
+> & {
+  /**
+   * Extra files to watch alongside the cache's tracked set (e.g. config files).
+   * A change wakes `onChange` and — for files under the cache root — marks the
+   * cache stale like a tracked file, so the next `open()` re-checks.
+   */
+  extraFiles?: readonly string[];
+};
+
+/**
+ * Cache status.
+ *
+ * - `'upToDate'`      — nothing changed; entries and payloads are trustable.
+ * - `'statsDirty'`    — stat metadata updated but content unchanged (cache needs rewrite).
+ * - `'changed'`       — content changed (size or hash mismatch in at least one file).
+ *                       Entries and payloads remain readable; some entries are stale.
+ * - `'stale'`         — same `version` as the caller, but fingerprint differs. The
+ *                       on-disk file is well-formed; `compressedPayloads` /
+ *                       `uncompressedPayloads` / `payloadValueN` remain readable.
+ *                       File-entry metadata (stat, hash) does not describe the
+ *                       caller's current inputs.
+ * - `'staleVersion'`  — disk `version` differs from the caller's. Same readability
+ *                       guarantees as `'stale'` (payloads accessible for migration),
+ *                       but callers likely need version-aware migration code since
+ *                       the payload binary layout may have changed between versions.
+ *                       See `FileHashCacheSession.diskVersion` for the disk version.
+ * - `'missing'`       — no cache file, OR the file is unreadable / malformed (bad
+ *                       magic, truncated, corrupt body, etc.). Nothing to recover.
+ *                       Also the status of a session returned by {@link FileHashCache.lock}
+ *                       (lock-only) — only the lock is held, no data was read.
+ * - `'lockFailed'`    — could not acquire the lock (timeout, non-blocking, or cancelled).
+ */
+export type CacheStatus = "upToDate" | "statsDirty" | "changed" | "stale" | "staleVersion" | "missing" | "lockFailed";
+
+/** Options for the {@link FileHashCache} constructor. */
+export interface FileHashCacheOptions {
+  /** Path to the cache file. */
+  cachePath: string;
+  /** File paths to track. Pass `null`/`undefined` to reuse the file list from
+   *  the existing cache on disk (requires `rootPath`). */
+  files?: Iterable<string> | null;
+  /** Root directory for file path resolution. When provided, file paths are stored
+   *  relative to this directory. When `null`/`undefined`, auto-detected as the
+   *  common parent of all `files`. Required when `files` is `null` (reuse mode). */
+  rootPath?: string | null;
+  /** User-defined cache version (u32, 0-4294967295). Default: `0`. */
+  version?: number;
+  /** 16-byte fingerprint for fast cache rejection. `null` or omit for none. */
+  fingerprint?: Uint8Array | null;
+  /** Lock acquisition timeout in ms. `-1` (default) = block forever,
+   *  `0` = non-blocking try, `>0` = timeout. */
+  lockTimeoutMs?: number;
+}
+
+/**
+ * Options for {@link FileHashCache.configure} — sets cache configuration.
+ * All fields are optional. Omitted fields keep the current value.
+ */
+export interface FileHashCacheConfigOptions {
+  /** Override cache version (u32). */
+  version?: number;
+  /** Override fingerprint (16 bytes, or `null` to clear). */
+  fingerprint?: Uint8Array | null;
+  /** Override root path. Pass `true` to auto-detect from files. Pass `null` to clear. */
+  rootPath?: string | true | null;
+  /** Override file list. Pass `null` to clear. */
+  files?: Iterable<string> | null;
+  /** Override lock acquisition timeout in ms. */
+  lockTimeoutMs?: number;
+}
+
+/**
+ * Options for {@link FileHashCacheSession.write} and {@link FileHashCache.overwrite}.
+ *
+ * Contains only per-write data (user values, payloads, signal).
+ * To change files, version, fingerprint, or rootPath, use {@link FileHashCache.configure}
+ * or the corresponding setters before calling write.
+ */
+export interface FileHashCacheWriteOptions {
+  /** Payload f64 value (slot 0). Default: preserves old value (or `0` for overwrite). */
+  payloadValue0?: number;
+  /** Payload f64 value (slot 1). Default: preserves old value (or `0` for overwrite). */
+  payloadValue1?: number;
+  /** Payload f64 value (slot 2). Default: preserves old value (or `0` for overwrite). */
+  payloadValue2?: number;
+  /** Payload f64 value (slot 3). Default: preserves old value (or `0` for overwrite). */
+  payloadValue3?: number;
+  /**
+   * Opaque binary payloads stored LZ4-compressed inside the cache body.
+   * Default: preserves old value (or `null` for overwrite).
+   */
+  compressedPayloads?: readonly Uint8Array[] | null;
+  /**
+   * Opaque binary payloads stored raw (uncompressed) in a dedicated section
+   * directly after the header — readable without decompressing the body.
+   * Default: preserves old value (or `null` for overwrite).
+   */
+  uncompressedPayloads?: readonly Uint8Array[] | null;
+  /** Optional AbortSignal to cancel the hash phase. */
+  signal?: AbortSignal | null;
+  /** Lock acquisition timeout in ms (overwrite/lockFailed only). `-1` = block forever, `0` = non-blocking. */
+  lockTimeoutMs?: number;
+}

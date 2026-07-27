@@ -4,8 +4,11 @@
 #include "files-equal-binding.h"
 #include "find-project-root-binding.h"
 #include "find-nearest-project-files-binding.h"
+#include "count-files-binding.h"
+#include "prune-files-binding.h"
 #include "InstanceHashWorker_impl.h"
 #include "file-cache-binding.h"
+#include "watch-binding.h"
 #include "AddonData_impl.h"
 
 static Napi::Value poolTrim(const Napi::CallbackInfo & info) {
@@ -82,7 +85,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   // native binary paired with newer JS fails loudly instead of misreading fields.
   exports.Set("cacheAbiVersion", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CACHE_ABI_VERSION)));
   exports.Set(
-    "cacheAbiStateHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheStateBuf::HEADER_SIZE)));
+    "cacheAbiStateHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheStateBuf::HEADER_SIZE))
+  );
   exports.Set("cacheAbiHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheHeader::SIZE)));
 
   // Cache close / query / cancel
@@ -103,6 +107,27 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   // Nearest project files (faster — no gitRoot / no root* / early-exit)
   exports.Set("findNearestProjectFiles", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFiles));
   exports.Set("findNearestProjectFilesSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFilesSync));
+
+  // Directory file counting (readdir/FindFirstFile with glob/extension filters + early-exit)
+  exports.Set("countFiles", Napi::Function::New(env, fast_fs_hash::bindCountFiles));
+  exports.Set("countFilesSync", Napi::Function::New(env, fast_fs_hash::bindCountFilesSync));
+
+  // Directory stats: count + summed size (bigint)
+  exports.Set("dirStats", Napi::Function::New(env, fast_fs_hash::bindDirStats));
+  exports.Set("dirStatsSync", Napi::Function::New(env, fast_fs_hash::bindDirStatsSync));
+
+  // Directory pruning: delete surplus files by count/age/size/free-space policy
+  exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
+  exports.Set("pruneFilesSync", Napi::Function::New(env, fast_fs_hash::bindPruneFilesSync));
+
+  // File watcher
+  exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));
+  exports.Set("watchHasNativeBackend", Napi::Function::New(env, fast_fs_hash::bindWatchHasNativeBackend));
+  exports.Set("watchClose", Napi::Function::New(env, fast_fs_hash::bindWatchClose));
+  exports.Set("watchSetTargets", Napi::Function::New(env, fast_fs_hash::bindWatchSetTargets));
+  exports.Set("watchSetRef", Napi::Function::New(env, fast_fs_hash::bindWatchSetRef));
+  exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
+  exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
 
   // Pool management
   exports.Set("poolTrim", Napi::Function::New(env, poolTrim));

@@ -17,9 +17,32 @@
 import { homedir } from "node:os";
 import { hashesToHexArray, hashToHex } from "./functions";
 import { binding } from "./init-native";
-import type { NearestProjectFiles, ProjectRoot } from "./public-types";
-import { findCommonRootPath, normalizeFilePaths, toRelativePath } from "./utils";
+import type {
+  CountFilesOptions,
+  DirStats,
+  NearestProjectFiles,
+  ProjectRoot,
+  PruneFilesOptions,
+  PruneResult,
+} from "./public-types";
+import { findCommonRootPath, normalizeFilePaths, pathResolve, toRelativePath } from "./utils";
 import { XxHash128Stream } from "./XxHash128Stream";
+
+// Capture the native fns called inside wrappers once, up front — a bound local
+// avoids a `binding.` property lookup on every call. (The `export const x =
+// binding.x` re-exports below already capture theirs at module load.)
+const {
+  findProjectRoot: nativeFindProjectRoot,
+  findProjectRootSync: nativeFindProjectRootSync,
+  findNearestProjectFiles: nativeFindNearestProjectFiles,
+  findNearestProjectFilesSync: nativeFindNearestProjectFilesSync,
+  countFiles: nativeCountFiles,
+  countFilesSync: nativeCountFilesSync,
+  dirStats: nativeDirStats,
+  dirStatsSync: nativeDirStatsSync,
+  pruneFiles: nativePruneFiles,
+  pruneFilesSync: nativePruneFilesSync,
+} = binding;
 
 export type {
   CacheStatus,
@@ -29,9 +52,31 @@ export type {
   FileHashCacheOptions,
   FileHashCacheSession,
   FileHashCacheWriteOptions,
+  WatchCacheOptions,
 } from "./FileHashCache";
 export { FileHashCache } from "./FileHashCache";
-export type { IXxHash128Functions, NearestProjectFiles, ProjectRoot } from "./public-types";
+export type {
+  CountFilesOptions,
+  DirStats,
+  IXxHash128Functions,
+  NearestProjectFiles,
+  ProjectRoot,
+  PruneFilesOptions,
+  PruneResult,
+} from "./public-types";
+export type { WatchSnapshotOptions } from "./Watcher";
+export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
+export type {
+  WatchBatch,
+  WatchChangeListener,
+  WatchErrorCode,
+  WatchErrorListener,
+  WatchEvent,
+  WatchEventType,
+  WatchIgnorePredicate,
+  WatchIgnoreRule,
+  WatchOptions,
+} from "./watcher-types";
 export { XxHash128Stream };
 
 /**
@@ -284,7 +329,7 @@ export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = bi
  *   any strict ancestor of it), the walk stops without probing.
  */
 export async function findProjectRoot(startPath: string, stopPath?: string): Promise<ProjectRoot> {
-  return binding.findProjectRoot(startPath, homedir(), stopPath ?? "");
+  return nativeFindProjectRoot(startPath, homedir(), stopPath ?? "");
 }
 
 /**
@@ -296,7 +341,7 @@ export async function findProjectRoot(startPath: string, stopPath?: string): Pro
  *   any strict ancestor of it), the walk stops without probing.
  */
 export function findProjectRootSync(startPath: string, stopPath?: string): ProjectRoot {
-  return binding.findProjectRootSync(startPath, homedir(), stopPath ?? "");
+  return nativeFindProjectRootSync(startPath, homedir(), stopPath ?? "");
 }
 
 /**
@@ -316,7 +361,7 @@ export function findProjectRootSync(startPath: string, stopPath?: string): Proje
  *   strict ancestor of it), the walk stops without probing.
  */
 export async function findNearestProjectFiles(startPath: string, stopPath?: string): Promise<NearestProjectFiles> {
-  return binding.findNearestProjectFiles(startPath, homedir(), stopPath ?? "");
+  return nativeFindNearestProjectFiles(startPath, homedir(), stopPath ?? "");
 }
 
 /**
@@ -328,7 +373,199 @@ export async function findNearestProjectFiles(startPath: string, stopPath?: stri
  *   strict ancestor of it), the walk stops without probing.
  */
 export function findNearestProjectFilesSync(startPath: string, stopPath?: string): NearestProjectFiles {
-  return binding.findNearestProjectFilesSync(startPath, homedir(), stopPath ?? "");
+  return nativeFindNearestProjectFilesSync(startPath, homedir(), stopPath ?? "");
+}
+
+// The native side reads a non-array as "no filter" and a non-number max as
+// "unlimited", so the no-filter path passes `undefined` and allocates nothing.
+
+/** Normalize `match` into the glob array the native binding expects (only allocates when filtering). */
+function countGlobs(match: CountFilesOptions["match"]): readonly string[] | undefined {
+  return match === undefined || typeof match !== "string" ? match : [match];
+}
+
+/** Normalize `extensions` into leading-dot form (`"ts"` → `".ts"`). Matched case-sensitively, like globs. */
+function countExts(extensions: CountFilesOptions["extensions"]): readonly string[] | undefined {
+  if (extensions === undefined) {
+    return undefined;
+  }
+  if (typeof extensions === "string") {
+    return [extensions[0] === "." ? extensions : `.${extensions}`];
+  }
+  return Array.from(extensions, (e) => (e[0] === "." ? e : `.${e}`));
+}
+
+/** Resolve `dir` to an absolute path (single string) or absolute paths (array). */
+function countDirs(dir: string | readonly string[]): string | string[] {
+  return typeof dir === "string" ? pathResolve(dir) : dir.map((d) => pathResolve(d));
+}
+
+/**
+ * Count directory entries on the native thread pool — faster than `fs.readdir`,
+ * which always materializes the full entry array (and allocates a `Dirent` per
+ * entry with `withFileTypes`) even when you only need a count.
+ *
+ * By default **every** entry is counted (files, directories, symlinks, hidden
+ * entries — like `readdir`); pass `onlyFiles` and/or `skipHidden` to narrow.
+ * Reads the entry type straight from the directory scan (no per-entry `stat` on
+ * the common path), applies the extension/glob filters inline, and stops early
+ * once `max` is reached. On macOS the default (count everything, one level,
+ * unfiltered) uses an O(1) metadata read (`getattrlist`) instead of enumerating.
+ * Tolerant: a missing or unreadable directory counts as `0` rather than throwing.
+ *
+ * @param dir Directory to scan — or an array of directories, whose counts are
+ *   summed in a single scan (with a shared `max` budget). Resolved to absolute paths.
+ * @param options Filtering and traversal options.
+ */
+export function countFiles(dir: string | readonly string[], options?: CountFilesOptions): Promise<number> {
+  return nativeCountFiles(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    options?.max,
+    !!options?.recursive,
+    !!options?.onlyFiles,
+    !!options?.skipHidden
+  );
+}
+
+/**
+ * Synchronous variant of {@link countFiles}. Blocks the JS thread for the
+ * duration of the scan. Recommended for small directories or startup-time use.
+ * @param dir Directory (or array of directories) to scan. Resolved to absolute paths.
+ * @param options Filtering and traversal options.
+ */
+export function countFilesSync(dir: string | readonly string[], options?: CountFilesOptions): number {
+  return nativeCountFilesSync(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    options?.max,
+    !!options?.recursive,
+    !!options?.onlyFiles,
+    !!options?.skipHidden
+  );
+}
+
+/**
+ * Count directory entries — broken down into `files` / `dirs` / `others` — and
+ * sum the files' sizes (as a `bigint`), in one native pass on the thread pool.
+ * Beats a JS `readdir` + per-file `stat` loop (each `stat` a separate syscall /
+ * async round-trip). On Windows the size comes free from the directory read; on
+ * POSIX only regular files are `lstat`'d for their size.
+ *
+ * Same filtering/traversal options as {@link countFiles} — by default every
+ * entry is tallied; `onlyFiles`/`skipHidden` narrow the set. `bytes` always sums
+ * regular-file sizes only. Tolerant: a missing or unreadable directory yields all-zeros.
+ *
+ * @param dir Directory to scan — or an array of directories, whose stats are summed.
+ * @param options Filtering and traversal options.
+ */
+export function dirStats(dir: string | readonly string[], options?: CountFilesOptions): Promise<DirStats> {
+  return nativeDirStats(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    options?.max,
+    !!options?.recursive,
+    !!options?.onlyFiles,
+    !!options?.skipHidden
+  );
+}
+
+/**
+ * Synchronous variant of {@link dirStats}. Blocks the JS thread for the scan.
+ * @param dir Directory (or array of directories) to scan.
+ * @param options Filtering and traversal options.
+ */
+export function dirStatsSync(dir: string | readonly string[], options?: CountFilesOptions): DirStats {
+  return nativeDirStatsSync(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    options?.max,
+    !!options?.recursive,
+    !!options?.onlyFiles,
+    !!options?.skipHidden
+  );
+}
+
+/** Normalize a `string | string[]` option into the array the native binding expects (only allocates when set). */
+function pruneStrs(v: string | readonly string[] | undefined): readonly string[] | undefined {
+  return v === undefined || typeof v !== "string" ? v : [v];
+}
+
+// `maxAgeMs` is turned into an absolute mtime cutoff here so the native side
+// stays clock-free; non-positive/omitted means "no age limit".
+function pruneAgeCutoff(maxAgeMs: number | undefined): number | undefined {
+  return maxAgeMs !== undefined && maxAgeMs > 0 ? Date.now() - maxAgeMs : undefined;
+}
+
+/** Coerce a byte budget (`number | bigint`) to the number the native binding reads. */
+function pruneBytes(v: number | bigint | undefined): number | undefined {
+  return v === undefined ? undefined : Number(v);
+}
+
+/**
+ * Bound the size of a cache/temp/build-output directory by deleting its stalest
+ * files — the eviction step you'd otherwise hand-roll with `readdir` + a `stat`
+ * per file + a sort + `unlink`s. Point it at a cache folder after each write to
+ * cap it by entry count, age, or bytes (or free the volume under disk pressure)
+ * so it never grows without bound.
+ *
+ * Runs on the native thread pool — enumerate the direct regular files, order them
+ * newest-first by mtime, and delete whatever a retention policy rejects: keep at
+ * most `maxCount`, drop anything past `maxAgeMs`, stay under `maxTotalBytes`,
+ * and/or free the volume to `minFreeBytes` (most-restrictive wins). `group` keeps
+ * an artifact's sidecar files (e.g. a bundle + its `.map` + manifest) together as
+ * one unit so a cache entry is evicted whole.
+ *
+ * The common "nothing to prune yet" call is made cheap: below `minEntries`
+ * (default `maxCount + 1` in the count-only case) it bails before any `stat`/
+ * delete — an O(1) directory-size read on macOS. Only regular files are ever
+ * deleted; directories and symlinks are never touched and subdirectories are
+ * never entered. Tolerant: unreadable dirs and in-use files are left in place.
+ *
+ * @param dir Directory to prune — or an array of directories, pruned together as
+ *   one unit set (a shared budget). Resolved to absolute paths.
+ * @param options Candidate filters and the retention policy.
+ */
+export function pruneFiles(dir: string | readonly string[], options?: PruneFilesOptions): Promise<PruneResult> {
+  return nativePruneFiles(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    pruneStrs(options?.group),
+    options?.maxCount,
+    pruneAgeCutoff(options?.maxAgeMs),
+    pruneBytes(options?.maxTotalBytes),
+    pruneBytes(options?.minFreeBytes),
+    options?.maxDeletes,
+    options?.minEntries,
+    !!options?.dryRun
+  );
+}
+
+/**
+ * Synchronous variant of {@link pruneFiles}. Blocks the JS thread for the scan
+ * and the deletions. Recommended for startup/CLI cleanup of modest directories.
+ * @param dir Directory (or array of directories) to prune. Resolved to absolute paths.
+ * @param options Candidate filters and the retention policy.
+ */
+export function pruneFilesSync(dir: string | readonly string[], options?: PruneFilesOptions): PruneResult {
+  return nativePruneFilesSync(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    pruneStrs(options?.group),
+    options?.maxCount,
+    pruneAgeCutoff(options?.maxAgeMs),
+    pruneBytes(options?.maxTotalBytes),
+    pruneBytes(options?.minFreeBytes),
+    options?.maxDeletes,
+    options?.minEntries,
+    !!options?.dryRun
+  );
 }
 
 /**

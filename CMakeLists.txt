@@ -44,6 +44,15 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/xxHash")
 set(LZ4_SRC "${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4/lz4.c")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4")
 
+# - wildmatch (BSD, single-file embed from deps/wildmatch)
+#
+# git/rsync-style `**`/globstar pattern matcher for watcher ignore globs.
+# Compiled directly into each addon target (like lz4.c). Pure C string
+# matching, no syscalls — identical semantics on every OS. BSD 3-Clause.
+
+set(WILDMATCH_SRC "${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch/wildmatch.c")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch")
+
 # Determine actual TARGET architecture
 #
 # CMAKE_SYSTEM_PROCESSOR reports the HOST architecture on Windows when
@@ -92,6 +101,8 @@ include_directories(${NATIVE_SRC_DIR}/io)
 include_directories(${NATIVE_SRC_DIR}/workers)
 include_directories(${NATIVE_SRC_DIR}/file-hash-cache)
 include_directories(${NATIVE_SRC_DIR}/file-hash-cache/workers)
+include_directories(${NATIVE_SRC_DIR}/watch)
+include_directories(${NATIVE_SRC_DIR}/watch/backends)
 
 # Addon build function
 # Creates a .node shared library target with the given suffix and arch flags.
@@ -103,6 +114,7 @@ function(fsh_add_addon SUFFIX ARCH_FLAGS)
     add_library(${TARGET_NAME} SHARED
         ${NATIVE_SRC_DIR}/binding.cpp
         ${LZ4_SRC}
+        ${WILDMATCH_SRC}
         ${CMAKE_JS_SRC}
     )
 
@@ -117,6 +129,14 @@ function(fsh_add_addon SUFFIX ARCH_FLAGS)
         LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION
     )
     target_link_libraries(${TARGET_NAME} PRIVATE ${CMAKE_JS_LIB})
+
+    # macOS FSEvents watcher backend needs CoreServices (+ CoreFoundation).
+    if(APPLE)
+        target_link_libraries(${TARGET_NAME} PRIVATE
+            "-framework CoreServices"
+            "-framework CoreFoundation"
+        )
+    endif()
 
     set_target_properties(${TARGET_NAME} PROPERTIES
         PREFIX ""
@@ -161,27 +181,50 @@ else()
     list(APPEND FSH_ALL_ADDON_TARGETS ${PROJECT_NAME})
 endif()
 
+# Build mode: cmake-js passes CMAKE_BUILD_TYPE (Debug via `build:native --debug`,
+# Release otherwise). Debug builds keep symbols + frame pointers and skip LTO /
+# stripping so crashes are debuggable; Release is fully optimized + stripped.
+string(TOLOWER "${CMAKE_BUILD_TYPE}" FSH_BUILD_TYPE_LOWER)
+set(FSH_DEBUG OFF)
+if(FSH_BUILD_TYPE_LOWER STREQUAL "debug")
+    set(FSH_DEBUG ON)
+endif()
+message(STATUS "fast-fs-hash build type: ${CMAKE_BUILD_TYPE} (debug=${FSH_DEBUG})")
+
 if(MSVC)
-    set(FSH_C_FLAGS /O2 /Oi /Ot /Oy /GL /GS- /DNDEBUG /Gy /Gw)
+    if(FSH_DEBUG)
+        set(FSH_C_FLAGS /Od /Zi /GS-)
+    else()
+        set(FSH_C_FLAGS /O2 /Oi /Ot /Oy /GL /GS- /DNDEBUG /Gy /Gw)
+    endif()
     foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
         target_compile_options(${T} PRIVATE
             ${FSH_C_FLAGS}
             $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->
             $<$<COMPILE_LANGUAGE:CXX>:/GR->
         )
-        set_target_properties(${T} PROPERTIES
-            LINK_FLAGS "/LTCG /OPT:REF /OPT:ICF=2 /DEBUG:NONE"
-        )
+        if(FSH_DEBUG)
+            set_target_properties(${T} PROPERTIES LINK_FLAGS "/DEBUG")
+        else()
+            set_target_properties(${T} PROPERTIES LINK_FLAGS "/LTCG /OPT:REF /OPT:ICF=2 /DEBUG:NONE")
+        endif()
     endforeach()
 else()
-    set(FSH_C_FLAGS
-        -O3 -DNDEBUG -g0
-        -fomit-frame-pointer -funroll-loops -fmerge-all-constants
-        -fvisibility=hidden -ffunction-sections -fdata-sections
-        -fno-unwind-tables -fno-asynchronous-unwind-tables
-        -fno-stack-protector -fno-math-errno -fstrict-aliasing
-        -fno-common
-    )
+    if(FSH_DEBUG)
+        set(FSH_C_FLAGS
+            -O0 -g -fno-omit-frame-pointer
+            -fvisibility=hidden -fno-common
+        )
+    else()
+        set(FSH_C_FLAGS
+            -O3 -DNDEBUG -g0
+            -fomit-frame-pointer -funroll-loops -fmerge-all-constants
+            -fvisibility=hidden -ffunction-sections -fdata-sections
+            -fno-unwind-tables -fno-asynchronous-unwind-tables
+            -fno-stack-protector -fno-math-errno -fstrict-aliasing
+            -fno-common
+        )
+    endif()
 
     foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
         target_compile_options(${T} PRIVATE ${FSH_C_FLAGS})
@@ -192,51 +235,54 @@ else()
         )
     endforeach()
 
-    # LTO — prefer thin LTO on Apple (Clang), regular LTO elsewhere (musl
-    # linker may not support LLVM thin-LTO bitcode relocations).
-    if(APPLE)
-        check_cxx_compiler_flag("-flto=thin" HAS_THIN_LTO)
-        if(HAS_THIN_LTO)
-            set(FSH_LTO_FLAG -flto=thin)
+    # The rest (LTO, PIC micro-opts, dead-code stripping) is release-only.
+    if(NOT FSH_DEBUG)
+        # LTO — prefer thin LTO on Apple (Clang), regular LTO elsewhere (musl
+        # linker may not support LLVM thin-LTO bitcode relocations).
+        if(APPLE)
+            check_cxx_compiler_flag("-flto=thin" HAS_THIN_LTO)
+            if(HAS_THIN_LTO)
+                set(FSH_LTO_FLAG -flto=thin)
+            endif()
         endif()
-    endif()
-    if(NOT FSH_LTO_FLAG)
-        check_cxx_compiler_flag("-flto" HAS_LTO)
-        if(HAS_LTO)
-            set(FSH_LTO_FLAG -flto)
+        if(NOT FSH_LTO_FLAG)
+            check_cxx_compiler_flag("-flto" HAS_LTO)
+            if(HAS_LTO)
+                set(FSH_LTO_FLAG -flto)
+            endif()
         endif()
-    endif()
-    if(FSH_LTO_FLAG)
+        if(FSH_LTO_FLAG)
+            foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
+                target_compile_options(${T} PRIVATE ${FSH_LTO_FLAG})
+                target_link_options(${T} PRIVATE ${FSH_LTO_FLAG})
+            endforeach()
+        endif()
+
+        # Linux/FreeBSD PIC optimizations
+        if(NOT APPLE)
+            check_cxx_compiler_flag("-fno-semantic-interposition" HAS_NO_SEMANTIC_INTERPOSITION)
+            if(HAS_NO_SEMANTIC_INTERPOSITION)
+                foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
+                    target_compile_options(${T} PRIVATE -fno-semantic-interposition)
+                endforeach()
+            endif()
+            check_cxx_compiler_flag("-fno-plt" HAS_NO_PLT)
+            if(HAS_NO_PLT)
+                foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
+                    target_compile_options(${T} PRIVATE -fno-plt)
+                endforeach()
+            endif()
+        endif()
+
+        # Linker flags for dead code elimination
         foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
-            target_compile_options(${T} PRIVATE ${FSH_LTO_FLAG})
-            target_link_options(${T} PRIVATE ${FSH_LTO_FLAG})
+            if(APPLE)
+                target_link_options(${T} PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-dead_strip_dylibs)
+            else()
+                target_link_options(${T} PRIVATE -Wl,--gc-sections -Wl,-s -Wl,--as-needed)
+            endif()
         endforeach()
     endif()
-
-    # Linux/FreeBSD PIC optimizations
-    if(NOT APPLE)
-        check_cxx_compiler_flag("-fno-semantic-interposition" HAS_NO_SEMANTIC_INTERPOSITION)
-        if(HAS_NO_SEMANTIC_INTERPOSITION)
-            foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
-                target_compile_options(${T} PRIVATE -fno-semantic-interposition)
-            endforeach()
-        endif()
-        check_cxx_compiler_flag("-fno-plt" HAS_NO_PLT)
-        if(HAS_NO_PLT)
-            foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
-                target_compile_options(${T} PRIVATE -fno-plt)
-            endforeach()
-        endif()
-    endif()
-
-    # Linker flags for dead code elimination
-    foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
-        if(APPLE)
-            target_link_options(${T} PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-dead_strip_dylibs)
-        else()
-            target_link_options(${T} PRIVATE -Wl,--gc-sections -Wl,-s -Wl,--as-needed)
-        endif()
-    endforeach()
 endif()
 
 # ARM64: NEON is baseline on AArch64 — no extra -march flags needed.

@@ -1,0 +1,107 @@
+/**
+ * dirStats / dirStatsSync — count entries (broken into files/dirs/others) and
+ * sum regular-file sizes as a bigint. Default counts every entry; onlyFiles /
+ * skipHidden narrow. Sync and async must agree; totals cross-checked vs known sizes.
+ */
+
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { dirStats, dirStatsSync } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const TMP_DIR = join(__dirname, "..", "tmp", "dir-stats");
+
+// Known sizes — root: a.ts=10, b.ts=20, c.js=5, sub/(dir) ; sub: d.ts=100, e.js=3
+function file(name: string, size: number): void {
+  writeFileSync(join(TMP_DIR, name), Buffer.alloc(size, 0x61));
+}
+
+beforeAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(join(TMP_DIR, "sub"), { recursive: true });
+  file("a.ts", 10);
+  file("b.ts", 20);
+  file("c.js", 5);
+  file(join("sub", "d.ts"), 100);
+  file(join("sub", "e.js"), 3);
+});
+
+afterAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+type Stats = { count: number; files: number; dirs: number; others: number; bytes: bigint };
+
+/** Assert dirStats (async) and dirStatsSync agree, and return the result. */
+async function stats(dir: Parameters<typeof dirStats>[0], options?: Parameters<typeof dirStats>[1]): Promise<Stats> {
+  const [a, s] = [await dirStats(dir, options), dirStatsSync(dir, options)];
+  expect(a).toEqual(s);
+  return a;
+}
+
+describe("dirStats", () => {
+  it("breaks the count into files/dirs/others and sums file sizes (default: all entries)", async () => {
+    const r = await stats(TMP_DIR);
+    expect(r).toEqual({ count: 4, files: 3, dirs: 1, others: 0, bytes: 35n }); // a b c + sub
+    expect(typeof r.bytes).toBe("bigint");
+  });
+
+  it("onlyFiles restricts to regular files (no dir in the count)", async () => {
+    expect(await stats(TMP_DIR, { onlyFiles: true })).toEqual({ count: 3, files: 3, dirs: 0, others: 0, bytes: 35n });
+  });
+
+  it("honors an extension filter", async () => {
+    expect(await stats(TMP_DIR, { extensions: "ts" })).toEqual({ count: 2, files: 2, dirs: 0, others: 0, bytes: 30n });
+    expect(await stats(TMP_DIR, { extensions: "js" })).toEqual({ count: 1, files: 1, dirs: 0, others: 0, bytes: 5n });
+  });
+
+  it("honors a glob filter", async () => {
+    expect(await stats(TMP_DIR, { match: "a.*" })).toEqual({ count: 1, files: 1, dirs: 0, others: 0, bytes: 10n });
+  });
+
+  it("recurses and sums the whole tree", async () => {
+    // root: a b c sub ; sub: d e
+    expect(await stats(TMP_DIR, { recursive: true })).toEqual({
+      count: 6,
+      files: 5,
+      dirs: 1,
+      others: 0,
+      bytes: 138n, // 35 + 100 + 3
+    });
+    expect(await stats(TMP_DIR, { recursive: true, extensions: "ts" })).toEqual({
+      count: 3,
+      files: 3,
+      dirs: 0,
+      others: 0,
+      bytes: 130n, // 10 + 20 + 100
+    });
+  });
+
+  it("sums across an array of directories", async () => {
+    const sub = join(TMP_DIR, "sub");
+    expect(await stats([TMP_DIR, sub])).toEqual({ count: 6, files: 5, dirs: 1, others: 0, bytes: 138n });
+  });
+
+  it("caps the count at max (bytes is the sum of whatever was counted)", async () => {
+    const r = await stats(TMP_DIR, { max: 2 });
+    expect(r.count).toBe(2);
+    expect(r.bytes).toBeGreaterThanOrEqual(0n);
+    expect(r.bytes).toBeLessThanOrEqual(35n);
+  });
+
+  it("returns all zeros for a missing or empty directory", async () => {
+    const zero = { count: 0, files: 0, dirs: 0, others: 0, bytes: 0n };
+    expect(await stats(join(TMP_DIR, "nope"))).toEqual(zero);
+    const empty = join(TMP_DIR, "empty");
+    mkdirSync(empty, { recursive: true });
+    expect(await stats(empty)).toEqual(zero);
+    rmSync(empty, { recursive: true, force: true });
+  });
+
+  it("throws synchronously on a non-string directory", () => {
+    // @ts-expect-error deliberate wrong type
+    expect(() => dirStats(123)).toThrow();
+    // @ts-expect-error deliberate wrong type
+    expect(() => dirStatsSync(123)).toThrow();
+  });
+});

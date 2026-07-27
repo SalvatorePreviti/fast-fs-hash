@@ -1,6 +1,6 @@
 {
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.4",
   "type": "module",
   "license": "MIT",
   "workspaces": [
@@ -28,8 +28,8 @@
     "bench:ci": "node scripts/run-bench.js --smoke",
     "update-benchmarks": "node scripts/update-benchmarks.js",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check .",
-    "lint:fix": "biome check --write .",
+    "lint": "node scripts/lint.js",
+    "lint:fix": "node scripts/lint.js --write",
     "smoke-test": "cd test/smoke-test && npm test",
     "smoke-test:install": "cd test/smoke-test && npm install fast-fs-hash@latest",
     "update-xxhash": "bash scripts/update-xxhash.sh",

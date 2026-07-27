@@ -7,8 +7,37 @@
 
 import { resolve } from "node:path";
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
-import type { NearestProjectFiles, ProjectRoot } from "./public-types";
+import type { DirStats, NearestProjectFiles, ProjectRoot, PruneResult } from "./public-types";
 import { DIST_DIR } from "./utils";
+
+/** Native watcher config passed to `watchStart`. All paths absolute, forward-slash. */
+export interface WatchNativeConfig {
+  filesMode: boolean;
+  /** Directories/files to watch recursively (always present). */
+  roots: readonly string[];
+  /** Membership filter when `filesMode` — only these paths wake `onChange`. */
+  files: readonly string[];
+  ignorePaths: readonly string[];
+  ignoreGlobs: readonly string[];
+  followSymlinks: boolean;
+  directories: boolean;
+  pollIntervalMs: number;
+  debounceMs: number;
+  maxDebounceMs: number;
+  leading: boolean;
+  ref: boolean;
+  polling: boolean;
+}
+
+/** Columnar batch delivered by the watcher (paths are forward-slash absolute).
+ *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
+ *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete). */
+export interface WatchNativeBatch {
+  paths: string[];
+  types: Uint8Array;
+  dirs: Uint8Array;
+  overflow: boolean;
+}
 
 /** Shape of the native binding export. */
 export interface BindingExportNative {
@@ -90,6 +119,92 @@ export interface BindingExportNative {
   findProjectRootSync(startPath: string, homePath?: string, stopPath?: string): ProjectRoot;
   findNearestProjectFiles(startPath: string, homePath?: string, stopPath?: string): Promise<NearestProjectFiles>;
   findNearestProjectFilesSync(startPath: string, homePath?: string, stopPath?: string): NearestProjectFiles;
+  countFiles(
+    dir: string | readonly string[],
+    globs: readonly string[] | undefined,
+    extensions: readonly string[] | undefined,
+    max: number | undefined,
+    recursive: boolean,
+    onlyFiles: boolean,
+    skipHidden: boolean
+  ): Promise<number>;
+  countFilesSync(
+    dir: string | readonly string[],
+    globs: readonly string[] | undefined,
+    extensions: readonly string[] | undefined,
+    max: number | undefined,
+    recursive: boolean,
+    onlyFiles: boolean,
+    skipHidden: boolean
+  ): number;
+  dirStats(
+    dir: string | readonly string[],
+    globs: readonly string[] | undefined,
+    extensions: readonly string[] | undefined,
+    max: number | undefined,
+    recursive: boolean,
+    onlyFiles: boolean,
+    skipHidden: boolean
+  ): Promise<DirStats>;
+  dirStatsSync(
+    dir: string | readonly string[],
+    globs: readonly string[] | undefined,
+    extensions: readonly string[] | undefined,
+    max: number | undefined,
+    recursive: boolean,
+    onlyFiles: boolean,
+    skipHidden: boolean
+  ): DirStats;
+  pruneFiles(
+    dir: string | readonly string[],
+    globs: readonly string[] | undefined,
+    extensions: readonly string[] | undefined,
+    group: readonly string[] | undefined,
+    maxCount: number | undefined,
+    olderThanMs: number | undefined,
+    maxTotalBytes: number | undefined,
+    minFreeBytes: number | undefined,
+    maxDeletes: number | undefined,
+    minEntries: number | undefined,
+    dryRun: boolean
+  ): Promise<PruneResult>;
+  pruneFilesSync(
+    dir: string | readonly string[],
+    globs: readonly string[] | undefined,
+    extensions: readonly string[] | undefined,
+    group: readonly string[] | undefined,
+    maxCount: number | undefined,
+    olderThanMs: number | undefined,
+    maxTotalBytes: number | undefined,
+    minFreeBytes: number | undefined,
+    maxDeletes: number | undefined,
+    minEntries: number | undefined,
+    dryRun: boolean
+  ): PruneResult;
+  watchStart(
+    config: WatchNativeConfig,
+    onChange: (batch: WatchNativeBatch) => void,
+    onError?: (error: Error) => void
+  ): number;
+  /** Whether this platform runs an OS-event backend (else poll is the only option). */
+  watchHasNativeBackend(): boolean;
+  watchClose(handle: number): void;
+  watchSetTargets(handle: number, roots: readonly string[], files: readonly string[] | null): void;
+  watchSetRef(handle: number, keepAlive: boolean): void;
+  watchWriteSnapshot(
+    root: string,
+    snapshotPath: string,
+    ignorePaths: readonly string[],
+    ignoreGlobs: readonly string[],
+    followSymlinks: boolean
+  ): Promise<string>;
+  watchEventsSince(
+    root: string,
+    snapshotPath: string,
+    ignorePaths: readonly string[],
+    ignoreGlobs: readonly string[],
+    followSymlinks: boolean
+  ): Promise<WatchNativeBatch>;
   poolTrim(): void;
   lz4CompressBlock(input: Uint8Array, offset?: number, length?: number): Buffer;
   lz4CompressBlockTo(
@@ -156,6 +271,7 @@ function loadBinding(): BindingExportNative {
     candidates.push(`${pkg}/fast_fs_hash.node`);
   }
   candidates.push(resolve(DIST_DIR, "..", "build", "Release", "fast_fs_hash.node"));
+  candidates.push(resolve(DIST_DIR, "..", "build", "Debug", "fast_fs_hash.node")); // local debug build
 
   // Step 1: Load baseline (always safe — compiled for generic x64 / arm64)
   let baseline: ReturnType<typeof tryLoad> = null;

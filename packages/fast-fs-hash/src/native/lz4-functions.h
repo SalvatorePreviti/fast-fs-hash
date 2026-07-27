@@ -321,7 +321,9 @@ namespace lz4_functions {
           buf = shrunk;
         }
         this->deferred.Resolve(
-          Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) { free(p); })
+          Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) {
+            free(p);
+          })
         );
       } else {
         this->deferred.Resolve(Napi::Buffer<uint8_t>::New(env, 0));

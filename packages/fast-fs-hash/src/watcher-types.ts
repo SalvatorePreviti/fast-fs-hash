@@ -1,0 +1,117 @@
+/**
+ * Public types for the fast-fs-hash file watcher.
+ *
+ * @module
+ */
+
+/** What happened to a single path. */
+export type WatchEventType = "create" | "update" | "delete";
+
+/** A single coalesced filesystem change. */
+export interface WatchEvent {
+  /** Absolute path. Forward-slash + drive-case normalized unless `normalizePaths: false`. */
+  readonly path: string;
+  readonly type: WatchEventType;
+  /** True for a directory event (only emitted when `directories: true`); directories never `update`. */
+  readonly isDir: boolean;
+}
+
+/** A debounced, coalesced batch delivered to `onChange`. */
+export interface WatchBatch {
+  /** Per-path merged events in this batch. In `files`-set mode, only members are present. */
+  readonly events: readonly WatchEvent[];
+  /** Distinct changed paths (convenience; 1:1 with `events` by path). */
+  readonly paths: readonly string[];
+  /** True when events were dropped — either the OS dropped them (recovery rescan)
+   *  or a bounded async-iterator queue overflowed. Consumers should full-rescan. */
+  readonly overflow: boolean;
+}
+
+/** Predicate ignore rule: return `true` to drop a delivered event for `path`.
+ *  Runs JS-side on delivered events (like a `RegExp` rule) — it filters output
+ *  but, unlike glob/path rules, does not prune the watched tree. */
+export type WatchIgnorePredicate = (path: string, isDir: boolean) => boolean;
+
+/** A single ignore rule: a bare name, glob, path prefix, `RegExp`, or predicate. */
+export type WatchIgnoreRule = string | RegExp | WatchIgnorePredicate;
+
+/** Code on a `WatchError`. `EBACKEND` = generic backend failure; `ELIMIT` = the OS
+ *  watch/descriptor limit was hit. Forward-compatible — treat unknown codes as
+ *  `EBACKEND`. A change listener that throws is forwarded as-is (not a WatchError). */
+export type WatchErrorCode = "EBACKEND" | "ELIMIT";
+
+/** Change listener. May be async: if it returns a promise the watcher awaits it
+ *  and won't deliver the next (coalesced) batch until it settles, so async
+ *  handlers never overlap. A throw/rejection is routed to {@link WatchErrorListener}. */
+export type WatchChangeListener = (batch: WatchBatch) => void;
+/** Error listener (backend failure, or a change listener that threw/rejected).
+ *  May be async; a rejection from it is swallowed (never re-enters error handling). */
+export type WatchErrorListener = (error: Error) => void;
+
+export interface WatchOptions {
+  /** Directories (watched recursively) and/or individual files to watch. */
+  paths?: string | readonly string[];
+
+  /**
+   * The known set of files we actually care about. When set:
+   *  - batches are filtered to members (non-members never wake `onChange`);
+   *  - if `paths` is omitted, recursive roots are auto-derived from this set.
+   * Fully dynamic — change any time via `setFiles` / `add` / `remove`.
+   */
+  files?: readonly string[];
+
+  /**
+   * Ignore rules, any mix of:
+   *  - a bare name like `"node_modules"` or `".git"` → ignored anywhere in the tree;
+   *  - a glob like `"**​/*.log"` (`*?[]{}` metachars) → matched on the root-relative path;
+   *  - a path containing a separator like `"src/generated"` → absolute prefix (tree-pruned);
+   *  - a `RegExp` → tested against delivered event paths;
+   *  - a predicate `(path, isDir) => boolean` → dropped when it returns true.
+   * `RegExp`/predicate rules filter delivered events only; name/glob/path rules
+   * also prune the watched tree.
+   */
+  ignore?: readonly WatchIgnoreRule[];
+
+  /** Debounce window in ms before a batch is delivered. Default 30. */
+  debounceMs?: number;
+  /** Deliver the first change of a burst immediately (leading edge), then debounce the rest. Default false. */
+  leading?: boolean;
+  /** Hard cap in ms on how long debouncing may delay a batch. Default 300. */
+  maxDebounceMs?: number;
+
+  /** Poll interval in ms for the poll/brute-force backend. Default 50. */
+  pollIntervalMs?: number;
+
+  /** Emit forward-slash, absolute, drive-case-normalized paths. Default true. */
+  normalizePaths?: boolean;
+  /** Follow symlinked directories into the watch. Default false. */
+  followSymlinks?: boolean;
+  /**
+   * Also emit directory create/delete events (`isDir: true`). Directories never
+   * emit `update`. Default false (file events only). Supported by all backends.
+   */
+  directories?: boolean;
+  /** Force the portable poll fallback instead of the platform's OS-event backend.
+   *  Useful on filesystems where OS events are unreliable (some network mounts).
+   *  Poll is correct but higher-latency/CPU. Default false. See {@link Watcher.polling}. */
+  polling?: boolean;
+
+  /**
+   * Max batches buffered for a pull-based `for await` consumer before the oldest
+   * are dropped and the next yielded batch is flagged `overflow` (a recoverable
+   * "rescan" signal, not silent loss). Bounds memory when the consumer lags the
+   * event stream — each queued item is one debounce window's coalesced batch.
+   * Default 4096.
+   */
+  maxQueue?: number;
+
+  /** Keep the process alive while watching. Default false (all uv handles `unref`'d). */
+  ref?: boolean;
+  /** Abort an in-flight `start()` / scan and close the watcher. */
+  signal?: AbortSignal;
+
+  /** Change listener (may also be attached later via `.on("change", …)`). */
+  onChange?: WatchChangeListener;
+  /** Error listener (root deleted, permission denied, backend failure). */
+  onError?: WatchErrorListener;
+}

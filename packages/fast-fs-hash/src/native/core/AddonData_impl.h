@@ -6,6 +6,7 @@
 #define _FAST_FS_HASH_ADDON_DATA_IMPL_H
 
 #include "AddonWorker.h"
+#include "../watch/Watcher.h"
 
 namespace fast_fs_hash {
 
@@ -107,6 +108,24 @@ namespace fast_fs_hash {
     d->active_cancels.fire_all();
     d->pool.shutdown();
 
+    // Force-close every still-registered watcher. The pool is down, so no scan can
+    // run; detach JS refs while the env is valid, then begin uv_close. Each watcher
+    // self-unregisters + self-deletes in on_handle_closed_ (which invalidates the
+    // map), so snapshot the pointers first. CRUCIAL: the addon's own `async` handle
+    // (whose close calls napi_remove_async_cleanup_hook and finalizes the env) is
+    // NOT closed until every watcher's uv handles have drained — closing it early
+    // would tear down the env with watcher handles still open (a teardown UAF).
+    std::vector<Watcher *> live;
+    live.reserve(d->heldWatchers.size());
+    for (auto & kv : d->heldWatchers) {
+      live.push_back(kv.second);
+    }
+    d->teardownWatchers_ = live.size();
+    for (auto * w : live) {
+      w->detachRefs();
+      w->forceCloseAtTeardown();
+    }
+
     AddonWorker * head = d->head.exchange(nullptr, std::memory_order_acquire);
     while (head) {
       auto * next = static_cast<AddonWorker *>(head->next_);
@@ -127,7 +146,16 @@ namespace fast_fs_hash {
     }
 
     d->cleanup_hook_ = hook;
-    uv_close(reinterpret_cast<uv_handle_t *>(d->async), on_async_close_);
+    if (d->teardownWatchers_ == 0) {
+      uv_close(reinterpret_cast<uv_handle_t *>(d->async), on_async_close_);
+    }
+    // Otherwise onTeardownWatcherClosed_ closes `async` once the last watcher is gone.
+  }
+
+  inline void AddonData::onTeardownWatcherClosed_() noexcept {
+    if (--this->teardownWatchers_ == 0) {
+      uv_close(reinterpret_cast<uv_handle_t *>(this->async), on_async_close_);
+    }
   }
 
   inline void AddonData::on_async_close_(uv_handle_t * handle) {

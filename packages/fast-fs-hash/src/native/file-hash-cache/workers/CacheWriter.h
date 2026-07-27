@@ -338,8 +338,10 @@ namespace fast_fs_hash {
       // Fast path (common watch-mode rewrite): with no payloads on either side the
       // dataBuf body is already in on-disk order, so we compress it in place and skip
       // assembleAndWriteCache's body-sized malloc + memcpy. Mirrors CacheWriteNew.
-      if (prevCompCount == 0 && prevUncCount == 0 && this->compressedPayloads_.count() == 0 &&
-          this->uncompressedPayloads_.count() == 0) {
+      if (
+        prevCompCount == 0 && prevUncCount == 0 && this->compressedPayloads_.count() == 0 &&
+        this->uncompressedPayloads_.count() == 0
+      ) {
         hdr->compressedPayloadItemCount = 0;
         hdr->compressedPayloadsLen = 0;
         hdr->uncompressedPayloadItemCount = 0;
@@ -349,8 +351,7 @@ namespace fast_fs_hash {
           entries[i].ino &= INO_VALUE_MASK;
         }
         const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
-        const size_t bodyTotal =
-          static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
+        const size_t bodyTotal = static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
         this->writeSuccess_ =
           compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
         return;

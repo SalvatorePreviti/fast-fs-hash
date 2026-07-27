@@ -1,0 +1,481 @@
+/**
+ * count-files-core.h — portable, allocation-light directory entry counter + sizer.
+ *
+ * Walks a directory (or, when recursive, its whole subtree) using raw dirent
+ * (POSIX) / FindFirstFileW (Win32). The entry type comes from readdir's `d_type`
+ * (only falling back to lstat on DT_UNKNOWN), so counting never stats per entry.
+ * Filtering (basename globs + extension suffixes) and the `max` early-exit are
+ * applied inline during the walk.
+ *
+ * By default every directory entry is counted (files + dirs + symlinks + …,
+ * incl. dotfiles), matching `readdir`. `onlyFiles` restricts to regular files
+ * (a symlink is not a regular file, matching `Dirent.isFile()`); `skipHidden`
+ * drops dot-prefixed names (and, when recursive, dot-directories). Symlinked
+ * directories are never descended.
+ *
+ * macOS fast path: the default (count everything, one level, unfiltered) reads
+ * the entry count straight from APFS/HFS+ directory metadata via
+ * getattrlist(ATTR_DIR_ENTRYCOUNT) — an O(1) read, no enumeration. Falls back to
+ * the walk when the attribute is unavailable (network / FAT / missing dir).
+ *
+ * `dir_stats_run` additionally breaks the count into files/dirs/others and sums
+ * regular-file sizes (a BigInt on the JS side). It stats only regular files for
+ * their size (POSIX); on Win32 the size is already in WIN32_FIND_DATAW.
+ *
+ * Tolerant: an unreadable root (or subdir, when recursive) contributes 0 rather
+ * than throwing. Self-contained: no coupling to the watcher/cache layers.
+ */
+
+#ifndef _FAST_FS_HASH_COUNT_FILES_CORE_H
+#define _FAST_FS_HASH_COUNT_FILES_CORE_H
+
+#include "includes.h"
+
+#include <string>
+#include <vector>
+
+// Vendored git/rsync-style glob matcher (deps/wildmatch), same as the watcher.
+#include "wildmatch.h"
+
+#ifndef _WIN32
+#  include <dirent.h>
+#  include <sys/stat.h>
+#endif
+#if defined(__APPLE__)
+#  include <sys/attr.h>
+#endif
+
+namespace fast_fs_hash {
+
+  /** Basename globs cross nothing (no `/` in a basename); flags kept in sync with the watcher. */
+  static constexpr int COUNT_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR;
+
+  /** Parsed, JS-normalized filter/traversal config (see the JS wrapper). */
+  struct CountFilesOptions {
+    const std::vector<std::string> * globs;  // basename globs; empty = no glob filter
+    const std::vector<std::string> * exts;  // leading-dot extensions (".ts"); empty = no ext filter
+    uint64_t max;  // 0 = unlimited; else stop once reached
+    bool recursive;  // descend into subdirectories
+    bool onlyFiles;  // count only regular files (exclude dirs / symlinks / …)
+    bool skipHidden;  // drop dot-prefixed names (and don't descend dotdirs)
+  };
+
+  struct CountFilesResult {
+    uint64_t count = 0;
+  };
+
+  struct DirStatsResult {
+    uint64_t count = 0;  // total matched entries (files + dirs + others)
+    uint64_t files = 0;  // regular files
+    uint64_t dirs = 0;  // directories
+    uint64_t others = 0;  // symlinks / fifos / sockets / …
+    uint64_t bytes = 0;  // sum of regular-file sizes; returned to JS as a BigInt
+  };
+
+  /** Does `name` (length `len`) pass the extension + glob filters? */
+  inline bool count_name_matches_(const char * name, size_t len, const CountFilesOptions & o) noexcept {
+    const auto & exts = *o.exts;
+    if (!exts.empty()) {
+      bool ok = false;
+      for (const auto & ext : exts) {
+        const size_t el = ext.size();
+        if (len >= el && memcmp(name + (len - el), ext.data(), el) == 0) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) {
+        return false;
+      }
+    }
+    const auto & globs = *o.globs;
+    if (!globs.empty()) {
+      for (const auto & g : globs) {
+        if (::wildmatch(g.c_str(), name, COUNT_GLOB_FLAGS) == WM_MATCH) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return true;
+  }
+
+#ifndef _WIN32
+
+#  if defined(__APPLE__)
+
+  /** macOS O(1) entry count via getattrlist(ATTR_DIR_ENTRYCOUNT). Returns false
+   *  (→ caller enumerates) when the path is missing or the volume doesn't supply
+   *  the attribute (network / FAT / …). Counts every entry except "."/"..". */
+  inline bool count_dir_entrycount_apple_(const char * path, uint32_t & out) noexcept {
+    struct attrlist al;
+    memset(&al, 0, sizeof(al));
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS;  // must be requested first; always returned
+    al.dirattr = ATTR_DIR_ENTRYCOUNT;
+
+    struct __attribute__((aligned(4), packed)) {
+      uint32_t length;
+      attribute_set_t returned;
+      uint32_t entrycount;
+    } buf;
+
+    if (::getattrlist(path, &al, &buf, sizeof(buf), 0) != 0) {
+      return false;  // missing / inaccessible
+    }
+    if ((buf.returned.dirattr & ATTR_DIR_ENTRYCOUNT) == 0) {
+      return false;  // volume didn't supply the entry count
+    }
+    out = buf.entrycount;
+    return true;
+  }
+
+#  endif
+
+  inline void count_files_run(
+    const std::vector<std::string> & roots, const CountFilesOptions & o, CountFilesResult & res
+  ) noexcept {
+#  if defined(__APPLE__)
+    // Fast path: the default (count every entry of a single level, unfiltered) →
+    // read the count straight from directory metadata. Any miss (missing dir /
+    // unsupported volume) drops through to the enumeration, which is always correct.
+    if (!o.recursive && !o.onlyFiles && !o.skipHidden && o.globs->empty() && o.exts->empty()) {
+      uint64_t total = 0;
+      bool ok = true;
+      for (const auto & root : roots) {
+        uint32_t n;
+        if (!count_dir_entrycount_apple_(root.c_str(), n)) {
+          ok = false;
+          break;
+        }
+        total += n;
+        if (o.max != 0 && total >= o.max) {
+          total = o.max;
+          break;
+        }
+      }
+      if (ok) {
+        res.count = total;
+        return;
+      }
+    }
+#  endif
+
+    std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
+
+    while (!stack.empty()) {
+      const std::string dir = std::move(stack.back());
+      stack.pop_back();
+
+      DIR * d = ::opendir(dir.c_str());
+      if (!d) {
+        continue;
+      }
+
+      struct dirent * e;
+      while ((e = ::readdir(d)) != nullptr) {
+        const char * name = e->d_name;
+        if (name[0] == '.') {
+          if (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')) {
+            continue;  // "." / ".."
+          }
+          if (o.skipHidden) {
+            continue;  // dotfile / dotdir
+          }
+        }
+
+        // 1 = dir, 2 = regular file, 3 = other (symlink/fifo/…), 0 = ask lstat
+        int kind = 0;
+#  ifdef DT_DIR
+        switch (e->d_type) {
+          case DT_DIR: kind = 1; break;
+          case DT_REG: kind = 2; break;
+          case DT_UNKNOWN: kind = 0; break;
+          default: kind = 3; break;
+        }
+#  endif
+        std::string full;
+        if (kind == 0) {
+          full = dir + "/" + name;
+          struct stat st;
+          if (::lstat(full.c_str(), &st) != 0) {
+            continue;
+          }
+          kind = S_ISDIR(st.st_mode) ? 1 : (S_ISREG(st.st_mode) ? 2 : 3);
+        }
+
+        if (kind == 1 && o.recursive) {
+          stack.push_back(full.empty() ? dir + "/" + name : std::move(full));  // descend real dirs only
+        }
+        if (o.onlyFiles && kind != 2) {
+          continue;  // restrict to regular files
+        }
+
+        if (count_name_matches_(name, ::strlen(name), o)) {
+          ++res.count;
+          if (o.max != 0 && res.count >= o.max) {
+            ::closedir(d);
+            return;
+          }
+        }
+      }
+      ::closedir(d);
+    }
+  }
+
+  /** Like count_files_run but also breaks the count into files/dirs/others and
+   *  sums regular-file sizes. Only regular files are stat'd for their size. */
+  inline void dir_stats_run(
+    const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
+  ) noexcept {
+    std::vector<std::string> stack(roots.rbegin(), roots.rend());
+
+    while (!stack.empty()) {
+      const std::string dir = std::move(stack.back());
+      stack.pop_back();
+
+      DIR * d = ::opendir(dir.c_str());
+      if (!d) {
+        continue;
+      }
+
+      struct dirent * e;
+      while ((e = ::readdir(d)) != nullptr) {
+        const char * name = e->d_name;
+        if (name[0] == '.') {
+          if (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')) {
+            continue;  // "." / ".."
+          }
+          if (o.skipHidden) {
+            continue;
+          }
+        }
+
+        int kind = 0;
+#  ifdef DT_DIR
+        switch (e->d_type) {
+          case DT_DIR: kind = 1; break;
+          case DT_REG: kind = 2; break;
+          case DT_UNKNOWN: kind = 0; break;
+          default: kind = 3; break;
+        }
+#  endif
+        std::string full;
+        struct stat st;
+        bool haveStat = false;
+        if (kind == 0) {
+          full = dir + "/" + name;
+          if (::lstat(full.c_str(), &st) != 0) {
+            continue;
+          }
+          haveStat = true;
+          kind = S_ISDIR(st.st_mode) ? 1 : (S_ISREG(st.st_mode) ? 2 : 3);
+        }
+
+        if (kind == 1 && o.recursive) {
+          stack.push_back(full.empty() ? dir + "/" + name : full);  // descend real dirs only
+        }
+        if (o.onlyFiles && kind != 2) {
+          continue;
+        }
+        if (!count_name_matches_(name, ::strlen(name), o)) {
+          continue;
+        }
+
+        if (kind == 2) {
+          if (!haveStat) {
+            if (full.empty()) {
+              full = dir + "/" + name;
+            }
+            if (::lstat(full.c_str(), &st) != 0) {
+              continue;  // vanished mid-scan → skip (tolerant)
+            }
+          }
+          ++res.files;
+          res.bytes += static_cast<uint64_t>(st.st_size);
+        } else if (kind == 1) {
+          ++res.dirs;
+        } else {
+          ++res.others;
+        }
+        ++res.count;
+        if (o.max != 0 && res.count >= o.max) {
+          ::closedir(d);
+          return;
+        }
+      }
+      ::closedir(d);
+    }
+  }
+
+#else  // _WIN32
+
+  /** UTF-16 → UTF-8. */
+  inline std::string count_narrow_(const wchar_t * w, int wlen) noexcept {
+    if (wlen <= 0) {
+      return std::string();
+    }
+    const int n = ::WideCharToMultiByte(CP_UTF8, 0, w, wlen, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) {
+      return std::string();
+    }
+    std::string s(static_cast<size_t>(n), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w, wlen, &s[0], n, nullptr, nullptr);
+    return s;
+  }
+
+  /** UTF-8 → UTF-16 with `/` lowered to `\`. Returns empty on failure. */
+  inline std::wstring count_widen_(const std::string & s) noexcept {
+    if (s.empty()) {
+      return std::wstring();
+    }
+    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) {
+      return std::wstring();
+    }
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
+    for (auto & ch : w) {
+      if (ch == L'/') {
+        ch = L'\\';
+      }
+    }
+    return w;
+  }
+
+  inline void count_files_run(
+    const std::vector<std::string> & roots, const CountFilesOptions & o, CountFilesResult & res
+  ) noexcept {
+    std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
+
+    while (!stack.empty()) {
+      const std::string dir = std::move(stack.back());
+      stack.pop_back();
+
+      std::wstring search = count_widen_(dir);
+      if (search.empty()) {
+        continue;
+      }
+      search += L"\\*";
+
+      WIN32_FIND_DATAW fd;
+      HANDLE h = ::FindFirstFileW(search.c_str(), &fd);
+      if (h == INVALID_HANDLE_VALUE) {
+        continue;
+      }
+      do {
+        const wchar_t * wname = fd.cFileName;
+        if (wname[0] == L'.') {
+          if (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0')) {
+            continue;  // "." / ".."
+          }
+          if (o.skipHidden) {
+            continue;
+          }
+        }
+
+        const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        const bool isFile = !isDir && !isReparse;
+
+        int wlen = 0;
+        while (wname[wlen]) {
+          ++wlen;
+        }
+        const std::string name = count_narrow_(wname, wlen);
+
+        if (isDir && !isReparse && o.recursive) {
+          stack.push_back(dir + "/" + name);  // descend real dirs only, never reparse points
+        }
+        if (o.onlyFiles && !isFile) {
+          continue;
+        }
+
+        if (count_name_matches_(name.c_str(), name.size(), o)) {
+          ++res.count;
+          if (o.max != 0 && res.count >= o.max) {
+            ::FindClose(h);
+            return;
+          }
+        }
+      } while (::FindNextFileW(h, &fd));
+      ::FindClose(h);
+    }
+  }
+
+  /** Like count_files_run but also breaks the count into files/dirs/others and
+   *  sums regular-file sizes — free from WIN32_FIND_DATAW, no extra stat. */
+  inline void dir_stats_run(
+    const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
+  ) noexcept {
+    std::vector<std::string> stack(roots.rbegin(), roots.rend());
+
+    while (!stack.empty()) {
+      const std::string dir = std::move(stack.back());
+      stack.pop_back();
+
+      std::wstring search = count_widen_(dir);
+      if (search.empty()) {
+        continue;
+      }
+      search += L"\\*";
+
+      WIN32_FIND_DATAW fd;
+      HANDLE h = ::FindFirstFileW(search.c_str(), &fd);
+      if (h == INVALID_HANDLE_VALUE) {
+        continue;
+      }
+      do {
+        const wchar_t * wname = fd.cFileName;
+        if (wname[0] == L'.') {
+          if (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0')) {
+            continue;
+          }
+          if (o.skipHidden) {
+            continue;
+          }
+        }
+
+        const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        const bool isFile = !isDir && !isReparse;
+
+        int wlen = 0;
+        while (wname[wlen]) {
+          ++wlen;
+        }
+        const std::string name = count_narrow_(wname, wlen);
+
+        if (isDir && !isReparse && o.recursive) {
+          stack.push_back(dir + "/" + name);
+        }
+        if (o.onlyFiles && !isFile) {
+          continue;
+        }
+        if (!count_name_matches_(name.c_str(), name.size(), o)) {
+          continue;
+        }
+
+        if (isFile) {
+          ++res.files;
+          res.bytes += (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+        } else if (isReparse) {
+          ++res.others;  // symlink / junction (incl. reparse-point directories)
+        } else {
+          ++res.dirs;  // real directory
+        }
+        ++res.count;
+        if (o.max != 0 && res.count >= o.max) {
+          ::FindClose(h);
+          return;
+        }
+      } while (::FindNextFileW(h, &fd));
+      ::FindClose(h);
+    }
+  }
+
+#endif  // _WIN32
+
+}  // namespace fast_fs_hash
+
+#endif

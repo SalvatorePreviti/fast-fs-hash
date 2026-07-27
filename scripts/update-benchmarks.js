@@ -59,6 +59,12 @@ const FIND_PROJECT_ROOT_BENCHMARKS_START = "<!-- FIND_PROJECT_ROOT_BENCHMARKS:ST
 const FIND_PROJECT_ROOT_BENCHMARKS_END = "<!-- FIND_PROJECT_ROOT_BENCHMARKS:END -->";
 const FIND_NEAREST_PROJECT_FILES_BENCHMARKS_START = "<!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:START -->";
 const FIND_NEAREST_PROJECT_FILES_BENCHMARKS_END = "<!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:END -->";
+const COUNT_FILES_BENCHMARKS_START = "<!-- COUNT_FILES_BENCHMARKS:START -->";
+const COUNT_FILES_BENCHMARKS_END = "<!-- COUNT_FILES_BENCHMARKS:END -->";
+const DIR_STATS_BENCHMARKS_START = "<!-- DIR_STATS_BENCHMARKS:START -->";
+const DIR_STATS_BENCHMARKS_END = "<!-- DIR_STATS_BENCHMARKS:END -->";
+const PRUNE_FILES_BENCHMARKS_START = "<!-- PRUNE_FILES_BENCHMARKS:START -->";
+const PRUNE_FILES_BENCHMARKS_END = "<!-- PRUNE_FILES_BENCHMARKS:END -->";
 
 //  - Benchmark data size
 
@@ -144,6 +150,9 @@ const README_BENCH_FILES = [
   "test/bench/file-hash-cache-locked.bench.ts",
   "test/bench/find-project-root.bench.ts",
   "test/bench/find-nearest-project-files.bench.ts",
+  "test/bench/count-files.bench.ts",
+  "test/bench/dir-stats.bench.ts",
+  "test/bench/prune-files.bench.ts",
 ];
 
 function runBenchmarks() {
@@ -650,6 +659,124 @@ function buildFindNearestProjectFilesTables(benchData) {
 
 const findNearestProjectFilesSections = buildFindNearestProjectFilesTables(benchData);
 
+//  - countFiles benchmarks
+
+function buildCountFilesTables(benchData) {
+  const lines = [];
+  for (const file of benchData.files ?? []) {
+    for (const group of file.groups ?? []) {
+      if (!group.fullName?.includes("countFiles")) {
+        continue;
+      }
+      const benches = (group.benchmarks ?? []).filter((b) => b.mean != null);
+      if (benches.length === 0) {
+        continue;
+      }
+      benches.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+
+      const label = groupNameSegment(group.fullName);
+      // Skip the top-level "countFiles" group itself (holds the sub-describes).
+      if (label === "countFiles") {
+        continue;
+      }
+
+      const baseline = benches[benches.length - 1];
+      const rows = benches.map((b) => {
+        const speedup = baseline.mean / b.mean;
+        const relative = b === baseline ? "baseline" : `**${fmt(speedup, 1)}× faster**`;
+        const hzStr = b.hz != null ? `${fmt(b.hz, 0)} op/s` : "—";
+        return [b.name, fmtTime(b.mean), hzStr, relative];
+      });
+
+      if (lines.length > 0) {
+        lines.push("");
+      }
+      lines.push(`**${label}:**`, "", markdownTable(["Scenario", "Mean", "Hz", "Relative"], rows));
+    }
+  }
+  return lines.length > 0 ? lines : ["_No benchmark data available._"];
+}
+
+const countFilesSections = buildCountFilesTables(benchData);
+
+//  - dirStats benchmarks
+
+function buildDirStatsTables(benchData) {
+  const lines = [];
+  for (const file of benchData.files ?? []) {
+    for (const group of file.groups ?? []) {
+      if (!group.fullName?.includes("dirStats")) {
+        continue;
+      }
+      const benches = (group.benchmarks ?? []).filter((b) => b.mean != null);
+      if (benches.length === 0) {
+        continue;
+      }
+      benches.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+
+      const label = groupNameSegment(group.fullName);
+      if (label === "dirStats") {
+        continue; // top-level group holds the sub-describes
+      }
+
+      const baseline = benches[benches.length - 1];
+      const rows = benches.map((b) => {
+        const speedup = baseline.mean / b.mean;
+        const relative = b === baseline ? "baseline" : `**${fmt(speedup, 1)}× faster**`;
+        const hzStr = b.hz != null ? `${fmt(b.hz, 0)} op/s` : "—";
+        return [b.name, fmtTime(b.mean), hzStr, relative];
+      });
+
+      if (lines.length > 0) {
+        lines.push("");
+      }
+      lines.push(`**${label}:**`, "", markdownTable(["Scenario", "Mean", "Hz", "Relative"], rows));
+    }
+  }
+  return lines.length > 0 ? lines : ["_No benchmark data available._"];
+}
+
+const dirStatsSections = buildDirStatsTables(benchData);
+
+//  - pruneFiles benchmarks
+
+function buildPruneFilesTables(benchData) {
+  const lines = [];
+  for (const file of benchData.files ?? []) {
+    for (const group of file.groups ?? []) {
+      if (!group.fullName?.includes("pruneFiles")) {
+        continue;
+      }
+      const benches = (group.benchmarks ?? []).filter((b) => b.mean != null);
+      if (benches.length === 0) {
+        continue;
+      }
+      benches.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+
+      const label = groupNameSegment(group.fullName);
+      if (label === "pruneFiles") {
+        continue; // top-level group holds the sub-describes
+      }
+
+      const baseline = benches[benches.length - 1];
+      const rows = benches.map((b) => {
+        const speedup = baseline.mean / b.mean;
+        const relative = b === baseline ? "baseline" : `**${fmt(speedup, 1)}× faster**`;
+        const hzStr = b.hz != null ? `${fmt(b.hz, 0)} op/s` : "—";
+        return [b.name, fmtTime(b.mean), hzStr, relative];
+      });
+
+      if (lines.length > 0) {
+        lines.push("");
+      }
+      lines.push(`**${label}:**`, "", markdownTable(["Scenario", "Mean", "Hz", "Relative"], rows));
+    }
+  }
+  return lines.length > 0 ? lines : ["_No benchmark data available._"];
+}
+
+const pruneFilesSections = buildPruneFilesTables(benchData);
+
 //  - Write README
 
 let readme = readFileSync(README, "utf8");
@@ -676,6 +803,19 @@ readme = updateReadmeSection(
   FIND_NEAREST_PROJECT_FILES_BENCHMARKS_START,
   FIND_NEAREST_PROJECT_FILES_BENCHMARKS_END,
   findNearestProjectFilesSections.join("\n")
+);
+readme = updateReadmeSection(
+  readme,
+  COUNT_FILES_BENCHMARKS_START,
+  COUNT_FILES_BENCHMARKS_END,
+  countFilesSections.join("\n")
+);
+readme = updateReadmeSection(readme, DIR_STATS_BENCHMARKS_START, DIR_STATS_BENCHMARKS_END, dirStatsSections.join("\n"));
+readme = updateReadmeSection(
+  readme,
+  PRUNE_FILES_BENCHMARKS_START,
+  PRUNE_FILES_BENCHMARKS_END,
+  pruneFilesSections.join("\n")
 );
 readme = formatMarkdown(readme, README);
 

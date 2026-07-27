@@ -1,0 +1,272 @@
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Watcher } from "fast-fs-hash";
+import { FileHashCache } from "fast-fs-hash";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const TMP_DIR = join(__dirname, "..", "tmp", "cache-watch");
+const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100 } as const;
+
+let seq = 0;
+let epoch = 1700000000;
+const watchers: Watcher[] = [];
+
+beforeEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterEach(async () => {
+  await Promise.all(watchers.splice(0).map((w) => w.close()));
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+/** Write with an explicit, monotonically increasing mtime — guarantees a stat change. */
+function write(path: string, content: string): void {
+  writeFileSync(path, content);
+  const t = new Date(++epoch * 1000);
+  utimesSync(path, t, t);
+}
+
+function freshDir(): string {
+  const d = join(TMP_DIR, `d${seq++}`);
+  mkdirSync(d, { recursive: true });
+  return d;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("timeout waiting for condition");
+    }
+    await sleep(10);
+  }
+}
+
+/** Open the cache, write to establish/refresh the baseline, releasing the lock. */
+async function baseline(cache: FileHashCache): Promise<void> {
+  const session = await cache.open();
+  await session.write();
+}
+
+describe("FileHashCache.watch()", () => {
+  it("invalidates the cache when a tracked file changes", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    const b = join(dir, "b.txt");
+    write(a, "a");
+    write(b, "b");
+
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1.fsh"), files: [a, b], rootPath: dir, version: 1 });
+    await baseline(cache);
+    expect(cache.needsOpen).toBe(false);
+
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+
+    write(a, "a-changed-longer");
+    await waitFor(() => cache.needsOpen);
+    expect(cache.needsOpen).toBe(true);
+  });
+
+  it("forwards batches to an optional onChange listener", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c2.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    let seen = 0;
+    const w = cache.watch({ ...FAST, onChange: () => seen++ }).watcher as Watcher;
+    watchers.push(w);
+
+    write(a, "a-changed-longer");
+    await waitFor(() => seen > 0);
+    expect(seen).toBeGreaterThan(0);
+  });
+
+  it("does not invalidate for files outside the tracked set", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    const untracked = join(dir, "untracked.txt");
+    write(a, "a");
+    write(untracked, "u");
+
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c3.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+
+    write(untracked, "untracked-changed-longer");
+    await sleep(150);
+    expect(cache.needsOpen).toBe(false);
+  });
+
+  it("keeps the watched set in sync with configure({ files })", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    const b = join(dir, "b.txt");
+    write(a, "a");
+    write(b, "b");
+
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c4.fsh"), files: [a, b], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+
+    // Narrow the tracked set to just `a` — the watcher should follow.
+    cache.configure({ files: [a] });
+    expect(w.files).toEqual([a]);
+    await baseline(cache); // re-establish a clean baseline after the config change
+    await sleep(60);
+
+    write(b, "b-changed-longer"); // no longer tracked → must not invalidate
+    await sleep(150);
+    expect(cache.needsOpen).toBe(false);
+
+    write(a, "a-changed-longer"); // still tracked → invalidates
+    await waitFor(() => cache.needsOpen);
+    expect(cache.needsOpen).toBe(true);
+  });
+
+  it("stays lock-safe: the cache can open/write while the watcher is active", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c5.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+
+    // A full open→write cycle while the watcher is live must not deadlock.
+    write(a, "a-changed-longer");
+    await waitFor(() => cache.needsOpen);
+    const session = await cache.open();
+    await session.write();
+    expect(cache.needsOpen).toBe(false);
+  });
+
+  it("exposes the active watcher and guards against double-watching", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c6.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    expect(cache.watcher).toBeNull();
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+    expect(cache.watcher).toBe(w);
+
+    expect(() => cache.watch(FAST)).toThrow(/already watching/i);
+
+    cache.closeWatcher();
+    expect(w.closed).toBe(true);
+    expect(cache.watcher).toBeNull();
+
+    // After closing, watch() may be called again.
+    const w2 = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w2);
+    expect(cache.watcher).toBe(w2);
+  });
+
+  it("does not lose a change that lands while the cache is locked (open/write)", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c8.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    cache.watch(FAST);
+    watchers.push(cache.watcher as Watcher);
+    expect(cache.watcher?.paused).toBe(false);
+
+    // Hold the lock, then change the file while locked — the watcher is paused.
+    const session = await cache.open();
+    expect(cache.watcher?.paused).toBe(true); // paused for the whole locked window
+    write(a, "a-changed-while-locked");
+    await sleep(60); // the watcher observes it (buffered, not delivered)
+
+    await session.write(); // persists + resets dirty, then releases the lock
+    // On release the watcher resumes and flushes → the buffered change re-invalidates.
+    await waitFor(() => cache.needsOpen);
+    expect(cache.needsOpen).toBe(true);
+    expect(cache.watcher?.paused).toBe(false);
+  });
+
+  it("preserves a manual invalidate() that lands during an in-flight write()", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    const b = join(dir, "b.txt");
+    write(a, "a");
+    write(b, "b");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c9.fsh"), files: [a, b], rootPath: dir, version: 1 });
+    await baseline(cache);
+    expect(cache.needsOpen).toBe(false);
+
+    const session = await cache.open();
+    const writing = session.write(); // async — _recordWriteSuccess runs when it settles
+    cache.invalidate([b]); // manual invalidate mid-write must survive the write's dirty reset
+    await writing;
+
+    expect(cache.needsOpen).toBe(true); // b is still dirty; not silently cleared
+  });
+
+  it("watches extraFiles alongside the tracked set", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    const cfg = join(dir, "config.json"); // not cache-tracked
+    write(a, "a");
+    write(cfg, "{}");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c7.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    const changed: string[] = [];
+    const w = cache.watch({ ...FAST, extraFiles: [cfg], onChange: (batch) => changed.push(...batch.paths) })
+      .watcher as Watcher;
+    watchers.push(w);
+    expect(w.files).toContain(cfg);
+
+    write(cfg, '{"changed":true}');
+    await waitFor(() => changed.some((p) => p.endsWith("/config.json")));
+    // The extra file is under the cache root, so it marks the cache stale too.
+    await waitFor(() => cache.needsOpen);
+    expect(cache.needsOpen).toBe(true);
+  });
+
+  it("reuse-from-disk: watch() before the first open adopts the disk file set", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+
+    // Establish a cache tracking `a` on disk.
+    const cachePath = join(TMP_DIR, "reuse.fsh");
+    const seed = new FileHashCache({ cachePath, files: [a], rootPath: dir, version: 1 });
+    await baseline(seed);
+
+    // Fresh cache in reuse-from-disk mode (no files); watch BEFORE the first open.
+    const cache = new FileHashCache({ cachePath, rootPath: dir, version: 1 });
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+    expect(w.files).toEqual([]); // nothing adopted yet → watcher set is empty
+
+    // open() adopts [a] from disk and must sync the watched set.
+    const session = await cache.open();
+    session.close();
+    await waitFor(() => (w.files ?? []).some((p) => p.endsWith("/a.txt")));
+    expect(cache.needsOpen).toBe(false);
+
+    // A change to the adopted, now-watched file invalidates the cache.
+    write(a, "a-changed-longer");
+    await waitFor(() => cache.needsOpen);
+    expect(cache.needsOpen).toBe(true);
+  });
+});

@@ -9,6 +9,7 @@
 namespace fast_fs_hash {
 
   class AddonWorker;
+  class Watcher;
 
   /**
    * Per-addon-instance state. One per napi_env.
@@ -45,6 +46,22 @@ namespace fast_fs_hash {
     /** RAII file handles held by JS for this env — closed on cleanup or erase.
      *  All operations are JS-thread-only (register in OnOK, take/close in binding/close). */
     std::unordered_map<int32_t, FfshFile> heldFiles;
+
+    /** Live watchers keyed by an int32 handle stored in the JS wrapper.
+     *  JS-thread-only. The map owns each Watcher*; normal close() erases it and
+     *  the watcher self-deletes once its uv handles close. Env teardown
+     *  force-closes any survivors (see async_cleanup_hook_). */
+    std::unordered_map<int32_t, Watcher *> heldWatchers;
+    int32_t nextWatchHandle_ = 1;
+
+    /** During env teardown: how many watchers are still draining their uv handles.
+     *  The addon's own `async` handle (whose close finalizes the env) is not closed
+     *  until this hits 0, so no watcher is deleted against a half-torn-down env. */
+    size_t teardownWatchers_ = 0;
+
+    /** Called on the loop thread as each teardown watcher finishes closing; closes
+     *  the addon async (completing env teardown) once the last one is gone. */
+    void onTeardownWatcherClosed_() noexcept;
 
     /** Register a locked file, transferring ownership to this map. JS thread only.
      *  Returns the raw fd value (for embedding in the JS-side header). */

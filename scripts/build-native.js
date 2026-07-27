@@ -14,19 +14,33 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { logInfo, logOk, PKG_DIR, ROOT_DIR } from "./lib/utils.js";
 
 const OUT_DIR = path.resolve(PKG_DIR, "build");
 
 const isDebug = process.argv.includes("--debug");
+const wantType = isDebug ? "Debug" : "Release";
+
+// cmake caches CMAKE_BUILD_TYPE and won't switch it on an existing build tree, so
+// wipe the build dir when the cached type differs from the requested one.
+try {
+  const cache = readFileSync(path.resolve(OUT_DIR, "CMakeCache.txt"), "utf8");
+  const cached = /CMAKE_BUILD_TYPE:\w+=(\w+)/.exec(cache)?.[1];
+  if (cached && cached !== wantType) {
+    logInfo(`Switching native build ${cached} → ${wantType}; clearing ${OUT_DIR}`);
+    rmSync(OUT_DIR, { recursive: true, force: true });
+  }
+} catch {
+  // no existing cache — nothing to reconcile
+}
 
 const args = ["compile", "--out", OUT_DIR];
 
-if (!isDebug) {
-  args.push("--release");
-}
+// cmake-js defaults to Release, so debug must be requested explicitly (sets
+// CMAKE_BUILD_TYPE=Debug, which CMakeLists uses to keep symbols + skip LTO/strip).
+args.push(isDebug ? "--debug" : "--release");
 
 // Pass through any --arch flag (for cross-compilation)
 const archIdx = process.argv.indexOf("--arch");
@@ -45,8 +59,8 @@ execFileSync(cmakeJs, args, {
   shell: process.platform === "win32",
 });
 
-// Print binary sizes (baseline + x64 variants)
-const releaseDir = path.resolve(OUT_DIR, "Release");
+// Print binary sizes (baseline + x64 variants) from the config that was built
+const releaseDir = path.resolve(OUT_DIR, wantType);
 try {
   for (const f of readdirSync(releaseDir)) {
     if (f.startsWith("fast_fs_hash") && f.endsWith(".node")) {

@@ -9,10 +9,13 @@
         "${workspaceFolder}/packages/fast-fs-hash/src/native/workers",
         "${workspaceFolder}/packages/fast-fs-hash/src/native/file-hash-cache",
         "${workspaceFolder}/packages/fast-fs-hash/src/native/file-hash-cache/workers",
+        "${workspaceFolder}/packages/fast-fs-hash/src/native/watch",
+        "${workspaceFolder}/packages/fast-fs-hash/src/native/watch/backends",
         "${workspaceFolder}/node_modules/node-addon-api",
         "${userHome}/.cmake-js/node-arm64/*/include/node",
         "${workspaceFolder}/deps/xxHash",
-        "${workspaceFolder}/deps/lz4"
+        "${workspaceFolder}/deps/lz4",
+        "${workspaceFolder}/deps/wildmatch"
       ],
       "defines": ["NAPI_DISABLE_CPP_EXCEPTIONS"],
       "macFrameworkPath": ["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Library/Frameworks"],
@@ -30,11 +33,14 @@
         "${workspaceFolder}/packages/fast-fs-hash/src/native/workers",
         "${workspaceFolder}/packages/fast-fs-hash/src/native/file-hash-cache",
         "${workspaceFolder}/packages/fast-fs-hash/src/native/file-hash-cache/workers",
+        "${workspaceFolder}/packages/fast-fs-hash/src/native/watch",
+        "${workspaceFolder}/packages/fast-fs-hash/src/native/watch/backends",
         "${workspaceFolder}/node_modules/node-addon-api",
         "${userHome}/.cmake-js/node-x64/*/include/node",
         "/usr/include/node",
         "${workspaceFolder}/deps/xxHash",
-        "${workspaceFolder}/deps/lz4"
+        "${workspaceFolder}/deps/lz4",
+        "${workspaceFolder}/deps/wildmatch"
       ],
       "defines": ["NAPI_DISABLE_CPP_EXCEPTIONS"],
       "compilerPath": "/usr/bin/g++",

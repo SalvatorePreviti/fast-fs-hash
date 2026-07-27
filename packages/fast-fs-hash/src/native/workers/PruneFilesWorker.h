@@ -1,0 +1,94 @@
+/**
+ * PruneFilesWorker: async worker that prunes surplus files from a directory (or
+ * directories) on a pool thread. All inputs are copied to owned members on the
+ * JS thread before queueing; Execute() runs the pure-C++ core, which enumerates,
+ * groups, orders newest-first, and unlinks the surplus. Resolves with
+ * { scanned, deleted, deletedBytes: bigint, kept }.
+ */
+
+#ifndef _FAST_FS_HASH_PRUNE_FILES_WORKER_H
+#define _FAST_FS_HASH_PRUNE_FILES_WORKER_H
+
+#include "../core/AddonWorker.h"
+#include "../prune-files-core.h"
+
+namespace fast_fs_hash {
+
+  /** Build the `{ scanned, deleted, deletedBytes, errors, kept }` result object (deletedBytes is a BigInt). */
+  inline Napi::Object prune_result_object(Napi::Env env, const PruneResult & r) {
+    Napi::Object obj = Napi::Object::New(env);
+    obj.Set("scanned", Napi::Number::New(env, static_cast<double>(r.scanned)));
+    obj.Set("deleted", Napi::Number::New(env, static_cast<double>(r.deleted)));
+    obj.Set("deletedBytes", Napi::BigInt::New(env, r.deletedBytes));
+    obj.Set("errors", Napi::Number::New(env, static_cast<double>(r.errors)));
+    obj.Set("kept", Napi::Number::New(env, static_cast<double>(r.kept)));
+    return obj;
+  }
+
+  class PruneFilesWorker final : public AddonWorker {
+   public:
+    PruneFilesWorker(
+      Napi::Env env,
+      Napi::Promise::Deferred deferred,
+      std::vector<std::string> dirs,
+      std::vector<std::string> globs,
+      std::vector<std::string> exts,
+      std::vector<std::string> groupSuffixes,
+      uint64_t maxCount,
+      uint64_t olderThanMs,
+      uint64_t maxTotalBytes,
+      uint64_t minFreeBytes,
+      uint64_t maxDeletes,
+      uint64_t minEntries,
+      bool dryRun
+    ) :
+      AddonWorker(env, deferred),
+      dirs_(std::move(dirs)),
+      globs_(std::move(globs)),
+      exts_(std::move(exts)),
+      groupSuffixes_(std::move(groupSuffixes)),
+      maxCount_(maxCount),
+      olderThanMs_(olderThanMs),
+      maxTotalBytes_(maxTotalBytes),
+      minFreeBytes_(minFreeBytes),
+      maxDeletes_(maxDeletes),
+      minEntries_(minEntries),
+      dryRun_(dryRun) {}
+
+    void Execute() override {
+      const PruneOptions o{
+        &globs_,
+        &exts_,
+        &groupSuffixes_,
+        maxCount_,
+        olderThanMs_,
+        maxTotalBytes_,
+        minFreeBytes_,
+        maxDeletes_,
+        minEntries_,
+        dryRun_
+      };
+      prune_files_run(dirs_, o, result_);
+      this->signal();
+    }
+
+    void OnOK() override { this->deferred.Resolve(prune_result_object(Napi::Env(this->env), this->result_)); }
+
+   private:
+    std::vector<std::string> dirs_;
+    std::vector<std::string> globs_;
+    std::vector<std::string> exts_;
+    std::vector<std::string> groupSuffixes_;
+    uint64_t maxCount_;
+    uint64_t olderThanMs_;
+    uint64_t maxTotalBytes_;
+    uint64_t minFreeBytes_;
+    uint64_t maxDeletes_;
+    uint64_t minEntries_;
+    bool dryRun_;
+    PruneResult result_;
+  };
+
+}  // namespace fast_fs_hash
+
+#endif
