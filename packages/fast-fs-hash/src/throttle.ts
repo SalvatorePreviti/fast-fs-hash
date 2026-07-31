@@ -14,8 +14,9 @@ import { binding } from "./init-native";
 
 const { throttleClaim, throttleRelease: nativeRelease, throttleSize, throttleClear } = binding;
 
-/** In-flight runs *in this isolate*, so same-isolate callers can share the
- *  result. Promises cannot cross isolates, hence the native claim above. */
+/** NOT the gate — `throttleClaim` above is, and that one is process-global. This
+ *  only lets same-isolate callers await an already-running job, which a promise
+ *  cannot do across isolates. A loser in another thread skips instead. */
 let _inFlight: Map<string, Promise<unknown>> | undefined;
 
 /**

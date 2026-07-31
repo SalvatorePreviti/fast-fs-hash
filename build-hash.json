@@ -1,6 +1,6 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-07-31T13:52:52.422Z",
+  "generatedAt": "2026-07-31T14:11:41.888Z",
   "distArtifacts": {
     "index-nojsdoc.cjs": {
       "sha256": "c925c5558e202761947c3a5e5aa253a8b9a131dfa88579afe687a0649856ddcb",
@@ -103,9 +103,9 @@
         "lines": 194
       },
       "throttle.ts": {
-        "sha256": "473c59cbe3154b39c968c4d691fbcd88e474eec887f6fe9f77bdf2dec861954a",
-        "bytes": 3479,
-        "lines": 103
+        "sha256": "fd990f98151439d620f400f55c375641191b6de4abbc5fd2a8bc8e9d9ba2837d",
+        "bytes": 3566,
+        "lines": 104
       },
       "utils.ts": {
         "sha256": "f409d5ad941050be9b2a2598be37d99423a991dc0b86eb30a56fb86ebf21a648",

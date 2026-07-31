@@ -4,6 +4,13 @@
  * Usage:
  *   node scripts/update-benchmarks.js          — run benchmarks + update README
  *   node scripts/update-benchmarks.js --skip   — update README from last run
+ *   node scripts/update-benchmarks.js --check  — verify only; writes nothing, exits 1 on drift
+ *
+ * `--check` never benchmarks: re-running would produce different numbers every
+ * time, so it validates structure instead — that every marker pair is intact
+ * (they are easy to delete while hand-editing docs) and that the per-package
+ * README copies match. Table contents are compared only against the previous
+ * run's output, when one exists.
  */
 
 import { execFileSync, execSync } from "node:child_process";
@@ -135,6 +142,46 @@ function markdownTable(headers, rows) {
   return `${hdr}\n${sep}\n${body}`;
 }
 
+const CHECK = process.argv.includes("--check");
+let checkFailed = false;
+
+/** Every marker pair the generator writes into. Order within a pair matters. */
+const MARKER_PAIRS = [
+  [BENCH_ENV_START, BENCH_ENV_END],
+  [FHC_BENCHMARKS_START, FHC_BENCHMARKS_END],
+  [HASHFILE_BENCHMARKS_START, HASHFILE_BENCHMARKS_END],
+  [BENCHMARKS_START, BENCHMARKS_END],
+  [HASH_BUFFER_START, HASH_BUFFER_END],
+  [LZ4_BENCHMARKS_START, LZ4_BENCHMARKS_END],
+  [FILES_EQUAL_BENCHMARKS_START, FILES_EQUAL_BENCHMARKS_END],
+  [FIND_PROJECT_ROOT_BENCHMARKS_START, FIND_PROJECT_ROOT_BENCHMARKS_END],
+  [FIND_NEAREST_PROJECT_FILES_BENCHMARKS_START, FIND_NEAREST_PROJECT_FILES_BENCHMARKS_END],
+  [COUNT_FILES_BENCHMARKS_START, COUNT_FILES_BENCHMARKS_END],
+  [DIR_STATS_BENCHMARKS_START, DIR_STATS_BENCHMARKS_END],
+  [PRUNE_FILES_BENCHMARKS_START, PRUNE_FILES_BENCHMARKS_END],
+  [WATCH_SNAPSHOT_BENCHMARKS_START, WATCH_SNAPSHOT_BENCHMARKS_END],
+];
+
+/** A hand-edit that drops or duplicates a marker silently stops that table from
+ *  ever updating again, so this is the check worth having even without a run. */
+function validateMarkers(readme) {
+  const problems = [];
+  for (const [start, end] of MARKER_PAIRS) {
+    const s = readme.indexOf(start);
+    const e = readme.indexOf(end);
+    if (s === -1) {
+      problems.push(`missing ${start}`);
+    } else if (e === -1) {
+      problems.push(`missing ${end}`);
+    } else if (e < s) {
+      problems.push(`${end} appears before ${start}`);
+    } else if (readme.indexOf(start, s + 1) !== -1 || readme.indexOf(end, e + 1) !== -1) {
+      problems.push(`duplicate ${start} / ${end}`);
+    }
+  }
+  return problems;
+}
+
 //  - Benchmark execution
 
 /** Only these bench files contribute to README sections. */
@@ -159,8 +206,12 @@ const README_BENCH_FILES = [
 ];
 
 function runBenchmarks() {
-  if (process.argv.includes("--skip")) {
+  if (CHECK || process.argv.includes("--skip")) {
     if (!existsSync(BENCH_JSON)) {
+      if (CHECK) {
+        logInfo("No previous benchmark output — validating markers and package copies only.");
+        return null;
+      }
       logError(`No previous benchmark output found at ${BENCH_JSON}`);
       logError("Run without --skip first.");
       process.exit(1);
@@ -311,6 +362,27 @@ function getOsLabel() {
 logTitle("Updating benchmarks");
 
 const benchData = runBenchmarks();
+
+if (CHECK) {
+  const problems = validateMarkers(readFileSync(README, "utf8"));
+  for (const p of problems) {
+    logError(`README.md: ${p}`);
+  }
+  if (problems.length > 0) {
+    checkFailed = true;
+  } else {
+    logOk(`README.md: all ${MARKER_PAIRS.length} benchmark marker pairs intact`);
+  }
+  // Package copies are verified by build-readme.js, which never writes under CI.
+  process.env.CI = "true";
+  if (benchData === null) {
+    await runScript("build-readme.js").catch(() => {
+      checkFailed = true;
+    });
+    process.exit(checkFailed ? 1 : 0);
+  }
+}
+
 const benchFileList = getBenchmarkFileList();
 const totalBytes = getBenchmarkTotalBytes(benchFileList);
 const totalFiles = benchFileList.length;
@@ -865,14 +937,35 @@ readme = updateReadmeSection(
 readme = formatMarkdown(readme, README);
 
 const original = readFileSync(README, "utf8");
-if (readme !== original) {
+if (CHECK) {
+  if (readme !== original) {
+    logError("README.md benchmark tables differ from the last benchmark run — re-run without --check.");
+    checkFailed = true;
+  } else {
+    logOk("README.md benchmark tables match the last benchmark run");
+  }
+} else if (readme !== original) {
   writeFileSync(README, readme, "utf8");
   logChanged("README.md updated with benchmark results");
 } else {
   logOk("README.md benchmarks already up to date");
 }
 
-// Sync README (+ LICENSE, NOTICES) to all publishable packages
-await runScript("build-readme.js");
+// Sync README (+ LICENSE, NOTICES) to all publishable packages.
+// Under --check, CI=true was set above so this verifies instead of writing.
+await runScript("build-readme.js").catch((err) => {
+  if (!CHECK) {
+    throw err;
+  }
+  checkFailed = true;
+});
 
-logOk(`Benchmarks updated (${elapsed(t0)})`);
+if (CHECK) {
+  if (checkFailed) {
+    logError(`Check failed (${elapsed(t0)})`);
+    process.exit(1);
+  }
+  logOk(`Check passed (${elapsed(t0)})`);
+} else {
+  logOk(`Benchmarks updated (${elapsed(t0)})`);
+}

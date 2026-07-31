@@ -1434,6 +1434,9 @@ const [a, b] = await Promise.all([
 
 - Nothing is persisted — a new process starts empty. This throttles work _within_ a process
   (a dev server, a watch-mode build), not across separate CLI invocations.
+- "Process-global" means one loaded copy of the addon. Two different installs of `fast-fs-hash`
+  in the same `node_modules` tree load separate binaries and therefore keep separate registries;
+  dedupe the dependency if you rely on this.
 - `throttleAsync` releases the claim if `fn` rejects, so a failure can be retried immediately, and
   the rejection propagates to every caller sharing that run.
 - A `ttlMs` of `0` or less always returns `true` and records nothing.

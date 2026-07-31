@@ -27,6 +27,7 @@
     "bench": "node scripts/run-bench.js",
     "bench:ci": "node scripts/run-bench.js --smoke",
     "update-benchmarks": "node scripts/update-benchmarks.js",
+    "update-benchmarks:check": "node scripts/update-benchmarks.js --check",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.js",
     "lint:fix": "node scripts/lint.js --write",
