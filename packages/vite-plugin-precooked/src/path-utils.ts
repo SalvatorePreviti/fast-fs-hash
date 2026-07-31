@@ -86,7 +86,7 @@ const IS_WINDOWS = process.platform === "win32";
 
 /**
  * Canonical form for comparing paths that originate in DIFFERENT subsystems —
- * rolldown module ids, @parcel/watcher events, the oxc resolver, user input —
+ * rolldown module ids, user-supplied invalidation paths, the oxc resolver —
  * which on Windows disagree on separator (`\` vs `/`) and drive-letter case, so
  * `Set.has`/`Map.get` between them silently miss. Forward-slash + lowercased
  * drive letter on win32; identity on posix (case-sensitive, native `/`). This is

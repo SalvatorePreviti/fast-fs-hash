@@ -377,6 +377,12 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
           config.define = { __PRECOOKED_REMAP_ALL__: "true" };
         }
       }
+      // Keep vite's own dep optimizer (esbuild) from independently discovering and
+      // pre-bundling the precooked specifiers — we resolve them to the merged
+      // bundle. vite concatenates every plugin's `exclude`, so this is additive.
+      if (handle._declaredKeys.length > 0) {
+        config.optimizeDeps = { exclude: [...new Set(handle._declaredKeys)] };
+      }
       return config;
     },
 

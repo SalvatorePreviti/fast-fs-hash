@@ -1,4 +1,3 @@
-import type ParcelWatcherNs from "@parcel/watcher";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
@@ -65,10 +64,4 @@ export function loadResolverFactory(browser = false): Promise<RolldownExperiment
   return (_resolverFactoryNode ??= loadResolverCtor().then(
     (Ctor) => new Ctor({ conditionNames: ["import", "node", "default"] })
   ));
-}
-
-let _parcelWatcherPromise: Promise<typeof ParcelWatcherNs> | undefined;
-export function loadParcelWatcher(): Promise<typeof ParcelWatcherNs> {
-  // CJS package — namespace import lands on `.default` under ESM.
-  return (_parcelWatcherPromise ??= import("@parcel/watcher").then((m) => (m.default ?? m) as typeof ParcelWatcherNs));
 }

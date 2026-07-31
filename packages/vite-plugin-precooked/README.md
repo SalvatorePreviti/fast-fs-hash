@@ -709,6 +709,15 @@ in-memory state but keep the disk cache (next run stays a fast hit):
 `handle.invalidate(name?)`. To delete a specific bundle's on-disk
 artifacts: `await handle.invalidateDisk(name?)`.
 
+The cache is **per-machine**: each artifact embeds absolute source
+paths so every file keeps its real `__dirname` / `__filename`, so
+`node_modules/.precooked` is not portable — don't restore it into a
+different checkout path or share it between CI runners. A moved
+checkout fingerprint-misses and rebuilds cleanly; only an identical
+path on a different machine could serve stale paths. On each rebuild a
+bundle's superseded fingerprints are pruned automatically, so the
+directory doesn't grow across dependency upgrades.
+
 ### Faster worker startup with Node's compile cache
 
 Node 22.8+ ships an on-disk V8 compile cache that's process-wide, not
@@ -780,7 +789,11 @@ The bundle rebuilds and vitest's reload pipeline notifies workers.
 **Does it bundle CJS packages?**
 Yes. `require("./literal")` calls are statically converted; dynamic
 `require()` and `require.resolve` resolve against each source file's
-original path.
+original path. Named imports work for packages published in the
+transpiled `exports.x = …` / `__esModule` form (Babel / tsc / esbuild
+output — e.g. React). A hand-written `module.exports = { … }`
+whole-object assignment surfaces only as `default`, so reach its
+members via a default import (`import pkg from …; pkg.x`).
 
 **What if a bundled package uses `import.meta.glob`?**
 Forwarded to the host's `import.meta` via the prototype chain, which

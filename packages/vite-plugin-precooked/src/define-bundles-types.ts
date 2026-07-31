@@ -302,10 +302,13 @@ export interface PrecookedBundlesHandle {
   /** Eagerly build every declared bundle in parallel. */
   warmup(): Promise<readonly BuiltBundle[]>;
 
-  /** Tear down watchers, clear cached state. Idempotent. */
-  dispose(): Promise<void>;
+  /** Tear down watchers, clear cached state. Synchronous and idempotent. */
+  dispose(): void;
 
-  /** Async-disposable protocol — delegates to {@link dispose}. */
+  /** Disposable protocol — delegates to {@link dispose}. */
+  [Symbol.dispose](): void;
+
+  /** Async-disposable protocol, for `await using` — delegates to {@link dispose}. */
   [Symbol.asyncDispose](): Promise<void>;
 
   /**
