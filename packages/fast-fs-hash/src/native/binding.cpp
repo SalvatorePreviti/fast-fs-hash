@@ -9,6 +9,7 @@
 #include "InstanceHashWorker_impl.h"
 #include "file-cache-binding.h"
 #include "watch-binding.h"
+#include "throttle-binding.h"
 #include "AddonData_impl.h"
 
 static Napi::Value poolTrim(const Napi::CallbackInfo & info) {
@@ -128,6 +129,12 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("watchSetRef", Napi::Function::New(env, fast_fs_hash::bindWatchSetRef));
   exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
   exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
+
+  // Process-global throttle registry (shared across worker_threads)
+  exports.Set("throttleClaim", Napi::Function::New(env, fast_fs_hash::bindThrottleClaim));
+  exports.Set("throttleRelease", Napi::Function::New(env, fast_fs_hash::bindThrottleRelease));
+  exports.Set("throttleSize", Napi::Function::New(env, fast_fs_hash::bindThrottleSize));
+  exports.Set("throttleClear", Napi::Function::New(env, fast_fs_hash::bindThrottleClear));
 
   // Pool management
   exports.Set("poolTrim", Napi::Function::New(env, poolTrim));

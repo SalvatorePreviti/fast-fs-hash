@@ -645,4 +645,6 @@ export const lz4DecompressAndWrite: (
  */
 export const threadPoolTrim: () => void = binding.poolTrim;
 
+export { throttle, throttleAsync, throttleClearAll, throttleCount, throttleRelease } from "./throttle";
+
 export { findCommonRootPath, hashesToHexArray, hashToHex, normalizeFilePaths, toRelativePath };

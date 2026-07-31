@@ -50,16 +50,11 @@ const DEFAULT_MAX_DEBOUNCE_MS = 300;
 const DEFAULT_POLL_INTERVAL_MS = 50;
 const DEFAULT_MAX_QUEUE = 4096;
 
-/** The arrays are frozen too, not just the wrapper: these instances are handed to
- *  every consumer, so an in-place `push`/`sort` on one would corrupt all later ones. */
+/** Frozen, not just shared: these instances are handed to every consumer, so an
+ *  in-place `push`/`sort` on one would corrupt all later ones. */
 const EMPTY_EVENTS: readonly WatchEvent[] = Object.freeze([]);
-const EMPTY_PATHS: readonly string[] = Object.freeze([]);
-
-/** Shared no-change result. */
-const EMPTY_BATCH: WatchBatch = Object.freeze({ events: EMPTY_EVENTS, paths: EMPTY_PATHS, overflow: false });
-
-/** Shared overflow-only signal (a drop whose recovery diff netted no surviving events). */
-const EMPTY_OVERFLOW_BATCH: WatchBatch = Object.freeze({ events: EMPTY_EVENTS, paths: EMPTY_PATHS, overflow: true });
+const EMPTY_PATHS = Object.freeze([]) as unknown as string[];
+const EMPTY_U8 = new Uint8Array(0);
 
 /** WatchEventType by native code (1=create, 2=update, 3=delete); index 0 (None) is never emitted. */
 const TYPE_BY_CODE: readonly WatchEventType[] = ["create", "create", "update", "delete"];
@@ -169,8 +164,11 @@ function splitIgnore(ignore?: readonly WatchIgnoreRule[]): SplitIgnore {
 }
 
 /** Materialize the per-event objects from a columnar batch (lazy — only on `.events` access). */
-function buildWatchEvents(paths: readonly string[], types: Uint8Array, dirs: Uint8Array): WatchEvent[] {
+function buildWatchEvents(paths: readonly string[], types: Uint8Array, dirs: Uint8Array): readonly WatchEvent[] {
   const n = paths.length;
+  if (n === 0) {
+    return EMPTY_EVENTS; // frozen: the shared empty batches expose this array
+  }
   const events: WatchEvent[] = new Array(n);
   for (let i = 0; i < n; i++) {
     events[i] = { path: paths[i], type: TYPE_BY_CODE[types[i]], isDir: dirs[i] !== 0 };
@@ -190,6 +188,16 @@ function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array, ov
     },
   };
 }
+
+// Built through the same factory as real batches so every WatchBatch a consumer
+// touches has one hidden class — a frozen object literal here would give
+// `batch.events` two shapes (data property vs accessor) at the same call site.
+
+/** Shared no-change result. */
+const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8, false);
+
+/** Shared overflow-only signal (a drop whose recovery diff netted no surviving events). */
+const EMPTY_OVERFLOW_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8, true);
 
 /** Apply JS-side predicate filtering + path de-normalization to a native columnar batch. */
 function postProcessBatch(

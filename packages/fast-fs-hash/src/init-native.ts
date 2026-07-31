@@ -5,6 +5,7 @@
  * @internal
  */
 
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import type { DirStats, NearestProjectFiles, ProjectRoot, PruneResult } from "./public-types";
@@ -209,6 +210,10 @@ export interface BindingExportNative {
     ignoreGlobs: readonly string[],
     followSymlinks: boolean
   ): Promise<WatchNativeBatch>;
+  throttleClaim(key: string, ttlMs: number): boolean;
+  throttleRelease(key: string): void;
+  throttleSize(): number;
+  throttleClear(): void;
   poolTrim(): void;
   lz4CompressBlock(input: Uint8Array, offset?: number, length?: number): Buffer;
   lz4CompressBlockTo(
@@ -243,6 +248,13 @@ export interface BindingExportNative {
   cacheAbiHeaderSize: number;
 }
 
+/** Presence of the musl dynamic loader — one `stat` (~2µs). A wrong guess only
+ *  reorders the two candidates below, so unmapped arches are harmless. */
+function isMuslHint(arch: string): boolean {
+  const ldso = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : null;
+  return ldso !== null && existsSync(`/lib/ld-musl-${ldso}.so.1`);
+}
+
 function loadBinding(): BindingExportNative {
   const { platform, arch } = process;
   const req = require("node:module").createRequire(resolve(DIST_DIR, "_"));
@@ -264,9 +276,12 @@ function loadBinding(): BindingExportNative {
 
   const pkgBase = `@fast-fs-hash/fast-fs-hash-node-${platform}-${arch}`;
   if (platform === "linux") {
-    const isMusl = !(process.report?.getReport() as { header?: { glibcVersionRuntime?: string } })?.header
-      ?.glibcVersionRuntime;
-    const libcs = isMusl ? ["musl", "gnu"] : ["gnu", "musl"];
+    // Both libcs are tried regardless — a wrong-libc addon fails at dlopen
+    // (missing versioned glibc symbols / missing libc.musl-*.so.1), never
+    // half-loads. So this is only a hint for which to try first, which is why
+    // it may not use `process.report.getReport()`: that is a ~10ms full
+    // diagnostic dump, more than the rest of this module's load put together.
+    const libcs = isMuslHint(arch) ? ["musl", "gnu"] : ["gnu", "musl"];
     for (const libc of libcs) {
       candidates.push(`${pkgBase}-${libc}/fast_fs_hash.node`);
     }
