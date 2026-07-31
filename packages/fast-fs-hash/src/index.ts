@@ -72,6 +72,8 @@ export type {
   PruneResult,
   RemoveFilesOptions,
 } from "./public-types";
+export type { SourceMapPosition } from "./SourceMap";
+export { SourceMap } from "./SourceMap";
 export type { WatchSnapshotOptions } from "./Watcher";
 export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
 export type {

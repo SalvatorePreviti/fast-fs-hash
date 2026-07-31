@@ -7,6 +7,7 @@
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
 #include "prune-files-binding.h"
+#include "source-map-binding.h"
 #include "InstanceHashWorker_impl.h"
 #include "file-cache-binding.h"
 #include "watch-binding.h"
@@ -123,6 +124,18 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   // Directory pruning: delete surplus files by count/age/size/free-space policy
   exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
   exports.Set("pruneFilesSync", Napi::Function::New(env, fast_fs_hash::bindPruneFilesSync));
+
+  // Source maps
+  exports.Set("sourceMapOpen", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpen));
+  exports.Set("sourceMapOpenSync", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpenSync));
+  exports.Set("sourceMapParse", Napi::Function::New(env, fast_fs_hash::bindSourceMapParse));
+  exports.Set("sourceMapMeta", Napi::Function::New(env, fast_fs_hash::bindSourceMapMeta));
+  exports.Set("sourceMapQuery", Napi::Function::New(env, fast_fs_hash::bindSourceMapQuery));
+  exports.Set("sourceMapQueryMany", Napi::Function::New(env, fast_fs_hash::bindSourceMapQueryMany));
+  exports.Set("sourceMapStringAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapStringAt));
+  exports.Set("sourceMapStrings", Napi::Function::New(env, fast_fs_hash::bindSourceMapStrings));
+  exports.Set("sourceMapContentAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapContentAt));
+  exports.Set("sourceMapClose", Napi::Function::New(env, fast_fs_hash::bindSourceMapClose));
 
   // File watcher
   exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));

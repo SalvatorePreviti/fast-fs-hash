@@ -40,6 +40,23 @@ export interface WatchNativeBatch {
   overflow: boolean;
 }
 
+/**
+ * Counts and header fields of a decoded source map, read once per `SourceMap`.
+ * Positional rather than named: building the eight property keys cost more than
+ * a small map's entire parse. Unpacked immediately by the `SourceMap`
+ * constructor and never exposed.
+ */
+export type SourceMapNativeMeta = [
+  file: string,
+  sourceRoot: string,
+  sourceCount: number,
+  nameCount: number,
+  lineCount: number,
+  segmentCount: number,
+  hasSourcesContent: boolean,
+  memoryBytes: number,
+];
+
 /** Shape of the native binding export. */
 export interface BindingExportNative {
   digestBufferTo(input: Uint8Array, out: Uint8Array, outOffset?: number): Uint8Array;
@@ -226,6 +243,19 @@ export interface BindingExportNative {
     ignoreGlobs: readonly string[],
     followSymlinks: boolean
   ): Promise<WatchNativeBatch>;
+  /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
+  sourceMapOpen(mapPath: string): Promise<object | null>;
+  sourceMapOpenSync(mapPath: string): object | null;
+  sourceMapParse(json: string | Uint8Array): object;
+  sourceMapMeta(handle: object): SourceMapNativeMeta;
+  /** On a hit writes [sourceIndex, sourceLine, sourceColumn, nameIndex] into `out` at `outOffset`. */
+  sourceMapQuery(handle: object, line: number, column: number, out: Int32Array, outOffset: number): boolean;
+  /** `count` [line, column] pairs in, 4 ints out per pair (`-1` sourceIndex = miss). Returns the hit count. */
+  sourceMapQueryMany(handle: object, positions: Int32Array, out: Int32Array, count: number): number;
+  sourceMapStringAt(handle: object, kind: 0 | 1, index: number): string | null;
+  sourceMapStrings(handle: object, kind: 0 | 1): string[];
+  sourceMapContentAt(handle: object, index: number): string | null;
+  sourceMapClose(handle: object): void;
   throttleClaim(key: string, ttlMs: number): boolean;
   throttleRelease(key: string): void;
   throttleSize(): number;

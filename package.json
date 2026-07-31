@@ -38,6 +38,8 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.6",
+    "@jridgewell/sourcemap-codec": "^1.5.5",
+    "@jridgewell/trace-mapping": "^0.3.31",
     "@types/node": "^26.1.2",
     "ansis": "^4.3.1",
     "cmake-js": "^8.0.0",
