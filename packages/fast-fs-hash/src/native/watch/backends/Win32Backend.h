@@ -225,7 +225,10 @@ namespace fast_fs_hash {
     bool armRead_(WatchDir * wd) {
       ZeroMemory(&wd->ov, sizeof(OVERLAPPED));
       // A file root watches only the direct children of its parent (no subtree).
-      const BOOL subtree = wd->file.empty() ? TRUE : FALSE;
+      // Single-file roots never need the subtree; files-set mode doesn't either —
+      // the members' own parent dirs are watched, so a recursive subscription would
+      // only deliver events we immediately filter out.
+      const BOOL subtree = (wd->file.empty() && !this->shallow_) ? TRUE : FALSE;
       return ReadDirectoryChangesW(wd->dir, wd->buf, sizeof(wd->buf), subtree, NOTIFY_FILTER, nullptr, &wd->ov, nullptr) !=
         0;
     }

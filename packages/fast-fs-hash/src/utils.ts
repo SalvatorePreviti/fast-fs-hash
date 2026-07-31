@@ -337,6 +337,29 @@ export function encodeNormalizedPaths(files: readonly string[]): Buffer {
   return buf;
 }
 
+/** The metacharacters the vendored wildmatch acts on. `]`/`{`/`}` are literal to
+ *  it, so escaping them would only add noise. */
+const GLOB_META_RE = /[\\*?[]/g;
+
+/**
+ * Escape glob metacharacters so `s` matches itself literally.
+ *
+ * Use it whenever a pattern is built from a value you don't control — a package
+ * name, a bundle name, a user-supplied prefix — since an unescaped `*` or `[`
+ * silently widens the match. Escaping a name that will be interpolated into a
+ * pattern is the only safe way to build one:
+ *
+ * @example
+ * ```ts
+ * await pruneFiles(cacheDir, { match: `${escapeGlob(name)}.*`, maxCount: 8 });
+ * ```
+ *
+ * @param s Literal text to embed in a glob pattern.
+ */
+export function escapeGlob(s: string): string {
+  return s.replace(GLOB_META_RE, "\\$&");
+}
+
 /** True for `".."` / `"../"` — and `"..\"` only on Windows, where `\` is a separator. */
 function _isParentTraversal(rel: string): boolean {
   if (rel.charCodeAt(0) !== 0x2e /* '.' */ || rel.charCodeAt(1) !== 0x2e /* '.' */) {

@@ -36,7 +36,13 @@
 #define _FAST_FS_HASH_FIND_PROJECT_ROOT_CORE_H
 
 #include "includes.h"
+#include <mutex>
 #include <string>
+
+#ifdef __APPLE__
+#  include <sys/attr.h>
+#  include <sys/vnode.h>
+#endif
 
 namespace fast_fs_hash {
 
@@ -124,6 +130,148 @@ namespace fast_fs_hash {
 #endif
     }
 
+#ifdef __APPLE__
+    /** macOS canonicalizer: one `getattrlist` instead of `realpath`, which
+     *  lstat()s every path component (~19µs at depth 12 vs ~3µs here) and then
+     *  needs a separate stat for the type. Returns 0 when the path is missing
+     *  or the volume does not report `ATTR_CMN_FULLPATH`; callers fall back. */
+    inline size_t canonicalize_getattrlist(const char * input, char * out, bool & is_dir) noexcept {
+      struct attrlist al;
+      memset(&al, 0, sizeof(al));
+      al.bitmapcount = ATTR_BIT_MAP_COUNT;
+      al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
+
+      // Field order matches the attribute bit order; RETURNED_ATTRS is always first.
+      struct __attribute__((aligned(4), packed)) AttrBuf {
+        uint32_t length;
+        attribute_set_t returned;
+        fsobj_type_t objtype;
+        attrreference_t path_ref;
+        char path[FSH_MAX_PATH];
+      } ab;
+
+      if (::getattrlist(input, &al, &ab, sizeof(ab), FSOPT_REPORT_FULLSIZE) != 0 || ab.length > sizeof(ab)) {
+        return 0;
+      }
+      constexpr attrgroup_t WANTED = ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
+      if ((ab.returned.commonattr & WANTED) != WANTED || ab.path_ref.attr_length < 2) {
+        return 0;
+      }
+      const size_t n = ab.path_ref.attr_length - 1;  // attr_length counts the NUL
+      if (n >= FSH_MAX_PATH) {
+        return 0;
+      }
+      memcpy(out, reinterpret_cast<const char *>(&ab.path_ref) + ab.path_ref.attr_dataoffset, n);
+      out[n] = '\0';
+      is_dir = ab.objtype == VDIR;
+      return n;
+    }
+#endif
+
+#if defined(__linux__) && defined(O_PATH)
+    /** Separator count from which {@link canonicalize_proc_self_fd} replaces
+     *  realpath. glibc realpath lstat()s every component, so its cost grows with
+     *  depth (1.9µs at 5 separators, 6.1µs at 15); the /proc route is flat
+     *  (~1.4-2.0µs). Measured crossover on aarch64/glibc 2.36 is 4 separators —
+     *  at 3 realpath still wins (0.91× tmpfs, 0.93× ext4), at 5 the /proc route
+     *  leads 1.30×/1.36× and reaches 3.1×/3.7× by 15. Set one past the crossover
+     *  so only clear wins take it. A relative path counts as shallow and
+     *  conservatively keeps realpath. */
+    static constexpr size_t PROC_CANONICALIZE_MIN_DEPTH = 5;
+
+    /** Linux canonicalizer for deep paths: the kernel resolves the path once
+     *  (O_PATH looks up without opening, so a FIFO or device cannot block or
+     *  have side effects), then /proc reports its canonical form. Returns 0 when
+     *  /proc is unavailable, the kernel predates fstat-on-O_PATH, or the answer
+     *  is unusable — callers fall back to realpath. */
+    inline size_t canonicalize_proc_self_fd(const char * input, char * out, bool & is_dir) noexcept {
+      const int fd = ::open(input, O_PATH | O_CLOEXEC);
+      if (fd < 0) {
+        return 0;
+      }
+      char link[sizeof("/proc/self/fd/") + 20];
+      memcpy(link, "/proc/self/fd/", 14);
+      char digits[20];
+      size_t d = 0;
+      for (int v = fd; d == 0 || v; v /= 10) {
+        digits[d++] = static_cast<char>('0' + v % 10);
+      }
+      for (size_t i = 0; i < d; ++i) {
+        link[14 + i] = digits[d - 1 - i];
+      }
+      link[14 + d] = '\0';
+
+      const ssize_t n = ::readlink(link, out, FSH_MAX_PATH - 1);
+      struct stat st;
+      const bool typed = ::fstat(fd, &st) == 0;
+      ::close(fd);
+
+      // readlink silently truncates, and only an absolute answer is canonical.
+      if (n <= 0 || static_cast<size_t>(n) >= FSH_MAX_PATH - 1 || !typed || out[0] != '/') {
+        return 0;
+      }
+      // Unlinked mid-call: /proc appends a suffix that is not a path.
+      constexpr size_t DELETED_LEN = sizeof(" (deleted)") - 1;
+      if (static_cast<size_t>(n) >= DELETED_LEN && memcmp(out + n - DELETED_LEN, " (deleted)", DELETED_LEN) == 0) {
+        return 0;
+      }
+      out[n] = '\0';
+      is_dir = S_ISDIR(st.st_mode);
+      return static_cast<size_t>(n);
+    }
+#endif
+
+    /** Canonicalize a path that must already exist. Returns 0 when it doesn't
+     *  (or when the platform has no canonicalizer), leaving `out` unspecified —
+     *  the strict half of resolve_tolerant, split out so the boundary cache can
+     *  refuse to memoize a resolution that only held because a path was missing. */
+    inline size_t canonicalize_existing(const char * input, char * out, bool & is_dir) noexcept {
+#ifdef _WIN32
+      // No canonicalizer on Win32: GetFullPathNameA is lexical, and resolving
+      // links would cost an open. Absolute form + a type probe is what the
+      // tolerant path produces for an existing path anyway.
+      const size_t n = make_absolute(input, out);
+      if (n == 0) {
+        return 0;
+      }
+      const int k = stat_kind(out);
+      if (k != 1 && k != 2) {
+        return 0;
+      }
+      is_dir = k == 2;
+      return n;
+#else
+#  ifdef __APPLE__
+      if (const size_t n = canonicalize_getattrlist(input, out, is_dir)) {
+        return n;
+      }
+#  endif
+#  if defined(__linux__) && defined(O_PATH)
+      size_t depth = 0;
+      for (const char * c = input; *c; ++c) {
+        depth += *c == '/';
+      }
+      if (depth >= PROC_CANONICALIZE_MIN_DEPTH) {
+        if (const size_t n = canonicalize_proc_self_fd(input, out, is_dir)) {
+          return n;
+        }
+      }
+#  endif
+      char tmp[FSH_MAX_PATH];
+      if (!realpath(input, tmp)) {
+        return 0;
+      }
+      const size_t n = strnlen(tmp, FSH_MAX_PATH - 1);
+      memcpy(out, tmp, n);
+      out[n] = '\0';
+      struct stat st;
+      if (::stat(out, &st) == 0) {
+        is_dir = S_ISDIR(st.st_mode);
+      }
+      return n;
+#endif
+    }
+
     /** Resolve a path to an absolute, canonical form. Tolerant: if the path
      *  does not exist, falls back to its longest existing ancestor (canonicalized
      *  via realpath if possible). Returns 0 only if no absolute form can be
@@ -137,19 +285,10 @@ namespace fast_fs_hash {
 
       // Try the clean fast path first.
 #ifndef _WIN32
-      {
-        char tmp[FSH_MAX_PATH];
-        if (realpath(input, tmp)) {
-          const size_t n = strnlen(tmp, FSH_MAX_PATH - 1);
-          memcpy(out, tmp, n);
-          out[n] = '\0';
-          struct stat st;
-          if (::stat(out, &st) == 0) {
-            is_dir = S_ISDIR(st.st_mode);
-          }
-          return n;
-        }
+      if (const size_t n = canonicalize_existing(input, out, is_dir)) {
+        return n;
       }
+      is_dir = true;  // a failed canonicalize may have clobbered it
 #endif
 
       size_t len = make_absolute(input, out);
@@ -184,6 +323,66 @@ namespace fast_fs_hash {
       // Couldn't even find an existing ancestor — return the absolute form we had.
       // The walk loop's probes will all fail gracefully (stat_kind == 0).
       return make_absolute(input, out);
+    }
+
+    /** Memoized boundaries. `homePath` is byte-identical on every call and
+     *  `stopPath` nearly always is, yet canonicalizing one costs as much as
+     *  several levels of the walk it bounds. Entries never expire: a home
+     *  directory that moves mid-process is not worth a syscall per call.
+     *  Only resolutions of paths that existed are cached, so a boundary
+     *  created later is still picked up. */
+    static constexpr size_t BOUNDARY_CACHE_SIZE = 4;
+
+    struct BoundaryCache {
+      std::mutex mutex;
+      size_t in_len[BOUNDARY_CACHE_SIZE] = {};
+      size_t out_len[BOUNDARY_CACHE_SIZE] = {};
+      size_t next = 0;
+      char in[BOUNDARY_CACHE_SIZE][FSH_MAX_PATH];
+      char out[BOUNDARY_CACHE_SIZE][FSH_MAX_PATH];
+    };
+
+    inline BoundaryCache & boundary_cache() noexcept {
+      static BoundaryCache cache;
+      return cache;
+    }
+
+    /** resolve_tolerant for a walk boundary, served from the cache above.
+     *  Returns 0 for an empty boundary ("no boundary"). */
+    inline size_t resolve_boundary(const char * input, char * out) noexcept {
+      if (!input || !*input) {
+        return 0;
+      }
+      bool is_dir = true;
+      const size_t in_len = strnlen(input, FSH_MAX_PATH);
+      if (in_len >= FSH_MAX_PATH) {
+        return resolve_tolerant(input, out, is_dir);
+      }
+
+      BoundaryCache & cache = boundary_cache();
+      {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        for (size_t i = 0; i < BOUNDARY_CACHE_SIZE; ++i) {
+          if (cache.in_len[i] == in_len && memcmp(cache.in[i], input, in_len) == 0) {
+            memcpy(out, cache.out[i], cache.out_len[i] + 1);
+            return cache.out_len[i];
+          }
+        }
+      }
+
+      const size_t n = canonicalize_existing(input, out, is_dir);
+      if (n == 0) {
+        return resolve_tolerant(input, out, is_dir);  // missing boundary: never cached
+      }
+      {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        const size_t slot = cache.next++ % BOUNDARY_CACHE_SIZE;
+        memcpy(cache.in[slot], input, in_len + 1);
+        memcpy(cache.out[slot], out, n + 1);
+        cache.in_len[slot] = in_len;
+        cache.out_len[slot] = n;
+      }
+      return n;
     }
 
     /** True when the current platform's filesystem is case-insensitive by
@@ -553,19 +752,9 @@ namespace fast_fs_hash {
     // resolver so that /var → /private/var (macOS) and symlinked paths compare
     // correctly against `buf`.
     char home[FSH_MAX_PATH];
-    size_t home_len = 0;
-    if (homePath && *homePath) {
-      bool h_is_dir = true;
-      home_len = resolve_tolerant(homePath, home, h_is_dir);
-      (void)h_is_dir;
-    }
+    const size_t home_len = resolve_boundary(homePath, home);
     char stop[FSH_MAX_PATH];
-    size_t stop_len = 0;
-    if (stopPath && *stopPath) {
-      bool s_is_dir = true;
-      stop_len = resolve_tolerant(stopPath, stop, s_is_dir);
-      (void)s_is_dir;
-    }
+    const size_t stop_len = resolve_boundary(stopPath, stop);
 
     // Track whether we've already recorded a gitRoot. Once set, rootPackageJson
     // and rootTsconfigJson stop updating (they're bounded by the enclosing repo).

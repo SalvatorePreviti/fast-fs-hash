@@ -75,19 +75,9 @@ namespace fast_fs_hash {
 
     // Canonicalize boundary paths so symlinked /var → /private/var compares.
     char home[FSH_MAX_PATH];
-    size_t home_len = 0;
-    if (homePath && *homePath) {
-      bool h_is_dir = true;
-      home_len = resolve_tolerant(homePath, home, h_is_dir);
-      (void)h_is_dir;
-    }
+    const size_t home_len = resolve_boundary(homePath, home);
     char stop[FSH_MAX_PATH];
-    size_t stop_len = 0;
-    if (stopPath && *stopPath) {
-      bool s_is_dir = true;
-      stop_len = resolve_tolerant(stopPath, stop, s_is_dir);
-      (void)s_is_dir;
-    }
+    const size_t stop_len = resolve_boundary(stopPath, stop);
 
     // Track which slots are still empty — once all three are filled, exit.
     bool need_pkg = true;

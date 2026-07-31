@@ -17,6 +17,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace fast_fs_hash {
@@ -31,7 +32,12 @@ namespace fast_fs_hash {
       this->ignore_ = cfg.ignore;
       this->follow_ = cfg.followSymlinks;
       this->directories_ = cfg.directories;
+      this->shallow_ = cfg.shallowRoots;
+      this->members_ = cfg.members;
     }
+
+    /** True when `path` is in the watched set — always true in tree mode (no set). */
+    bool isMember_(const std::string & path) const { return !this->members_ || this->members_->count(path) != 0; }
 
     /** Ignore filter: prefixes vs the absolute path, globs vs the root-relative path.
      *  The root-relative path is only derived when there are globs to match. */
@@ -63,8 +69,10 @@ namespace fast_fs_hash {
     Watcher * w_;
     std::shared_ptr<const std::vector<std::string>> roots_;
     std::shared_ptr<const IgnoreSet> ignore_;
+    std::shared_ptr<const std::unordered_set<std::string>> members_;  // null = tree mode
     bool follow_ = false;
     bool directories_ = false;
+    bool shallow_ = false;  // files-set mode: direct entries of each root only
   };
 
 }  // namespace fast_fs_hash

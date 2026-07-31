@@ -44,6 +44,10 @@ namespace fast_fs_hash {
     std::shared_ptr<const IgnoreSet> ignore;
     bool followSymlinks = false;
     bool directories = false;  // also emit directory create/delete events
+    /** Files-set mode: watch each root's direct entries only. The members' exact
+     *  parent dirs are known, so descending would baseline (and subscribe to) a
+     *  whole tree — a single member at a repo root otherwise pulls in node_modules. */
+    bool shallowRoots = false;
   };
 
   /**
@@ -59,6 +63,11 @@ namespace fast_fs_hash {
 
     /** Re-read roots/members from the watcher after a dynamic set change. */
     virtual void onTargetsChanged() = 0;
+
+    /** Membership changed but the roots did not. The default re-runs the full
+     *  targets path, which is always correct; backends whose subscription does
+     *  not depend on the member set override it with a cheaper re-baseline. */
+    virtual void onMembersChanged() { this->onTargetsChanged(); }
 
     /** Begin stopping delivery. Return true if fully stopped synchronously, or
      *  false if teardown completes asynchronously (the backend then calls
@@ -122,20 +131,29 @@ namespace fast_fs_hash {
     void setHandleKey(int32_t key) noexcept { this->handleKey_ = key; }
 
     /** Replace roots + membership in place, then let the backend reconcile.
-     *  A membership-only change (roots unchanged) skips the backend rebaseline —
-     *  the OS backends watch only the roots and the core filters by members. */
+     *  A membership-only change still needs a notify: the snapshot backends
+     *  baseline from the member set, and kqueue registers an fd per member, so
+     *  neither can be left describing the previous set. */
     void updateTargets(std::vector<std::string> roots, std::shared_ptr<const std::unordered_set<std::string>> members) {
       bool rootsChanged;
+      bool membersChanged;
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
         rootsChanged = !this->roots_ || *this->roots_ != roots;
         if (rootsChanged) {
           this->roots_ = std::make_shared<const std::vector<std::string>>(std::move(roots));
         }
+        membersChanged = static_cast<bool>(this->members_) != static_cast<bool>(members) ||
+          (members && this->members_ && *this->members_ != *members);
         this->members_ = std::move(members);
       }
-      if (rootsChanged && this->backend_) {
-        this->backend_->onTargetsChanged();
+      if (!this->backend_) {
+        return;
+      }
+      if (rootsChanged) {
+        this->backend_->onTargetsChanged();  // subsumes the membership change
+      } else if (membersChanged) {
+        this->backend_->onMembersChanged();
       }
     }
 
@@ -194,7 +212,15 @@ namespace fast_fs_hash {
 
     WatchConfigSnapshot snapshotConfig() {
       std::lock_guard<std::mutex> lk(this->cfgMu_);
-      return {this->roots_, this->members_, this->ignore_, this->followSymlinks_, this->directories_};
+      // Shallow exactly when a membership filter is active — files-set mode.
+      return {
+        this->roots_,
+        this->members_,
+        this->ignore_,
+        this->followSymlinks_,
+        this->directories_,
+        static_cast<bool>(this->members_)
+      };
     }
 
     /** Ingest raw events on the loop thread (loop-thread backends call directly).

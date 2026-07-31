@@ -8,7 +8,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
-import type { DirStats, NearestProjectFiles, ProjectRoot, PruneResult } from "./public-types";
+import type { DirStats, NearestFile, NearestProjectFiles, ProjectRoot, PruneResult } from "./public-types";
 import { DIST_DIR } from "./utils";
 
 /** Native watcher config passed to `watchStart`. All paths absolute, forward-slash. */
@@ -122,6 +122,20 @@ export interface BindingExportNative {
   findProjectRootSync(startPath: string, homePath?: string, stopPath?: string): ProjectRoot;
   findNearestProjectFiles(startPath: string, homePath?: string, stopPath?: string): Promise<NearestProjectFiles>;
   findNearestProjectFilesSync(startPath: string, homePath?: string, stopPath?: string): NearestProjectFiles;
+  findNearestFile(
+    startPath: string,
+    names: readonly string[],
+    homePath: string,
+    stopPath: string,
+    read: boolean
+  ): Promise<NearestFile>;
+  findNearestFileSync(
+    startPath: string,
+    names: readonly string[],
+    homePath: string,
+    stopPath: string,
+    read: boolean
+  ): NearestFile;
   countFiles(
     dir: string | readonly string[],
     globs: readonly string[] | undefined,
@@ -170,7 +184,8 @@ export interface BindingExportNative {
     maxDeletes: number | undefined,
     minEntries: number | undefined,
     dryRun: boolean,
-    skipHidden: boolean
+    skipHidden: boolean,
+    removeAll: boolean
   ): Promise<PruneResult>;
   pruneFilesSync(
     dir: string | readonly string[],
@@ -184,7 +199,8 @@ export interface BindingExportNative {
     maxDeletes: number | undefined,
     minEntries: number | undefined,
     dryRun: boolean,
-    skipHidden: boolean
+    skipHidden: boolean,
+    removeAll: boolean
   ): PruneResult;
   watchStart(
     config: WatchNativeConfig,

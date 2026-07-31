@@ -41,7 +41,8 @@ namespace fast_fs_hash {
       uint64_t maxDeletes,
       uint64_t minEntries,
       bool dryRun,
-      bool skipHidden
+      bool skipHidden,
+      bool removeAll
     ) :
       AddonWorker(env, deferred),
       dirs_(std::move(dirs)),
@@ -55,7 +56,8 @@ namespace fast_fs_hash {
       maxDeletes_(maxDeletes),
       minEntries_(minEntries),
       dryRun_(dryRun),
-      skipHidden_(skipHidden) {}
+      skipHidden_(skipHidden),
+      removeAll_(removeAll) {}
 
     void Execute() override {
       const PruneOptions o{
@@ -69,7 +71,8 @@ namespace fast_fs_hash {
         maxDeletes_,
         minEntries_,
         dryRun_,
-        skipHidden_
+        skipHidden_,
+        removeAll_
       };
       prune_files_run(dirs_, o, result_);
       this->signal();
@@ -90,6 +93,7 @@ namespace fast_fs_hash {
     uint64_t minEntries_;
     bool dryRun_;
     bool skipHidden_;
+    bool removeAll_;
     PruneResult result_;
   };
 

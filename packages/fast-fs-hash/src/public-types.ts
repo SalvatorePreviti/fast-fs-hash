@@ -56,6 +56,30 @@ export interface CountFilesOptions {
   skipHidden?: boolean;
 }
 
+/**
+ * Options for {@link removeFiles} / {@link removeFilesSync} — the candidate
+ * filters of {@link PruneFilesOptions} with no retention policy, since every
+ * match is deleted.
+ */
+export interface RemoveFilesOptions {
+  /** Glob pattern(s) selecting which file names are deleted (e.g. `"*.tmp"`). Use `escapeGlob` for literal text. */
+  match?: string | readonly string[];
+  /** Extension(s) selecting files to delete, with or without the leading dot. Case-sensitive. */
+  extensions?: string | readonly string[];
+  /**
+   * Suffixes that bind several files into one unit (e.g. `[".mjs", ".mjs.map"]`).
+   * Only affects reporting here — every unit is deleted either way — but keeps
+   * the option shape identical to {@link pruneFiles} so the two are swappable.
+   */
+  group?: string | readonly string[];
+  /** Cap the number of files deleted in this call (bounds latency). `0`/omitted = unlimited. */
+  maxDeletes?: number;
+  /** Report what would be deleted without deleting anything. */
+  dryRun?: boolean;
+  /** Exclude dot-prefixed names. Default `true` — this API deletes, and eating a stray `.npmrc` is unrecoverable. */
+  skipHidden?: boolean;
+}
+
 /** Options for {@link pruneFiles} / {@link pruneFilesSync}. */
 export interface PruneFilesOptions {
   /** Glob pattern(s) selecting which file names are prune candidates (e.g. `"*.tmp"`). */
@@ -133,6 +157,32 @@ export interface ProjectRoot {
    * intentionally not included.
    */
   rootLockfile: string | null;
+}
+
+/** Options for {@link findNearestFile} / {@link findNearestFileSync}. */
+export interface FindNearestFileOptions {
+  /**
+   * Stop the walk at this directory (or any strict ancestor of it) without
+   * probing it — the same rule as {@link findProjectRoot}'s `stopPath`.
+   */
+  stopPath?: string;
+  /**
+   * Also return the matched file's bytes, read during the same walk. Saves the
+   * caller a second `open` of a path the walker just had in hand.
+   */
+  read?: boolean;
+}
+
+/** Result of {@link findNearestFile} / {@link findNearestFileSync}. */
+export interface NearestFile {
+  /** Absolute path of the first match walking up, or `null` if nothing matched. */
+  path: string | null;
+  /**
+   * File bytes — non-`null` only when `read` was requested **and** the read
+   * succeeded. A match that could not be read (permission, larger than 64 MiB,
+   * deleted mid-walk) yields a non-`null` `path` with a `null` `content`.
+   */
+  content: Buffer | null;
 }
 
 /**

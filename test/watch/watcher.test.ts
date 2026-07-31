@@ -329,6 +329,48 @@ for (const polling of POLLING_MODES) {
       await waitFor(() => has(batches, b, "update"));
       expect(has(batches, b, "update")).toBe(true);
     });
+
+    // Roots are watched shallowly in files mode, so an ancestor root does NOT
+    // cover a member nested below it. Collapsing `<dir>/a/b` into `<dir>` would
+    // silently stop watching `deep.txt` on every backend whose subscription is
+    // not inherently recursive (inotify / kqueue / win32).
+    it("watches members at every depth, not just the shallowest root", async () => {
+      const dir = freshDir();
+      const nested = join(dir, "a", "b");
+      mkdirSync(nested, { recursive: true });
+      const top = join(dir, "top.txt");
+      const deep = join(nested, "deep.txt");
+      writeFileSync(top, "t");
+      writeFileSync(deep, "d");
+
+      const batches = await startCollect(opts({ files: [top, deep] }));
+      const w = watchers[watchers.length - 1];
+      // Both parent directories are roots; neither is absorbed by the other.
+      expect(w.paths).toEqual([toPosix(dir), toPosix(nested)].sort());
+
+      writeFileSync(top, "top-changed-longer");
+      writeFileSync(deep, "deep-changed-longer");
+
+      await waitFor(() => has(batches, deep, "update") && has(batches, top, "update"));
+    });
+
+    it("does not watch a non-member sibling of a nested member", async () => {
+      const dir = freshDir();
+      const nested = join(dir, "a", "b");
+      mkdirSync(nested, { recursive: true });
+      const deep = join(nested, "deep.txt");
+      const sibling = join(nested, "sibling.txt");
+      writeFileSync(deep, "d");
+      writeFileSync(sibling, "s");
+
+      const batches = await startCollect(opts({ files: [deep] }));
+
+      writeFileSync(sibling, "sibling-changed-longer");
+      writeFileSync(deep, "deep-changed-longer");
+
+      await waitFor(() => has(batches, deep, "update"));
+      expect(has(batches, sibling)).toBe(false);
+    });
   });
 
   describe(`Watcher [${label}] — lifecycle`, () => {
@@ -972,7 +1014,7 @@ describe("regression fixes", () => {
     expect([...w.paths].sort()).toEqual([toPosix(subA), toPosix(subB)].sort());
   });
 
-  it("collapses a member dir nested under another member's dir into a single root", () => {
+  it("keeps a nested member's dir as its own root instead of collapsing it", () => {
     const dir = freshDir();
     const nested = join(dir, "nested");
     mkdirSync(nested, { recursive: true });
@@ -984,8 +1026,10 @@ describe("regression fixes", () => {
     const w = new Watcher({ files: [top, deep] });
     watchers.push(w);
 
-    // `dir` (parent of top) covers `dir/nested` (parent of deep) → one root.
-    expect([...w.paths]).toEqual([toPosix(dir)]);
+    // `dir` does NOT cover `dir/nested`: files-mode roots are watched shallowly,
+    // so collapsing would drop `deep.txt` on every backend whose subscription is
+    // not inherently recursive. Both parent dirs stay roots.
+    expect([...w.paths].sort()).toEqual([toPosix(dir), toPosix(nested)].sort());
   });
 
   it("does not deliver a batch buffered during an async onChange after close()", async () => {

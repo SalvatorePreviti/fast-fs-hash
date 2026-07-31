@@ -59,6 +59,7 @@ namespace fast_fs_hash {
     uint64_t minEntries;  // skip unless the dir holds ≥ this many entries; 0 = auto (maxCount+1 in count-only)
     bool dryRun;  // tally what would be deleted, delete nothing
     bool skipHidden;  // dot-prefixed names are not candidates (defaults ON in JS — deleting dotfiles is unrecoverable)
+    bool removeAll;  // no retention: every candidate is evicted (the removeFiles{,Sync} entry point)
   };
 
   struct PruneResult {
@@ -273,7 +274,8 @@ namespace fast_fs_hash {
   };
 
   inline void prune_files_run(const std::vector<std::string> & roots, const PruneOptions & o, PruneResult & res) noexcept {
-    const bool countOnly = o.maxCount != 0 && o.olderThanMs == 0 && o.maxTotalBytes == 0 && o.minFreeBytes == 0;
+    const bool countOnly =
+      !o.removeAll && o.maxCount != 0 && o.olderThanMs == 0 && o.maxTotalBytes == 0 && o.minFreeBytes == 0;
     // In count-only mode nothing can exceed the budget below maxCount+1 entries.
     uint64_t guard = o.minEntries;
     if (guard == 0 && countOnly) {
@@ -390,7 +392,7 @@ namespace fast_fs_hash {
     uint64_t freed = 0;  // bytes that eviction will free (for the free-space target)
     for (size_t i = 0, n = units.size(); i < n; ++i) {
       const PruneUnit & u = units[i];
-      bool ev = (o.maxCount != 0 && i >= o.maxCount) || (o.olderThanMs != 0 && u.mtimeMs < o.olderThanMs) ||
+      bool ev = o.removeAll || (o.maxCount != 0 && i >= o.maxCount) || (o.olderThanMs != 0 && u.mtimeMs < o.olderThanMs) ||
         (o.maxTotalBytes != 0 && running + u.size > o.maxTotalBytes);
       if (ev) {
         evict[i] = 1;

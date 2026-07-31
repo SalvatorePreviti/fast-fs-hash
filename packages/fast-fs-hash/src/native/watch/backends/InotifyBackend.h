@@ -178,7 +178,14 @@ namespace fast_fs_hash {
 
     /** Watch `path` (dir or file root) plus every directory under it, invoking
      *  `onDir(dir)` and `onFile(child, meta)` per node. Iterative (explicit stack)
-     *  so a deep tree can't overflow the loop thread's stack. */
+     *  so a deep tree can't overflow the loop thread's stack.
+     *
+     *  In files-set mode (`shallow_`) the walk stops at `path`'s direct entries:
+     *  inotify needs one watch descriptor per directory, so descending would spend
+     *  the user's `max_user_watches` on subtrees holding no member — the fast path
+     *  to ELIMIT when a member sits near the top of a big tree. A non-recursive
+     *  watch still reports the members (direct children) and `IN_DELETE_SELF`
+     *  still covers `path` itself. */
     template <typename OnDir, typename OnFile>
     void walkSubtree_(const std::string & path, OnDir && onDir, OnFile && onFile) {
       FileMeta m;
@@ -214,7 +221,9 @@ namespace fast_fs_hash {
             continue;
           }
           if (S_ISDIR(st.st_mode)) {
-            stack.push_back(child);
+            if (!this->shallow_) {
+              stack.push_back(child);
+            }
           } else if (S_ISREG(st.st_mode)) {
             onFile(child, poll_meta_from_stat_(st));
           }

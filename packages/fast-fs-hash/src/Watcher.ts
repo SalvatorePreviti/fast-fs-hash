@@ -102,28 +102,23 @@ function posixDirname(p: string): string {
 }
 
 /**
- * Minimal recursive roots covering a set of files (for OS backends).
+ * Roots covering a set of files (for OS backends): the members' distinct parent
+ * directories, every one of them.
  *
- * The roots are the members' distinct parent directories, with any directory
- * nested under another dropped (its subtree is already covered). We never
- * collapse to a shallow common ancestor: members in sibling trees yield one
- * root per parent dir rather than a single ancestor — so a cross-tree set never
- * escalates to recursively watching `/` (or another huge shared prefix).
+ * Nested directories are deliberately NOT collapsed into an enclosing root. In
+ * files-set mode each root is watched *shallowly* (see `shallowRoots` native-side),
+ * so an ancestor does not cover its descendants — dropping `/p/a/b` because `/p`
+ * is also a root would silently stop watching `/p/a/b`'s members. It also keeps
+ * the watch proportional to the member set: collapsing meant one member at a
+ * repository root pulled its entire tree — `node_modules`, `.git` and all — into
+ * a recursive subscription, which cost ~100ms of synchronous baseline scan at
+ * `start()` and, on inotify, a watch descriptor per directory in the tree.
  */
 function deriveRoots(members: readonly string[]): string[] {
   if (members.length === 0) {
     return [];
   }
-  const dirs = [...new Set(members.map(posixDirname))].sort();
-  const roots: string[] = [];
-  for (const d of dirs) {
-    // Sorted, so an ancestor precedes its descendants; drop d if any accepted
-    // root equals it or is a prefix directory of it.
-    if (!roots.some((r) => d === r || d.startsWith(`${r}/`))) {
-      roots.push(d);
-    }
-  }
-  return roots;
+  return [...new Set(members.map(posixDirname))].sort();
 }
 
 interface SplitIgnore {

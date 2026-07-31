@@ -3,6 +3,7 @@
 #include "lz4-functions.h"
 #include "files-equal-binding.h"
 #include "find-project-root-binding.h"
+#include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
 #include "prune-files-binding.h"
@@ -108,6 +109,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   // Nearest project files (faster — no gitRoot / no root* / early-exit)
   exports.Set("findNearestProjectFiles", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFiles));
   exports.Set("findNearestProjectFilesSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFilesSync));
+  exports.Set("findNearestFile", Napi::Function::New(env, fast_fs_hash::bindFindNearestFile));
+  exports.Set("findNearestFileSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestFileSync));
 
   // Directory file counting (readdir/FindFirstFile with glob/extension filters + early-exit)
   exports.Set("countFiles", Napi::Function::New(env, fast_fs_hash::bindCountFiles));

@@ -258,12 +258,20 @@ namespace fast_fs_hash {
 
     /** Open + register a watch for `root` (descending into directories). Emits
      *  creates for files when `out` is non-null. Iterative (explicit stack) so a
-     *  deep tree can't overflow the loop thread's stack. */
+     *  deep tree can't overflow the loop thread's stack.
+     *
+     *  In files-set mode (`shallow_`) only `root`'s direct entries are registered
+     *  and no child directory is enumerated: kqueue needs an open fd per watched
+     *  node, so descending would burn the process fd limit on subtrees that hold
+     *  no member. The stack carries a per-entry `enumerate` flag rather than a
+     *  depth counter — `root` must always list its children, its children must
+     *  not. */
     void add_(const std::string & root, std::vector<RawEvent> * out) {
-      std::vector<std::string> stack;
-      stack.push_back(root);
+      std::vector<std::pair<std::string, bool>> stack;  // path + may-enumerate
+      stack.emplace_back(root, true);
       while (!stack.empty()) {
-        const std::string path = std::move(stack.back());
+        const std::string path = std::move(stack.back().first);
+        const bool enumerate = stack.back().second;
         stack.pop_back();
         if (this->byPath_.count(path)) {
           continue;
@@ -295,7 +303,7 @@ namespace fast_fs_hash {
           if (out && this->directories_) {
             out->push_back(RawEvent{path, WatchEventType::Create, true});  // dir create (opt-in)
           }
-          DIR * d = ::opendir(path.c_str());
+          DIR * d = enumerate ? ::opendir(path.c_str()) : nullptr;
           if (d) {
             struct dirent * de;
             while ((de = ::readdir(d)) != nullptr) {
@@ -304,9 +312,17 @@ namespace fast_fs_hash {
                 continue;
               }
               const std::string child = path + "/" + name;
-              if (!this->ignored_(child)) {
-                stack.push_back(child);
+              if (this->ignored_(child)) {
+                continue;
               }
+              // Files-set mode: only members get their own fd. A non-member
+              // sibling needs none — this dir's NOTE_WRITE already reports
+              // entries appearing and disappearing — and a root that happens to
+              // be a large directory would otherwise cost one fd per entry.
+              if (this->shallow_ && !this->isMember_(child)) {
+                continue;
+              }
+              stack.emplace_back(child, !this->shallow_);
             }
             ::closedir(d);
           }

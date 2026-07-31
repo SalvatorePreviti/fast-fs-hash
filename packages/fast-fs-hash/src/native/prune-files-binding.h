@@ -2,9 +2,14 @@
  * prune-files-binding.h — napi bindings for pruneFiles{,Sync}.
  *
  *   pruneFiles(dir, globs[], exts[], group[], maxCount, olderThanMs,
- *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun, skipHidden)
+ *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun,
+ *              skipHidden, removeAll)
  *     → Promise<{ scanned, deleted, deletedBytes, errors, kept }>
  *   pruneFilesSync(...same args...) → same object
+ *
+ * `removeAll` drops the retention stage so every candidate is evicted — the
+ * removeFiles{,Sync} entry point shares this binding rather than duplicating
+ * the enumerate → filter → group → unlink pipeline.
  *
  * All filter/policy arguments are prepared by the JS wrapper (globs/exts as
  * arrays, `olderThanMs` as an absolute unix-ms cutoff so the native side stays
@@ -42,7 +47,8 @@ namespace fast_fs_hash {
       count_read_max_(info[8]),
       count_read_max_(info[9]),
       count_read_bool_(info, 10),
-      count_read_bool_(info, 11)
+      count_read_bool_(info, 11),
+      count_read_bool_(info, 12)
     };
     PruneResult result;
     prune_files_run(dirs, o, result);
@@ -71,7 +77,8 @@ namespace fast_fs_hash {
       count_read_max_(info[8]),
       count_read_max_(info[9]),
       count_read_bool_(info, 10),
-      count_read_bool_(info, 11)
+      count_read_bool_(info, 11),
+      count_read_bool_(info, 12)
     );
     worker->Queue();
     return deferred.Promise();

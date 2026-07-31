@@ -95,7 +95,10 @@ namespace fast_fs_hash {
   /** Iterative recursive walk under `root`; cb(absPath, relPath, FileMeta) per regular file.
    *  When `dirs` is set, directories are also reported (with FileMeta::isDir). `relBase`
    *  (default empty) is the path of `root` relative to the watcher root — prefixed onto
-   *  each entry for ignore-glob matching when `root` is a subtree, not a watcher root. */
+   *  each entry for ignore-glob matching when `root` is a subtree, not a watcher root.
+   *  When `shallow` is set the walk visits only `root`'s direct entries and never
+   *  descends — files-set mode knows its members' exact parent dirs, so recursing
+   *  would scan (and baseline) an entire tree to watch a handful of files. */
   template <typename Cb>
   inline void poll_scan_tree(
     const std::string & root,
@@ -103,7 +106,8 @@ namespace fast_fs_hash {
     bool follow,
     Cb && cb,
     bool dirs = false,
-    const std::string & relBase = std::string()
+    const std::string & relBase = std::string(),
+    bool shallow = false
   ) {
     std::vector<std::string> stack;
     stack.emplace_back();  // "" = the root directory itself
@@ -167,7 +171,9 @@ namespace fast_fs_hash {
               if (dirs) {
                 cb(childAbs, childRel, entry.second);
               }
-              stack.push_back(childRel);
+              if (!shallow) {
+                stack.push_back(childRel);
+              }
             } else {
               cb(childAbs, childRel, entry.second);
             }
@@ -210,7 +216,9 @@ namespace fast_fs_hash {
             dm.isDir = true;
             cb(childAbs, childRel, dm);
           }
-          stack.push_back(std::move(childRel));
+          if (!shallow) {
+            stack.push_back(std::move(childRel));
+          }
         } else if (S_ISREG(st.st_mode)) {
           cb(childAbs, childRel, poll_meta_from_stat_(st));
         }
@@ -313,7 +321,8 @@ namespace fast_fs_hash {
     bool follow,
     Cb && cb,
     bool dirs = false,
-    const std::string & relBase = std::string()
+    const std::string & relBase = std::string(),
+    bool shallow = false
   ) {
     std::vector<std::string> stack;
     stack.emplace_back();
@@ -372,7 +381,9 @@ namespace fast_fs_hash {
             dm.isDir = true;
             cb(childAbs, childRel, dm);
           }
-          stack.push_back(std::move(childRel));
+          if (!shallow) {
+            stack.push_back(std::move(childRel));
+          }
         } else {
           FileMeta m;
           m.mtime_ns = poll_filetime_ns_(fd.ftLastWriteTime);
@@ -398,7 +409,8 @@ namespace fast_fs_hash {
     bool follow,
     Cb && cb,
     bool dirs = false,
-    const std::string & relBase = std::string()
+    const std::string & relBase = std::string(),
+    bool shallow = false
   ) {
     FileMeta rm;
     if (poll_stat_file(root.c_str(), rm, follow)) {
@@ -419,7 +431,8 @@ namespace fast_fs_hash {
         cb(abs, m);
       },
       dirs,
-      relBase
+      relBase,
+      shallow
     );
   }
 
@@ -432,7 +445,8 @@ namespace fast_fs_hash {
     bool follow,
     std::unordered_map<std::string, FileMeta> & out,
     bool dirs = false,
-    const std::string & relBase = std::string()
+    const std::string & relBase = std::string(),
+    bool shallow = false
   ) {
     watch_scan_root_each(
       root,
@@ -442,7 +456,8 @@ namespace fast_fs_hash {
         out[abs] = m;
       },
       dirs,
-      relBase
+      relBase,
+      shallow
     );
   }
 
@@ -452,10 +467,11 @@ namespace fast_fs_hash {
     const IgnoreSet & ign,
     bool follow,
     std::unordered_map<std::string, FileMeta> & out,
-    bool dirs = false
+    bool dirs = false,
+    bool shallow = false
   ) {
     for (const auto & root : roots) {
-      watch_scan_root(root, ign, follow, out, dirs);
+      watch_scan_root(root, ign, follow, out, dirs, std::string(), shallow);
     }
   }
 

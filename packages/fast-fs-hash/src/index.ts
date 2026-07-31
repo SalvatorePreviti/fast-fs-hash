@@ -20,12 +20,15 @@ import { binding } from "./init-native";
 import type {
   CountFilesOptions,
   DirStats,
+  FindNearestFileOptions,
+  NearestFile,
   NearestProjectFiles,
   ProjectRoot,
   PruneFilesOptions,
   PruneResult,
+  RemoveFilesOptions,
 } from "./public-types";
-import { findCommonRootPath, normalizeFilePaths, pathResolve, toRelativePath } from "./utils";
+import { escapeGlob, findCommonRootPath, normalizeFilePaths, pathResolve, toRelativePath } from "./utils";
 import { XxHash128Stream } from "./XxHash128Stream";
 
 // Capture the native fns called inside wrappers once, up front — a bound local
@@ -36,6 +39,8 @@ const {
   findProjectRootSync: nativeFindProjectRootSync,
   findNearestProjectFiles: nativeFindNearestProjectFiles,
   findNearestProjectFilesSync: nativeFindNearestProjectFilesSync,
+  findNearestFile: nativeFindNearestFile,
+  findNearestFileSync: nativeFindNearestFileSync,
   countFiles: nativeCountFiles,
   countFilesSync: nativeCountFilesSync,
   dirStats: nativeDirStats,
@@ -58,11 +63,14 @@ export { FileHashCache } from "./FileHashCache";
 export type {
   CountFilesOptions,
   DirStats,
+  FindNearestFileOptions,
   IXxHash128Functions,
+  NearestFile,
   NearestProjectFiles,
   ProjectRoot,
   PruneFilesOptions,
   PruneResult,
+  RemoveFilesOptions,
 } from "./public-types";
 export type { WatchSnapshotOptions } from "./Watcher";
 export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
@@ -376,6 +384,72 @@ export function findNearestProjectFilesSync(startPath: string, stopPath?: string
   return nativeFindNearestProjectFilesSync(startPath, homedir(), stopPath ?? "");
 }
 
+/** Normalize `names` into the array the native binding expects (only allocates for the single-name form). */
+function nearestNames(names: string | readonly string[]): readonly string[] {
+  return typeof names === "string" ? [names] : names;
+}
+
+/**
+ * Walk up the parent chain from `startPath` and return the first of `names`
+ * found — the "look for a config file in this directory, then its parent, then
+ * its parent…" pattern, without the `ENOENT`-throwing `readFileSync` loop it is
+ * usually written as.
+ *
+ * Cheaper than {@link findNearestProjectFiles} when you want one marker: that
+ * probes `package.json` **and** `tsconfig.json` **and** `node_modules/` at every
+ * level, so asking for a single name does roughly a third of the `stat` calls.
+ *
+ * Pass `read: true` to get the file's bytes from the same walk instead of
+ * re-opening a path the walker already had in hand. Files above 64 MiB are not
+ * read (`path` set, `content` null) — this is for config files.
+ *
+ * Names are probed **in order within each directory**, so a nearer directory
+ * always wins, and `["tsconfig.build.json", "tsconfig.json"]` prefers the former
+ * when both sit side by side. Only regular files match, so a directory named
+ * `package.json` can't shadow a real one further up.
+ *
+ * The walk stops at the filesystem root, at the user's home directory (or any
+ * ancestor of it), at `options.stopPath` (same rule), and at a depth cap of 128.
+ * Tolerant of missing paths and stat errors — a miss is `{ path: null }`, never
+ * a throw. If `startPath` doesn't exist, the walk begins at its longest existing
+ * ancestor.
+ *
+ * Runs asynchronously on the compute thread pool.
+ *
+ * @example
+ * ```ts
+ * const { path, content } = await findNearestFile(dir, "package.json", { read: true });
+ * const pkg = content ? JSON.parse(content.toString("utf8")) : undefined;
+ * ```
+ *
+ * @param startPath Starting path — may be a file or a directory.
+ * @param names File name(s) to look for at each level, in priority order.
+ * @param options Stop boundary and whether to read the match.
+ */
+export async function findNearestFile(
+  startPath: string,
+  names: string | readonly string[],
+  options?: FindNearestFileOptions
+): Promise<NearestFile> {
+  return nativeFindNearestFile(startPath, nearestNames(names), homedir(), options?.stopPath ?? "", !!options?.read);
+}
+
+/**
+ * Synchronous variant of {@link findNearestFile}. Blocks the JS thread for the
+ * walk (and the read, if requested) — typically tens of microseconds on a warm
+ * filesystem. Recommended for startup-time configuration and build tooling.
+ * @param startPath Starting path — may be a file or a directory.
+ * @param names File name(s) to look for at each level, in priority order.
+ * @param options Stop boundary and whether to read the match.
+ */
+export function findNearestFileSync(
+  startPath: string,
+  names: string | readonly string[],
+  options?: FindNearestFileOptions
+): NearestFile {
+  return nativeFindNearestFileSync(startPath, nearestNames(names), homedir(), options?.stopPath ?? "", !!options?.read);
+}
+
 // The native side reads a non-array as "no filter" and a non-number max as
 // "unlimited", so the no-filter path passes `undefined` and allocates nothing.
 
@@ -545,7 +619,8 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
     options?.maxDeletes,
     options?.minEntries,
     !!options?.dryRun,
-    options?.skipHidden !== false
+    options?.skipHidden !== false,
+    false
   );
 }
 
@@ -568,7 +643,67 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
     options?.maxDeletes,
     options?.minEntries,
     !!options?.dryRun,
-    options?.skipHidden !== false
+    options?.skipHidden !== false,
+    false
+  );
+}
+
+/**
+ * Delete **every** direct file matching the filters — the "invalidate this
+ * cache" counterpart to {@link pruneFiles}, which keeps a policy's survivors.
+ * Saves the `readdir` + `RegExp` + N × `unlink` loop you'd otherwise write, and
+ * runs it in one native pass on the thread pool.
+ *
+ * Pass at least one of `match` / `extensions`: with no filter every non-hidden
+ * direct file in `dir` is deleted, which is rarely what you want. Only regular
+ * files are removed — directories, symlinks and (by default) dot-prefixed names
+ * are never touched, and subdirectories are never entered. Tolerant: unreadable
+ * directories and in-use files are left in place and counted in `errors`.
+ *
+ * Build patterns from untrusted text with {@link escapeGlob}.
+ *
+ * @param dir Directory to clear — or an array of directories, cleared as one unit set.
+ * @param options Candidate filters. No retention policy: every match is deleted.
+ */
+export function removeFiles(dir: string | readonly string[], options?: RemoveFilesOptions): Promise<PruneResult> {
+  return nativePruneFiles(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    pruneStrs(options?.group),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options?.maxDeletes,
+    undefined,
+    !!options?.dryRun,
+    options?.skipHidden !== false,
+    true
+  );
+}
+
+/**
+ * Synchronous variant of {@link removeFiles}. Blocks the JS thread for the scan
+ * and the deletions.
+ * @param dir Directory (or array of directories) to clear. Resolved to absolute paths.
+ * @param options Candidate filters. No retention policy: every match is deleted.
+ */
+export function removeFilesSync(dir: string | readonly string[], options?: RemoveFilesOptions): PruneResult {
+  return nativePruneFilesSync(
+    countDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    pruneStrs(options?.group),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options?.maxDeletes,
+    undefined,
+    !!options?.dryRun,
+    options?.skipHidden !== false,
+    true
   );
 }
 
@@ -647,4 +782,4 @@ export const threadPoolTrim: () => void = binding.poolTrim;
 
 export { throttle, throttleAsync, throttleClearAll, throttleCount, throttleRelease } from "./throttle";
 
-export { findCommonRootPath, hashesToHexArray, hashToHex, normalizeFilePaths, toRelativePath };
+export { escapeGlob, findCommonRootPath, hashesToHexArray, hashToHex, normalizeFilePaths, toRelativePath };
