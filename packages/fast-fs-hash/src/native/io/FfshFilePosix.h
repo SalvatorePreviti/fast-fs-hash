@@ -299,7 +299,7 @@ namespace fast_fs_hash {
      * @param cancel     Optional LockCancel — fire() sets fired_ flag; poll exits within one sleep.
      * @return true if the file is (now) unlocked, false on timeout/cancel/error.
      */
-    static FSH_NO_INLINE bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_COLD bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
         return true;
       }
@@ -822,7 +822,7 @@ namespace fast_fs_hash {
      *  so we loop until the full duration has elapsed. Without this, a stray
      *  signal (libuv, SIGCHLD, etc.) would cut the backoff short and turn the
      *  poll loop into a busy spin. */
-    static FSH_NO_INLINE void poll_sleep_(int ms) noexcept {
+    static FSH_COLD void poll_sleep_(int ms) noexcept {
       struct timespec ts{};
       ts.tv_sec = ms / 1000;
       ts.tv_nsec = (ms % 1000) * 1000000L;
@@ -843,7 +843,7 @@ namespace fast_fs_hash {
      * @param cancel    Optional cancellation token.
      * @return 0 on success, -1 on timeout/cancel/error.
      */
-    static FSH_NO_INLINE int poll_lock_(int fd, int lock_type, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_COLD int poll_lock_(int fd, int lock_type, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       if (cancel && cancel->is_fired()) [[unlikely]] {
         return -1;
       }

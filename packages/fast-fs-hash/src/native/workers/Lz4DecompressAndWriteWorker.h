@@ -5,7 +5,7 @@
  * Takes compressed data + uncompressedSize, decompresses, writes to path.
  * Creates parent directories if needed. Resolves true on success, throws on error.
  *
- * Cross-platform: uses FfshFile open_locked machinery for mkdir-p, then
+ * Cross-platform: uses FfshFile::open_rw for its mkdir-p, then
  * truncate + write_all + close.
  */
 

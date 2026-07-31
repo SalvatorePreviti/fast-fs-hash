@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { decodeFilePaths, encodeFilePaths } from "../../packages/fast-fs-hash/src/functions";
+import { encodeFilePaths } from "../../packages/fast-fs-hash/src/functions";
+import { decodeOracle } from "./_decode-oracle";
 
-describe("encodeFilePaths / decodeFilePaths round-trip", () => {
+describe("encodeFilePaths round-trip (decoded by an independent oracle)", () => {
   const testCases: [string, string[]][] = [
     ["single path", ["/foo/bar.txt"]],
     ["multiple paths", ["/a.txt", "/b.txt", "/c.txt"]],
@@ -16,35 +17,35 @@ describe("encodeFilePaths / decodeFilePaths round-trip", () => {
 
   it.each(testCases)("%s", (_name, paths) => {
     const encoded = encodeFilePaths(paths);
-    const decoded = decodeFilePaths(encoded);
+    const decoded = decodeOracle(encoded);
     expect(decoded).toEqual(paths);
   });
 
   it("paths with \\0 become empty strings (not round-tripped)", () => {
     const paths = ["foo\0bar", "normal", "a\0b\0c"];
     const encoded = encodeFilePaths(paths);
-    const decoded = decodeFilePaths(encoded);
+    const decoded = decodeOracle(encoded);
     expect(decoded).toEqual(["", "normal", ""]);
   });
 
   it("path with \\0 at start becomes empty string", () => {
     const paths = ["\0start"];
     const encoded = encodeFilePaths(paths);
-    const decoded = decodeFilePaths(encoded);
+    const decoded = decodeOracle(encoded);
     expect(decoded).toEqual([""]);
   });
 
   it("path with \\0 at end becomes empty string", () => {
     const paths = ["end\0"];
     const encoded = encodeFilePaths(paths);
-    const decoded = decodeFilePaths(encoded);
+    const decoded = decodeOracle(encoded);
     expect(decoded).toEqual([""]);
   });
 
   it("preserves array length even when paths are replaced", () => {
     const paths = ["/real.txt", "bad\0path", "/also-real.txt"];
     const encoded = encodeFilePaths(paths);
-    const decoded = decodeFilePaths(encoded);
+    const decoded = decodeOracle(encoded);
     expect(decoded.length).toBe(paths.length);
     expect(decoded).toEqual(["/real.txt", "", "/also-real.txt"]);
   });

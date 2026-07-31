@@ -197,6 +197,54 @@ describe("FileHashCache [native]", () => {
       }
     });
 
+    it("does not adopt the on-disk file list for an explicit empty list", async () => {
+      const cp = cachePath("explicit-empty");
+      {
+        const seeded = makeCache(cp, [fixtureFile("a.txt"), fixtureFile("b.txt")]);
+        using s = await seeded.open();
+        await s.write();
+      }
+
+      // `files: []` and reuse-from-disk encode identically, but adopting here would
+      // hand back a list the caller never asked for — and overwrite() would persist it.
+      const explicit = makeCache(cp, []);
+      {
+        using s2 = await explicit.open();
+        expect(s2.status).toBeTruthy();
+      }
+      expect(explicit.fileCount).toBe(0);
+      expect(explicit.files).toEqual([]);
+
+      // Reuse mode (files: null) still adopts, as documented.
+      const reuse = makeCache(cp, null);
+      {
+        using s3 = await reuse.open();
+        expect(s3.status).toBeTruthy();
+      }
+      expect(reuse.fileCount).toBe(2);
+    });
+
+    it("rejects a non-finite payload value without leaking the lock", async () => {
+      const cp = cachePath("upd-uval-bad");
+      const files = [fixtureFile("a.txt")];
+      const cache = makeCache(cp, files);
+
+      const s1 = await cache.open();
+      // writeDoubleLE coerces a string to a silent NaN and only rejects a bigint,
+      // which used to throw from the unguarded region and strand the lock.
+      await expect(s1.write({ payloadValue0: 1n as unknown as number })).rejects.toThrow(TypeError);
+      await expect(s1.write({ payloadValue1: "x" as unknown as number })).rejects.toThrow(TypeError);
+      await expect(s1.write({ payloadValue2: Number.NaN })).rejects.toThrow(TypeError);
+
+      // A rejected argument check leaves the session usable, not poisoned.
+      expect(await s1.write({ payloadValue0: 7 })).toBe(true);
+
+      // The regression guard: the path is not deadlocked for later opens.
+      cache.invalidateAll();
+      using s2 = await cache.open();
+      expect(s2.payloadValue0).toBe(7);
+    });
+
     it("write can set single user data item", async () => {
       const cp = cachePath("upd-udata");
       const files = [fixtureFile("a.txt")];

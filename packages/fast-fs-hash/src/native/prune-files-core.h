@@ -10,6 +10,8 @@
  * Grouping: `groupSuffixes` names the suffixes that make several files one unit
  * (e.g. `.mjs` + `.mjs.map` + `.fsh` sharing a stem) — a unit's age is its
  * newest member and the whole unit prunes together. Empty ⇒ one file per unit.
+ * The group key includes the directory, so equal basenames under different roots
+ * are distinct units.
  *
  * Cheap no-op guard (the common "cache not full yet" call): before any stat/
  * sort/delete, bail when the directory holds fewer than `minEntries` entries —
@@ -20,7 +22,10 @@
  * Entry types come from readdir's `d_type` (POSIX, lstat only on DT_UNKNOWN) or
  * WIN32_FIND_DATAW; mtime/size are read lazily — never on the guard-bail path.
  * Tolerant: unreadable roots contribute nothing; unlink failures (e.g. a
- * Windows in-use file) leave the file in place and count it as kept.
+ * Windows in-use file) leave the file in place and count them in `errors`.
+ *
+ * Eviction order: units sort newest-first for the retention policy, but deletion
+ * runs oldest-first so a `maxDeletes` cap sheds the stalest files, not the freshest.
  */
 
 #ifndef _FAST_FS_HASH_PRUNE_FILES_CORE_H
@@ -53,6 +58,7 @@ namespace fast_fs_hash {
     uint64_t maxDeletes;  // cap files deleted per call (bound latency); 0 = unlimited
     uint64_t minEntries;  // skip unless the dir holds ≥ this many entries; 0 = auto (maxCount+1 in count-only)
     bool dryRun;  // tally what would be deleted, delete nothing
+    bool skipHidden;  // dot-prefixed names are not candidates (defaults ON in JS — deleting dotfiles is unrecoverable)
   };
 
   struct PruneResult {
@@ -71,17 +77,20 @@ namespace fast_fs_hash {
     size_t nameOff;  // index in `path` where the basename begins (for suffix-strip grouping)
   };
 
-  /** Group key = basename with the LONGEST matching `groupSuffixes` entry removed
-   *  (so `.mjs.map` wins over `.map`); no match ⇒ the basename is its own key. */
-  inline std::string prune_group_key_(const char * name, size_t len, const std::vector<std::string> & suffixes) {
+  /** Group key = the full path with the LONGEST matching `groupSuffixes` entry removed
+   *  (so `.mjs.map` wins over `.map`); no match ⇒ the path is its own key. The directory
+   *  is part of the key so equal basenames under different roots stay distinct units. */
+  inline std::string prune_group_key_(const std::string & path, size_t nameOff, const std::vector<std::string> & suffixes) {
+    const size_t len = path.size();
+    const size_t nameLen = len - nameOff;  // a suffix must fit inside the basename
     size_t best = 0;
     for (const auto & s : suffixes) {
       const size_t sl = s.size();
-      if (sl > best && len >= sl && memcmp(name + (len - sl), s.data(), sl) == 0) {
+      if (sl > best && nameLen >= sl && memcmp(path.data() + (len - sl), s.data(), sl) == 0) {
         best = sl;
       }
     }
-    return std::string(name, len - best);
+    return std::string(path, 0, len - best);
   }
 
 #ifndef _WIN32
@@ -109,6 +118,9 @@ namespace fast_fs_hash {
       if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
         continue;  // "." / ".."
       }
+      if (filter.skipHidden && name[0] == '.') {
+        continue;
+      }
       int kind = 0;  // 2 = regular file, other = skip, 0 = ask lstat
 #  ifdef DT_DIR
       switch (e->d_type) {
@@ -117,24 +129,48 @@ namespace fast_fs_hash {
         default: kind = 1; break;  // dir / symlink / … → not a candidate
       }
 #  endif
-      const size_t nlen = ::strlen(name);
+      if (kind == 1) {
+        continue;  // d_type already says "not a file"
+      }
+      // Filter on the name before building the path: a rejected entry then costs
+      // no allocation at all (the Win32 branch below is ordered the same way).
+      if (!count_name_matches_(name, ::strlen(name), filter)) {
+        continue;
+      }
       std::string full = dir + "/" + name;
       if (kind == 0) {
         struct stat st;
         if (::lstat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
           continue;
         }
-        kind = 2;
-      } else if (kind != 2) {
-        continue;
-      }
-      if (!count_name_matches_(name, nlen, filter)) {
-        continue;
       }
       out.push_back(PruneEntry{std::move(full), 0, 0, dir.size() + 1});
     }
     ::closedir(d);
   }
+
+#  if defined(__APPLE__)
+  /** Bulk variant of {@link prune_enumerate_}: getattrlistbulk hands back name,
+   *  type, size AND mtime together, so this fills each entry completely and the
+   *  caller can skip the per-file lstat pass entirely. False (caller falls back
+   *  to readdir + stat) when the volume has no bulk support. */
+  inline bool prune_enumerate_bulk_(
+    const std::string & dir, const CountFilesOptions & filter, std::vector<PruneEntry> & out
+  ) noexcept {
+    return fsh_bulk_scan_dir(dir.c_str(), [&](const BulkDirEntry & e) {
+      if (e.kind != 2) {
+        return;  // regular files only, same as the readdir path
+      }
+      if (filter.skipHidden && e.name[0] == '.') {
+        return;
+      }
+      if (!count_name_matches_(e.name, e.nameLen, filter)) {
+        return;
+      }
+      out.push_back(PruneEntry{dir + "/" + std::string(e.name, e.nameLen), e.mtimeNs / 1000000ULL, e.size, dir.size() + 1});
+    });
+  }
+#  endif
 
   /** Fill mtime/size; false if the file vanished or is no longer a regular file. */
   inline bool prune_stat_entry_(PruneEntry & e) noexcept {
@@ -178,6 +214,9 @@ namespace fast_fs_hash {
     do {
       const wchar_t * wname = fd.cFileName;
       if (wname[0] == L'.' && (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0'))) {
+        continue;
+      }
+      if (filter.skipHidden && wname[0] == L'.') {
         continue;
       }
       // Regular files only — never directories or reparse points (symlinks/junctions).
@@ -261,10 +300,27 @@ namespace fast_fs_hash {
     }
 #endif
 
-    const CountFilesOptions filter{o.globs, o.exts, 0, false, true, false};
+    const CountFilesOptions filter{o.globs, o.exts, 0, false, true, o.skipHidden};
     std::vector<PruneEntry> entries;
+    bool statsFilled = false;  // true when enumeration already supplied mtime/size
+
+#if defined(__APPLE__)
+    // Bulk enumeration carries mtime/size, so it replaces the readdir pass AND
+    // the per-file lstat below in one go. All-or-nothing across roots: a volume
+    // without bulk support must not leave half the entries filled.
+    statsFilled = true;
     for (const auto & root : roots) {
-      prune_enumerate_(root, filter, entries);
+      if (!prune_enumerate_bulk_(root, filter, entries)) {
+        statsFilled = false;
+        entries.clear();
+        break;
+      }
+    }
+#endif
+    if (!statsFilled) {
+      for (const auto & root : roots) {
+        prune_enumerate_(root, filter, entries);
+      }
     }
 
     // Cheap guard (post-enumeration, names only): below threshold → nothing to prune.
@@ -274,7 +330,7 @@ namespace fast_fs_hash {
 
 #ifndef _WIN32
     // Fill mtime/size now that we know pruning is worthwhile; drop vanished files.
-    {
+    if (!statsFilled) {
       size_t w = 0;
       for (size_t i = 0, n = entries.size(); i < n; ++i) {
         if (prune_stat_entry_(entries[i])) {
@@ -305,7 +361,7 @@ namespace fast_fs_hash {
       byKey.reserve(entries.size());
       for (uint32_t i = 0, n = static_cast<uint32_t>(entries.size()); i < n; ++i) {
         const PruneEntry & e = entries[i];
-        std::string key = prune_group_key_(e.path.c_str() + e.nameOff, e.path.size() - e.nameOff, *o.groupSuffixes);
+        std::string key = prune_group_key_(e.path, e.nameOff, *o.groupSuffixes);
         auto it = byKey.find(key);
         uint32_t ui;
         if (it == byKey.end()) {
@@ -359,12 +415,19 @@ namespace fast_fs_hash {
     }
 
     for (size_t i = 0, n = units.size(); i < n; ++i) {
-      const PruneUnit & u = units[i];
       if (!evict[i]) {
-        res.kept += u.members.size();
+        res.kept += units[i].members.size();
+      }
+    }
+
+    // Delete evicted units OLDEST-first — `units` is newest-first, so a maxDeletes
+    // budget spent from the front would retain the stalest files, the opposite of
+    // what every retention policy here asks for.
+    for (size_t i = units.size(); i-- > 0;) {
+      if (!evict[i]) {
         continue;
       }
-      for (uint32_t idx : u.members) {
+      for (uint32_t idx : units[i].members) {
         const PruneEntry & e = entries[idx];
         if (o.maxDeletes != 0 && res.deleted >= o.maxDeletes) {
           ++res.kept;  // hit the per-call delete cap → leave the rest for next time

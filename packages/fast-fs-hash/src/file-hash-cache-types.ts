@@ -80,6 +80,11 @@ export interface FileHashCacheOptions {
  * All fields are optional. Omitted fields keep the current value.
  */
 export interface FileHashCacheConfigOptions {
+  /** Point the cache at a different file (relative paths resolve against
+   *  `rootPath`, which is applied first). Discards what was known about the
+   *  previous file — the next `open()` re-validates from scratch. Throws while a
+   *  session is open or a write is in progress. */
+  cachePath?: string;
   /** Override cache version (u32). */
   version?: number;
   /** Override fingerprint (16 bytes, or `null` to clear). */

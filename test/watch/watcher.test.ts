@@ -1,4 +1,5 @@
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { WatchError, Watcher, watch } from "fast-fs-hash";
@@ -67,9 +68,31 @@ function has(batches: WatchBatch[], path: string, type?: string): boolean {
   return batches.some((b) => b.events.some((e) => e.path === want && (type === undefined || e.type === type)));
 }
 
+const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
+
 for (const polling of POLLING_MODES) {
   const label = polling ? "poll" : "default";
   const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ polling, ...FAST, ...extra });
+
+  /** Fork a child that starts a watcher, then report whether it exited unprompted. */
+  async function childExitsOnItsOwn(watchArgs: Record<string, unknown>): Promise<boolean> {
+    const dir = freshDir();
+    const child = fork(CHILD_SCRIPT, [JSON.stringify({ mode: "watch-ref", dir, polling, ...watchArgs })]);
+    try {
+      await new Promise<void>((res, rej) => {
+        child.once("message", () => res());
+        child.once("exit", () => rej(new Error("child exited before it was ready")));
+      });
+      // Long enough that a non-keepalive loop has drained many times over.
+      const exited = await Promise.race([
+        new Promise<boolean>((res) => child.once("exit", () => res(true))),
+        sleep(1500).then(() => false),
+      ]);
+      return exited;
+    } finally {
+      child.kill();
+    }
+  }
 
   describe(`Watcher [${label}] — tree mode`, () => {
     it("detects file creation under a watched root", async () => {
@@ -105,6 +128,63 @@ for (const polling of POLLING_MODES) {
       rmSync(file);
       await waitFor(() => has(batches, file, "delete"));
       expect(has(batches, file, "delete")).toBe(true);
+    });
+
+    // Reference semantics for followSymlinks:false — POSIX gets this from lstat's
+    // S_ISREG test. The Win32 scan only skipped reparse *directories*, so symlinked
+    // files were watched there and nowhere else; both branches now skip them.
+    it("does not report symlinked files when followSymlinks is false", async () => {
+      const dir = freshDir();
+      const target = join(dir, "target.txt");
+      const link = join(dir, "link.txt");
+      writeFileSync(target, "one");
+      symlinkSync(target, link);
+
+      const batches = await startCollect(opts({ paths: dir, followSymlinks: false }));
+
+      writeFileSync(target, "one-two-three");
+      await waitFor(() => has(batches, target, "update"));
+      expect(has(batches, link)).toBe(false);
+    });
+
+    // Regression: FSEvents reports *physical* paths, so a root reached through a
+    // symlink (on macOS even /tmp) came back resolved. known_, the ignore prefixes
+    // and the files-set filter are all keyed on the caller's spelling, so unmapped
+    // paths matched nothing — files mode never fired and every event read as a
+    // create of an unknown file. Both backends must echo the caller's spelling.
+    describe("symlinked root", () => {
+      const linked = (): { link: string; file: string } => {
+        const dir = freshDir();
+        const real = join(dir, "real");
+        const link = join(dir, "link");
+        mkdirSync(real, { recursive: true });
+        writeFileSync(join(real, "a.txt"), "one");
+        symlinkSync(real, link);
+        return { link, file: join(link, "a.txt") };
+      };
+
+      it("reports paths under the root as spelled, not resolved", async () => {
+        const { link, file } = linked();
+        const batches = await startCollect(opts({ paths: link }));
+
+        writeFileSync(file, "one-two-three");
+        await waitFor(() => batches.length > 0);
+        for (const b of batches) {
+          for (const p of b.paths) {
+            expect(p.startsWith(toPosix(link))).toBe(true);
+          }
+        }
+        expect(has(batches, file, "update")).toBe(true);
+      });
+
+      it("still fires files-set mode through the symlink", async () => {
+        const { file } = linked();
+        const batches = await startCollect(opts({ files: [file] }));
+
+        writeFileSync(file, "one-two-three");
+        await waitFor(() => has(batches, file, "update"));
+        expect(has(batches, file, "update")).toBe(true);
+      });
     });
 
     it("detects files created in nested directories", async () => {
@@ -296,6 +376,21 @@ for (const polling of POLLING_MODES) {
       writeFileSync(join(dir, "r.txt"), "1");
       await waitFor(() => seen.length > 0);
       expect(seen.length).toBeGreaterThan(0);
+    });
+
+    // Keepalive is only observable in a process nothing else holds open, so these
+    // fork a child. FSEvents/Win32 own no uv handle, so a backend-local ref would
+    // silently do nothing there — hence asserting on every backend.
+    it("ref: true keeps the process alive", async () => {
+      expect(await childExitsOnItsOwn({ ref: true })).toBe(false);
+    });
+
+    it("unref() lets the process exit", async () => {
+      expect(await childExitsOnItsOwn({ ref: true, unrefAfterStart: true })).toBe(true);
+    });
+
+    it("does not keep the process alive by default", async () => {
+      expect(await childExitsOnItsOwn({})).toBe(true);
     });
   });
 

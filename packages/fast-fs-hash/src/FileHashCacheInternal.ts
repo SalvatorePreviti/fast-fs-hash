@@ -12,8 +12,6 @@ import { FileHashCacheSession } from "./FileHashCacheSession";
 import {
   H_FILE_COUNT,
   HEADER_SIZE,
-  S_CACHE_PATH,
-  S_CACHE_PATH_LEN,
   S_CACHE_STAT0,
   S_CACHE_STAT1,
   S_CANCEL_FLAG,
@@ -131,10 +129,15 @@ export function validateFingerprint(value: Uint8Array | null | undefined): Uint8
 export class FileHashCacheInternal {
   /** The public façade that owns this state — returned by `session.cache`. */
   public readonly cache: FileHashCache;
-  /** Resolved cache file path (immutable). */
-  public readonly cachePath: string;
-  /** Shared JS ↔ C++ communication buffer. Contains config, results, cachePath. */
+  /** Resolved cache file path. Settable — see {@link setCachePath}. */
+  public cachePath: string;
+  /** Shared JS ↔ C++ communication buffer: fixed-size config + results, nothing
+   *  variable-length. Allocated once and never replaced. */
   public readonly stateBuf: Buffer;
+  /** cachePath pre-encoded as a NUL-terminated UTF-8 buffer, passed zero-copy to
+   *  C++ alongside `stateBuf` (same treatment as {@link rootPathBuf}). Filled
+   *  lazily by {@link getCachePathBuf}, nulled on change. */
+  public cachePathBuf: Buffer | null = null;
 
   public rootPath: string;
   /** rootPath pre-encoded as a NUL-terminated UTF-8 buffer, passed zero-copy to
@@ -226,14 +229,47 @@ export class FileHashCacheInternal {
       this.fileCount = 0;
     }
 
-    // Allocate stateBuf: 96-byte header + null-terminated cachePath
-    const pathBytes = Buffer.byteLength(resolvedCachePath, "utf8");
-    const sb = bufferAlloc(STATE_HEADER_SIZE + pathBytes + 1);
-    sb.writeInt32LE(-1, S_FILE_HANDLE);
-    sb.writeUInt32LE(pathBytes, S_CACHE_PATH_LEN);
-    sb.write(resolvedCachePath, S_CACHE_PATH, pathBytes, "utf8");
+    const sb = bufferAlloc(STATE_HEADER_SIZE);
+    sb.writeInt32LE(-1, S_FILE_HANDLE); // no fd held
     this.stateBuf = sb;
     this.cachePath = resolvedCachePath;
+  }
+
+  /** Return `cachePathBuf`, encoding it on first use after construction/change. */
+  public getCachePathBuf(): Buffer {
+    return (this.cachePathBuf ??= encodeRootPath(this.cachePath));
+  }
+
+  /**
+   * Point this cache at a different file.
+   *
+   * Everything we knew — `opened`, the last written version / fingerprint, and
+   * the dirty set — describes the OLD file and is discarded: the next `open()`
+   * re-validates the new one from scratch, exactly as a fresh instance would.
+   * Skipping that would let a `dirty === null` state tell C++ to trust entries in
+   * a file this instance has never validated.
+   *
+   * Rejected while a session or `overwrite()` is in flight — that would swap the
+   * path out from under an fd C++ still holds.
+   *
+   * @returns `true` if the path actually changed.
+   */
+  public setCachePath(value: string): boolean {
+    const resolved = this.rootPath ? pathResolve(this.rootPath, value) : pathResolve(value);
+    if (resolved === this.cachePath) {
+      return false;
+    }
+    if (this.activeSession !== null || this.holdsSlot) {
+      throw new Error("FileHashCache: cachePath cannot be changed while a session is open or a write is in progress");
+    }
+    this.cachePath = resolved;
+    this.cachePathBuf = null;
+    // Nothing is known about the new file yet.
+    this.opened = false;
+    this.lastWrittenVersion = -1;
+    this.lastWrittenFingerprint = null;
+    this.dirty = "all";
+    return true;
   }
 
   /** Return `rootPathBuf`, encoding it on first use after construction/change. */
@@ -283,7 +319,7 @@ export class FileHashCacheInternal {
     if (!this.opened) {
       return true;
     }
-    return cacheStatHash(this.stateBuf);
+    return cacheStatHash(this.stateBuf, this.getCachePathBuf());
   }
 
   /** Whether the cache file is exclusively locked (by this instance or another process). */
@@ -420,6 +456,7 @@ export class FileHashCacheInternal {
     try {
       result = await cacheWriteNew(
         sb,
+        this.getCachePathBuf(),
         this.encodedPaths,
         this.getRootPathBuf(),
         options?.compressedPayloads ?? null,
@@ -451,7 +488,7 @@ export class FileHashCacheInternal {
     const sb = this.stateBuf;
     const cancelCb = setupCancel(sb, signal);
     try {
-      return await cacheWaitUnlocked(sb, remaining);
+      return await cacheWaitUnlocked(sb, this.getCachePathBuf(), remaining);
     } finally {
       teardownCancel(signal, cancelCb);
     }
@@ -812,7 +849,14 @@ export class FileHashCacheInternal {
         // abort during the C++ work cannot leak the listener.
         const cancelCb = setupCancel(sb, signal);
         try {
-          dataBuf = await cacheOpen(sb, this.encodedPaths, this.getRootPathBuf(), dirtyBuf, dirtyCount);
+          dataBuf = await cacheOpen(
+            sb,
+            this.getCachePathBuf(),
+            this.encodedPaths,
+            this.getRootPathBuf(),
+            dirtyBuf,
+            dirtyCount
+          );
         } finally {
           teardownCancel(signal, cancelCb);
         }
@@ -820,7 +864,14 @@ export class FileHashCacheInternal {
         // Hot path: no signal, no listener to tear down. Inline the cancel
         // flag clear (single 4-byte write) and skip the inner try/finally.
         sb.writeUInt32LE(0, S_CANCEL_FLAG);
-        dataBuf = await cacheOpen(sb, this.encodedPaths, this.getRootPathBuf(), dirtyBuf, dirtyCount);
+        dataBuf = await cacheOpen(
+          sb,
+          this.getCachePathBuf(),
+          this.encodedPaths,
+          this.getRootPathBuf(),
+          dirtyBuf,
+          dirtyCount
+        );
       }
 
       // Clear the dirty state we just statted, but preserve anything invalidated
@@ -835,8 +886,10 @@ export class FileHashCacheInternal {
       }
       this.opened = true;
 
-      // In reuse-from-disk mode, adopt file identity from the cache file.
-      if (this.fileCount === 0) {
+      // Reuse-from-disk adopts the cache file's identity; an explicit `files: []`
+      // encodes identically but must not, or overwrite() would persist a list the
+      // caller never asked for.
+      if (this.reuseMode && this.fileCount === 0) {
         const diskFc = dataBuf.readUInt32LE(H_FILE_COUNT);
         if (diskFc > 0) {
           this.encodedPaths = extractEncodedPaths(dataBuf, diskFc);
@@ -892,13 +945,13 @@ export class FileHashCacheInternal {
       if (signal) {
         const cancelCb = setupCancel(sb, signal);
         try {
-          await cacheOpenLockOnly(sb);
+          await cacheOpenLockOnly(sb, this.getCachePathBuf());
         } finally {
           teardownCancel(signal, cancelCb);
         }
       } else {
         sb.writeUInt32LE(0, S_CANCEL_FLAG);
-        await cacheOpenLockOnly(sb);
+        await cacheOpenLockOnly(sb, this.getCachePathBuf());
       }
 
       const session = new FileHashCacheSession(null, sb, this.rootPath, this.lockTimeoutMs, this);

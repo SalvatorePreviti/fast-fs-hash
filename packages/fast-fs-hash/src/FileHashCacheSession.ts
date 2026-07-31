@@ -37,6 +37,13 @@ import {
 } from "./file-hash-cache-internal";
 import type { CacheStatus, FileHashCacheWriteOptions } from "./file-hash-cache-types";
 
+/** Payload values land in a float64 header slot, so anything non-finite is rejected here. */
+function validatePayloadValue(value: number | undefined, name: string): void {
+  if (value !== undefined && value !== null && (typeof value !== "number" || !Number.isFinite(value))) {
+    throw new TypeError(`FileHashCacheSession.write: ${name} must be a finite number`);
+  }
+}
+
 /**
  * A file hash cache session holding an exclusive OS-level lock.
  *
@@ -348,8 +355,25 @@ export class FileHashCacheSession {
     if (this.#state !== 0) {
       throw new Error("FileHashCacheSession: " + (this.#state >= 2 ? "already closed" : "write already in progress"));
     }
+    if (options) {
+      // Before the busy state, so a rejected arg leaves the session reusable.
+      validatePayloadValue(options.payloadValue0, "payloadValue0");
+      validatePayloadValue(options.payloadValue1, "payloadValue1");
+      validatePayloadValue(options.payloadValue2, "payloadValue2");
+      validatePayloadValue(options.payloadValue3, "payloadValue3");
+    }
     this.#state = 1;
+    try {
+      return await this.#write(options);
+    } catch (e) {
+      // A throw before the inner finally would strand the OS lock and the path mutex,
+      // deadlocking every later open() on this path (default lockTimeoutMs is -1).
+      this.close();
+      throw e;
+    }
+  }
 
+  async #write(options?: FileHashCacheWriteOptions | null): Promise<boolean> {
     const internal = this.#internal;
     const signal = options?.signal;
     const dataBuf = this.#dataBuf;

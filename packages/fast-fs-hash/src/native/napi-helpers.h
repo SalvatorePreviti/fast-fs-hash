@@ -17,6 +17,32 @@ static constexpr size_t STRING_SMALL_BUF = 8192;
 static constexpr size_t STRING_LARGE_BUF = 65536;
 
 /**
+ * Argument guards. With NAPI_DISABLE_CPP_EXCEPTIONS a failed conversion only sets a
+ * *pending* exception and returns a default, so entry points must validate before any
+ * effect — otherwise a bad arg hashes as "" or queues work behind a discarded promise.
+ */
+
+/** Throws a TypeError naming `what` unless `v` is a string. */
+static FSH_FORCE_INLINE bool fsh_require_string(napi_env env, napi_value v, const char * what) {
+  napi_valuetype t;
+  if (napi_typeof(env, v, &t) == napi_ok && t == napi_string) [[likely]] {
+    return true;
+  }
+  napi_throw_type_error(env, nullptr, what);
+  return false;
+}
+
+/** True if `v` is a TypedArray. A DataView is NOT one — it would otherwise read as empty. */
+static FSH_FORCE_INLINE bool fsh_require_typedarray(napi_env env, napi_value v, const char * what) {
+  bool is_ta = false;
+  if (napi_is_typedarray(env, v, &is_ta) == napi_ok && is_ta) [[likely]] {
+    return true;
+  }
+  napi_throw_type_error(env, nullptr, what);
+  return false;
+}
+
+/**
  * Encode a V8 string as UTF-8 into the provided buffer.
  * Returns the number of bytes written (excluding null terminator).
  *

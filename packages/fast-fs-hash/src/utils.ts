@@ -319,41 +319,17 @@ export function findCommonRootPath(files: Iterable<string>, baseRoot?: string, a
 }
 
 /**
- * Returns true if a relative path is unsafe — contains directory
- * traversal sequences, absolute path prefixes, or null bytes.
+ * Encode normalized paths as one NUL-separated UTF-8 buffer (trailing NUL included)
+ * for C++ `PathIndex`.
  *
- * Checks for: `../`, `..\`, leading `/` or `\`, embedded `\0`,
- * Windows drive letters (e.g. `C:`).
- *
- * Works for both POSIX and Windows paths. Designed for validating
- * paths loaded from an untrusted cache file — fast O(n) scan.
- */
-/**
- * Returns true if `rel` is exactly `".."` or starts with `"../"`.
- * On Windows, also matches `"..\\"` since backslash is a path separator.
- * On POSIX, backslash is a valid filename character so `"..\\foo"` is
- * a legitimate name, not a parent traversal.
- */
-/**
- * Encode an array of normalized (sorted, deduplicated, relative) paths
- * as a single null-separated UTF-8 buffer for passing to C++.
- *
- * Each path is followed by a NUL byte. The result is suitable for
- * `PathIndex` parsing in C++.
- *
- * Pre-computes total byte length and writes directly — avoids
- * creating a large intermediate joined string.
- *
- * @param files  Already-normalized paths from `normalizeFilePaths()`.
- * @returns A Buffer with null-separated paths.
+ * @param files Already-normalized paths from `normalizeFilePaths()`.
  */
 export function encodeNormalizedPaths(files: readonly string[]): Buffer {
   const len = files.length;
   if (len === 0) {
     return Buffer.alloc(0);
   }
-  // Single join + single Buffer.from — avoids N × Buffer.byteLength + N × buf.write.
-  // The NUL separator between paths is included via join; we append the trailing NUL.
+  // One join + one write beats N × byteLength + N × write for large file sets.
   const joined = (files as string[]).join("\0");
   const buf = Buffer.allocUnsafe(Buffer.byteLength(joined, "utf-8") + 1);
   buf.write(joined, 0, "utf-8");
@@ -361,6 +337,7 @@ export function encodeNormalizedPaths(files: readonly string[]): Buffer {
   return buf;
 }
 
+/** True for `".."` / `"../"` — and `"..\"` only on Windows, where `\` is a separator. */
 function _isParentTraversal(rel: string): boolean {
   if (rel.charCodeAt(0) !== 0x2e /* '.' */ || rel.charCodeAt(1) !== 0x2e /* '.' */) {
     return false;

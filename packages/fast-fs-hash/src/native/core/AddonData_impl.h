@@ -110,7 +110,7 @@ namespace fast_fs_hash {
 
     // Force-close every still-registered watcher. The pool is down, so no scan can
     // run; detach JS refs while the env is valid, then begin uv_close. Each watcher
-    // self-unregisters + self-deletes in on_handle_closed_ (which invalidates the
+    // self-unregisters + self-deletes in onHandleClosed (which invalidates the
     // map), so snapshot the pointers first. CRUCIAL: the addon's own `async` handle
     // (whose close calls napi_remove_async_cleanup_hook and finalizes the env) is
     // NOT closed until every watcher's uv handles have drained — closing it early

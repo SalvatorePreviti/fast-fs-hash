@@ -35,6 +35,7 @@
 #include <vector>
 
 // Vendored git/rsync-style glob matcher (deps/wildmatch), same as the watcher.
+#include "io/bulk-dir-scan.h"
 #include "wildmatch.h"
 
 #ifndef _WIN32
@@ -71,6 +72,23 @@ namespace fast_fs_hash {
     uint64_t others = 0;  // symlinks / fifos / sockets / …
     uint64_t bytes = 0;  // sum of regular-file sizes; returned to JS as a BigInt
   };
+
+  /** True when any filter is configured. Hoisted out of scan loops: with no
+   *  filter the name length is never needed, which saves a strlen per entry. */
+  FSH_FORCE_INLINE bool count_has_filter_(const CountFilesOptions & o) noexcept {
+    return !o.exts->empty() || !o.globs->empty();
+  }
+
+#ifndef _WIN32
+  /** Basename length. BSD/macOS carry it in the dirent, so no strlen is needed. */
+  FSH_FORCE_INLINE size_t count_dirent_namlen_(const struct dirent * e) noexcept {
+#  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+    return e->d_namlen;
+#  else
+    return ::strlen(e->d_name);
+#  endif
+  }
+#endif
 
   /** Does `name` (length `len`) pass the extension + glob filters? */
   inline bool count_name_matches_(const char * name, size_t len, const CountFilesOptions & o) noexcept {
@@ -161,6 +179,7 @@ namespace fast_fs_hash {
     }
 #  endif
 
+    const bool hasFilter = count_has_filter_(o);
     std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
 
     while (!stack.empty()) {
@@ -211,7 +230,7 @@ namespace fast_fs_hash {
           continue;  // restrict to regular files
         }
 
-        if (count_name_matches_(name, ::strlen(name), o)) {
+        if (!hasFilter || count_name_matches_(name, count_dirent_namlen_(e), o)) {
           ++res.count;
           if (o.max != 0 && res.count >= o.max) {
             ::closedir(d);
@@ -228,11 +247,60 @@ namespace fast_fs_hash {
   inline void dir_stats_run(
     const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
   ) noexcept {
+    const bool hasFilter = count_has_filter_(o);
     std::vector<std::string> stack(roots.rbegin(), roots.rend());
 
     while (!stack.empty()) {
       const std::string dir = std::move(stack.back());
       stack.pop_back();
+
+#  if defined(__APPLE__)
+      // Bulk enumeration replaces one lstat per file with a shared syscall. Only
+      // when `max` is unset: the readdir path stops the instant the cap is hit,
+      // and reproducing that mid-record would change which entries land in the
+      // tally. Accumulate locally so a mid-iteration failure can be discarded.
+      if (o.max == 0) {
+        DirStatsResult bulk;
+        std::vector<std::string> subdirs;
+        const bool ok = fsh_bulk_scan_dir(dir.c_str(), [&](const BulkDirEntry & e) {
+          const char * name = e.name;
+          const size_t nlen = e.nameLen;
+          const int kind = e.kind;
+          if (o.skipHidden && name[0] == '.') {
+            return;
+          }
+          if (kind == 1 && o.recursive) {
+            subdirs.emplace_back(dir + "/" + std::string(name, nlen));
+          }
+          if (o.onlyFiles && kind != 2) {
+            return;
+          }
+          if (hasFilter && !count_name_matches_(name, nlen, o)) {
+            return;
+          }
+          if (kind == 2) {
+            ++bulk.files;
+            bulk.bytes += e.size;
+          } else if (kind == 1) {
+            ++bulk.dirs;
+          } else {
+            ++bulk.others;
+          }
+          ++bulk.count;
+        });
+        if (ok) {
+          res.count += bulk.count;
+          res.files += bulk.files;
+          res.dirs += bulk.dirs;
+          res.others += bulk.others;
+          res.bytes += bulk.bytes;
+          for (auto & s : subdirs) {
+            stack.push_back(std::move(s));
+          }
+          continue;
+        }
+      }
+#  endif
 
       DIR * d = ::opendir(dir.c_str());
       if (!d) {
@@ -278,7 +346,7 @@ namespace fast_fs_hash {
         if (o.onlyFiles && kind != 2) {
           continue;
         }
-        if (!count_name_matches_(name, ::strlen(name), o)) {
+        if (hasFilter && !count_name_matches_(name, count_dirent_namlen_(e), o)) {
           continue;
         }
 
@@ -346,6 +414,7 @@ namespace fast_fs_hash {
   inline void count_files_run(
     const std::vector<std::string> & roots, const CountFilesOptions & o, CountFilesResult & res
   ) noexcept {
+    const bool hasFilter = count_has_filter_(o);
     std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
 
     while (!stack.empty()) {
@@ -377,6 +446,21 @@ namespace fast_fs_hash {
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         const bool isFile = !isDir && !isReparse;
+        const bool descend = isDir && !isReparse && o.recursive;
+
+        // UTF-16 → UTF-8 allocates, so only convert when the name is really used:
+        // to build a subdirectory path, or to run a filter over it.
+        if (!descend && !hasFilter) {
+          if (o.onlyFiles && !isFile) {
+            continue;
+          }
+          ++res.count;
+          if (o.max != 0 && res.count >= o.max) {
+            ::FindClose(h);
+            return;
+          }
+          continue;
+        }
 
         int wlen = 0;
         while (wname[wlen]) {
@@ -384,14 +468,14 @@ namespace fast_fs_hash {
         }
         const std::string name = count_narrow_(wname, wlen);
 
-        if (isDir && !isReparse && o.recursive) {
+        if (descend) {
           stack.push_back(dir + "/" + name);  // descend real dirs only, never reparse points
         }
         if (o.onlyFiles && !isFile) {
           continue;
         }
 
-        if (count_name_matches_(name.c_str(), name.size(), o)) {
+        if (!hasFilter || count_name_matches_(name.c_str(), name.size(), o)) {
           ++res.count;
           if (o.max != 0 && res.count >= o.max) {
             ::FindClose(h);
@@ -408,6 +492,7 @@ namespace fast_fs_hash {
   inline void dir_stats_run(
     const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
   ) noexcept {
+    const bool hasFilter = count_has_filter_(o);
     std::vector<std::string> stack(roots.rbegin(), roots.rend());
 
     while (!stack.empty()) {
@@ -452,7 +537,7 @@ namespace fast_fs_hash {
         if (o.onlyFiles && !isFile) {
           continue;
         }
-        if (!count_name_matches_(name.c_str(), name.size(), o)) {
+        if (hasFilter && !count_name_matches_(name.c_str(), name.size(), o)) {
           continue;
         }
 

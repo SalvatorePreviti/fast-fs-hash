@@ -35,6 +35,13 @@ namespace digest_functions {
   static Napi::Value digestBufferTo(const Napi::CallbackInfo & info) {
     napi_env env = info.Env();
 
+    if (
+      !fsh_require_typedarray(env, info[0], "digestBufferTo: buf must be a TypedArray") ||
+      !fsh_require_typedarray(env, info[1], "digestBufferTo: out must be a TypedArray")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
+
     size_t buf_len = 0;
     void * buf_ptr = nullptr;
     napi_get_typedarray_info(env, info[0], nullptr, &buf_len, &buf_ptr, nullptr, nullptr);
@@ -61,6 +68,13 @@ namespace digest_functions {
   /** digestBufferRangeTo(buf, offset, length, out, outOffset?) → out */
   static Napi::Value digestBufferRangeTo(const Napi::CallbackInfo & info) {
     napi_env env = info.Env();
+
+    if (
+      !fsh_require_typedarray(env, info[0], "digestBufferRangeTo: buf must be a TypedArray") ||
+      !fsh_require_typedarray(env, info[3], "digestBufferRangeTo: out must be a TypedArray")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
 
     size_t buf_len = 0;
     void * buf_ptr = nullptr;
@@ -100,6 +114,13 @@ namespace digest_functions {
   static Napi::Value digestStringTo(const Napi::CallbackInfo & info) {
     napi_env env = info.Env();
 
+    if (
+      !fsh_require_string(env, info[0], "digestStringTo: str must be a string") ||
+      !fsh_require_typedarray(env, info[1], "digestStringTo: out must be a TypedArray")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
+
     size_t out_len = 0;
     void * out_ptr = nullptr;
     napi_get_typedarray_info(env, info[1], nullptr, &out_len, &out_ptr, nullptr, nullptr);
@@ -122,6 +143,13 @@ namespace digest_functions {
   /** digestFileTo(path, out, outOffset?, throwOnError?) → Promise<out> */
   static Napi::Value digestFileTo(const Napi::CallbackInfo & info) {
     auto env = info.Env();
+
+    if (
+      !fsh_require_string(env, info[0], "digestFileTo: path must be a string") ||
+      !fsh_require_typedarray(env, info[1], "digestFileTo: out must be a TypedArray")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
 
     auto out = info[1].As<Napi::Uint8Array>();
 
@@ -149,6 +177,14 @@ namespace digest_functions {
   /** encodedPathsDigestFilesParallelTo(pathsBuf, concurrency, output, outputOffset?, throwOnError?) → Promise */
   static Napi::Value encodedPathsDigestFilesParallelTo(const Napi::CallbackInfo & info) {
     auto env = info.Env();
+
+    if (
+      !fsh_require_typedarray(env, info[0], "encodedPathsDigestFilesParallelTo: pathsBuf must be a TypedArray") ||
+      !fsh_require_typedarray(env, info[2], "encodedPathsDigestFilesParallelTo: output must be a TypedArray")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
+
     auto paths = info[0].As<Napi::Uint8Array>();
     int concurrency = info[1].As<Napi::Number>().Int32Value();
     auto output = info[2].As<Napi::Uint8Array>();
@@ -181,6 +217,14 @@ namespace digest_functions {
   /** encodedPathsDigestFilesSequentialTo(pathsBuf, output, outputOffset?, throwOnError?) → Promise<output> */
   static Napi::Value encodedPathsDigestFilesSequentialTo(const Napi::CallbackInfo & info) {
     auto env = info.Env();
+
+    if (
+      !fsh_require_typedarray(env, info[0], "encodedPathsDigestFilesSequentialTo: pathsBuf must be a TypedArray") ||
+      !fsh_require_typedarray(env, info[1], "encodedPathsDigestFilesSequentialTo: output must be a TypedArray")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
+
     auto paths = info[0].As<Napi::Uint8Array>();
     auto output = info[1].As<Napi::Uint8Array>();
 

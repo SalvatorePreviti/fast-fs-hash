@@ -50,11 +50,16 @@ const DEFAULT_MAX_DEBOUNCE_MS = 300;
 const DEFAULT_POLL_INTERVAL_MS = 50;
 const DEFAULT_MAX_QUEUE = 4096;
 
-/** Shared no-change result (frozen so callers can't mutate the shared instance). */
-const EMPTY_BATCH: WatchBatch = Object.freeze({ events: [], paths: [], overflow: false });
+/** The arrays are frozen too, not just the wrapper: these instances are handed to
+ *  every consumer, so an in-place `push`/`sort` on one would corrupt all later ones. */
+const EMPTY_EVENTS: readonly WatchEvent[] = Object.freeze([]);
+const EMPTY_PATHS: readonly string[] = Object.freeze([]);
+
+/** Shared no-change result. */
+const EMPTY_BATCH: WatchBatch = Object.freeze({ events: EMPTY_EVENTS, paths: EMPTY_PATHS, overflow: false });
 
 /** Shared overflow-only signal (a drop whose recovery diff netted no surviving events). */
-const EMPTY_OVERFLOW_BATCH: WatchBatch = Object.freeze({ events: [], paths: [], overflow: true });
+const EMPTY_OVERFLOW_BATCH: WatchBatch = Object.freeze({ events: EMPTY_EVENTS, paths: EMPTY_PATHS, overflow: true });
 
 /** WatchEventType by native code (1=create, 2=update, 3=delete); index 0 (None) is never emitted. */
 const TYPE_BY_CODE: readonly WatchEventType[] = ["create", "create", "update", "delete"];

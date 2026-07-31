@@ -60,10 +60,6 @@ namespace fast_fs_hash {
     /** Re-read roots/members from the watcher after a dynamic set change. */
     virtual void onTargetsChanged() = 0;
 
-    /** Mirror the process-keepalive state onto any backend-owned uv handles.
-     *  No-op for backends whose delivery holds no uv handle (FSEvents, Win32). */
-    virtual void applyRef(bool /*keepAlive*/) {}
-
     /** Begin stopping delivery. Return true if fully stopped synchronously, or
      *  false if teardown completes asynchronously (the backend then calls
      *  Watcher::onBackendStopped() on the loop thread). */
@@ -145,16 +141,15 @@ namespace fast_fs_hash {
 
     bool start() { return this->backend_ ? this->backend_->start() : false; }
 
+    /** Keepalive rides on `deliverAsync_`: it is the one handle every backend owns
+     *  and it is active for the watcher's whole life, so `ref` behaves identically
+     *  on FSEvents/Win32 (which hold no uv handle of their own) as on the others. */
     void setRef(bool keepAlive) noexcept {
-      this->keepAlive_ = keepAlive;
-      auto deb = reinterpret_cast<uv_handle_t *>(&this->debounceTimer_);
+      auto h = reinterpret_cast<uv_handle_t *>(&this->deliverAsync_);
       if (keepAlive) {
-        uv_ref(deb);
+        uv_ref(h);
       } else {
-        uv_unref(deb);
-      }
-      if (this->backend_) {
-        this->backend_->applyRef(keepAlive);
+        uv_unref(h);
       }
     }
 
@@ -178,12 +173,12 @@ namespace fast_fs_hash {
         this->wantClose_ = true;  // backend stop drains async; onBackendStopped finishes it
       }
       // The watcher stays in AddonData::heldWatchers until its uv handles finish
-      // closing (self-erased in on_handle_closed_), so env teardown always sees it.
+      // closing (self-erased in onHandleClosed), so env teardown always sees it.
     }
 
     void forceCloseAtTeardown() {
       this->closing_ = true;
-      this->teardownClosing_ = true;  // on_handle_closed_ notifies AddonData when this one is gone
+      this->teardownClosing_ = true;  // onHandleClosed notifies AddonData when this one is gone
       uv_timer_stop(&this->debounceTimer_);
       if (this->backend_) {
         this->backend_->beginStop();  // best-effort; pool already down so no scan runs
@@ -196,7 +191,6 @@ namespace fast_fs_hash {
     napi_env env() const noexcept { return this->env_; }
     uv_loop_t * loop() const noexcept { return this->loop_; }
     AddonData * addon() const noexcept { return this->addon_; }
-    bool keepAlive() const noexcept { return this->keepAlive_; }
 
     WatchConfigSnapshot snapshotConfig() {
       std::lock_guard<std::mutex> lk(this->cfgMu_);
@@ -445,7 +439,6 @@ namespace fast_fs_hash {
     uint32_t debounceMs_ = WATCH_DEFAULT_DEBOUNCE_MS;
     uint32_t maxDebounceMs_ = WATCH_DEFAULT_MAX_DEBOUNCE_MS;
     bool leading_ = false;
-    bool keepAlive_ = false;
 
    public:
     uint32_t pollIntervalMs() const noexcept { return this->pollIntervalMs_; }

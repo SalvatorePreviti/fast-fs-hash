@@ -8,7 +8,7 @@
  * Both platform headers define:
  *   - FfshFile: RAII file handle with read/write/lock/truncate/seek
  *   - FfshFileHandle: opaque lock token (int32_t, -1 = invalid)
- *   - Static helpers: stat_into, is_locked, release_file_handle
+ *   - Static helpers: fstat_into / stat_into_at / is_locked / open_rd / close_fd
  *   - DirFd, PathResolver: per-thread path resolution context
  */
 

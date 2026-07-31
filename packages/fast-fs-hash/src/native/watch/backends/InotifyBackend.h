@@ -13,7 +13,7 @@
  *
  * Each event re-stats the affected path and classifies create/update/delete
  * against a `known_` file→FileMeta map, meta-gating no-op modifies (same as the
- * FSEvents backend). Queue overflow triggers a silent re-arm + full diff.
+ * FSEvents backend). IN_Q_OVERFLOW rebuilds watches, then emits the baseline diff to recover dropped events.
  *
  * Teardown is `uv_poll_stop` + fd close after the poll handle finishes closing
  * (the fd stays valid until then), so no callback can run after stop.
@@ -53,11 +53,7 @@ namespace fast_fs_hash {
       this->reArm_(nullptr);  // silent baseline
       uv_poll_init(this->w_->loop(), &this->poll_, this->fd_);
       this->poll_.data = this;
-      if (this->w_->keepAlive()) {
-        uv_ref(reinterpret_cast<uv_handle_t *>(&this->poll_));
-      } else {
-        uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));
-      }
+      uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
       uv_poll_start(&this->poll_, UV_READABLE, poll_cb_);
       this->polling_ = true;
       return true;
@@ -66,17 +62,6 @@ namespace fast_fs_hash {
     void onTargetsChanged() override {
       if (this->fd_ >= 0) {
         this->reArm_(nullptr);  // silently re-baseline to the new set (no spurious events)
-      }
-    }
-
-    void applyRef(bool keepAlive) override {
-      if (this->polling_) {
-        auto h = reinterpret_cast<uv_handle_t *>(&this->poll_);
-        if (keepAlive) {
-          uv_ref(h);
-        } else {
-          uv_unref(h);
-        }
       }
     }
 

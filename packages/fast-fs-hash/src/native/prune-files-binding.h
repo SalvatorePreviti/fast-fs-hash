@@ -2,8 +2,8 @@
  * prune-files-binding.h — napi bindings for pruneFiles{,Sync}.
  *
  *   pruneFiles(dir, globs[], exts[], group[], maxCount, olderThanMs,
- *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun)
- *     → Promise<{ scanned, deleted, deletedBytes, kept }>
+ *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun, skipHidden)
+ *     → Promise<{ scanned, deleted, deletedBytes, errors, kept }>
  *   pruneFilesSync(...same args...) → same object
  *
  * All filter/policy arguments are prepared by the JS wrapper (globs/exts as
@@ -20,7 +20,7 @@
 namespace fast_fs_hash {
 
   /** pruneFilesSync(dir, globs[], exts[], group[], maxCount, olderThanMs, maxTotalBytes, minFreeBytes, maxDeletes,
-   * minEntries, dryRun) */
+   * minEntries, dryRun, skipHidden) */
   static Napi::Value bindPruneFilesSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
@@ -41,14 +41,15 @@ namespace fast_fs_hash {
       count_read_max_(info[7]),
       count_read_max_(info[8]),
       count_read_max_(info[9]),
-      count_read_bool_(info, 10)
+      count_read_bool_(info, 10),
+      count_read_bool_(info, 11)
     };
     PruneResult result;
     prune_files_run(dirs, o, result);
     return prune_result_object(env, result);
   }
 
-  /** pruneFiles(...) → Promise<{ scanned, deleted, deletedBytes, kept }> */
+  /** pruneFiles(...) → Promise<{ scanned, deleted, deletedBytes, errors, kept }> */
   static Napi::Value bindPruneFiles(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
@@ -69,7 +70,8 @@ namespace fast_fs_hash {
       count_read_max_(info[7]),
       count_read_max_(info[8]),
       count_read_max_(info[9]),
-      count_read_bool_(info, 10)
+      count_read_bool_(info, 10),
+      count_read_bool_(info, 11)
     );
     worker->Queue();
     return deferred.Promise();

@@ -55,13 +55,23 @@
 // to the old __builtin_expect approach, with the benefit of also working
 // on MSVC where __builtin_expect is not available.
 
-/** Force no-inline + cold for rare paths — keeps icache tight. */
+/** Keep a large body out of its caller's frame without claiming it is rare. */
 #if defined(__GNUC__) || defined(__clang__)
-#  define FSH_NO_INLINE __attribute__((noinline, cold))
+#  define FSH_NO_INLINE __attribute__((noinline))
 #elif defined(_MSC_VER)
 #  define FSH_NO_INLINE __declspec(noinline)
 #else
 #  define FSH_NO_INLINE
+#endif
+
+/** Rare paths only: `cold` also means optimize-for-size and unlikely at every call
+ *  site, so applying it to hot code costs unrolling and vectorization. */
+#if defined(__GNUC__) || defined(__clang__)
+#  define FSH_COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#  define FSH_COLD __declspec(noinline)
+#else
+#  define FSH_COLD
 #endif
 
 /** Force inline — use for small hot-path helpers. */

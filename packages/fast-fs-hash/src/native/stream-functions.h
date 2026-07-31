@@ -14,8 +14,8 @@
  * wrapped in a Napi::External. JS holds the External, C++ extracts the raw
  * pointer with napi_get_value_external (much cheaper than napi_get_typedarray_info).
  *
- * A magic tag is stored before the XXH3_state_t to validate the pointer on
- * every call, preventing crashes from wrong/forged External values.
+ * A magic tag after the state validates the pointer on every call, so a wrong or
+ * forged External is rejected instead of crashing.
  */
 namespace stream_functions {
 
@@ -164,6 +164,10 @@ namespace stream_functions {
       return Napi::Value(env, nullptr);
     }
 
+    if (!fsh_require_typedarray(env, info[1], "streamAddBuffer: buf must be a TypedArray")) {
+      return Napi::Value(env, nullptr);
+    }
+
     void * buf_ptr = nullptr;
     size_t buf_len = 0;
     napi_get_typedarray_info(env, info[1], nullptr, &buf_len, &buf_ptr, nullptr, nullptr);
@@ -206,6 +210,10 @@ namespace stream_functions {
       return Napi::Value(env, nullptr);
     }
 
+    if (!fsh_require_string(env, info[1], "streamAddString: str must be a string")) {
+      return Napi::Value(env, nullptr);
+    }
+
     // Fast path: try small buffer only (covers vast majority of strings).
     char small_buf[STRING_SMALL_BUF];
     size_t written = 0;
@@ -234,6 +242,10 @@ namespace stream_functions {
 
     auto * state = getState(env, info[0]);
     if (!state) [[unlikely]] {
+      return Napi::Value(env, nullptr);
+    }
+
+    if (!fsh_require_typedarray(env, info[1], "streamDigestTo: out must be a TypedArray")) {
       return Napi::Value(env, nullptr);
     }
 
@@ -266,6 +278,11 @@ namespace stream_functions {
     }
     StreamBusyGuard busy_guard(state_ptr);
 
+    // Before the deferred: the guard's destructor clears `busy` on this early return.
+    if (!fsh_require_string(env, info[1], "streamAddFile: path must be a string")) {
+      return Napi::Value(env, nullptr);
+    }
+
     bool throw_on_error = true;
     if (info.Length() > 2) {
       napi_get_value_bool(env, info[2], &throw_on_error);
@@ -293,6 +310,10 @@ namespace stream_functions {
       return Napi::Value(env, nullptr);
     }
     StreamBusyGuard busy_guard(state_ptr);
+
+    if (!fsh_require_typedarray(env, info[1], "streamAddFilesParallel: pathsBuf must be a TypedArray")) {
+      return Napi::Value(env, nullptr);
+    }
 
     bool throw_on_error = true;
     if (info.Length() > 3) {
@@ -323,6 +344,10 @@ namespace stream_functions {
       return Napi::Value(env, nullptr);
     }
     StreamBusyGuard busy_guard(state_ptr);
+
+    if (!fsh_require_typedarray(env, info[1], "streamAddFilesSequential: pathsBuf must be a TypedArray")) {
+      return Napi::Value(env, nullptr);
+    }
 
     auto paths = info[1].As<Napi::Uint8Array>();
 

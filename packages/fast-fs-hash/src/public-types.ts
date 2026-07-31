@@ -89,6 +89,13 @@ export interface PruneFilesOptions {
   minEntries?: number;
   /** Report what would be deleted (`scanned`/`deleted`/`deletedBytes`) without deleting anything. */
   dryRun?: boolean;
+  /**
+   * Exclude dot-prefixed names from the candidate set. Default `true` — unlike
+   * {@link CountFilesOptions.skipHidden}, which defaults to `false`: this API
+   * deletes, and eating a stray `.gitkeep`/`.npmrc` is unrecoverable. Set `false`
+   * to prune hidden files too.
+   */
+  skipHidden?: boolean;
 }
 
 /**

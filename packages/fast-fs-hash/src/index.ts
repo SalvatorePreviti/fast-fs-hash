@@ -183,8 +183,8 @@ export const digestFilesSequentialTo: <TOut extends Uint8Array>(
 /**
  * Read multiple files in parallel and return the aggregate 128-bit digest.
  * @param paths Array of file paths.
- * @param concurrency Max parallel reads. Default 8.
- * @param throwOnError If false, skips unreadable files. Default true.
+ * @param concurrency Max parallel reads. `0` = auto from CPU count, capped at 10.
+ * @param throwOnError If false, unreadable files contribute a zero digest. Default true.
  */
 export const digestFilesParallel: (
   paths: readonly string[],
@@ -197,8 +197,8 @@ export const digestFilesParallel: (
  * @param paths Array of file paths.
  * @param out Destination buffer.
  * @param outOffset Byte offset into `out`. Default 0.
- * @param concurrency Max parallel reads. Default 8.
- * @param throwOnError If false, skips unreadable files. Default true.
+ * @param concurrency Max parallel reads. `0` = auto from CPU count, capped at 10.
+ * @param throwOnError If false, unreadable files contribute a zero digest. Default true.
  */
 export const digestFilesParallelTo: <TOut extends Uint8Array>(
   paths: readonly string[],
@@ -523,8 +523,10 @@ function pruneBytes(v: number | bigint | undefined): number | undefined {
  * The common "nothing to prune yet" call is made cheap: below `minEntries`
  * (default `maxCount + 1` in the count-only case) it bails before any `stat`/
  * delete — an O(1) directory-size read on macOS. Only regular files are ever
- * deleted; directories and symlinks are never touched and subdirectories are
- * never entered. Tolerant: unreadable dirs and in-use files are left in place.
+ * deleted; directories, symlinks and (by default) dot-prefixed names are never
+ * touched, and subdirectories are never entered. Tolerant: unreadable dirs and
+ * in-use files are left in place. When `maxDeletes` caps a call, the stalest
+ * units go first, so repeated calls drain the backlog oldest-to-newest.
  *
  * @param dir Directory to prune — or an array of directories, pruned together as
  *   one unit set (a shared budget). Resolved to absolute paths.
@@ -542,7 +544,8 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
     pruneBytes(options?.minFreeBytes),
     options?.maxDeletes,
     options?.minEntries,
-    !!options?.dryRun
+    !!options?.dryRun,
+    options?.skipHidden !== false
   );
 }
 
@@ -564,7 +567,8 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
     pruneBytes(options?.minFreeBytes),
     options?.maxDeletes,
     options?.minEntries,
-    !!options?.dryRun
+    !!options?.dryRun,
+    options?.skipHidden !== false
   );
 }
 
@@ -582,7 +586,7 @@ export async function digestFileToHex(path: string, throwOnError?: boolean): Pro
  * Hash multiple files in parallel and return an array of 32-character hex strings.
  * Each string is the individual xxHash3-128 digest of the corresponding file.
  * @param paths Array of file paths.
- * @param concurrency Max parallel file reads. Default 8.
+ * @param concurrency Max parallel file reads (JS-level batching, 1..64). Default 8.
  * @param throwOnError If false, returns all-zero hex for unreadable files. Default true.
  */
 export async function digestFilesToHexArray(

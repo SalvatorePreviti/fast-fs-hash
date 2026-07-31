@@ -65,6 +65,8 @@ const DIR_STATS_BENCHMARKS_START = "<!-- DIR_STATS_BENCHMARKS:START -->";
 const DIR_STATS_BENCHMARKS_END = "<!-- DIR_STATS_BENCHMARKS:END -->";
 const PRUNE_FILES_BENCHMARKS_START = "<!-- PRUNE_FILES_BENCHMARKS:START -->";
 const PRUNE_FILES_BENCHMARKS_END = "<!-- PRUNE_FILES_BENCHMARKS:END -->";
+const WATCH_SNAPSHOT_BENCHMARKS_START = "<!-- WATCH_SNAPSHOT_BENCHMARKS:START -->";
+const WATCH_SNAPSHOT_BENCHMARKS_END = "<!-- WATCH_SNAPSHOT_BENCHMARKS:END -->";
 
 //  - Benchmark data size
 
@@ -153,6 +155,7 @@ const README_BENCH_FILES = [
   "test/bench/count-files.bench.ts",
   "test/bench/dir-stats.bench.ts",
   "test/bench/prune-files.bench.ts",
+  "test/bench/watch-snapshot.bench.ts",
 ];
 
 function runBenchmarks() {
@@ -775,7 +778,43 @@ function buildPruneFilesTables(benchData) {
   return lines.length > 0 ? lines : ["_No benchmark data available._"];
 }
 
+function buildWatchSnapshotTables(benchData) {
+  const lines = [];
+  for (const file of benchData.files ?? []) {
+    for (const group of file.groups ?? []) {
+      if (!group.fullName?.includes("watch snapshots")) {
+        continue;
+      }
+      const benches = (group.benchmarks ?? []).filter((b) => b.mean != null);
+      if (benches.length === 0) {
+        continue;
+      }
+      benches.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+
+      const label = groupNameSegment(group.fullName);
+      if (label === "watch snapshots") {
+        continue; // top-level group holds the sub-describes
+      }
+
+      const baseline = benches[benches.length - 1];
+      const rows = benches.map((b) => {
+        const speedup = baseline.mean / b.mean;
+        const relative = b === baseline ? "baseline" : `**${fmt(speedup, 1)}× faster**`;
+        const hzStr = b.hz != null ? `${fmt(b.hz, 0)} op/s` : "—";
+        return [b.name, fmtTime(b.mean), hzStr, relative];
+      });
+
+      if (lines.length > 0) {
+        lines.push("");
+      }
+      lines.push(`**${label}:**`, "", markdownTable(["Scenario", "Mean", "Hz", "Relative"], rows));
+    }
+  }
+  return lines.length > 0 ? lines : ["_No benchmark data available._"];
+}
+
 const pruneFilesSections = buildPruneFilesTables(benchData);
+const watchSnapshotSections = buildWatchSnapshotTables(benchData);
 
 //  - Write README
 
@@ -816,6 +855,12 @@ readme = updateReadmeSection(
   PRUNE_FILES_BENCHMARKS_START,
   PRUNE_FILES_BENCHMARKS_END,
   pruneFilesSections.join("\n")
+);
+readme = updateReadmeSection(
+  readme,
+  WATCH_SNAPSHOT_BENCHMARKS_START,
+  WATCH_SNAPSHOT_BENCHMARKS_END,
+  watchSnapshotSections.join("\n")
 );
 readme = formatMarkdown(readme, README);
 

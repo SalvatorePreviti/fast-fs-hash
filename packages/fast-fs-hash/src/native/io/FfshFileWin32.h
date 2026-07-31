@@ -375,7 +375,7 @@ namespace fast_fs_hash {
      * @param cancel     Optional LockCancel — fire() signals cancellation via CancelIoEx.
      * @return true if the file is (now) unlocked, false on timeout/cancel/error.
      */
-    static FSH_NO_INLINE bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_COLD bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
         return true;
       }
@@ -754,7 +754,7 @@ namespace fast_fs_hash {
       );
     }
 
-    static FSH_NO_INLINE bool mkdirW_(const wchar_t * wpath, int wlen) noexcept {
+    static FSH_COLD bool mkdirW_(const wchar_t * wpath, int wlen) noexcept {
       wchar_t buf[FSH_MAX_PATH];
       if (wlen >= static_cast<int>(FSH_MAX_PATH)) [[unlikely]] {
         return false;
@@ -813,7 +813,7 @@ namespace fast_fs_hash {
      * @param cancel    Optional cancellation token.
      * @return true if lock was acquired.
      */
-    static FSH_NO_INLINE bool acquire_lock_(
+    static FSH_COLD bool acquire_lock_(
       HANDLE hFile, DWORD lockFlags, int timeoutMs, LockCancel * cancel = nullptr
     ) noexcept {
       if (cancel && cancel->is_fired()) [[unlikely]] {

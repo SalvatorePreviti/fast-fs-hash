@@ -16,6 +16,7 @@
  * no coupling to the cache's CacheEntry layout.
  */
 
+#include "../../io/bulk-dir-scan.h"
 #include "../WatchGlob.h"
 #include "../WatchTypes.h"
 #include "../Watcher.h"
@@ -118,10 +119,63 @@ namespace fast_fs_hash {
       }
     }
 
+#  if defined(__APPLE__)
+    // Staging buffer for one directory's bulk records: appended once, iterated
+    // once, never looked up — so a vector, not a map. Cleared (not destroyed)
+    // between directories, which keeps its capacity and makes steady-state
+    // staging allocation-free.
+    std::vector<std::pair<std::string, FileMeta>> staged;  // childRel + meta
+#  endif
+
     while (!stack.empty()) {
       const std::string rel = std::move(stack.back());
       stack.pop_back();
       const std::string dirAbs = rel.empty() ? root : root + "/" + rel;
+
+#  if defined(__APPLE__)
+      // Bulk enumeration carries mtime/size/ino, replacing one lstat per entry.
+      // Only when !follow: the cycle guard needs st_dev, which the bulk record
+      // does not carry, and following a link needs the target's stat anyway.
+      // Entries stage locally so an unsupported volume can fall back cleanly
+      // without having already emitted half the directory through `cb`.
+      if (!follow) {
+        staged.clear();
+        const bool ok = fsh_bulk_scan_dir(dirAbs.c_str(), [&](const BulkDirEntry & be) {
+          if (be.kind != 1 && be.kind != 2) {
+            return;  // symlinks and specials are skipped, as lstat + S_ISREG does
+          }
+          std::string childRel =
+            rel.empty() ? std::string(be.name, be.nameLen) : rel + "/" + std::string(be.name, be.nameLen);
+          FileMeta m;
+          m.mtime_ns = be.mtimeNs;
+          m.size = be.kind == 2 ? be.size : 0;
+          m.ino = be.ino;
+          m.isDir = be.kind == 1;
+          staged.emplace_back(std::move(childRel), m);
+        });
+        if (ok) {
+          for (auto & entry : staged) {
+            const std::string & childRel = entry.first;
+            const std::string childAbs = root + "/" + childRel;
+            if (!ign.empty()) {
+              std::string scratch;
+              if (ign.matches(childAbs.c_str(), childAbs.size(), poll_glob_rel_(relBase, childRel, scratch))) {
+                continue;
+              }
+            }
+            if (entry.second.isDir) {
+              if (dirs) {
+                cb(childAbs, childRel, entry.second);
+              }
+              stack.push_back(childRel);
+            } else {
+              cb(childAbs, childRel, entry.second);
+            }
+          }
+          continue;
+        }
+      }
+#  endif
 
       DIR * d = ::opendir(dirAbs.c_str());
       if (!d) {
@@ -303,11 +357,13 @@ namespace fast_fs_hash {
           }
         }
 
-        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        // Symlinks/junctions, files as well as dirs: the POSIX branch skips these
+        // via lstat's S_ISREG test, so skipping only reparse *directories* here made
+        // followSymlinks:false watch symlinked files on Windows and nowhere else.
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && !follow) {
+          continue;
+        }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-          if (isReparse && !follow) {
-            continue;
-          }
           if (dirs) {
             FileMeta dm;
             dm.mtime_ns = poll_filetime_ns_(fd.ftLastWriteTime);
@@ -502,9 +558,6 @@ namespace fast_fs_hash {
       this->rebaselineAll_.store(true, std::memory_order_relaxed);
       this->scan_();  // synchronous baseline (no events)
       this->scanEvents_.clear();
-      if (this->w_->keepAlive()) {
-        uv_ref(reinterpret_cast<uv_handle_t *>(&this->pollTimer_));
-      }
       const uint32_t iv = this->w_->pollIntervalMs();
       uv_timer_start(&this->pollTimer_, poll_timer_cb_, iv, iv);
       return true;
@@ -513,15 +566,6 @@ namespace fast_fs_hash {
     void onTargetsChanged() override {
       // Tree mode re-baselines the next scan; files mode diffs by member set.
       this->rebaselineAll_.store(true, std::memory_order_relaxed);
-    }
-
-    void applyRef(bool keepAlive) override {
-      auto h = reinterpret_cast<uv_handle_t *>(&this->pollTimer_);
-      if (keepAlive) {
-        uv_ref(h);
-      } else {
-        uv_unref(h);
-      }
     }
 
     bool beginStop() override {

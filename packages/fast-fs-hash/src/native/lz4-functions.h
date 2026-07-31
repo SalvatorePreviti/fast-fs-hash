@@ -21,6 +21,10 @@ namespace lz4_functions {
   static FSH_FORCE_INLINE bool resolveRange(
     napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, int lenArg, const uint8_t *& ptr, size_t & len
   ) {
+    if (!fsh_require_typedarray(env, info[argIdx], "lz4: input must be a TypedArray")) {
+      return false;
+    }
+
     size_t bufLen = 0;
     void * bufPtr = nullptr;
     napi_get_typedarray_info(env, info[argIdx], nullptr, &bufLen, &bufPtr, nullptr, nullptr);
@@ -62,6 +66,10 @@ namespace lz4_functions {
   static FSH_FORCE_INLINE bool resolveOutput(
     napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, uint8_t *& ptr, size_t & available
   ) {
+    if (!fsh_require_typedarray(env, info[argIdx], "lz4: output must be a TypedArray")) {
+      return false;
+    }
+
     size_t bufLen = 0;
     void * bufPtr = nullptr;
     napi_get_typedarray_info(env, info[argIdx], nullptr, &bufLen, &bufPtr, nullptr, nullptr);
@@ -456,6 +464,9 @@ namespace lz4_functions {
   /** lz4CompressFile(path) → Promise<{ data: Buffer, uncompressedSize: number }> */
   static Napi::Value lz4CompressFile(const Napi::CallbackInfo & info) {
     auto env = info.Env();
+    if (!fsh_require_string(env, info[0], "lz4CompressFile: path must be a string")) {
+      return Napi::Value(env, nullptr);
+    }
     auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new fast_fs_hash::Lz4CompressFileWorker(env, deferred, info[0].As<Napi::String>().Utf8Value());
     worker->Queue();
@@ -465,6 +476,12 @@ namespace lz4_functions {
   /** lz4DecompressAndWrite(compressedData, uncompressedSize, path) → Promise<true> */
   static Napi::Value lz4DecompressAndWrite(const Napi::CallbackInfo & info) {
     auto env = info.Env();
+    if (
+      !fsh_require_typedarray(env, info[0], "lz4DecompressAndWrite: compressedData must be a TypedArray") ||
+      !fsh_require_string(env, info[2], "lz4DecompressAndWrite: path must be a string")
+    ) {
+      return Napi::Value(env, nullptr);
+    }
     auto input = info[0].As<Napi::Uint8Array>();
 
     uint32_t uncompSize = 0;

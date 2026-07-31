@@ -52,6 +52,34 @@ describe("session.resolve()", () => {
     expect(entry?.path).toContain("a.txt");
   });
 
+  it("decodes entries past an uncompressed payload section", async () => {
+    // Indexing entries from HEADER_SIZE read the payload bytes instead, yielding
+    // garbage sizes and a "content hash" made of payload filler.
+    const files = [fx("a.txt"), fx("b.txt")];
+    const path0 = cp("payload-offset");
+    const payload = Buffer.alloc(64, 7);
+
+    {
+      const cache = new FileHashCache({ cachePath: path0, files, rootPath: FIXTURE_DIR });
+      using s = await cache.open();
+      await s.write({ uncompressedPayloads: [payload] });
+    }
+
+    const cache = new FileHashCache({ cachePath: path0, files, rootPath: FIXTURE_DIR });
+    using session = await cache.open();
+    expect(session.uncompressedPayloads[0]).toEqual(payload);
+
+    const entries = await session.resolve();
+    expect(entries.length).toBe(2);
+    for (const e of entries) {
+      expect(e.size).toBe(4); // "aaa\n" / "bbb\n"
+      expect(e.contentHashHex).toMatch(/^[0-9a-f]{32}$/);
+      expect(e.contentHashHex).not.toBe("07".repeat(16)); // the payload filler
+    }
+    // The two files differ, so their hashes must too.
+    expect(entries.get(0)?.contentHashHex).not.toBe(entries.get(1)?.contentHashHex);
+  });
+
   it("entries are iterable", async () => {
     const files = [fx("a.txt"), fx("b.txt")];
     const cache = new FileHashCache({ cachePath: cp(), files, rootPath: FIXTURE_DIR });

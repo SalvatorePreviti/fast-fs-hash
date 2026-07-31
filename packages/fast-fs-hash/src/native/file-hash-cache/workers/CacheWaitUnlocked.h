@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_CACHE_WAIT_UNLOCKED_H
 #define _FAST_FS_HASH_CACHE_WAIT_UNLOCKED_H
 
+#include <string>
+
 #include "AddonWorker.h"
 
 namespace fast_fs_hash {
@@ -43,7 +45,7 @@ namespace fast_fs_hash {
         this->signal();
         return;
       }
-      this->result_ = FfshFile::wait_unlocked(this->cachePath_, this->timeoutMs_, &this->cancel_);
+      this->result_ = FfshFile::wait_unlocked(this->cachePath_.c_str(), this->timeoutMs_, &this->cancel_);
       this->signal();
     }
 
@@ -53,7 +55,7 @@ namespace fast_fs_hash {
     // - Pool-thread fields
     int timeoutMs_;
     bool result_ = false;
-    const char * cachePath_;  // Points into stateBuf (pinned by cancelRef_)
+    const std::string cachePath_;  // owned: the path no longer lives in stateBuf
     FfshFile::LockCancel cancel_;
 
     // - JS-thread-only fields

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { decodeFilePaths, encodeFilePaths } from "../../packages/fast-fs-hash/src/functions";
+import { encodeFilePaths } from "../../packages/fast-fs-hash/src/functions";
+import { decodeOracle } from "./_decode-oracle";
 
 describe("encodeFilePaths", () => {
   it("returns empty buffer for empty array", () => {
@@ -53,13 +54,13 @@ describe("encodeFilePaths", () => {
 
   it("encodes UTF-8 paths correctly", () => {
     const buf = encodeFilePaths(["日本語.txt", "café.txt"]);
-    const decoded = decodeFilePaths(buf);
+    const decoded = decodeOracle(buf);
     expect(decoded).toEqual(["日本語.txt", "café.txt"]);
   });
 
   it("handles emoji paths", () => {
     const buf = encodeFilePaths(["🚀/launch.txt"]);
-    const decoded = decodeFilePaths(buf);
+    const decoded = decodeOracle(buf);
     expect(decoded).toEqual(["🚀/launch.txt"]);
   });
 
@@ -83,7 +84,7 @@ describe("encodeFilePaths", () => {
 
   it("accepts a Set of paths", () => {
     const buf = encodeFilePaths(new Set(["/a.txt", "/b.txt"]));
-    const decoded = decodeFilePaths(buf);
+    const decoded = decodeOracle(buf);
     expect(decoded).toEqual(["/a.txt", "/b.txt"]);
   });
 
@@ -98,7 +99,7 @@ describe("encodeFilePaths", () => {
       yield "/y.txt";
     }
     const buf = encodeFilePaths(paths());
-    const decoded = decodeFilePaths(buf);
+    const decoded = decodeOracle(buf);
     expect(decoded).toEqual(["/x.txt", "/y.txt"]);
   });
 

@@ -385,7 +385,7 @@ namespace fast_fs_hash {
     }
 
     /** Spawn threads up to `needed` (capped by max_threads_). Holds mu_. */
-    FSH_NO_INLINE void grow_(int needed) noexcept {
+    FSH_COLD void grow_(int needed) noexcept {
       if (this->state_.load(std::memory_order_acquire) == STATE_SHUTDOWN) {
         return;
       }

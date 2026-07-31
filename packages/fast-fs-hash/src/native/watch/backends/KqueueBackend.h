@@ -59,11 +59,7 @@ namespace fast_fs_hash {
       this->arm_(nullptr);  // silent baseline
       uv_poll_init(this->w_->loop(), &this->poll_, this->kq_);
       this->poll_.data = this;
-      if (this->w_->keepAlive()) {
-        uv_ref(reinterpret_cast<uv_handle_t *>(&this->poll_));
-      } else {
-        uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));
-      }
+      uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
       uv_poll_start(&this->poll_, UV_READABLE, poll_cb_);
       this->polling_ = true;
       return true;
@@ -72,17 +68,6 @@ namespace fast_fs_hash {
     void onTargetsChanged() override {
       if (this->kq_ >= 0) {
         this->arm_(nullptr);  // rebuild watches, silent re-baseline
-      }
-    }
-
-    void applyRef(bool keepAlive) override {
-      if (this->polling_) {
-        auto h = reinterpret_cast<uv_handle_t *>(&this->poll_);
-        if (keepAlive) {
-          uv_ref(h);
-        } else {
-          uv_unref(h);
-        }
       }
     }
 

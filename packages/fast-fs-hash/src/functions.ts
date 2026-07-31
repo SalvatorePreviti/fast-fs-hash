@@ -7,10 +7,16 @@
 
 export const { alloc: bufferAlloc, from: bufferFrom, allocUnsafe: bufferAllocUnsafe, isBuffer } = Buffer;
 
-/** Clamp concurrency to [1..8], defaulting 0 to 8, and cap at fileCount. */
+/** Native cap for parallel file hashing — mirrors MAX_HASH_THREADS in HashFilesWorker.h. */
+export const MAX_HASH_CONCURRENCY = 10;
+
+/** Clamp concurrency to [1..MAX_HASH_CONCURRENCY] and cap at fileCount. `0` passes 0
+ *  through so the native pool sizes from hardware_concurrency instead of guessing here. */
 export function effectiveConcurrency(fileCount: number, concurrency: number): number {
-  const c = concurrency > 0 && concurrency <= 8 ? concurrency : 8;
-  return Math.min(c, fileCount);
+  if (!(concurrency > 0)) {
+    return 0;
+  }
+  return Math.min(concurrency > MAX_HASH_CONCURRENCY ? MAX_HASH_CONCURRENCY : concurrency, fileCount);
 }
 
 /**
@@ -46,42 +52,6 @@ export function encodeFilePaths(paths: Iterable<string>): Buffer {
   return out.subarray(0, offset);
 }
 
-/** Iterate file paths from a null-terminated buffer without allocating an array. */
-export function* iterateFilePaths(buf: Uint8Array): Generator<string, void, undefined> {
-  const len = buf.length;
-  if (len === 0) {
-    return;
-  }
-  const view = bufferFrom(buf.buffer, buf.byteOffset, len);
-  for (let segStart = 0; segStart < len; ) {
-    const end = view.indexOf(0, segStart);
-    if (end === -1) {
-      break;
-    }
-    yield end > segStart ? view.toString("utf-8", segStart, end) : "";
-    segStart = end + 1;
-  }
-}
-
-/** Decode a null-terminated path buffer into an array of strings. */
-export function decodeFilePaths(buf: Uint8Array): string[] {
-  const len = buf.length;
-  if (len === 0) {
-    return [];
-  }
-  const view = isBuffer(buf) ? buf : bufferFrom(buf.buffer, buf.byteOffset, len);
-  const paths: string[] = [];
-  for (let segStart = 0; segStart < len; ) {
-    const end = view.indexOf(0, segStart);
-    if (end === -1) {
-      break;
-    }
-    paths.push(end > segStart ? view.toString("utf-8", segStart, end) : "");
-    segStart = end + 1;
-  }
-  return paths;
-}
-
 /** Nibble (0-15) -> ASCII char code for '0'-'9' / 'a'-'f'. Inlined by TurboFan. */
 const _nib = (n: number): number => n + (n < 10 ? 48 : 87);
 
@@ -94,11 +64,13 @@ const _fromCharCode = String.fromCharCode;
  * @param hashes Buffer of concatenated 16-byte hashes.
  */
 export function hashesToHexArray(hashes: Uint8Array): string[] {
-  if (!hashes) {
+  if (!ArrayBuffer.isView(hashes)) {
     return [];
   }
   const len = hashes.length;
-  if ((len & 15) !== 0) {
+  // `len >= 0` rather than `!== undefined`: a DataView is a view but has no
+  // `length`, and NaN comparisons must fail closed here — see hashToHex.
+  if (!(len >= 0) || (len & 15) !== 0) {
     return [];
   }
   const count = len >>> 4;
@@ -165,7 +137,10 @@ export function hashesToHexArray(hashes: Uint8Array): string[] {
  * @param offset Byte offset into `hash`. Default 0.
  */
 export function hashToHex(hash: Uint8Array, offset = 0): string {
-  if (!hash || offset < 0 || offset + 16 > hash.length) {
+  // Fails closed on every non-buffer: the old `offset + 16 > hash.length` was
+  // false for a NaN length, so garbage returned 32 zeros — a well-formed digest,
+  // indistinguishable from the real all-zero hash `throwOnError: false` yields.
+  if (!ArrayBuffer.isView(hash) || (offset | 0) !== offset || offset < 0 || !(offset + 16 <= hash.length)) {
     return "";
   }
   const b0 = hash[offset];

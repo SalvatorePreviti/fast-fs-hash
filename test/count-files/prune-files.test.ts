@@ -6,7 +6,7 @@
  * so each case uses its own fixture directory (deletion is destructive).
  */
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vitest";
@@ -124,6 +124,24 @@ describe("pruneFiles", () => {
     expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 13n, errors: 0, kept: 2 });
   });
 
+  it("keys groups by directory, so equal basenames in different roots stay separate units", async () => {
+    // Same stem in both roots: keying on the basename alone merged them into one
+    // unit, whose age was the newer root's — so the stale root was never pruned.
+    const older = freshDir();
+    const newer = freshDir();
+    for (const [dir, t] of [
+      [older, 1_000_000],
+      [newer, 1_000_100],
+    ] as const) {
+      file(dir, "bundle.mjs", 10, t);
+      file(dir, "bundle.mjs.map", 3, t);
+    }
+    const r = await pruneFiles([older, newer], { group: [".mjs", ".mjs.map"], maxCount: 1 });
+    expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 13n, errors: 0, kept: 2 });
+    expect(readdirSync(older)).toEqual([]); // the stale unit went whole
+    expect(readdirSync(newer).sort()).toEqual(["bundle.mjs", "bundle.mjs.map"]);
+  });
+
   it("dryRun reports what would be deleted but removes nothing", async () => {
     const dir = freshDir();
     for (let i = 0; i < 5; i++) {
@@ -167,6 +185,39 @@ describe("pruneFiles", () => {
     );
     // 5 would be evicted, but only 2 deleted this call; the other 3 counted as kept.
     expect(r).toEqual({ scanned: 6, deleted: 2, deletedBytes: 20n, errors: 0, kept: 4 });
+  });
+
+  it("spends the maxDeletes budget on the stalest units first", async () => {
+    const dir = freshDir();
+    for (let i = 0; i < 6; i++) {
+      file(dir, `f${i}.log`, 10, 1_000_000 + i); // f0 oldest … f5 newest
+    }
+    const r = await pruneFiles(dir, { maxCount: 1, maxDeletes: 2 });
+    expect(r).toEqual({ scanned: 6, deleted: 2, deletedBytes: 20n, errors: 0, kept: 4 });
+    // Deleting newest-first would retain the stalest files — backwards for every policy.
+    expect(readdirSync(dir).sort()).toEqual(["f2.log", "f3.log", "f4.log", "f5.log"]);
+  });
+
+  it("never treats hidden files as candidates unless skipHidden is false", async () => {
+    const build = (dir: string): void => {
+      file(dir, ".gitignore", 5, 1_000_000); // oldest → first evicted if a candidate
+      file(dir, ".npmrc", 5, 1_000_001);
+      for (let i = 0; i < 3; i++) {
+        file(dir, `x${i}.log`, 10, 1_000_010 + i);
+      }
+    };
+
+    const kept = freshDir();
+    build(kept);
+    const r = await pruneFiles(kept, { maxCount: 2 });
+    expect(r).toEqual({ scanned: 3, deleted: 1, deletedBytes: 10n, errors: 0, kept: 2 });
+    expect(readdirSync(kept).sort()).toEqual([".gitignore", ".npmrc", "x1.log", "x2.log"]);
+
+    const opted = freshDir();
+    build(opted);
+    const r2 = await pruneFiles(opted, { maxCount: 2, skipHidden: false });
+    expect(r2).toEqual({ scanned: 5, deleted: 3, deletedBytes: 20n, errors: 0, kept: 2 });
+    expect(readdirSync(opted).sort()).toEqual(["x1.log", "x2.log"]);
   });
 
   it("skips entirely below minEntries (returns all-zeros)", async () => {
@@ -250,6 +301,63 @@ describe("pruneFiles", () => {
     } finally {
       chmodSync(dir, 0o755); // restore so afterEach can clean up
     }
+  });
+
+  // On macOS mtime/size come from getattrlistbulk (nanoseconds) instead of a
+  // per-file lstat. Eviction order is decided on mtime, so these pin that the
+  // ns→ms conversion still orders sub-second-apart files correctly and that
+  // exactly the intended survivors remain — the counts alone would not catch a
+  // reversed or collapsed ordering.
+  describe("eviction identity (bulk-scan parity)", () => {
+    /** Prune for real and return the surviving basenames, sorted. */
+    function survivors(build: (dir: string) => void, options: Parameters<typeof pruneFilesSync>[1]): string[] {
+      const dir = freshDir();
+      build(dir);
+      pruneFilesSync(dir, options);
+      return readdirSync(dir).sort();
+    }
+
+    it("keeps exactly the newest files when mtimes differ by milliseconds", () => {
+      const kept = survivors(
+        (dir) => {
+          for (let i = 0; i < 8; i++) {
+            const p = join(dir, `f${i}.log`);
+            writeFileSync(p, "x");
+            // 5 ms apart: below one second, so a truncating conversion would tie.
+            const t = 1_700_000_000 + i * 0.005;
+            utimesSync(p, t, t);
+          }
+        },
+        { maxCount: 3 }
+      );
+      expect(kept).toEqual(["f5.log", "f6.log", "f7.log"]);
+    });
+
+    it("sheds the stalest first when maxDeletes caps the call", () => {
+      const kept = survivors(
+        (dir) => {
+          for (let i = 0; i < 8; i++) {
+            file(dir, `f${i}.log`, 10, 1_000_000 + i);
+          }
+        },
+        { maxCount: 1, maxDeletes: 3 }
+      );
+      expect(kept).toEqual(["f3.log", "f4.log", "f5.log", "f6.log", "f7.log"]);
+    });
+
+    it("never deletes a symlink, even when it is the oldest entry", () => {
+      const kept = survivors(
+        (dir) => {
+          file(dir, "target.log", 10, 1_000_500);
+          symlinkSync(join(dir, "target.log"), join(dir, "old-link.log"));
+          for (let i = 0; i < 3; i++) {
+            file(dir, `f${i}.log`, 10, 1_001_000 + i);
+          }
+        },
+        { maxCount: 1 }
+      );
+      expect(kept).toEqual(["f2.log", "old-link.log"]);
+    });
   });
 
   it("is tolerant of a missing directory (all-zeros, no throw)", async () => {

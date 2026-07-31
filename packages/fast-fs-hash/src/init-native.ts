@@ -86,12 +86,13 @@ export interface BindingExportNative {
   streamClone(dst: object, src: object): void;
   cacheOpen(
     stateBuf: Uint8Array,
+    cachePath: Uint8Array,
     encodedPaths: Uint8Array,
     rootPath: Uint8Array,
     dirtyPaths?: Uint8Array | null,
     dirtyCount?: number
   ): Promise<Buffer>;
-  cacheOpenLockOnly(stateBuf: Uint8Array): Promise<void>;
+  cacheOpenLockOnly(stateBuf: Uint8Array, cachePath: Uint8Array): Promise<void>;
   cacheWrite(
     stateBuf: Uint8Array,
     dataBuf: Uint8Array,
@@ -102,6 +103,7 @@ export interface BindingExportNative {
   ): Promise<number>;
   cacheWriteNew(
     stateBuf: Uint8Array,
+    cachePath: Uint8Array,
     encodedPaths: Uint8Array,
     rootPath: Uint8Array,
     compressedPayloads: readonly Uint8Array[] | null | undefined,
@@ -110,10 +112,10 @@ export interface BindingExportNative {
   ): Promise<number>;
   cacheClose(stateBuf: Uint8Array): boolean;
   cacheIsLocked(cachePath: string): boolean;
-  cacheWaitUnlocked(stateBuf: Uint8Array, lockTimeoutMs?: number): Promise<boolean>;
+  cacheWaitUnlocked(stateBuf: Uint8Array, cachePath: Uint8Array, lockTimeoutMs?: number): Promise<boolean>;
   cacheFireCancel(stateBuf: Uint8Array): void;
-  cacheStatHash(stateBuf: Uint8Array): boolean;
-  cacheFileStatGet(stateBuf: Uint8Array): void;
+  cacheStatHash(stateBuf: Uint8Array, cachePath: Uint8Array): boolean;
+  cacheFileStatGet(stateBuf: Uint8Array, cachePath: Uint8Array): void;
   filesEqual(pathA: string, pathB: string): Promise<boolean>;
   findProjectRoot(startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;
   findProjectRootSync(startPath: string, homePath?: string, stopPath?: string): ProjectRoot;
@@ -166,7 +168,8 @@ export interface BindingExportNative {
     minFreeBytes: number | undefined,
     maxDeletes: number | undefined,
     minEntries: number | undefined,
-    dryRun: boolean
+    dryRun: boolean,
+    skipHidden: boolean
   ): Promise<PruneResult>;
   pruneFilesSync(
     dir: string | readonly string[],
@@ -179,7 +182,8 @@ export interface BindingExportNative {
     minFreeBytes: number | undefined,
     maxDeletes: number | undefined,
     minEntries: number | undefined,
-    dryRun: boolean
+    dryRun: boolean,
+    skipHidden: boolean
   ): PruneResult;
   watchStart(
     config: WatchNativeConfig,

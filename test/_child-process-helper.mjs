@@ -12,9 +12,12 @@
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
+ *   watch-ref: starts a watcher and reports ready, then lets the event loop decide.
+ *              Whether this process exits on its own is the assertion — keepalive
+ *              is only observable in a process the test runner does not hold open.
  */
 
-import { digestFile, FileHashCache, threadPoolTrim } from "fast-fs-hash";
+import { digestFile, FileHashCache, threadPoolTrim, watch } from "fast-fs-hash";
 
 const args = JSON.parse(process.argv[2]);
 
@@ -40,6 +43,15 @@ if (args.mode === "lock-and-hang") {
 
   // Hang forever — parent will either send "release" or kill us.
   setTimeout(() => {}, 2147483647);
+}
+
+if (args.mode === "watch-ref") {
+  const w = watch({ paths: args.dir, polling: args.polling, ref: args.ref, onChange: () => {} });
+  if (args.unrefAfterStart) {
+    w.unref();
+  }
+  process.send({ ready: true });
+  process.channel.unref(); // the IPC channel would otherwise hold us open and mask the watcher's ref state
 }
 
 if (args.mode === "trim-race") {

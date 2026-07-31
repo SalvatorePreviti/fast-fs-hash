@@ -26,7 +26,7 @@
  * In-memory dataBuf layout is identical to disk:
  * [header:80][uncompressed section][body].
  * No trailing data — rootPath/cachePath are passed separately.
- * Per-file state is encoded in the high 2 bits of CacheEntry::ino.
+ * Per-file state lives in the top 3 bits of CacheEntry::ino (see cache-constants.h).
  *
  * Header (80 bytes, all little-endian, naturally aligned):
  *
@@ -68,9 +68,8 @@
  *    72      8    payloadValue3 (f64, JS→C++)
  *    80      4    cancelFlag (u32, JS↔C++, volatile)
  *    84      4    fileCount (u32, JS→C++)
- *    88      4    cachePathLen (u32, JS→C++)
+ *    88      4    reserved (was cachePathLen)
  *    92      4    flags (u32, JS→C++, bit 0 = resolveOnly)
- *    96      N+1  cachePath (UTF-8, null-terminated, JS→C++)
  */
 
 #include "cache-constants.h"
@@ -235,14 +234,10 @@ namespace fast_fs_hash {
     double userValue3;  // 72: f64 (JS→C++)
     uint32_t cancelFlag;  // 80: 0=running, 1=cancelled (JS↔C++, volatile read)
     uint32_t fileCount;  // 84: number of file entries (JS→C++)
-    uint32_t cachePathLen;  // 88: byte length of cachePath (excluding null)
+    uint32_t reserved88;  // 88: was cachePathLen; kept so the layout (and ABI) is unchanged
     uint32_t flags;  // 92: bit 0 = resolveOnly (1 = resolve entries without writing to disk)
-    // Byte 96+: null-terminated UTF-8 cachePath (immutable after construction)
 
     static constexpr size_t HEADER_SIZE = 96;
-
-    /** Pointer to the null-terminated cache path at offset 96. */
-    FSH_FORCE_INLINE const char * cachePath() const noexcept { return reinterpret_cast<const char *>(this) + HEADER_SIZE; }
 
     /** Cancel byte pointer for LockCancel (volatile read from pool thread). */
     FSH_FORCE_INLINE const volatile uint8_t * cancelByte() const noexcept {
@@ -266,13 +261,13 @@ namespace fast_fs_hash {
   static_assert(offsetof(CacheStateBuf, userValue3) == 72);
   static_assert(offsetof(CacheStateBuf, cancelFlag) == 80);
   static_assert(offsetof(CacheStateBuf, fileCount) == 84);
-  static_assert(offsetof(CacheStateBuf, cachePathLen) == 88);
+  static_assert(offsetof(CacheStateBuf, reserved88) == 88);
   static_assert(offsetof(CacheStateBuf, flags) == 92);
   static_assert(CacheStateBuf::HEADER_SIZE == 96);
 
   // Bump on any state-buffer / on-disk layout change so a stale native binary
   // paired with newer JS fails the load-time guard instead of misreading fields.
-  static constexpr uint32_t CACHE_ABI_VERSION = 1;
+  static constexpr uint32_t CACHE_ABI_VERSION = 2;
 
   // STALE vs STALE_VERSION: both keep the on-disk buffer readable so callers
   // can migrate payloads. STALE = fingerprint differs (same version);

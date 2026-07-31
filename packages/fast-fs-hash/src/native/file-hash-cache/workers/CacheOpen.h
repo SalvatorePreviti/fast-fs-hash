@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_CACHE_OPEN_H
 #define _FAST_FS_HASH_CACHE_OPEN_H
 
+#include <string>
+
 #include "../cache-build.h"
 #include "../cache-helpers.h"
 #include "../file-hash-cache-format.h"
@@ -97,7 +99,7 @@ namespace fast_fs_hash {
         this->signal();
         return;
       }
-      this->lockedFile_ = FfshFile::open_locked(this->cachePath_, this->timeoutMs_, &this->cancel_);
+      this->lockedFile_ = FfshFile::open_locked(this->cachePath_.c_str(), this->timeoutMs_, &this->cancel_);
       if (!this->lockedFile_) [[unlikely]] {
         this->lockFailed_ = true;
         this->signal();
@@ -157,7 +159,7 @@ namespace fast_fs_hash {
     uint32_t dirtyCount_;
     bool hasDirtyHint_;
 
-    const char * cachePath_;  // Points into stateBuf (pinned by stateRef_)
+    const std::string cachePath_;  // owned: the path no longer lives in stateBuf
     const char * rootPath_;  // Null-terminated, points into the rootPath buffer (pinned by rootPathRef_)
     size_t rootPathLen_;
 
@@ -299,7 +301,7 @@ namespace fast_fs_hash {
       this->finish_(st);
     }
 
-    FSH_NO_INLINE void finish_(CacheStatus st) noexcept {
+    FSH_COLD void finish_(CacheStatus st) noexcept {
       if (!this->dataBuf_) [[unlikely]] {
         if (this->encodedLen_ > 0 && this->fileCount_ > 0) {
           this->dataBuf_ = buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, this->fileCount_);

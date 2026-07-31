@@ -48,6 +48,24 @@ describe("hashToHex", () => {
     expect(hashToHex(null as unknown as Uint8Array)).toBe("");
     expect(hashToHex(undefined as unknown as Uint8Array)).toBe("");
   });
+
+  // Regression: the old `offset + 16 > hash.length` guard was false for a NaN
+  // length/offset, so these fell through and returned 32 zeros — a well-formed
+  // digest, indistinguishable from a real all-zero hash (what throwOnError:false
+  // yields for an unreadable file).
+  it("returns empty string, not a zeroed digest, for a non-buffer or non-integer offset", () => {
+    const zeroDigest = "0".repeat(32);
+    for (const bad of [123, {}, true, "str", [], new DataView(new ArrayBuffer(16))]) {
+      expect(hashToHex(bad as unknown as Uint8Array)).toBe("");
+    }
+    const hash = new Uint8Array(32);
+    for (const off of [1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32]) {
+      expect(hashToHex(hash, off)).toBe("");
+    }
+    // The guard must still let a genuine all-zero digest through.
+    expect(hashToHex(new Uint8Array(16))).toBe(zeroDigest);
+    expect(hashToHex(hash, 16)).toBe(zeroDigest);
+  });
 });
 
 describe("hashesToHexArray", () => {
@@ -60,5 +78,12 @@ describe("hashesToHexArray", () => {
 
   it("returns empty array for empty input", () => {
     expect(hashesToHexArray(new Uint8Array(0))).toEqual([]);
+  });
+
+  // Same NaN-length hazard as hashToHex: a non-buffer must not yield zeroed digests.
+  it("returns empty array for a non-buffer", () => {
+    for (const bad of [123, {}, true, "str", { length: 32 }]) {
+      expect(hashesToHexArray(bad as unknown as Uint8Array)).toEqual([]);
+    }
   });
 });

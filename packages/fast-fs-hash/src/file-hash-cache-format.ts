@@ -113,7 +113,7 @@ export const STATE_HEADER_SIZE = 96;
 
 /** Must match the native `CACHE_ABI_VERSION`; asserted at load so a stale binary
  *  can't silently misread the layout. Bump alongside any layout change here. */
-export const CACHE_ABI_VERSION = 1;
+export const CACHE_ABI_VERSION = 2;
 
 /** State byte 0: fingerprint (16 bytes, JS→C++). */
 export const S_FINGERPRINT = 0;
@@ -154,11 +154,5 @@ export const S_CANCEL_FLAG = 80;
 /** State byte 84: fileCount (u32, JS→C++). */
 export const S_FILE_COUNT = 84;
 
-/** State byte 88: cachePathLen (u32, JS→C++). */
-export const S_CACHE_PATH_LEN = 88;
-
 /** State byte 92: flags (u32, JS→C++). Bit 0 = resolveOnly. */
 export const S_FLAGS = 92;
-
-/** State byte 96+: null-terminated UTF-8 cachePath (immutable after construction). */
-export const S_CACHE_PATH = 96;

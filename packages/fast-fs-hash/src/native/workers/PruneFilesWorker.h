@@ -3,7 +3,7 @@
  * directories) on a pool thread. All inputs are copied to owned members on the
  * JS thread before queueing; Execute() runs the pure-C++ core, which enumerates,
  * groups, orders newest-first, and unlinks the surplus. Resolves with
- * { scanned, deleted, deletedBytes: bigint, kept }.
+ * { scanned, deleted, deletedBytes: bigint, errors, kept }.
  */
 
 #ifndef _FAST_FS_HASH_PRUNE_FILES_WORKER_H
@@ -40,7 +40,8 @@ namespace fast_fs_hash {
       uint64_t minFreeBytes,
       uint64_t maxDeletes,
       uint64_t minEntries,
-      bool dryRun
+      bool dryRun,
+      bool skipHidden
     ) :
       AddonWorker(env, deferred),
       dirs_(std::move(dirs)),
@@ -53,7 +54,8 @@ namespace fast_fs_hash {
       minFreeBytes_(minFreeBytes),
       maxDeletes_(maxDeletes),
       minEntries_(minEntries),
-      dryRun_(dryRun) {}
+      dryRun_(dryRun),
+      skipHidden_(skipHidden) {}
 
     void Execute() override {
       const PruneOptions o{
@@ -66,7 +68,8 @@ namespace fast_fs_hash {
         minFreeBytes_,
         maxDeletes_,
         minEntries_,
-        dryRun_
+        dryRun_,
+        skipHidden_
       };
       prune_files_run(dirs_, o, result_);
       this->signal();
@@ -86,6 +89,7 @@ namespace fast_fs_hash {
     uint64_t maxDeletes_;
     uint64_t minEntries_;
     bool dryRun_;
+    bool skipHidden_;
     PruneResult result_;
   };
 

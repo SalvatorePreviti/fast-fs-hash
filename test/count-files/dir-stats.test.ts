@@ -4,7 +4,7 @@
  * skipHidden narrow. Sync and async must agree; totals cross-checked vs known sizes.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dirStats, dirStatsSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -87,6 +87,54 @@ describe("dirStats", () => {
     expect(r.count).toBe(2);
     expect(r.bytes).toBeGreaterThanOrEqual(0n);
     expect(r.bytes).toBeLessThanOrEqual(35n);
+  });
+
+  // On macOS the scan reads name+type+size straight from getattrlistbulk rather
+  // than readdir + one lstat per file. These pin the classification that path has
+  // to reproduce: a symlink is `others` (never followed, so its target's bytes are
+  // not counted) and dot-entries obey skipHidden.
+  describe("entry classification (bulk-scan parity)", () => {
+    // Its own tree, not a child of TMP_DIR — nesting it there would silently
+    // change the entry counts every test above asserts.
+    const D = join(__dirname, "..", "tmp", "dir-stats-classify");
+
+    beforeAll(() => {
+      rmSync(D, { recursive: true, force: true });
+      mkdirSync(join(D, "realdir"), { recursive: true });
+      writeFileSync(join(D, "plain.ts"), Buffer.alloc(40, 0x61));
+      writeFileSync(join(D, ".hidden.ts"), Buffer.alloc(7, 0x61));
+      symlinkSync(join(D, "plain.ts"), join(D, "link-to-file"));
+      symlinkSync(join(D, "realdir"), join(D, "link-to-dir"));
+    });
+
+    afterAll(() => {
+      rmSync(D, { recursive: true, force: true });
+    });
+
+    it("counts symlinks as others and excludes their targets from bytes", async () => {
+      // 2 symlinks + 1 dir + 2 files (incl. the dotfile); bytes = 40 + 7 only.
+      expect(await stats(D)).toEqual({ count: 5, files: 2, dirs: 1, others: 2, bytes: 47n });
+    });
+
+    it("skipHidden drops dot-entries without disturbing the other tallies", async () => {
+      expect(await stats(D, { skipHidden: true })).toEqual({
+        count: 4,
+        files: 1,
+        dirs: 1,
+        others: 2,
+        bytes: 40n,
+      });
+    });
+
+    it("onlyFiles excludes symlinks (a symlink is not a regular file)", async () => {
+      expect(await stats(D, { onlyFiles: true })).toEqual({ count: 2, files: 2, dirs: 0, others: 0, bytes: 47n });
+    });
+
+    it("never descends a symlinked directory when recursing", async () => {
+      // realdir is empty, so recursion adds nothing; following link-to-dir would
+      // re-count the whole subtree.
+      expect(await stats(D, { recursive: true })).toEqual({ count: 5, files: 2, dirs: 1, others: 2, bytes: 47n });
+    });
   });
 
   it("returns all zeros for a missing or empty directory", async () => {

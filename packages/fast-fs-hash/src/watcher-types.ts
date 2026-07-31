@@ -29,7 +29,9 @@ export interface WatchBatch {
 
 /** Predicate ignore rule: return `true` to drop a delivered event for `path`.
  *  Runs JS-side on delivered events (like a `RegExp` rule) — it filters output
- *  but, unlike glob/path rules, does not prune the watched tree. */
+ *  but, unlike glob/path rules, does not prune the watched tree. `path` is always
+ *  the forward-slash form, even under `normalizePaths: false`, so one rule matches
+ *  on every platform. */
 export type WatchIgnorePredicate = (path: string, isDir: boolean) => boolean;
 
 /** A single ignore rule: a bare name, glob, path prefix, `RegExp`, or predicate. */
@@ -42,11 +44,13 @@ export type WatchErrorCode = "EBACKEND" | "ELIMIT";
 
 /** Change listener. May be async: if it returns a promise the watcher awaits it
  *  and won't deliver the next (coalesced) batch until it settles, so async
- *  handlers never overlap. A throw/rejection is routed to {@link WatchErrorListener}. */
-export type WatchChangeListener = (batch: WatchBatch) => void;
+ *  handlers never overlap. A throw/rejection is routed to {@link WatchErrorListener}.
+ *  The return type is `unknown` because only its thenability is inspected — any
+ *  other value is ignored, so concise bodies like `(b) => n++` stay valid. */
+export type WatchChangeListener = (batch: WatchBatch) => unknown;
 /** Error listener (backend failure, or a change listener that threw/rejected).
  *  May be async; a rejection from it is swallowed (never re-enters error handling). */
-export type WatchErrorListener = (error: Error) => void;
+export type WatchErrorListener = (error: Error) => unknown;
 
 export interface WatchOptions {
   /** Directories (watched recursively) and/or individual files to watch. */
@@ -65,10 +69,11 @@ export interface WatchOptions {
    *  - a bare name like `"node_modules"` or `".git"` → ignored anywhere in the tree;
    *  - a glob like `"**​/*.log"` (`*?[]{}` metachars) → matched on the root-relative path;
    *  - a path containing a separator like `"src/generated"` → absolute prefix (tree-pruned);
-   *  - a `RegExp` → tested against delivered event paths;
+   *  - a `RegExp` → tested against the absolute forward-slash event path;
    *  - a predicate `(path, isDir) => boolean` → dropped when it returns true.
    * `RegExp`/predicate rules filter delivered events only; name/glob/path rules
-   * also prune the watched tree.
+   * also prune the watched tree. Both see forward-slash paths regardless of
+   * {@link WatchOptions.normalizePaths}.
    */
   ignore?: readonly WatchIgnoreRule[];
 

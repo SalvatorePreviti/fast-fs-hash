@@ -148,7 +148,7 @@ export class XxHash128Stream {
    * Per-file digests are computed in parallel and then fed into the stream in path-order.
    *
    * @param paths File paths.
-   * @param concurrency Max concurrent I/O lanes (0 = default, max 8).
+   * @param concurrency Max concurrent I/O lanes (0 = auto from CPU count, capped at 10).
    * @param throwOnError If `true` (default), rejects on I/O error. If `false`, unreadable files produce a zero hash.
    * @throws If the instance is already busy (an async operation is pending).
    */
@@ -363,8 +363,8 @@ export class XxHash128Stream {
   /**
    * Reads multiple files in parallel and returns the aggregate 128-bit digest.
    * @param paths Array of file paths.
-   * @param concurrency Max parallel reads. Default 8.
-   * @param throwOnError If false, skips unreadable files. Default true.
+   * @param concurrency Max parallel reads. `0` = auto from CPU count, capped at 10.
+   * @param throwOnError If false, unreadable files contribute a zero digest. Default true.
    */
   public static digestFilesParallel(
     paths: readonly string[],
@@ -385,8 +385,8 @@ export class XxHash128Stream {
    * @param paths Array of file paths.
    * @param out Destination buffer.
    * @param outOffset Byte offset into `out`. Default 0.
-   * @param concurrency Max parallel reads. Default 8.
-   * @param throwOnError If false, skips unreadable files. Default true.
+   * @param concurrency Max parallel reads. `0` = auto from CPU count, capped at 10.
+   * @param throwOnError If false, unreadable files contribute a zero digest. Default true.
    */
   public static digestFilesParallelTo<TOut extends Uint8Array>(
     paths: readonly string[],

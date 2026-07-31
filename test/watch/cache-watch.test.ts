@@ -90,6 +90,60 @@ describe("FileHashCache.watch()", () => {
     expect(seen).toBeGreaterThan(0);
   });
 
+  it("awaits an async onChange, so handlers never overlap", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c2a.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let done = 0;
+    const w = cache.watch({
+      ...FAST,
+      onChange: async () => {
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
+        await sleep(60);
+        --inFlight;
+        ++done;
+      },
+    }).watcher as Watcher;
+    watchers.push(w);
+
+    for (let i = 0; i < 4; i++) {
+      write(a, `a-${i}-${"x".repeat(i + 1)}`);
+      await sleep(20); // faster than the handler: batches must queue, not overlap
+    }
+    await waitFor(() => done > 0);
+    await sleep(200);
+    expect(maxInFlight).toBe(1);
+  });
+
+  it("routes an async onChange rejection to onError instead of crashing the process", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c2b.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    const errors: Error[] = [];
+    const w = cache.watch({
+      ...FAST,
+      onChange: async () => {
+        throw new Error("handler boom");
+      },
+      onError: (e) => {
+        errors.push(e);
+      },
+    }).watcher as Watcher;
+    watchers.push(w);
+
+    write(a, "a-changed-longer");
+    await waitFor(() => errors.length > 0);
+    expect(errors[0].message).toBe("handler boom");
+  });
+
   it("does not invalidate for files outside the tracked set", async () => {
     const dir = freshDir();
     const a = join(dir, "a.txt");

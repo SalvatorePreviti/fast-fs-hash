@@ -13,10 +13,9 @@ namespace fast_fs_hash {
   };
 
   /**
-   * Per-file state encoded in high 2 bits of CacheEntry::ino.
-   * Real inode occupies the lower 62 bits (no filesystem uses >62-bit inodes).
-   * stat_into always clears the high 2 bits, so disk data is clean.
-   * ino == 0 naturally means NOT_CHECKED (calloc'd entry).
+   * Top 3 ino bits are ours: 63-62 = state, 61 = changed. The inode keeps the low
+   * 61 (no filesystem exceeds that). stat_into clears them, so disk data is clean,
+   * and ino == 0 falls out as NOT_CHECKED for a calloc'd entry.
    */
   static constexpr unsigned INO_STATE_SHIFT = 62;
   static constexpr uint64_t INO_STATE_MASK = 3ULL << INO_STATE_SHIFT;
@@ -35,6 +34,7 @@ namespace fast_fs_hash {
   static constexpr size_t CACHE_MAX_BODY_SIZE = 512u << 20;  // 512 MiB (total body)
   static constexpr size_t CACHE_MAX_FILE_SIZE = 512u << 20;  // 512 MiB (on-disk file)
 
+  /** Below this, the DirFd open()+close() costs more than the path resolutions it saves. */
   static constexpr size_t MIN_DIR_FD_FILES = 4;
 
   /** Minimum files in a SINGLE DIRECTORY before the macOS stat hot path
@@ -42,12 +42,9 @@ namespace fast_fs_hash {
    *  directory — small dirs always stay on the per-file fstatat path even
    *  if other dirs cross the threshold.
    *
-   *  Set high enough that bulk wins NET of the ~1 µs dir-bloat probe cost
-   *  (see STAT_BULK_MAX_DIR_BLOAT). Bulk speedup vs N×fstatat on macOS
-   *  arm64: ~0.95× at N=16, ~1.3× at N=32, ~1.7× at N=64. N=24 lands in
-   *  the early-positive zone where bulk modestly beats fstatat even after
-   *  paying the probe; lower thresholds risk net regression on borderline
-   *  dirs. Tunable via FAST_FS_HASH_BULK_STAT_MIN env var. */
+   *  Bulk vs N×fstatat on macOS arm64: ~0.95× at N=16, ~1.3× at N=32, ~1.7× at
+   *  N=64 — 20 is the earliest net-positive; lower risks a regression on borderline
+   *  dirs. Tunable via FAST_FS_HASH_BULK_STAT_MIN. */
   static constexpr size_t STAT_BULK_PER_DIR_MIN = 20;
 
   /** Maximum allowed ratio of total directory entries to tracked entries

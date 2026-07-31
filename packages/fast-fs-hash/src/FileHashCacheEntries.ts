@@ -9,7 +9,8 @@
  */
 
 import type { FileHashCacheSession } from "./FileHashCacheSession";
-import { ENTRY_STRIDE, HEADER_SIZE } from "./file-hash-cache-format";
+import { ENTRY_STRIDE } from "./file-hash-cache-format";
+import { bodyStart } from "./file-hash-cache-internal";
 import { hashToHex } from "./functions";
 
 /**
@@ -41,17 +42,22 @@ export class FileHashCacheEntries {
   /** path → index, built lazily on first {@link find} to avoid O(n) scans. */
   #byPath: Map<string, number> | null = null;
 
+  /** Offset of entry 0. Not HEADER_SIZE: uncompressed payloads shift the entry table. */
+  readonly #base: number;
+
   /** @internal */
   public constructor(session: FileHashCacheSession, dataBuf: Buffer) {
     const files = session.files;
     const fc = files.length;
+    const base = bodyStart(dataBuf);
     this.session = session;
     this.length = fc;
     this.#dataBuf = dataBuf;
     this.#files = files;
+    this.#base = base;
     const changed = new Uint8Array(fc);
     for (let i = 0; i < fc; i++) {
-      changed[i] = dataBuf[HEADER_SIZE + i * ENTRY_STRIDE + 7] & 0x20;
+      changed[i] = dataBuf[base + i * ENTRY_STRIDE + 7] & 0x20;
     }
     this.#changed = changed;
   }
@@ -64,7 +70,7 @@ export class FileHashCacheEntries {
     }
     let e = items[index];
     if (e === undefined) {
-      e = new FileHashCacheEntry(this.#dataBuf, index, this.#files[index], this.#changed[index] !== 0);
+      e = new FileHashCacheEntry(this.#dataBuf, this.#base, index, this.#files[index], this.#changed[index] !== 0);
       items[index] = e;
     }
     return e;
@@ -133,8 +139,8 @@ export class FileHashCacheEntry {
   #hashHex: string | null;
 
   /** @internal — `changed` is passed in because write() clears its source bit in dataBuf. */
-  public constructor(dataBuf: Buffer, index: number, path: string, changed: boolean) {
-    const offset = HEADER_SIZE + index * ENTRY_STRIDE;
+  public constructor(dataBuf: Buffer, base: number, index: number, path: string, changed: boolean) {
+    const offset = base + index * ENTRY_STRIDE;
     this.path = path;
     this.index = index;
     this.size = dataBuf.readUInt32LE(offset + 24) + dataBuf.readUInt32LE(offset + 28) * 0x100000000;

@@ -120,6 +120,24 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     expect(has(batch, join(dir, "only.txt"), "create")).toBe(true);
   });
 
+  // Regression: the shared no-change batch was only shallow-frozen, so a consumer
+  // that push/sort'ed its `paths` corrupted every later no-change result.
+  it("does not let a consumer mutate the shared no-change batch", async () => {
+    const dir = freshDir();
+    const snap = join(TMP_DIR, "shared.snap");
+    writeFileSync(join(dir, "stable.txt"), "1");
+    await writeWatchSnapshot(dir, snap);
+
+    const first = await getWatchEventsSince(dir, snap);
+    expect(first.paths).toEqual([]);
+    expect(() => (first.paths as string[]).push("MUTATED")).toThrow(TypeError);
+    expect(() => (first.events as unknown[]).push({})).toThrow(TypeError);
+
+    const second = await getWatchEventsSince(dir, snap);
+    expect(second.paths).toEqual([]);
+    expect(second.events).toEqual([]);
+  });
+
   it("emits absolute forward-slash paths", async () => {
     const dir = freshDir();
     const snap = join(TMP_DIR, "s4.snap");

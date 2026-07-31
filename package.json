@@ -36,8 +36,8 @@
     "docs": "npx typedoc"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.5",
-    "@types/node": "^26.1.1",
+    "@biomejs/biome": "^2.5.6",
+    "@types/node": "^26.1.2",
     "ansis": "^4.3.1",
     "cmake-js": "^8.0.0",
     "lefthook": "^2.1.10",

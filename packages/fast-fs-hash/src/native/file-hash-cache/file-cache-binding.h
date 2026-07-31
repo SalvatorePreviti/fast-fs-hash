@@ -24,8 +24,19 @@ namespace fast_fs_hash {
     return stateOf(buf.Data());
   }
 
+  /** NUL-terminated UTF-8 path from a Uint8Array arg, read zero-copy. Returns ""
+   *  for a missing/empty buffer so callers never dereference null. */
+  static FSH_FORCE_INLINE const char * cachePathArg(napi_env env, napi_value v) noexcept {
+    size_t len = 0;
+    void * data = nullptr;
+    if (napi_get_typedarray_info(env, v, nullptr, &len, &data, nullptr, nullptr) != napi_ok || !data || len == 0) {
+      return "";
+    }
+    return static_cast<const char *>(data);
+  }
+
   /**
-   * cacheOpen(stateBuf, encodedPaths, rootPath, dirtyBuf?, dirtyCount?)
+   * cacheOpen(stateBuf, cachePath, encodedPaths, rootPath, dirtyBuf?, dirtyCount?)
    *   → Promise<Buffer<dataBuf>>
    *
    * Reads version, fingerprint, lockTimeoutMs, fileCount, cachePath from stateBuf.
@@ -39,7 +50,7 @@ namespace fast_fs_hash {
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 3 || !info[1].IsTypedArray() || !info[2].IsTypedArray()) [[unlikely]] {
+    if (!state || info.Length() < 4 || !info[2].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
       auto buf = Napi::Buffer<uint8_t>::New(env, CacheHeader::SIZE);
       memset(buf.Data(), 0, CacheHeader::SIZE);
       if (state) {
@@ -50,15 +61,15 @@ namespace fast_fs_hash {
       return deferred.Promise();
     }
 
-    auto pathsBuf = info[1].As<Napi::Uint8Array>();
-    auto rootBuf = info[2].As<Napi::Uint8Array>();
+    auto pathsBuf = info[2].As<Napi::Uint8Array>();
+    auto rootBuf = info[3].As<Napi::Uint8Array>();
 
     // Read config from stateBuf (JS thread — safe).
     const uint32_t version = state->version;
     const uint8_t * fingerprint = state->hasFingerprint() ? state->fingerprint.bytes : nullptr;
     const int timeoutMs = state->lockTimeoutMs;
     const uint32_t fileCount = state->fileCount;
-    const char * cachePath = state->cachePath();
+    const char * cachePath = cachePathArg(env, info[1]);
     // rootPath: null-terminated UTF-8 bytes, read zero-copy (pinned by rootRef).
     // Guard the empty buffer: Data() may be null at length 0 — fall back to a
     // valid empty C string so DirFd/PathResolver never dereferences null.
@@ -66,20 +77,20 @@ namespace fast_fs_hash {
     const size_t rootPathLen = rootBuf.ByteLength() > 0 ? rootBuf.ByteLength() - 1 : 0;
     auto root_ref = Napi::ObjectReference::New(rootBuf, 1);
 
-    // Optional dirty paths buffer (arg 3) and dirty count (arg 4)
+    // Optional dirty paths buffer (arg 4) and dirty count (arg 5)
     const uint8_t * dirtyPaths = nullptr;
     size_t dirtyLen = 0;
     uint32_t dirtyCount = 0;
     bool hasDirtyHint = false;
     Napi::ObjectReference dirtyRef;
-    if (info.Length() > 3 && !info[3].IsNull() && !info[3].IsUndefined() && info[3].IsTypedArray()) {
-      auto dirtyBuf = info[3].As<Napi::Uint8Array>();
+    if (info.Length() > 4 && !info[4].IsNull() && !info[4].IsUndefined() && info[4].IsTypedArray()) {
+      auto dirtyBuf = info[4].As<Napi::Uint8Array>();
       dirtyPaths = dirtyBuf.Data();
       dirtyLen = dirtyBuf.ByteLength();
       hasDirtyHint = true;
       dirtyRef = Napi::ObjectReference::New(dirtyBuf, 1);
-      if (info.Length() > 4) {
-        napi_get_value_uint32(env, info[4], &dirtyCount);
+      if (info.Length() > 5) {
+        napi_get_value_uint32(env, info[5], &dirtyCount);
       }
     }
 
@@ -112,11 +123,11 @@ namespace fast_fs_hash {
   }
 
   /**
-   * cacheOpenLockOnly(stateBuf) -> Promise<undefined>
+   * cacheOpenLockOnly(stateBuf, cachePath) -> Promise<undefined>
    *
    * Acquire only the OS lock — no read, no body parsing, no stat loop.
    * Reads lockTimeoutMs, cachePath from stateBuf.
-   * Writes status (LOCKED on success, LOCK_FAILED on failure) and fileHandle.
+   * Writes status (MISSING on success — lock held, nothing read; else LOCK_FAILED) and fileHandle.
    */
   inline Napi::Value bindCacheOpenLockOnly(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -131,7 +142,7 @@ namespace fast_fs_hash {
     }
 
     const int timeoutMs = state->lockTimeoutMs;
-    const char * cachePath = state->cachePath();
+    const char * cachePath = cachePathArg(env, info[1]);
 
     auto * worker = new CacheOpenLockOnly(env, deferred, state, std::move(stateRef), cachePath, timeoutMs);
     worker->Start();
@@ -229,7 +240,7 @@ namespace fast_fs_hash {
   }
 
   /**
-   * cacheWriteNew(stateBuf, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads, useHeldFd?)
+   * cacheWriteNew(stateBuf, cachePath, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads, useHeldFd?)
    *   → Promise<number>
    *
    * Reads version, fingerprint, lockTimeoutMs, fileCount, userValue0-3, cachePath from stateBuf.
@@ -247,27 +258,27 @@ namespace fast_fs_hash {
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 5 || !info[1].IsTypedArray() || !info[2].IsTypedArray()) [[unlikely]] {
+    if (!state || info.Length() < 6 || !info[2].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
       deferred.Resolve(Napi::Number::New(env, -1));
       return deferred.Promise();
     }
 
-    auto pathsBuf = info[1].As<Napi::Uint8Array>();
+    auto pathsBuf = info[2].As<Napi::Uint8Array>();
     auto paths_ref = Napi::ObjectReference::New(pathsBuf, 1);
 
     // rootPath: null-terminated UTF-8 bytes, read zero-copy (pinned by rootRef).
-    auto rootBuf = info[2].As<Napi::Uint8Array>();
+    auto rootBuf = info[3].As<Napi::Uint8Array>();
     // Guard the empty buffer: Data() may be null at length 0 — fall back to a
     // valid empty C string so DirFd/PathResolver never dereferences null.
     const char * rootPath = rootBuf.ByteLength() > 0 ? reinterpret_cast<const char *>(rootBuf.Data()) : "";
     const size_t rootPathLen = rootBuf.ByteLength() > 0 ? rootBuf.ByteLength() - 1 : 0;
     auto root_ref = Napi::ObjectReference::New(rootBuf, 1);
 
-    ParsedPayloads compressedPayloads(info, 3, CACHE_MAX_COMPRESSED_PAYLOADS, "compressed");
+    ParsedPayloads compressedPayloads(info, 4, CACHE_MAX_COMPRESSED_PAYLOADS, "compressed");
     if (compressedPayloads.has_error) {
       return env.Undefined();
     }
-    ParsedPayloads uncompressedPayloads(info, 4, CACHE_MAX_UNCOMPRESSED_PAYLOADS, "uncompressed");
+    ParsedPayloads uncompressedPayloads(info, 5, CACHE_MAX_UNCOMPRESSED_PAYLOADS, "uncompressed");
     if (uncompressedPayloads.has_error) {
       return env.Undefined();
     }
@@ -277,11 +288,11 @@ namespace fast_fs_hash {
     const uint32_t version = state->version;
     const uint8_t * fingerprint = state->hasFingerprint() ? state->fingerprint.bytes : nullptr;
     const int timeoutMs = state->lockTimeoutMs;
-    const char * cachePath = state->cachePath();
+    const char * cachePath = cachePathArg(env, info[1]);
 
     // Optional: take ownership of a held fd (lock-only promote-to-write).
     FfshFile heldFile;
-    if (info.Length() > 5 && info[5].ToBoolean()) {
+    if (info.Length() > 6 && info[6].ToBoolean()) {
       const int32_t fileHandle = state->fileHandle;
       state->fileHandle = FFSH_FILE_HANDLE_INVALID;
       auto * addon = AddonData::get(env);
@@ -376,12 +387,12 @@ namespace fast_fs_hash {
     }
 
     int timeoutMs = -1;
-    if (info.Length() >= 2 && !info[1].IsNull() && !info[1].IsUndefined()) {
-      napi_get_value_int32(env, info[1], &timeoutMs);
+    if (info.Length() >= 3 && !info[2].IsNull() && !info[2].IsUndefined()) {
+      napi_get_value_int32(env, info[2], &timeoutMs);
     }
 
     auto * worker =
-      new CacheWaitUnlocked(env, deferred, state->cachePath(), timeoutMs, state->cancelByte(), std::move(stateRef));
+      new CacheWaitUnlocked(env, deferred, cachePathArg(env, info[1]), timeoutMs, state->cancelByte(), std::move(stateRef));
     worker->Queue();
     return deferred.Promise();
   }
@@ -404,7 +415,7 @@ namespace fast_fs_hash {
     }
     const auto * state = stateOf(buf.Data());
 
-    const int fd = FfshFile::open_rd(state->cachePath());
+    const int fd = FfshFile::open_rd(cachePathArg(env, info[1]));
     if (fd < 0) [[unlikely]] {
       return Napi::Boolean::New(env, true);
     }
@@ -438,7 +449,7 @@ namespace fast_fs_hash {
     }
     auto * state = stateOf(buf.Data());
 
-    const int fd = FfshFile::open_rd(state->cachePath());
+    const int fd = FfshFile::open_rd(cachePathArg(env, info[1]));
     if (fd < 0) [[unlikely]] {
       state->cacheFileStat0 = 0;
       state->cacheFileStat1 = 0;

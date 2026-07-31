@@ -17,8 +17,15 @@
 
 import { FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
 import type { FileHashCacheSession } from "./FileHashCacheSession";
-import { S_CACHE_PATH, S_CACHE_PATH_LEN, S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
-import { cacheIsLocked, cacheWaitUnlocked, emptyBuf, setupCancel, teardownCancel } from "./file-hash-cache-internal";
+import { S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
+import {
+  cacheIsLocked,
+  cacheWaitUnlocked,
+  emptyBuf,
+  encodeRootPath,
+  setupCancel,
+  teardownCancel,
+} from "./file-hash-cache-internal";
 import type {
   FileHashCacheConfigOptions,
   FileHashCacheOptions,
@@ -83,9 +90,21 @@ export class FileHashCache {
     this.#i = new FileHashCacheInternal(this, options);
   }
 
-  /** Resolved cache file path (immutable after construction). */
+  /**
+   * Resolved cache file path. Relative values resolve against {@link rootPath}.
+   *
+   * Settable so one instance (and its {@link watch | watcher}) can survive a
+   * change of cache file — the content-addressed layout where the filename
+   * embeds a fingerprint. Assigning a different path discards everything known
+   * about the previous file, so the next {@link open} re-validates from scratch.
+   *
+   * @throws If a session is open or a write is in progress.
+   */
   public get cachePath(): string {
     return this.#i.cachePath;
+  }
+  public set cachePath(value: string) {
+    this.#i.setCachePath(value);
   }
 
   /** Number of tracked files. */
@@ -224,6 +243,10 @@ export class FileHashCache {
         this.rootPath = rp;
       }
     }
+    // After rootPath: a relative cachePath resolves against it.
+    if (opts.cachePath !== undefined) {
+      this.cachePath = opts.cachePath;
+    }
     if (opts.version !== undefined) {
       this.version = opts.version;
     }
@@ -291,7 +314,9 @@ export class FileHashCache {
       files: watchedFiles(),
       onChange: (batch) => {
         this.invalidate(batch.paths);
-        onChange?.(batch);
+        // Returned, not dropped: Watcher decides whether to serialize batches and
+        // where to route a rejection by inspecting this value.
+        return onChange?.(batch);
       },
     });
     i.watcher = watcher;
@@ -434,16 +459,12 @@ export class FileHashCache {
     lockTimeoutMs?: number,
     signal?: AbortSignal | null
   ): Promise<boolean> {
-    // Static version needs a temporary stateBuf for cachePath + cancel flag
-    const resolved = pathResolve(cachePath);
-    const pathBytes = Buffer.byteLength(resolved, "utf8");
-    const sb = bufferAlloc(STATE_HEADER_SIZE + pathBytes + 1);
+    // Static version needs a throwaway stateBuf just for the cancel flag.
+    const sb = bufferAlloc(STATE_HEADER_SIZE);
     sb.writeInt32LE(-1, S_FILE_HANDLE);
-    sb.writeUInt32LE(pathBytes, S_CACHE_PATH_LEN);
-    sb.write(resolved, S_CACHE_PATH, pathBytes, "utf8");
     const cancelCb = setupCancel(sb, signal);
     try {
-      return await cacheWaitUnlocked(sb, lockTimeoutMs);
+      return await cacheWaitUnlocked(sb, encodeRootPath(pathResolve(cachePath)), lockTimeoutMs);
     } finally {
       teardownCancel(signal, cancelCb);
     }

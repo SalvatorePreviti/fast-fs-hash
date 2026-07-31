@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_CACHE_OPEN_LOCK_ONLY_H
 #define _FAST_FS_HASH_CACHE_OPEN_LOCK_ONLY_H
 
+#include <string>
+
 #include "../file-hash-cache-format.h"
 #include "AddonWorker.h"
 
@@ -58,7 +60,7 @@ namespace fast_fs_hash {
         this->signal();
         return;
       }
-      this->lockedFile_ = FfshFile::open_locked(this->cachePath_, this->timeoutMs_, &this->cancel_);
+      this->lockedFile_ = FfshFile::open_locked(this->cachePath_.c_str(), this->timeoutMs_, &this->cancel_);
       if (!this->lockedFile_) [[unlikely]] {
         this->lockFailed_ = true;
       }
@@ -87,7 +89,7 @@ namespace fast_fs_hash {
    private:
     CacheStateBuf * state_;
     int timeoutMs_;
-    const char * cachePath_;  // Points into stateBuf (pinned by stateRef_)
+    const std::string cachePath_;  // owned: the path no longer lives in stateBuf
 
     FfshFile::LockCancel cancel_;
     FfshFile lockedFile_;

@@ -90,7 +90,7 @@ namespace fast_fs_hash {
    *
    * config = { filesMode, roots[], files[], ignorePaths[], ignoreGlobs[],
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            leading, ref, backend }
+   *            directories, leading, ref, polling }
    * Paths are absolute, forward-slash normalized. `roots` are the dirs/files to
    * watch (always present); `files` (when filesMode) is the membership filter.
    */
@@ -144,7 +144,7 @@ namespace fast_fs_hash {
       auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
         // Leave it in heldWatchers — close() begins the async handle teardown and the
-        // watcher self-unregisters (+ self-deletes) in on_handle_closed_. Keeping it
+        // watcher self-unregisters (+ self-deletes) in onHandleClosed. Keeping it
         // registered until then lets env teardown account for still-draining watchers.
         it->second->close();
       }

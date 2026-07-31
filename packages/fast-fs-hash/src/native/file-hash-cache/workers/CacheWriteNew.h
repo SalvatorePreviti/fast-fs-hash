@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_CACHE_WRITE_NEW_H
 #define _FAST_FS_HASH_CACHE_WRITE_NEW_H
 
+#include <string>
+
 #include "../cache-build.h"
 #include "../cache-helpers.h"
 #include "../ParsedPayloads.h"
@@ -97,7 +99,7 @@ namespace fast_fs_hash {
       // If a held fd was passed in (lock-only promote-to-write path), reuse it
       // — no need to release and re-acquire the OS lock. Otherwise open + lock.
       if (!this->lockedFile_) {
-        this->lockedFile_ = FfshFile::open_locked(this->cachePath_, this->timeoutMs_, &this->cancel_);
+        this->lockedFile_ = FfshFile::open_locked(this->cachePath_.c_str(), this->timeoutMs_, &this->cancel_);
         if (!this->lockedFile_) [[unlikely]] {
           this->signal();
           return;
@@ -130,7 +132,7 @@ namespace fast_fs_hash {
     double userValue2_;
     double userValue3_;
 
-    const char * cachePath_;  // Points into stateBuf (pinned by stateRef_)
+    const std::string cachePath_;  // owned: the path no longer lives in stateBuf
     const char * rootPath_;  // Null-terminated, points into the rootPath buffer (pinned by rootPathRef_)
     size_t rootPathLen_;
     Napi::ObjectReference rootPathRef_;
