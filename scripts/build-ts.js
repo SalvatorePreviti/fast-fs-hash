@@ -25,12 +25,14 @@ async function buildBundle() {
   const { build } = await import("rolldown");
 
   await build({
-    input: { index: resolve(SRC_DIR, "index.ts") },
+    input: { index: resolve(SRC_DIR, "index.ts"), "source-map": resolve(SRC_DIR, "source-map.ts") },
     external: [/^node:/, /^@fast-fs-hash\//],
     output: {
       dir: DIST_DIR,
       format: "cjs",
       entryFileNames: "[name].cjs",
+      // Fixed, not hashed: `files` in package.json lists exact paths.
+      chunkFileNames: "_shared-[name].cjs",
       sourcemap: true,
       // No jsdoc: nothing reads doc comments out of the runtime bundle (editors
       // use index.d.ts, which keeps them) and they are 46% of its bytes.
