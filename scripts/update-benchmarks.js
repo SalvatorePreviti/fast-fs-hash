@@ -38,7 +38,7 @@ function formatMarkdown(content, filePath) {
 const t0 = performance.now();
 
 const BENCH_JSON = resolve(ROOT_DIR, "test", "tmp", "bench-output.json");
-const README = resolve(ROOT_DIR, "README.md");
+const README = resolve(ROOT_DIR, "packages/fast-fs-hash/README.md");
 const RAW_DATA_DIR = resolve(ROOT_DIR, "test", "bench", "raw-data");
 const LIST_JSON_PATH = resolve(RAW_DATA_DIR, "list.json");
 

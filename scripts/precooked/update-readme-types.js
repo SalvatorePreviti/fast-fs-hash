@@ -21,7 +21,7 @@ import ts from "typescript";
 
 import { ROOT_DIR as rootDir } from "../lib/utils.js";
 
-const README = resolve(rootDir, "README.md");
+const README = resolve(rootDir, "packages/vite-plugin-precooked/README.md");
 
 const TYPE_FILES = [
   resolve(rootDir, "packages/vite-plugin-precooked/src/precooked-plugin-types.ts"),

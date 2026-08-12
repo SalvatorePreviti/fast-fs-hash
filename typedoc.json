@@ -1,16 +1,15 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": ["packages/fast-fs-hash/src/index.ts"],
+  "entryPointStrategy": "packages",
+  "entryPoints": ["packages/fast-fs-hash", "packages/vite-plugin-precooked"],
   "out": "docs/api",
   "name": "fast-fs-hash",
   "readme": "README.md",
-  "tsconfig": "packages/fast-fs-hash/tsconfig.build.json",
-  "excludePrivate": true,
-  "excludeInternal": true,
-  "includeVersion": true,
+  "includeVersion": false,
   "githubPages": true,
   "navigationLinks": {
     "GitHub": "https://github.com/SalvatorePreviti/fast-fs-hash",
-    "npm": "https://www.npmjs.com/package/fast-fs-hash"
+    "fast-fs-hash": "https://www.npmjs.com/package/fast-fs-hash",
+    "vite-plugin-precooked": "https://www.npmjs.com/package/vite-plugin-precooked"
   }
 }

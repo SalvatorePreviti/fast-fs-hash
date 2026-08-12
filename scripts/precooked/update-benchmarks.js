@@ -16,7 +16,7 @@ import { resolve } from "node:path";
 import { ROOT_DIR as rootDir } from "../lib/utils.js";
 
 const BENCH_JSON = resolve(rootDir, "test", "tmp", "bench-output.json");
-const README = resolve(rootDir, "README.md");
+const README = resolve(rootDir, "packages/vite-plugin-precooked/README.md");
 
 const BENCHMARKS_START = "<!-- BENCHMARKS:START -->";
 const BENCHMARKS_END = "<!-- BENCHMARKS:END -->";

@@ -580,7 +580,7 @@ export interface InvalidateByFile {
 
 <!-- TYPES:END -->
 
-Full type details: [API docs](https://salvatorepreviti.github.io/vite-plugin-pre-bundle/).
+Full type details: [API docs](https://salvatorepreviti.github.io/fast-fs-hash/).
 
 ---
 

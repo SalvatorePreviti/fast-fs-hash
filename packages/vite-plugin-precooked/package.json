@@ -82,11 +82,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SalvatorePreviti/vite-plugin-pre-bundle.git",
+    "url": "git+https://github.com/SalvatorePreviti/fast-fs-hash.git",
     "directory": "packages/vite-plugin-precooked"
   },
   "bugs": {
-    "url": "https://github.com/SalvatorePreviti/vite-plugin-pre-bundle/issues"
+    "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
   },
-  "homepage": "https://github.com/SalvatorePreviti/vite-plugin-pre-bundle#readme"
+  "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash/tree/main/packages/vite-plugin-precooked#readme"
 }
