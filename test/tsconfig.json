@@ -16,5 +16,5 @@
     }
   },
   "include": ["**/*.ts", "**/*.d.ts"],
-  "exclude": ["node_modules", "tmp", "smoke-test", "smoke-test-precooked"]
+  "exclude": ["node_modules", "tmp", "**/smoke-test/**"]
 }

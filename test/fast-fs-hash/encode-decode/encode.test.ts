@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodeFilePaths } from "../../packages/fast-fs-hash/src/functions";
+import { encodeFilePaths } from "../../../packages/fast-fs-hash/src/functions";
 import { decodeOracle } from "./_decode-oracle";
 
 describe("encodeFilePaths", () => {

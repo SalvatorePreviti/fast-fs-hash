@@ -1,11 +1,11 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-08-03T15:04:57.353Z",
+  "generatedAt": "2026-08-12T22:40:45.164Z",
   "distArtifacts": {
     "_shared-SourceMap.cjs": {
-      "sha256": "00483a5cc14acabc79c2d5ee9fee53e2fa86fce3963c71aca02041fe5cf6de1c",
-      "bytes": 18269,
-      "lines": 535
+      "sha256": "149dda21f815f48a03f40200547d42b56b626ad8522cc85a00e406d67385e428",
+      "bytes": 18162,
+      "lines": 529
     },
     "index-nojsdoc.cjs": {
       "sha256": "c925c5558e202761947c3a5e5aa253a8b9a131dfa88579afe687a0649856ddcb",
@@ -13,9 +13,9 @@
       "lines": 2069
     },
     "index.cjs": {
-      "sha256": "34f88268fea2600c1df1d003eb2934f022dac7e3bc330424522267ecf4a687c2",
-      "bytes": 65887,
-      "lines": 1936
+      "sha256": "796e51e83e8121bcd4209860ba358ef6d722dc76f7421c398a324e9bad8166bb",
+      "bytes": 65921,
+      "lines": 1942
     },
     "index.d.cts": {
       "sha256": "97e1818573679b5d3d697406abd3e5f1e9cd00da1f2783ab236912180462f5be",
@@ -23,13 +23,13 @@
       "lines": 2
     },
     "index.d.ts": {
-      "sha256": "475a097704e6251a5baf22b19a9036ea4b45120220be28afb89040ee1e1ade83",
-      "bytes": 117095,
+      "sha256": "d9660d7eacde9d7d641e699ce14e96c56ac2fcd875991de3018f4ae1ada0ec84",
+      "bytes": 117107,
       "lines": 2317
     },
     "index.mjs": {
-      "sha256": "9e4a0cc4ef493c137ce2576c4e4a13b6b20d1373a06770baf387d57fea9806ef",
-      "bytes": 1397,
+      "sha256": "0c4cf0b061c11847d641ba4804977910772d98706a7e1a1796c1742b028f7909",
+      "bytes": 1389,
       "lines": 67
     },
     "source-map.cjs": {
@@ -68,8 +68,8 @@
         "lines": 563
       },
       "Watcher.ts": {
-        "sha256": "d6b9f5426b301b48d5b00377654c3b7e6397e98aeb4806a454f50e6e6ef1c36b",
-        "bytes": 29252,
+        "sha256": "eb7a0fd753156dd556892ce9fc060a1f63675a86b464a8ab79dc6eeea47be095",
+        "bytes": 29278,
         "lines": 845
       },
       "XxHash128Stream.ts": {
@@ -88,8 +88,8 @@
         "lines": 242
       },
       "file-hash-cache-types.ts": {
-        "sha256": "123d1ffda055634bb9226b2b98512a479ca23dc4e9ab905ffe97c09803fba7f3",
-        "bytes": 7042,
+        "sha256": "946dfbf9605826f2ecf642f956dc9009b2a60e659f2db36ddfdb85af383a1bb2",
+        "bytes": 7054,
         "lines": 151
       },
       "file-hash-cache-utils.ts": {

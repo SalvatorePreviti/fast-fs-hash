@@ -16,7 +16,9 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
-import { logInfo, logOk, PKG_DIR, ROOT_DIR } from "./lib/utils.js";
+import { getPackage, logInfo, logOk, ROOT_DIR } from "./lib/utils.js";
+
+const { dir: PKG_DIR } = getPackage("fast-fs-hash");
 
 const OUT_DIR = path.resolve(PKG_DIR, "build");
 

@@ -77,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: test/smoke-test
+          sparse-checkout: test/fast-fs-hash/smoke-test
 
       # Direct (non-Docker) platforms
       - uses: actions/setup-node@v7
@@ -100,7 +100,7 @@ jobs:
         if: ${{ !matrix.use-docker }}
         shell: bash
         run: |
-          cd test/smoke-test
+          cd test/fast-fs-hash/smoke-test
           npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
           node smoke-test.mjs
 
@@ -109,7 +109,7 @@ jobs:
         if: ${{ matrix.use-docker }}
         run: |
           docker run --rm \
-            -v "$PWD/test/smoke-test:/smoke-test" -w /smoke-test ${{ matrix.docker-image }} sh -c '
+            -v "$PWD/test/fast-fs-hash/smoke-test:/smoke-test" -w /smoke-test ${{ matrix.docker-image }} sh -c '
             npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}" &&
             node smoke-test.mjs
           '
@@ -122,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: test/smoke-test
+          sparse-checkout: test/fast-fs-hash/smoke-test
 
       - name: Install and test in FreeBSD VM
         uses: cross-platform-actions/action@v1.3.0
@@ -141,6 +141,6 @@ jobs:
             # stdin. `sudo env` sets it regardless of the sudoers env policy.
             sudo env IGNORE_OSVERSION=yes pkg update -f
             sudo env IGNORE_OSVERSION=yes pkg install -y node22 npm-node22
-            cd test/smoke-test
+            cd test/fast-fs-hash/smoke-test
             npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
             node smoke-test.mjs

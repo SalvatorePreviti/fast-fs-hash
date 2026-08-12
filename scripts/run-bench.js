@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node scripts/run-bench.js                    — run all benchmarks
- *   node scripts/run-bench.js test/bench/foo.ts   — run specific bench file
+ *   node scripts/run-bench.js test/fast-fs-hash/bench/foo.ts   — run specific bench file
  */
 
 import { execSync } from "node:child_process";
@@ -23,7 +23,7 @@ if (!process.stdout.isTTY) {
   process.env.NO_COLOR = "1";
 }
 
-// `--smoke` turns the suite into a run-once CI gate (see test/bench/_bench-options.ts);
+// `--smoke` turns the suite into a run-once CI gate (see test/fast-fs-hash/bench/_bench-options.ts);
 // it's consumed here, not passed through to vitest.
 const args = process.argv.slice(2);
 const smoke = args.includes("--smoke");

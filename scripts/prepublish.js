@@ -15,7 +15,18 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { elapsed, formatJson, getPlatforms, logInfo, logOk, PKG_DIR, ROOT_DIR, readRootVersion } from "./lib/utils.js";
+import {
+  elapsed,
+  formatJson,
+  getPackage,
+  getPlatforms,
+  logInfo,
+  logOk,
+  ROOT_DIR,
+  readRootVersion,
+} from "./lib/utils.js";
+
+const { dir: PKG_DIR } = getPackage("fast-fs-hash");
 
 const t0 = performance.now();
 const version = readRootVersion();

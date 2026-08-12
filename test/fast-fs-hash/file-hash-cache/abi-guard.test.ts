@@ -16,8 +16,8 @@ import {
   CACHE_ABI_VERSION,
   HEADER_SIZE,
   STATE_HEADER_SIZE,
-} from "../../packages/fast-fs-hash/src/file-hash-cache-format";
-import { binding } from "../../packages/fast-fs-hash/src/init-native";
+} from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
+import { binding } from "../../../packages/fast-fs-hash/src/init-native";
 
 const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-abi-guard");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");

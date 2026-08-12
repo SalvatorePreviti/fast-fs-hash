@@ -158,7 +158,7 @@ describe("withLease", () => {
 // The reason the registry lives in C++ rather than a JS Map. If it ever
 // regresses to per-isolate state, both of these flip.
 describe("sharing across worker_threads", () => {
-  const PKG = new URL("../../packages/fast-fs-hash/dist/index.mjs", import.meta.url).href;
+  const PKG = new URL("../../../packages/fast-fs-hash/dist/index.mjs", import.meta.url).href;
 
   /** Claim `key` from `count` worker threads; resolve with each worker's verdict. */
   function claimInWorkers(key: string, count: number): Promise<boolean[]> {

@@ -11,11 +11,9 @@
 
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, "..");
+import { ROOT_DIR as rootDir } from "../lib/utils.js";
 
 const BENCH_JSON = resolve(rootDir, "test", "tmp", "bench-output.json");
 const README = resolve(rootDir, "README.md");

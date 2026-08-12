@@ -19,12 +19,37 @@ import ansis from "ansis";
 
 export const ROOT_DIR = path.resolve(import.meta.dirname, "../..");
 export const SCRIPTS_DIR = path.resolve(ROOT_DIR, "scripts");
-export const PKG_DIR = path.resolve(ROOT_DIR, "packages/fast-fs-hash");
 export const NPM_DIR = path.resolve(ROOT_DIR, "npm");
-export const SRC_DIR = path.resolve(PKG_DIR, "src");
-export const DIST_DIR = path.resolve(PKG_DIR, "dist");
 
 export const isCI = !!process.env.CI;
+
+//  - Packages
+
+/** @param {string} name */
+function definePackage(name) {
+  const dir = path.resolve(ROOT_DIR, "packages", name);
+  return { name, dir, srcDir: path.resolve(dir, "src"), distDir: path.resolve(dir, "dist") };
+}
+
+/**
+ * Every publishable workspace package, in publish order — fast-fs-hash first,
+ * because the plugin depends on it.
+ */
+export const PACKAGES = {
+  "fast-fs-hash": definePackage("fast-fs-hash"),
+  "vite-plugin-precooked": definePackage("vite-plugin-precooked"),
+};
+
+export const PACKAGE_NAMES = Object.keys(PACKAGES);
+
+/** Look up a package by npm name; throws on a typo rather than silently building nothing. */
+export function getPackage(name) {
+  const pkg = PACKAGES[name];
+  if (!pkg) {
+    throw new Error(`Unknown package "${name}". Known packages: ${PACKAGE_NAMES.join(", ")}`);
+  }
+  return pkg;
+}
 
 //  - Logging
 
@@ -241,7 +266,7 @@ export function getPlatforms() {
 
 /** Get all publishable package directories (main + all npm/<platform>). */
 export function getPublishDirs() {
-  const dirs = [PKG_DIR];
+  const dirs = [PACKAGES["fast-fs-hash"].dir];
   for (const platform of getPlatforms()) {
     dirs.push(path.resolve(NPM_DIR, platform));
   }

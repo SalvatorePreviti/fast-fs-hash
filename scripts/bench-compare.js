@@ -38,7 +38,7 @@ for (const [name, c] of cur) {
     continue;
   }
   rows.push({
-    name: name.replace("test/bench/", ""),
+    name: name.replace("test/fast-fs-hash/bench/", ""),
     pct: ((c.hz - b.hz) / b.hz) * 100,
     base: b.hz,
     cur: c.hz,

@@ -23,11 +23,10 @@
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, "..");
+import { ROOT_DIR as rootDir } from "../lib/utils.js";
+
 const pkgDir = resolve(rootDir, "packages/vite-plugin-precooked");
 const skipBuild = process.argv.includes("--no-build");
 

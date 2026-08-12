@@ -18,7 +18,7 @@ import {
   HEADER_SIZE,
   MAGIC_ID,
   MAGIC_ID_MASK,
-} from "../../packages/fast-fs-hash/src/file-hash-cache-format";
+} from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
 
 //  - Fixture setup
 

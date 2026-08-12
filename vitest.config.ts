@@ -16,10 +16,14 @@ const fastFsHashAlias = {
   "fast-fs-hash": ffhSrc("index.ts"),
 };
 
-const PRECOOKED_TESTS = "test/vite-plugin-precooked/**";
+const FFH = "test/fast-fs-hash";
+const PRECOOKED = "test/vite-plugin-precooked";
 
 // Both suites reach the native addon through the source alias above.
 const globalSetup = [path.resolve(root, "test/_ensure-native.ts")];
+
+// Standalone npm projects that install the published package — never run here.
+const smokeTests = [`${FFH}/smoke-test/**`, `${PRECOOKED}/smoke-test/**`];
 
 export default defineConfig({
   test: {
@@ -30,10 +34,10 @@ export default defineConfig({
         test: {
           name: "fast-fs-hash",
           globalSetup,
-          include: ["test/**/*.test.ts"],
-          exclude: [...configDefaults.exclude, PRECOOKED_TESTS],
+          include: [`${FFH}/**/*.test.ts`],
+          exclude: [...configDefaults.exclude, ...smokeTests],
           pool: "threads",
-          benchmark: { include: ["test/bench/**/*.bench.ts"] },
+          benchmark: { include: [`${FFH}/bench/**/*.bench.ts`] },
         },
       },
       {
@@ -48,14 +52,15 @@ export default defineConfig({
           name: "vite-plugin-precooked",
           globalSetup,
           globals: true,
-          include: [`${PRECOOKED_TESTS}/*.test.ts`],
+          include: [`${PRECOOKED}/*.test.ts`],
           // benchmark/, integration/ and browser/ have their own standalone
           // configs and are invoked directly, never through this one.
           exclude: [
             ...configDefaults.exclude,
-            `${PRECOOKED_TESTS}/benchmark/**`,
-            `${PRECOOKED_TESTS}/integration/**`,
-            `${PRECOOKED_TESTS}/browser/**`,
+            ...smokeTests,
+            `${PRECOOKED}/benchmark/**`,
+            `${PRECOOKED}/integration/**`,
+            `${PRECOOKED}/browser/**`,
           ],
           // Disable CI detection so the cache is always enabled during tests.
           env: { CI: "" },

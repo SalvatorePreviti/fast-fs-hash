@@ -8,7 +8,11 @@
     "rootDir": "./src",
     "outDir": "./dist-types-tmp",
     "allowImportingTsExtensions": false,
-    "rewriteRelativeImportExtensions": true
+    "rewriteRelativeImportExtensions": true,
+    // Drop the → source mapping: emitted declarations must be typed against the
+    // published dist types, and pulling source in would violate rootDir anyway.
+    // Requires fast-fs-hash to be built first — build-ts.js builds in order.
+    "paths": {}
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]

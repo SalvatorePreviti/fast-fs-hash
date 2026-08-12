@@ -37,11 +37,11 @@ coverage
 
 # Test build output / caches
 test/tmp/
-test/bench/raw-data/
+test/fast-fs-hash/bench/raw-data/
 
 # Smoke test ephemeral files
-test/smoke-test*/node_modules/
-test/smoke-test*/package-lock.json
+test/*/smoke-test/node_modules/
+test/*/smoke-test/package-lock.json
 
 # Vite / Vitest
 vite.config.js.timestamp-*

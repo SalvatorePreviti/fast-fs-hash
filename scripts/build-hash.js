@@ -16,18 +16,18 @@ import fs from "node:fs";
 import { glob } from "node:fs/promises";
 import path from "node:path";
 import {
-  DIST_DIR,
   elapsed,
   formatJson,
+  getPackage,
   logChanged,
   logError,
   logInfo,
   logOk,
-  PKG_DIR,
   ROOT_DIR,
-  SRC_DIR,
   SyncTracker,
 } from "./lib/utils.js";
+
+const { dir: PKG_DIR, srcDir: SRC_DIR, distDir: DIST_DIR } = getPackage("fast-fs-hash");
 
 const NATIVE_DIR = path.resolve(SRC_DIR, "native");
 const XXHASH_SRC_DIR = path.resolve(ROOT_DIR, "deps/xxHash");

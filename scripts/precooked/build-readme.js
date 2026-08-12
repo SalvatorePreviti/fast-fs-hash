@@ -16,11 +16,10 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, "..");
+import { ROOT_DIR as rootDir } from "../lib/utils.js";
+
 const pkgDir = resolve(rootDir, "packages/vite-plugin-precooked");
 const FILES = ["README.md", "CHANGELOG.md"];
 
