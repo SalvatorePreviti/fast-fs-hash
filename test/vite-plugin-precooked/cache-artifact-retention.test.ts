@@ -5,14 +5,14 @@
  * triple, and stale fingerprints are swept in the background after a rebuild.
  *
  * Observable behaviour only: how many artifacts survive in the directory, and
- * that they are evicted whole. The sweep is throttled process-globally (a burst
- * of rebuilds sweeps once), so `throttleClearAll()` stands in for waiting.
+ * that they are evicted whole. The sweep is leased process-globally (a burst
+ * of rebuilds sweeps once), so `clearLeases()` stands in for waiting.
  */
 
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { throttleClearAll } from "fast-fs-hash";
+import { clearLeases } from "fast-fs-hash";
 import { definePrecookedBundles } from "vite-plugin-precooked";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
@@ -25,12 +25,12 @@ beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "precooked-retention-"));
   cacheDir = path.join(dir, "cache");
   mkdirSync(cacheDir, { recursive: true });
-  throttleClearAll();
+  clearLeases();
 });
 
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
-  throttleClearAll();
+  clearLeases();
 });
 
 /** Fingerprints present for `name`, derived from the artifact filenames. */
@@ -53,16 +53,16 @@ async function buildVariant(name: string, variant: number): Promise<void> {
   );
   await handle.resolve(name);
   // The sweep runs in the background after the write; let it settle, and clear
-  // the throttle so the next build's sweep isn't skipped as part of this burst.
+  // the lease so the next build's sweep isn't skipped as part of this burst.
   await new Promise((r) => setTimeout(r, 50));
-  throttleClearAll();
+  clearLeases();
 }
 
 test("keeps a bounded number of fingerprints as configurations change", async () => {
   for (let i = 0; i < 16; ++i) {
     await buildVariant("x", i);
   }
-  // 16 distinct configurations built, each sweeping (the throttle is cleared
+  // 16 distinct configurations built, each sweeping (the lease is cleared
   // between them), so the retention budget is what survives — not 16.
   expect(fingerprintsOf("x").size).toBe(8);
 }, 60_000);

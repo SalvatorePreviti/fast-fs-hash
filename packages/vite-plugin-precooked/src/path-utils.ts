@@ -1,5 +1,10 @@
 import { realpathSync } from "node:fs";
 import { extname } from "node:path";
+import { toComparablePath } from "fast-fs-hash";
+
+// One canonical form across both packages: `Watcher` keys its watched set the same
+// way, so our maps agree with the paths it reports. Comparison keys only.
+export { toComparablePath };
 
 /** Files the intrinsics rewriter applies to. */
 export const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
@@ -83,22 +88,6 @@ export function escapeRegex(s: string): string {
 }
 
 const IS_WINDOWS = process.platform === "win32";
-
-/**
- * Canonical form for comparing paths that originate in DIFFERENT subsystems —
- * rolldown module ids, user-supplied invalidation paths, the oxc resolver —
- * which on Windows disagree on separator (`\` vs `/`) and drive-letter case, so
- * `Set.has`/`Map.get` between them silently miss. Forward-slash + lowercased
- * drive letter on win32; identity on posix (case-sensitive, native `/`). This is
- * a COMPARISON key only — never build a real filesystem path from it.
- */
-export function toComparablePath(p: string): string {
-  if (!IS_WINDOWS) {
-    return p;
-  }
-  const s = p.replace(/\\/g, "/");
-  return s.length > 1 && s.charCodeAt(1) === 58 /* : */ ? s[0].toLowerCase() + s.slice(1) : s;
-}
 
 /**
  * `files.has(filePath)`, but separator/drive-case robust on Windows (the set and

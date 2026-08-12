@@ -1,9 +1,11 @@
-import { dirname, join, resolve as resolvePath } from "node:path";
-import { escapeGlob, FileHashCache, findCommonRootPath, pruneFiles, throttle, throttleRelease } from "fast-fs-hash";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { escapeGlob, FileHashCache, findCommonRootPath, pruneFiles } from "fast-fs-hash";
 import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
   PrecookedBundleConfig,
+  PrecookedPruneOption,
+  PrecookedPruneOptions,
   ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
@@ -155,26 +157,66 @@ export interface ResolveWithCacheCtx {
   contextDigest: string;
   /** Per-build memoizing package.json reader (lifetime = one build). */
   readNearestPackageJson: ReadNearestPackageJson;
+  /** Normalized retention policy, or `null` when pruning is disabled. */
+  prune: ResolvedPrune;
 }
 
 /**
- * Keep at most this many fingerprints per bundle name on disk — well above the
- * handful that legitimately coexist (dev/prod × node/browser), so alternating
- * configs stay warm, while dozens of dependency bumps can't grow the dir forever.
+ * Default retention, tuned for a developer machine: a cache directory nobody ever
+ * clears by hand, where some bundles stay valid for months and others rebuild on
+ * every save. Overridable per handle via `prune`.
  */
-const KEEP_FINGERPRINTS_PER_NAME = 8;
+const PRUNE_DEFAULTS = {
+  /** A package whose config never changes holds exactly one; this is headroom for
+   *  dev/prod × node/browser, plus a branch or two with a different lockfile. */
+  keepPerBundle: 8,
+  /** Time since last USE (the cache stamps entries it serves), not since build. */
+  maxAgeMs: 14 * 24 * 60 * 60_000,
+  /** Floor: another project or a parallel run may still be importing this. */
+  minAgeMs: 24 * 60 * 60_000,
+  maxTotalBytes: 1024 * 1024 * 1024,
+  /** ~1800 files at three per fingerprint; a healthy 20-bundle workspace is ~160. */
+  maxEntries: 600,
+  /** Persisted across processes, so repeated CLI runs sweep once. */
+  intervalMs: 20 * 60_000,
+} satisfies ResolvedPruneOptions;
 
-/** Directory-wide ceiling. Per-name retention alone is unbounded across names —
- *  a workspace with many bundles grew this dir to hundreds of MB. */
-const CACHE_DIR_MAX_BYTES = 1024 * 1024 * 1024;
+/** Collapses a burst within ONE process (several bundles rebuilding on one save).
+ *  Not configurable: it bounds redundant work, not retention. */
+const PRUNE_LEASE_MS = 5_000;
 
-/**
- * Minimum gap between prune sweeps. Long enough to collapse the burst one save
- * produces (several bundles rebuilding at once, and every vitest project sharing
- * this dir), short enough that retention stays tight — a sweep is ~6ms against a
- * 2600-file dir, so there is nothing to gain from delaying it further.
- */
-const PRUNE_THROTTLE_MS = 5_000;
+/** {@link PrecookedPruneOptions} with every field settled. */
+export interface ResolvedPruneOptions {
+  keepPerBundle: number;
+  maxAgeMs: number;
+  minAgeMs: number;
+  maxTotalBytes: number;
+  maxEntries: number;
+  intervalMs: number;
+}
+
+/** Normalized retention, or `null` when pruning is off. */
+export type ResolvedPrune = ResolvedPruneOptions | null;
+
+/** Resolve the handle-level `prune` option against {@link PRUNE_DEFAULTS}. */
+export function resolvePrune(option: PrecookedPruneOption | undefined): ResolvedPrune {
+  if (option === false) {
+    return null;
+  }
+  if (option === undefined) {
+    return { ...PRUNE_DEFAULTS };
+  }
+  // Field-by-field rather than a spread: an explicit `undefined` must fall back to
+  // the default, not overwrite it with `undefined`.
+  return {
+    keepPerBundle: option.keepPerBundle ?? PRUNE_DEFAULTS.keepPerBundle,
+    maxAgeMs: option.maxAgeMs ?? PRUNE_DEFAULTS.maxAgeMs,
+    minAgeMs: option.minAgeMs ?? PRUNE_DEFAULTS.minAgeMs,
+    maxTotalBytes: option.maxTotalBytes ?? PRUNE_DEFAULTS.maxTotalBytes,
+    maxEntries: option.maxEntries ?? PRUNE_DEFAULTS.maxEntries,
+    intervalMs: option.intervalMs ?? PRUNE_DEFAULTS.intervalMs,
+  };
+}
 
 /** The three files one fingerprint produces. Order matters: `pruneFiles` strips
  *  the LONGEST matching suffix, so all three collapse to the same `<name>.<fp>`
@@ -205,45 +247,53 @@ export function artifactGlobs(names: readonly string[]): string[] {
  * Prune a bundle name's least-recently-built fingerprints, keeping the newest
  * {@link KEEP_FINGERPRINTS_PER_NAME} (the just-written one is always newest, so
  * always kept), then cap the directory as a whole. Runs after a rebuild, in the
- * background, at most once per {@link PRUNE_THROTTLE_MS} per directory.
+ * background; the directory-wide pass is leased to once per {@link PRUNE_LEASE_MS}.
  *
  * Best-effort: POSIX unlink-while-open is safe (a worker importing an old
  * artifact keeps its fd); Windows leaves an in-use file in place.
  */
-async function pruneOldArtifacts(cacheDir: string, name: string): Promise<void> {
-  // Per-name retention: keep this bundle's newest N fingerprints. Throttled per
-  // name so a burst of rebuilds sweeps once, not once each.
-  const nameKey = `vite-plugin-precooked:prune:${cacheDir} ${name}`;
-  if (throttle(nameKey, PRUNE_THROTTLE_MS)) {
-    try {
-      await pruneFiles(cacheDir, {
-        match: artifactGlobs([name]),
-        group: ARTIFACT_SUFFIXES,
-        maxCount: KEEP_FINGERPRINTS_PER_NAME,
-        // O(1) bail on macOS. A fingerprint can leave as few as one file (no `.map`
-        // without sourcemaps, no `.fsh` under `cache: false`), so assuming all three
-        // would skip sweeps that are due.
-        minEntries: KEEP_FINGERPRINTS_PER_NAME + 1,
-      });
-    } catch {
-      throttleRelease(nameKey); // housekeeping must never break a build; retry sooner
-    }
+async function pruneOldArtifacts(
+  cacheDir: string,
+  name: string,
+  live: readonly string[],
+  prune: ResolvedPruneOptions
+): Promise<void> {
+  // Per-name retention: keep this bundle's newest N fingerprints. Deliberately not
+  // gated — a lease could only collapse repeat rebuilds of the SAME name (distinct
+  // names need distinct keys, so it never helps a workspace-wide rebuild), and the
+  // sweep it would skip is ~1ms of already-backgrounded work.
+  try {
+    await pruneFiles(cacheDir, {
+      match: artifactGlobs([name]),
+      group: ARTIFACT_SUFFIXES,
+      maxCount: prune.keepPerBundle,
+      keep: live,
+      // Only bails on a near-empty dir: this counts the DIRECTORY's entries, not
+      // this name's, and a shared cache dir is past the threshold immediately. Kept
+      // because it makes a cold/empty dir free, not because it guards the hot case.
+      minEntries: prune.keepPerBundle + 1,
+    });
+  } catch {
+    // Housekeeping must never break a build.
   }
 
-  // Directory-wide ceiling across every bundle name — the per-name policy alone
-  // has no global bound. Throttled per directory, and the claim is process-global
-  // so sibling vitest workers sharing this dir don't each sweep it.
-  const dirKey = `vite-plugin-precooked:prune:${cacheDir}`;
-  if (throttle(dirKey, PRUNE_THROTTLE_MS)) {
-    try {
-      await pruneFiles(cacheDir, {
-        match: ARTIFACT_SUFFIXES.map((suffix) => `*.${FP_GLOB}${suffix}`),
-        group: ARTIFACT_SUFFIXES,
-        maxTotalBytes: CACHE_DIR_MAX_BYTES,
-      });
-    } catch {
-      throttleRelease(dirKey);
-    }
+  // Directory-wide backstop: reclaim orphans of renamed/deleted bundles, which the
+  // per-name policy can never see, and cap the pathological case. Expensive (it
+  // stats every entry), rarely finds anything — hence both gates.
+  try {
+    await pruneFiles(cacheDir, {
+      match: ARTIFACT_SUFFIXES.map((suffix) => `*.${FP_GLOB}${suffix}`),
+      group: ARTIFACT_SUFFIXES,
+      maxAgeMs: prune.maxAgeMs,
+      maxCount: prune.maxEntries,
+      maxTotalBytes: prune.maxTotalBytes,
+      minAgeMs: prune.minAgeMs,
+      keep: live,
+      leaseMs: PRUNE_LEASE_MS,
+      minIntervalMs: prune.intervalMs,
+    });
+  } catch {
+    // Housekeeping must never break a build.
   }
 }
 
@@ -280,7 +330,17 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   const rootPath = findCommonRootPath(rootSeed, projectRoot || undefined) || dirname(cachePath);
 
   // `files: null` reuses the stored list; we update post-build.
-  const cache = new FileHashCache({ cachePath, rootPath, version: CACHE_VERSION, fingerprint, files: null });
+  // `touchOnUse`: a cache hit stamps the .fsh, so the directory sweep's `maxAgeMs`
+  // measures last USE. Without it, artifacts that never change — the expensive
+  // vendor bundles — look stalest and get evicted first, on a fixed cycle.
+  const cache = new FileHashCache({
+    cachePath,
+    rootPath,
+    version: CACHE_VERSION,
+    fingerprint,
+    files: null,
+    touchOnUse: true,
+  });
 
   // `cache: false` never reads the manifest, so `lock()` takes the mutex
   // without the read + parse + stat-loop that `open()` would waste.
@@ -346,7 +406,15 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
         // Background best-effort: cap this name's fingerprints so the cache dir
         // doesn't gain 3 files on every dep bump / source edit, without evicting
         // the handful of configs that legitimately coexist.
-        void pruneOldArtifacts(cacheDir, name);
+        // The files we just wrote are live by definition; pin them by name so no
+        // budget can evict the artifact this very build is about to be served from.
+        const live = [basename(cachePath), basename(bundleFile)];
+        if (emitSourceMap) {
+          live.push(`${basename(bundleFile)}.map`);
+        }
+        if (ctx.prune) {
+          void pruneOldArtifacts(cacheDir, name, live, ctx.prune);
+        }
       } catch {
         // Cache write failures must not break the build.
       }

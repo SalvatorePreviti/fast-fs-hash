@@ -5,37 +5,34 @@
  * throws would show bundled coordinates. We wrap the interceptor to remap
  * `.precook.mjs` frames (all frames when `__PRECOOKED_REMAP_ALL__`).
  */
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Lazy `@jridgewell/trace-mapping` — a top-level import costs every worker boot
- * ~7ms even when nothing throws. `createRequire` because `prepareStackTrace` is
- * sync and can't `await import()`.
+ * Lazy `fast-fs-hash` — a top-level import costs every worker boot even when
+ * nothing throws. `createRequire` because `prepareStackTrace` is sync and can't
+ * `await import()`; the call itself is deferred too, so a worker whose tests all
+ * pass never builds a require function.
  */
-const _require = createRequire(import.meta.url);
-let _TraceMap;
-let _originalPositionFor;
-function ensureTraceMapping() {
-  if (_originalPositionFor === undefined) {
-    const tm = _require("@jridgewell/trace-mapping");
-    _TraceMap = tm.TraceMap;
-    _originalPositionFor = tm.originalPositionFor;
-  }
-}
+let _SourceMap;
+
+const reqSourceMap = () => {
+  const result = createRequire(import.meta.url)("fast-fs-hash").SourceMap;
+  _SourceMap = result;
+  return result;
+};
+
+/** Query out-slot: [sourceIndex, sourceLine, sourceColumn, nameIndex]. Allocated
+ *  on the first remap and reused after — the native lookup can't re-enter JS, so
+ *  nothing can observe a partial write. */
+let _out;
 
 // Inlined by vite's `define` when any precooked() instance opts in; the `typeof`
 // guard handles the unset case. Checked once here, not per call.
 const REMAP_ALL = typeof __PRECOOKED_REMAP_ALL__ !== "undefined" && __PRECOOKED_REMAP_ALL__;
 
-// Hoisted to locals to skip a global lookup per error. `_previousPrepare` is
-// vite's vitest-worker interceptor — but it is `undefined` if our setup runs
-// before that interceptor is installed (not guaranteed across the vitest
-// 2.1.9→4.x matrix), so calling it unguarded would TypeError on every stack.
+// Hoisted to a local to skip a global lookup per error.
 const _fileURLToPath = fileURLToPath;
-const _previousPrepare = Error.prepareStackTrace;
 
 // V8's default `Error.prepareStackTrace` output when no prior formatter exists.
 function _defaultPrepare(err, callSites) {
@@ -46,53 +43,48 @@ function _defaultPrepare(err, callSites) {
   return out;
 }
 
-function _callPrevious(err, callSites) {
-  return (_previousPrepare ?? _defaultPrepare)(err, callSites);
-}
+// vite's vitest-worker interceptor — `undefined` if our setup runs before that
+// interceptor is installed (not guaranteed across the vitest 2.1.9→4.x matrix),
+// so the fallback is resolved here, once, rather than tested per stack.
+const _previousPrepare = Error.prepareStackTrace ?? _defaultPrepare;
 
-// Map `sources` are emitted RELATIVE to the bundle/.map directory, so across
-// filesystem branches they read as `../../../../Users/...`. Resolve them back to
-// an absolute path against the bundle dir so tools (vitest, devtools) show a
-// clean location; URL-form sources are left untouched.
-function resolveSource(bundleFile, source) {
-  if (source.length === 0 || source.includes("://")) {
-    return source;
-  }
-  return resolvePath(dirname(toPath(bundleFile)), source);
-}
-
+/** Keyed on the RAW `getFileName()` string, not the converted path: our frames
+ *  are natively-imported ESM, so V8 reports `file://` URLs, and `fileURLToPath`
+ *  costs ~350ns — more than everything else a frame does put together. V8 uses
+ *  one form per file, so the raw key never splits a file into two maps. */
 const _sourceMapCache = new Map();
 
+/**
+ * The `SourceMap` for a bundle, or null when it has no usable one.
+ *
+ * `SourceMap` reads and decodes natively: the mappings never become a JS string
+ * and the segments never become JS arrays, which is what makes this affordable
+ * inside `prepareStackTrace` — a 4.6MB artifact map costs ~4ms and ~17MB of
+ * native memory here, against ~23ms and ~170MB of JS heap for a JS reader, in
+ * every worker, the first time a test throws. It also resolves its own `sources`
+ * (relative to the map, hence unusable raw) against the map's directory, cached
+ * per source index.
+ *
+ * We emit our artifacts with a sibling `.map` and no `sourceMappingURL`
+ * directive, so the targeted mode names the map directly; only REMAP_ALL, which
+ * sees arbitrary files, pays a tail read to honour whatever directive is there.
+ */
 function loadSourceMap(file) {
-  let entry = _sourceMapCache.get(file);
-  if (entry !== undefined) {
-    return entry;
+  let map = _sourceMapCache.get(file);
+  if (map !== undefined) {
+    return map;
   }
-  entry = null;
+  map = null;
   try {
-    ensureTraceMapping();
-    entry = new _TraceMap(readFileSync(file + ".map", "utf8"));
+    const SourceMap = _SourceMap ?? reqSourceMap();
+    const path = toPath(file);
+    map = REMAP_ALL ? SourceMap.openForSync(path) : SourceMap.openSync(`${path}.map`);
   } catch {
-    // Map file missing / unreadable / invalid JSON — fall through to null.
+    // Missing / unreadable / not a source map — fall through to null.
   }
-  _sourceMapCache.set(file, entry);
-  return entry;
+  _sourceMapCache.set(file, map);
+  return map;
 }
-
-/** CallSite methods with no position remap — forwarded to the original. */
-const DELEGATED_METHODS = [
-  "getFunctionName",
-  "getMethodName",
-  "getTypeName",
-  "getEvalOrigin",
-  "isNative",
-  "isToplevel",
-  "isEval",
-  "isConstructor",
-  "isAsync",
-  "isPromiseAll",
-  "getPromiseIndex",
-];
 
 /**
  * CallSite proxy with remapped positions. Methods MUST live on the prototype:
@@ -124,11 +116,29 @@ _proto.toString = function () {
   const where = `${this.file}:${this.line}:${this.col}`;
   return fn ? `${fn} (${where})` : where;
 };
-for (let i = 0; i < DELEGATED_METHODS.length; i++) {
-  const name = DELEGATED_METHODS[i];
-  _proto[name] = function () {
-    return this.cs[name]();
-  };
+/**
+ * Forward every CallSite method we don't override, discovered from a real frame
+ * rather than listed, so methods V8 adds later keep working. They must be OWN
+ * properties of `_proto` because vite's `cloneCallSite` copies exactly those.
+ * The position-adjacent ones (`getPosition`, `getEnclosing*`) forward unmapped —
+ * generated coordinates beat a `TypeError` from a method that isn't there.
+ */
+let _delegated = false;
+
+function delegateCallSiteMethods(cs) {
+  _delegated = true;
+  const origin = Object.getPrototypeOf(cs);
+  for (const name of Object.getOwnPropertyNames(origin)) {
+    if (Object.hasOwn(_proto, name)) {
+      continue; // ours wins; also skips `constructor`
+    }
+    const fn = Object.getOwnPropertyDescriptor(origin, name).value;
+    if (typeof fn === "function") {
+      _proto[name] = function () {
+        return fn.call(this.cs);
+      };
+    }
+  }
 }
 
 /** `file://` URL → path, only when the prefix matches so the plain absolute
@@ -149,40 +159,17 @@ const toPath = (s) => {
   return s;
 };
 
-// Per-error 2-slot inline cache — real stacks touch ≤2 precooked files; the Map
-// spill is allocated only when a third appears.
-function SmCache() {
-  this.f0 = undefined;
-  this.sm0 = undefined;
-  this.f1 = undefined;
-  this.sm1 = undefined;
-  this.spill = undefined;
-}
-SmCache.prototype.get = function (file) {
-  if (file === this.f0) {
-    return this.sm0;
-  }
-  if (file === this.f1) {
-    return this.sm1;
-  }
-  if (this.spill !== undefined) {
-    const hit = this.spill.get(file);
-    if (hit !== undefined) {
-      return hit;
-    }
-  }
-  const sm = loadSourceMap(toPath(file));
-  if (this.f0 === undefined) {
-    this.f0 = file;
-    this.sm0 = sm;
-  } else if (this.f1 === undefined) {
-    this.f1 = file;
-    this.sm1 = sm;
-  } else {
-    (this.spill ??= new Map()).set(file, sm);
-  }
-  return sm;
-};
+/** A frame worth probing for a map. `node:` internals never have one, and
+ *  probing is what loads the native addon — so a stack that is entirely node
+ *  internals must not pay for it. Real paths start `/` or `f`, so the first
+ *  charCode rejects them in one comparison (out-of-range gives NaN, never a hit). */
+const isRemappable = (file) =>
+  file !== null &&
+  (file.charCodeAt(0) !== 110 /* n */ ||
+    file.charCodeAt(1) !== 111 /* o */ ||
+    file.charCodeAt(2) !== 100 /* d */ ||
+    file.charCodeAt(3) !== 101 /* e */ ||
+    file.charCodeAt(4) !== 58); /* : */
 
 // Two bodies chosen once at load so V8 specializes each; the candidate predicate
 // (REMAP_ALL vs `.precook.mjs` suffix) is inlined per body.
@@ -190,40 +177,41 @@ const remapAllPrepare = (err, callSites) => {
   const len = callSites.length;
   let firstMatch = -1;
   for (let i = 0; i < len; i++) {
-    if (callSites[i].getFileName() !== null) {
+    if (isRemappable(callSites[i].getFileName())) {
       firstMatch = i;
       break;
     }
   }
   if (firstMatch === -1) {
-    return _callPrevious(err, callSites);
+    return _previousPrepare(err, callSites);
   }
   let stack = callSites;
-  const smCache = new SmCache();
-  ensureTraceMapping();
   for (let i = firstMatch; i < len; i++) {
     const cs = callSites[i];
     const file = cs.getFileName();
-    if (file === null) {
+    if (!isRemappable(file)) {
       continue;
     }
-    const sm = smCache.get(file);
+    const sm = loadSourceMap(file);
     if (sm === null) {
       continue;
     }
-    // V8 reports 1-based line/col; trace-mapping uses 1-based line, 0-based
-    // column natively, so column needs -1 in and the result.column is
-    // already 0-based — we +1 it for the CallSite.
-    const entry = _originalPositionFor(sm, { line: cs.getLineNumber(), column: cs.getColumnNumber() - 1 });
-    if (entry.source === null) {
+    // V8 reports 1-based line AND column; the source-map spec's generated
+    // column is 0-based, so -1 going in. Coming back, `_out` holds indices and
+    // a 0-based original line/column — hence the +1s.
+    const out = (_out ??= new Int32Array(4));
+    if (!sm.originalPositionForTo(cs.getLineNumber(), cs.getColumnNumber() - 1, out)) {
       continue;
     }
     if (stack === callSites) {
       stack = callSites.slice();
+      if (!_delegated) {
+        delegateCallSiteMethods(cs);
+      }
     }
-    stack[i] = new CallSiteRemap(cs, resolveSource(file, entry.source), entry.line, entry.column + 1);
+    stack[i] = new CallSiteRemap(cs, sm.sourceAt(out[0]) ?? "", out[1] + 1, out[2] + 1);
   }
-  return _callPrevious(err, stack);
+  return _previousPrepare(err, stack);
 };
 
 const targetedPrepare = (err, callSites) => {
@@ -237,31 +225,32 @@ const targetedPrepare = (err, callSites) => {
     }
   }
   if (firstMatch === -1) {
-    return _callPrevious(err, callSites);
+    return _previousPrepare(err, callSites);
   }
   let stack = callSites;
-  const smCache = new SmCache();
-  ensureTraceMapping();
   for (let i = firstMatch; i < len; i++) {
     const cs = callSites[i];
     const file = cs.getFileName();
     if (!file?.endsWith(".precook.mjs")) {
       continue;
     }
-    const sm = smCache.get(file);
+    const sm = loadSourceMap(file);
     if (sm === null) {
       continue;
     }
-    const entry = _originalPositionFor(sm, { line: cs.getLineNumber(), column: cs.getColumnNumber() - 1 });
-    if (entry.source === null) {
+    const out = (_out ??= new Int32Array(4));
+    if (!sm.originalPositionForTo(cs.getLineNumber(), cs.getColumnNumber() - 1, out)) {
       continue;
     }
     if (stack === callSites) {
       stack = callSites.slice();
+      if (!_delegated) {
+        delegateCallSiteMethods(cs);
+      }
     }
-    stack[i] = new CallSiteRemap(cs, resolveSource(file, entry.source), entry.line, entry.column + 1);
+    stack[i] = new CallSiteRemap(cs, sm.sourceAt(out[0]) ?? "", out[1] + 1, out[2] + 1);
   }
-  return _callPrevious(err, stack);
+  return _previousPrepare(err, stack);
 };
 
 // Idempotency guard: vitest may load this setup >1× per worker (isolation, watch

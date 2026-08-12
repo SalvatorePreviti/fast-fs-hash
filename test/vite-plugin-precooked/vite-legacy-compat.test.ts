@@ -43,7 +43,7 @@ afterAll(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
-describe.skipIf(!ENABLED)("vite-plugin-precooked: vite 5.4.19 + vitest 2.1.9 floor", () => {
+describe.skipIf(!ENABLED)("[VITE_LEGACY_PROBE=1 only] vite-plugin-precooked: vite 5.4.19 + vitest 2.1.9 floor", () => {
   test("the plugin works under the oldest supported vite/vitest pair", () => {
     // 1. Pack the plugin from the workspace.
     const tarballName = execFileSync("npm", ["pack", "--silent", "--pack-destination", workDir], {

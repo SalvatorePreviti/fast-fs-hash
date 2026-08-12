@@ -1,8 +1,33 @@
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
 export function loadRolldown(): Promise<typeof import("rolldown")> {
   return (_rolldownPromise ??= import("rolldown"));
+}
+
+/**
+ * rolldown's version, for the fingerprint. Read from its `package.json` (~0.7ms)
+ * instead of importing the module for `VERSION` (~20ms) — that import is the only
+ * thing a fully-cached run would need rolldown for, so this is what lets a cache
+ * hit skip it entirely. Falls back to the module if a future rolldown stops
+ * exporting `./package.json`, or ships a package.json without a version.
+ */
+let _versionPromise: Promise<string> | undefined;
+export function loadRolldownVersion(): Promise<string> {
+  return (_versionPromise ??= (async () => {
+    try {
+      const path = createRequire(import.meta.url).resolve("rolldown/package.json");
+      const version = (JSON.parse(await readFile(path, "utf8")) as { version?: unknown }).version;
+      if (typeof version === "string" && version !== "") {
+        return version;
+      }
+    } catch {
+      // Not exported / unreadable / unparsable — fall back to the module below.
+    }
+    return ((await loadRolldown()) as unknown as { VERSION?: string }).VERSION ?? "";
+  })());
 }
 
 /**

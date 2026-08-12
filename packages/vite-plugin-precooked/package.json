@@ -36,7 +36,6 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@jridgewell/trace-mapping": "^0.3.31",
     "fast-fs-hash": "^0.0.4"
   },
   "peerDependencies": {

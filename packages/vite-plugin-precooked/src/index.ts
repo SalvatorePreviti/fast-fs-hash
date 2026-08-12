@@ -10,6 +10,8 @@ export type {
   PrecookedBundlesHandle,
   PrecookedErrorContext,
   PrecookedLogger,
+  PrecookedPruneOption,
+  PrecookedPruneOptions,
   RolldownConfigure,
   SourceMapsOption,
   SubpathsOption,

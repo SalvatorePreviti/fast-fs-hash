@@ -142,6 +142,51 @@ export interface PrecookedBundleConfig {
   prebuild?: boolean | undefined;
 }
 
+/**
+ * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
+ * for CI, or when something else owns the directory's lifetime.
+ *
+ * Two sweeps run after a rebuild, in the background, and neither ever deletes the
+ * artifacts of the build that just ran. Every field is optional; omitted fields
+ * keep the default.
+ */
+export type PrecookedPruneOption = false | PrecookedPruneOptions;
+
+export interface PrecookedPruneOptions {
+  /**
+   * Fingerprints kept per bundle name. A package whose config never changes has
+   * exactly one, so this is headroom for the variants that legitimately coexist —
+   * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
+   * Default `8`.
+   */
+  keepPerBundle?: number | undefined;
+  /**
+   * Reclaim age for the directory-wide sweep — the only thing that can ever see a
+   * renamed or deleted bundle's leftovers, since no per-name pattern matches them.
+   *
+   * This is time since last **use**, not since last build: the cache stamps an
+   * entry whenever it is served from. Default `14` days. Being wrong costs one
+   * rebuild.
+   */
+  maxAgeMs?: number | undefined;
+  /**
+   * Nothing used this recently is evicted by the size/count ceilings below,
+   * whatever they say. A sibling project or a parallel test run may still be
+   * importing an artifact this process considers idle. Default `24` hours.
+   */
+  minAgeMs?: number | undefined;
+  /** Directory-wide byte ceiling. Default `1` GiB. */
+  maxTotalBytes?: number | undefined;
+  /** Directory-wide fingerprint ceiling (three files each). Default `600`. */
+  maxEntries?: number | undefined;
+  /**
+   * Minimum gap between directory-wide sweeps, remembered on disk so it survives
+   * process restarts — twenty `vitest run`s in an afternoon sweep once, not twenty
+   * times. Default `20` minutes.
+   */
+  intervalMs?: number | undefined;
+}
+
 export interface DefinePrecookedBundlesOptions {
   /** Handle-level rolldown configurer; per-bundle composes after. */
   rolldown?: RolldownConfigure | undefined;
@@ -158,6 +203,11 @@ export interface DefinePrecookedBundlesOptions {
    * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
    */
   cacheDir?: string | undefined;
+  /**
+   * Retention policy for `cacheDir`, or `false` to never prune. Defaults are tuned
+   * for a developer machine — see {@link PrecookedPruneOptions}.
+   */
+  prune?: PrecookedPruneOption | undefined;
   /** Handle-level fingerprint extras; per-bundle composes after. */
   extraFingerprint?: ExtraFingerprint | undefined;
   /**
