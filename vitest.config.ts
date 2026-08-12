@@ -1,24 +1,83 @@
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+
+const root = import.meta.dirname;
+const ffhSrc = (file: string) => path.resolve(root, "packages/fast-fs-hash/src", file);
+
+/**
+ * Both suites resolve package names to source, so there is no build step in the
+ * dev loop and no chance of testing a stale dist. Must stay in sync with the
+ * `paths` in test/tsconfig.json.
+ */
+const fastFsHashAlias = {
+  "fast-fs-hash/file-hash-cache-format": ffhSrc("file-hash-cache-format.ts"),
+  // Internal, not a package export — reached only by its own white-box tests.
+  "fast-fs-hash/lease": ffhSrc("lease.ts"),
+  "fast-fs-hash": ffhSrc("index.ts"),
+};
+
+const PRECOOKED_TESTS = "test/vite-plugin-precooked/**";
+
+// Both suites reach the native addon through the source alias above.
+const globalSetup = [path.resolve(root, "test/_ensure-native.ts")];
 
 export default defineConfig({
-  resolve: {
-    alias: {
-      "fast-fs-hash/file-hash-cache-format": path.resolve(
-        import.meta.dirname,
-        "packages/fast-fs-hash/src/file-hash-cache-format.ts"
-      ),
-      // Internal, not a package export — reached only by its own white-box tests.
-      "fast-fs-hash/lease": path.resolve(import.meta.dirname, "packages/fast-fs-hash/src/lease.ts"),
-      "fast-fs-hash": path.resolve(import.meta.dirname, "packages/fast-fs-hash/src/index.ts"),
-    },
-  },
   test: {
-    include: ["test/**/*.test.ts"],
     watch: false,
-    pool: "threads",
-    benchmark: {
-      include: ["test/**/*.bench.ts"],
+    projects: [
+      {
+        resolve: { alias: fastFsHashAlias },
+        test: {
+          name: "fast-fs-hash",
+          globalSetup,
+          include: ["test/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, PRECOOKED_TESTS],
+          pool: "threads",
+          benchmark: { include: ["test/bench/**/*.bench.ts"] },
+        },
+      },
+      {
+        resolve: {
+          extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"],
+          alias: {
+            "vite-plugin-precooked": path.resolve(root, "packages/vite-plugin-precooked/src/index.ts"),
+            ...fastFsHashAlias,
+          },
+        },
+        test: {
+          name: "vite-plugin-precooked",
+          globalSetup,
+          globals: true,
+          include: [`${PRECOOKED_TESTS}/*.test.ts`],
+          // benchmark/, integration/ and browser/ have their own standalone
+          // configs and are invoked directly, never through this one.
+          exclude: [
+            ...configDefaults.exclude,
+            `${PRECOOKED_TESTS}/benchmark/**`,
+            `${PRECOOKED_TESTS}/integration/**`,
+            `${PRECOOKED_TESTS}/browser/**`,
+          ],
+          // Disable CI detection so the cache is always enabled during tests.
+          env: { CI: "" },
+        },
+      },
+    ],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "json", "html"],
+      include: ["packages/*/src/**"],
+      exclude: ["**/*.test.ts", "**/*.config.ts", "**/setup-source-maps.mjs"],
+      // Floor for the plugin only, ~2 points under its baseline so it bites on
+      // regression. Bump upward as the suite grows; never downward without a
+      // written reason in the commit message.
+      thresholds: {
+        "packages/vite-plugin-precooked/src/**": {
+          lines: 85,
+          functions: 84,
+          branches: 72,
+          statements: 86,
+        },
+      },
     },
   },
 });
