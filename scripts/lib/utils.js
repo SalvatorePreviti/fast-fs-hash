@@ -118,11 +118,15 @@ export function formatJson(filePath, obj) {
 
 //  - Version helper
 
-/** Read the version from root package.json (single source of truth). */
-export function readRootVersion() {
-  const { version } = readJson(path.resolve(ROOT_DIR, "package.json"));
+/**
+ * Read a package's version. Each package owns its own counter — the root
+ * package.json deliberately has no version field.
+ */
+export function readPackageVersion(name) {
+  const pkg = getPackage(name);
+  const { version } = readJson(path.resolve(pkg.dir, "package.json"));
   if (!version) {
-    throw new Error("Root package.json is missing a version field");
+    throw new Error(`${name}: package.json is missing a version field`);
   }
   return version;
 }

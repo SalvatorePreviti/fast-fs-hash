@@ -23,13 +23,13 @@ import {
   logInfo,
   logOk,
   ROOT_DIR,
-  readRootVersion,
+  readPackageVersion,
 } from "./lib/utils.js";
 
 const { dir: PKG_DIR } = getPackage("fast-fs-hash");
 
 const t0 = performance.now();
-const version = readRootVersion();
+const version = readPackageVersion("fast-fs-hash");
 
 logInfo(`Injecting optionalDependencies (version ${version})`);
 

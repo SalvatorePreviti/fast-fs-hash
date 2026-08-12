@@ -1,16 +1,13 @@
 #!/usr/bin/env node
 
 /**
- * Syncs versions and metadata across all publishable packages.
+ * Syncs version and shared metadata from packages/fast-fs-hash/package.json out
+ * to the npm/<platform> binary packages, which must publish in lockstep with it.
  *
- * Source of truth: root package.json.
- *
- * Synced fields:
- *   - version, homepage, bugs, engines, repository
- *
- * Updates:
- *   - packages/fast-fs-hash/package.json
- *   - npm/<platform>/package.json
+ * Source of truth is the package, not the repo root: the two workspace packages
+ * have independent version counters, so there is nothing sensible a root version
+ * could mean. vite-plugin-precooked owns its version outright and is not touched
+ * here — it ships no platform packages.
  *
  * Only writes files that actually changed.
  * In CI: throws if any file is out of date (never writes).
@@ -21,19 +18,22 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { elapsed, getPackage, getPlatforms, logInfo, logOk, NPM_DIR, ROOT_DIR, SyncTracker } from "./lib/utils.js";
-
-const { dir: PKG_DIR } = getPackage("fast-fs-hash");
+import { elapsed, getPackage, getPlatforms, logInfo, logOk, NPM_DIR, SyncTracker } from "./lib/utils.js";
 
 const t0 = performance.now();
 
-const rootPkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, "package.json"), "utf8"));
-const version = rootPkg.version;
-const { homepage, bugs, engines, repository, license } = rootPkg;
+const { dir: PKG_DIR } = getPackage("fast-fs-hash");
+const mainPkgPath = path.resolve(PKG_DIR, "package.json");
+const mainPkg = JSON.parse(fs.readFileSync(mainPkgPath, "utf8"));
 
-logInfo(`Version: ${version}`);
+const { version, homepage, bugs, engines, repository, license } = mainPkg;
+if (!version) {
+  throw new Error("packages/fast-fs-hash/package.json is missing a version field");
+}
 
-/** Apply synced fields to a package.json object. */
+logInfo(`fast-fs-hash version: ${version}`);
+
+/** Apply the synced fields to a platform package.json object. */
 function syncFields(pkg) {
   pkg.version = version;
   if (license) {
@@ -49,27 +49,21 @@ function syncFields(pkg) {
     pkg.engines = engines;
   }
   if (repository) {
-    // Preserve existing directory field (e.g. workspace packages)
+    // Preserve the existing directory field — each platform package has its own.
     const existingDir = pkg.repository?.directory;
     pkg.repository = { ...repository };
     if (existingDir) {
       pkg.repository.directory = existingDir;
+    } else {
+      delete pkg.repository.directory;
     }
   }
 }
 
 const sync = new SyncTracker();
 sync.quiet = process.env.CI !== "true"; // Only log summary, not every single file check
-const platforms = getPlatforms();
 
-//  - Update packages/fast-fs-hash/package.json
-const mainPkgPath = path.resolve(PKG_DIR, "package.json");
-const mainPkg = JSON.parse(fs.readFileSync(mainPkgPath, "utf8"));
-syncFields(mainPkg);
-sync.syncJson(mainPkgPath, mainPkg);
-
-//  - Update npm/<platform>/package.json
-for (const platform of platforms) {
+for (const platform of getPlatforms()) {
   const pkgPath = path.resolve(NPM_DIR, platform, "package.json");
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
   syncFields(pkg);
@@ -77,6 +71,6 @@ for (const platform of platforms) {
 }
 
 sync.logSummary();
-sync.throwIfOutOfDate("Package versions are out of date. Run `npm run build` locally and commit the result.");
+sync.throwIfOutOfDate("Platform package versions are out of date. Run `npm run build` locally and commit the result.");
 
 logOk(`Versions synced (${elapsed(t0)})`);

@@ -1,7 +1,6 @@
 {
   "name": "fast-fs-hash-monorepo",
   "private": true,
-  "version": "0.0.4",
   "type": "module",
   "license": "MIT",
   "workspaces": [
@@ -33,7 +32,8 @@
     "smoke-test:ffh:install": "cd test/fast-fs-hash/smoke-test && npm install fast-fs-hash@latest",
     "smoke-test:precooked": "node scripts/precooked/smoke-test.js",
     "update-xxhash": "bash scripts/update-xxhash.sh",
-    "docs": "npx typedoc"
+    "docs": "npx typedoc",
+    "check-cross-deps": "node scripts/check-cross-deps.js"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.6",
@@ -46,16 +46,13 @@
     "rolldown": "^1.2.0",
     "rollup": "^4.62.2",
     "rollup-plugin-dts": "^6.4.1",
+    "semver": "^7.8.5",
     "typedoc": "^0.28.20",
     "typescript": "^6.0.3",
     "vitest": "^4.1.10"
   },
   "engines": {
     "node": ">=22.0.0"
-  },
-  "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash#readme",
-  "bugs": {
-    "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
   },
   "allowScripts": {
     "fsevents@2.3.3": true,
