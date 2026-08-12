@@ -4,7 +4,7 @@
   "out": "docs/api",
   "name": "fast-fs-hash",
   "readme": "README.md",
-  "tsconfig": "tsconfig.build.json",
+  "tsconfig": "packages/fast-fs-hash/tsconfig.build.json",
   "excludePrivate": true,
   "excludeInternal": true,
   "includeVersion": true,

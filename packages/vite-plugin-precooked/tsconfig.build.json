@@ -1,11 +1,10 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": false,
     "declaration": true,
     "declarationMap": false,
     "emitDeclarationOnly": true,
-    "stripInternal": true,
     "rootDir": "./src",
     "outDir": "./dist-types-tmp",
     "allowImportingTsExtensions": false,

@@ -121,7 +121,7 @@ async function generateTypeDeclarations() {
   rmSync(tmpDir, { recursive: true, force: true });
 
   try {
-    await execAsync(`npx tsc -p ${JSON.stringify(resolve(ROOT_DIR, "tsconfig.build.json"))}`, {
+    await execAsync(`npx tsc -p ${JSON.stringify(resolve(PKG_DIR, "tsconfig.build.json"))}`, {
       cwd: PKG_DIR,
     }).catch((err) => {
       const msg = (err.stdout || err.stderr || err.message || "").trim();

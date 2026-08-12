@@ -1,9 +1,19 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "outDir": "./dist",
-    "rootDir": "./src",
-    "stripInternal": true
+    "exactOptionalPropertyTypes": true,
+    "allowImportingTsExtensions": true,
+    "stripInternal": true,
+    // No rootDir/outDir here: this project is noEmit, and the → source mapping
+    // below legitimately pulls in files outside src. tsconfig.build.json sets
+    // its own for the declaration emit.
+    // Resolve the sibling package to source: no build step in the dev loop, and a
+    // renamed export breaks here instead of after a publish. CI additionally
+    // typechecks against the built dist types to catch .d.ts rollup regressions.
+    "paths": {
+      "fast-fs-hash": ["../fast-fs-hash/src/index.ts"],
+      "fast-fs-hash/file-hash-cache-format": ["../fast-fs-hash/src/file-hash-cache-format.ts"]
+    }
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]

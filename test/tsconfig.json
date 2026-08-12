@@ -1,10 +1,20 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "types": ["vitest/globals"]
+    "types": ["node", "vitest/globals"],
+    "allowImportingTsExtensions": true,
+    // Must mirror vitest.config.ts's resolve.alias, or the editor and the test
+    // runner disagree about what a bare package specifier means.
+    "paths": {
+      "fast-fs-hash": ["../packages/fast-fs-hash/src/index.ts"],
+      "fast-fs-hash/native": ["../packages/fast-fs-hash/src/entry-native.ts"],
+      "fast-fs-hash/wasm": ["../packages/fast-fs-hash/src/entry-wasm.ts"],
+      "fast-fs-hash/file-hash-cache-format": ["../packages/fast-fs-hash/src/file-hash-cache-format.ts"],
+      "fast-fs-hash/lease": ["../packages/fast-fs-hash/src/lease.ts"],
+      "vite-plugin-precooked": ["../packages/vite-plugin-precooked/src/index.ts"],
+      "vite-plugin-precooked/*": ["../packages/vite-plugin-precooked/src/*"]
+    }
   },
   "include": ["**/*.ts", "**/*.d.ts"],
-  "exclude": ["node_modules", "tmp"]
+  "exclude": ["node_modules", "tmp", "smoke-test", "smoke-test-precooked"]
 }

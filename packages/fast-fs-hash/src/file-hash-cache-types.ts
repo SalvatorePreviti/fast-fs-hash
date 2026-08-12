@@ -144,7 +144,7 @@ export interface FileHashCacheWriteOptions {
    */
   uncompressedPayloads?: readonly Uint8Array[] | null;
   /** Optional AbortSignal to cancel the hash phase. */
-  signal?: AbortSignal | null;
+  signal?: AbortSignal | null | undefined;
   /** Lock acquisition timeout in ms (overwrite/lockFailed only). `-1` = block forever, `0` = non-blocking. */
   lockTimeoutMs?: number;
 }

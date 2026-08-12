@@ -4,26 +4,19 @@
     "module": "ESNext",
     "lib": ["ES2022"],
     "moduleResolution": "bundler",
-    "resolveJsonModule": true,
+    "newLine": "lf",
     "allowJs": false,
     "checkJs": false,
     "strict": true,
-    "exactOptionalPropertyTypes": true,
     "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
-    "allowSyntheticDefaultImports": true,
-    "isolatedModules": true,
-    "allowImportingTsExtensions": true,
-    "noEmit": true,
-    "paths": {
-      "vite-plugin-precooked": ["./packages/vite-plugin-precooked/src/index.ts"],
-      "vite-plugin-precooked/*": ["./packages/vite-plugin-precooked/src/*"]
-    }
+    "noEmit": true
   },
-  "exclude": ["node_modules", "dist", "coverage", "**/tmp"]
+  "exclude": ["node_modules", "**/node_modules", "**/dist", "**/build", "**/coverage", "**/tmp"]
 }

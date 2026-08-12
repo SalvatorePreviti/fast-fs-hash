@@ -258,11 +258,11 @@ export class Watcher {
   #maxQueue: number;
   #poll: boolean; // requested: force the poll fallback
   #polling?: boolean; // effective poll state (forced, or no native backend), memoized
-  #signal?: AbortSignal;
+  #signal?: AbortSignal | undefined;
 
   #changeListeners = new Set<WatchChangeListener>();
   #errorListeners = new Set<WatchErrorListener>();
-  #onAbort?: () => void;
+  #onAbort?: (() => void) | undefined;
   #closeWaiters = new Set<() => void>(); // woken by close() to release `once()` / async iteration
 
   #pauseDepth = 0; // re-entrant: every pause() must be matched by a resume() (or resume(true))
