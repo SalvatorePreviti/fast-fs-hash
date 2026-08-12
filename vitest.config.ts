@@ -8,6 +8,8 @@ export default defineConfig({
         import.meta.dirname,
         "packages/fast-fs-hash/src/file-hash-cache-format.ts"
       ),
+      // Internal, not a package export — reached only by its own white-box tests.
+      "fast-fs-hash/lease": path.resolve(import.meta.dirname, "packages/fast-fs-hash/src/lease.ts"),
       "fast-fs-hash": path.resolve(import.meta.dirname, "packages/fast-fs-hash/src/index.ts"),
     },
   },

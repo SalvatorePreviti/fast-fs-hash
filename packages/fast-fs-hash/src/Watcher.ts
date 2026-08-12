@@ -9,6 +9,7 @@
 import { resolve, sep } from "node:path";
 import type { WatchNativeBatch, WatchNativeConfig } from "./init-native";
 import { binding } from "./init-native";
+import { toComparablePath } from "./utils";
 import type {
   WatchBatch,
   WatchChangeListener,
@@ -67,16 +68,10 @@ function isThenable(v: unknown): v is Promise<unknown> {
   return v != null && typeof (v as { then?: unknown }).then === "function";
 }
 
-/** Resolve to an absolute, forward-slash path (what the native layer expects).
- *  On Windows the drive letter is upper-cased so membership/prefix matching is
- *  stable regardless of the case the caller passed. */
+/** Resolve to the absolute, forward-slash form the native layer expects — which is
+ *  {@link toComparablePath}, so a caller can key its own maps the same way. */
 function toAbsPosix(p: string): string {
-  const abs = resolve(p);
-  if (!isWindows) {
-    return abs;
-  }
-  const posix = abs.replaceAll("\\", "/");
-  return posix.length >= 2 && posix[1] === ":" ? posix[0].toUpperCase() + posix.slice(1) : posix;
+  return toComparablePath(resolve(p));
 }
 
 /** Convert a forward-slash native-emitted path back to the platform separator. */

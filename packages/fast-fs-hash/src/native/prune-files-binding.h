@@ -3,7 +3,8 @@
  *
  *   pruneFiles(dir, globs[], exts[], group[], maxCount, olderThanMs,
  *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun,
- *              skipHidden, removeAll)
+ *              skipHidden, removeAll, newerThanMs, keep[],
+ *              leaseKey, leaseTtlNs, stampCutoffMs)
  *     → Promise<{ scanned, deleted, deletedBytes, errors, kept }>
  *   pruneFilesSync(...same args...) → same object
  *
@@ -36,19 +37,26 @@ namespace fast_fs_hash {
     const std::vector<std::string> globs = count_read_string_array_(info[1]);
     const std::vector<std::string> exts = count_read_string_array_(info[2]);
     const std::vector<std::string> group = count_read_string_array_(info[3]);
+    const std::vector<std::string> keep = count_read_string_array_(info[14]);
+    const std::string leaseKey = info[15].IsString() ? info[15].As<Napi::String>().Utf8Value() : std::string();
     const PruneOptions o{
       &globs,
       &exts,
       &group,
-      count_read_max_(info[4]),
-      count_read_max_(info[5]),
-      count_read_max_(info[6]),
-      count_read_max_(info[7]),
-      count_read_max_(info[8]),
-      count_read_max_(info[9]),
-      count_read_bool_(info, 10),
-      count_read_bool_(info, 11),
-      count_read_bool_(info, 12)
+      count_read_max_(info[4]),  // maxCount
+      count_read_max_(info[5]),  // olderThanMs
+      count_read_max_(info[13]),  // newerThanMs (protection floor)
+      &keep,
+      &leaseKey,
+      count_read_max_(info[16]),  // leaseTtlNs
+      count_read_max_(info[17]),  // stampCutoffMs
+      count_read_max_(info[6]),  // maxTotalBytes
+      count_read_max_(info[7]),  // minFreeBytes
+      count_read_max_(info[8]),  // maxDeletes
+      count_read_max_(info[9]),  // minEntries
+      count_read_bool_(info, 10),  // dryRun
+      count_read_bool_(info, 11),  // skipHidden
+      count_read_bool_(info, 12)  // removeAll
     };
     PruneResult result;
     prune_files_run(dirs, o, result);
@@ -70,15 +78,20 @@ namespace fast_fs_hash {
       count_read_string_array_(info[1]),
       count_read_string_array_(info[2]),
       count_read_string_array_(info[3]),
-      count_read_max_(info[4]),
-      count_read_max_(info[5]),
-      count_read_max_(info[6]),
-      count_read_max_(info[7]),
-      count_read_max_(info[8]),
-      count_read_max_(info[9]),
-      count_read_bool_(info, 10),
-      count_read_bool_(info, 11),
-      count_read_bool_(info, 12)
+      count_read_max_(info[4]),  // maxCount
+      count_read_max_(info[5]),  // olderThanMs
+      count_read_max_(info[13]),  // newerThanMs (protection floor)
+      count_read_max_(info[6]),  // maxTotalBytes
+      count_read_max_(info[7]),  // minFreeBytes
+      count_read_max_(info[8]),  // maxDeletes
+      count_read_max_(info[9]),  // minEntries
+      count_read_bool_(info, 10),  // dryRun
+      count_read_bool_(info, 11),  // skipHidden
+      count_read_bool_(info, 12),  // removeAll
+      count_read_string_array_(info[14]),  // keep
+      info[15].IsString() ? info[15].As<Napi::String>().Utf8Value() : std::string(),  // leaseKey
+      count_read_max_(info[16]),  // leaseTtlNs
+      count_read_max_(info[17])  // stampCutoffMs
     );
     worker->Queue();
     return deferred.Promise();

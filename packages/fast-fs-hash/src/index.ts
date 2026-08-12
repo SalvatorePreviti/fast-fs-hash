@@ -17,6 +17,7 @@
 import { homedir } from "node:os";
 import { hashesToHexArray, hashToHex } from "./functions";
 import { binding } from "./init-native";
+import { releaseLease, tryLease } from "./lease";
 import type {
   CountFilesOptions,
   DirStats,
@@ -28,7 +29,14 @@ import type {
   PruneResult,
   RemoveFilesOptions,
 } from "./public-types";
-import { escapeGlob, findCommonRootPath, normalizeFilePaths, pathResolve, toRelativePath } from "./utils";
+import {
+  escapeGlob,
+  findCommonRootPath,
+  normalizeFilePaths,
+  pathResolve,
+  toComparablePath,
+  toRelativePath,
+} from "./utils";
 import { XxHash128Stream } from "./XxHash128Stream";
 
 // Capture the native fns called inside wrappers once, up front — a bound local
@@ -583,6 +591,34 @@ function pruneBytes(v: number | bigint | undefined): number | undefined {
 }
 
 /**
+ * Lease key for a sweep — the directories are the unit of work. Empty disables
+ * leasing; the native side also declines to lease a `dryRun`.
+ */
+function pruneLeaseKey(dirs: string | string[], options: PruneFilesOptions | undefined): string {
+  const ms = options?.leaseMs;
+  if (ms === undefined || ms <= 0) {
+    return "";
+  }
+  return `fast-fs-hash:prune\0${typeof dirs === "string" ? dirs : dirs.join("\0")}`;
+}
+
+/** Lease TTL in nanoseconds, which is what the registry stores. */
+function pruneLeaseTtlNs(options: PruneFilesOptions | undefined): number {
+  const ms = options?.leaseMs;
+  return ms !== undefined && ms > 0 ? ms * 1e6 : 0;
+}
+
+/**
+ * The on-disk interval gate as an absolute unix-ms cutoff: a stamp at or after it
+ * means someone swept recently enough. Resolved here so the native side stays
+ * clock-free, exactly like `maxAgeMs`.
+ */
+function pruneStampCutoffMs(options: PruneFilesOptions | undefined): number {
+  const ms = options?.minIntervalMs;
+  return ms !== undefined && ms > 0 ? Date.now() - ms : 0;
+}
+
+/**
  * Bound the size of a cache/temp/build-output directory by deleting its stalest
  * files — the eviction step you'd otherwise hand-roll with `readdir` + a `stat`
  * per file + a sort + `unlink`s. Point it at a cache folder after each write to
@@ -609,8 +645,9 @@ function pruneBytes(v: number | bigint | undefined): number | undefined {
  * @param options Candidate filters and the retention policy.
  */
 export function pruneFiles(dir: string | readonly string[], options?: PruneFilesOptions): Promise<PruneResult> {
+  const dirs = countDirs(dir);
   return nativePruneFiles(
-    countDirs(dir),
+    dirs,
     countGlobs(options?.match),
     countExts(options?.extensions),
     pruneStrs(options?.group),
@@ -622,7 +659,12 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
     options?.minEntries,
     !!options?.dryRun,
     options?.skipHidden !== false,
-    false
+    false,
+    pruneAgeCutoff(options?.minAgeMs),
+    pruneStrs(options?.keep),
+    pruneLeaseKey(dirs, options),
+    pruneLeaseTtlNs(options),
+    pruneStampCutoffMs(options)
   );
 }
 
@@ -633,8 +675,9 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
  * @param options Candidate filters and the retention policy.
  */
 export function pruneFilesSync(dir: string | readonly string[], options?: PruneFilesOptions): PruneResult {
+  const dirs = countDirs(dir);
   return nativePruneFilesSync(
-    countDirs(dir),
+    dirs,
     countGlobs(options?.match),
     countExts(options?.extensions),
     pruneStrs(options?.group),
@@ -646,7 +689,12 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
     options?.minEntries,
     !!options?.dryRun,
     options?.skipHidden !== false,
-    false
+    false,
+    pruneAgeCutoff(options?.minAgeMs),
+    pruneStrs(options?.keep),
+    pruneLeaseKey(dirs, options),
+    pruneLeaseTtlNs(options),
+    pruneStampCutoffMs(options)
   );
 }
 
@@ -681,7 +729,12 @@ export function removeFiles(dir: string | readonly string[], options?: RemoveFil
     undefined,
     !!options?.dryRun,
     options?.skipHidden !== false,
-    true
+    true,
+    undefined,
+    undefined,
+    "",
+    0,
+    0
   );
 }
 
@@ -705,7 +758,12 @@ export function removeFilesSync(dir: string | readonly string[], options?: Remov
     undefined,
     !!options?.dryRun,
     options?.skipHidden !== false,
-    true
+    true,
+    undefined,
+    undefined,
+    "",
+    0,
+    0
   );
 }
 
@@ -782,6 +840,15 @@ export const lz4DecompressAndWrite: (
  */
 export const threadPoolTrim: () => void = binding.poolTrim;
 
-export { throttle, throttleAsync, throttleClearAll, throttleCount, throttleRelease } from "./throttle";
-
-export { escapeGlob, findCommonRootPath, hashesToHexArray, hashToHex, normalizeFilePaths, toRelativePath };
+export { clearLeases, withLease } from "./lease";
+export {
+  escapeGlob,
+  findCommonRootPath,
+  hashesToHexArray,
+  hashToHex,
+  normalizeFilePaths,
+  releaseLease,
+  toComparablePath,
+  toRelativePath,
+  tryLease,
+};

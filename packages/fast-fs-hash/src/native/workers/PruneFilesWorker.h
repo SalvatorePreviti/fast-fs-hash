@@ -22,6 +22,9 @@ namespace fast_fs_hash {
     obj.Set("deletedBytes", Napi::BigInt::New(env, r.deletedBytes));
     obj.Set("errors", Napi::Number::New(env, static_cast<double>(r.errors)));
     obj.Set("kept", Napi::Number::New(env, static_cast<double>(r.kept)));
+    if (r.skipped) {
+      obj.Set("skipped", Napi::Boolean::New(env, true));
+    }
     return obj;
   }
 
@@ -36,13 +39,18 @@ namespace fast_fs_hash {
       std::vector<std::string> groupSuffixes,
       uint64_t maxCount,
       uint64_t olderThanMs,
+      uint64_t newerThanMs,
       uint64_t maxTotalBytes,
       uint64_t minFreeBytes,
       uint64_t maxDeletes,
       uint64_t minEntries,
       bool dryRun,
       bool skipHidden,
-      bool removeAll
+      bool removeAll,
+      std::vector<std::string> keep,
+      std::string leaseKey,
+      uint64_t leaseTtlNs,
+      uint64_t stampCutoffMs
     ) :
       AddonWorker(env, deferred),
       dirs_(std::move(dirs)),
@@ -51,13 +59,18 @@ namespace fast_fs_hash {
       groupSuffixes_(std::move(groupSuffixes)),
       maxCount_(maxCount),
       olderThanMs_(olderThanMs),
+      newerThanMs_(newerThanMs),
       maxTotalBytes_(maxTotalBytes),
       minFreeBytes_(minFreeBytes),
       maxDeletes_(maxDeletes),
       minEntries_(minEntries),
       dryRun_(dryRun),
       skipHidden_(skipHidden),
-      removeAll_(removeAll) {}
+      removeAll_(removeAll),
+      keep_(std::move(keep)),
+      leaseKey_(std::move(leaseKey)),
+      leaseTtlNs_(leaseTtlNs),
+      stampCutoffMs_(stampCutoffMs) {}
 
     void Execute() override {
       const PruneOptions o{
@@ -66,6 +79,11 @@ namespace fast_fs_hash {
         &groupSuffixes_,
         maxCount_,
         olderThanMs_,
+        newerThanMs_,
+        &keep_,
+        &leaseKey_,
+        leaseTtlNs_,
+        stampCutoffMs_,
         maxTotalBytes_,
         minFreeBytes_,
         maxDeletes_,
@@ -87,6 +105,7 @@ namespace fast_fs_hash {
     std::vector<std::string> groupSuffixes_;
     uint64_t maxCount_;
     uint64_t olderThanMs_;
+    uint64_t newerThanMs_;
     uint64_t maxTotalBytes_;
     uint64_t minFreeBytes_;
     uint64_t maxDeletes_;
@@ -94,6 +113,10 @@ namespace fast_fs_hash {
     bool dryRun_;
     bool skipHidden_;
     bool removeAll_;
+    std::vector<std::string> keep_;
+    std::string leaseKey_;
+    uint64_t leaseTtlNs_;
+    uint64_t stampCutoffMs_;
     PruneResult result_;
   };
 

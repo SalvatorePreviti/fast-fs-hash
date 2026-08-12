@@ -202,7 +202,12 @@ export interface BindingExportNative {
     minEntries: number | undefined,
     dryRun: boolean,
     skipHidden: boolean,
-    removeAll: boolean
+    removeAll: boolean,
+    newerThanMs: number | undefined,
+    keep: readonly string[] | undefined,
+    leaseKey: string,
+    leaseTtlNs: number,
+    stampCutoffMs: number
   ): Promise<PruneResult>;
   pruneFilesSync(
     dir: string | readonly string[],
@@ -217,7 +222,12 @@ export interface BindingExportNative {
     minEntries: number | undefined,
     dryRun: boolean,
     skipHidden: boolean,
-    removeAll: boolean
+    removeAll: boolean,
+    newerThanMs: number | undefined,
+    keep: readonly string[] | undefined,
+    leaseKey: string,
+    leaseTtlNs: number,
+    stampCutoffMs: number
   ): PruneResult;
   watchStart(
     config: WatchNativeConfig,
@@ -256,10 +266,10 @@ export interface BindingExportNative {
   sourceMapStrings(handle: object, kind: 0 | 1): string[];
   sourceMapContentAt(handle: object, index: number): string | null;
   sourceMapClose(handle: object): void;
-  throttleClaim(key: string, ttlMs: number): boolean;
-  throttleRelease(key: string): void;
-  throttleSize(): number;
-  throttleClear(): void;
+  leaseClaim(key: string, ttlMs: number): boolean;
+  leaseRelease(key: string): void;
+  leaseSize(): number;
+  leaseClear(): void;
   poolTrim(): void;
   lz4CompressBlock(input: Uint8Array, offset?: number, length?: number): Buffer;
   lz4CompressBlockTo(

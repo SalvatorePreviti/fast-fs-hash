@@ -34,6 +34,7 @@
 // Reuses CountFilesOptions, count_name_matches_, the Win32 widen/narrow helpers,
 // and count_dir_entrycount_apple_ (the macOS O(1) entry count).
 #include "count-files-core.h"
+#include "lease-registry.h"
 
 #include <algorithm>
 #include <string>
@@ -53,6 +54,11 @@ namespace fast_fs_hash {
     const std::vector<std::string> * groupSuffixes;  // unit-defining suffixes; empty = one file per unit
     uint64_t maxCount;  // keep at most N newest units; 0 = disabled
     uint64_t olderThanMs;  // evict units whose newest mtime < this (unix ms); 0 = disabled
+    uint64_t newerThanMs;  // PROTECT units whose newest mtime >= this (unix ms); 0 = disabled
+    const std::vector<std::string> * keep;  // basenames never evicted (pins the whole unit); empty = none
+    const std::string * leaseKey;  // process-global claim taken for the sweep; empty = no lease
+    uint64_t leaseTtlNs;  // lease TTL in ns; 0 = no lease
+    uint64_t stampCutoffMs;  // skip if the stamp is at/after this unix-ms; 0 = no interval gate
     uint64_t maxTotalBytes;  // keep newest units until cumulative bytes would exceed; 0 = disabled
     uint64_t minFreeBytes;  // evict oldest until the volume has ≥ this many bytes free; 0 = disabled
     uint64_t maxDeletes;  // cap files deleted per call (bound latency); 0 = unlimited
@@ -67,6 +73,7 @@ namespace fast_fs_hash {
     uint64_t deleted = 0;  // files unlinked (or, in dryRun, that would be)
     uint64_t deletedBytes = 0;  // sum of deleted files' sizes; returned to JS as a BigInt
     uint64_t errors = 0;  // files slated for deletion that could not be unlinked (in-use / permission)
+    bool skipped = false;  // a lease or the interval gate said someone else already swept
     uint64_t kept = 0;  // candidate files deliberately retained (survivors + maxDeletes leftovers)
   };
 
@@ -95,6 +102,9 @@ namespace fast_fs_hash {
   }
 
 #ifndef _WIN32
+
+#  include <fcntl.h>
+#  include <unistd.h>
 
   inline uint64_t prune_mtime_ms_(const struct stat & st) noexcept {
 #  if defined(__APPLE__)
@@ -186,6 +196,22 @@ namespace fast_fs_hash {
 
   inline bool prune_unlink_(const std::string & p) noexcept { return ::unlink(p.c_str()) == 0; }
 
+  /** mtime of the sweep stamp in unix-ms, or 0 when it does not exist / is unreadable. */
+  inline uint64_t prune_stamp_read_(const std::string & p) noexcept {
+    struct stat st;
+    return ::stat(p.c_str(), &st) == 0 ? prune_mtime_ms_(st) : 0;
+  }
+
+  /** Create/refresh the stamp. Best-effort: a read-only directory just keeps sweeping. */
+  inline void prune_stamp_write_(const std::string & p) noexcept {
+    const int fd = ::open(p.c_str(), O_WRONLY | O_CREAT, 0644);
+    if (fd < 0) {
+      return;
+    }
+    ::futimens(fd, nullptr);  // both timestamps = now, from the kernel clock
+    ::close(fd);
+  }
+
   /** Free bytes on `path`'s filesystem (available to an unprivileged user). */
   inline bool prune_free_bytes_(const std::string & path, uint64_t & out) noexcept {
     struct statvfs s;
@@ -250,6 +276,38 @@ namespace fast_fs_hash {
     return !w.empty() && ::DeleteFileW(w.c_str()) != 0;
   }
 
+  /** mtime of the sweep stamp in unix-ms, or 0 when it does not exist / is unreadable. */
+  inline uint64_t prune_stamp_read_(const std::string & p) noexcept {
+    std::wstring w = count_widen_(p);
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (w.empty() || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
+      return 0;
+    }
+    ULARGE_INTEGER t;
+    t.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    t.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    // FILETIME is 100ns ticks since 1601; 11644473600s to the unix epoch.
+    return (t.QuadPart / 10000ULL) - 11644473600000ULL;
+  }
+
+  /** Create/refresh the stamp. Best-effort: a read-only directory just keeps sweeping. */
+  inline void prune_stamp_write_(const std::string & p) noexcept {
+    std::wstring w = count_widen_(p);
+    if (w.empty()) {
+      return;
+    }
+    HANDLE h = ::CreateFileW(
+      w.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr
+    );
+    if (h == INVALID_HANDLE_VALUE) {
+      return;
+    }
+    FILETIME now;
+    ::GetSystemTimeAsFileTime(&now);
+    ::SetFileTime(h, nullptr, nullptr, &now);
+    ::CloseHandle(h);
+  }
+
   /** Free bytes on `path`'s volume (available to the caller). */
   inline bool prune_free_bytes_(const std::string & path, uint64_t & out) noexcept {
     std::wstring w = count_widen_(path);
@@ -270,10 +328,65 @@ namespace fast_fs_hash {
   struct PruneUnit {
     uint64_t mtimeMs = 0;  // newest member's mtime
     uint64_t size = 0;  // sum of member sizes
+    bool pinned = false;  // a member is named in `keep` — never evict this unit
     std::vector<uint32_t> members;
   };
 
+  /** Name of the sweep stamp. Dot-prefixed so the default `skipHidden` keeps a
+   *  sweep from ever deleting the marker that times it. */
+  inline constexpr const char * PRUNE_STAMP_NAME = ".fast-fs-hash-prune";
+
+  /** Releases a held lease unless disarmed — so any early return or throw frees it. */
+  class PruneLeaseGuard {
+   public:
+    explicit PruneLeaseGuard(const std::string * key) noexcept : key_(key) {}
+    PruneLeaseGuard(const PruneLeaseGuard &) = delete;
+    PruneLeaseGuard & operator=(const PruneLeaseGuard &) = delete;
+    void disarm() noexcept { key_ = nullptr; }
+    ~PruneLeaseGuard() {
+      if (key_ != nullptr) {
+        LeaseRegistry::release(*key_);
+      }
+    }
+
+   private:
+    const std::string * key_;
+  };
+
   inline void prune_files_run(const std::vector<std::string> & roots, const PruneOptions & o, PruneResult & res) noexcept {
+    // Gates, cheapest first. The lease is a process-global claim (free, forgotten on
+    // restart); the stamp is its on-disk counterpart (one stat, survives restarts).
+    // Both are taken here rather than in JS so a failure below cannot leak them.
+    const bool leasing = !o.dryRun && o.leaseKey != nullptr && !o.leaseKey->empty() && o.leaseTtlNs != 0;
+    if (leasing && !LeaseRegistry::claim(*o.leaseKey, o.leaseTtlNs)) {
+      res.skipped = true;
+      return;
+    }
+    PruneLeaseGuard leaseGuard(leasing ? o.leaseKey : nullptr);
+
+    std::string stampPath;
+    if (!o.dryRun && o.stampCutoffMs != 0 && !roots.empty()) {
+      stampPath = roots[0];
+      if (!stampPath.empty() && stampPath.back() != '/' && stampPath.back() != '\\') {
+        stampPath += '/';
+      }
+      stampPath += PRUNE_STAMP_NAME;
+      const uint64_t stamped = prune_stamp_read_(stampPath);
+      if (stamped != 0 && stamped >= o.stampCutoffMs) {
+        res.skipped = true;
+        return;  // guard releases the lease: nobody swept, so nobody should hold it
+      }
+    }
+
+    // Reached only when the sweep actually ran (a no-op sweep counts): keep the
+    // lease for its interval and record the time on disk.
+    const auto complete = [&]() noexcept {
+      leaseGuard.disarm();
+      if (!stampPath.empty()) {
+        prune_stamp_write_(stampPath);
+      }
+    };
+
     const bool countOnly =
       !o.removeAll && o.maxCount != 0 && o.olderThanMs == 0 && o.maxTotalBytes == 0 && o.minFreeBytes == 0;
     // In count-only mode nothing can exceed the budget below maxCount+1 entries.
@@ -297,6 +410,7 @@ namespace fast_fs_hash {
         total += n;
       }
       if (ok && total < guard) {
+        complete();
         return;
       }
     }
@@ -327,6 +441,7 @@ namespace fast_fs_hash {
 
     // Cheap guard (post-enumeration, names only): below threshold → nothing to prune.
     if (guard != 0 && entries.size() < guard) {
+      complete();
       return;
     }
 
@@ -351,12 +466,28 @@ namespace fast_fs_hash {
       return;
     }
 
+    // `keep` is ground truth from the caller ("this is the artifact I just wrote"),
+    // so it pins the whole unit — the sidecars go with it or the group is useless.
+    const bool hasKeep = o.keep != nullptr && !o.keep->empty();
+    const auto pinned_ = [&](const PruneEntry & e) noexcept -> bool {
+      if (!hasKeep) {
+        return false;
+      }
+      const char * name = e.path.c_str() + e.nameOff;
+      for (const std::string & k : *o.keep) {
+        if (k == name) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     // Build units — one per file, or grouped by suffix-strip key.
     std::vector<PruneUnit> units;
     if (o.groupSuffixes->empty()) {
       units.reserve(entries.size());
       for (uint32_t i = 0, n = static_cast<uint32_t>(entries.size()); i < n; ++i) {
-        units.push_back(PruneUnit{entries[i].mtimeMs, entries[i].size, {i}});
+        units.push_back(PruneUnit{entries[i].mtimeMs, entries[i].size, pinned_(entries[i]), {i}});
       }
     } else {
       std::unordered_map<std::string, uint32_t> byKey;
@@ -374,6 +505,7 @@ namespace fast_fs_hash {
           ui = it->second;
         }
         PruneUnit & u = units[ui];
+        u.pinned = u.pinned || pinned_(e);
         u.members.push_back(i);
         u.size += e.size;
         if (e.mtimeMs > u.mtimeMs) {
@@ -394,6 +526,15 @@ namespace fast_fs_hash {
       const PruneUnit & u = units[i];
       bool ev = o.removeAll || (o.maxCount != 0 && i >= o.maxCount) || (o.olderThanMs != 0 && u.mtimeMs < o.olderThanMs) ||
         (o.maxTotalBytes != 0 && running + u.size > o.maxTotalBytes);
+      // Protection floor: a unit this fresh is never surplus, whatever the budgets
+      // say. Its bytes still count toward `running`, so the budget can be exceeded
+      // — deliberately: evicting a file still in use costs more than the overage.
+      // `i == 0` is the newest unit: a retention policy never empties a directory,
+      // or a byte budget below one artifact's size would wipe the cache it is meant
+      // to bound. `removeFiles` (removeAll) is the way to delete everything.
+      if (ev && !o.removeAll && (i == 0 || u.pinned || (o.newerThanMs != 0 && u.mtimeMs >= o.newerThanMs))) {
+        ev = false;
+      }
       if (ev) {
         evict[i] = 1;
         freed += u.size;
@@ -408,6 +549,9 @@ namespace fast_fs_hash {
       uint64_t freeNow;
       if (prune_free_bytes_(roots[0], freeNow)) {
         for (size_t k = units.size(); k-- > 0 && freeNow + freed < o.minFreeBytes;) {
+          if (k == 0 || units[k].pinned || (o.newerThanMs != 0 && units[k].mtimeMs >= o.newerThanMs)) {
+            continue;  // the newest unit, pins and the floor hold under disk pressure too
+          }
           if (!evict[k]) {
             evict[k] = 1;
             freed += units[k].size;
@@ -441,6 +585,8 @@ namespace fast_fs_hash {
         }
       }
     }
+
+    complete();
   }
 
 }  // namespace fast_fs_hash

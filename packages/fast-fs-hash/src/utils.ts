@@ -360,6 +360,29 @@ export function escapeGlob(s: string): string {
   return s.replace(GLOB_META_RE, "\\$&");
 }
 
+/**
+ * Canonical key for comparing paths that originate in **different** subsystems —
+ * a bundler's module ids, a resolver's output, user-supplied paths — which on
+ * Windows disagree on separator (`\` vs `/`) and drive-letter case, so a
+ * `Set.has`/`Map.get` between them silently misses.
+ *
+ * A comparison key only: never build a real filesystem path from the result.
+ * Identity (and free) on POSIX, where paths are case-sensitive and `/` is already
+ * the separator; the input is not resolved, so pass absolute paths.
+ *
+ * The drive letter is upper-cased to agree with {@link Watcher}, which
+ * canonicalizes its watched set the same way.
+ *
+ * @param p Absolute path to canonicalize.
+ */
+export function toComparablePath(p: string): string {
+  if (!windows) {
+    return p;
+  }
+  const s = p.replaceAll("\\", "/");
+  return s.length >= 2 && s.charCodeAt(1) === 0x3a /* ':' */ ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
 /** True for `".."` / `"../"` — and `"..\"` only on Windows, where `\` is a separator. */
 function _isParentTraversal(rel: string): boolean {
   if (rel.charCodeAt(0) !== 0x2e /* '.' */ || rel.charCodeAt(1) !== 0x2e /* '.' */) {

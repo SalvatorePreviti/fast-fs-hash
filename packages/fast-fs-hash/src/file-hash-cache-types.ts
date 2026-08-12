@@ -73,6 +73,23 @@ export interface FileHashCacheOptions {
   /** Lock acquisition timeout in ms. `-1` (default) = block forever,
    *  `0` = non-blocking try, `>0` = timeout. */
   lockTimeoutMs?: number;
+  /**
+   * Stamp the cache file's mtime on every cache **hit**, turning it into a
+   * last-used time. Default `false`.
+   *
+   * Without it, mtime records when an entry was *written*, which is the wrong
+   * question for eviction: an artifact built once and read daily looks like the
+   * stalest thing on disk, so an age-based sweep deletes exactly the entries that
+   * cost the most to rebuild. With it, pairing this cache with
+   * {@link pruneFiles}'s `maxAgeMs` gives a true LRU — "not used in N days"
+   * rather than "not rebuilt in N days".
+   *
+   * The stamp is fire-and-forget (it adds nothing to the hit path) and
+   * best-effort: on a read-only cache directory it is silently skipped. It never
+   * affects validity — a cache file is not part of its own tracked file list, so
+   * touching it cannot invalidate anything.
+   */
+  touchOnUse?: boolean;
 }
 
 /**
@@ -95,6 +112,8 @@ export interface FileHashCacheConfigOptions {
   files?: Iterable<string> | null;
   /** Override lock acquisition timeout in ms. */
   lockTimeoutMs?: number;
+  /** Toggle last-used stamping. See {@link FileHashCacheOptions.touchOnUse}. */
+  touchOnUse?: boolean;
 }
 
 /**

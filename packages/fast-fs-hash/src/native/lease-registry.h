@@ -1,5 +1,5 @@
-#ifndef _FAST_FS_HASH_THROTTLE_REGISTRY_H
-#define _FAST_FS_HASH_THROTTLE_REGISTRY_H
+#ifndef _FAST_FS_HASH_LEASE_REGISTRY_H
+#define _FAST_FS_HASH_LEASE_REGISTRY_H
 
 #include <algorithm>
 #include <iterator>
@@ -22,11 +22,28 @@ namespace fast_fs_hash {
    * prune (or any global one-shot) happens once rather than once per isolate.
    * Holds only POD — no napi values ever cross isolates through it.
    */
-  class ThrottleRegistry {
+  class LeaseRegistry {
    public:
-    /** Sweep expired entries once the table passes this. */
+    /**
+     * Live ENTRIES (keys), not bytes — both limits are backstops against a caller
+     * using unbounded keys, not tuning knobs. A correct caller holds a handful:
+     * one per cache directory, or per named chore.
+     *
+     * Crossing this is the cliff that matters — above it every insert of a NEW key
+     * walks the whole map. Measured: 0.16 µs/claim below, 1.1 µs at 1024, 2.0 µs at
+     * 2048, 5.3 µs at 4096. Claims are rare by construction, so this only bites a
+     * caller already misusing the API.
+     */
     static constexpr size_t SOFT_LIMIT = 1024;
-    /** Never exceed this; a sweep that frees too little evicts by soonest expiry. */
+    /**
+     * Where {@link collect_} stops being free: past this, dropping expired entries
+     * has not helped (long TTLs keep everything live), so it also evicts the quarter
+     * closest to expiry. NOT a hard ceiling — the check runs on insert, so the map
+     * can sit just above it between sweeps. ~0.5 MB of keys at this size.
+     *
+     * Deliberately far above any real working set: evicting a LIVE lease makes the
+     * chore it guards run twice, which costs more than the memory ever will.
+     */
     static constexpr size_t HARD_LIMIT = 4096;
 
     /**
@@ -85,8 +102,8 @@ namespace fast_fs_hash {
 
     /** Leaked on purpose: other statics may still claim during process teardown,
      *  and a destroyed mutex would be worse than a few KB never freed. */
-    static ThrottleRegistry & instance_() {
-      static ThrottleRegistry * const self = new ThrottleRegistry();
+    static LeaseRegistry & instance_() {
+      static LeaseRegistry * const self = new LeaseRegistry();
       return *self;
     }
 

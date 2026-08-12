@@ -259,6 +259,19 @@ export class FileHashCache {
     if (opts.lockTimeoutMs !== undefined) {
       this.lockTimeoutMs = opts.lockTimeoutMs;
     }
+    if (opts.touchOnUse !== undefined) {
+      this.touchOnUse = opts.touchOnUse;
+    }
+  }
+
+  /** Stamp the cache file's mtime on every hit, making it a last-used time.
+   *  See {@link FileHashCacheOptions.touchOnUse}. */
+  public get touchOnUse(): boolean {
+    return this.#i.touchOnUse;
+  }
+
+  public set touchOnUse(value: boolean) {
+    this.#i.touchOnUse = value;
   }
 
   // - Dirty marking

@@ -7,6 +7,7 @@
  * @internal
  */
 
+import { utimes } from "node:fs/promises";
 import type { FileHashCache } from "./FileHashCache";
 import { FileHashCacheSession } from "./FileHashCacheSession";
 import {
@@ -48,6 +49,9 @@ import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
 import { bufferAlloc } from "./functions";
 import { encodeNormalizedPaths, normalizeFilePaths, pathResolve, toRelativePath } from "./utils";
 import type { Watcher } from "./Watcher";
+
+/** Swallow a failed last-used stamp — it is advisory, never load-bearing. */
+const noopCatch = (): undefined => undefined;
 
 /**
  * Per-cachePath wait slot, allocated **only on contention**.
@@ -131,6 +135,8 @@ export class FileHashCacheInternal {
   public readonly cache: FileHashCache;
   /** Resolved cache file path. Settable — see {@link setCachePath}. */
   public cachePath: string;
+  /** Stamp mtime on a hit, making it a last-used time (see the option's docs). */
+  public touchOnUse: boolean;
   /** Shared JS ↔ C++ communication buffer: fixed-size config + results, nothing
    *  variable-length. Allocated once and never replaced. */
   public readonly stateBuf: Buffer;
@@ -198,6 +204,7 @@ export class FileHashCacheInternal {
   public constructor(cache: FileHashCache, options: FileHashCacheOptions) {
     this.cache = cache;
     const { cachePath, files, rootPath: rootPathOpt, version, fingerprint, lockTimeoutMs } = options;
+    this.touchOnUse = options.touchOnUse === true;
     const rootPath = rootPathOpt ?? null;
     this.version = (version ?? 0) >>> 0;
     this.lockTimeoutMs = lockTimeoutMs ?? -1;
@@ -911,6 +918,13 @@ export class FileHashCacheInternal {
       if (session.status === "upToDate") {
         this.lastWrittenVersion = this.version;
         this.lastWrittenFingerprint = this.fingerprint;
+        if (this.touchOnUse) {
+          // A hit IS a use. Not awaited — the stamp is advisory, so it must not
+          // cost the hit path a syscall's latency; a read-only cache dir just
+          // keeps its old timestamp.
+          const now = Date.now() / 1000;
+          utimes(this.cachePath, now, now).catch(noopCatch);
+        }
       }
 
       return session;

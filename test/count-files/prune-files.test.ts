@@ -267,8 +267,10 @@ describe("pruneFiles", () => {
         }
       },
       { minFreeBytes: Number.MAX_SAFE_INTEGER }
-    ); // never satisfiable → deletes all
-    expect(r).toEqual({ scanned: 4, deleted: 4, deletedBytes: 40n, errors: 0, kept: 0 });
+    ); // never satisfiable → evicts everything it is allowed to
+    // …which is everything but the newest unit: a retention policy never empties
+    // a directory, even under disk pressure. Use removeFiles for that.
+    expect(r).toEqual({ scanned: 4, deleted: 3, deletedBytes: 30n, errors: 0, kept: 1 });
   });
 
   it("applies the most restrictive of several limits together", async () => {
@@ -370,5 +372,299 @@ describe("pruneFiles", () => {
     expect(() => pruneFiles(123)).toThrow();
     // @ts-expect-error deliberate wrong type
     expect(() => pruneFilesSync(123)).toThrow();
+  });
+
+  // Claims are process-global and outlive the test file, so every key here is
+  // unique — see test/tryLease/tryLease.test.ts for the shared-registry trap.
+  describe("leaseMs", () => {
+    const build = (dir: string): void => {
+      for (let i = 0; i < 4; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i);
+      }
+    };
+
+    const LEASED = { maxCount: 1, leaseMs: 60_000 };
+
+    it("sweeps once per interval and reports the skip", async () => {
+      const dir = freshDir();
+      build(dir);
+
+      const first = await pruneFiles(dir, LEASED);
+      expect(first.deleted).toBe(3);
+      expect(first.skipped).toBeUndefined();
+
+      // Re-populate: a second sweep would delete again if it ran.
+      build(dir);
+      const second = await pruneFiles(dir, LEASED);
+      expect(second).toEqual({ scanned: 0, deleted: 0, deletedBytes: 0n, errors: 0, kept: 0, skipped: true });
+      expect(readdirSync(dir).length).toBe(4);
+    });
+
+    it("sweeps once per interval in the sync variant too", () => {
+      const dir = freshDir();
+      build(dir);
+
+      expect(pruneFilesSync(dir, LEASED).deleted).toBe(3);
+      build(dir);
+      expect(pruneFilesSync(dir, LEASED).skipped).toBe(true);
+      expect(readdirSync(dir).length).toBe(4);
+    });
+
+    it("shares one lease between the sync and async variants", async () => {
+      const dir = freshDir();
+      build(dir);
+
+      expect((await pruneFiles(dir, LEASED)).deleted).toBe(3);
+      expect(pruneFilesSync(dir, LEASED).skipped).toBe(true);
+    });
+
+    it("keys on the directory, so distinct dirs do not block each other", async () => {
+      const a = freshDir();
+      const b = freshDir();
+      build(a);
+      build(b);
+
+      expect((await pruneFiles(a, LEASED)).deleted).toBe(3);
+      expect((await pruneFiles(b, LEASED)).deleted).toBe(3);
+      expect((await pruneFiles(a, LEASED)).skipped).toBe(true); // same dir, now leased
+    });
+
+    it("keys on the directory alone, so two policies over one dir take turns", async () => {
+      const dir = freshDir();
+      build(dir);
+
+      expect((await pruneFiles(dir, { maxCount: 1, leaseMs: 60_000 })).deleted).toBe(3);
+      build(dir);
+      // A different policy, same directory: the lease is already held.
+      expect((await pruneFiles(dir, { maxTotalBytes: 20, leaseMs: 60_000 })).skipped).toBe(true);
+    });
+
+    it("never leases a dryRun — it mutates nothing, and the report must always arrive", async () => {
+      const dir = freshDir();
+      build(dir);
+
+      expect((await pruneFiles(dir, { ...LEASED, dryRun: true })).deleted).toBe(3);
+      // Repeatable, and it left the real sweep's lease untaken.
+      expect((await pruneFiles(dir, { ...LEASED, dryRun: true })).deleted).toBe(3);
+      expect(readdirSync(dir).length).toBe(4);
+      expect((await pruneFiles(dir, LEASED)).deleted).toBe(3);
+    });
+
+    // Marshalling the options throws before the native call — and the lease is now
+    // taken *inside* it, so there is no window in which a JS failure can strand one.
+    // Native failures are covered by an RAII guard on the C++ side.
+    const boom = (): Parameters<typeof pruneFiles>[1] => ({
+      ...LEASED,
+      get minEntries(): number {
+        throw new Error("boom");
+      },
+    });
+
+    it("strands no lease when the call throws before the sweep, so the next call retries", async () => {
+      const dir = freshDir();
+      build(dir);
+      expect(() => pruneFiles(dir, boom())).toThrow("boom");
+
+      expect((await pruneFiles(dir, LEASED)).deleted).toBe(3);
+    });
+
+    it("strands no lease when the sync call throws", () => {
+      const dir = freshDir();
+      build(dir);
+      expect(() => pruneFilesSync(dir, boom())).toThrow("boom");
+
+      expect(pruneFilesSync(dir, LEASED).deleted).toBe(3);
+    });
+
+    it("leases nothing when leaseMs is zero or negative", async () => {
+      const dir = freshDir();
+      build(dir);
+      // Both calls sweeping IS the assertion: a lease would have skipped the second.
+      // Deliberately not `leaseCount()` — the registry is process-global and shared
+      // across vitest's threads pool, so another test file moves it under us.
+      expect((await pruneFiles(dir, { maxCount: 1, leaseMs: 0 })).deleted).toBe(3);
+      build(dir);
+      expect((await pruneFiles(dir, { maxCount: 1, leaseMs: -1 })).deleted).toBe(3);
+    });
+  });
+
+  // Unlike leaseMs, this one survives a process restart, so it is a marker file's
+  // mtime rather than an in-memory claim.
+  describe("minIntervalMs", () => {
+    const STAMP = ".fast-fs-hash-prune";
+    const build = (dir: string): void => {
+      for (let i = 0; i < 4; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i);
+      }
+    };
+
+    it("sweeps once, stamps the directory, then skips", async () => {
+      const dir = freshDir();
+      build(dir);
+      const opts = { maxCount: 1, minIntervalMs: 60_000 };
+
+      expect((await pruneFiles(dir, opts)).deleted).toBe(3);
+      expect(existsSync(join(dir, STAMP))).toBe(true);
+
+      build(dir);
+      expect((await pruneFiles(dir, opts)).skipped).toBe(true);
+      expect(readdirSync(dir).filter((f) => f !== STAMP).length).toBe(4);
+    });
+
+    it("holds across processes — a stale stamp is honoured by a caller that never swept", async () => {
+      const dir = freshDir();
+      build(dir);
+      // Stand in for "an earlier process already swept": stamp without sweeping.
+      writeFileSync(join(dir, STAMP), "");
+
+      expect((await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 })).skipped).toBe(true);
+      expect(readdirSync(dir).filter((f) => f !== STAMP).length).toBe(4);
+    });
+
+    it("sweeps again once the interval has elapsed", async () => {
+      const dir = freshDir();
+      build(dir);
+      const opts = { maxCount: 1, minIntervalMs: 60_000 };
+      expect((await pruneFiles(dir, opts)).deleted).toBe(3);
+
+      // Age the stamp past the window.
+      const old = Math.floor(Date.now() / 1000) - 3600;
+      utimesSync(join(dir, STAMP), old, old);
+      build(dir);
+      expect((await pruneFiles(dir, opts)).deleted).toBe(3);
+    });
+
+    it("never deletes its own stamp — it is hidden, and prune skips hidden by default", async () => {
+      const dir = freshDir();
+      build(dir);
+      await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 });
+      // A wide-open sweep that would otherwise take everything.
+      const old = Math.floor(Date.now() / 1000) - 3600;
+      utimesSync(join(dir, STAMP), old, old);
+      await pruneFiles(dir, { match: "*", maxCount: 0, maxAgeMs: 1, minIntervalMs: 60_000 });
+      expect(existsSync(join(dir, STAMP))).toBe(true);
+    });
+
+    it("does not read or write the stamp for a dryRun", async () => {
+      const dir = freshDir();
+      build(dir);
+      const r = await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000, dryRun: true });
+      expect(r.deleted).toBe(3);
+      expect(r.skipped).toBeUndefined();
+      expect(existsSync(join(dir, STAMP))).toBe(false);
+    });
+
+    it("agrees between the sync and async variants", () => {
+      const dir = freshDir();
+      build(dir);
+      const opts = { maxCount: 1, minIntervalMs: 60_000 };
+      expect(pruneFilesSync(dir, opts).deleted).toBe(3);
+      build(dir);
+      expect(pruneFilesSync(dir, opts).skipped).toBe(true);
+    });
+
+    it("does not stamp when the interval is off", async () => {
+      const dir = freshDir();
+      build(dir);
+      await pruneFiles(dir, { maxCount: 1 });
+      expect(existsSync(join(dir, STAMP))).toBe(false);
+    });
+  });
+
+  describe("never deleting live artifacts", () => {
+    it("always keeps the newest unit, however small the budget", async () => {
+      // A byte budget below one artifact must not empty the cache it exists to bound.
+      const r = await prune(
+        (dir) => {
+          for (let i = 0; i < 4; i++) {
+            file(dir, `f${i}.bin`, 100, 1_000_000 + i);
+          }
+        },
+        { maxTotalBytes: 10 }
+      );
+      expect(r.deleted).toBe(3);
+      expect(r.kept).toBe(1);
+    });
+
+    it("keeps the newest unit even at maxCount 0", async () => {
+      const r = await prune(
+        (dir) => {
+          for (let i = 0; i < 3; i++) {
+            file(dir, `f${i}.log`, 10, 1_000_000 + i);
+          }
+        },
+        { maxCount: 0, maxAgeMs: 1 } // "everything is too old"
+      );
+      expect(r.kept).toBe(1);
+    });
+
+    it("still deletes everything via removeFiles — the invariant is prune-only", async () => {
+      const dir = freshDir();
+      for (let i = 0; i < 3; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i);
+      }
+      const { removeFiles } = await import("fast-fs-hash");
+      expect((await removeFiles(dir, { match: "*.log" })).deleted).toBe(3);
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it("keep pins a unit the budget would otherwise evict", async () => {
+      const dir = freshDir();
+      for (let i = 0; i < 5; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i); // f0 oldest
+      }
+      // maxCount 1 would leave only f4; pin the two oldest.
+      const r = await pruneFiles(dir, { maxCount: 1, keep: ["f0.log", "f1.log"] });
+      expect(r.deleted).toBe(2);
+      expect(readdirSync(dir).sort()).toEqual(["f0.log", "f1.log", "f4.log"]);
+    });
+
+    it("keep pins the whole unit, so sidecars are never torn apart", async () => {
+      const dir = freshDir();
+      file(dir, "old.mjs", 10, 1_000_000);
+      file(dir, "old.mjs.map", 3, 1_000_000);
+      file(dir, "new.mjs", 10, 1_000_100);
+      file(dir, "new.mjs.map", 3, 1_000_100);
+      // Naming only the .mjs must save its .map too.
+      const r = await pruneFiles(dir, { group: [".mjs", ".mjs.map"], maxCount: 1, keep: "old.mjs" });
+      expect(r.deleted).toBe(0);
+      expect(readdirSync(dir).sort()).toEqual(["new.mjs", "new.mjs.map", "old.mjs", "old.mjs.map"]);
+    });
+
+    it("ignores keep names that are not in the directory", async () => {
+      const r = await prune(
+        (dir) => {
+          for (let i = 0; i < 4; i++) {
+            file(dir, `f${i}.log`, 10, 1_000_000 + i);
+          }
+        },
+        { maxCount: 1, keep: ["nope.log"] }
+      );
+      expect(r.deleted).toBe(3);
+    });
+
+    it("minAgeMs protects fresh units from the count budget", async () => {
+      const dir = freshDir();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const oldSec = nowSec - 3600;
+      file(dir, "stale-a.log", 10, oldSec);
+      file(dir, "stale-b.log", 10, oldSec + 1);
+      file(dir, "fresh-a.log", 10, nowSec);
+      file(dir, "fresh-b.log", 10, nowSec);
+      // maxCount 1 would keep only the newest; the floor saves both fresh ones.
+      const r = await pruneFiles(dir, { maxCount: 1, minAgeMs: 60_000 });
+      expect(r.deleted).toBe(2);
+      expect(readdirSync(dir).sort()).toEqual(["fresh-a.log", "fresh-b.log"]);
+    });
+
+    it("minAgeMs does not stop maxAgeMs from reaping genuinely old units", async () => {
+      const dir = freshDir();
+      const nowSec = Math.floor(Date.now() / 1000);
+      file(dir, "stale.log", 10, nowSec - 3600);
+      file(dir, "fresh.log", 10, nowSec);
+      const r = await pruneFiles(dir, { maxAgeMs: 60_000, minAgeMs: 60_000 });
+      expect(r.deleted).toBe(1);
+      expect(readdirSync(dir)).toEqual(["fresh.log"]);
+    });
   });
 });
