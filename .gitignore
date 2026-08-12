@@ -50,3 +50,4 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vitest-attachments
 **/__screenshots__
+.DS_Store
