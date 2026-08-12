@@ -1,0 +1,384 @@
+import type { RolldownOptions } from "rolldown";
+import type { SubpathInfo } from "./merge-plugin.ts";
+
+/**
+ * Customize the rolldown configuration. Receives precooked's defaults,
+ * returns the final `RolldownOptions`. Free to replace any field.
+ */
+export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
+
+/**
+ * Subpath resolution.
+ * - `false` (default): only explicit `entries` keys resolve.
+ * - `true`: every declared concrete `exports` subpath of each entry's package
+ *   contributes, plus any module reachable from an entry (cherry-pick). Inflates
+ *   bundles for large packages (e.g. jsdom). `./*` PATTERN exports are not
+ *   enumerated (that could bundle the whole tree) — reach them via the allow-list.
+ * - `string[]`: allow-list of subpath suffixes (no leading `./`). Each named
+ *   suffix is resolved through the package, so this also exposes specific `./*`
+ *   pattern subpaths that aren't otherwise statically reachable.
+ */
+export type SubpathsOption = boolean | readonly string[];
+
+/**
+ * Extra values mixed into the cache fingerprint — anything affecting
+ * output but invisible to the source scan (env-derived defines, etc.).
+ * `string[]` is hashed in given order; sort yourself for order-independence.
+ */
+export type ExtraFingerprint = string | readonly string[];
+
+export type TransitivePackagesDecision = "bundle" | "external";
+
+/**
+ * Per-id decision callback. `id` is the unresolved specifier as it
+ * appears in source; `importer` is the absolute path requesting it
+ * (or `undefined` for entry-point edges). Return `undefined` to defer
+ * to the static fallback. Sync or async.
+ */
+export type TransitivePackagesResolver = (
+  id: string,
+  importer: string | undefined
+) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
+
+/**
+ * Handling for transitive npm deps.
+ * - `"external"` (default): keep them external; absolute-path requires
+ *   resolve version-sensitive deps to the same copy the source intended.
+ * - `"bundle"`: inline every transitive dep into the merged chunk.
+ * - callback: per-id decision (`undefined` defers to the static fallback).
+ */
+export type TransitivePackagesOption = "bundle" | "external" | TransitivePackagesResolver;
+
+/**
+ * What stack-trace remap covers and what's emitted to disk.
+ *
+ * **String / boolean shorthand** — controls remap behavior only;
+ * disk-emission options use their defaults:
+ * - `false` / `"none"`: nothing emitted; raw bundled stacks.
+ * - `true` / `"internal"` (default): emit `.map` files, remap frames
+ *   inside `.precook.mjs` artifacts back to original coordinates.
+ * - `"all-external"`: also remap externalized files with Node-known
+ *   source maps (slight per-error overhead).
+ *
+ * **Object form** — set disk-emission knobs explicitly:
+ * - `mode`: one of `"none" | "internal" | "all-external"`. Default `"internal"`.
+ * - `includeSourceMappingURL`: emit the `//# sourceMappingURL=` comment in
+ *   the `.precook.mjs`. Default `false` — vite's loader otherwise reads the
+ *   sibling `.map` on every load and emits "points to a source file outside
+ *   its package" warnings for every original source path. Enable when you
+ *   want browser devtools / Sentry / other external consumers to discover
+ *   the map automatically.
+ * - `includeSourcesContent`: embed the original source text inside the
+ *   `.map`. Default `false` — saves ~70% of map file size; our worker-side
+ *   stack-trace remap only needs file/line/column/name. Enable when you
+ *   want error overlays or external tools to show source snippets.
+ */
+export type SourceMapsOption =
+  | boolean
+  | "none"
+  | "internal"
+  | "all-external"
+  | {
+      mode?: "none" | "internal" | "all-external" | undefined;
+      includeSourceMappingURL?: boolean | undefined;
+      includeSourcesContent?: boolean | undefined;
+    };
+
+/** Normalized {@link SourceMapsOption} produced by `resolveSourceMaps`. */
+export interface ResolvedSourceMaps {
+  mode: "none" | "internal" | "all-external";
+  includeSourceMappingURL: boolean;
+  includeSourcesContent: boolean;
+}
+
+export interface PrecookedBundleConfig {
+  /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
+  name: string;
+  /**
+   * Map of bare import specifier -> entry file path.
+   * Multiple entries are bundled together; rolldown dedupes shared dependencies.
+   * Multiple specifiers can point to the same entry (alias).
+   */
+  entries: Record<string, string>;
+  /**
+   * Subpath resolution. See {@link SubpathsOption}. Default `false`.
+   */
+  subpaths?: SubpathsOption | undefined;
+  /**
+   * Preserve per-file path intrinsics (`__dirname`, `__filename`,
+   * `import.meta.*`, bare `require`) so each source file sees its
+   * original on-disk path even after bundling. Default `true`.
+   */
+  preservePaths?: boolean | undefined;
+  /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
+  rolldown?: RolldownConfigure | undefined;
+  /** Disable disk caching for this bundle. Default `true`. */
+  cache?: boolean | undefined;
+  /** Extra values mixed into this bundle's fingerprint. */
+  extraFingerprint?: ExtraFingerprint | undefined;
+  /**
+   * Extra files (no globs) that invalidate this bundle's cache and
+   * trigger watch-mode rebuilds. May be a static array or a sync/async
+   * callback — callbacks are invoked once and the result cached.
+   * Project-wide config belongs in handle-level `extraConfigFiles`.
+   */
+  extraInputFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined;
+  /** Per-bundle override; composes with handle-level `transitivePackages`. */
+  transitivePackages?: TransitivePackagesOption | undefined;
+  /** Per-bundle override; composes with handle-level `sourceMaps`. */
+  sourceMaps?: SourceMapsOption | undefined;
+  /**
+   * Watch the bundle's source files. When omitted, defaults to `true`
+   * unless every entry resolves inside `node_modules` (vendor packages
+   * don't change mid-session).
+   */
+  watch?: boolean | undefined;
+  /**
+   * Build this bundle eagerly at plugin `configResolved` time instead
+   * of lazily on first import. Per-bundle override; composes with the
+   * handle-level and plugin-level `prebuild` defaults. Resolution
+   * precedence: per-bundle → handle-level → plugin-level → `false`.
+   */
+  prebuild?: boolean | undefined;
+}
+
+/**
+ * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
+ * for CI, or when something else owns the directory's lifetime.
+ *
+ * Two sweeps run after a rebuild, in the background, and neither ever deletes the
+ * artifacts of the build that just ran. Every field is optional; omitted fields
+ * keep the default.
+ */
+export type PrecookedPruneOption = false | PrecookedPruneOptions;
+
+export interface PrecookedPruneOptions {
+  /**
+   * Fingerprints kept per bundle name. A package whose config never changes has
+   * exactly one, so this is headroom for the variants that legitimately coexist —
+   * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
+   * Default `8`.
+   */
+  keepPerBundle?: number | undefined;
+  /**
+   * Reclaim age for the directory-wide sweep — the only thing that can ever see a
+   * renamed or deleted bundle's leftovers, since no per-name pattern matches them.
+   *
+   * This is time since last **use**, not since last build: the cache stamps an
+   * entry whenever it is served from. Default `14` days. Being wrong costs one
+   * rebuild.
+   */
+  maxAgeMs?: number | undefined;
+  /**
+   * Nothing used this recently is evicted by the size/count ceilings below,
+   * whatever they say. A sibling project or a parallel test run may still be
+   * importing an artifact this process considers idle. Default `24` hours.
+   */
+  minAgeMs?: number | undefined;
+  /** Directory-wide byte ceiling. Default `1` GiB. */
+  maxTotalBytes?: number | undefined;
+  /** Directory-wide fingerprint ceiling (three files each). Default `600`. */
+  maxEntries?: number | undefined;
+  /**
+   * Minimum gap between directory-wide sweeps, remembered on disk so it survives
+   * process restarts — twenty `vitest run`s in an afternoon sweep once, not twenty
+   * times. Default `20` minutes.
+   */
+  intervalMs?: number | undefined;
+}
+
+export interface DefinePrecookedBundlesOptions {
+  /** Handle-level rolldown configurer; per-bundle composes after. */
+  rolldown?: RolldownConfigure | undefined;
+  /**
+   * Project root anchoring `cacheDir`, relative-path resolution, and
+   * the project-markers walk. Defaults to the nearest `.git` ancestor
+   * (then nearest `package.json`, then `process.cwd()`) found via
+   * `fast-fs-hash.findProjectRootSync`. Passing `import.meta.dirname`
+   * from your vite config is the typical explicit form.
+   */
+  projectRoot?: string | undefined;
+  /**
+   * Cache directory. Defaults to `<projectRoot>/node_modules/.precooked`
+   * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
+   */
+  cacheDir?: string | undefined;
+  /**
+   * Retention policy for `cacheDir`, or `false` to never prune. Defaults are tuned
+   * for a developer machine — see {@link PrecookedPruneOptions}.
+   */
+  prune?: PrecookedPruneOption | undefined;
+  /** Handle-level fingerprint extras; per-bundle composes after. */
+  extraFingerprint?: ExtraFingerprint | undefined;
+  /**
+   * Project-wide config files (no globs) that invalidate every bundle.
+   * Hashed once per process. Root `package.json` + nearest/root
+   * `tsconfig.json` are tracked automatically.
+   */
+  extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined;
+  /** Handle-level default; per-bundle wins. */
+  transitivePackages?: TransitivePackagesOption | undefined;
+  /** Handle-level default; per-bundle wins. */
+  sourceMaps?: SourceMapsOption | undefined;
+  /**
+   * Handle-level default for {@link PrecookedBundleConfig.prebuild}.
+   * Per-bundle wins. The plugin-level `precooked({ prebuild })` is the
+   * outermost default when neither per-bundle nor handle-level is set;
+   * when nothing is set anywhere, the final default is `false` (lazy).
+   */
+  prebuild?: boolean | undefined;
+  /** Watch-mode debounce window (ms). Default `30`. */
+  watchDebounceMs?: number | undefined;
+  /**
+   * Linger time (ms) before tearing down an idle watcher when its
+   * last subscriber leaves. Default `200`; `0` closes immediately.
+   */
+  watchLingerMs?: number | undefined;
+  /**
+   * Structured logger for diagnostic events. When unset and
+   * `PRECOOKED_DEBUG=1`, a console.error-based default is installed.
+   */
+  logger?: PrecookedLogger | undefined;
+  /**
+   * Called after every successful build (cold or cache-hit). Throws
+   * are swallowed (forwarded to {@link logger}) so they never break
+   * the build pipeline.
+   */
+  onBundleBuilt?: ((bundle: BuiltBundle, context: PrecookedBuildContext) => void) | undefined;
+  /**
+   * Called when a build fails. Side-effect channel; the error is also
+   * propagated to whoever awaited the failing `resolve()`. Throws are
+   * swallowed (forwarded to {@link logger}).
+   */
+  onBundleError?: ((error: unknown, context: PrecookedErrorContext) => void) | undefined;
+}
+
+/** Result of building one precooked bundle. */
+export interface BuiltBundle {
+  name: string;
+  /** Absolute path to the merged bundle file on disk. */
+  file: string;
+  /**
+   * Per-specifier export info keyed by bare specifier as declared
+   * (`@scope/pkg`, `@scope/pkg/sub`).
+   */
+  subpaths: ReadonlyMap<string, SubpathInfo>;
+  /**
+   * Export info for every reachable module the bundle exposes, keyed by the
+   * module's absolute realpath. Populated only under `subpaths` (the build's
+   * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
+   */
+  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
+  /**
+   * Every source file rolldown consumed, plus any handle-folded
+   * project markers / `extraInputFiles`. Used by the watch hook.
+   */
+  inputFiles: ReadonlySet<string>;
+  /** `true` for a cache-hit reconstruction; `false` for a fresh rolldown build. */
+  fromCache: boolean;
+}
+
+/** Subscription callback — fires when a bundle is rebuilt. */
+export type PrecookedBundleListener = (built: BuiltBundle) => void;
+
+/**
+ * Structured logger. All methods optional. Events: build start/end,
+ * cache hit/miss, watch fire, watcher start/stop, error.
+ */
+export interface PrecookedLogger {
+  debug?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  info?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  warn?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void) | undefined;
+}
+
+/** Context for {@link DefinePrecookedBundlesOptions.onBundleBuilt}. */
+export interface PrecookedBuildContext {
+  name: string;
+  durationMs: number;
+  /** `true` for cache-hit reconstructions. */
+  fromCache: boolean;
+  /** `true` when triggered by a watch event (vs. initial resolve / invalidate). */
+  fromWatch: boolean;
+}
+
+/** Context for {@link DefinePrecookedBundlesOptions.onBundleError}. */
+export interface PrecookedErrorContext {
+  name: string;
+  durationMs: number;
+  fromWatch: boolean;
+}
+
+/** Predicate form: drop every bundle whose `inputFiles` contains `filePath`. */
+export interface InvalidateByFile {
+  /** Absolute or relative to `projectRoot`. */
+  filePath: string;
+}
+
+/**
+ * Returned by `definePrecookedBundles`. Owns the build lifecycle: each
+ * bundle builds lazily and at most once even when the handle is shared
+ * across multiple vite plugin instances (e.g. vitest workspaces).
+ */
+export interface PrecookedBundlesHandle {
+  /** Identity used by the plugin to look up state. */
+  readonly id: symbol;
+  /** Bundle definitions in declaration order. */
+  readonly bundles: readonly PrecookedBundleConfig[];
+
+  /** Resolved project root — see {@link DefinePrecookedBundlesOptions.projectRoot}. */
+  readonly projectRoot: string;
+  /**
+   * Resolved cache directory. Defaults to
+   * `<projectRoot>/node_modules/.precooked` and can be overridden via
+   * {@link DefinePrecookedBundlesOptions.cacheDir}.
+   */
+  readonly cacheDir: string;
+
+  /**
+   * Drop in-memory bundle state. `invalidate()` drops everything;
+   * `invalidate(name)` drops one bundle (throws on unknown name);
+   * `invalidate({ filePath })` drops every bundle whose `inputFiles`
+   * contains `filePath`. None of these forms touch the disk cache —
+   * use {@link invalidateDisk} for that.
+   */
+  invalidate(target?: string | InvalidateByFile): void;
+  /**
+   * Delete on-disk cache artifacts for `name` (or every bundle when
+   * called without args) and drop in-memory state for the same.
+   * Returns the count of files removed.
+   */
+  invalidateDisk(name?: string): Promise<number>;
+  /** Eagerly build every declared bundle in parallel. */
+  warmup(): Promise<readonly BuiltBundle[]>;
+
+  /** Tear down watchers, clear cached state. Synchronous and idempotent. */
+  dispose(): void;
+
+  /** Disposable protocol — delegates to {@link dispose}. */
+  [Symbol.dispose](): void;
+
+  /** Async-disposable protocol, for `await using` — delegates to {@link dispose}. */
+  [Symbol.asyncDispose](): Promise<void>;
+
+  /**
+   * Get or build the bundle named `name` for the target runtime (`browser`
+   * resolves browser export conditions and emits a browser-consumable map;
+   * default node). Each (name, target) memoizes to a distinct artifact, so
+   * one shared handle can serve a browser project and a node project at once.
+   * Returns the same Promise across calls until {@link invalidate} or a watch
+   * rebuild replaces it.
+   */
+  readonly resolve: (name: string, browser?: boolean) => Promise<BuiltBundle>;
+
+  /**
+   * @internal Subscribe to rebuild events for one (name, target). First
+   * subscription on a watch-enabled bundle starts its file watcher; last
+   * unsubscribe closes it (after the linger window).
+   */
+  readonly _subscribe: (name: string, listener: PrecookedBundleListener, browser?: boolean) => () => void;
+  /** @internal Bundle names in declaration order. */
+  readonly _names: readonly string[];
+  /** @internal Declared specifier keys across all bundles. */
+  readonly _declaredKeys: readonly string[];
+}

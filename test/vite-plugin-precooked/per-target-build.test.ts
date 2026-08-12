@@ -1,0 +1,106 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
+import { describe, expect, test } from "vitest";
+
+const entry = path.resolve(import.meta.dirname, "fixtures/platform-remap-pkg/index.mjs");
+const SPEC = "@precooked-fixtures/platform-remap-pkg";
+const condEntry = path.resolve(import.meta.dirname, "fixtures/cond-subpaths-pkg/index.mjs");
+
+/** Simulate a vite 6 environment context for a resolveId call. */
+const ctx = (consumer: "client" | "server"): { environment: { config: { consumer: "client" | "server" } } } => ({
+  environment: { config: { consumer } },
+});
+
+function loadCode(plugin: ReturnType<typeof precooked>, id: string): string {
+  const out = plugin.load?.handler(id);
+  return typeof out === "string" ? out : (out?.code ?? "");
+}
+
+// The merged chunk re-exports under internal slot names, so read the exported
+// VALUES (black-box) rather than a specific export name.
+async function bundleValues(file: string): Promise<Set<unknown>> {
+  const mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
+  return new Set(Object.values(mod));
+}
+
+describe("vite-plugin-precooked: per-target (browser vs node) build separation", () => {
+  test("one shared handle serves distinct, coexisting node and browser artifacts", async () => {
+    await using handle = definePrecookedBundles([
+      {
+        name: "remap",
+        entries: { "@precooked-fixtures/platform-remap-pkg": entry },
+        cache: false,
+        watch: false,
+      },
+    ]);
+
+    // Resolve both targets from the SAME handle — the old single-flag model
+    // would have let the later resolve clobber the earlier one's artifact.
+    const nodeBuilt = await handle.resolve("remap");
+    const browserBuilt = await handle.resolve("remap", true);
+
+    // Distinct artifacts on disk (fingerprint carries the target).
+    expect(nodeBuilt.file).not.toBe(browserBuilt.file);
+
+    // Memoized per target: repeat resolves return the same instance, and the
+    // node resolve did not get replaced by the browser one.
+    expect(await handle.resolve("remap")).toBe(nodeBuilt);
+    expect(await handle.resolve("remap", true)).toBe(browserBuilt);
+
+    // The platform switch actually changed resolution: the package.json
+    // `browser` field remaps `./impl.mjs` only for the browser build.
+    const nodeValues = await bundleValues(nodeBuilt.file);
+    const browserValues = await bundleValues(browserBuilt.file);
+    expect(nodeValues.has("node")).toBe(true);
+    expect(nodeValues.has("browser")).toBe(false);
+    expect(browserValues.has("browser")).toBe(true);
+    expect(browserValues.has("node")).toBe(false);
+  });
+
+  test("a single plugin instance resolves per-consumer (vite 6 Environment API)", async () => {
+    await using handle = definePrecookedBundles([
+      {
+        name: "remap",
+        entries: { [SPEC]: entry },
+        cache: false,
+        watch: false,
+      },
+    ]);
+    const plugin = precooked({ bundles: handle });
+
+    // Same specifier, two consumers on ONE instance → two distinct proxies.
+    const serverId = await plugin.resolveId?.handler.call(ctx("server"), SPEC);
+    const clientId = await plugin.resolveId?.handler.call(ctx("client"), SPEC);
+    expect(typeof serverId).toBe("string");
+    expect(typeof clientId).toBe("string");
+    expect(serverId).not.toBe(clientId);
+
+    // The served proxy points server imports at `file://` (Node externalizes)
+    // and client imports at a dev-server `/@fs/` URL.
+    expect(loadCode(plugin, serverId as string)).toContain("file://");
+    expect(loadCode(plugin, clientId as string)).toContain("/@fs/");
+  });
+
+  test("subpaths resolve per-target export conditions (browser vs node)", async () => {
+    await using handle = definePrecookedBundles([
+      {
+        name: "cond",
+        entries: { "@precooked-fixtures/cond-subpaths-pkg": condEntry },
+        subpaths: true,
+        cache: false,
+        watch: false,
+      },
+    ]);
+
+    const nodeValues = await bundleValues((await handle.resolve("cond")).file);
+    const browserValues = await bundleValues((await handle.resolve("cond", true)).file);
+
+    // The `./feat` subpath has `browser`/`node` export conditions; each build's
+    // subpath resolution must pick the matching variant.
+    expect(nodeValues.has("feat-node")).toBe(true);
+    expect(nodeValues.has("feat-browser")).toBe(false);
+    expect(browserValues.has("feat-browser")).toBe(true);
+    expect(browserValues.has("feat-node")).toBe(false);
+  });
+});

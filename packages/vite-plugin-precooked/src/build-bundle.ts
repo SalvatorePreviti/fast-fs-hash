@@ -1,0 +1,261 @@
+import { basename, dirname } from "node:path";
+import type { RolldownOptions } from "rolldown";
+import type {
+  BuiltBundle,
+  PrecookedBundleConfig,
+  ResolvedSourceMaps,
+  RolldownConfigure,
+  SubpathsOption,
+  TransitivePackagesOption,
+} from "./define-bundles-types.ts";
+import { INTRINSICS_DEFINE } from "./intrinsics.ts";
+import { loadRolldown } from "./lazy-loaders.ts";
+import type { SubpathInfo } from "./merge-plugin.ts";
+import { buildMergePlugin, VIRTUAL_PREFIX } from "./merge-plugin.ts";
+import type { ReadNearestPackageJson } from "./package-json.ts";
+import { buildExternalsPlugin, buildIntrinsicsPlugin } from "./plugins.ts";
+
+// Char codes for the "./" subpath prefix check (avoids substring alloc).
+const DOT = 46;
+const SLASH = 47;
+
+/**
+ * Expands each entry's package.json `exports` into `specifier/subpath →
+ * path` pairs (filtered by the `subpaths` option). Caller entries win.
+ */
+export async function expandSubpaths(
+  config: PrecookedBundleConfig,
+  resolveSubpath: (importerDir: string, specifier: string) => Promise<string | undefined>,
+  readNearestPackageJson: ReadNearestPackageJson
+): Promise<PrecookedBundleConfig> {
+  const subpathsOpt: SubpathsOption = config.subpaths ?? false;
+  if (subpathsOpt === false) {
+    return config;
+  }
+
+  const allowList = Array.isArray(subpathsOpt) ? subpathsOpt : null;
+  const allowSet = allowList ? new Set(allowList) : null;
+  const expanded: Record<string, string> = { ...config.entries };
+  const tasks: Promise<void>[] = [];
+  const entries = config.entries;
+  const specifiers = Object.keys(entries);
+  // Seeded with caller entries so they win and neither pass re-resolves them.
+  const queued = new Set<string>(Object.keys(expanded));
+
+  const queueResolve = (importerDir: string, subSpecifier: string): void => {
+    if (queued.has(subSpecifier)) {
+      return;
+    }
+    queued.add(subSpecifier);
+    tasks.push(
+      resolveSubpath(importerDir, subSpecifier).then((resolved) => {
+        if (resolved) {
+          expanded[subSpecifier] = resolved;
+        }
+      })
+    );
+  };
+
+  for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
+    const specifier = specifiers[i] as string;
+    const pkg = readNearestPackageJson(entries[specifier] as string);
+    if (!pkg) {
+      continue;
+    }
+    const exportsField = pkg.json.exports;
+    if (typeof exportsField !== "object" || exportsField === null) {
+      continue;
+    }
+    const exportKeys = Object.keys(exportsField as Record<string, unknown>);
+    for (let j = 0, kLen = exportKeys.length; j < kLen; ++j) {
+      const exportKey = exportKeys[j] as string;
+      // Skip "." (root), non-"./" keys, and `*` patterns — a literal `*` can't
+      // be resolved; concrete pattern subpaths arrive via the allow-list pass.
+      if (
+        exportKey === "." ||
+        exportKey.charCodeAt(0) !== DOT ||
+        exportKey.charCodeAt(1) !== SLASH ||
+        exportKey.includes("*")
+      ) {
+        continue;
+      }
+      const subpathSuffix = exportKey.slice(2);
+      if (allowSet && !allowSet.has(subpathSuffix)) {
+        continue;
+      }
+      queueResolve(pkg.dir, specifier + "/" + subpathSuffix);
+    }
+  }
+
+  // Allow-list pass: resolve each named suffix against every entry's package.
+  // Unlike the export-key scan this covers `./*` PATTERN exports (the resolver
+  // expands them) and packages with no `exports` field — but only for suffixes
+  // the user named, so a broad `./*` can't bloat the merged chunk.
+  if (allowList) {
+    for (let i = 0, sLen = specifiers.length; i < sLen; ++i) {
+      const specifier = specifiers[i] as string;
+      const entryPath = entries[specifier] as string;
+      const pkg = readNearestPackageJson(entryPath);
+      const importerDir = pkg ? pkg.dir : dirname(entryPath);
+      for (let k = 0, aLen = allowList.length; k < aLen; ++k) {
+        queueResolve(importerDir, specifier + "/" + (allowList[k] as string));
+      }
+    }
+  }
+
+  await Promise.all(tasks);
+  return { ...config, entries: expanded };
+}
+
+export interface BuildBundleOptions {
+  globalConfigure: RolldownConfigure | undefined;
+  /** Handle-level transitive-packages default; per-bundle wins. */
+  handleTransitivePackages: TransitivePackagesOption | undefined;
+  /** Normalized source-map config (mode + disk-emission knobs). */
+  sourceMaps: ResolvedSourceMaps;
+  /** Target runtime: `true` resolves browser export conditions instead of node's. */
+  browser: boolean;
+  /** Absolute path for the merged bundle artifact. */
+  file: string;
+  readNearestPackageJson: ReadNearestPackageJson;
+  /**
+   * Extra absolute paths folded into `built.inputFiles` so the watcher reacts
+   * to them (per-bundle `extraInputFiles` + project markers). `null` to skip.
+   */
+  watchExtras: readonly string[] | null;
+}
+
+export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
+  const { globalConfigure, handleTransitivePackages, sourceMaps, browser, file, readNearestPackageJson, watchExtras } =
+    opts;
+  const emitSourceMap = sourceMaps.mode !== "none";
+  const { name, entries, transitivePackages: perBundleTransitive, rolldown: perBundleRolldown } = config;
+  const preservePaths = config.preservePaths !== false;
+  // One rolldown bundle whose input is a synthetic module re-exporting every
+  // entry; per-specifier proxies (lazy, in the load hook) re-export their own names.
+  const specifiers = Object.keys(entries);
+  const internalSpecifiers = new Set<string>(specifiers);
+  // `\0` tells rollup-style plugins to leave the id alone; `virtual:precook:`
+  // matches the user-facing proxy ids.
+  const mergedInputId = "\0" + VIRTUAL_PREFIX + "merged:" + name;
+
+  const subpathInfo = new Map<string, SubpathInfo>();
+  const moduleSubpaths = new Map<string, SubpathInfo>();
+  // `subpaths` opts into cherry-pick: the merge plugin walks the reachable graph
+  // in the single build and exposes every module (Reading B).
+  const cherryPick = config.subpaths !== undefined && config.subpaths !== false;
+  // Populated by the externals plugin during the build; the merge walk consults
+  // it to skip externals (`this.load` on an external hangs).
+  const externalIds = new Set<string>();
+
+  // "hidden" drops the //# sourceMappingURL= directive so vite doesn't warn
+  // "outside its package" on every load; our worker setup reads <file>.map
+  // directly. Only external consumers (devtools, Sentry) need the directive.
+  const sourcemap = !emitSourceMap ? false : sourceMaps.includeSourceMappingURL ? true : "hidden";
+
+  const plugins: RolldownOptions["plugins"] = [
+    buildMergePlugin({
+      entries,
+      mergedInputId,
+      subpathInfo,
+      moduleSubpaths: cherryPick ? moduleSubpaths : undefined,
+      externalIds,
+      readNearestPackageJson,
+    }),
+    buildExternalsPlugin({
+      internalSpecifiers,
+      perBundle: perBundleTransitive,
+      handleLevel: handleTransitivePackages,
+      externalIds,
+    }),
+  ];
+  if (preservePaths) {
+    plugins.push(buildIntrinsicsPlugin());
+  }
+  const defaults: RolldownOptions = {
+    input: mergedInputId,
+    // Browser target resolves `browser`/`import` export conditions (and the
+    // `browser` package.json field) instead of node's — so a package's browser
+    // variant is bundled for client runtimes. The intrinsics runtime is already
+    // universal (self-detects `process`), so it needs no platform switch.
+    platform: browser ? "browser" : "node",
+    logLevel: "warn",
+    plugins,
+    optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },
+    output: {
+      format: "esm",
+      sourcemap,
+      sourcemapExcludeSources: !sourceMaps.includeSourcesContent,
+      externalLiveBindings: false,
+      // Mirrors vite's dep-cache; `comments.annotation` left so `@__PURE__` survives.
+      comments: { legal: false, annotation: true, jsdoc: false },
+      // Mangles the merged↔entries cross-file re-exports; the hand-written proxy is unaffected.
+      minifyInternalExports: true,
+      minify: {
+        // keepNames: error.stack stays readable when source maps are off.
+        compress: { keepNames: { function: true, class: true }, joinVars: true, unused: true },
+        mangle: { keepNames: { function: true, class: true }, toplevel: true },
+        codegen: { removeWhitespace: true },
+      },
+    },
+  };
+  // One merged chunk is the invariant: `output.codeSplitting: false` inlines
+  // internal `import()` instead of splitting into sibling chunks (each a fresh
+  // worker disk read + parse, defeating the point); external dynamic imports stay
+  // external. Valid rolldown 1.2 output option the shipped typings still omit.
+  (defaults.output as { codeSplitting?: boolean }).codeSplitting = false;
+  if (preservePaths) {
+    defaults.transform = { define: { ...INTRINSICS_DEFINE } };
+  }
+  let resolved = defaults;
+  if (globalConfigure) {
+    resolved = globalConfigure(resolved);
+  }
+  if (perBundleRolldown) {
+    resolved = perBundleRolldown(resolved);
+  }
+  const { output: outputOptions, ...inputOptions } = resolved;
+  // Pin output to exactly `file` so resolveId returns it verbatim and Node imports it directly.
+  const finalOutputOptions = { ...outputOptions, dir: dirname(file), entryFileNames: basename(file) };
+  const { rolldown } = await loadRolldown();
+  const bundle = await rolldown(inputOptions);
+  // close() in finally so a write failure doesn't leak the native instance.
+  let output: Awaited<ReturnType<typeof bundle.write>>["output"];
+  try {
+    output = (await bundle.write(finalOutputOptions)).output;
+  } finally {
+    await bundle.close();
+  }
+  const entryModuleIds = findEntryModuleIds(output);
+  if (!entryModuleIds) {
+    throw new Error(`vite-plugin-precooked: bundle "${name}" produced no entry chunk`);
+  }
+
+  // The package's own bundled source files (skip the synthetic `\0` merged id).
+  const inputFiles = new Set<string>();
+  for (let i = 0, len = entryModuleIds.length; i < len; ++i) {
+    const id = entryModuleIds[i] as string;
+    if (id.charCodeAt(0) !== 0) {
+      inputFiles.add(id);
+    }
+  }
+  if (watchExtras !== null) {
+    for (let i = 0, len = watchExtras.length; i < len; ++i) {
+      inputFiles.add(watchExtras[i] as string);
+    }
+  }
+
+  return { name: config.name, file, subpaths: subpathInfo, moduleSubpaths, inputFiles, fromCache: false };
+}
+
+function findEntryModuleIds(
+  output: ReadonlyArray<{ type: "chunk" | "asset"; isEntry?: boolean | undefined; moduleIds?: string[] | undefined }>
+): readonly string[] | undefined {
+  for (let i = 0, len = output.length; i < len; ++i) {
+    const item = output[i] as (typeof output)[number];
+    if (item.type === "chunk" && item.isEntry) {
+      return item.moduleIds ?? [];
+    }
+  }
+  return undefined;
+}

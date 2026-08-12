@@ -1,13 +1,47 @@
 node_modules/
-dist/
-build/
-*.node
 .DS_Store
-*.tsbuildinfo
-dist-types-tmp/
-packages/*/dist/
-test/bench/raw-data/
-test/tmp/
-docs/
 _tmp_*
 tmp
+**/tmp
+*.fuse
+*.log
+
+# Build output
+dist/
+build/
+packages/*/dist/
+*.node
+*.tsbuildinfo
+dist-types-tmp/
+
+# Docs
+docs/
+docs/api
+
+# Coverage
+coverage
+*.lcov
+.nyc_output
+
+# npm
+.npm
+*.tgz
+
+# dotenv
+.env
+.env.*
+!.env.example
+
+# Test build output / caches
+test/tmp/
+test/bench/raw-data/
+
+# Smoke test ephemeral files
+test/smoke-test*/node_modules/
+test/smoke-test*/package-lock.json
+
+# Vite / Vitest
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+.vitest-attachments
+**/__screenshots__

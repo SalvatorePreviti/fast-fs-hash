@@ -1,0 +1,3 @@
+# Prettier is only used for markdown files — Biome handles everything else
+*
+!*.md
