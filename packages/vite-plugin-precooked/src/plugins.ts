@@ -107,6 +107,9 @@ async function externalize(
   externalIds: Set<string> | undefined
 ): Promise<{ id: string; external: true }> {
   if (importer !== undefined) {
+    // `skipSelf` is load-bearing, not decoration: this hook externalizes every
+    // bare specifier, so re-entering it would recurse forever. Rolldown defaults
+    // it to true, but nothing that guards an infinite loop should rely on a default.
     const resolved = await ctx.resolve(source, importer, { skipSelf: true });
     const id = resolved?.id;
     // Absolute id: POSIX `/…` (incl. `//`-UNC), a Windows drive `C:\…`, or a
