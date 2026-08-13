@@ -17,10 +17,11 @@
  *      plugin and ask it to transform the setup file via SSR (the
  *      path vitest uses for setup files in node workers).
  */
+import { readdirSync } from "node:fs";
 import path from "node:path";
 import { createServer } from "vite";
 import { describe, expect, test } from "vitest";
-import { precooked } from "./_precooked.ts";
+import { precooked, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 
@@ -80,6 +81,36 @@ describe("vite-plugin-precooked: sourceMaps option", () => {
     const cfg = plugin.config?.() as { test?: { setupFiles?: string[] }; define?: Record<string, string> };
     expect(cfg.define).toBeUndefined();
     expect(cfg.test?.setupFiles).toBeUndefined();
+  });
+
+  test("false: also suppresses .map emission, not just the remap", async () => {
+    // Regression: the plugin's `sourceMaps` used to feed only the setup-file
+    // decision and never reached the build, so `false` still wrote maps to disk
+    // — and a handle emitting maps could be paired with a plugin that skipped
+    // the remap, silently losing it.
+    const cacheDir = testCacheDir();
+    const plugin = precooked({
+      bundles: [{ name: "sm-off", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry }, watch: false }],
+      sourceMaps: false,
+      cacheDir,
+    });
+    await plugin.resolveId?.handler("@precooked-fixtures/hello-pkg");
+    expect(readdirSync(cacheDir).filter((f) => f.endsWith(".map"))).toEqual([]);
+  });
+
+  test("a single bundle asking for remap installs the setup file for the whole handle", () => {
+    // The remap is installed once per process, so the handle reports the
+    // strongest mode any bundle asks for — a per-bundle opt-in used to be
+    // invisible to the plugin.
+    const plugin = precooked({
+      bundles: [
+        { name: "quiet", entries: { a: fixtureEntry }, sourceMaps: "none" },
+        { name: "loud", entries: { b: fixtureEntry }, sourceMaps: "all-external" },
+      ],
+    }) as PluginShape;
+    const cfg = plugin.config?.() as { test: { setupFiles: string[] }; define?: Record<string, string> };
+    expect(cfg.test.setupFiles).toHaveLength(1);
+    expect(cfg.define).toEqual({ __PRECOOKED_REMAP_ALL__: "true" });
   });
 
   test('"all-external": process.env.PRECOOKED_REMAP_ALL is NOT mutated', () => {

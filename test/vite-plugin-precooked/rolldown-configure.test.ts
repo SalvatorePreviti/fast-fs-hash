@@ -70,7 +70,7 @@ describe("vite-plugin-precooked: rolldown configurer", () => {
     const consumerEntry = path.resolve(dir, "fixtures/consumer.mjs");
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handle })],
+      plugins: [precooked({ handle })],
     });
 
     expect(order).toEqual(["handle", "per-bundle"]);

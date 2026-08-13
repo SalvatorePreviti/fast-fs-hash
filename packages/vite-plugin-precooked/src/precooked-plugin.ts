@@ -2,8 +2,13 @@
 import { dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PRECOOK_INFIX } from "./cache.ts";
-import { definePrecookedBundles, resolveSourceMapsMode } from "./define-bundles.ts";
-import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types.ts";
+import { definePrecookedBundles } from "./define-bundles.ts";
+import type {
+  BuiltBundle,
+  DefinePrecookedBundlesOptions,
+  PrecookedBundlesHandle,
+  PrecookedTarget,
+} from "./define-bundles-types.ts";
 import { loadResolverFactory } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
@@ -23,14 +28,15 @@ interface ModuleMap {
 }
 
 /**
- * A distinct build+serving target. The artifact differs by `browser` (export
- * conditions + sourcemap emission); the served proxy string differs by all three:
- * `server` → `file://` (Node externalizes), `client-dev` → `/@fs/` (dev server
- * fetches), `client-build` → real path (rollup bundles it into production output).
+ * A distinct build+serving mode. The artifact differs by {@link PrecookedTarget};
+ * the served proxy string differs by all three: `server` → `file://` (Node
+ * externalizes), `client-dev` → `/@fs/` (dev server fetches), `client-build` →
+ * real path (rollup bundles it into production output).
  */
 type ProxyMode = "server" | "client-dev" | "client-build";
 
-const modeIsBrowser = (mode: ProxyMode): boolean => mode !== "server";
+/** Both client modes serve the same browser artifact; only the URL form differs. */
+const modeTarget = (mode: ProxyMode): PrecookedTarget => (mode === "server" ? "node" : "browser");
 
 /**
  * Proxy maps for one {@link ProxyMode}. Kept per-target because one plugin
@@ -39,7 +45,7 @@ const modeIsBrowser = (mode: ProxyMode): boolean => mode !== "server";
  */
 interface TargetState {
   mode: ProxyMode;
-  browser: boolean;
+  target: PrecookedTarget;
   proxyIdPrefixByName: Map<string, string>;
   specifierToProxyId: Map<string, string>;
   specifiersByBundle: Map<string, Set<string>>;
@@ -95,9 +101,8 @@ const detectClientMode = (
  * is built at most once (per target) across all projects.
  */
 export function precooked(options: PrecookedOptions): VitePluginPrecooked {
-  const bundles = options.bundles;
   const handle: PrecookedBundlesHandle =
-    "id" in bundles ? bundles : definePrecookedBundles(bundles, { cacheDir: options.cacheDir });
+    options.handle ?? definePrecookedBundles(options.bundles, options as DefinePrecookedBundlesOptions);
   // Detected in the `config` hook. `baseClientMode` is the instance default
   // (used by vite 5 and by `configResolved`); `isBuild` distinguishes a
   // production `vite build` (bundle by real path) from a dev server (`/@fs/`).
@@ -117,7 +122,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     }
     return {
       mode,
-      browser: modeIsBrowser(mode),
+      target: modeTarget(mode),
       proxyIdPrefixByName,
       specifierToProxyId: new Map(),
       specifiersByBundle: new Map(),
@@ -153,10 +158,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const resolveModuleFrom = async (
     baseDir: string,
     specifier: string,
-    browser: boolean
+    target: PrecookedTarget
   ): Promise<string | undefined> => {
     try {
-      const resolver = await loadResolverFactory(browser);
+      const resolver = await loadResolverFactory(target);
       const result = await resolver.async(baseDir, specifier);
       return result.error ? undefined : result.path;
     } catch {
@@ -186,9 +191,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     }
     // Self-reference from inside the package first (covers bare deep specifiers
     // via the package's own exports); fall back to the importer for relative ids.
-    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare, ts.browser);
+    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare, ts.target);
     if (resolved === undefined && importer !== undefined) {
-      resolved = await resolveModuleFrom(dirname(importer), bare, ts.browser);
+      resolved = await resolveModuleFrom(dirname(importer), bare, ts.target);
     }
     if (resolved === undefined) {
       return undefined;
@@ -256,7 +261,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   const unsubscribers: Array<() => void> = [];
 
-  const sourceMapsMode = resolveSourceMapsMode(undefined, options.sourceMaps);
+  // From the handle: the setup file is installed once per process, so it has to
+  // reflect what the bundles actually emit, not a plugin-local opinion.
+  const sourceMapsMode = handle.sourceMapsMode;
 
   const populateProxyMaps = (ts: TargetState, name: string, built: BuiltBundle): void => {
     const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
@@ -319,7 +326,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     if (existing) {
       return existing;
     }
-    const task = handle.resolve(name, ts.browser).then((built) => {
+    const task = handle.resolve(name, ts.target).then((built) => {
       populateProxyMaps(ts, name, built);
     });
     ts.populateInFlight.set(name, task);
@@ -332,13 +339,12 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return task;
   };
 
-  // Prebuild precedence: per-bundle → handle-level (already merged onto
-  // `b.prebuild` by definePrecookedBundles) → plugin-level → false.
-  const pluginLevelPrebuild = options.prebuild;
+  // Per-bundle wins over handle-level, already merged onto `b.prebuild` by
+  // definePrecookedBundles — so this is just a read.
   const prebuildNames: string[] = [];
   for (let i = 0, len = handle.bundles.length; i < len; ++i) {
     const b = handle.bundles[i] as (typeof handle.bundles)[number];
-    if ((b.prebuild ?? pluginLevelPrebuild ?? false) === true) {
+    if (b.prebuild === true) {
       prebuildNames.push(b.name);
     }
   }
@@ -481,7 +487,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
                 }
               }
             },
-            ts.browser
+            ts.target
           );
           unsubscribers.push(unsubscribe);
         }

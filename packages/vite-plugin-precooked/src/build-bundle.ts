@@ -3,6 +3,7 @@ import type { RolldownOptions } from "rolldown";
 import type {
   BuiltBundle,
   PrecookedBundleConfig,
+  PrecookedTarget,
   ResolvedSourceMaps,
   RolldownConfigure,
   SubpathsOption,
@@ -113,8 +114,8 @@ export interface BuildBundleOptions {
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
-  /** Target runtime: `true` resolves browser export conditions instead of node's. */
-  browser: boolean;
+  /** Target runtime — selects rolldown's platform and its export conditions. */
+  target: PrecookedTarget;
   /** Absolute path for the merged bundle artifact. */
   file: string;
   readNearestPackageJson: ReadNearestPackageJson;
@@ -130,7 +131,7 @@ export interface BuildBundleOptions {
 const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages, sourceMaps, browser, file, readNearestPackageJson, watchExtras } =
+  const { globalConfigure, handleTransitivePackages, sourceMaps, target, file, readNearestPackageJson, watchExtras } =
     opts;
   const emitSourceMap = sourceMaps.mode !== "none";
   const { name, entries, transitivePackages: perBundleTransitive, rolldown: perBundleRolldown } = config;
@@ -185,11 +186,10 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     // user `configure` that drops it only loses the parallelism — the plugin
     // still returns a valid MagicString.
     experimental: { nativeMagicString: true },
-    // Browser target resolves `browser`/`import` export conditions (and the
-    // `browser` package.json field) instead of node's — so a package's browser
-    // variant is bundled for client runtimes. The intrinsics runtime is already
-    // universal (self-detects `process`), so it needs no platform switch.
-    platform: browser ? "browser" : "node",
+    // Drives rolldown's export conditions (and the `browser` package.json field),
+    // so a package's browser variant is what client runtimes get. The intrinsics
+    // runtime is already universal (self-detects `process`) and needs no switch.
+    platform: target,
     logLevel: "warn",
     plugins,
     optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },

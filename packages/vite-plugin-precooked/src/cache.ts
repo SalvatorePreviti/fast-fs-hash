@@ -7,6 +7,7 @@ import type {
   PrecookedLogger,
   PrecookedPruneOption,
   PrecookedPruneOptions,
+  PrecookedTarget,
   ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
@@ -203,8 +204,8 @@ export interface ResolveWithCacheCtx {
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
-  /** Target runtime: browser export conditions vs node's. In the fingerprint. */
-  browser: boolean;
+  /** Target runtime — selects export conditions. In the fingerprint. */
+  target: PrecookedTarget;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
   extraInputs: readonly string[];
   projectMarkers: ProjectMarkers;
@@ -485,7 +486,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       globalConfigure,
       handleTransitivePackages,
       sourceMaps,
-      browser: ctx.browser,
+      target: ctx.target,
       readNearestPackageJson,
       watchExtras,
     });

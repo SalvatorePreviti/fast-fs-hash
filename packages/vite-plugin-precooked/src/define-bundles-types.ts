@@ -91,6 +91,13 @@ export interface ResolvedSourceMaps {
   includeSourcesContent: boolean;
 }
 
+/**
+ * Runtime a bundle is built for. Targets resolve different export conditions, so
+ * the module set itself differs — each gets its own artifact and its own state,
+ * and one handle can serve a browser project and a node project at once.
+ */
+export type PrecookedTarget = "node" | "browser";
+
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
   name: string;
@@ -134,10 +141,8 @@ export interface PrecookedBundleConfig {
    */
   watch?: boolean | undefined;
   /**
-   * Build this bundle eagerly at plugin `configResolved` time instead
-   * of lazily on first import. Per-bundle override; composes with the
-   * handle-level and plugin-level `prebuild` defaults. Resolution
-   * precedence: per-bundle → handle-level → plugin-level → `false`.
+   * Build this bundle eagerly at plugin `configResolved` time instead of lazily
+   * on first import. Overrides the handle-level default; `false` when neither is set.
    */
   prebuild?: boolean | undefined;
 }
@@ -220,12 +225,7 @@ export interface DefinePrecookedBundlesOptions {
   transitivePackages?: TransitivePackagesOption | undefined;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption | undefined;
-  /**
-   * Handle-level default for {@link PrecookedBundleConfig.prebuild}.
-   * Per-bundle wins. The plugin-level `precooked({ prebuild })` is the
-   * outermost default when neither per-bundle nor handle-level is set;
-   * when nothing is set anywhere, the final default is `false` (lazy).
-   */
+  /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
   watchDebounceMs?: number | undefined;
@@ -334,6 +334,12 @@ export interface PrecookedBundlesHandle {
    * {@link DefinePrecookedBundlesOptions.cacheDir}.
    */
   readonly cacheDir: string;
+  /**
+   * Strongest {@link SourceMapsOption} mode across the declared bundles. The
+   * plugin's worker-side remap is installed per process, not per bundle, so it
+   * has to key off the whole handle.
+   */
+  readonly sourceMapsMode: ResolvedSourceMaps["mode"];
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;
@@ -362,21 +368,19 @@ export interface PrecookedBundlesHandle {
   [Symbol.asyncDispose](): Promise<void>;
 
   /**
-   * Get or build the bundle named `name` for the target runtime (`browser`
-   * resolves browser export conditions and emits a browser-consumable map;
-   * default node). Each (name, target) memoizes to a distinct artifact, so
-   * one shared handle can serve a browser project and a node project at once.
+   * Get or build the bundle named `name` for {@link PrecookedTarget} `target`
+   * (default `"node"`). Each (name, target) memoizes to a distinct artifact.
    * Returns the same Promise across calls until {@link invalidate} or a watch
    * rebuild replaces it.
    */
-  readonly resolve: (name: string, browser?: boolean) => Promise<BuiltBundle>;
+  readonly resolve: (name: string, target?: PrecookedTarget) => Promise<BuiltBundle>;
 
   /**
    * @internal Subscribe to rebuild events for one (name, target). First
    * subscription on a watch-enabled bundle starts its file watcher; last
    * unsubscribe closes it (after the linger window).
    */
-  readonly _subscribe: (name: string, listener: PrecookedBundleListener, browser?: boolean) => () => void;
+  readonly _subscribe: (name: string, listener: PrecookedBundleListener, target?: PrecookedTarget) => () => void;
   /** @internal Bundle names in declaration order. */
   readonly _names: readonly string[];
   /** @internal Declared specifier keys across all bundles. */

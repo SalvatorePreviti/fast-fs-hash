@@ -30,7 +30,11 @@ export function definePrecookedBundles(
   return definePrecookedBundlesReal(bundles, { ...options, cacheDir: options?.cacheDir ?? testCacheDir() });
 }
 
-/** {@link precookedReal} defaulted to a per-file {@link testCacheDir}. */
+/** {@link precookedReal} defaulted to a per-file {@link testCacheDir}. A handle
+ *  carries its own cacheDir, so only the array shorthand needs one. */
 export function precooked(options: PrecookedOptions): VitePluginPrecooked {
+  if (options.handle) {
+    return precookedReal({ handle: options.handle });
+  }
   return precookedReal({ ...options, cacheDir: options.cacheDir ?? testCacheDir() });
 }

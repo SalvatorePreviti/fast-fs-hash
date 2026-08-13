@@ -2,6 +2,7 @@ import { digestString, toRelativePath } from "fast-fs-hash";
 import type {
   ExtraFingerprint,
   PrecookedBundleConfig,
+  PrecookedTarget,
   ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
@@ -85,8 +86,8 @@ export interface BundleFingerprintInput {
   projectMarkers: ProjectMarkers;
   /** Normalized source-map config; toggling any field invalidates the cache. */
   sourceMaps: ResolvedSourceMaps;
-  /** Target runtime — browser and node builds resolve differently, so must not share a cache entry. */
-  browser: boolean;
+  /** Target runtime — targets resolve differently, so they must not share a cache entry. */
+  target: PrecookedTarget;
 }
 
 /**
@@ -170,7 +171,7 @@ export async function computeBundleFingerprint(
   s += "\0";
   s += sourceMaps.includeSourceMappingURL ? "1" : "0";
   s += sourceMaps.includeSourcesContent ? "1" : "0";
-  s += input.browser ? "b" : "n";
+  s += input.target;
 
   return digestString(s);
 }

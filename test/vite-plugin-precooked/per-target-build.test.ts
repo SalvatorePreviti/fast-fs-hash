@@ -38,7 +38,7 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
     // Resolve both targets from the SAME handle — the old single-flag model
     // would have let the later resolve clobber the earlier one's artifact.
     const nodeBuilt = await handle.resolve("remap");
-    const browserBuilt = await handle.resolve("remap", true);
+    const browserBuilt = await handle.resolve("remap", "browser");
 
     // Distinct artifacts on disk (fingerprint carries the target).
     expect(nodeBuilt.file).not.toBe(browserBuilt.file);
@@ -46,7 +46,7 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
     // Memoized per target: repeat resolves return the same instance, and the
     // node resolve did not get replaced by the browser one.
     expect(await handle.resolve("remap")).toBe(nodeBuilt);
-    expect(await handle.resolve("remap", true)).toBe(browserBuilt);
+    expect(await handle.resolve("remap", "browser")).toBe(browserBuilt);
 
     // The platform switch actually changed resolution: the package.json
     // `browser` field remaps `./impl.mjs` only for the browser build.
@@ -67,7 +67,7 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
         watch: false,
       },
     ]);
-    const plugin = precooked({ bundles: handle });
+    const plugin = precooked({ handle });
 
     // Same specifier, two consumers on ONE instance → two distinct proxies.
     const serverId = await plugin.resolveId?.handler.call(ctx("server"), SPEC);
@@ -94,7 +94,7 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
     ]);
 
     const nodeValues = await bundleValues((await handle.resolve("cond")).file);
-    const browserValues = await bundleValues((await handle.resolve("cond", true)).file);
+    const browserValues = await bundleValues((await handle.resolve("cond", "browser")).file);
 
     // The `./feat` subpath has `browser`/`node` export conditions; each build's
     // subpath resolution must pick the matching variant.

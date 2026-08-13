@@ -132,8 +132,8 @@ const handle = definePrecookedBundles([
 ]);
 
 export default [
-  { plugins: [precooked({ bundles: handle })], test: { name: "unit" } },
-  { plugins: [precooked({ bundles: handle })], test: { name: "integration" } },
+  { plugins: [precooked({ handle })], test: { name: "unit" } },
+  { plugins: [precooked({ handle })], test: { name: "integration" } },
 ];
 ```
 
@@ -149,8 +149,7 @@ workspace with 10 bundles where only 2 get imported saves the cost of
 building the other 8. Set `prebuild: true` to build eagerly at plugin
 init so no user import ever waits.
 
-Precedence per bundle:
-**per-bundle `prebuild` → handle-level → plugin-level → `false`**.
+Precedence per bundle: **per-bundle `prebuild` → handle-level → `false`**.
 
 ```ts
 // Lazy everywhere except one critical bundle:
@@ -188,46 +187,46 @@ runs, pass `projectRoot: import.meta.dirname` explicitly to pin it.
 <!-- TYPES:START -->
 
 ```ts
-export interface PrecookedOptions {
-  /**
-   * Bundles to expose in this project. Pass a handle from
-   * `definePrecookedBundles` to share builds across vitest workspace
-   * projects, or an array shorthand for a single project.
-   */
-  bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
-  /**
-   * Source-map emission and worker-side stack-trace remap.
-   * Default `"internal"`. See {@link SourceMapsOption}.
-   */
-  sourceMaps?: SourceMapsOption;
-  /**
-   * Outermost default for {@link PrecookedBundleConfig.prebuild}. The
-   * effective value for each bundle is resolved as:
-   * per-bundle → handle-level → plugin-level → `false`.
-   *
-   * Default `false` — bundles build on demand at the first matching
-   * `resolveId`. A workspace declaring 10 bundles where only 2 get
-   * imported saves the cost of building the other 8. Set `true` for
-   * dev-server warm-up or CI runs where every bundle is used.
-   */
-  prebuild?: boolean;
-}
+/**
+ * The plugin carries no configuration of its own: everything is declared on the
+ * handle, and the array shorthand is that same option set inline. A handle is
+ * already configured, so pairing it with options is a type error rather than the
+ * silent no-op it would otherwise be.
+ */
+export type PrecookedOptions =
+  | ({
+      /** A handle from `definePrecookedBundles`, shared so each bundle builds at
+       *  most once (per target) across every project that uses it. */
+      handle: PrecookedBundlesHandle;
+      bundles?: never;
+      // Spelled out rather than omitted: a union member only needs ONE match for
+      // excess-property checking, so leaving these off would let `cacheDir` in
+      // silently through the shorthand branch — the very no-op this shape exists
+      // to prevent.
+    } & { [K in keyof DefinePrecookedBundlesOptions]?: never })
+  | ({
+      /** Bundle definitions for a single project; a handle is built internally. */
+      bundles: readonly PrecookedBundleConfig[];
+      handle?: never;
+    } & DefinePrecookedBundlesOptions);
 ```
 
 ```ts
 /**
- * Structural shape returned by `precooked()`. Declared without
- * depending on `vite` so consumers don't need vite installed just to
- * import this package; vite's `Plugin` is a structural superset.
+ * Structural shape returned by `precooked()`, declared without a `vite`
+ * dependency so consumers needn't install vite to import this package.
  */
 export interface VitePluginPrecooked {
   name: string;
   enforce?: "pre" | "post";
-  config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
+  config?: (
+    userConfig: { test?: { browser?: { enabled?: boolean } } },
+    env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
+  ) => Record<string, unknown>;
   configResolved?: () => void | Promise<void>;
   resolveId?: {
     filter?: { id?: RegExp | undefined };
-    handler: (source: string) => string | null | undefined | Promise<string | null | undefined>;
+    handler: (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>;
   };
   load?: {
     filter?: { id?: RegExp | undefined };
@@ -267,12 +266,6 @@ export interface PrecookedBundleConfig {
   rolldown?: RolldownConfigure;
   /** Disable disk caching for this bundle. Default `true`. */
   cache?: boolean;
-  /**
-   * Pin the cache filename (no fingerprint suffix). Useful for CI
-   * artifact upload at the cost of switching configurations overwriting
-   * each other. Content fingerprint still drives invalidation.
-   */
-  cacheFile?: string;
   /** Extra values mixed into this bundle's fingerprint. */
   extraFingerprint?: ExtraFingerprint;
   /**
@@ -293,10 +286,8 @@ export interface PrecookedBundleConfig {
    */
   watch?: boolean;
   /**
-   * Build this bundle eagerly at plugin `configResolved` time instead
-   * of lazily on first import. Per-bundle override; composes with the
-   * handle-level and plugin-level `prebuild` defaults. Resolution
-   * precedence: per-bundle → handle-level → plugin-level → `false`.
+   * Build this bundle eagerly at plugin `configResolved` time instead of lazily
+   * on first import. Overrides the handle-level default; `false` when neither is set.
    */
   prebuild?: boolean;
 }
@@ -319,6 +310,11 @@ export interface DefinePrecookedBundlesOptions {
    * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
    */
   cacheDir?: string;
+  /**
+   * Retention policy for `cacheDir`, or `false` to never prune. Defaults are tuned
+   * for a developer machine — see {@link PrecookedPruneOptions}.
+   */
+  prune?: PrecookedPruneOption;
   /** Handle-level fingerprint extras; per-bundle composes after. */
   extraFingerprint?: ExtraFingerprint;
   /**
@@ -331,12 +327,7 @@ export interface DefinePrecookedBundlesOptions {
   transitivePackages?: TransitivePackagesOption;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption;
-  /**
-   * Handle-level default for {@link PrecookedBundleConfig.prebuild}.
-   * Per-bundle wins. The plugin-level `precooked({ prebuild })` is the
-   * outermost default when neither per-bundle nor handle-level is set;
-   * when nothing is set anywhere, the final default is `false` (lazy).
-   */
+  /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean;
   /** Watch-mode debounce window (ms). Default `30`. */
   watchDebounceMs?: number;
@@ -355,13 +346,13 @@ export interface DefinePrecookedBundlesOptions {
    * are swallowed (forwarded to {@link logger}) so they never break
    * the build pipeline.
    */
-  onBundleBuilt?: (bundle: BuiltBundle, context: PrecookedBuildContext) => void;
+  onBundleBuilt?: ((bundle: BuiltBundle, context: PrecookedBuildContext) => void);
   /**
    * Called when a build fails. Side-effect channel; the error is also
    * propagated to whoever awaited the failing `resolve()`. Throws are
    * swallowed (forwarded to {@link logger}).
    */
-  onBundleError?: (error: unknown, context: PrecookedErrorContext) => void;
+  onBundleError?: ((error: unknown, context: PrecookedErrorContext) => void);
 }
 ```
 
@@ -376,6 +367,12 @@ export interface BuiltBundle {
    * (`@scope/pkg`, `@scope/pkg/sub`).
    */
   subpaths: ReadonlyMap<string, SubpathInfo>;
+  /**
+   * Export info for every reachable module the bundle exposes, keyed by the
+   * module's absolute realpath. Populated only under `subpaths` (the build's
+   * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
+   */
+  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
   /**
    * Every source file rolldown consumed, plus any handle-folded
    * project markers / `extraInputFiles`. Used by the watch hook.
@@ -406,6 +403,12 @@ export interface PrecookedBundlesHandle {
    * {@link DefinePrecookedBundlesOptions.cacheDir}.
    */
   readonly cacheDir: string;
+  /**
+   * Strongest {@link SourceMapsOption} mode across the declared bundles. The
+   * plugin's worker-side remap is installed per process, not per bundle, so it
+   * has to key off the whole handle.
+   */
+  readonly sourceMapsMode: ResolvedSourceMaps["mode"];
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;
@@ -424,18 +427,32 @@ export interface PrecookedBundlesHandle {
   /** Eagerly build every declared bundle in parallel. */
   warmup(): Promise<readonly BuiltBundle[]>;
 
-  /** Tear down watchers, clear cached state. Idempotent. */
-  dispose(): Promise<void>;
+  /** Tear down watchers, clear cached state. Synchronous and idempotent. */
+  dispose(): void;
 
-  /** Async-disposable protocol — delegates to {@link dispose}. */
+  /** Disposable protocol — delegates to {@link dispose}. */
+  [Symbol.dispose](): void;
+
+  /** Async-disposable protocol, for `await using` — delegates to {@link dispose}. */
   [Symbol.asyncDispose](): Promise<void>;
 
   /**
-   * Get or build the bundle named `name`. Returns the same Promise
-   * across calls until {@link invalidate} or a watch rebuild replaces it.
+   * Get or build the bundle named `name` for {@link PrecookedTarget} `target`
+   * (default `"node"`). Each (name, target) memoizes to a distinct artifact.
+   * Returns the same Promise across calls until {@link invalidate} or a watch
+   * rebuild replaces it.
    */
-  readonly resolve: (name: string) => Promise<BuiltBundle>;
+  readonly resolve: (name: string, target?: PrecookedTarget) => Promise<BuiltBundle>;
 }
+```
+
+```ts
+/**
+ * Runtime a bundle is built for. Targets resolve different export conditions, so
+ * the module set itself differs — each gets its own artifact and its own state,
+ * and one handle can serve a browser project and a node project at once.
+ */
+export type PrecookedTarget = "node" | "browser";
 ```
 
 ```ts
@@ -479,9 +496,13 @@ export type SourceMapsOption =
 /**
  * Subpath resolution.
  * - `false` (default): only explicit `entries` keys resolve.
- * - `true`: every declared `exports` subpath of each entry's package
- *   contributes. Inflates bundles for large packages (e.g. jsdom).
- * - `string[]`: allow-list of subpath suffixes (no leading `./`).
+ * - `true`: every declared concrete `exports` subpath of each entry's package
+ *   contributes, plus any module reachable from an entry (cherry-pick). Inflates
+ *   bundles for large packages (e.g. jsdom). `./*` PATTERN exports are not
+ *   enumerated (that could bundle the whole tree) — reach them via the allow-list.
+ * - `string[]`: allow-list of subpath suffixes (no leading `./`). Each named
+ *   suffix is resolved through the package, so this also exposes specific `./*`
+ *   pattern subpaths that aren't otherwise statically reachable.
  */
 export type SubpathsOption = boolean | readonly string[];
 ```
@@ -510,7 +531,7 @@ export type TransitivePackagesDecision = "bundle" | "external";
  */
 export type TransitivePackagesResolver = (
   id: string,
-  importer: string | undefined,
+  importer: string | undefined
 ) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
 ```
 
@@ -542,10 +563,10 @@ export type PrecookedBundleListener = (built: BuiltBundle) => void;
  * cache hit/miss, watch fire, watcher start/stop, error.
  */
 export interface PrecookedLogger {
-  debug?: (message: string, context?: Record<string, unknown>) => void;
-  info?: (message: string, context?: Record<string, unknown>) => void;
-  warn?: (message: string, context?: Record<string, unknown>) => void;
-  error?: (message: string, error: unknown, context?: Record<string, unknown>) => void;
+  debug?: ((message: string, context?: Record<string, unknown>) => void);
+  info?: ((message: string, context?: Record<string, unknown>) => void);
+  warn?: ((message: string, context?: Record<string, unknown>) => void);
+  error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void);
 }
 ```
 

@@ -40,6 +40,11 @@ describe("vite-plugin-precooked: subpaths map pruning after rebuild", () => {
   test("removed exports subpaths stop resolving after invalidate + rebuild", async () => {
     const { entry, pkgJsonPath } = makePkg();
 
+    // `prebuild: true` matches the original eager-warmup semantics this
+    // test was written for. The default is lazy; resolveId would still
+    // trigger the build on first call, but the test reads the post-build
+    // state through resolveId hits anyway, so prebuild keeps the original
+    // shape and avoids interleaving build vs lookup awaits.
     await using handle = definePrecookedBundles([
       {
         name: "prune",
@@ -47,15 +52,11 @@ describe("vite-plugin-precooked: subpaths map pruning after rebuild", () => {
         subpaths: true,
         cache: false,
         watch: false,
+        prebuild: true,
       },
     ]);
 
-    // `prebuild: true` matches the original eager-warmup semantics this
-    // test was written for. The default is lazy; resolveId would still
-    // trigger the build on first call, but the test reads the post-build
-    // state through resolveId hits anyway, so prebuild keeps the original
-    // shape and avoids interleaving build vs lookup awaits.
-    const plugin = precooked({ bundles: handle, prebuild: true });
+    const plugin = precooked({ handle });
     await plugin.configResolved?.();
 
     const beforeDrop = await plugin.resolveId?.handler("@precooked-fixtures/prune-pkg/drop");

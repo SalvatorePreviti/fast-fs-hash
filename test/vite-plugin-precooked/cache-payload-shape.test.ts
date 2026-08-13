@@ -30,7 +30,7 @@ describe("vite-plugin-precooked: cache payload shape", () => {
 
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handle })],
+      plugins: [precooked({ handle })],
     });
 
     const files = readdirSync(cacheDir).filter((f) => f.startsWith("audit."));

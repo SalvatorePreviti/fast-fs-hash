@@ -40,11 +40,11 @@ describe("vite-plugin-precooked: handle dedup", () => {
     await Promise.all([
       runnerImport(consumerEntry, {
         configFile: false,
-        plugins: [precooked({ bundles: handle })],
+        plugins: [precooked({ handle })],
       }),
       runnerImport(consumerEntry, {
         configFile: false,
-        plugins: [precooked({ bundles: handle })],
+        plugins: [precooked({ handle })],
       }),
     ]);
 
@@ -84,11 +84,11 @@ describe("vite-plugin-precooked: handle dedup", () => {
     const consumerEntry = path.resolve(dir, "fixtures/consumer.mjs");
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handleA })],
+      plugins: [precooked({ handle: handleA })],
     });
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handleB })],
+      plugins: [precooked({ handle: handleB })],
     });
 
     buildCountA = counterA.n;

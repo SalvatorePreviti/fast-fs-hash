@@ -1,4 +1,8 @@
-import type { PrecookedBundleConfig, PrecookedBundlesHandle, SourceMapsOption } from "./define-bundles-types.ts";
+import type {
+  DefinePrecookedBundlesOptions,
+  PrecookedBundleConfig,
+  PrecookedBundlesHandle,
+} from "./define-bundles-types.ts";
 
 /**
  * Subset of vite's plugin context read during `resolveId`. Under vite 6+ a
@@ -39,28 +43,25 @@ export interface VitePluginPrecooked {
   closeBundle?: () => void;
 }
 
-export interface PrecookedOptions {
-  /**
-   * Bundles to expose in this project. Pass a handle from
-   * `definePrecookedBundles` to share builds across vitest workspace
-   * projects, or an array shorthand for a single project.
-   */
-  bundles: PrecookedBundlesHandle | readonly PrecookedBundleConfig[];
-  /**
-   * Source-map emission and worker-side stack-trace remap.
-   * Default `"internal"`. See {@link SourceMapsOption}.
-   */
-  sourceMaps?: SourceMapsOption | undefined;
-  /**
-   * Outermost default for {@link PrecookedBundleConfig.prebuild}: per-bundle →
-   * handle-level → plugin-level → `false`. Default `false` (bundles build on first
-   * matching resolveId); set `true` for dev warm-up or CI where every bundle runs.
-   */
-  prebuild?: boolean | undefined;
-  /**
-   * Cache directory, forwarded to `definePrecookedBundles` only when `bundles`
-   * is the array shorthand. Ignored when `bundles` is a pre-built handle — set
-   * `cacheDir` on the handle instead. Default `<projectRoot>/node_modules/.precooked`.
-   */
-  cacheDir?: string | undefined;
-}
+/**
+ * The plugin carries no configuration of its own: everything is declared on the
+ * handle, and the array shorthand is that same option set inline. A handle is
+ * already configured, so pairing it with options is a type error rather than the
+ * silent no-op it would otherwise be.
+ */
+export type PrecookedOptions =
+  | ({
+      /** A handle from `definePrecookedBundles`, shared so each bundle builds at
+       *  most once (per target) across every project that uses it. */
+      handle: PrecookedBundlesHandle;
+      bundles?: never;
+      // Spelled out rather than omitted: a union member only needs ONE match for
+      // excess-property checking, so leaving these off would let `cacheDir` in
+      // silently through the shorthand branch — the very no-op this shape exists
+      // to prevent.
+    } & { [K in keyof DefinePrecookedBundlesOptions]?: never })
+  | ({
+      /** Bundle definitions for a single project; a handle is built internally. */
+      bundles: readonly PrecookedBundleConfig[];
+      handle?: never;
+    } & DefinePrecookedBundlesOptions);

@@ -62,7 +62,7 @@ function makeHandle(buildCounter: { n: number }, sourceMaps?: SourceMapsOption) 
 async function runOnce(handle: ReturnType<typeof makeHandle>) {
   return runnerImport<ResultModule>(consumerEntry, {
     configFile: false,
-    plugins: [precooked({ bundles: handle })],
+    plugins: [precooked({ handle })],
   });
 }
 
@@ -133,7 +133,7 @@ describe("vite-plugin-precooked: disk cache", () => {
       n = 0;
       await runnerImport(mutableConsumer, {
         configFile: false,
-        plugins: [precooked({ bundles: makeMutableHandle() })],
+        plugins: [precooked({ handle: makeMutableHandle() })],
       });
       expect(n).toBe(1);
 
@@ -141,7 +141,7 @@ describe("vite-plugin-precooked: disk cache", () => {
       n = 0;
       await runnerImport(mutableConsumer, {
         configFile: false,
-        plugins: [precooked({ bundles: makeMutableHandle() })],
+        plugins: [precooked({ handle: makeMutableHandle() })],
       });
       expect(n).toBe(0);
 
@@ -154,7 +154,7 @@ describe("vite-plugin-precooked: disk cache", () => {
       n = 0;
       await runnerImport(mutableConsumer, {
         configFile: false,
-        plugins: [precooked({ bundles: makeMutableHandle() })],
+        plugins: [precooked({ handle: makeMutableHandle() })],
       });
       expect(n).toBe(1);
     } finally {
@@ -202,7 +202,7 @@ describe("vite-plugin-precooked: disk cache", () => {
       writeFileSync(consumer, `import { value } from "@f/nochange";\nexport const result = { value };\n`);
       const run = async (): Promise<number> => {
         n = 0;
-        await runnerImport(consumer, { configFile: false, plugins: [precooked({ bundles: makeHandleFn() })] });
+        await runnerImport(consumer, { configFile: false, plugins: [precooked({ handle: makeHandleFn() })] });
         return n;
       };
 
@@ -329,7 +329,7 @@ describe("vite-plugin-precooked: disk cache", () => {
 
     await runnerImport<ResultModule>(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handleFn() })],
+      plugins: [precooked({ handle: handleFn() })],
     });
     expect(n).toBe(1);
 
@@ -339,7 +339,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     n = 0;
     await runnerImport<ResultModule>(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: handleFn() })],
+      plugins: [precooked({ handle: handleFn() })],
     });
     expect(n).toBe(1);
 
@@ -378,14 +378,14 @@ describe("vite-plugin-precooked: disk cache", () => {
       n = 0;
       await runnerImport(consumerEntry, {
         configFile: false,
-        plugins: [precooked({ bundles: makeHandle() })],
+        plugins: [precooked({ handle: makeHandle() })],
       });
       expect(n).toBe(1); // first run in dev, cache miss
 
       n = 0;
       await runnerImport(consumerEntry, {
         configFile: false,
-        plugins: [precooked({ bundles: makeHandle() })],
+        plugins: [precooked({ handle: makeHandle() })],
       });
       expect(n).toBe(0); // same NODE_ENV, cache hit
 
@@ -393,7 +393,7 @@ describe("vite-plugin-precooked: disk cache", () => {
       n = 0;
       await runnerImport(consumerEntry, {
         configFile: false,
-        plugins: [precooked({ bundles: makeHandle() })],
+        plugins: [precooked({ handle: makeHandle() })],
       });
       expect(n).toBe(1); // NODE_ENV changed, different fingerprint → different file → cache miss
 
@@ -408,7 +408,7 @@ describe("vite-plugin-precooked: disk cache", () => {
       n = 0;
       await runnerImport(consumerEntry, {
         configFile: false,
-        plugins: [precooked({ bundles: makeHandle() })],
+        plugins: [precooked({ handle: makeHandle() })],
       });
       expect(n).toBe(0);
     } finally {
@@ -447,21 +447,21 @@ describe("vite-plugin-precooked: disk cache", () => {
     n = 0;
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: makeHandle("v1") })],
+      plugins: [precooked({ handle: makeHandle("v1") })],
     });
     expect(n).toBe(1);
 
     n = 0;
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: makeHandle("v1") })],
+      plugins: [precooked({ handle: makeHandle("v1") })],
     });
     expect(n).toBe(0); // same extra, cache hit
 
     n = 0;
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: makeHandle("v2") })],
+      plugins: [precooked({ handle: makeHandle("v2") })],
     });
     expect(n).toBe(1); // extra changed, cache miss
   });
@@ -492,14 +492,14 @@ describe("vite-plugin-precooked: disk cache", () => {
     n = 0;
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: makeHandle("a") })],
+      plugins: [precooked({ handle: makeHandle("a") })],
     });
     expect(n).toBe(1);
 
     n = 0;
     await runnerImport(consumerEntry, {
       configFile: false,
-      plugins: [precooked({ bundles: makeHandle("b") })],
+      plugins: [precooked({ handle: makeHandle("b") })],
     });
     expect(n).toBe(1); // handle extra changed, miss
   });

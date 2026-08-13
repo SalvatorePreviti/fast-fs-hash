@@ -46,6 +46,7 @@ const EMIT_ORDER = [
   "BuiltBundle",
   "PrecookedBundlesHandle",
   // Reusable option types.
+  "PrecookedTarget",
   "SourceMapsOption",
   "SubpathsOption",
   "TransitivePackagesOption",

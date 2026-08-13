@@ -12,6 +12,7 @@ import type {
   PrecookedBundleListener,
   PrecookedBundlesHandle,
   PrecookedLogger,
+  PrecookedTarget,
   ResolvedSourceMaps,
   SourceMapsOption,
 } from "./define-bundles-types.ts";
@@ -44,11 +45,11 @@ function extractSourceMapsMode(opt: SourceMapsOption | undefined): ResolvedSourc
   return opt.mode;
 }
 
-/**
- * Resolve just the mode (used by the plugin construction site, which
- * doesn't need the `include*` toggles). Allocation-free.
- */
-export function resolveSourceMapsMode(
+/** Escalation order, so a handle can report the strongest mode across its bundles. */
+const SOURCE_MAP_MODE_RANK: Record<ResolvedSourceMaps["mode"], number> = { none: 0, internal: 1, "all-external": 2 };
+
+/** Resolve just the mode. Allocation-free. */
+function resolveSourceMapsMode(
   perBundle: SourceMapsOption | undefined,
   handleLevel: SourceMapsOption | undefined
 ): ResolvedSourceMaps["mode"] {
@@ -57,15 +58,26 @@ export function resolveSourceMapsMode(
 
 /**
  * Normalize {@link SourceMapsOption} into the three knobs the build path
- * consumes. Precedence: per-bundle > handle-level > default `"internal"`.
+ * consumes. Precedence: per-bundle > handle-level > default `"internal"`, then
+ * the target's own policy — which wins outright, since it is a hard requirement
+ * of the runtime rather than a preference.
  */
 export function resolveSourceMaps(
   perBundle: SourceMapsOption | undefined,
-  handleLevel: SourceMapsOption | undefined
+  handleLevel: SourceMapsOption | undefined,
+  target: PrecookedTarget
 ): ResolvedSourceMaps {
   const out: ResolvedSourceMaps = { mode: "internal", includeSourceMappingURL: false, includeSourcesContent: false };
   applySourceMaps(out, handleLevel);
   applySourceMaps(out, perBundle);
+  // A browser can't read the sibling `.map` the way our Node worker setup does:
+  // it needs the directive, and the embedded sources keep vite's dev server from
+  // reading (and rejecting, with an "outside its package" warning) each original
+  // off disk. Both are in the fingerprint, so the targets never share an artifact.
+  if (target === "browser" && out.mode !== "none") {
+    out.includeSourceMappingURL = true;
+    out.includeSourcesContent = true;
+  }
   return out;
 }
 
@@ -138,8 +150,8 @@ export function definePrecookedBundles(
     cfg: PrecookedBundleConfig;
     /** Bundle name (state is keyed by name+target, so carry the name explicitly). */
     name: string;
-    /** Target runtime for this state — browser resolves different export conditions. */
-    browser: boolean;
+    /** Target runtime for this state — targets resolve different export conditions. */
+    target: PrecookedTarget;
     /** Promise of the latest build. Replaced on rebuilds. */
     current: Promise<BuiltBundle>;
     /** The most recently resolved build, if any. */
@@ -152,10 +164,10 @@ export function definePrecookedBundles(
     lingerTimer: NodeJS.Timeout | undefined;
   }
 
-  // State identity is (name, target): one handle shared by a browser project
-  // and a node project builds a distinct artifact for each — a single flag
-  // would be last-writer-wins. A NUL-`b` suffix marks the browser variant.
-  const stateKey = (name: string, browser: boolean): string => (browser ? name + "\0b" : name);
+  // State identity is (name, target): one handle shared by a browser project and
+  // a node project builds a distinct artifact for each — a single slot would be
+  // last-writer-wins. NUL-separated so no bundle name can forge another's key.
+  const stateKey = (name: string, target: PrecookedTarget): string => name + "\0" + target;
 
   // Listeners live here, keyed by state key, NOT on BundleState — a state is
   // freely deleted on invalidate / first-build failure, but subscribers
@@ -226,6 +238,18 @@ export function definePrecookedBundles(
   // Handle-level: settled once, read by every build.
   const prune = resolvePrune(options.prune);
 
+  // The plugin installs its worker-side remap once per process, so it needs one
+  // answer for the whole handle: the strongest mode any bundle asks for. Under-
+  // reporting silently disables remapping for that bundle; over-reporting costs
+  // a setup file that finds no map.
+  let sourceMapsMode: ResolvedSourceMaps["mode"] = "none";
+  for (let i = 0, len = effectiveBundles.length; i < len; ++i) {
+    const mode = resolveSourceMapsMode((effectiveBundles[i] as PrecookedBundleConfig).sourceMaps, options.sourceMaps);
+    if (SOURCE_MAP_MODE_RANK[mode] > SOURCE_MAP_MODE_RANK[sourceMapsMode]) {
+      sourceMapsMode = mode;
+    }
+  }
+
   let disposed = false;
 
   const logger: PrecookedLogger | undefined =
@@ -252,15 +276,15 @@ export function definePrecookedBundles(
     }
   }
 
-  // Singleton subpath resolver; see loadResolverFactory for rationale. `browser`
-  // selects the target's export conditions so declared subpaths resolve to the
-  // same variant the browser build bundles.
+  // Singleton subpath resolver; see loadResolverFactory for rationale. The target
+  // selects the export conditions, so declared subpaths resolve to the same
+  // variant that target's build bundles.
   const resolveSubpath = async (
     importerDir: string,
     specifier: string,
-    browser: boolean
+    target: PrecookedTarget
   ): Promise<string | undefined> => {
-    const resolver = await loadResolverFactory(browser);
+    const resolver = await loadResolverFactory(target);
     const result = await resolver.async(importerDir, specifier);
     return result.error ? undefined : result.path;
   };
@@ -274,13 +298,13 @@ export function definePrecookedBundles(
 
   /**
    * Build a bundle once. `fromWatch=true` means the trigger was a watch
-   * event (vs. initial resolve / manual invalidate). `browser` selects the
-   * target runtime — the fingerprint separates browser/node artifacts on disk.
+   * event (vs. initial resolve / manual invalidate). `target` is in the
+   * fingerprint, so each target's artifact is separate on disk.
    */
   const buildOnce = async (
     cfg: PrecookedBundleConfig,
     fromWatch: boolean,
-    browser: boolean,
+    target: PrecookedTarget,
     cacheSlot: BundleCacheSlot
   ): Promise<BuiltBundle> => {
     const startedAt = performance.now();
@@ -291,29 +315,19 @@ export function definePrecookedBundles(
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
-        expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, browser), readNearestPackageJson),
+        expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target), readNearestPackageJson),
         getExtraInputFiles(cfgName),
         getProjectMarkers(),
         getContextDigest(),
       ]);
-      const sourceMaps = resolveSourceMaps(cfg.sourceMaps, globalSourceMaps);
-      // Browser runtimes can't read the sibling `.map` the way our Node worker
-      // setup does; they need the directive in the artifact. `sourcesContent`
-      // is embedded too so vite's dev server doesn't read (and reject, with an
-      // "outside its package" warning) each original source off disk. Flipping
-      // these also changes the fingerprint, so browser/Node artifacts stay separate.
-      if (browser && sourceMaps.mode !== "none") {
-        sourceMaps.includeSourceMappingURL = true;
-        sourceMaps.includeSourcesContent = true;
-      }
       const built = await resolveWithCache(expanded, {
         cacheDir,
         cacheSlot,
         skipCacheCheck: expanded.cache === false,
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
-        sourceMaps,
-        browser,
+        sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target),
+        target,
         extraInputs,
         projectMarkers,
         contextDigest,
@@ -360,8 +374,8 @@ export function definePrecookedBundles(
     return cfg;
   };
 
-  const ensureState = (name: string, browser: boolean): BundleState => {
-    const key = stateKey(name, browser);
+  const ensureState = (name: string, target: PrecookedTarget): BundleState => {
+    const key = stateKey(name, target);
     const existing = states.get(key);
     if (existing) {
       return existing;
@@ -370,11 +384,11 @@ export function definePrecookedBundles(
     // Created before the first build so every build of this state, and the
     // watcher it arms, share one cache instance.
     const cacheSlot: BundleCacheSlot = { cache: null };
-    const initial = buildOnce(cfg, /* fromWatch */ false, browser, cacheSlot);
+    const initial = buildOnce(cfg, /* fromWatch */ false, target, cacheSlot);
     const st: BundleState = {
       cfg,
       name,
-      browser,
+      target,
       current: initial,
       latest: undefined,
       cacheSlot,
@@ -414,7 +428,7 @@ export function definePrecookedBundles(
     if (disposed || states.get(key) !== st) {
       return;
     }
-    const next = buildOnce(st.cfg, /* fromWatch */ true, st.browser, st.cacheSlot);
+    const next = buildOnce(st.cfg, /* fromWatch */ true, st.target, st.cacheSlot);
     st.current = next;
     let nextBuilt: BuiltBundle;
     try {
@@ -510,10 +524,10 @@ export function definePrecookedBundles(
     states.delete(key);
   }
 
-  /** Drop every target-state (node + browser) for a bundle name. */
+  /** Drop every target's state for a bundle name. */
   function _invalidateName(name: string): void {
-    _invalidateKey(stateKey(name, false));
-    _invalidateKey(stateKey(name, true));
+    _invalidateKey(stateKey(name, "node"));
+    _invalidateKey(stateKey(name, "browser"));
   }
 
   const handle: PrecookedBundlesHandle = {
@@ -521,6 +535,7 @@ export function definePrecookedBundles(
     bundles: effectiveBundles,
     projectRoot,
     cacheDir,
+    sourceMapsMode,
     _names: names,
     _declaredKeys: declaredKeys,
 
@@ -600,19 +615,19 @@ export function definePrecookedBundles(
       handle.dispose();
     },
 
-    resolve(name: string, browser = false): Promise<BuiltBundle> {
+    resolve(name: string, target: PrecookedTarget = "node"): Promise<BuiltBundle> {
       if (disposed) {
         return Promise.reject(new Error("precooked: handle has been disposed"));
       }
-      return ensureState(name, browser).current;
+      return ensureState(name, target).current;
     },
 
-    _subscribe(name: string, listener: PrecookedBundleListener, browser = false): () => void {
+    _subscribe(name: string, listener: PrecookedBundleListener, target: PrecookedTarget = "node"): () => void {
       if (disposed) {
         return () => undefined;
       }
       requireBundle(name);
-      const key = stateKey(name, browser);
+      const key = stateKey(name, target);
       let set = listenersByKey.get(key);
       if (!set) {
         set = new Set();

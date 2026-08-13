@@ -37,9 +37,9 @@ describe("vite-plugin-precooked: precooked imports terminate at the bundle artif
     const cacheDir = path.join(dir, "cache");
     await using handle = definePrecookedBundles(
       [{ name: "noread", entries: { "@precooked-fixtures/noread-pkg": entry }, cache: false, watch: false }],
-      { cacheDir }
+      { cacheDir, prebuild: true }
     );
-    const plugin = precooked({ bundles: handle, prebuild: true });
+    const plugin = precooked({ handle });
     await plugin.configResolved?.();
 
     // 1. Resolution intercepts the specifier: it becomes a virtual proxy, NOT a

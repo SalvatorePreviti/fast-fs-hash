@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
+import type { PrecookedTarget } from "./define-bundles-types.ts";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
 export function loadRolldown(): Promise<typeof import("rolldown")> {
@@ -80,8 +81,8 @@ let _resolverFactoryNode: Promise<RolldownExperimentalNs.ResolverFactory> | unde
 let _resolverFactoryBrowser: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
 
 /** Process-wide singleton `ResolverFactory` for the given target's export conditions. */
-export function loadResolverFactory(browser = false): Promise<RolldownExperimentalNs.ResolverFactory> {
-  if (browser) {
+export function loadResolverFactory(target: PrecookedTarget = "node"): Promise<RolldownExperimentalNs.ResolverFactory> {
+  if (target === "browser") {
     return (_resolverFactoryBrowser ??= loadResolverCtor().then(
       (Ctor) => new Ctor({ conditionNames: ["browser", "import", "default"] })
     ));

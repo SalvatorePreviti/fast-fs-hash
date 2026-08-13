@@ -38,7 +38,7 @@ const handle = definePrecookedBundles(
 );
 
 export default defineConfig({
-  plugins: [precooked({ bundles: handle })],
+  plugins: [precooked({ handle })],
   test: {
     include: ["test/vite-plugin-precooked/benchmark/fixtures-multi/**/*.test.mjs"],
     isolate: true,
