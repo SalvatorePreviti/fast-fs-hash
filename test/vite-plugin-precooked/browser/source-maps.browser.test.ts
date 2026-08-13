@@ -5,6 +5,7 @@
  * source maps work end-to-end means: fetch the served artifact + its map and
  * map that real error position back to the original date-fns source.
  */
+import type { EncodedSourceMap } from "@jridgewell/trace-mapping";
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 import { format } from "date-fns";
 import { expect, test } from "vitest";
@@ -27,7 +28,9 @@ test("thrown-error position maps back to a date-fns source through the served so
   const mapDirective = code.match(/\/\/# sourceMappingURL=(\S+)/);
   expect(mapDirective, "artifact has no sourceMappingURL directive").not.toBeNull();
   const mapUrl = new URL((mapDirective ?? [])[1] as string, artifactUrl as string).href;
-  const map = await (await fetch(mapUrl)).json();
+  // `Response.json()` is `unknown` — the test project has no DOM lib, so `fetch`
+  // is typed by @types/node.
+  const map = (await (await fetch(mapUrl)).json()) as EncodedSourceMap;
 
   // Self-contained (sourcesContent embedded) so vite doesn't chase files off disk.
   expect(Array.isArray(map.sourcesContent) && map.sourcesContent.length > 0).toBe(true);
