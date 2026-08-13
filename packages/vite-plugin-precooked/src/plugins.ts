@@ -1,6 +1,6 @@
 import type { TransitivePackagesDecision, TransitivePackagesOption } from "./define-bundles-types.ts";
 import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
-import { INTRINSICS_CODE_RE, INTRINSICS_FILE_RE, isCjsSource } from "./path-utils.ts";
+import { INTRINSICS_CODE_RE, INTRINSICS_FILE_RE, isAbsoluteId, isCjsSource, isNodeBuiltin } from "./path-utils.ts";
 
 /** Native rust MagicString ctor (`RolldownMagicString`), when available. */
 type MagicStringCtor = new (source: string) => { prepend(content: string): unknown };
@@ -33,9 +33,6 @@ export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined)
 function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
   return opt === "bundle" ? "bundle" : "external";
 }
-
-/** Windows drive-letter prefix: `C:\` or `C:/`. */
-const WIN_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 
 interface ResolveIdCtx {
   resolve(source: string, importer?: string, options?: { skipSelf?: boolean }): Promise<{ id: string } | null>;
@@ -78,7 +75,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (internalSpecifiers.has(source)) {
           return null;
         }
-        if (source.startsWith("node:")) {
+        if (isNodeBuiltin(source)) {
           externalIds?.add(source);
           return { id: source, external: true };
         }
@@ -123,14 +120,7 @@ async function externalize(
     // it to true, but nothing that guards an infinite loop should rely on a default.
     const resolved = await ctx.resolve(source, importer, { skipSelf: true });
     const id = resolved?.id;
-    // Absolute id: POSIX `/…` (incl. `//`-UNC), a Windows drive `C:\…`, or a
-    // `\\server\share` UNC path (leading `\\`, charCode 92).
-    if (
-      id !== undefined &&
-      (id.charCodeAt(0) === 47 /* '/' */ ||
-        (id.charCodeAt(0) === 92 /* '\' */ && id.charCodeAt(1) === 92) ||
-        WIN_DRIVE_RE.test(id))
-    ) {
+    if (id !== undefined && isAbsoluteId(id)) {
       externalIds?.add(id);
       return { id, external: true };
     }

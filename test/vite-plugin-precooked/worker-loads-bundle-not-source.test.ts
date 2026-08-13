@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 // Guards the core thesis: a worker importing a precooked package reads the single
 // merged artifact, never the package's node_modules source. The intrinsics design

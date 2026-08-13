@@ -1,7 +1,7 @@
 import path from "node:path";
 import { runnerImport } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const tsxEntry = path.resolve(import.meta.dirname, "fixtures/tsx-pkg/index.tsx");
 const jsxEntry = path.resolve(import.meta.dirname, "fixtures/jsx-pkg/index.jsx");

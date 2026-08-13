@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { toComparablePath } from "fast-fs-hash";
 
 // One canonical form across both packages: `Watcher` keys its watched set the same
@@ -17,13 +17,84 @@ export const INTRINSICS_FILE_RE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/;
 export const INTRINSICS_CODE_RE = /require|import\.meta|__dirname|__filename/;
 
 /**
- * Banner-decision sub-filter: matches the three rare tokens (everything in
- * {@link INTRINSICS_CODE_RE} except `require`). Used to detect comment-only
- * matches when `require` itself isn't present in a file.
+ * Banner-decision sub-filter: the three rare tokens (everything in
+ * {@link INTRINSICS_CODE_RE} except `require`). Only reachable on a host that
+ * skips the rust `code` pre-filter — there, it is what keeps a file with no
+ * intrinsic at all from getting a banner.
  */
 export const NON_REQUIRE_INTRINSIC_RE = /import\.meta|__dirname|__filename/;
 
 const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
+
+const IS_WINDOWS = process.platform === "win32";
+
+/** Second separator code unit, so `\` counts only where `path.extname` counts it. */
+const ALT_SEP = IS_WINDOWS ? 92 /* \ */ : 47;
+
+/** Lowercase ASCII code units packed into one int, so an extension is one compare. */
+const ext3 = (a: number, b: number, c: number): number => (a << 16) | (b << 8) | c;
+
+const EXT_CJS = ext3(99, 106, 115);
+const EXT_CTS = ext3(99, 116, 115);
+const EXT_MJS = ext3(109, 106, 115);
+const EXT_MTS = ext3(109, 116, 115);
+const EXT_TSX = ext3(116, 115, 120);
+const EXT_JSX = ext3(106, 115, 120);
+const EXT_JSON = (ext3(106, 115, 111) << 8) | 110;
+
+const EXT_OTHER = 0;
+const EXT_CJS_LIKE = 1;
+const EXT_ESM_LIKE = 2;
+const EXT_JSON_LIKE = 3;
+
+/**
+ * Module kind implied by the file extension, mirroring `extname().toLowerCase()`
+ * (a dotfile has no extension, a dot in a directory name doesn't count) without
+ * its two per-call string allocations — measured 2.2× faster, and this runs on
+ * every module in the graph. Case-folds with `| 32`, safe because only letters
+ * have two preimages under it.
+ */
+function extensionKind(entryPoint: string): number {
+  const len = entryPoint.length;
+  let dot = len - 1;
+  for (; dot >= 0; --dot) {
+    const c = entryPoint.charCodeAt(dot);
+    if (c === 46 /* . */) {
+      break;
+    }
+    if (c === 47 /* / */ || c === ALT_SEP) {
+      return EXT_OTHER;
+    }
+  }
+  const prev = dot > 0 ? entryPoint.charCodeAt(dot - 1) : 47;
+  if (prev === 47 || prev === ALT_SEP) {
+    return EXT_OTHER; // no dot at all, or a dotfile
+  }
+  const n = len - dot - 1;
+  if (n !== 3 && n !== 4) {
+    return EXT_OTHER;
+  }
+  const key = ext3(
+    entryPoint.charCodeAt(dot + 1) | 32,
+    entryPoint.charCodeAt(dot + 2) | 32,
+    entryPoint.charCodeAt(dot + 3) | 32
+  );
+  if (n === 4) {
+    return ((key << 8) | (entryPoint.charCodeAt(dot + 4) | 32)) === EXT_JSON ? EXT_JSON_LIKE : EXT_OTHER;
+  }
+  switch (key) {
+    case EXT_CJS:
+    case EXT_CTS:
+      return EXT_CJS_LIKE;
+    case EXT_MJS:
+    case EXT_MTS:
+    case EXT_TSX:
+    case EXT_JSX:
+      return EXT_ESM_LIKE;
+    default:
+      return EXT_OTHER;
+  }
+}
 
 /**
  * True if `entryPoint` should be treated as CJS for intrinsics banner
@@ -31,18 +102,8 @@ const NODE_MODULES_SEGMENT_RE = /[/\\]node_modules[/\\]/;
  * ("module" → ESM, anything else → CJS).
  */
 export function isCjsSource(entryPoint: string, packageType: string | undefined): boolean {
-  switch (extname(entryPoint).toLowerCase()) {
-    case ".cjs":
-    case ".cts":
-      return true;
-    case ".mjs":
-    case ".mts":
-    case ".tsx":
-    case ".jsx":
-      return false;
-    default:
-      return packageType !== "module";
-  }
+  const kind = extensionKind(entryPoint);
+  return kind === EXT_CJS_LIKE || (kind !== EXT_ESM_LIKE && packageType !== "module");
 }
 
 /**
@@ -51,23 +112,40 @@ export function isCjsSource(entryPoint: string, packageType: string | undefined)
  * them through `info.exports`, so the merge plugin treats them uniformly.
  */
 export function isCjsOrJsonSource(entryPoint: string, packageType: string | undefined): boolean {
-  switch (extname(entryPoint).toLowerCase()) {
-    case ".cjs":
-    case ".cts":
-    case ".json":
-      return true;
-    case ".mjs":
-    case ".mts":
-    case ".tsx":
-    case ".jsx":
-      return false;
-    default:
-      return packageType !== "module";
-  }
+  const kind = extensionKind(entryPoint);
+  return kind === EXT_CJS_LIKE || kind === EXT_JSON_LIKE || (kind !== EXT_ESM_LIKE && packageType !== "module");
 }
 
 export function isUnderNodeModules(absPath: string): boolean {
   return NODE_MODULES_SEGMENT_RE.test(absPath);
+}
+
+/** Code units rather than `startsWith`: measured ~2× cheaper, and this runs on
+ *  every bare specifier resolved and every module in the graph walk. */
+export function isNodeBuiltin(id: string): boolean {
+  return (
+    id.charCodeAt(0) === 110 /* n */ &&
+    id.charCodeAt(1) === 111 /* o */ &&
+    id.charCodeAt(2) === 100 /* d */ &&
+    id.charCodeAt(3) === 101 /* e */ &&
+    id.charCodeAt(4) === 58 /* : */
+  );
+}
+
+/**
+ * POSIX `/…` (incl. `//`-UNC), a `\\server\share` UNC path, or a Windows drive
+ * (`C:\` / `C:/`). Code units rather than a regex: measured ~4× cheaper.
+ */
+export function isAbsoluteId(id: string): boolean {
+  const c0 = id.charCodeAt(0);
+  if (c0 === 47 /* / */) {
+    return true;
+  }
+  if (c0 === 92 /* \ */) {
+    return id.charCodeAt(1) === 92;
+  }
+  const c2 = id.charCodeAt(2);
+  return ((c0 | 32) - 97) >>> 0 < 26 && id.charCodeAt(1) === 58 /* : */ && (c2 === 92 || c2 === 47);
 }
 
 /**
@@ -111,8 +189,6 @@ export function realpathAllowingMissing(p: string): string {
 export function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-
-const IS_WINDOWS = process.platform === "win32";
 
 /**
  * `files.has(filePath)`, but separator/drive-case robust on Windows (the set and

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { runnerImport } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
 const entry = path.resolve(dir, "fixtures/lib-string-names/index.mjs");

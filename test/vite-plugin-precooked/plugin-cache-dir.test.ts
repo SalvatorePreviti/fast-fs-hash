@@ -1,8 +1,8 @@
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { precooked } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const entry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 

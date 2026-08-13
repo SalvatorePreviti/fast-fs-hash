@@ -18,8 +18,8 @@
  */
 
 import path from "node:path";
-import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { definePrecookedBundles } from "./_precooked.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");

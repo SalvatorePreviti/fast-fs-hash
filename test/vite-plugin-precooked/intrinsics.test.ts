@@ -1,8 +1,8 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
 const pkgRoot = path.resolve(dir, "fixtures/intrinsics-pkg");

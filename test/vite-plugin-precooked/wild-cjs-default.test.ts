@@ -1,7 +1,7 @@
 import path from "node:path";
 import { runnerImport } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const entry = path.resolve(import.meta.dirname, "fixtures/wild-cjs-pkg/index.cjs");
 const consumerEntry = path.resolve(import.meta.dirname, "fixtures/wild-cjs-consumer.mjs");

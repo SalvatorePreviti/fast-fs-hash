@@ -8,8 +8,11 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+// The real one, not `./_precooked.ts`: this file asserts on the DEFAULT
+// cacheDir, and every handle here roots at its own mkdtemp dir anyway.
 import { definePrecookedBundles } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { testCacheDir } from "./_precooked.ts";
 
 let projectDir: string;
 let entry: string;
@@ -66,7 +69,9 @@ describe("vite-plugin-precooked: handle options", () => {
       [0, 0],
       [500, 1000],
     ] as const) {
-      using handle = makeHandle({ watchDebounceMs: debounce, watchLingerMs: linger });
+      // The only test here that builds, so the only one needing a private cache
+      // dir — the rest never leave the default's derivation.
+      using handle = makeHandle({ watchDebounceMs: debounce, watchLingerMs: linger, cacheDir: testCacheDir() });
       const built = await handle.resolve("p");
       expect(built.name).toBe("p");
     }

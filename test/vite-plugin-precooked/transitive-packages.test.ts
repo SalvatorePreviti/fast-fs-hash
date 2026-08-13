@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { BuiltBundle } from "vite-plugin-precooked";
-import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { definePrecookedBundles } from "./_precooked.ts";
 
 const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/lib/api.js");
 

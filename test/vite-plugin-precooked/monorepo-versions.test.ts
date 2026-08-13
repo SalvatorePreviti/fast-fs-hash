@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { runnerImport } from "vite";
 import type { BuiltBundle } from "vite-plugin-precooked";
-import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const fixturesDir = path.resolve(import.meta.dirname, "fixtures/monorepo-versions");
 const appAEntry = path.join(fixturesDir, "app-a/entry.mjs");

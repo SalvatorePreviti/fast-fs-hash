@@ -19,8 +19,8 @@
  */
 import path from "node:path";
 import { createServer } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 

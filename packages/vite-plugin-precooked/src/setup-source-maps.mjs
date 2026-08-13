@@ -255,10 +255,11 @@ const targetedPrepare = (err, callSites) => {
 
 // Idempotency guard: vitest may load this setup >1× per worker (isolation, watch
 // reload); without it each load captures the prior wrapper and errors walk N
-// remap layers.
+// remap layers. Kept on `Error` rather than `globalThis` — same reach, without
+// mutating the object every global lookup goes through.
 const _INSTALL_KEY = Symbol.for("vite-plugin-precooked.setup-source-maps");
-if (!(_INSTALL_KEY in globalThis)) {
-  globalThis[_INSTALL_KEY] = true;
+if (!Error[_INSTALL_KEY]) {
+  Error[_INSTALL_KEY] = true;
   // Deliberately NOT `process.setSourceMapsEnabled(true)`: it parses every
   // module's sibling `.map` at compile time (~50ms/worker for big bundles like
   // jsdom's 15MB map). We read our own `.map` lazily on first error instead.

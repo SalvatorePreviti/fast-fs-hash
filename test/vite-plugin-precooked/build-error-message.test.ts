@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { definePrecookedBundles } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { definePrecookedBundles } from "./_precooked.ts";
 
 let dir: string;
 const silent = { error() {}, warn() {}, info() {}, debug() {} };

@@ -1,6 +1,6 @@
 import { isIdentifier } from "./js-identifier.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
-import { escapeRegex, isCjsOrJsonSource, toComparablePath } from "./path-utils.ts";
+import { escapeRegex, isCjsOrJsonSource, isNodeBuiltin, toComparablePath } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
 
@@ -196,7 +196,7 @@ function enqueueDeps(
   externalIds: ReadonlySet<string>
 ): void {
   const push = (id: string): void => {
-    if (!visited.has(id) && !externalIds.has(id) && id.charCodeAt(0) !== 0 && !id.startsWith("node:")) {
+    if (!visited.has(id) && !externalIds.has(id) && id.charCodeAt(0) !== 0 && !isNodeBuiltin(id)) {
       visited.add(id);
       queue.push(id);
     }

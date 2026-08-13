@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { PRECOOK_INFIX } from "./cache.ts";
 import { definePrecookedBundles, resolveSourceMapsMode } from "./define-bundles.ts";
 import type { BuiltBundle, PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { loadResolverFactory } from "./lazy-loaders.ts";
@@ -49,6 +50,12 @@ interface TargetState {
 }
 
 const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
+
+/** Our artifacts, for vitest's externalization list. Vitest inlines anything
+ *  outside `node_modules`, and an SSR-transformed artifact reports coordinates
+ *  the sibling `.map` cannot resolve — so a `cacheDir` elsewhere would silently
+ *  lose stack remapping, and pay a transform of a multi-MB bundle for it. */
+const ARTIFACT_RE = new RegExp(`\\.${PRECOOK_INFIX}\\.mjs$`);
 
 /** Vite's dev-server path for an on-disk file, so a browser can fetch the artifact. */
 const fsServedUrl = (file: string): string => "/@fs/" + file.replace(/^[/\\]+/, "").replace(/\\/g, "/");
@@ -368,14 +375,18 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       // the Node-only setup file (createRequire/process/prepareStackTrace) would
       // throw there, so it's server-only.
       const config: Record<string, unknown> = {};
-      if (!baseClientMode && sourceMapsMode !== "none") {
-        // Emit `define` only when true: vite merges every instance's define (last
-        // wins), so emitting `false` could clobber another instance's opt-in. The
-        // setup file's `typeof` guard covers the unset case.
-        config.test = { setupFiles: [SETUP_FILE] };
-        if (sourceMapsMode === "all-external") {
-          config.define = { __PRECOOKED_REMAP_ALL__: "true" };
+      if (!baseClientMode) {
+        const test: Record<string, unknown> = { server: { deps: { external: [ARTIFACT_RE] } } };
+        if (sourceMapsMode !== "none") {
+          test.setupFiles = [SETUP_FILE];
+          // Emit `define` only when true: vite merges every instance's define (last
+          // wins), so emitting `false` could clobber another instance's opt-in. The
+          // setup file's `typeof` guard covers the unset case.
+          if (sourceMapsMode === "all-external") {
+            config.define = { __PRECOOKED_REMAP_ALL__: "true" };
+          }
         }
+        config.test = test;
       }
       // Keep vite's own dep optimizer (esbuild) from independently discovering and
       // pre-bundling the precooked specifiers — we resolve them to the merged

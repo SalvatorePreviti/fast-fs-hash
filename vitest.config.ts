@@ -56,7 +56,7 @@ export default defineConfig({
         },
         test: {
           name: "vite-plugin-precooked",
-          globalSetup,
+          globalSetup: [...globalSetup, path.resolve(root, `${PRECOOKED}/_cache-dir.ts`)],
           globals: true,
           include: [`${PRECOOKED}/*.test.ts`],
           // benchmark/, integration/ and browser/ have their own standalone

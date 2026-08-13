@@ -2,8 +2,8 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
-import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
 const rootEntry = path.resolve(dir, "fixtures/dyn-pkg/index.mjs");

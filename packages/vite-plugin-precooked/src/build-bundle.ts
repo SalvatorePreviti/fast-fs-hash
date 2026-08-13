@@ -125,6 +125,10 @@ export interface BuildBundleOptions {
   watchExtras: readonly string[] | null;
 }
 
+/** `\0` tells rollup-style plugins to leave the id alone; `virtual:precook:`
+ *  matches the user-facing proxy ids. */
+const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
+
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, sourceMaps, browser, file, readNearestPackageJson, watchExtras } =
     opts;
@@ -135,9 +139,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   // entry; per-specifier proxies (lazy, in the load hook) re-export their own names.
   const specifiers = Object.keys(entries);
   const internalSpecifiers = new Set<string>(specifiers);
-  // `\0` tells rollup-style plugins to leave the id alone; `virtual:precook:`
-  // matches the user-facing proxy ids.
-  const mergedInputId = "\0" + VIRTUAL_PREFIX + "merged:" + name;
+  const mergedInputId = MERGED_INPUT_PREFIX + name;
 
   const subpathInfo = new Map<string, SubpathInfo>();
   const moduleSubpaths = new Map<string, SubpathInfo>();

@@ -8,6 +8,7 @@ import path from "node:path";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 import { precooked } from "../../../packages/vite-plugin-precooked/src/index";
+import { cacheDirFor } from "../_cache-dir.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");
@@ -15,6 +16,7 @@ const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js")
 export default defineConfig({
   plugins: [
     precooked({
+      cacheDir: cacheDirFor("browser"),
       bundles: [{ name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false }],
     }),
   ],

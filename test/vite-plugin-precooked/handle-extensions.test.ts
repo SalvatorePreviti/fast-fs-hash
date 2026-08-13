@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RolldownOptions } from "rolldown";
 import type { PrecookedBuildContext, PrecookedErrorContext, PrecookedLogger } from "vite-plugin-precooked";
-import { definePrecookedBundles } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { definePrecookedBundles } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 

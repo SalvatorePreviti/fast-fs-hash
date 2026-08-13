@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
 import type { SourceMapsOption } from "vite-plugin-precooked";
-import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
 const fixtureEntry = path.resolve(dir, "fixtures/hello-pkg/index.mjs");

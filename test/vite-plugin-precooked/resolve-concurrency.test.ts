@@ -1,6 +1,6 @@
 import path from "node:path";
-import { definePrecookedBundles } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { definePrecookedBundles } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { runnerImport } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/lib/api.js");
 const consumerEntry = path.resolve(import.meta.dirname, "fixtures/jsdom-consumer.mjs");

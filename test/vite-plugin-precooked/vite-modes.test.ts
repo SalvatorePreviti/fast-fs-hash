@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, createServer } from "vite";
-import { precooked } from "vite-plugin-precooked";
 import { afterEach, describe, expect, test } from "vitest";
+import { precooked } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 const intrinsicsFixtureEntry = path.resolve(import.meta.dirname, "fixtures/intrinsics-pkg/index.mjs");

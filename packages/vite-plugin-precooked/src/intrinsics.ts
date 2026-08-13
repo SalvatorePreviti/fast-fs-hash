@@ -30,8 +30,9 @@ export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
  * rewrite call sites.
  */
 export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boolean): string | null {
-  // `require` covers ~91% of jsdom files; check it first. The other three
-  // tokens are rare, folded into one regex so the no-require path stays a single scan.
+  // `require` covers ~91% of jsdom files, and its presence also decides the
+  // banner shape — so it is scanned for anyway; the second scan only runs on the
+  // ~9% without it.
   const hasRequireToken = code.includes("require");
   if (!hasRequireToken && !NON_REQUIRE_INTRINSIC_RE.test(code)) {
     return null;
