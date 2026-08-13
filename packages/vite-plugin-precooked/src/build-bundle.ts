@@ -169,15 +169,19 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       externalIds,
     }),
   ];
+  // Loaded up front so the intrinsics plugin can prepend its banner through
+  // rust's MagicString: the sourcemap then stays exact on line 1, where a plain
+  // concat with `map: null` loses column fidelity.
+  const { rolldown, RolldownMagicString } = await loadRolldown();
   if (preservePaths) {
-    plugins.push(buildIntrinsicsPlugin());
+    plugins.push(buildIntrinsicsPlugin(RolldownMagicString));
   }
   const defaults: RolldownOptions = {
     input: mergedInputId,
-    // Generates source maps on a background thread in rust. Measured as a wash
-    // here (we never build a MagicString — the intrinsics banner is a plain
-    // concat with `map: null`), so this is headroom for heavier transforms, not
-    // a win today. Experimental: rolldown may change it in a minor.
+    // Moves source-map generation for the intrinsics banner onto a rust
+    // background thread. Experimental: rolldown may change it in a minor, but a
+    // user `configure` that drops it only loses the parallelism — the plugin
+    // still returns a valid MagicString.
     experimental: { nativeMagicString: true },
     // Browser target resolves `browser`/`import` export conditions (and the
     // `browser` package.json field) instead of node's — so a package's browser
@@ -221,7 +225,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   const { output: outputOptions, ...inputOptions } = resolved;
   // Pin output to exactly `file` so resolveId returns it verbatim and Node imports it directly.
   const finalOutputOptions = { ...outputOptions, dir: dirname(file), entryFileNames: basename(file) };
-  const { rolldown } = await loadRolldown();
   const bundle = await rolldown(inputOptions);
   // close() in finally so a write failure doesn't leak the native instance.
   let output: Awaited<ReturnType<typeof bundle.write>>["output"];

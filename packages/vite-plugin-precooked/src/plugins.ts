@@ -2,16 +2,27 @@ import type { TransitivePackagesDecision, TransitivePackagesOption } from "./def
 import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
 import { INTRINSICS_CODE_RE, INTRINSICS_FILE_RE, isCjsSource } from "./path-utils.ts";
 
-export function buildIntrinsicsPlugin() {
+/** Native rust MagicString ctor (`RolldownMagicString`), when available. */
+type MagicStringCtor = new (source: string) => { prepend(content: string): unknown };
+
+export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined) {
   return {
     name: "vite-plugin-precooked:intrinsics",
     transform: {
       // Both filters run in rust pre-handler; `code` skips files with no intrinsic
       // tokens. Banner returns null for comment-only matches (the `!== null` guard).
       filter: { id: INTRINSICS_FILE_RE, code: INTRINSICS_CODE_RE },
-      handler(code: string, id: string): { code: string; map: null } | null {
+      handler(code: string, id: string): { code: unknown; map?: null } | null {
         const banner = buildIntrinsicsBanner(code, id, isCjsSource(id, undefined));
-        return banner !== null ? { code: banner + code, map: null } : null;
+        if (banner === null) {
+          return null;
+        }
+        if (MagicString) {
+          const ms = new MagicString(code);
+          ms.prepend(banner);
+          return { code: ms };
+        }
+        return { code: banner + code, map: null };
       },
     },
     intro: () => intrinsicsRuntime,
