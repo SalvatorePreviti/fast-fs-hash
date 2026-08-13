@@ -29,6 +29,10 @@ export const DIST_DIR = pathDirname(fileURLToPath(import.meta.url));
 
 const windows = pathSep !== "/";
 
+/** Gate for resolving paths from bytes alone: `path.win32.resolve` is not purely
+ *  lexical (a drive-relative path consults that drive's cwd), so C++ can't mirror it. */
+export const posixPaths = !windows;
+
 let _resolvedPromise: Promise<void> | undefined;
 
 export const resolvedPromise = (): Promise<void> => {
@@ -88,8 +92,10 @@ function _toRelativePathNoStrip(rootPath: string, rlen: number, filePath: string
     const rel = filePath.slice(rlen + 1);
     // Reject if the relative portion contains unresolved dot-segments
     // ( /. which covers /./ and /../ ) or empty segments ( // ).
-    // Such paths need the slow resolve+relative path below.
-    if (rel.indexOf("/.") === -1 && rel.indexOf("//") === -1) {
+    // Such paths need the slow resolve+relative path below. The leading '.' is
+    // its own check: no '/' precedes the first segment, so `<root>/../secret`
+    // would otherwise slip through this filter and escape the root.
+    if (rel.charCodeAt(0) !== 0x2e /* '.' */ && rel.indexOf("/.") === -1 && rel.indexOf("//") === -1) {
       return windows ? rel.replaceAll("\\", "/") : rel;
     }
   }
@@ -337,10 +343,9 @@ function _isUnderRoot(path: string, dirLen: number, allowed: string, allowedLen:
 }
 
 /**
- * Encode normalized paths as one NUL-separated UTF-8 buffer (trailing NUL included)
- * for C++ `PathIndex`.
- *
- * @param files Already-normalized paths from `normalizeFilePaths()`.
+ * Encode paths as one NUL-separated UTF-8 buffer (trailing NUL included) for C++
+ * `PathIndex` — either already-normalized ones on their way to the cache, or raw
+ * ones on their way to the native normalizer.
  */
 export function encodeNormalizedPaths(files: readonly string[]): Buffer {
   const len = files.length;

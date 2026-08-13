@@ -21,6 +21,7 @@ import {
 } from "./file-hash-cache-format";
 import { bufferAlloc } from "./functions";
 import { binding } from "./init-native";
+import { encodeNormalizedPaths, normalizeFilePaths, posixPaths } from "./utils";
 
 export const {
   cacheOpen,
@@ -32,7 +33,11 @@ export const {
   cacheClose,
   cacheStatHash,
   cacheFireCancel,
+  normalizeEncodePaths,
 } = binding;
+
+/** Shared empty list — `outsideRoot` is read far more often than it is non-empty. */
+export const NO_FILES: readonly string[] = Object.freeze([]);
 
 let _emptyBufCached: Buffer | undefined;
 export function emptyBuf(): Buffer {
@@ -107,6 +112,61 @@ export function decodeFilePathsFromBuf(buf: Buffer): string[] {
     prevEnd = clampedEnd;
   }
   return result;
+}
+
+/** The file-set fields {@link encodeFilesInto} writes — `FileHashCacheInternal` holds them. */
+export interface EncodedFilesTarget {
+  encodedPaths: Buffer;
+  fileCount: number;
+  outsideRoot: readonly string[];
+}
+
+/**
+ * Normalize `files` against the absolute `root` and store the sorted, deduplicated,
+ * NUL-encoded result on `target` — plus the inputs the root does not contain, which
+ * callers surface as `filesOutsideRoot`.
+ *
+ * On POSIX the whole pipeline runs in C++ over one joined buffer, so none of the N
+ * relative paths is ever built as a JS string. Elsewhere it falls back to
+ * {@link normalizeFilePaths}, the reference implementation.
+ */
+export function encodeFilesInto(target: EncodedFilesTarget, root: string, files: Iterable<string>): void {
+  const raw = Array.isArray(files) ? (files as string[]) : Array.from(files);
+  const n = raw.length;
+  if (n === 0) {
+    target.encodedPaths = emptyBuf();
+    target.fileCount = 0;
+    target.outsideRoot = NO_FILES;
+    return;
+  }
+
+  if (posixPaths && root.charCodeAt(0) === 0x2f /* '/' */) {
+    const out = new Int32Array(n + 2);
+    target.encodedPaths = normalizeEncodePaths(encodeRootPath(root), encodeNormalizedPaths(raw), out);
+    target.fileCount = out[0] as number;
+    const rejectedCount = out[1] as number;
+    let outside: readonly string[] = NO_FILES;
+    if (rejectedCount > 0) {
+      const list: string[] = [];
+      for (let i = 0; i < rejectedCount; ++i) {
+        // Missing only if a path held a NUL and so split into extra segments —
+        // input that corrupts the encoding either way.
+        const p = raw[out[2 + i] as number];
+        if (p !== undefined) {
+          list.push(p);
+        }
+      }
+      outside = list;
+    }
+    target.outsideRoot = outside;
+    return;
+  }
+
+  const rejected: string[] = [];
+  const normalized = normalizeFilePaths(root, raw, rejected);
+  target.encodedPaths = encodeNormalizedPaths(normalized);
+  target.fileCount = normalized.length;
+  target.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
 }
 
 /** Encode rootPath as a null-terminated UTF-8 buffer for zero-copy C++ reads

@@ -38,8 +38,10 @@ import {
   cacheWriteNew,
   decodeEncodedPaths,
   emptyBuf,
+  encodeFilesInto,
   encodeRootPath,
   extractEncodedPaths,
+  NO_FILES,
   setupCancel,
   teardownCancel,
   toAbsolutePaths,
@@ -47,14 +49,11 @@ import {
 import type { FileHashCacheOptions, FileHashCacheWriteOptions } from "./file-hash-cache-types";
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
 import { bufferAlloc } from "./functions";
-import { encodeNormalizedPaths, normalizeFilePaths, pathResolve, toRelativePath } from "./utils";
+import { encodeNormalizedPaths, pathResolve, toRelativePath } from "./utils";
 import type { Watcher } from "./Watcher";
 
 /** Swallow a failed last-used stamp — it is advisory, never load-bearing. */
 const noopCatch = (): undefined => undefined;
-
-/** Shared empty result for the common "nothing was dropped" case — no allocation. */
-export const NO_FILES: readonly string[] = Object.freeze([]);
 
 /**
  * Per-cachePath wait slot, allocated **only on contention**.
@@ -158,8 +157,8 @@ export class FileHashCacheInternal {
   public lockTimeoutMs: number;
 
   /** NUL-separated encoded paths (relative) for C++. Source of truth for file identity. */
-  public encodedPaths: Buffer;
-  public fileCount: number;
+  public encodedPaths: Buffer = emptyBuf();
+  public fileCount: number = 0;
   /** Paths the last `files` assignment resolved outside `rootPath` and dropped
    *  (see {@link FileHashCache.filesOutsideRoot}). */
   public outsideRoot: readonly string[] = NO_FILES;
@@ -221,15 +220,11 @@ export class FileHashCacheInternal {
       const root = resolveRoot(null, files, rootPath);
       this.rootPath = root;
       resolvedCachePath = pathResolve(root, cachePath);
-      const rejected: string[] = [];
-      const normalized = normalizeFilePaths(root, files, rejected);
       // Don't build absolute paths eagerly — the `files` getter reconstructs
       // them lazily from encodedPaths. The common flow (set files → open →
       // never read .files) skips this N-string allocation entirely.
       this.reuseMode = false;
-      this.encodedPaths = encodeNormalizedPaths(normalized);
-      this.fileCount = normalized.length;
-      this.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
+      encodeFilesInto(this, root, files);
     } else {
       if (!rootPath) {
         this.rootPath = "";
@@ -240,8 +235,6 @@ export class FileHashCacheInternal {
         resolvedCachePath = pathResolve(root, cachePath);
       }
       this.reuseMode = true;
-      this.encodedPaths = emptyBuf();
-      this.fileCount = 0;
     }
 
     const sb = bufferAlloc(STATE_HEADER_SIZE);

@@ -6,6 +6,7 @@
 #include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
+#include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
 #include "source-map-binding.h"
 #include "InstanceHashWorker_impl.h"
@@ -102,6 +103,9 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
   // File comparison
   exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
+
+  // Path normalization (relativize + sort + dedup over the encoded buffer)
+  exports.Set("normalizeEncodePaths", Napi::Function::New(env, fast_fs_hash::bindNormalizeEncodePaths));
 
   // Project root discovery
   exports.Set("findProjectRoot", Napi::Function::New(env, fast_fs_hash::bindFindProjectRoot));

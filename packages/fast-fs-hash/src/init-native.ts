@@ -135,6 +135,8 @@ export interface BindingExportNative {
   cacheStatHash(stateBuf: Uint8Array, cachePath: Uint8Array): boolean;
   cacheFileStatGet(stateBuf: Uint8Array, cachePath: Uint8Array): void;
   filesEqual(pathA: string, pathB: string): Promise<boolean>;
+  /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
+  normalizeEncodePaths(rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
   findProjectRoot(startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;
   findProjectRootSync(startPath: string, homePath?: string, stopPath?: string): ProjectRoot;
   findNearestProjectFiles(startPath: string, homePath?: string, stopPath?: string): Promise<NearestProjectFiles>;

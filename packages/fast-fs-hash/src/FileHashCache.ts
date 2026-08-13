@@ -15,14 +15,16 @@
  * @module
  */
 
-import { FileHashCacheInternal, NO_FILES, validateFingerprint } from "./FileHashCacheInternal";
+import { FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
 import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import {
   cacheIsLocked,
   cacheWaitUnlocked,
   emptyBuf,
+  encodeFilesInto,
   encodeRootPath,
+  NO_FILES,
   setupCancel,
   teardownCancel,
 } from "./file-hash-cache-internal";
@@ -34,7 +36,7 @@ import type {
 } from "./file-hash-cache-types";
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
 import { bufferAlloc } from "./functions";
-import { encodeNormalizedPaths, normalizeFilePaths, pathResolve } from "./utils";
+import { pathResolve } from "./utils";
 import { Watcher } from "./Watcher";
 
 export type { FileHashCacheEntries, FileHashCacheEntry } from "./FileHashCacheEntries";
@@ -172,11 +174,7 @@ export class FileHashCache {
     i.rootPathBuf = null;
     i.absoluteFiles = null;
     if (absolute) {
-      const rejected: string[] = [];
-      const normalized = normalizeFilePaths(root, absolute, rejected);
-      i.encodedPaths = encodeNormalizedPaths(normalized);
-      i.fileCount = normalized.length;
-      i.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
+      encodeFilesInto(i, root, absolute);
     }
     i.dirty = "all";
   }
@@ -234,14 +232,10 @@ export class FileHashCache {
       if (!root) {
         throw new Error("FileHashCache: rootPath must be set before setting files, or pass files to the constructor");
       }
-      const rejected: string[] = [];
-      const normalized = normalizeFilePaths(root, value, rejected);
       // Lazy: the `files` getter rebuilds absolute paths on demand (see ctor).
       i.absoluteFiles = null;
       i.reuseMode = false;
-      i.encodedPaths = encodeNormalizedPaths(normalized);
-      i.fileCount = normalized.length;
-      i.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
+      encodeFilesInto(i, root, value);
     } else {
       i.absoluteFiles = null;
       i.reuseMode = true;
