@@ -124,16 +124,19 @@ function _toRelativePathNoStrip(rootPath: string, rlen: number, filePath: string
  *
  * Each path is resolved to a clean unix-style relative path under `rootPath`
  * via {@link toRelativePath}. The result is **sorted lexicographically** and
- * **deduplicated**. Files that resolve outside `rootPath` are silently dropped.
+ * **deduplicated**. Files that resolve outside `rootPath` are dropped.
  *
  * The returned array is allocated once at the input length and trimmed at the
  * end — no intermediate allocations or array resizes occur.
  *
  * @param rootPath  Already-resolved absolute root directory.
  * @param files     File paths to normalize (absolute or relative to `rootPath`).
+ * @param rejected  When given, receives every dropped path. A dropped path is
+ *   untrackable, so a caller relying on this list for change detection would
+ *   otherwise go silently stale — pass one whenever that matters.
  * @returns Sorted, deduplicated array of clean unix relative paths.
  */
-export function normalizeFilePaths(rootPath: string, files: Iterable<string>): string[] {
+export function normalizeFilePaths(rootPath: string, files: Iterable<string>, rejected?: string[] | null): string[] {
   const raw = Array.isArray(files) ? files : Array.from(files);
   const len = raw.length;
   if (len === 0) {
@@ -156,6 +159,8 @@ export function normalizeFilePaths(rootPath: string, files: Iterable<string>): s
     const rel = _toRelativePathNoStrip(rootPath, rlen, raw[i]);
     if (rel !== null) {
       arr[w++] = rel;
+    } else if (rejected) {
+      rejected.push(raw[i] as string);
     }
   }
 

@@ -127,4 +127,38 @@ describe("FileHashCache auto root path [native]", () => {
     const status = await withCache(cp, files, { rootPath: FIX_A, version: 1 }, (ctx2) => ctx2.status);
     expect(status).toBe("upToDate");
   });
+
+  it("reports files dropped for resolving outside rootPath", async () => {
+    // The drop is what makes a cache silently stale: an untracked file can change
+    // forever without open() ever leaving 'upToDate'. Callers must be able to see it.
+    const inside = path.join(FIX_A, "a.txt");
+    const outside = path.join(FIX_B, "a.txt");
+
+    const cache = new FileHashCache({ cachePath: cachePath("outside"), rootPath: FIX_A, files: [inside, outside] });
+    expect(cache.fileCount).toBe(1);
+    expect(cache.filesOutsideRoot).toEqual([outside]);
+
+    // Reassignment re-evaluates rather than accumulating.
+    cache.files = [inside];
+    expect(cache.filesOutsideRoot).toEqual([]);
+
+    // Reuse mode tracks whatever the file holds, so nothing is dropped here.
+    cache.files = null;
+    expect(cache.filesOutsideRoot).toEqual([]);
+  });
+
+  it("proves an out-of-root file is untracked: editing it never invalidates", async () => {
+    const cp = cachePath("outside-stale");
+    const inside = path.join(FIX_A, "a.txt");
+    const outside = path.join(FIX_B, "stale-probe.txt");
+    writeFileSync(outside, "v1");
+
+    await withCache(cp, [inside, outside], { rootPath: FIX_A, version: 1 }, async (s) => {
+      await s.write();
+    });
+
+    writeFileSync(outside, "v2-completely-different");
+    const status = await withCache(cp, [inside, outside], { rootPath: FIX_A, version: 1 }, (s) => s.status);
+    expect(status).toBe("upToDate");
+  });
 });

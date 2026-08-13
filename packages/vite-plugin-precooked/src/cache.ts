@@ -4,6 +4,7 @@ import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
   PrecookedBundleConfig,
+  PrecookedLogger,
   PrecookedPruneOption,
   PrecookedPruneOptions,
   ResolvedSourceMaps,
@@ -159,6 +160,8 @@ export interface ResolveWithCacheCtx {
   readNearestPackageJson: ReadNearestPackageJson;
   /** Normalized retention policy, or `null` when pruning is disabled. */
   prune: ResolvedPrune;
+  /** Handle logger, for reporting a degraded (uncacheable) build. */
+  logger: PrecookedLogger | undefined;
 }
 
 /**
@@ -298,6 +301,64 @@ async function pruneOldArtifacts(
 }
 
 /**
+ * Persist the manifest for a freshly built bundle, unless doing so would create
+ * a cache that can never go stale (see the `filesOutsideRoot` branch).
+ * Best-effort throughout: a cache write must never break a build.
+ */
+async function writeManifest(
+  cache: FileHashCache,
+  session: Awaited<ReturnType<FileHashCache["open"]>>,
+  built: BuiltBundle,
+  bundleFile: string,
+  emitSourceMap: boolean,
+  ctx: ResolveWithCacheCtx
+): Promise<void> {
+  // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
+  // alongside the input set; builtFromPayload excludes them on read. Skip
+  // the .map when unemitted — else every open would miss a nonexistent file.
+  const inFiles = built.inputFiles;
+  const artifactCount = emitSourceMap ? 2 : 1;
+  const all = new Array<string>(artifactCount + inFiles.size);
+  let n = 0;
+  all[n++] = bundleFile;
+  if (emitSourceMap) {
+    all[n++] = bundleFile + ".map";
+  }
+  for (const f of inFiles) {
+    all[n++] = f;
+  }
+  cache.files = all;
+
+  // An input outside `rootPath` cannot be tracked, so a manifest written now
+  // would report `upToDate` forever however that file changes — a stale bundle,
+  // served silently. Rebuilding every run is the lesser evil. Reachable via
+  // `npm link` / `file:` deps that resolve above the project root.
+  const untracked = cache.filesOutsideRoot;
+  if (untracked.length === 0) {
+    await session.write(payloadFromBuilt(built));
+  } else {
+    ctx.logger?.warn?.(
+      `bundle "${built.name}": ${untracked.length} input(s) resolve outside ${cache.rootPath} and cannot be ` +
+        `change-tracked, so this bundle is not cached across runs. Widen \`projectRoot\` to cover them.`,
+      { name: built.name, untracked: untracked.slice(0, 8) }
+    );
+  }
+
+  // Background best-effort: cap this name's fingerprints so the cache dir
+  // doesn't gain 3 files on every dep bump / source edit, without evicting
+  // the handful of configs that legitimately coexist.
+  // The files we just wrote are live by definition; pin them by name so no
+  // budget can evict the artifact this very build is about to be served from.
+  if (ctx.prune) {
+    const live = [basename(cache.cachePath), basename(bundleFile)];
+    if (emitSourceMap) {
+      live.push(`${basename(bundleFile)}.map`);
+    }
+    void pruneOldArtifacts(ctx.cacheDir, built.name, live, ctx.prune);
+  }
+}
+
+/**
  * Try to satisfy a bundle from disk; fall back to building. FileHashCache.open
  * decides a hit (version + fingerprint + every tracked input unchanged).
  */
@@ -347,9 +408,22 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   // Plain try/finally because Node's type-stripping loader can't transform `using`.
   const session = skipCacheCheck ? await cache.lock() : await cache.open();
   try {
-    if (!skipCacheCheck && session.status === "upToDate") {
+    const status = session.status;
+    // `statsDirty` is a HIT: every tracked input re-hashed identical and only stat
+    // metadata moved — a no-op save, an atomic write-rename, a checkout of the same
+    // bytes. Bundle output depends on content alone, so rebuilding would be pure waste.
+    if (!skipCacheCheck && (status === "upToDate" || status === "statsDirty")) {
       const cached = builtFromPayload(name, bundleFile, session.compressedPayloads, session.files);
       if (cached) {
+        if (status === "statsDirty") {
+          try {
+            // Re-stamp the manifest so the next open is `upToDate` and skips the
+            // re-hash. Best-effort: failing only costs one extra hash next time.
+            await session.write();
+          } catch {
+            // Cache write failures must not break the build.
+          }
+        }
         return cached;
       }
       // Fall through: corrupt payload, rebuild and overwrite.
@@ -387,34 +461,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     // skips the read-side hit-check, so the fingerprint would never be read.
     if (!skipCacheCheck && session.status !== "lockFailed") {
       try {
-        // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
-        // alongside the input set; builtFromPayload excludes them on read. Skip
-        // the .map when unemitted — else every open would miss a nonexistent file.
-        const inFiles = built.inputFiles;
-        const artifactCount = emitSourceMap ? 2 : 1;
-        const all = new Array<string>(artifactCount + inFiles.size);
-        let n = 0;
-        all[n++] = bundleFile;
-        if (emitSourceMap) {
-          all[n++] = bundleFile + ".map";
-        }
-        for (const f of inFiles) {
-          all[n++] = f;
-        }
-        cache.files = all;
-        await session.write(payloadFromBuilt(built));
-        // Background best-effort: cap this name's fingerprints so the cache dir
-        // doesn't gain 3 files on every dep bump / source edit, without evicting
-        // the handful of configs that legitimately coexist.
-        // The files we just wrote are live by definition; pin them by name so no
-        // budget can evict the artifact this very build is about to be served from.
-        const live = [basename(cachePath), basename(bundleFile)];
-        if (emitSourceMap) {
-          live.push(`${basename(bundleFile)}.map`);
-        }
-        if (ctx.prune) {
-          void pruneOldArtifacts(cacheDir, name, live, ctx.prune);
-        }
+        await writeManifest(cache, session, built, bundleFile, emitSourceMap, ctx);
       } catch {
         // Cache write failures must not break the build.
       }

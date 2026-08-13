@@ -15,7 +15,7 @@
  * @module
  */
 
-import { FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
+import { FileHashCacheInternal, NO_FILES, validateFingerprint } from "./FileHashCacheInternal";
 import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import {
@@ -113,6 +113,19 @@ export class FileHashCache {
   }
 
   /**
+   * Paths from the last {@link files} assignment that resolved outside
+   * {@link rootPath} and were therefore dropped. Empty in the normal case.
+   *
+   * A dropped path is **not tracked**: changing it will never make {@link open}
+   * report anything but `'upToDate'`. Anything that treats this cache as an
+   * is-my-output-still-valid check must look here, or it will serve a stale
+   * result forever. Widen `rootPath` to cover them, or stop caching.
+   */
+  public get filesOutsideRoot(): readonly string[] {
+    return this.#i.outsideRoot;
+  }
+
+  /**
    * `true` while THIS instance holds the path mutex — i.e. while a session
    * is active (from `open()` until `session.close()`), or while `overwrite()`
    * is in progress. Does NOT reflect other instances holding the same path;
@@ -206,17 +219,20 @@ export class FileHashCache {
       if (!root) {
         throw new Error("FileHashCache: rootPath must be set before setting files, or pass files to the constructor");
       }
-      const normalized = normalizeFilePaths(root, value);
+      const rejected: string[] = [];
+      const normalized = normalizeFilePaths(root, value, rejected);
       // Lazy: the `files` getter rebuilds absolute paths on demand (see ctor).
       i.absoluteFiles = null;
       i.reuseMode = false;
       i.encodedPaths = encodeNormalizedPaths(normalized);
       i.fileCount = normalized.length;
+      i.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
     } else {
       i.absoluteFiles = null;
       i.reuseMode = true;
       i.encodedPaths = emptyBuf();
       i.fileCount = 0;
+      i.outsideRoot = NO_FILES;
     }
     i.dirty = "all";
     i.sbInSync = false;

@@ -1,4 +1,13 @@
-import { appendFileSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
@@ -148,6 +157,81 @@ describe("vite-plugin-precooked: disk cache", () => {
       expect(n).toBe(1);
     } finally {
       rmSync(mutableFixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a save that does not change content is a cache hit, not a rebuild", async () => {
+    // Editors atomically write-and-rename on every save and formatters rewrite
+    // identical bytes, so `statsDirty` (stat moved, content identical) is the
+    // common case in a watch session — rebuilding on it would burn a full
+    // rolldown pass for nothing.
+    const fixtureDir = mkdtempSync(path.join(tmpdir(), "precooked-nochange-"));
+    const entry = path.join(fixtureDir, "index.mjs");
+    const SOURCE = "export const value = 1;\n";
+    writeFileSync(path.join(fixtureDir, "package.json"), JSON.stringify({ name: "@f/nochange", type: "module" }));
+    writeFileSync(entry, SOURCE);
+
+    try {
+      let n = 0;
+      const makeHandleFn = () =>
+        definePrecookedBundles(
+          [
+            {
+              name: "nochange",
+              entries: { "@f/nochange": entry },
+              rolldown: (defaults) => ({
+                ...defaults,
+                plugins: [
+                  ...(Array.isArray(defaults.plugins) ? defaults.plugins : []),
+                  {
+                    name: "counter",
+                    buildStart() {
+                      n += 1;
+                    },
+                  },
+                ],
+              }),
+            },
+          ],
+          { cacheDir }
+        );
+
+      const consumer = path.join(fixtureDir, "consumer.mjs");
+      writeFileSync(consumer, `import { value } from "@f/nochange";\nexport const result = { value };\n`);
+      const run = async (): Promise<number> => {
+        n = 0;
+        await runnerImport(consumer, { configFile: false, plugins: [precooked({ bundles: makeHandleFn() })] });
+        return n;
+      };
+
+      expect(await run()).toBe(1);
+
+      // Bump the mtime past a low-resolution filesystem's granularity, the way
+      // each of these three no-op shapes would in a real edit session.
+      const bumpMtime = async (): Promise<void> => {
+        await new Promise((r) => setTimeout(r, 1100));
+      };
+
+      await bumpMtime();
+      writeFileSync(entry, SOURCE); // rewrite identical bytes
+      expect(await run()).toBe(0);
+
+      await bumpMtime();
+      const staging = path.join(fixtureDir, "index.mjs.tmp");
+      writeFileSync(staging, SOURCE);
+      renameSync(staging, entry); // atomic write-rename, same content
+      expect(await run()).toBe(0);
+
+      await bumpMtime();
+      const when = new Date();
+      utimesSync(entry, when, when); // pure touch
+      expect(await run()).toBe(0);
+
+      // The hit path re-stamps the manifest, so the run after a no-op save is a
+      // plain `upToDate` hit rather than another re-hash.
+      expect(await run()).toBe(0);
+    } finally {
+      rmSync(fixtureDir, { recursive: true, force: true });
     }
   });
 
