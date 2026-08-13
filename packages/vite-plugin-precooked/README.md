@@ -147,8 +147,11 @@ export default defineConfig({
 Each bundle builds **at most once** across every project sharing the
 handle — they share the in-memory result and the on-disk cache.
 
-On vitest < 3.2 the same array goes in a `vitest.workspace.ts` instead;
-`test.projects` replaced it, and vitest 4 dropped workspace files.
+Older vitest versions, before `test.projects` existed, put the same array
+in a `vitest.workspace.ts`. **Vitest 4 ignores that file silently** — no
+error, no warning, it simply runs as a single unconfigured project. (The
+`test.workspace` config *option* does throw a migration error; only the
+file goes quiet.) If you are upgrading, move it to `test.projects`.
 
 ### Handle or shorthand, not both
 
