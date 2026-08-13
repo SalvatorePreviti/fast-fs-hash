@@ -1,16 +1,11 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-08-12T22:40:45.164Z",
+  "generatedAt": "2026-08-13T00:07:07.366Z",
   "distArtifacts": {
     "_shared-SourceMap.cjs": {
       "sha256": "149dda21f815f48a03f40200547d42b56b626ad8522cc85a00e406d67385e428",
       "bytes": 18162,
       "lines": 529
-    },
-    "index-nojsdoc.cjs": {
-      "sha256": "c925c5558e202761947c3a5e5aa253a8b9a131dfa88579afe687a0649856ddcb",
-      "bytes": 70103,
-      "lines": 2069
     },
     "index.cjs": {
       "sha256": "796e51e83e8121bcd4209860ba358ef6d722dc76f7421c398a324e9bad8166bb",
