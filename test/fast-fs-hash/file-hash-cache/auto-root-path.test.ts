@@ -161,4 +161,24 @@ describe("FileHashCache auto root path [native]", () => {
     const status = await withCache(cp, [inside, outside], { rootPath: FIX_A, version: 1 }, (s) => s.status);
     expect(status).toBe("upToDate");
   });
+
+  it("keeps tracked files pointing at the same paths when rootPath changes", async () => {
+    // Paths are STORED relative to the root, so reinterpreting them under a new
+    // one would silently retarget every entry to a different file.
+    const fileA = path.join(FIX_A, "a.txt");
+    const cache = new FileHashCache({ cachePath: cachePath("reroot"), rootPath: FIX_A, files: [fileA] });
+    expect(cache.files).toEqual([fileA]);
+
+    cache.rootPath = TEST_DIR; // widen
+    expect(cache.files).toEqual([fileA]);
+    expect(cache.filesOutsideRoot).toEqual([]);
+
+    cache.rootPath = FIX_A; // narrow back
+    expect(cache.files).toEqual([fileA]);
+
+    // Narrowing past a file drops it, and says so.
+    cache.rootPath = FIX_B;
+    expect(cache.files).toEqual([]);
+    expect(cache.filesOutsideRoot).toEqual([fileA]);
+  });
 });

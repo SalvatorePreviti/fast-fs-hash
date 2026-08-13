@@ -16,6 +16,7 @@ import { isIdentifier } from "./js-identifier.ts";
 import type { SubpathExport, SubpathInfo } from "./merge-plugin.ts";
 import { SLOT_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
+import { safeRealpath } from "./path-utils.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
@@ -141,8 +142,61 @@ function builtFromPayload(
   return { name, file, subpaths, moduleSubpaths, inputFiles, fromCache: true };
 }
 
+/**
+ * Home for a bundle's retained {@link FileHashCache}. One per (bundle, target),
+ * owned by the bundle's state and outliving every build of it.
+ *
+ * Reusing the instance is what lets the cache own the watcher: a change marks
+ * just that file dirty, so the next `open()` re-stats only the dirty subset
+ * instead of the whole input set. Cleared on invalidate, so the next build
+ * starts from a full re-validation.
+ */
+export interface BundleCacheSlot {
+  cache: FileHashCache | null;
+}
+
+/**
+ * The bundle's retained cache, configured for this build.
+ *
+ * `files: null` reuses the list stored in the manifest; the real one is set once
+ * the build knows it. `touchOnUse`: a cache hit stamps the .fsh, so the directory
+ * sweep's `maxAgeMs` measures last USE — without it the artifacts that never
+ * change (the expensive vendor bundles) look stalest and get evicted first.
+ */
+function bundleCache(
+  slot: BundleCacheSlot,
+  cachePath: string,
+  rootPath: string,
+  fingerprint: Uint8Array
+): FileHashCache {
+  const cache = slot.cache;
+  if (!cache) {
+    slot.cache = new FileHashCache({
+      cachePath,
+      rootPath,
+      version: CACHE_VERSION,
+      fingerprint,
+      files: null,
+      touchOnUse: true,
+    });
+    return slot.cache;
+  }
+  // Before cachePath — a relative one resolves against the root.
+  cache.rootPath = rootPath;
+  if (cache.cachePath !== cachePath) {
+    // A different fingerprint is a different configuration, so the tracked list
+    // we are carrying describes the old one: drop it and adopt the new file's.
+    cache.cachePath = cachePath;
+    cache.files = null;
+  }
+  cache.fingerprint = fingerprint;
+  return cache;
+}
+
 export interface ResolveWithCacheCtx {
   cacheDir: string;
+  /** The bundle state's retained cache. See {@link BundleCacheSlot}. */
+  cacheSlot: BundleCacheSlot;
   /** Skip the hit-check and always rebuild (filename is still fingerprinted). */
   skipCacheCheck: boolean;
   globalConfigure: RolldownConfigure | undefined;
@@ -313,22 +367,6 @@ async function writeManifest(
   emitSourceMap: boolean,
   ctx: ResolveWithCacheCtx
 ): Promise<void> {
-  // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
-  // alongside the input set; builtFromPayload excludes them on read. Skip
-  // the .map when unemitted — else every open would miss a nonexistent file.
-  const inFiles = built.inputFiles;
-  const artifactCount = emitSourceMap ? 2 : 1;
-  const all = new Array<string>(artifactCount + inFiles.size);
-  let n = 0;
-  all[n++] = bundleFile;
-  if (emitSourceMap) {
-    all[n++] = bundleFile + ".map";
-  }
-  for (const f of inFiles) {
-    all[n++] = f;
-  }
-  cache.files = all;
-
   // An input outside `rootPath` cannot be tracked, so a manifest written now
   // would report `upToDate` forever however that file changes — a stale bundle,
   // served silently. Rebuilding every run is the lesser evil. Reachable via
@@ -383,25 +421,20 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   // Fingerprint-suffixed so distinct configurations coexist on disk.
   const cachePath = join(cacheDir, `${name}.${fpHex}.fsh`);
   const bundleFile = join(cacheDir, `${name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
-  // FileHashCache silently drops files outside `rootPath` — pick the
-  // narrowest enclosing path: typically the project root, widened to
-  // the common ancestor if any input lives outside (e.g. `/tmp` cacheDirs).
+  // FileHashCache drops files outside `rootPath` — pick the narrowest enclosing
+  // path: typically the project root, widened to the common ancestor if any input
+  // lives outside (e.g. `/tmp` cacheDirs). Entries are realpath'd because the set
+  // this root has to contain — `built.inputFiles` — is realpath'd by rolldown; a
+  // seed straddling both spaces shares no common prefix and collapses the root.
   const projectRoot = projectMarkers.projectRoot;
-  const rootSeed = [cachePath, ...Object.values(entries), ...extraInputs];
+  const entryPaths = Object.values(entries);
+  const rootSeed = [cachePath, ...extraInputs];
+  for (let i = 0, len = entryPaths.length; i < len; ++i) {
+    rootSeed.push(safeRealpath(entryPaths[i] as string));
+  }
   const rootPath = findCommonRootPath(rootSeed, projectRoot || undefined) || dirname(cachePath);
 
-  // `files: null` reuses the stored list; we update post-build.
-  // `touchOnUse`: a cache hit stamps the .fsh, so the directory sweep's `maxAgeMs`
-  // measures last USE. Without it, artifacts that never change — the expensive
-  // vendor bundles — look stalest and get evicted first, on a fixed cycle.
-  const cache = new FileHashCache({
-    cachePath,
-    rootPath,
-    version: CACHE_VERSION,
-    fingerprint,
-    files: null,
-    touchOnUse: true,
-  });
+  const cache = bundleCache(ctx.cacheSlot, cachePath, rootPath, fingerprint);
 
   // `cache: false` never reads the manifest, so `lock()` takes the mutex
   // without the read + parse + stat-loop that `open()` would waste.
@@ -456,6 +489,27 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       readNearestPackageJson,
       watchExtras,
     });
+
+    // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
+    // alongside the input set; builtFromPayload excludes them on read. Skip the
+    // .map when unemitted — else every open would miss a nonexistent file.
+    // Set even when the manifest is not written: this is also the set the
+    // retained cache's watcher watches, and `cache: false` still wants rebuilds.
+    const inFiles = built.inputFiles;
+    const artifactCount = emitSourceMap ? 2 : 1;
+    const tracked = new Array<string>(artifactCount + inFiles.size);
+    let t = 0;
+    tracked[t++] = bundleFile;
+    if (emitSourceMap) {
+      tracked[t++] = bundleFile + ".map";
+    }
+    for (const f of inFiles) {
+      tracked[t++] = f;
+    }
+    // Marks every entry dirty, which is required, not incidental: rolldown
+    // rewrote the artifact after `open()` sampled it, and only a write that
+    // re-stats everything records its new state.
+    cache.files = tracked;
 
     // Write the .fsh manifest only when caching is enabled — `cache: false`
     // skips the read-side hit-check, so the fingerprint would never be read.

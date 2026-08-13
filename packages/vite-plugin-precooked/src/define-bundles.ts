@@ -1,7 +1,8 @@
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
-import { findProjectRootSync, removeFiles, Watcher } from "fast-fs-hash";
+import { findProjectRootSync, removeFiles } from "fast-fs-hash";
 import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
+import type { BundleCacheSlot } from "./cache.ts";
 import { ARTIFACT_SUFFIXES, artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
 import type {
   BuiltBundle,
@@ -18,7 +19,7 @@ import { computeContextDigest } from "./fingerprint.ts";
 import { loadResolverFactory, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
 import { createPackageJsonReader } from "./package-json.ts";
-import { inputFilesContain, isUnderNodeModules, safeRealpath } from "./path-utils.ts";
+import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
 
 /** Coalesces flurries of save events (atomic-write-rename, multi-file refactors). */
@@ -143,8 +144,8 @@ export function definePrecookedBundles(
     current: Promise<BuiltBundle>;
     /** The most recently resolved build, if any. */
     latest: BuiltBundle | undefined;
-    /** Live watcher over this build's input set, if watching. */
-    watcher: Watcher | undefined;
+    /** Retained cache across this state's builds; it also owns the watcher. */
+    cacheSlot: BundleCacheSlot;
     /** Reservation guard: a watch setup is in-flight or its watcher is live. */
     watching: boolean;
     /** Linger timer scheduled when listener count drops to zero. */
@@ -195,7 +196,10 @@ export function definePrecookedBundles(
 
   // NOT under `.vite/` — vitest 2.x's vite-node rewrites ids whose path
   // includes its deps cache dir, mangling our bundle locations.
-  const cacheDir = options.cacheDir ?? join(projectRoot, "node_modules/.precooked");
+  // Canonicalized because it seeds the cache root, which is compared against
+  // realpath'd input paths: a raw `/var/...` here shares no prefix with the
+  // `/private/var/...` inputs, collapsing the root to the cache dir itself.
+  const cacheDir = realpathAllowingMissing(options.cacheDir ?? join(projectRoot, "node_modules/.precooked"));
 
   const getProjectMarkers = memoizePromise(() =>
     resolveProjectMarkers(projectRoot, rootInfo, cacheDir, options.extraConfigFiles)
@@ -269,7 +273,12 @@ export function definePrecookedBundles(
    * event (vs. initial resolve / manual invalidate). `browser` selects the
    * target runtime — the fingerprint separates browser/node artifacts on disk.
    */
-  const buildOnce = async (cfg: PrecookedBundleConfig, fromWatch: boolean, browser: boolean): Promise<BuiltBundle> => {
+  const buildOnce = async (
+    cfg: PrecookedBundleConfig,
+    fromWatch: boolean,
+    browser: boolean,
+    cacheSlot: BundleCacheSlot
+  ): Promise<BuiltBundle> => {
     const startedAt = performance.now();
     const cfgName = cfg.name;
     // Per-build reader — memo dies with the build, so post-edit
@@ -295,6 +304,7 @@ export function definePrecookedBundles(
       }
       const built = await resolveWithCache(expanded, {
         cacheDir,
+        cacheSlot,
         skipCacheCheck: expanded.cache === false,
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
@@ -353,14 +363,17 @@ export function definePrecookedBundles(
       return existing;
     }
     const cfg = requireBundle(name);
-    const initial = buildOnce(cfg, /* fromWatch */ false, browser);
+    // Created before the first build so every build of this state, and the
+    // watcher it arms, share one cache instance.
+    const cacheSlot: BundleCacheSlot = { cache: null };
+    const initial = buildOnce(cfg, /* fromWatch */ false, browser, cacheSlot);
     const st: BundleState = {
       cfg,
       name,
       browser,
       current: initial,
       latest: undefined,
-      watcher: undefined,
+      cacheSlot,
       watching: false,
       lingerTimer: undefined,
     };
@@ -397,7 +410,7 @@ export function definePrecookedBundles(
     if (disposed || states.get(key) !== st) {
       return;
     }
-    const next = buildOnce(st.cfg, /* fromWatch */ true, st.browser);
+    const next = buildOnce(st.cfg, /* fromWatch */ true, st.browser, st.cacheSlot);
     st.current = next;
     let nextBuilt: BuiltBundle;
     try {
@@ -419,9 +432,8 @@ export function definePrecookedBundles(
         }
       }
     }
-    // Keep the watched set in step with the new input set — in place, no
-    // teardown and no re-subscribe.
-    st.watcher?.setFiles([...nextBuilt.inputFiles]);
+    // The watched set needs no maintenance here: it IS the cache's tracked set,
+    // which the build just replaced, and the cache keeps its watcher in step.
   };
 
   const startWatching = async (key: string): Promise<void> => {
@@ -432,37 +444,38 @@ export function definePrecookedBundles(
       return;
     }
     st.watching = true;
-    let built: BuiltBundle;
     try {
-      built = await st.current;
+      await st.current;
     } catch {
       st.watching = false; // build failed; nothing to watch yet
       return;
     }
-    if (watchAborted(st, key)) {
+    const cache = st.cacheSlot.cache;
+    if (!cache || watchAborted(st, key)) {
       st.watching = false;
       return;
     }
 
     try {
-      // Files-set mode: the watcher matches `inputFiles` natively and derives
-      // the minimal roots itself, so a non-input file never wakes JS and a
-      // bundle spanning node_modules + src doesn't escalate to watching the
-      // whole project. Debouncing and coalescing are the watcher's too — an
-      // async onChange is awaited, so rebuilds can't overlap.
-      const watcher = new Watcher({
-        files: [...built.inputFiles],
+      // The cache watches its own tracked set and marks each changed file dirty,
+      // so the rebuild's `open()` re-stats only those rather than every input.
+      // Files-set mode derives the minimal roots itself, so a non-input file
+      // never wakes JS and a bundle spanning node_modules + src doesn't escalate
+      // to watching the whole project. Debouncing and coalescing are the
+      // watcher's too — an async onChange is awaited, so rebuilds can't overlap.
+      cache.watch({
         debounceMs: rebuildDebounceMs,
+        // The bundle's own artifacts are tracked (so an external delete
+        // invalidates) and live here — but waking on them would make every build
+        // retrigger itself.
+        ignore: [cacheDir],
         onChange: () => rebuildFromWatch(st, key),
         onError: (err) => logger?.error?.("watcher error", err, { name: st.name }),
       });
       if (watchAborted(st, key)) {
-        watcher.close();
+        cache.closeWatcher();
         st.watching = false;
-        return;
       }
-      watcher.start();
-      st.watcher = watcher;
     } catch (err) {
       // Watcher failed to start; bundle stays usable without live updates.
       logger?.error?.("watcher failed to start", err, { name: st.name });
@@ -472,8 +485,7 @@ export function definePrecookedBundles(
 
   const stopWatching = (st: BundleState): void => {
     st.watching = false;
-    st.watcher?.close();
-    st.watcher = undefined;
+    st.cacheSlot.cache?.closeWatcher();
   };
 
   /** Drop in-memory state for one state key. Idempotent. */
@@ -487,6 +499,10 @@ export function definePrecookedBundles(
       st.lingerTimer = undefined;
     }
     stopWatching(st);
+    // Drop the retained cache too: invalidation means "forget everything", and a
+    // carried-over dirty set would let the next build trust entries nobody
+    // re-checked.
+    st.cacheSlot.cache = null;
     states.delete(key);
   }
 

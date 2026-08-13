@@ -297,7 +297,13 @@ namespace fast_fs_hash {
       return;
     }
     HANDLE h = ::CreateFileW(
-      w.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr
+      w.c_str(),
+      FILE_WRITE_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      nullptr,
+      OPEN_ALWAYS,
+      FILE_ATTRIBUTE_HIDDEN,
+      nullptr
     );
     if (h == INVALID_HANDLE_VALUE) {
       return;

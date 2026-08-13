@@ -2,8 +2,10 @@ import {
   appendFileSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -232,6 +234,67 @@ describe("vite-plugin-precooked: disk cache", () => {
       expect(await run()).toBe(0);
     } finally {
       rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cacheDir reached through a symlink still tracks its inputs", async () => {
+    // The cache root is the common ancestor of the cache dir and the inputs, and
+    // rolldown reports inputs realpath'd. A cacheDir left in its symlinked form
+    // therefore shares no prefix with them (macOS hands out `/var/...` for a
+    // `/private/var/...` tmpdir), collapsing the root onto the cache dir itself
+    // and dropping every input from the tracked set — a cache that can no longer
+    // notice a source edit.
+    const realDir = mkdtempSync(path.join(tmpdir(), "precooked-realdir-"));
+    const linkDir = path.join(realDir, "link");
+    symlinkSync(realDir, linkDir, "dir");
+
+    try {
+      // Through the symlink, and not yet created: the tail must resolve too.
+      const linkedCacheDir = path.join(linkDir, "nested/cache");
+      const handle = definePrecookedBundles(
+        [{ name: "hello", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry } }],
+        {
+          cacheDir: linkedCacheDir,
+        }
+      );
+
+      expect(handle.cacheDir).toBe(path.join(realpathSync.native(realDir), "nested/cache"));
+
+      let n = 0;
+      const makeLinked = () =>
+        definePrecookedBundles(
+          [
+            {
+              name: "hello",
+              entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
+              rolldown: (defaults) => ({
+                ...defaults,
+                plugins: [
+                  ...(Array.isArray(defaults.plugins) ? defaults.plugins : []),
+                  {
+                    name: "counter",
+                    buildStart() {
+                      n += 1;
+                    },
+                  },
+                ],
+              }),
+            },
+          ],
+          { cacheDir: linkedCacheDir }
+        );
+
+      n = 0;
+      await runOnce(makeLinked());
+      expect(n).toBe(1);
+
+      // A hit is only possible if the manifest was written, which only happens
+      // when every input is inside the root.
+      n = 0;
+      await runOnce(makeLinked());
+      expect(n).toBe(0);
+    } finally {
+      rmSync(realDir, { recursive: true, force: true });
     }
   });
 

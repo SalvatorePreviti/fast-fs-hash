@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { extname } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { toComparablePath } from "fast-fs-hash";
 
 // One canonical form across both packages: `Watcher` keys its watched set the same
@@ -80,6 +80,31 @@ export function safeRealpath(p: string): string {
     return realpathSync.native(p);
   } catch {
     return p;
+  }
+}
+
+/**
+ * {@link safeRealpath} for a path whose tail may not exist yet: canonicalizes the
+ * deepest existing ancestor and re-appends the missing segments.
+ *
+ * A directory we compare against realpath'd paths has to live in the same path
+ * space or the comparison silently fails — on macOS a `/var/...` cache dir shares
+ * no prefix at all with the `/private/var/...` files it should contain.
+ */
+export function realpathAllowingMissing(p: string): string {
+  let current = resolve(p);
+  const missing: string[] = [];
+  for (;;) {
+    const real = safeRealpath(current);
+    if (real !== current || existsSync(current)) {
+      return missing.length === 0 ? real : join(real, ...missing.reverse());
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return resolve(p); // reached the filesystem root without finding anything
+    }
+    missing.push(basename(current));
+    current = parent;
   }
 }
 

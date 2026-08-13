@@ -150,6 +150,11 @@ export class FileHashCache {
   /**
    * Root path used for file path resolution.
    * Set to `null` or `""` to auto-detect from files on next open.
+   *
+   * A tracked file keeps its identity across a change: paths are stored relative
+   * to the root, so they are re-encoded against the new one rather than
+   * reinterpreted under it (which would silently retarget every entry). Files the
+   * new root does not contain are dropped — see {@link filesOutsideRoot}.
    */
   public get rootPath(): string {
     return this.#i.rootPath;
@@ -160,9 +165,19 @@ export class FileHashCache {
     if (root === i.rootPath) {
       return;
     }
+    // Resolve against the OLD root before overwriting it. Skipped when either root
+    // is auto-detect (`""`), where there is no stable encoding to carry over.
+    const absolute = root && i.rootPath && !i.reuseMode && i.fileCount > 0 ? i.getFiles() : null;
     i.rootPath = root;
     i.rootPathBuf = null;
     i.absoluteFiles = null;
+    if (absolute) {
+      const rejected: string[] = [];
+      const normalized = normalizeFilePaths(root, absolute, rejected);
+      i.encodedPaths = encodeNormalizedPaths(normalized);
+      i.fileCount = normalized.length;
+      i.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
+    }
     i.dirty = "all";
   }
 
@@ -342,7 +357,13 @@ export class FileHashCache {
       ...watchOptions,
       files: watchedFiles(),
       onChange: (batch) => {
-        this.invalidate(batch.paths);
+        if (batch.overflow) {
+          // Events were dropped, so `paths` no longer lists everything that
+          // changed — nothing can be assumed clean. Re-validate the whole set.
+          this.invalidateAll();
+        } else {
+          this.invalidate(batch.paths);
+        }
         // Returned, not dropped: Watcher decides whether to serialize batches and
         // where to route a rejection by inspecting this value.
         return onChange?.(batch);

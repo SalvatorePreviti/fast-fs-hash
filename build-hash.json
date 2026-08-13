@@ -1,6 +1,6 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-08-13T01:05:11.670Z",
+  "generatedAt": "2026-08-13T01:35:09.143Z",
   "distArtifacts": {
     "_shared-SourceMap.cjs": {
       "sha256": "59d62869ce197f7a67cb2c3015f30ea93d1a41d55614f5d6bfb538928c89a265",
@@ -8,9 +8,9 @@
       "lines": 530
     },
     "index.cjs": {
-      "sha256": "536d761122586b7ae4bb48f3baed24c66891781cdac91f56bc091722c61d5d85",
-      "bytes": 66265,
-      "lines": 1952
+      "sha256": "5e6ba864f03692b1cc58552ab991a610b8ad7dc54d646a8ef0a65333f8c9bff3",
+      "bytes": 66715,
+      "lines": 1961
     },
     "index.d.cts": {
       "sha256": "97e1818573679b5d3d697406abd3e5f1e9cd00da1f2783ab236912180462f5be",
@@ -18,9 +18,9 @@
       "lines": 2
     },
     "index.d.ts": {
-      "sha256": "4055be23ebf261b6a7f9953b46eb155ed59b084efbef182c04310916ba4f84d8",
-      "bytes": 118062,
-      "lines": 2333
+      "sha256": "60599ac7027d32089f91a4b0cb2be4375ea308f632f91505d4b802962f256383",
+      "bytes": 118392,
+      "lines": 2338
     },
     "index.mjs": {
       "sha256": "0c4cf0b061c11847d641ba4804977910772d98706a7e1a1796c1742b028f7909",
@@ -38,9 +38,9 @@
     "files": 47,
     "ts": {
       "FileHashCache.ts": {
-        "sha256": "ee2bcd56332329970a503af40602f3b8e37933cce7a8f619284fad23fb03fd43",
-        "bytes": 17586,
-        "lines": 502
+        "sha256": "c14235d687bc36a470fc7db3b4ca59f13375501255c671f6cacf6d5dd81dbb36",
+        "bytes": 18713,
+        "lines": 523
       },
       "FileHashCacheEntries.ts": {
         "sha256": "4c9280d7eb66a984844dd62bd913fe424dcc7d5928219a87730cbf9ffde28b38",
@@ -220,9 +220,9 @@
         "lines": 103
       },
       "prune-files-core.h": {
-        "sha256": "81a4b3050624f8dacb97d13c039e2adbf4263c6fa2c9465793e2dc8fc48af2d1",
-        "bytes": 23174,
-        "lines": 595
+        "sha256": "9a648f4f7b65873d330a1b0cccc41eb9dc10138911c3c77f8598846351a15fe2",
+        "bytes": 23210,
+        "lines": 601
       },
       "source-map-binding.h": {
         "sha256": "8bfe3c729ae198e74bd560501f5b8a7eb69b620525a7943b1df26c0232181d53",
