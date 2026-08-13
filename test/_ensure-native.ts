@@ -9,7 +9,10 @@ const BUILD_DIR = resolve(import.meta.dirname, "../packages/fast-fs-hash/build")
  * contributor. Fail up front with the instruction that actually applies here.
  */
 export default function setup(): void {
-  if (process.env.FAST_FS_HASH_NO_NATIVE) {
+  // CI sets this to `fatal` to mean "the addon must load" — that still wants the
+  // check. Any other truthy value opts out of the native paths entirely.
+  const optOut = process.env.FAST_FS_HASH_NO_NATIVE;
+  if (optOut && optOut !== "fatal") {
     return;
   }
   const built = ["Release", "Debug"].some((c) => existsSync(resolve(BUILD_DIR, c, "fast_fs_hash.node")));

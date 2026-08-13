@@ -1,16 +1,27 @@
-# Smoke test — install fast-fs-hash from npm and verify it works on all platforms.
+# Smoke test — install a published package from npm and verify it works.
 #
 # Triggered manually. Installs the specified version (including rc/pre-release)
-# with optional dependencies and runs a standalone smoke test script that
-# exercises xxHash, LZ4, and FileHashCache through the native binding.
+# with optional dependencies and runs a standalone script against the real
+# tarball, on every platform we ship for.
+#
+# fast-fs-hash runs the full platform matrix, because it ships a native binary
+# per platform. vite-plugin-precooked is pure JS, but pulls fast-fs-hash in, so
+# it runs one job per OS to prove the transitive native install resolves.
 
 name: Smoke Test
 
 on:
   workflow_dispatch:
     inputs:
+      package:
+        description: "Package to smoke test"
+        type: choice
+        default: fast-fs-hash
+        options:
+          - fast-fs-hash
+          - vite-plugin-precooked
       version:
-        description: "Package version to install (leave empty for version from package.json, or: 0.0.1, 0.0.1-rc1, latest)"
+        description: "Version to install (empty = the version in that package's package.json, or: 0.0.1, 0.0.1-rc1, latest)"
         required: false
         default: ""
         type: string
@@ -28,18 +39,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: package.json
+          sparse-checkout: packages/${{ inputs.package }}/package.json
       - id: ver
+        shell: bash
         run: |
           input='${{ inputs.version }}'
           if [ -z "$input" ]; then
-            input=$(node -p "require('./package.json').version")
-            echo "Defaulting to package.json version: ${input}"
+            # Each package owns its version; the root package.json has none.
+            input=$(node -p "require('./packages/${{ inputs.package }}/package.json').version")
+            echo "Defaulting to the version in packages/${{ inputs.package }}/package.json: ${input}"
           fi
           echo "version=${input}" >> "$GITHUB_OUTPUT"
 
-  smoke:
-    name: ${{ matrix.name }}
+  #  - fast-fs-hash: one job per shipped binary
+  smoke-fast-fs-hash:
+    name: fast-fs-hash ${{ matrix.name }}
+    if: ${{ inputs.package == 'fast-fs-hash' }}
     needs: [resolve-version]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -114,8 +129,9 @@ jobs:
             node smoke-test.mjs
           '
 
-  smoke-freebsd:
-    name: freebsd-x64
+  smoke-fast-fs-hash-freebsd:
+    name: fast-fs-hash freebsd-x64
+    if: ${{ inputs.package == 'fast-fs-hash' }}
     needs: [resolve-version]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -144,3 +160,36 @@ jobs:
             cd test/fast-fs-hash/smoke-test
             npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
             node smoke-test.mjs
+
+  #  - vite-plugin-precooked: pure JS, but proves fast-fs-hash resolves transitively
+  smoke-precooked:
+    name: vite-plugin-precooked ${{ matrix.name }}
+    if: ${{ inputs.package == 'vite-plugin-precooked' }}
+    needs: [resolve-version]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+          - name: darwin-arm64
+            os: macos-latest
+          - name: win32-x64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: test/vite-plugin-precooked/smoke-test
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install and test
+        shell: bash
+        run: |
+          cd test/vite-plugin-precooked/smoke-test
+          npm install "vite-plugin-precooked@${{ needs.resolve-version.outputs.version }}" rolldown@latest
+          node smoke-test.mjs
