@@ -33,8 +33,16 @@ if (!version) {
 
 logInfo(`fast-fs-hash version: ${version}`);
 
-/** Apply the synced fields to a platform package.json object. */
-function syncFields(pkg) {
+/**
+ * Apply the synced fields to a platform package.json object.
+ *
+ * `homepage` intentionally points at fast-fs-hash's README, not the repo root:
+ * the root README is the monorepo landing page, and these packages exist only
+ * to carry a binary for fast-fs-hash. `directory` is derived from the package's
+ * own location so npm deep-links to it and the relative LICENSE/NOTICES.md
+ * links in the README it carries resolve.
+ */
+function syncFields(pkg, dirName) {
   pkg.version = version;
   if (license) {
     pkg.license = license;
@@ -49,14 +57,7 @@ function syncFields(pkg) {
     pkg.engines = engines;
   }
   if (repository) {
-    // Preserve the existing directory field — each platform package has its own.
-    const existingDir = pkg.repository?.directory;
-    pkg.repository = { ...repository };
-    if (existingDir) {
-      pkg.repository.directory = existingDir;
-    } else {
-      delete pkg.repository.directory;
-    }
+    pkg.repository = { ...repository, directory: `npm/${dirName}` };
   }
 }
 
@@ -66,7 +67,7 @@ sync.quiet = process.env.CI !== "true"; // Only log summary, not every single fi
 for (const platform of getPlatforms()) {
   const pkgPath = path.resolve(NPM_DIR, platform, "package.json");
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-  syncFields(pkg);
+  syncFields(pkg, platform);
   sync.syncJson(pkgPath, pkg);
 }
 

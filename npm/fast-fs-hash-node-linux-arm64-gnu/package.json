@@ -21,9 +21,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SalvatorePreviti/fast-fs-hash.git"
+    "url": "git+https://github.com/SalvatorePreviti/fast-fs-hash.git",
+    "directory": "npm/fast-fs-hash-node-linux-arm64-gnu"
   },
-  "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash#readme",
+  "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash/tree/main/packages/fast-fs-hash#readme",
   "bugs": {
     "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
   },

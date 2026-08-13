@@ -37,7 +37,13 @@ export default defineConfig({
           include: [`${FFH}/**/*.test.ts`],
           exclude: [...configDefaults.exclude, ...smokeTests],
           pool: "threads",
-          benchmark: { include: [`${FFH}/bench/**/*.bench.ts`] },
+          // Explicit per project: without it vitest's default `**/*.bench.ts`
+          // makes every benchmark run once under each project — doubled, slow,
+          // and misattributed in the JSON the README generators read.
+          benchmark: {
+            include: [`${FFH}/bench/**/*.bench.ts`],
+            exclude: [...configDefaults.exclude],
+          },
         },
       },
       {
@@ -64,6 +70,10 @@ export default defineConfig({
           ],
           // Disable CI detection so the cache is always enabled during tests.
           env: { CI: "" },
+          benchmark: {
+            include: [`${PRECOOKED}/benchmark/**/*.bench.ts`],
+            exclude: [...configDefaults.exclude],
+          },
         },
       },
     ],

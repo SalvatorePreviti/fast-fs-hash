@@ -39,8 +39,12 @@ npm run test:ffh           # fast-fs-hash only
 npm run test:precooked     # the plugin only
 npm run test:watch
 
-npm run bench              # fast-fs-hash benchmarks
+npm run bench:ffh          # fast-fs-hash benchmarks
+npm run bench:precooked    # the plugin's benchmarks
 ```
+
+Benchmarks are always scoped to one package — they take minutes, the two sets are unrelated, and
+each writes its own `test/tmp/bench-<package>.json` that its README generator reads back.
 
 The plugin's browser, integration and benchmark suites have their own standalone configs under
 `test/vite-plugin-precooked/` and are invoked directly — see `npm run test:precooked:browser`.

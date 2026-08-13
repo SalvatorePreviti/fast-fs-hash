@@ -166,7 +166,7 @@ jobs:
       - run: npm run test:ffh -- --reporter=verbose
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
-      - run: npm run bench:ci
+      - run: npm run bench:ffh:ci
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
@@ -325,7 +325,7 @@ jobs:
 
       - name: Run benchmarks
         if: ${{ matrix.can-test }}
-        run: npm run bench:ci
+        run: npm run bench:ffh:ci
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
@@ -364,7 +364,7 @@ jobs:
 
       - name: Run benchmarks (Rosetta 2)
         if: ${{ matrix.can-test-rosetta }}
-        run: npm run bench:ci
+        run: npm run bench:ffh:ci
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
@@ -382,7 +382,7 @@ jobs:
             npm run build:native &&
             npm run build:ts fast-fs-hash &&
             FAST_FS_HASH_NO_NATIVE=fatal npm run test:ffh -- --reporter=verbose &&
-            FAST_FS_HASH_NO_NATIVE=fatal npm run bench:ci
+            FAST_FS_HASH_NO_NATIVE=fatal npm run bench:ffh:ci
           "
 
       #  - Print binary sizes (baseline + x64 variants)
@@ -452,7 +452,7 @@ jobs:
             ${{ env.NATIVE_INSTALL }}
             npm run build:native
             ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
-            ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ci' || 'echo "Cross-build only — skipping tests"' }}
+            ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci' || 'echo "Cross-build only — skipping tests"' }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

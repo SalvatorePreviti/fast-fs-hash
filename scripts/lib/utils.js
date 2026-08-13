@@ -51,6 +51,12 @@ export function getPackage(name) {
   return pkg;
 }
 
+/** Where `vitest bench` writes a package's JSON — per package, they are read back separately. */
+export function benchJsonPath(name) {
+  getPackage(name);
+  return path.resolve(ROOT_DIR, "test/tmp", `bench-${name}.json`);
+}
+
 //  - Logging
 
 /** Log an unchanged/up-to-date item. */

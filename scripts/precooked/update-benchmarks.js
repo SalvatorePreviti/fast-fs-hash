@@ -1,22 +1,23 @@
 /**
- * Runs benchmarks and updates results in README.md.
+ * Runs vite-plugin-precooked's benchmarks and updates the results in its README.
  *
  * Usage:
- *   node scripts/update-benchmarks.js          — run benchmarks + update README
- *   node scripts/update-benchmarks.js --skip   — update README from last run
+ *   node scripts/precooked/update-benchmarks.js          run benchmarks + update README
+ *   node scripts/precooked/update-benchmarks.js --skip   update README from the last run
  *
- * After updating README.md the script runs build-readme.js to propagate
- * the changes to the package README.
+ * Scoped to this package's vitest project: unscoped, `vitest bench` also runs
+ * fast-fs-hash's 23 benchmark files, under both projects.
  */
 
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { ROOT_DIR as rootDir } from "../lib/utils.js";
+import { benchJsonPath, ROOT_DIR as rootDir } from "../lib/utils.js";
 
-const BENCH_JSON = resolve(rootDir, "test", "tmp", "bench-output.json");
-const README = resolve(rootDir, "packages/vite-plugin-precooked/README.md");
+const PKG = "vite-plugin-precooked";
+const BENCH_JSON = benchJsonPath(PKG);
+const README = resolve(rootDir, `packages/${PKG}/README.md`);
 
 const BENCHMARKS_START = "<!-- BENCHMARKS:START -->";
 const BENCHMARKS_END = "<!-- BENCHMARKS:END -->";
@@ -52,9 +53,9 @@ function runBenchmarks() {
     console.log("Reusing previous benchmark output.");
   } else {
     console.log("Building package …");
-    execSync("npm run build", { cwd: rootDir, stdio: "inherit" });
+    execSync(`npm run build:ts ${PKG}`, { cwd: rootDir, stdio: "inherit" });
     console.log("Running benchmarks …");
-    execSync(`npx vitest bench --outputJson=${BENCH_JSON}`, { cwd: rootDir, stdio: "inherit" });
+    execSync(`npx vitest bench --project ${PKG} --outputJson=${BENCH_JSON}`, { cwd: rootDir, stdio: "inherit" });
   }
   return JSON.parse(readFileSync(BENCH_JSON, "utf8"));
 }
@@ -119,7 +120,5 @@ for (const file of benchData.files ?? []) {
   }
 }
 
+// The package README is the authored source now — nothing to propagate it to.
 updateReadme(sections.join("\n").trimEnd());
-
-// Propagate to package README.
-execSync("node scripts/build-readme.js", { cwd: rootDir, stdio: "inherit" });

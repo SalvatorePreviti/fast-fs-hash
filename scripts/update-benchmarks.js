@@ -17,7 +17,17 @@ import { execFileSync, execSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release } from "node:os";
 import { resolve } from "node:path";
-import { elapsed, logChanged, logError, logInfo, logOk, logTitle, ROOT_DIR, runScript } from "./lib/utils.js";
+import {
+  benchJsonPath,
+  elapsed,
+  logChanged,
+  logError,
+  logInfo,
+  logOk,
+  logTitle,
+  ROOT_DIR,
+  runScript,
+} from "./lib/utils.js";
 
 const _prettierBin = resolve(ROOT_DIR, "node_modules/.bin/prettier");
 
@@ -37,9 +47,9 @@ function formatMarkdown(content, filePath) {
 
 const t0 = performance.now();
 
-const BENCH_JSON = resolve(ROOT_DIR, "test", "tmp", "bench-output.json");
+const BENCH_JSON = benchJsonPath("fast-fs-hash");
 const README = resolve(ROOT_DIR, "packages/fast-fs-hash/README.md");
-const RAW_DATA_DIR = resolve(ROOT_DIR, "test", "bench", "raw-data");
+const RAW_DATA_DIR = resolve(ROOT_DIR, "test", "fast-fs-hash", "bench", "raw-data");
 const LIST_JSON_PATH = resolve(RAW_DATA_DIR, "list.json");
 
 const BENCH_ENV_START = "<!-- BENCH_ENV:START -->";
@@ -220,7 +230,10 @@ function runBenchmarks() {
   } else {
     const fileArgs = README_BENCH_FILES.map((f) => resolve(ROOT_DIR, f)).join(" ");
     logInfo(`Running ${README_BENCH_FILES.length} benchmark files…`);
-    execSync(`npx vitest bench --outputJson ${BENCH_JSON} ${fileArgs}`, { cwd: ROOT_DIR, stdio: "inherit" });
+    execSync(`npx vitest bench --project fast-fs-hash --outputJson ${BENCH_JSON} ${fileArgs}`, {
+      cwd: ROOT_DIR,
+      stdio: "inherit",
+    });
   }
   return JSON.parse(readFileSync(BENCH_JSON, "utf8"));
 }
