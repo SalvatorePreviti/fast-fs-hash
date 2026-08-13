@@ -174,6 +174,11 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   }
   const defaults: RolldownOptions = {
     input: mergedInputId,
+    // Generates source maps on a background thread in rust. Measured as a wash
+    // here (we never build a MagicString — the intrinsics banner is a plain
+    // concat with `map: null`), so this is headroom for heavier transforms, not
+    // a win today. Experimental: rolldown may change it in a minor.
+    experimental: { nativeMagicString: true },
     // Browser target resolves `browser`/`import` export conditions (and the
     // `browser` package.json field) instead of node's — so a package's browser
     // variant is bundled for client runtimes. The intrinsics runtime is already
@@ -185,6 +190,10 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     output: {
       format: "esm",
       sourcemap,
+      // One merged chunk is the invariant: this inlines internal `import()`
+      // instead of splitting into sibling chunks (each a fresh worker disk read
+      // + parse, defeating the point); external dynamic imports stay external.
+      codeSplitting: false,
       sourcemapExcludeSources: !sourceMaps.includeSourcesContent,
       externalLiveBindings: false,
       // Mirrors vite's dep-cache; `comments.annotation` left so `@__PURE__` survives.
@@ -199,11 +208,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       },
     },
   };
-  // One merged chunk is the invariant: `output.codeSplitting: false` inlines
-  // internal `import()` instead of splitting into sibling chunks (each a fresh
-  // worker disk read + parse, defeating the point); external dynamic imports stay
-  // external. Valid rolldown 1.2 output option the shipped typings still omit.
-  (defaults.output as { codeSplitting?: boolean }).codeSplitting = false;
   if (preservePaths) {
     defaults.transform = { define: { ...INTRINSICS_DEFINE } };
   }
