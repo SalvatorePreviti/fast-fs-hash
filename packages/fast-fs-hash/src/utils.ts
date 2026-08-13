@@ -227,91 +227,71 @@ export function normalizeFilePaths(rootPath: string, files: Iterable<string>, re
  * @returns The longest common parent directory, or `""` if none exists.
  */
 export function findCommonRootPath(files: Iterable<string>, baseRoot?: string, allowedRoot?: string): string {
-  // Parse allowedRoot segments for filtering.
-  let allowedSegs: string[] | null = null;
+  // `allowedRoot` without a trailing slash; `""` means the filesystem root, which
+  // every absolute path is under.
+  let allowed: string | null = null;
   let allowedLen = 0;
   if (allowedRoot) {
     const norm = windows ? allowedRoot.replaceAll("\\", "/") : allowedRoot;
-    allowedSegs = norm.split("/");
-    // Remove trailing empty segment (trailing slash).
-    if (allowedSegs.length > 1 && allowedSegs[allowedSegs.length - 1] === "") {
-      allowedSegs.pop();
+    allowedLen = norm.length;
+    while (allowedLen > 0 && norm.charCodeAt(allowedLen - 1) === 0x2f /* '/' */) {
+      allowedLen--;
     }
-    allowedLen = allowedSegs.length;
+    allowed = norm;
   }
 
-  let common: string[] | null = null;
+  // The common directory is `common.slice(0, len)`. `len === 0` is the root `/`;
+  // `len < 0` means the paths share nothing, which is distinct from it.
+  let common: string | null = null;
+  let len = -1;
 
   for (const file of files) {
     if (!file) {
       continue;
     }
-
-    const normalized = windows ? file.replaceAll("\\", "/") : file;
-    const segments = normalized.split("/");
-    segments.pop(); // remove filename — keep directory segments only
-
-    // Filter: skip files whose directory is not under allowedRoot.
-    if (allowedSegs !== null) {
-      if (segments.length < allowedLen) {
-        continue;
-      }
-      let ok = true;
-      for (let j = 0; j < allowedLen; j++) {
-        if (segments[j] !== allowedSegs[j]) {
-          ok = false;
-          break;
-        }
-      }
-      if (!ok) {
-        continue;
-      }
+    const norm = windows ? file.replaceAll("\\", "/") : file;
+    // Last segment is the filename, not a directory. A path with no separator at
+    // all contributes no directory, so nothing can be common.
+    const dirEnd = norm.lastIndexOf("/");
+    if (dirEnd < 0) {
+      return "";
     }
-
+    if (allowed !== null && !_isUnderRoot(norm, dirEnd, allowed, allowedLen)) {
+      continue;
+    }
     if (common === null) {
-      common = segments;
-    } else {
-      const minLen = Math.min(common.length, segments.length);
-      let i = 0;
-      while (i < minLen && common[i] === segments[i]) {
-        i++;
-      }
-      common.length = i;
+      common = norm;
+      len = dirEnd;
+      continue;
     }
-
-    if (common.length === 0) {
+    len = _commonDirLen(common, len, norm, dirEnd);
+    if (len < 0) {
       return "";
     }
   }
 
-  // Intersect with baseRoot: the result is the common ancestor of
-  // all file directories AND baseRoot.
-  if (baseRoot && common !== null && common.length > 0) {
-    const norm = windows ? baseRoot.replaceAll("\\", "/") : baseRoot;
-    const baseSegs = norm.split("/");
-    // Remove trailing empty segment.
-    if (baseSegs.length > 1 && baseSegs[baseSegs.length - 1] === "") {
-      baseSegs.pop();
-    }
-    const minLen = Math.min(common.length, baseSegs.length);
-    let i = 0;
-    while (i < minLen && common[i] === baseSegs[i]) {
-      i++;
-    }
-    common.length = i;
-  }
-
-  if (common === null || common.length === 0) {
+  if (common === null || len < 0) {
     return "";
   }
 
-  // Rejoin segments.
-  // On POSIX, root "/" splits to ["", ""] → after pop → [""] → join → "".
-  // Return "/" for the filesystem root.
-  const result = common.join("/");
-  if (!result) {
+  // Intersect with baseRoot: the result is the common ancestor of every file
+  // directory AND baseRoot, so it can never be deeper than baseRoot.
+  if (baseRoot && len > 0) {
+    const norm = windows ? baseRoot.replaceAll("\\", "/") : baseRoot;
+    let baseLen = norm.length;
+    if (baseLen > 1 && norm.charCodeAt(baseLen - 1) === 0x2f /* '/' */) {
+      baseLen--;
+    }
+    len = _commonDirLen(common, len, norm, baseLen);
+    if (len < 0) {
+      return "";
+    }
+  }
+
+  if (len === 0) {
     return "/";
   }
+  const result = common.slice(0, len);
 
   // On Windows, a bare drive like "C:" needs a trailing slash to form a
   // valid directory path.  path.resolve handles this anyway, but returning
@@ -321,6 +301,39 @@ export function findCommonRootPath(files: Iterable<string>, baseRoot?: string, a
   }
 
   return result;
+}
+
+/**
+ * Longest common prefix of two directory paths, in characters, aligned to a
+ * segment boundary so `/a/b` and `/a/bb` share `/a` rather than `/a/b`.
+ * `0` is the root; `-1` is "nothing in common" (relative paths, or different
+ * Windows drives).
+ */
+function _commonDirLen(a: string, aLen: number, b: string, bLen: number): number {
+  const max = aLen < bLen ? aLen : bLen;
+  let i = 0;
+  while (i < max && a.charCodeAt(i) === b.charCodeAt(i)) {
+    i++;
+  }
+  // Already at a boundary in both (one path is a parent of the other).
+  if ((i === aLen || a.charCodeAt(i) === 0x2f) /* '/' */ && (i === bLen || b.charCodeAt(i) === 0x2f) /* '/' */) {
+    return i;
+  }
+  // Divergence mid-segment: fall back to the separator before it.
+  return a.lastIndexOf("/", i - 1);
+}
+
+/** Whether `dir` (the first `dirLen` chars of `path`) is `allowed` or below it. */
+function _isUnderRoot(path: string, dirLen: number, allowed: string, allowedLen: number): boolean {
+  if (allowedLen > dirLen) {
+    return false;
+  }
+  for (let i = 0; i < allowedLen; i++) {
+    if (path.charCodeAt(i) !== allowed.charCodeAt(i)) {
+      return false;
+    }
+  }
+  return dirLen === allowedLen || path.charCodeAt(allowedLen) === 0x2f /* '/' */;
 }
 
 /**
