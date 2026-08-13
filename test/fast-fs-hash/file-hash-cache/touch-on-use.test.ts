@@ -11,8 +11,9 @@ import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const ROOT = join(__dirname, "..", "tmp", "touch-on-use");
+const ROOT = tmpRoot(join(__dirname, ".."), "touch-on-use");
 
 let seq = 0;
 function freshDir(): string {

@@ -18,8 +18,9 @@ import {
   STATE_HEADER_SIZE,
 } from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
 import { binding } from "../../../packages/fast-fs-hash/src/init-native";
+import { tmpRoot } from "../_tmp-root";
 
-const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-abi-guard");
+const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-abi-guard");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

@@ -27,12 +27,13 @@
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 import type { BackendInstance } from "./_helpers_new";
 import { ALL_BACKENDS, hex, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
 
 setupFixtures("error-recovery");
 
-const READ_ERROR_ROOT = path.resolve(import.meta.dirname, "..", "tmp", "_new-impl-error-recovery");
+const READ_ERROR_ROOT = tmpRoot(path.resolve(import.meta.dirname, ".."), "_new-impl-error-recovery");
 
 // Not managed by setupFixtures — clean up so it doesn't accumulate under test/tmp.
 afterAll(() => {

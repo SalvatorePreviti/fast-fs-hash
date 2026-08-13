@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import * as fsh from "fast-fs-hash";
 import { afterAll, beforeAll } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
 export type BackendInstance = typeof fsh;
 export type BackendEntry = [string, BackendInstance];
@@ -16,7 +17,7 @@ let _fixturesDir = "";
 export const fixturesDir = (): string => _fixturesDir;
 
 export function setupFixtures(suffix: string): void {
-  const dir = path.resolve(import.meta.dirname, "..", "tmp", `xxhash128-${suffix}`);
+  const dir = tmpRoot(path.resolve(import.meta.dirname, ".."), `xxhash128-${suffix}`);
   _fixturesDir = dir;
 
   beforeAll(() => {

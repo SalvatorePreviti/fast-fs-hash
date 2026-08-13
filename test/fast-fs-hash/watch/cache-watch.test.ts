@@ -3,8 +3,9 @@ import { join } from "node:path";
 import type { Watcher } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "cache-watch");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "cache-watch");
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100 } as const;
 
 let seq = 0;

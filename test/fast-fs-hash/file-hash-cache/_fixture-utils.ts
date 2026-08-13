@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
 export interface CacheTestDirs {
   TEST_DIR: string;
@@ -21,7 +22,7 @@ export interface CacheTestDirs {
  * Callers add their own `beforeAll` to write fixture file contents.
  */
 export function setupCacheTestDir(label: string): CacheTestDirs {
-  const TEST_DIR = path.resolve(import.meta.dirname, "tmp", label);
+  const TEST_DIR = tmpRoot(import.meta.dirname, label);
   const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
   const CACHE_DIR = path.join(TEST_DIR, "cache");
 

@@ -13,6 +13,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { digestFilesParallel, FileHashCache, XxHash128Stream } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "./_tmp-root";
 
 //  - Known values (same as xxhash128.test.ts)
 
@@ -21,7 +22,7 @@ const H_HELLO_WORLD_LF = "eefac9d87100cd1336b2e733a5484425";
 
 //  - Fixtures
 
-const FIXTURES_DIR = path.resolve(import.meta.dirname, "tmp/fixtures-worker-threads");
+const FIXTURES_DIR = tmpRoot(import.meta.dirname, "fixtures-worker-threads");
 const fileA = () => path.join(FIXTURES_DIR, "a.txt");
 
 const WORKER_SCRIPT = path.resolve(import.meta.dirname, "_worker-thread-helper.mjs");

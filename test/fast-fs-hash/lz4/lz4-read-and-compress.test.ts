@@ -2,8 +2,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lz4DecompressAndWrite, lz4DecompressBlock, lz4ReadAndCompress } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "lz4-read-and-compress");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "lz4-read-and-compress");
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });

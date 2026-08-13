@@ -9,9 +9,10 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 import { cleanupChildren, killChild, lockInChild } from "./_child-lock-utils";
 
-const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-lock-abort");
+const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-lock-abort");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

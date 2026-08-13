@@ -9,8 +9,9 @@ import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, wr
 import { join } from "node:path";
 import { escapeGlob, removeFiles, removeFilesSync } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const ROOT = join(__dirname, "..", "tmp", "remove-files");
+const ROOT = tmpRoot(join(__dirname, ".."), "remove-files");
 
 let seq = 0;
 function freshDir(): string {

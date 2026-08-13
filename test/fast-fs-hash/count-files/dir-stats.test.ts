@@ -8,8 +8,9 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dirStats, dirStatsSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "dir-stats");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "dir-stats");
 
 // Known sizes — root: a.ts=10, b.ts=20, c.js=5, sub/(dir) ; sub: d.ts=100, e.js=3
 function file(name: string, size: number): void {
@@ -96,7 +97,7 @@ describe("dirStats", () => {
   describe("entry classification (bulk-scan parity)", () => {
     // Its own tree, not a child of TMP_DIR — nesting it there would silently
     // change the entry counts every test above asserts.
-    const D = join(__dirname, "..", "tmp", "dir-stats-classify");
+    const D = tmpRoot(join(__dirname, ".."), "dir-stats-classify");
 
     beforeAll(() => {
       rmSync(D, { recursive: true, force: true });

@@ -4,8 +4,9 @@ import { join } from "node:path";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { WatchError, Watcher, watch } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "watch");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch");
 
 // Poll fast in tests so scans + debounce settle well within the timeout.
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100 } as const;

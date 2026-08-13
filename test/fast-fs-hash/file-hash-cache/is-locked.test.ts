@@ -12,9 +12,10 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 import { childAlive, cleanupChildren, killChild, lockInChild, releaseChild } from "./_child-lock-utils";
 
-const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-is-locked");
+const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-is-locked");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

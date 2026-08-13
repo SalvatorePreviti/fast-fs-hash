@@ -12,8 +12,9 @@ import { fork } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-trim-race");
+const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-trim-race");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CHILD_SCRIPT = path.resolve(import.meta.dirname, "../_child-process-helper.mjs");
 

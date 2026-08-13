@@ -19,10 +19,11 @@ import {
   MAGIC_ID,
   MAGIC_ID_MASK,
 } from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
+import { tmpRoot } from "../_tmp-root";
 
 //  - Fixture setup
 
-const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-binary-format");
+const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-binary-format");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

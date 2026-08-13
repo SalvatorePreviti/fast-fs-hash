@@ -9,8 +9,9 @@ import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import { countFiles, countFilesSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "count-files");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "count-files");
 
 // Fixture — direct entries of root (8): a.ts b.ts c.tsx d.js e.txt .hidden.ts sub .git
 //   root/sub/       f.ts g.js  (+ deep/)

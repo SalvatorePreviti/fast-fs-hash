@@ -3,8 +3,9 @@ import { join, resolve } from "node:path";
 import type { WatchBatch } from "fast-fs-hash";
 import { getWatchEventsSince, writeWatchSnapshot } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "watch-snap");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-snap");
 let seq = 0;
 
 beforeEach(() => {

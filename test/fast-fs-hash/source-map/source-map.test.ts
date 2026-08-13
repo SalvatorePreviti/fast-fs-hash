@@ -14,8 +14,9 @@ import { encode } from "@jridgewell/sourcemap-codec";
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 import { SourceMap } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const ROOT = join(__dirname, "..", "tmp", "source-map");
+const ROOT = tmpRoot(join(__dirname, ".."), "source-map");
 
 let seq = 0;
 /** Write `doc` as a `.map` file and return its path. */

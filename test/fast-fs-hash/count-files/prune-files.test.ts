@@ -10,8 +10,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, uti
 import { join } from "node:path";
 import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const ROOT = join(__dirname, "..", "tmp", "prune-files");
+const ROOT = tmpRoot(join(__dirname, ".."), "prune-files");
 
 let seq = 0;
 /** Fresh empty directory for one test. */

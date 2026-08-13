@@ -2,8 +2,9 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { filesEqual } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = join(__dirname, "..", "tmp", "files-equal");
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "files-equal");
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });

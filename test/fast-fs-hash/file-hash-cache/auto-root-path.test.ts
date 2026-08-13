@@ -11,10 +11,11 @@ import path from "node:path";
 import type { FileHashCacheSession } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
 
 //  - Fixture setup
 
-const TEST_DIR = path.resolve(import.meta.dirname, "tmp/fhc-auto-root");
+const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-auto-root");
 const FIX_A = path.join(TEST_DIR, "project-a");
 const FIX_B = path.join(TEST_DIR, "project-b");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
