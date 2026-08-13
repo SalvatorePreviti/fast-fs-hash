@@ -188,7 +188,11 @@ export function definePrecookedBundles(
   // Single native root walk seeds both projectRoot and marker discovery.
   // Explicit projectRoot wins so cacheDir root and fingerprint base can't
   // diverge; cwd is wrong for monorepos / IDE-launched runs.
-  const explicitRoot = options.projectRoot !== undefined ? resolvePath(options.projectRoot) : undefined;
+  // Canonicalized for the same reason as `cacheDir` below, and so the two agree:
+  // the native walker's roots are already realpath'd, so a raw user-supplied root
+  // would be the one value in a different path space, silently widening the cache
+  // root to `/` (which costs the manifest its relocatability).
+  const explicitRoot = options.projectRoot !== undefined ? realpathAllowingMissing(options.projectRoot) : undefined;
   const rootWalkStart = explicitRoot ?? process.cwd();
   const rootInfo = findProjectRootSync(rootWalkStart);
   const projectRoot =
