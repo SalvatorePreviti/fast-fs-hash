@@ -14,32 +14,77 @@ export interface PrecookedPluginContext {
   environment?: { config?: { consumer?: "client" | "server" | undefined } | undefined } | undefined;
 }
 
+/** Id pre-filter, evaluated in rust so non-matching ids never reach JS. */
+export interface VitePluginPrecookedIdFilter {
+  /** Ids matching this pattern reach the handler. */
+  id?: RegExp | undefined;
+}
+
+/**
+ * A rollup-style hook: an optional rust-evaluated `filter` plus the JS handler
+ * that runs only for the ids it lets through.
+ */
+export interface VitePluginPrecookedHook<THandler> {
+  /** Narrows candidate ids before the handler is called. */
+  filter?: VitePluginPrecookedIdFilter | undefined;
+  /** Runs for ids the filter admitted. */
+  handler: THandler;
+}
+
+/** What `load` returns for a proxy module: source, and never a map (it is generated). */
+export interface VitePluginPrecookedLoadResult {
+  /** The proxy module's source. */
+  code: string;
+  /** Always absent — the proxy is generated, not transformed. */
+  map?: string | null | undefined;
+}
+
+/** The slice of vite's dev server the plugin touches, to invalidate stale proxies. */
+export interface VitePluginPrecookedServer {
+  /** Where a rebuilt bundle's stale proxy modules get dropped. */
+  moduleGraph: VitePluginPrecookedModuleGraph;
+}
+
+/** A vite module-graph node, reduced to the field we key on. */
+export interface VitePluginPrecookedModuleNode {
+  /** The module's id, as vite stores it. */
+  id: string;
+}
+
+/** The two `ModuleGraph` methods a rebuild needs. */
+export interface VitePluginPrecookedModuleGraph {
+  /** Look up a served proxy module by its id. */
+  getModuleById(id: string): VitePluginPrecookedModuleNode | null | undefined;
+  /** Drop it, so the next request re-runs `load`. */
+  invalidateModule(mod: VitePluginPrecookedModuleNode): void;
+}
+
 /**
  * Structural shape returned by `precooked()`, declared without a `vite`
- * dependency so consumers needn't install vite to import this package.
+ * dependency so consumers needn't install vite to import this package. Each
+ * member mirrors the vite hook of the same name.
  */
 export interface VitePluginPrecooked {
+  /** Plugin name, as vite reports it in errors and timings. */
   name: string;
+  /** `"pre"`: the precooked specifiers must resolve before vite's own resolver sees them. */
   enforce?: "pre" | "post" | undefined;
+  /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
     userConfig: { test?: { browser?: { enabled?: boolean } } },
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
   ) => Record<string, unknown> | undefined;
+  /** Builds the bundles opted into `prebuild`; the rest stay lazy. */
   configResolved?: () => void | Promise<void>;
-  resolveId?: {
-    filter?: { id?: RegExp | undefined } | undefined;
-    handler: (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>;
-  };
-  load?: {
-    filter?: { id?: RegExp | undefined } | undefined;
-    handler: (id: string) => string | { code: string; map?: string | null | undefined } | null | undefined;
-  };
-  configureServer?: (server: {
-    moduleGraph: {
-      getModuleById(id: string): { id: string } | null | undefined;
-      invalidateModule(mod: { id: string }): void;
-    };
-  }) => void;
+  /** Maps a precooked specifier to its virtual proxy id. */
+  resolveId?: VitePluginPrecookedHook<
+    (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>
+  >;
+  /** Emits the proxy module that re-exports from the on-disk artifact. */
+  load?: VitePluginPrecookedHook<(id: string) => string | VitePluginPrecookedLoadResult | null | undefined>;
+  /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
+  configureServer?: (server: VitePluginPrecookedServer) => void;
+  /** Drops those subscriptions. */
   closeBundle?: () => void;
 }
 

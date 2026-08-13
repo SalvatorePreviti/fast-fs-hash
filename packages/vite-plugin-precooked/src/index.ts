@@ -14,6 +14,7 @@ export type {
   PrecookedPruneOptions,
   PrecookedTarget,
   RolldownConfigure,
+  SourceMapsObject,
   SourceMapsOption,
   SubpathsOption,
   TransitivePackagesDecision,
@@ -26,4 +27,10 @@ export { precooked } from "./precooked-plugin.ts";
 export type {
   PrecookedOptions,
   VitePluginPrecooked,
+  VitePluginPrecookedHook,
+  VitePluginPrecookedIdFilter,
+  VitePluginPrecookedLoadResult,
+  VitePluginPrecookedModuleGraph,
+  VitePluginPrecookedModuleNode,
+  VitePluginPrecookedServer,
 } from "./precooked-plugin-types.ts";

@@ -45,9 +45,13 @@ const EMIT_ORDER = [
   // Result shape + handle.
   "BuiltBundle",
   "PrecookedBundlesHandle",
+  // Retention.
+  "PrecookedPruneOption",
+  "PrecookedPruneOptions",
   // Reusable option types.
   "PrecookedTarget",
   "SourceMapsOption",
+  "SourceMapsObject",
   "SubpathsOption",
   "TransitivePackagesOption",
   "TransitivePackagesDecision",

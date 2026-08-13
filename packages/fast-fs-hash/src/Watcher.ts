@@ -26,6 +26,7 @@ import type {
  *  {@link WatchErrorCode} `code`. (A change listener that throws is forwarded as
  *  its original error, not wrapped in `WatchError`.) */
 export class WatchError extends Error {
+  /** See {@link WatchErrorCode}; unknown codes should be treated as `EBACKEND`. */
   public readonly code: WatchErrorCode | (string & {});
   public constructor(message: string, code: WatchErrorCode | string = "EBACKEND") {
     super(message);
@@ -415,7 +416,9 @@ export class Watcher {
 
   // --- Listeners ---
 
+  /** Subscribe to change batches. Returns an unsubscribe function. */
   public on(event: "change", cb: WatchChangeListener): () => void;
+  /** Subscribe to backend failures and listener throws. Returns an unsubscribe function. */
   public on(event: "error", cb: WatchErrorListener): () => void;
   public on(event: "change" | "error", cb: WatchChangeListener | WatchErrorListener): () => void {
     if (event === "error") {
@@ -426,7 +429,9 @@ export class Watcher {
     return () => this.#changeListeners.delete(cb as WatchChangeListener);
   }
 
+  /** Unsubscribe a change listener. */
   public off(event: "change", cb: WatchChangeListener): void;
+  /** Unsubscribe an error listener. */
   public off(event: "error", cb: WatchErrorListener): void;
   public off(event: "change" | "error", cb: WatchChangeListener | WatchErrorListener): void {
     if (event === "error") {

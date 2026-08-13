@@ -531,6 +531,7 @@ export class SourceMap {
     }
   }
 
+  /** Disposable protocol — delegates to {@link SourceMap.dispose}. */
   public [Symbol.dispose](): void {
     this.dispose();
   }

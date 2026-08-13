@@ -31,6 +31,7 @@ function formatContext(context: Record<string, unknown> | undefined): string {
  * any object matching {@link PrecookedLogger}.
  */
 export class PrecookedDefaultLogger implements PrecookedLogger {
+  /** Bracketed tag on every line; override in a subclass to retag the output. */
   protected prefix: string = "precooked";
 
   public debug(message: string, context?: Record<string, unknown>): void {

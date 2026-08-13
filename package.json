@@ -34,7 +34,7 @@
     "smoke-test:ffh:install": "cd test/fast-fs-hash/smoke-test && npm install fast-fs-hash@latest",
     "smoke-test:precooked": "node scripts/precooked/smoke-test.js",
     "update-xxhash": "bash scripts/update-xxhash.sh",
-    "docs": "npx typedoc",
+    "docs": "npx typedoc --treatWarningsAsErrors",
     "check-cross-deps": "node scripts/check-cross-deps.js"
   },
   "devDependencies": {

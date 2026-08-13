@@ -5,6 +5,15 @@
  */
 
 /** Result of {@link pruneFiles} / {@link pruneFilesSync}. */
+/** Result of {@link lz4ReadAndCompress}. */
+export interface Lz4ReadAndCompressResult {
+  /** The LZ4-compressed bytes. */
+  data: Buffer;
+  /** Original byte length — {@link lz4DecompressBlock} needs it to size its output. */
+  uncompressedSize: number;
+}
+
+/** What a {@link pruneFiles} / {@link removeFiles} pass examined and deleted. */
 export interface PruneResult {
   /** Candidate files examined (`0` when the size guard skipped the scan entirely). */
   scanned: number;
@@ -269,9 +278,13 @@ export interface NearestProjectFiles {
  * Stateless xxHash128 digest functions — available as static methods on XxHash128Stream.
  */
 export interface IXxHash128Functions {
+  /** Digest a whole buffer. */
   digestBuffer(input: Uint8Array): Buffer;
+  /** Digest a byte range of a buffer. */
   digestBufferRange(input: Uint8Array, offset: number, length?: number): Buffer;
+  /** {@link digestBuffer} writing into `out` instead of allocating. */
   digestBufferTo<TOut extends Uint8Array = Buffer>(input: Uint8Array, out: TOut, outOffset?: number): TOut;
+  /** {@link digestBufferRange} writing into `out` instead of allocating. */
   digestBufferRangeTo<TOut extends Uint8Array = Buffer>(
     input: Uint8Array,
     offset: number,
@@ -279,23 +292,31 @@ export interface IXxHash128Functions {
     out: TOut,
     outOffset?: number
   ): TOut;
+  /** Digest a string's UTF-8 bytes. */
   digestString(input: string): Buffer;
+  /** {@link digestString} writing into `out` instead of allocating. */
   digestStringTo<TOut extends Uint8Array = Buffer>(input: string, out: TOut, outOffset?: number): TOut;
+  /** Digest a file's contents on a pool thread. */
   digestFile(path: string, throwOnError?: boolean): Promise<Buffer>;
+  /** {@link digestFile} writing into `out` instead of allocating. */
   digestFileTo<TOut extends Uint8Array = Buffer>(
     path: string,
     out: TOut,
     outOffset?: number,
     throwOnError?: boolean
   ): Promise<TOut>;
+  /** One digest over several files, hashed in order on a single thread. */
   digestFilesSequential(paths: readonly string[], throwOnError?: boolean): Promise<Buffer>;
+  /** {@link digestFilesSequential} writing into `out` instead of allocating. */
   digestFilesSequentialTo<TOut extends Uint8Array>(
     paths: readonly string[],
     out: TOut,
     outOffset?: number,
     throwOnError?: boolean
   ): Promise<TOut>;
+  /** One digest over several files, hashed concurrently across pool threads. */
   digestFilesParallel(paths: readonly string[], concurrency?: number, throwOnError?: boolean): Promise<Buffer>;
+  /** {@link digestFilesParallel} writing into `out` instead of allocating. */
   digestFilesParallelTo<TOut extends Uint8Array>(
     paths: readonly string[],
     out: TOut,

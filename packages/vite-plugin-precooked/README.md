@@ -52,17 +52,18 @@ Results from Node.js v22.22.2.
 
 - **[rolldown](https://github.com/rolldown/rolldown)** — the native
   bundler that produces the merged ESM chunk per precooked bundle.
-  Required peer dep (`>=1.0.0`).
-- **[fast-fs-hash](https://github.com/SalvatorePreviti/fast-fs-hash)**
-  — native xxhash3-128 + LZ4 + content-addressed file cache (`.fsh`).
-  Powers the fingerprint that decides whether to skip the rolldown
-  rebuild on cold start, the cross process locking, plus the project-root walker that anchors
-  `cacheDir` / `projectRoot` defaults.
-- **[@parcel/watcher](https://github.com/parcel-bundler/watcher)** —
-  native cross-platform file watcher backing watch-mode rebuilds.
-- **[@jridgewell/trace-mapping](https://github.com/jridgewell/trace-mapping)**
-  — lazy source-map consumer used by the worker setup file to remap
-  precooked stack frames back to original coordinates on error, to speed up source map loading.
+  Required peer dep (`>=1.2.4`).
+- **[fast-fs-hash](https://github.com/SalvatorePreviti/fast-fs-hash)** —
+  the only runtime dependency, and it carries four jobs here: the
+  xxHash3-128 + LZ4 content-addressed cache (`.fsh`) whose fingerprint
+  decides whether a cold start can skip the rebuild, its cross-process
+  lock, the native file watcher behind watch-mode rebuilds, and the
+  native source-map reader the worker setup file uses to remap precooked
+  stack frames back to original coordinates. Its project-root walker also
+  anchors the `cacheDir` / `projectRoot` defaults.
+
+Nothing else is installed at runtime — `vite` and `vitest` are optional
+peers, used only if you already have them.
 
 ---
 
@@ -72,10 +73,10 @@ Results from Node.js v22.22.2.
 npm install --save-dev vite-plugin-precooked rolldown
 ```
 
-`rolldown` is a required peer dep (`>=1.0.0`). `vite` and `vitest` are
+`rolldown` is a required peer dep (`>=1.2.4`). `vite` and `vitest` are
 optional peer deps — bring whichever versions you already use.
 
-**Supported:** Vite ≥ 5.4.19 · Vitest ≥ 2.1.9 · Node ≥ 22 · Rolldown ≥ 1.0.0.
+**Supported:** Vite ≥ 5.4.19 · Vitest ≥ 2.1.9 · Node ≥ 22 · Rolldown ≥ 1.2.4.
 
 ---
 
@@ -109,14 +110,16 @@ otherwise have loaded — including nested versions in a monorepo.
 
 ---
 
-## Workspaces (shared bundles)
+## Multiple projects (shared bundles)
 
-Multiple vitest projects sharing the same heavy deps? Build each
-bundle once and share it:
+Several vitest projects sharing the same heavy deps? Declare the bundles
+once with `definePrecookedBundles` and pass the resulting **handle** to
+every plugin instance:
 
 ```ts
-// vitest.workspace.ts
+// vitest.config.ts
 import { createRequire } from "node:module";
+import { defineConfig } from "vitest/config";
 import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 
 const require = createRequire(import.meta.url);
@@ -131,14 +134,35 @@ const handle = definePrecookedBundles([
   },
 ]);
 
-export default [
-  { plugins: [precooked({ handle })], test: { name: "unit" } },
-  { plugins: [precooked({ handle })], test: { name: "integration" } },
-];
+export default defineConfig({
+  test: {
+    projects: [
+      { plugins: [precooked({ handle })], test: { name: "unit" } },
+      { plugins: [precooked({ handle })], test: { name: "integration" } },
+    ],
+  },
+});
 ```
 
-Each bundle builds **at most once** across all projects sharing the
+Each bundle builds **at most once** across every project sharing the
 handle — they share the in-memory result and the on-disk cache.
+
+On vitest < 3.2 the same array goes in a `vitest.workspace.ts` instead;
+`test.projects` replaced it, and vitest 4 dropped workspace files.
+
+### Handle or shorthand, not both
+
+`precooked()` takes **either** a handle **or** the array shorthand with
+the same options `definePrecookedBundles` accepts:
+
+```ts
+precooked({ handle });                                  // already configured
+precooked({ bundles: [...], cacheDir, prune, logger }); // built internally
+```
+
+The plugin has no configuration of its own, so there is nowhere for a
+setting to be silently ignored — passing handle options next to a
+`handle` is a type error, not a no-op.
 
 ---
 
@@ -214,35 +238,36 @@ export type PrecookedOptions =
 ```ts
 /**
  * Structural shape returned by `precooked()`, declared without a `vite`
- * dependency so consumers needn't install vite to import this package.
+ * dependency so consumers needn't install vite to import this package. Each
+ * member mirrors the vite hook of the same name.
  */
 export interface VitePluginPrecooked {
+  /** Plugin name, as vite reports it in errors and timings. */
   name: string;
+  /** `"pre"`: the precooked specifiers must resolve before vite's own resolver sees them. */
   enforce?: "pre" | "post";
+  /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
     userConfig: { test?: { browser?: { enabled?: boolean } } },
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
   ) => Record<string, unknown>;
+  /** Builds the bundles opted into `prebuild`; the rest stay lazy. */
   configResolved?: () => void | Promise<void>;
-  resolveId?: {
-    filter?: { id?: RegExp | undefined };
-    handler: (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>;
-  };
-  load?: {
-    filter?: { id?: RegExp | undefined };
-    handler: (id: string) => string | { code: string; map?: string | null | undefined } | null;
-  };
-  configureServer?: (server: {
-    moduleGraph: {
-      getModuleById(id: string): { id: string } | null;
-      invalidateModule(mod: { id: string }): void;
-    };
-  }) => void;
+  /** Maps a precooked specifier to its virtual proxy id. */
+  resolveId?: VitePluginPrecookedHook<
+    (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>
+  >;
+  /** Emits the proxy module that re-exports from the on-disk artifact. */
+  load?: VitePluginPrecookedHook<(id: string) => string | VitePluginPrecookedLoadResult | null | undefined>;
+  /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
+  configureServer?: (server: VitePluginPrecookedServer) => void;
+  /** Drops those subscriptions. */
   closeBundle?: () => void;
 }
 ```
 
 ```ts
+/** One precooked bundle: what goes in it, and how it is built and cached. */
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
   name: string;
@@ -294,6 +319,7 @@ export interface PrecookedBundleConfig {
 ```
 
 ```ts
+/** Handle-level settings: defaults for every bundle, plus where and how the cache lives. */
 export interface DefinePrecookedBundlesOptions {
   /** Handle-level rolldown configurer; per-bundle composes after. */
   rolldown?: RolldownConfigure;
@@ -359,6 +385,7 @@ export interface DefinePrecookedBundlesOptions {
 ```ts
 /** Result of building one precooked bundle. */
 export interface BuiltBundle {
+  /** The bundle's declared name. */
   name: string;
   /** Absolute path to the merged bundle file on disk. */
   file: string;
@@ -448,6 +475,56 @@ export interface PrecookedBundlesHandle {
 
 ```ts
 /**
+ * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
+ * for CI, or when something else owns the directory's lifetime.
+ *
+ * Two sweeps run after a rebuild, in the background, and neither ever deletes the
+ * artifacts of the build that just ran. Every field is optional; omitted fields
+ * keep the default.
+ */
+export type PrecookedPruneOption = false | PrecookedPruneOptions;
+```
+
+```ts
+/** The retention budgets. Every field is optional; an omitted one keeps its default. */
+export interface PrecookedPruneOptions {
+  /**
+   * Fingerprints kept per bundle name. A package whose config never changes has
+   * exactly one, so this is headroom for the variants that legitimately coexist —
+   * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
+   * Default `8`.
+   */
+  keepPerBundle?: number;
+  /**
+   * Reclaim age for the directory-wide sweep — the only thing that can ever see a
+   * renamed or deleted bundle's leftovers, since no per-name pattern matches them.
+   *
+   * This is time since last **use**, not since last build: the cache stamps an
+   * entry whenever it is served from. Default `14` days. Being wrong costs one
+   * rebuild.
+   */
+  maxAgeMs?: number;
+  /**
+   * Nothing used this recently is evicted by the size/count ceilings below,
+   * whatever they say. A sibling project or a parallel test run may still be
+   * importing an artifact this process considers idle. Default `24` hours.
+   */
+  minAgeMs?: number;
+  /** Directory-wide byte ceiling. Default `1` GiB. */
+  maxTotalBytes?: number;
+  /** Directory-wide fingerprint ceiling (three files each). Default `600`. */
+  maxEntries?: number;
+  /**
+   * Minimum gap between directory-wide sweeps, remembered on disk so it survives
+   * process restarts — twenty `vitest run`s in an afternoon sweep once, not twenty
+   * times. Default `20` minutes.
+   */
+  intervalMs?: number;
+}
+```
+
+```ts
+/**
  * Runtime a bundle is built for. Targets resolve different export conditions, so
  * the module set itself differs — each gets its own artifact and its own state,
  * and one handle can serve a browser project and a node project at once.
@@ -480,16 +557,19 @@ export type PrecookedTarget = "node" | "browser";
  *   stack-trace remap only needs file/line/column/name. Enable when you
  *   want error overlays or external tools to show source snippets.
  */
-export type SourceMapsOption =
-  | boolean
-  | "none"
-  | "internal"
-  | "all-external"
-  | {
-      mode?: "none" | "internal" | "all-external";
-      includeSourceMappingURL?: boolean;
-      includeSourcesContent?: boolean;
-    };
+export type SourceMapsOption = boolean | "none" | "internal" | "all-external" | SourceMapsObject;
+```
+
+```ts
+/** The object form of {@link SourceMapsOption}, for setting the disk knobs explicitly. */
+export interface SourceMapsObject {
+  /** What the stack-trace remap covers. Default `"internal"`. */
+  mode?: "none" | "internal" | "all-external";
+  /** Emit the `//# sourceMappingURL=` comment in the artifact. Default `false`. */
+  includeSourceMappingURL?: boolean;
+  /** Embed the original source text in the `.map`. Default `false`. */
+  includeSourcesContent?: boolean;
+}
 ```
 
 ```ts
@@ -519,6 +599,7 @@ export type TransitivePackagesOption = "bundle" | "external" | TransitivePackage
 ```
 
 ```ts
+/** What to do with one transitive npm dep: inline it, or leave it a runtime require. */
 export type TransitivePackagesDecision = "bundle" | "external";
 ```
 
@@ -563,9 +644,13 @@ export type PrecookedBundleListener = (built: BuiltBundle) => void;
  * cache hit/miss, watch fire, watcher start/stop, error.
  */
 export interface PrecookedLogger {
+  /** Per-build detail: build start, cache decisions, watcher lifecycle. */
   debug?: ((message: string, context?: Record<string, unknown>) => void);
+  /** Build completed, with duration and cache-hit status. */
   info?: ((message: string, context?: Record<string, unknown>) => void);
+  /** Degraded but non-fatal — e.g. inputs outside `rootPath` make a bundle uncacheable. */
   warn?: ((message: string, context?: Record<string, unknown>) => void);
+  /** A build, watcher or user callback threw. */
   error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void);
 }
 ```
@@ -573,7 +658,9 @@ export interface PrecookedLogger {
 ```ts
 /** Context for {@link DefinePrecookedBundlesOptions.onBundleBuilt}. */
 export interface PrecookedBuildContext {
+  /** The bundle that was built. */
   name: string;
+  /** Wall-clock time for this build, cache hit included. */
   durationMs: number;
   /** `true` for cache-hit reconstructions. */
   fromCache: boolean;
@@ -585,8 +672,11 @@ export interface PrecookedBuildContext {
 ```ts
 /** Context for {@link DefinePrecookedBundlesOptions.onBundleError}. */
 export interface PrecookedErrorContext {
+  /** The bundle that failed. */
   name: string;
+  /** Wall-clock time spent before the failure. */
   durationMs: number;
+  /** `true` when triggered by a watch event (vs. initial resolve / invalidate). */
   fromWatch: boolean;
 }
 ```
@@ -681,6 +771,30 @@ Both flags default to `false` because:
 Set either flag to `true` when you want external tools to discover and
 display the map automatically.
 
+### Node and browser targets
+
+A bundle is built per **target** (`PrecookedTarget`: `"node" | "browser"`),
+because the two resolve different export conditions — `browser`/`import`
+plus the `browser` package.json field, against `import`/`node` — so the
+module set itself differs. Each target gets its own artifact, its own
+fingerprint and its own cache entry, and one handle can serve a browser
+project and a node project at the same time without either winning.
+
+The plugin picks the target for you: vite 6+ per request from the
+environment's `consumer`, otherwise per instance (`vite dev` and a client
+`vite build` are browser; `build --ssr` and node vitest pools are node).
+Driving a handle directly, ask for one:
+
+```ts
+const nodeBuild = await handle.resolve("deps"); // default "node"
+const browserBuild = await handle.resolve("deps", "browser");
+```
+
+Browser artifacts always carry a `//# sourceMappingURL=` and embedded
+`sourcesContent`, whatever `sourceMaps` says: a browser can't read the
+sibling `.map` the way the node worker setup does. Both flags are in the
+fingerprint, so the two targets never collide on disk.
+
 ### Monorepos with multiple versions of the same dep
 
 This works out of the box. Each project's vite/vitest config calls
@@ -763,6 +877,18 @@ definePrecookedBundles(
 
 `extraInputFiles` are per-bundle. `extraConfigFiles` are handle-wide
 — hashed once per process and folded into every bundle's fingerprint.
+
+### Seeing what it is doing
+
+```bash
+PRECOOKED_DEBUG=1 npm test
+```
+
+Installs a `console.error`-based logger reporting build start/end, cache
+hit vs miss, watcher start/stop and watch fires. Pass your own `logger`
+to route the same events somewhere else; `onBundleBuilt` / `onBundleError`
+are the structured equivalents, and both swallow throws so a reporting
+bug can never break a build.
 
 ---
 

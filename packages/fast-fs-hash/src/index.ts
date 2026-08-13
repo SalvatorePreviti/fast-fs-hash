@@ -22,6 +22,7 @@ import type {
   CountFilesOptions,
   DirStats,
   FindNearestFileOptions,
+  Lz4ReadAndCompressResult,
   NearestFile,
   NearestProjectFiles,
   ProjectRoot,
@@ -73,6 +74,7 @@ export type {
   DirStats,
   FindNearestFileOptions,
   IXxHash128Functions,
+  Lz4ReadAndCompressResult,
   NearestFile,
   NearestProjectFiles,
   ProjectRoot,
@@ -816,8 +818,7 @@ export async function digestFilesToHexArray(
  * Max file size: 512 MiB.
  * @param path File path.
  */
-export const lz4ReadAndCompress: (path: string) => Promise<{ data: Buffer; uncompressedSize: number }> =
-  binding.lz4ReadAndCompress;
+export const lz4ReadAndCompress: (path: string) => Promise<Lz4ReadAndCompressResult> = binding.lz4ReadAndCompress;
 
 /**
  * Decompress LZ4 data and write to a file asynchronously on a pool thread.

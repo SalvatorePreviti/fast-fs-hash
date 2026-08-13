@@ -27,6 +27,7 @@ export type SubpathsOption = boolean | readonly string[];
  */
 export type ExtraFingerprint = string | readonly string[];
 
+/** What to do with one transitive npm dep: inline it, or leave it a runtime require. */
 export type TransitivePackagesDecision = "bundle" | "external";
 
 /**
@@ -73,21 +74,25 @@ export type TransitivePackagesOption = "bundle" | "external" | TransitivePackage
  *   stack-trace remap only needs file/line/column/name. Enable when you
  *   want error overlays or external tools to show source snippets.
  */
-export type SourceMapsOption =
-  | boolean
-  | "none"
-  | "internal"
-  | "all-external"
-  | {
-      mode?: "none" | "internal" | "all-external" | undefined;
-      includeSourceMappingURL?: boolean | undefined;
-      includeSourcesContent?: boolean | undefined;
-    };
+export type SourceMapsOption = boolean | "none" | "internal" | "all-external" | SourceMapsObject;
+
+/** The object form of {@link SourceMapsOption}, for setting the disk knobs explicitly. */
+export interface SourceMapsObject {
+  /** What the stack-trace remap covers. Default `"internal"`. */
+  mode?: "none" | "internal" | "all-external" | undefined;
+  /** Emit the `//# sourceMappingURL=` comment in the artifact. Default `false`. */
+  includeSourceMappingURL?: boolean | undefined;
+  /** Embed the original source text in the `.map`. Default `false`. */
+  includeSourcesContent?: boolean | undefined;
+}
 
 /** Normalized {@link SourceMapsOption} produced by `resolveSourceMaps`. */
 export interface ResolvedSourceMaps {
+  /** What the stack-trace remap covers. */
   mode: "none" | "internal" | "all-external";
+  /** Whether the artifact carries a `//# sourceMappingURL=` comment. */
   includeSourceMappingURL: boolean;
+  /** Whether the `.map` embeds the original source text. */
   includeSourcesContent: boolean;
 }
 
@@ -98,6 +103,7 @@ export interface ResolvedSourceMaps {
  */
 export type PrecookedTarget = "node" | "browser";
 
+/** One precooked bundle: what goes in it, and how it is built and cached. */
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
   name: string;
@@ -157,6 +163,7 @@ export interface PrecookedBundleConfig {
  */
 export type PrecookedPruneOption = false | PrecookedPruneOptions;
 
+/** The retention budgets. Every field is optional; an omitted one keeps its default. */
 export interface PrecookedPruneOptions {
   /**
    * Fingerprints kept per bundle name. A package whose config never changes has
@@ -192,6 +199,7 @@ export interface PrecookedPruneOptions {
   intervalMs?: number | undefined;
 }
 
+/** Handle-level settings: defaults for every bundle, plus where and how the cache lives. */
 export interface DefinePrecookedBundlesOptions {
   /** Handle-level rolldown configurer; per-bundle composes after. */
   rolldown?: RolldownConfigure | undefined;
@@ -255,6 +263,7 @@ export interface DefinePrecookedBundlesOptions {
 
 /** Result of building one precooked bundle. */
 export interface BuiltBundle {
+  /** The bundle's declared name. */
   name: string;
   /** Absolute path to the merged bundle file on disk. */
   file: string;
@@ -286,15 +295,21 @@ export type PrecookedBundleListener = (built: BuiltBundle) => void;
  * cache hit/miss, watch fire, watcher start/stop, error.
  */
 export interface PrecookedLogger {
+  /** Per-build detail: build start, cache decisions, watcher lifecycle. */
   debug?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  /** Build completed, with duration and cache-hit status. */
   info?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  /** Degraded but non-fatal — e.g. inputs outside `rootPath` make a bundle uncacheable. */
   warn?: ((message: string, context?: Record<string, unknown>) => void) | undefined;
+  /** A build, watcher or user callback threw. */
   error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void) | undefined;
 }
 
 /** Context for {@link DefinePrecookedBundlesOptions.onBundleBuilt}. */
 export interface PrecookedBuildContext {
+  /** The bundle that was built. */
   name: string;
+  /** Wall-clock time for this build, cache hit included. */
   durationMs: number;
   /** `true` for cache-hit reconstructions. */
   fromCache: boolean;
@@ -304,8 +319,11 @@ export interface PrecookedBuildContext {
 
 /** Context for {@link DefinePrecookedBundlesOptions.onBundleError}. */
 export interface PrecookedErrorContext {
+  /** The bundle that failed. */
   name: string;
+  /** Wall-clock time spent before the failure. */
   durationMs: number;
+  /** `true` when triggered by a watch event (vs. initial resolve / invalidate). */
   fromWatch: boolean;
 }
 

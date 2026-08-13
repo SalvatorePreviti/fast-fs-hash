@@ -11,6 +11,7 @@ export type WatchEventType = "create" | "update" | "delete";
 export interface WatchEvent {
   /** Absolute path. Forward-slash + drive-case normalized unless `normalizePaths: false`. */
   readonly path: string;
+  /** What happened to the path. */
   readonly type: WatchEventType;
   /** True for a directory event (only emitted when `directories: true`); directories never `update`. */
   readonly isDir: boolean;
@@ -52,6 +53,7 @@ export type WatchChangeListener = (batch: WatchBatch) => unknown;
  *  May be async; a rejection from it is swallowed (never re-enters error handling). */
 export type WatchErrorListener = (error: Error) => unknown;
 
+/** Everything {@link watch} accepts: what to watch, what to ignore, and how events are batched. */
 export interface WatchOptions {
   /** Directories (watched recursively) and/or individual files to watch. */
   paths?: string | readonly string[];

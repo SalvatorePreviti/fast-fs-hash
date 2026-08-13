@@ -4,7 +4,9 @@ import { escapeRegex, isCjsOrJsonSource, isNodeBuiltin, toComparablePath } from 
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
 
+/** One export of one entry, and the identifier-safe name it takes on the merged surface. */
 export interface SubpathExport {
+  /** The export's user-facing name. */
   name: string;
   /** Identifier-safe slot name on the merged module's surface. */
   slot: string;
@@ -12,10 +14,13 @@ export interface SubpathExport {
   emitName: string;
 }
 
+/** The export shape of one specifier, as the proxy generator needs to re-export it. */
 export interface SubpathInfo {
+  /** Named exports, excluding `default` and `*`. */
   exports: readonly SubpathExport[];
   /** Index in the bundle's `uniqueEntryPaths` order. */
   entryIndex: number;
+  /** Whether the entry exports a `default` (source-declared, or CJS/JSON interop). */
   hasDefault: boolean;
   /** True if the entry contains `export *` declarations. */
   wildcards: boolean;

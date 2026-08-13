@@ -4,5 +4,11 @@
   "tsconfig": "tsconfig.build.json",
   "readme": "README.md",
   "excludePrivate": true,
-  "excludeInternal": true
+  "excludeInternal": true,
+  "validation": {
+    "notExported": true,
+    "invalidLink": true,
+    "notDocumented": true
+  },
+  "intentionallyNotDocumented": ["PrecookedOptions.__type.handle", "PrecookedOptions.__type.bundles"]
 }

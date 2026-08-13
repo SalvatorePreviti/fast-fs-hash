@@ -105,6 +105,7 @@ export class FileHashCache {
   public get cachePath(): string {
     return this.#i.cachePath;
   }
+  /** Repoint at another cache file; the tracked list and root are kept. */
   public set cachePath(value: string) {
     this.#i.setCachePath(value);
   }
@@ -161,6 +162,7 @@ export class FileHashCache {
   public get rootPath(): string {
     return this.#i.rootPath;
   }
+  /** Change the root tracked paths are stored relative to. Set before `cachePath` — a relative one resolves against it. */
   public set rootPath(value: string | null) {
     const i = this.#i;
     const root = value ? resolveDir(value) : "";
@@ -183,6 +185,7 @@ export class FileHashCache {
   public get version(): number {
     return this.#i.version;
   }
+  /** Bump to invalidate every existing cache file of this shape. */
   public set version(value: number) {
     const v = value >>> 0;
     const i = this.#i;
@@ -196,6 +199,7 @@ export class FileHashCache {
   public get fingerprint(): Uint8Array | null {
     return this.#i.fingerprint;
   }
+  /** Configuration digest; a mismatch makes the next `open()` report `staleVersion`. */
   public set fingerprint(value: Uint8Array | null) {
     const i = this.#i;
     i.fingerprint = validateFingerprint(value);
@@ -206,6 +210,7 @@ export class FileHashCache {
   public get lockTimeoutMs(): number {
     return this.#i.lockTimeoutMs;
   }
+  /** How long `open()`/`lock()` wait for another process's lock before giving up. */
   public set lockTimeoutMs(value: number) {
     // sbInSync intentionally NOT cleared: lockTimeoutMs is written each call
     // anyway because the value passed to C++ may be deducted by JS-mutex wait time.
@@ -295,6 +300,7 @@ export class FileHashCache {
     return this.#i.touchOnUse;
   }
 
+  /** Stamp the cache file on a hit, so retention sweeps measure last USE, not last write. */
   public set touchOnUse(value: boolean) {
     this.#i.touchOnUse = value;
   }

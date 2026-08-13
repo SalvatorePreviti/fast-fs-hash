@@ -27,7 +27,9 @@ suitable for security purposes, but it is more than enough for cache invalidatio
 
 It also ships a **native, cross-platform [file watcher](#file-watcher)** — recursive OS-event
 watching (FSEvents / inotify / ReadDirectoryChangesW / kqueue) with built-in debounce, coalescing,
-a "watched-set" change signal, and stat-metadata change confirmation (size/mtime/inode).
+a "watched-set" change signal, and stat-metadata change confirmation (size/mtime/inode) — and a
+**native [source-map reader](#sourcemap--native-source-map-reader)** that decodes a multi-MB `.map`
+in C++ without putting it on the JS heap.
 
 **Zero external dependencies.** Requires Node.js >= 22.
 
@@ -43,6 +45,8 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
   - [File Watcher](#file-watcher) — native recursive watching, debounce, coalescing, watched-set signal
 - Hashing
   - [xxHash128](#xxhash128--direct-hashing) — buffers, strings, files, streaming
+- Reading files fast
+  - [SourceMap](#sourcemap--native-source-map-reader) — decode a `.map` in C++, off the JS heap
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
@@ -71,6 +75,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash without allocating**                   | [`…To` variants](#zero-allocation-to-variants)                                                         |
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience) |
+| **Remap a bundled stack frame**               | [`SourceMap`](#sourcemap--native-source-map-reader)                                                    |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                       |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                |
@@ -924,6 +929,71 @@ const original = lz4DecompressBlock(data, uncompressedSize);
 
 ---
 
+## SourceMap — Native source-map reader
+
+A Source Map v3 reader that decodes in C++ into a flat segment table which never enters the JS
+heap. It exists for one moment: the first stack trace in a worker, where `JSON.parse` on a
+multi-MB `.map` plus a VLQ decoder allocating an array per segment is at its most expensive.
+
+On a real 4.6 MB rolldown map (1131 sources, 222 generated lines × ~3900 segments each):
+
+| Reading the map                | Cold open + 10 lookups | Retained             |
+| ------------------------------ | ---------------------- | -------------------- |
+| `SourceMap`                    | **4.2 ms**             | ~17 MB native        |
+| A typical JS reader            | 20–23 ms               | ~170 MB of JS heap   |
+
+**Read the next paragraph before reaching for it as a general speed-up.** Per-query, native
+_loses_: a single `originalPositionFor` costs ~20 ns of N-API floor plus ~20 ns marshalling before
+any work, where a pure-JS reader answers in ~23 ns. What wins is the decode, and
+`originalPositionsFor` — a whole stack in one call, ~17 ns/frame. Query one frame at a time in a
+hot loop and you have made things slower.
+
+```ts
+import { SourceMap } from "fast-fs-hash";
+
+// `null` when the file is missing or unreadable; throws on a malformed map.
+const map = SourceMap.openSync("dist/bundle.js.map");
+
+// Spec coordinates: generated + original lines are 1-based, columns 0-based.
+const pos = map?.originalPositionFor(1, 4213);
+// → { source: "src/app.ts", line: 42, column: 7, name: "render" }
+```
+
+`openFor` / `openForSync` take the **generated** file instead and follow its
+`//# sourceMappingURL=` — relative paths, `file:` URLs, inline `data:` maps (base64 or
+percent-encoded), and a sibling `.map` fallback. `http(s):` returns `null`. `parse` takes the JSON
+directly when you already have it in memory.
+
+### Querying without allocating
+
+`originalPositionFor` allocates a `SourceMapPosition` and marshals two strings per call. Inside an
+`Error.prepareStackTrace` hook — where this reader earns its keep — neither is wanted:
+
+```ts
+const out = new Int32Array(4); // [sourceIndex, line, column, nameIndex]
+if (map.originalPositionForTo(line, column - 1, out)) {
+  const source = map.sourceAt(out[0]); // resolved against the map's directory, cached per index
+  console.log(`${source}:${out[1] + 1}:${out[2] + 1}`);
+}
+```
+
+`originalPositionForTo` writes 0-based line/column and returns `false` when nothing maps.
+`originalPositionsFor` takes packed `[line, column, …]` input and fills the same 4-int records for
+a whole stack in a single crossing.
+
+### Notes
+
+- **Sectioned (index) maps are not supported** and are rejected by name — the one real format gap.
+- Native memory is released on GC; call `dispose()` to release it immediately. The size is declared
+  to V8 so its heuristics account for it, but it does **not** appear in
+  `process.memoryUsage().external`, which counts only ArrayBuffer storage.
+- A missing or unreadable file gives `null`; a malformed map **throws**, because that is a real
+  diagnostic rather than an expected absence. The `openFor*` variants are the exception — they run
+  inside stack-trace formatting, where throwing would turn an error into a worse one, so they
+  return `null`.
+
+---
+
 ## File Comparison
 
 Compare two files for byte-equality asynchronously on a native pool thread. Opens both files,
@@ -1599,7 +1669,7 @@ const [a, b] = await Promise.all([
 | `hashToHex(digest)`                                  | Convert a 16-byte digest to a 32-char hex string                     |
 | `hashesToHexArray(digests)`                          | Convert an array of digests to hex strings                           |
 | `findCommonRootPath(files, baseRoot?, allowedRoot?)` | Longest common parent directory of file paths                        |
-| `normalizeFilePaths(rootPath, files)`                | Resolve, sort, deduplicate paths relative to root                    |
+| `normalizeFilePaths(rootPath, files, rejected?)`     | Resolve, sort, deduplicate paths relative to root; `rejected` collects those outside it |
 | `toRelativePath(rootPath, filePath)`                 | Single path → clean unix-style relative path (or null)               |
 | `toComparablePath(path)`                             | Canonical key for comparing paths from different subsystems          |
 | `escapeGlob(text)`                                   | Escape literal text for use inside a glob pattern                    |
