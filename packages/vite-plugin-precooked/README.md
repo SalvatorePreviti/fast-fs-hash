@@ -147,11 +147,49 @@ export default defineConfig({
 Each bundle builds **at most once** across every project sharing the
 handle — they share the in-memory result and the on-disk cache.
 
-Older vitest versions, before `test.projects` existed, put the same array
-in a `vitest.workspace.ts`. **Vitest 4 ignores that file silently** — no
-error, no warning, it simply runs as a single unconfigured project. (The
-`test.workspace` config *option* does throw a migration error; only the
-file goes quiet.) If you are upgrading, move it to `test.projects`.
+### On vitest 2.1 – 3.1: `vitest.workspace.ts`
+
+`test.projects` [replaced the workspace configuration in vitest 3.2](https://vitest.dev/guide/projects),
+and vitest 4 removed it. Below that, put the handle in its own module so
+each project's config imports the same instance:
+
+```ts
+// precooked.mjs — module scope, so every project shares ONE handle
+import { createRequire } from "node:module";
+import { definePrecookedBundles } from "vite-plugin-precooked";
+
+const require = createRequire(import.meta.url);
+
+export const handle = definePrecookedBundles([
+  { name: "deps", entries: { "date-fns": require.resolve("date-fns") } },
+]);
+```
+
+```ts
+// vitest.workspace.ts
+export default ["./unit", "./integration"];
+```
+
+```ts
+// unit/vitest.config.ts  (and the same in integration/)
+import { precooked } from "vite-plugin-precooked";
+import { handle } from "../precooked.mjs";
+
+export default {
+  plugins: [precooked({ handle })],
+  test: { name: "unit" },
+};
+```
+
+Both arrangements are covered end to end by the test suite — `test.projects`
+against the current vitest, and the workspace file against the supported
+floor (vitest 2.1.9), each asserting that two projects produce exactly one
+artifact between them.
+
+**Upgrading to vitest 4:** the `test.workspace` *option* throws a migration
+error, but a `vitest.workspace.ts` **file** is ignored in silence — no error,
+no warning, exit 0, the suite just runs as one unconfigured project. Move it
+to `test.projects` before you upgrade.
 
 ### Handle or shorthand, not both
 

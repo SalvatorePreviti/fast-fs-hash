@@ -7,7 +7,7 @@
 import path from "node:path";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
-import { precooked } from "../../../packages/vite-plugin-precooked/src/index";
+import { precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 import { cacheDirFor } from "../_cache-dir.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");

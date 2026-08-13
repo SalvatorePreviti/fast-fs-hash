@@ -1,6 +1,6 @@
 import path from "node:path";
 import { defineConfig } from "vitest/config";
-import { precooked } from "../../../packages/vite-plugin-precooked/src/index";
+import { precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 import { cacheDirFor } from "../_cache-dir.ts";
 
 const fixturesDir = path.resolve(import.meta.dirname, "../fixtures");
