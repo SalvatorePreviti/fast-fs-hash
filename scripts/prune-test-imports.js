@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -112,9 +112,16 @@ function pruneImports(filePath) {
   writeFileSync(filePath, out);
 }
 
-const targets = [path.join(root, "test/file-hash-cache"), path.join(root, "test/file-hash-cache-format")];
+// One-off codemod for the file-hash-cache test split. Kept for the next split;
+// skip missing targets rather than crash — test/file-hash-cache-format was
+// folded away, and the rest moved under test/fast-fs-hash/.
+const targets = [path.join(root, "test/fast-fs-hash/file-hash-cache")];
 
 for (const dir of targets) {
+  if (!existsSync(dir)) {
+    console.warn(`skipping ${path.relative(root, dir)} — not present`);
+    continue;
+  }
   for (const file of collectFiles(dir)) {
     pruneImports(file);
   }

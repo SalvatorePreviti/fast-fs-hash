@@ -482,12 +482,13 @@ jobs:
         needs.lint-and-typecheck.result == 'success' &&
         (needs.test-fast-fs-hash.result == 'success' || needs.test-fast-fs-hash.result == 'skipped') &&
         (needs.test-precooked.result == 'success' || needs.test-precooked.result == 'skipped') &&
+        (needs.legacy-compat.result == 'success' || needs.legacy-compat.result == 'skipped') &&
         (inputs.target == 'vite-plugin-precooked' || (
           needs.build-native.result == 'success' &&
           needs.build-freebsd.result == 'success'
         ))
       ))
-    needs: [lint-and-typecheck, test-fast-fs-hash, test-precooked, build-native, build-freebsd]
+    needs: [lint-and-typecheck, test-fast-fs-hash, test-precooked, legacy-compat, build-native, build-freebsd]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -580,6 +581,30 @@ jobs:
           fi
           if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
             check '${{ steps.release.outputs.precooked-tag }}'
+          fi
+
+      # A package whose only dist-tag is a prerelease one has no `latest`, and
+      # `npm install <pkg>` resolves `latest` — so it would be installable only
+      # as <pkg>@rc. Worth knowing before the first publish, not after.
+      - name: Warn if a first release would leave no `latest` tag
+        if: ${{ inputs.npm }}
+        shell: bash
+        run: |
+          check_first() {
+            local name="$1" dist_tag="$2"
+            [ "$dist_tag" = "latest" ] && return 0
+            if ! npm view "$name" version >/dev/null 2>&1; then
+              echo "::warning::${name} has never been published and this run tags it '${dist_tag}' only." \
+                   "It will have no 'latest' dist-tag, so \`npm install ${name}\` will fail;" \
+                   "users must ask for ${name}@${dist_tag}. Release a non-prerelease version," \
+                   "or add the tag afterwards with \`npm dist-tag add ${name}@<version> latest\`."
+            fi
+          }
+          if [ '${{ inputs.target }}' != 'vite-plugin-precooked' ]; then
+            check_first fast-fs-hash '${{ steps.release.outputs.ffh-dist-tag }}'
+          fi
+          if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
+            check_first vite-plugin-precooked '${{ steps.release.outputs.precooked-dist-tag }}'
           fi
 
       # The workspace symlinks fast-fs-hash into the plugin, so nothing else in

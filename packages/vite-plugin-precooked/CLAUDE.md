@@ -16,12 +16,16 @@ The performance claim is "zero disk reads in workers for prebundled packages." F
 
 ## Repo layout
 
+This package lives in the fast-fs-hash monorepo alongside `packages/fast-fs-hash`, which it
+depends on. The two version and publish independently.
+
 - `packages/vite-plugin-precooked/` — the implementation.
-- `test/tmp/` — gitignored scratch space. Currently contains:
-  - `test/tmp/worker-config-probe/` — empirical probe that established vitest 4 plugins run in the parent only (across `threads`, `forks`, `vmThreads`).
-  - `test/tmp/behavior-spec.md` — historical behavior notes from earlier iterations.
-- `scripts/` — build, smoke-test, and benchmark scripts.
-- `vitest.config.ts` — workspace-level vitest config.
+- `test/vite-plugin-precooked/` — this package's tests, plus standalone `benchmark/`,
+  `integration/` and `browser/` suites with their own configs.
+- `test/tmp/` — gitignored scratch space, shared with the other package.
+- `scripts/` — shared tooling; this package's own generators are under `scripts/precooked/`.
+- `vitest.config.ts` — root config; one vitest *project* per package, so anything run through it
+  needs `--project vite-plugin-precooked`.
 
 ## Version matrix
 
@@ -72,8 +76,12 @@ Tests in this repo prove **observable public behavior only** — never implement
 - **Package manager**: npm workspaces (`packages/*`).
 - **Node**: `>=22`.
 - **Module type**: ESM throughout (`"type": "module"`).
-- **Linter**: biome (`npm run lint`, `npm run lint:fix`).
+- **Linter**: biome (`npm run lint`, `npm run lint:fix`). Repo-wide; this package is held to
+  cognitive complexity 30 via a biome override, the other to 60.
 - **Formatter**: biome (`npm run format`).
-- **Type checker**: tsc (`npm run typecheck`).
+- **Type checker**: tsc (`npm run typecheck`) — runs every project.
 - **Bundler for the dependencies being precooked**: rolldown.
-- **Test runner**: vitest (`npm test`).
+- **Test runner**: vitest. Scoped commands: `npm run test:precooked`, `npm run bench:precooked`,
+  `npm run build:precooked`, `npm run smoke-test:precooked`. Bare `npm test` runs both packages.
+- **The native addon must be built once** (`npm run build:native`) before tests: this package
+  resolves `fast-fs-hash` to source, which loads it.

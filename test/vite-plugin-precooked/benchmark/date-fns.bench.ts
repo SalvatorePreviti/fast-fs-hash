@@ -14,7 +14,7 @@
  *    of the timed runs.
  *
  * Each iteration spawns a fresh `vitest run` subprocess and measures
- * wall-clock. Run with: npm run bench
+ * wall-clock. Run with: npm run bench:precooked
  */
 
 import path from "node:path";

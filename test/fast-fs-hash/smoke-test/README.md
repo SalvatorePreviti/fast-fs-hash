@@ -14,7 +14,7 @@ Standalone package that installs `fast-fs-hash` from the npm registry and verifi
 
 ```bash
 # Install latest stable release and run
-cd test/smoke-test
+cd test/fast-fs-hash/smoke-test
 npm run install-latest
 npm test
 
@@ -27,8 +27,8 @@ From the repo root:
 
 ```bash
 # Install latest + run
-npm run smoke-test:install
-npm run smoke-test
+npm run smoke-test:ffh:install
+npm run smoke-test:ffh
 ```
 
 ## Run in CI

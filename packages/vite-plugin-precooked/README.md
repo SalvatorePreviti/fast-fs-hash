@@ -811,12 +811,13 @@ it up as a unit.
 
 ```bash
 npm install
-npm run build       # bundle the package
-npm test            # vitest run
-npm run typecheck   # tsc --noEmit
-npm run lint        # biome check
-npm run bench       # vitest bench
-npm run smoke-test  # pack + install + import the dist
+npm run build                  # native addon + both packages
+npm run build:precooked        # just this package's bundle
+npm run test:precooked         # vitest run, this package only
+npm run typecheck              # all projects
+npm run lint                   # biome + clang-format
+npm run bench:precooked        # vitest bench, this package only
+npm run smoke-test:precooked   # pack + install + import the dist
 ```
 
 CI runs every step on every PR.

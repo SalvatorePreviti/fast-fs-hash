@@ -1655,8 +1655,8 @@ git clone --recurse-submodules https://github.com/SalvatorePreviti/fast-fs-hash.
 cd fast-fs-hash
 npm install
 npm run build:all   # compile C++ addon + TypeScript
-npm test            # run tests
-npm run bench       # run benchmarks
+npm run test:ffh    # run this package's tests
+npm run bench:ffh   # run this package's benchmarks
 ```
 
 > **Note:** `git clone --recurse-submodules` is required to pull `deps/xxHash` (the xxHash

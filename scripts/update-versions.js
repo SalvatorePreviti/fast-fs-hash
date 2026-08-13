@@ -71,7 +71,31 @@ for (const platform of getPlatforms()) {
   sync.syncJson(pkgPath, pkg);
 }
 
+//  - Keep the plugin's declared dependency on fast-fs-hash in step
+//
+// The workspace symlinks the local copy, so nothing at test time depends on this
+// range being right — it only bites users, after publish. Bumping fast-fs-hash
+// without bumping it here would ship a plugin that resolves an older, mismatched
+// version of an API it uses 11 exports of. `^` is deliberate: while fast-fs-hash
+// is 0.0.x, caret pins the patch, which is the intent for a churning API.
+{
+  const plugin = getPackage("vite-plugin-precooked");
+  const pluginPkgPath = path.resolve(plugin.dir, "package.json");
+  const pluginPkg = JSON.parse(fs.readFileSync(pluginPkgPath, "utf8"));
+  const wanted = `^${version}`;
+  const current = pluginPkg.dependencies?.["fast-fs-hash"];
+
+  if (current === undefined) {
+    throw new Error("vite-plugin-precooked no longer declares a dependency on fast-fs-hash");
+  }
+  if (current !== wanted) {
+    logInfo(`vite-plugin-precooked: fast-fs-hash ${current} -> ${wanted}`);
+  }
+  pluginPkg.dependencies["fast-fs-hash"] = wanted;
+  sync.syncJson(pluginPkgPath, pluginPkg);
+}
+
 sync.logSummary();
-sync.throwIfOutOfDate("Platform package versions are out of date. Run `npm run build` locally and commit the result.");
+sync.throwIfOutOfDate("Package versions are out of date. Run `npm run build` locally and commit the result.");
 
 logOk(`Versions synced (${elapsed(t0)})`);
