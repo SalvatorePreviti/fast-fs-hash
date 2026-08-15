@@ -3,6 +3,7 @@ import { escapeGlob, FileHashCache, findCommonRootPath, pruneFiles } from "fast-
 import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
+  PrecookedAlias,
   PrecookedBundleConfig,
   PrecookedLogger,
   PrecookedPruneOption,
@@ -202,6 +203,8 @@ export interface ResolveWithCacheCtx {
   skipCacheCheck: boolean;
   globalConfigure: RolldownConfigure | undefined;
   handleTransitivePackages: TransitivePackagesOption | undefined;
+  /** Handle-level aliases; the bundle's own are appended after. */
+  handleAliases: readonly PrecookedAlias[] | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
   /** Target runtime — selects export conditions. In the fingerprint. */
@@ -409,6 +412,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     skipCacheCheck,
     globalConfigure,
     handleTransitivePackages,
+    handleAliases,
     sourceMaps,
     extraInputs,
     projectMarkers,
@@ -485,6 +489,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       file: bundleFile,
       globalConfigure,
       handleTransitivePackages,
+      handleAliases,
       sourceMaps,
       target: ctx.target,
       readNearestPackageJson,

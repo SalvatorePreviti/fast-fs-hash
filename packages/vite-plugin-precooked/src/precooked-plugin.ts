@@ -1,6 +1,5 @@
 /// <reference types="node" />
 import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { PRECOOK_INFIX } from "./cache.ts";
 import { definePrecookedBundles } from "./define-bundles.ts";
 import type {
@@ -15,6 +14,7 @@ import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
+import { writeSetupStubs } from "./precooked-setup.ts";
 
 interface LazyProxy {
   quotedFile: string;
@@ -55,8 +55,6 @@ interface TargetState {
   /** Shares an in-flight build+populate across concurrent resolveId calls. */
   populateInFlight: Map<string, Promise<void>>;
 }
-
-const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
 
 /** Our artifacts, for vitest's externalization list. Vitest inlines anything
  *  outside `node_modules`, and an SSR-transformed artifact reports coordinates
@@ -115,6 +113,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // production `vite build` (bundle by real path) from a dev server (`/@fs/`).
   let baseClientMode = false;
   let isBuild = false;
+  // Set in `config`: whether it was vitest that configured this instance.
+  let vitestConfigured = false;
 
   // Proxy code (a tiny module) is target-independent given its inputs, so keep
   // it in one instance-wide map keyed by the (mode-qualified) proxy id.
@@ -151,8 +151,15 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // The mode for THIS request: prefer the per-environment consumer (vite 6+),
   // else the instance default. Build-vs-serve is instance-global (a dev server
   // is always serve; a build always build), so only client-vs-server varies.
+  //
+  // Not under vitest, though: there `consumer` reports the TRANSFORM mode, and
+  // `environment: "jsdom"` is web-mode while still loading the artifact with
+  // node's own loader. Trusting it there builds a package's `browser` variant
+  // for code about to run in node — skia-canvas resolves to a browser stub with
+  // none of its exports. Only real browser mode is a browser runtime, which is
+  // exactly what `detectClientMode` already decided.
   const modeFor = (consumer: "client" | "server" | undefined): ProxyMode => {
-    const client = consumer !== undefined ? consumer === "client" : baseClientMode;
+    const client = consumer !== undefined && !vitestConfigured ? consumer === "client" : baseClientMode;
     if (!client) {
       return "server";
     }
@@ -349,7 +356,6 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   // From the handle: the setup file is installed once per process, so it has to
   // reflect what the bundles actually emit, not a plugin-local opinion.
-  const sourceMapsMode = handle.sourceMapsMode;
 
   const populateProxyMaps = (ts: TargetState, name: string, built: BuiltBundle): void => {
     const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
@@ -458,22 +464,13 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     config(userConfig?: { test?: { browser?: { enabled?: boolean } } }, env?: ViteConfigEnv): Record<string, unknown> {
       baseClientMode = detectClientMode(userConfig, env);
       isBuild = env?.command === "build";
-      // Browser runtimes map natively from the artifact's `//# sourceMappingURL`;
-      // the Node-only setup file (createRequire/process/prepareStackTrace) would
-      // throw there, so it's server-only.
+      vitestConfigured = process.env.VITEST !== undefined;
+      // No `setupFiles`: a node artifact installs the stack remap from its own prologue, so nothing
+      // is injected into the consumer's config and nothing outside the vite root has to be read
+      // (which is what used to force a `server.fs.allow` widening on linked installs).
       const config: Record<string, unknown> = {};
       if (!baseClientMode) {
-        const test: Record<string, unknown> = { server: { deps: { external: [ARTIFACT_RE] } } };
-        if (sourceMapsMode !== "none") {
-          test.setupFiles = [SETUP_FILE];
-          // Emit `define` only when true: vite merges every instance's define (last
-          // wins), so emitting `false` could clobber another instance's opt-in. The
-          // setup file's `typeof` guard covers the unset case.
-          if (sourceMapsMode === "all-external") {
-            config.define = { __PRECOOKED_REMAP_ALL__: "true" };
-          }
-        }
-        config.test = test;
+        config.test = { server: { deps: { external: [ARTIFACT_RE] } } };
       }
       // Keep vite's own dep optimizer (esbuild) from independently discovering and
       // pre-bundling the precooked specifiers — we resolve them to the merged
@@ -485,6 +482,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     },
 
     async configResolved() {
+      // Before anything can import one: vitest loads setup files per test file, long after this.
+      await writeSetupStubs(handle);
       // Only prebuild opt-ins; the rest build lazily on first matching resolveId.
       if (prebuildNames.length === 0) {
         return;

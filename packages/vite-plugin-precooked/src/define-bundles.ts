@@ -227,6 +227,7 @@ export function definePrecookedBundles(
       globalConfigure: options.rolldown,
       globalExtraFingerprint: options.extraFingerprint,
       handleTransitivePackages: options.transitivePackages,
+      handleAliases: options.aliases,
       projectMarkers,
       rolldownVersion,
     });
@@ -326,6 +327,7 @@ export function definePrecookedBundles(
         skipCacheCheck: expanded.cache === false,
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
+        handleAliases: options.aliases,
         sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target),
         target,
         extraInputs,
@@ -538,6 +540,7 @@ export function definePrecookedBundles(
     sourceMapsMode,
     _names: names,
     _declaredKeys: declaredKeys,
+    _setupStubs: new Map(),
 
     invalidate(target?: string | InvalidateByFile): void {
       if (disposed) {

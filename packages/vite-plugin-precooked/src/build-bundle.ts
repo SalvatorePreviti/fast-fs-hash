@@ -1,7 +1,10 @@
+import { readFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RolldownOptions } from "rolldown";
 import type {
   BuiltBundle,
+  PrecookedAlias,
   PrecookedBundleConfig,
   PrecookedTarget,
   ResolvedSourceMaps,
@@ -14,7 +17,14 @@ import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { buildMergePlugin, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
-import { buildExternalsPlugin, buildIntrinsicsPlugin } from "./plugins.ts";
+import {
+  buildAliasPlugin,
+  buildCjsResolutionPlugin,
+  buildCssPlugin,
+  buildExternalsPlugin,
+  buildIntrinsicsPlugin,
+  buildNativeAddonPlugin,
+} from "./plugins.ts";
 
 // Char codes for the "./" subpath prefix check (avoids substring alloc).
 const DOT = 46;
@@ -112,6 +122,8 @@ export interface BuildBundleOptions {
   globalConfigure: RolldownConfigure | undefined;
   /** Handle-level transitive-packages default; per-bundle wins. */
   handleTransitivePackages: TransitivePackagesOption | undefined;
+  /** Handle-level aliases; this bundle's own are appended after. */
+  handleAliases: readonly PrecookedAlias[] | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
   /** Target runtime — selects rolldown's platform and its export conditions. */
@@ -130,6 +142,16 @@ export interface BuildBundleOptions {
  *  matches the user-facing proxy ids. */
 const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
 
+/** The stack-remap installer, imported by a node artifact's own prologue. An absolute path, not a bare
+ *  specifier: `cacheDir` is configurable and need not sit under a `node_modules` that can reach this
+ *  package. Costs no portability — the artifact already names every external by absolute path. */
+const SETUP_IMPL = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
+
+/** The prologue's only variable is the remap mode, so both strings are built once. */
+const SETUP_INTRO_IMPORT = `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(SETUP_IMPL)};\n__precookedInstall(`;
+const SETUP_INTRO_ALL_EXTERNAL = `${SETUP_INTRO_IMPORT}true);\n`;
+const SETUP_INTRO_INTERNAL = `${SETUP_INTRO_IMPORT}false);\n`;
+
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, sourceMaps, target, file, readNearestPackageJson, watchExtras } =
     opts;
@@ -138,8 +160,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   const preservePaths = config.preservePaths !== false;
   // One rolldown bundle whose input is a synthetic module re-exporting every
   // entry; per-specifier proxies (lazy, in the load hook) re-export their own names.
-  const specifiers = Object.keys(entries);
-  const internalSpecifiers = new Set<string>(specifiers);
   const mergedInputId = MERGED_INPUT_PREFIX + name;
 
   const subpathInfo = new Map<string, SubpathInfo>();
@@ -156,6 +176,8 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   // directly. Only external consumers (devtools, Sentry) need the directive.
   const sourcemap = !emitSourceMap ? false : sourceMaps.includeSourceMappingURL ? true : "hidden";
 
+  // Handle-level first, then this bundle's — the bundle's own alias wins a tie by matching earlier.
+  const aliases = [...(opts.handleAliases ?? []), ...(config.aliases ?? [])];
   const plugins: RolldownOptions["plugins"] = [
     buildMergePlugin({
       entries,
@@ -166,12 +188,24 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       readNearestPackageJson,
     }),
     buildExternalsPlugin({
-      internalSpecifiers,
+      entries,
+      target,
       perBundle: perBundleTransitive,
       handleLevel: handleTransitivePackages,
       externalIds,
     }),
+    buildNativeAddonPlugin(externalIds),
   ];
+  if (aliases.length > 0) {
+    // Ahead of the merge plugin, as vite's alias plugin runs ahead of resolution.
+    plugins.unshift(buildAliasPlugin(aliases));
+  }
+  if (config.cjsResolution) {
+    plugins.push(buildCjsResolutionPlugin());
+  }
+  if (config.css) {
+    plugins.push(buildCssPlugin(config.css, (f) => readFile(f, "utf8")));
+  }
   // Loaded up front so the intrinsics plugin can prepend its banner through
   // rust's MagicString: the sourcemap then stays exact on line 1, where a plain
   // concat with `map: null` loses column fidelity.
@@ -190,12 +224,24 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     // so a package's browser variant is what client runtimes get. The intrinsics
     // runtime is already universal (self-detects `process`) and needs no switch.
     platform: target,
+    // Rolldown's default relativizes an absolute external whose source was relative — against the
+    // ARTIFACT's dir, not the importer's, so a native addon silently resolves to nothing. Externals
+    // are named by absolute path here precisely so the artifact can live anywhere.
+    makeAbsoluteExternalsRelative: false,
     logLevel: "warn",
     plugins,
     optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },
     output: {
       format: "esm",
       sourcemap,
+      // Installs the stack remap from the artifact itself. A vitest setup file cannot: vitest builds
+      // `inlineFiles` from `setupFiles` and checks it BEFORE `server.deps.external`, so one would be
+      // fetched and transformed by vite once per test file. The artifact is already external, loads
+      // once per realm, and loads exactly when there is something to remap. Node-only — a browser
+      // artifact has no `createRequire`/`process` to remap with.
+      ...(emitSourceMap && target === "node"
+        ? { intro: sourceMaps.mode === "all-external" ? SETUP_INTRO_ALL_EXTERNAL : SETUP_INTRO_INTERNAL }
+        : {}),
       // One merged chunk is the invariant: this inlines internal `import()`
       // instead of splitting into sibling chunks (each a fresh worker disk read
       // + parse, defeating the point); external dynamic imports stay external.

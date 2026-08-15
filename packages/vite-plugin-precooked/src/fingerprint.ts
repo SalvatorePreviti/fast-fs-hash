@@ -1,6 +1,7 @@
 import { digestString, toRelativePath } from "fast-fs-hash";
 import type {
   ExtraFingerprint,
+  PrecookedAlias,
   PrecookedBundleConfig,
   PrecookedTarget,
   ResolvedSourceMaps,
@@ -45,10 +46,27 @@ function appendExtra(s: string, v: ExtraFingerprint | undefined): string {
   return s;
 }
 
+/** An alias changes what the bundle is built from, so it belongs in the fingerprint. */
+function appendAliases(s: string, aliases: readonly PrecookedAlias[] | undefined): string {
+  if (!aliases) {
+    return s + "u";
+  }
+  for (let i = 0, len = aliases.length; i < len; ++i) {
+    const a = aliases[i] as PrecookedAlias;
+    s += String(a.find);
+    s += "\0";
+    s += a.replacement;
+    s += "\0";
+  }
+  return s;
+}
+
 export interface ContextDigestInput {
   globalConfigure: RolldownConfigure | undefined;
   globalExtraFingerprint: ExtraFingerprint | undefined;
   handleTransitivePackages: TransitivePackagesOption | undefined;
+  /** Handle-level aliases — they change what the bundle is built from. */
+  handleAliases: readonly PrecookedAlias[] | undefined;
   /** Already hashed at handle scope. */
   projectMarkers: ProjectMarkers;
   /**
@@ -60,7 +78,7 @@ export interface ContextDigestInput {
 
 /** Build the handle-level fingerprint prefix. Computed once per handle. */
 export function computeContextDigest(input: ContextDigestInput): string {
-  const { globalConfigure, globalExtraFingerprint, handleTransitivePackages, projectMarkers } = input;
+  const { globalConfigure, globalExtraFingerprint, handleAliases, handleTransitivePackages, projectMarkers } = input;
   let s = process.env.NODE_ENV ?? "";
   s += "\0";
   s += input.rolldownVersion;
@@ -72,6 +90,8 @@ export function computeContextDigest(input: ContextDigestInput): string {
   s = appendExtra(s, globalExtraFingerprint);
   s += "\0";
   s = appendTransitive(s, handleTransitivePackages);
+  s += "\0";
+  s = appendAliases(s, handleAliases);
   s += "\0";
   s += projectMarkers.digest;
   return s;
@@ -158,6 +178,12 @@ export async function computeBundleFingerprint(
   }
   s += "\0";
   s += preservePaths === false ? "0" : "1";
+  s += "\0";
+  s += config.css ?? "";
+  s += "\0";
+  s += config.cjsResolution ? "1" : "0";
+  s += "\0";
+  s = appendAliases(s, config.aliases);
   s += "\0";
   if (rolldown) {
     s += rolldown.toString();

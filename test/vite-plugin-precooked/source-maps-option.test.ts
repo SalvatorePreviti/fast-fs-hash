@@ -1,27 +1,22 @@
 /**
  * The plugin's `sourceMaps` option drives two independent things:
  *
- *   1. The worker-side stack-trace remap: vite's `define` substitutes
- *      `__PRECOOKED_REMAP_ALL__` to the literal `"true"` in the setup
- *      file (`packages/vite-plugin-precooked/src/setup-source-maps.mjs`)
- *      when (and only when) the user picks `"all-external"`.
- *   2. Whether the setup file is even emitted in `test.setupFiles` —
- *      `false`/`"none"` skips it entirely so vitest workers don't pay
- *      the install cost.
+ *   1. Whether a node artifact self-installs the worker-side stack-trace remap, and in which mode
+ *      (`"internal"` remaps only artifact frames; `"all-external"` remaps every frame it can).
+ *   2. Whether a `.map` is written to disk beside the artifact at all.
  *
- * Two layers of test coverage:
+ * The remap arrives as a prologue inside the artifact rather than as a vitest setup file. Vitest builds
+ * `inlineFiles` from `setupFiles` and checks it BEFORE `server.deps.external`, so a setup file is always
+ * fetched and transformed by vite once per *test file*; the artifact is already external, loads once per
+ * realm, and loads exactly when there is something to remap. It also means the plugin contributes no
+ * `setupFiles` and no `define`, and nothing outside the vite root has to be readable.
  *
- *   1. White-box: invoke the plugin's `config()` hook directly and
- *      check the returned shape.
- *   2. Black-box (end-to-end): spin up a vite dev server with the
- *      plugin and ask it to transform the setup file via SSR (the
- *      path vitest uses for setup files in node workers).
+ * End-to-end proof that the remapped frames are correct lives in `source-frame-integration.test.ts`.
  */
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { createServer } from "vite";
 import { describe, expect, test } from "vitest";
-import { precooked, testCacheDir } from "./_precooked.ts";
+import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 
@@ -36,51 +31,52 @@ const baseBundles = [
   },
 ];
 
+/** The prologue's install call, or undefined when the artifact carries no remap. */
+async function installCall(sourceMaps: unknown, target?: "node" | "browser"): Promise<boolean | undefined> {
+  // Its own cache dir: the `.map` test below asserts on directory contents, and these builds emit maps.
+  await using handle = definePrecookedBundles(
+    [{ name: "sm", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry }, watch: false }],
+    { sourceMaps: sourceMaps as never, cacheDir: path.join(testCacheDir(), `install-${String(sourceMaps)}-${target}`) }
+  );
+  const built = await handle.resolve("sm", target);
+  // Minified output, so the argument is `!0`/`!1` rather than a keyword.
+  const arg = readFileSync(built.file, "utf8").match(
+    /installPrecookedSourceMaps as (\w+)[\s\S]*?\1\((!0|!1|true|false)\)/
+  )?.[2];
+  return arg === undefined ? undefined : arg === "!0" || arg === "true";
+}
+
 describe("vite-plugin-precooked: sourceMaps option", () => {
-  test('"all-external": config() returns define with __PRECOOKED_REMAP_ALL__ = "true"', () => {
-    const plugin = precooked({ bundles: baseBundles, sourceMaps: "all-external" }) as PluginShape;
-    const cfg = plugin.config?.();
-    expect(cfg).toBeDefined();
-    expect(cfg?.define).toEqual({ __PRECOOKED_REMAP_ALL__: "true" });
+  test("the plugin contributes no setupFiles and no define, whatever the mode", () => {
+    for (const sourceMaps of [undefined, true, "internal", "all-external"] as const) {
+      const plugin = precooked({ bundles: baseBundles, ...(sourceMaps === undefined ? {} : { sourceMaps }) });
+      const cfg = (plugin as PluginShape).config?.() as { test?: { setupFiles?: unknown }; define?: unknown };
+      expect(cfg?.define, `define for ${String(sourceMaps)}`).toBeUndefined();
+      expect(cfg?.test?.setupFiles, `setupFiles for ${String(sourceMaps)}`).toBeUndefined();
+    }
   });
 
-  test('default ("internal"): config() does NOT include a define, but DOES include the setup file', () => {
-    const plugin = precooked({ bundles: baseBundles }) as PluginShape;
-    const cfg = plugin.config?.() as { test: { setupFiles: string[] }; define?: Record<string, string> };
-    expect(cfg.define).toBeUndefined();
-    expect(cfg.test.setupFiles).toHaveLength(1);
-    expect(cfg.test.setupFiles[0]).toMatch(/setup-source-maps\.mjs$/);
+  test('default ("internal"): the node artifact installs the remap, targeted at its own frames', async () => {
+    expect(await installCall(undefined)).toBe(false);
   });
 
-  test('"internal" (explicit): same as default — setup file emitted, no define', () => {
-    const plugin = precooked({ bundles: baseBundles, sourceMaps: "internal" }) as PluginShape;
-    const cfg = plugin.config?.() as { test: { setupFiles: string[] }; define?: Record<string, string> };
-    expect(cfg.define).toBeUndefined();
-    expect(cfg.test.setupFiles).toHaveLength(1);
+  test('"all-external": the node artifact installs the remap in all-frames mode', async () => {
+    expect(await installCall("all-external")).toBe(true);
   });
 
-  test("true (alias for internal): same as default", () => {
-    const plugin = precooked({ bundles: baseBundles, sourceMaps: true }) as PluginShape;
-    const cfg = plugin.config?.() as { test: { setupFiles: string[] }; define?: Record<string, string> };
-    expect(cfg.define).toBeUndefined();
-    expect(cfg.test.setupFiles).toHaveLength(1);
+  test("true is an alias for internal", async () => {
+    expect(await installCall(true)).toBe(false);
   });
 
-  test("false: setup file is NOT emitted, no define, no remap installed", () => {
-    const plugin = precooked({ bundles: baseBundles, sourceMaps: false }) as PluginShape;
-    const cfg = plugin.config?.() as { test?: { setupFiles?: string[] }; define?: Record<string, string> };
-    expect(cfg.define).toBeUndefined();
-    // Either `test` is absent or `test.setupFiles` is absent — both shapes
-    // mean "no setup file was emitted." Asserting the behavior rather than
-    // a specific shape keeps this test robust to plugin-config refactors.
-    expect(cfg.test?.setupFiles).toBeUndefined();
+  test('false / "none": the artifact installs nothing', async () => {
+    expect(await installCall(false)).toBeUndefined();
+    expect(await installCall("none")).toBeUndefined();
   });
 
-  test('"none" (alias for false): setup file is NOT emitted, no define', () => {
-    const plugin = precooked({ bundles: baseBundles, sourceMaps: "none" }) as PluginShape;
-    const cfg = plugin.config?.() as { test?: { setupFiles?: string[] }; define?: Record<string, string> };
-    expect(cfg.define).toBeUndefined();
-    expect(cfg.test?.setupFiles).toBeUndefined();
+  test("a browser artifact never installs it — the remap is node-only", async () => {
+    // `createRequire`/`process`/`prepareStackTrace` do not exist there, and a static import of the
+    // installer would be resolved eagerly, so the prologue must be absent rather than guarded.
+    expect(await installCall("all-external", "browser")).toBeUndefined();
   });
 
   test("false: also suppresses .map emission, not just the remap", async () => {
@@ -98,19 +94,17 @@ describe("vite-plugin-precooked: sourceMaps option", () => {
     expect(readdirSync(cacheDir).filter((f) => f.endsWith(".map"))).toEqual([]);
   });
 
-  test("a single bundle asking for remap installs the setup file for the whole handle", () => {
-    // The remap is installed once per process, so the handle reports the
-    // strongest mode any bundle asks for — a per-bundle opt-in used to be
-    // invisible to the plugin.
-    const plugin = precooked({
-      bundles: [
-        { name: "quiet", entries: { a: fixtureEntry }, sourceMaps: "none" },
-        { name: "loud", entries: { b: fixtureEntry }, sourceMaps: "all-external" },
+  test("a single bundle asking for remap decides the mode for the whole handle", async () => {
+    // The remap is installed once per realm, so the handle reports the strongest mode any bundle asks
+    // for — a per-bundle opt-in used to be invisible to the plugin.
+    await using handle = definePrecookedBundles(
+      [
+        { name: "quiet", entries: { a: fixtureEntry }, sourceMaps: "none", watch: false },
+        { name: "loud", entries: { b: fixtureEntry }, sourceMaps: "all-external", watch: false },
       ],
-    }) as PluginShape;
-    const cfg = plugin.config?.() as { test: { setupFiles: string[] }; define?: Record<string, string> };
-    expect(cfg.test.setupFiles).toHaveLength(1);
-    expect(cfg.define).toEqual({ __PRECOOKED_REMAP_ALL__: "true" });
+      { cacheDir: testCacheDir() }
+    );
+    expect(handle.sourceMapsMode).toBe("all-external");
   });
 
   test('"all-external": process.env.PRECOOKED_REMAP_ALL is NOT mutated', () => {
@@ -123,67 +117,5 @@ describe("vite-plugin-precooked: sourceMaps option", () => {
     const plugin = precooked({ bundles: baseBundles, sourceMaps: "all-external" }) as PluginShape;
     plugin.config?.();
     expect(process.env.PRECOOKED_REMAP_ALL).toBe(before);
-  });
-
-  // ── Black-box: drive vite's actual transform pipeline ────────────────
-  //
-  // Vitest loads setup files through vite's SSR transform path (node
-  // workers, not browser). `transformRequest(file, { ssr: true })`
-  // exercises that exact path. The browser path does NOT apply
-  // `define` to plain `.mjs` files — only the SSR path does — so this
-  // is the pipeline that matters.
-
-  test('"all-external": SSR transform substitutes __PRECOOKED_REMAP_ALL__ → true in the REMAP_ALL assignment', async () => {
-    const plugin = precooked({ bundles: baseBundles, sourceMaps: "all-external" }) as PluginShape & {
-      name: string;
-    };
-    const cfg = plugin.config?.() as { test: { setupFiles: string[] } };
-    const setupFilePath = cfg.test.setupFiles[0] as string;
-
-    const server = await createServer({
-      configFile: false,
-      root: path.resolve(import.meta.dirname, "fixtures"),
-      plugins: [plugin],
-      logLevel: "silent",
-    });
-    try {
-      const result = await server.transformRequest(setupFilePath, { ssr: true });
-      expect(result).not.toBeNull();
-      const code = result?.code as string;
-      const remapAllLine = code.split("\n").find((l) => /^const REMAP_ALL\s*=/.test(l));
-      expect(remapAllLine, "expected `const REMAP_ALL = …` line in transformed output").toBeDefined();
-      expect(remapAllLine).not.toMatch(/__PRECOOKED_REMAP_ALL__/);
-      expect(remapAllLine).toMatch(/typeof\s+true\s*!==\s*["']undefined["']\s*&&\s*true/);
-    } finally {
-      await server.close();
-    }
-  });
-
-  test('"internal" (default): SSR transform leaves the identifier intact, runtime guard handles it', async () => {
-    const plugin = precooked({ bundles: baseBundles }) as PluginShape & { name: string };
-    const cfg = plugin.config?.() as { test: { setupFiles: string[] } };
-    const setupFilePath = cfg.test.setupFiles[0] as string;
-
-    const server = await createServer({
-      configFile: false,
-      root: path.resolve(import.meta.dirname, "fixtures"),
-      plugins: [plugin],
-      logLevel: "silent",
-    });
-    try {
-      const result = await server.transformRequest(setupFilePath, { ssr: true });
-      expect(result).not.toBeNull();
-      const code = result?.code as string;
-      // Without `define`, the identifier survives the transform. The
-      // setup file's `typeof __PRECOOKED_REMAP_ALL__ !== "undefined"`
-      // guard catches it at runtime — `typeof` on an undeclared
-      // identifier is the only safe way to test for absence in
-      // strict mode.
-      const remapAllLine = code.split("\n").find((l) => /^const REMAP_ALL\s*=/.test(l));
-      expect(remapAllLine).toBeDefined();
-      expect(remapAllLine).toMatch(/typeof\s+__PRECOOKED_REMAP_ALL__/);
-    } finally {
-      await server.close();
-    }
   });
 });

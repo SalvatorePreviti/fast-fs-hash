@@ -1,9 +1,9 @@
 /**
- * Vitest worker setup, added to `test.setupFiles` by the plugin's `config` hook.
+ * Installed from a node artifact's own prologue — see `installPrecookedSourceMaps`.
  * Vitest's `Error.prepareStackTrace` interceptor only remaps modules in vite's
  * graph; our `.precook.mjs` bundles load natively (file:// URLs) outside it, so
  * throws would show bundled coordinates. We wrap the interceptor to remap
- * `.precook.mjs` frames (all frames when `__PRECOOKED_REMAP_ALL__`).
+ * `.precook.mjs` frames (all frames in `all-external` mode).
  */
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -26,10 +26,6 @@ const reqSourceMap = () => {
  *  on the first remap and reused after — the native lookup can't re-enter JS, so
  *  nothing can observe a partial write. */
 let _out;
-
-// Inlined by vite's `define` when any precooked() instance opts in; the `typeof`
-// guard handles the unset case. Checked once here, not per call.
-const REMAP_ALL = typeof __PRECOOKED_REMAP_ALL__ !== "undefined" && __PRECOOKED_REMAP_ALL__;
 
 // Hoisted to a local to skip a global lookup per error.
 const _fileURLToPath = fileURLToPath;
@@ -66,7 +62,7 @@ const _sourceMapCache = new Map();
  * per source index.
  *
  * We emit our artifacts with a sibling `.map` and no `sourceMappingURL`
- * directive, so the targeted mode names the map directly; only REMAP_ALL, which
+ * directive, so the targeted mode names the map directly; only all-external, which
  * sees arbitrary files, pays a tail read to honour whatever directive is there.
  */
 function loadSourceMap(file) {
@@ -78,7 +74,7 @@ function loadSourceMap(file) {
   try {
     const SourceMap = _SourceMap ?? reqSourceMap();
     const path = toPath(file);
-    map = REMAP_ALL ? SourceMap.openForSync(path) : SourceMap.openSync(`${path}.map`);
+    map = _remapAll ? SourceMap.openForSync(path) : SourceMap.openSync(`${path}.map`);
   } catch {
     // Missing / unreadable / not a source map — fall through to null.
   }
@@ -172,7 +168,7 @@ const isRemappable = (file) =>
     file.charCodeAt(4) !== 58); /* : */
 
 // Two bodies chosen once at load so V8 specializes each; the candidate predicate
-// (REMAP_ALL vs `.precook.mjs` suffix) is inlined per body.
+// (all-frames vs `.precook.mjs` suffix) is inlined per body.
 const remapAllPrepare = (err, callSites) => {
   const len = callSites.length;
   let firstMatch = -1;
@@ -253,15 +249,31 @@ const targetedPrepare = (err, callSites) => {
   return _previousPrepare(err, stack);
 };
 
-// Idempotency guard: vitest may load this setup >1× per worker (isolation, watch
-// reload); without it each load captures the prior wrapper and errors walk N
-// remap layers. Kept on `Error` rather than `globalThis` — same reach, without
-// mutating the object every global lookup goes through.
+// Idempotency guard: several artifacts can each install this, and a watch-mode
+// rebuild re-imports it; without it each install captures the prior wrapper and
+// errors walk N remap layers. Kept on `Error` rather than `globalThis` — same
+// reach, without mutating the object every global lookup goes through.
 const _INSTALL_KEY = Symbol.for("vite-plugin-precooked.setup-source-maps");
-if (!Error[_INSTALL_KEY]) {
+
+/** Which mode was installed; `loadSourceMap` reads it to pick how to find the map. */
+let _remapAll = false;
+
+/**
+ * Install the stack remap for this realm. Called from an artifact's own prologue
+ * rather than a vitest setup file: vitest force-inlines setup files (`inlineFiles`
+ * is checked before `server.deps.external`), so one would be fetched and
+ * transformed by vite once per *test file*. An artifact is already external, is
+ * loaded once per realm, and is loaded exactly when there is something to remap.
+ *
+ * Deliberately NOT `process.setSourceMapsEnabled(true)`: it parses every module's
+ * sibling `.map` at compile time (~50ms/worker for big bundles like jsdom's 15MB
+ * map). We read our own `.map` lazily on first error instead.
+ */
+export function installPrecookedSourceMaps(remapAll) {
+  if (Error[_INSTALL_KEY]) {
+    return;
+  }
   Error[_INSTALL_KEY] = true;
-  // Deliberately NOT `process.setSourceMapsEnabled(true)`: it parses every
-  // module's sibling `.map` at compile time (~50ms/worker for big bundles like
-  // jsdom's 15MB map). We read our own `.map` lazily on first error instead.
-  Error.prepareStackTrace = REMAP_ALL ? remapAllPrepare : targetedPrepare;
+  _remapAll = remapAll;
+  Error.prepareStackTrace = remapAll ? remapAllPrepare : targetedPrepare;
 }

@@ -58,6 +58,26 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
     expect(browserValues.has("node")).toBe(false);
   });
 
+  test("under vitest, a client consumer still gets the NODE build (jsdom is web-mode, node-runtime)", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "remap", entries: { [SPEC]: entry }, cache: false, watch: false },
+    ]);
+    const plugin = precooked({ handle });
+    // Vitest without browser mode: the worker transforms in web mode but node loads the artifact, so
+    // a `browser` export condition would hand it a build meant for a runtime it is not in.
+    plugin.config?.({ test: { browser: { enabled: false } } }, { command: "serve" });
+
+    const clientId = await plugin.resolveId?.handler.call(ctx("client"), SPEC);
+    const artifact = (await loadCode(plugin, clientId as string)).match(/["']([^"']+\.precook\.mjs)["']/)?.[1];
+    expect(artifact).toBeDefined();
+
+    // The fixture's package.json `browser` field remaps `./impl.mjs`, so the value it exports says
+    // which target actually built this.
+    const values = await bundleValues((artifact as string).replace(/^\/@fs\/?/, "/"));
+    expect(values.has("node")).toBe(true);
+    expect(values.has("browser")).toBe(false);
+  });
+
   test("a single plugin instance resolves per-consumer (vite 6 Environment API)", async () => {
     await using handle = definePrecookedBundles([
       {

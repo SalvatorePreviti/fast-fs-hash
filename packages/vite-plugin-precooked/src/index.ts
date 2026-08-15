@@ -4,6 +4,7 @@ export type {
   DefinePrecookedBundlesOptions,
   ExtraFingerprint,
   InvalidateByFile,
+  PrecookedAlias,
   PrecookedBuildContext,
   PrecookedBundleConfig,
   PrecookedBundleListener,
@@ -23,6 +24,7 @@ export type {
 } from "./define-bundles-types.ts";
 export { PrecookedDefaultLogger } from "./logger.ts";
 export type { SubpathExport, SubpathInfo } from "./merge-plugin.ts";
+export { precookedNodeEntry } from "./node-entry.ts";
 export { precooked } from "./precooked-plugin.ts";
 export type {
   PrecookedOptions,
@@ -34,3 +36,4 @@ export type {
   VitePluginPrecookedModuleNode,
   VitePluginPrecookedServer,
 } from "./precooked-plugin-types.ts";
+export { precookedSetup } from "./precooked-setup.ts";

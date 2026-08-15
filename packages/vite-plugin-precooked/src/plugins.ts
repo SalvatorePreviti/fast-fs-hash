@@ -1,4 +1,11 @@
-import type { TransitivePackagesDecision, TransitivePackagesOption } from "./define-bundles-types.ts";
+import { createRequire, isBuiltin } from "node:module";
+import { dirname as pathDirname, resolve as pathResolve } from "node:path";
+import type {
+  PrecookedAlias,
+  PrecookedTarget,
+  TransitivePackagesDecision,
+  TransitivePackagesOption,
+} from "./define-bundles-types.ts";
 import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
 import { INTRINSICS_CODE_RE, INTRINSICS_FILE_RE, isAbsoluteId, isCjsSource, isNodeBuiltin } from "./path-utils.ts";
 
@@ -29,6 +36,137 @@ export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined)
   };
 }
 
+/**
+ * Native addons, always external — `transitivePackages` does not get a say, because there is no
+ * bundling a binary. Rolldown otherwise reads the `.node` as text and fails with "stream did not
+ * contain valid UTF-8", naming the addon rather than the package that asked to be bundled.
+ *
+ * Separate from {@link buildExternalsPlugin} for its filter: that one sees only bare specifiers, and
+ * an addon is reached relatively (`require("../build/Release/x.node")`) from its package's loader.
+ * Safe as an absolute external because a `.node` is only ever reachable by `require`, which loads a
+ * binary by path — an ESM `import` of one would not resolve either way.
+ */
+export function buildNativeAddonPlugin(externalIds?: Set<string> | undefined) {
+  return {
+    name: "vite-plugin-precooked:native-addons",
+    resolveId: {
+      filter: { id: /\.node$/ },
+      handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
+        return externalize(this, source, importer, externalIds);
+      },
+    },
+  };
+}
+
+/**
+ * Virtual, and deliberately not ending in `.css`: rolldown rejects a `.css` id outright ("Bundling
+ * CSS is no longer supported") before any `load` hook runs, whatever source that hook would return.
+ */
+const CSS_PREFIX = "\0precooked-css:";
+
+/** Trails the path so the id does not *end* in `.css` either — that suffix is what rolldown checks. */
+const CSS_SUFFIX = ":text";
+
+/**
+ * CSS handling. Rolldown has no CSS pipeline, so a `.css` import inside a bundle is a build error
+ * unless something answers for it — see {@link PrecookedBundleConfig.css}.
+ *
+ * `"empty"` collapses every stylesheet to one module exporting `""`, which is what vite hands a
+ * `css: false` test run: a package that reads its stylesheet as a string and injects it at runtime
+ * then behaves identically bundled and unbundled.
+ */
+export function buildCssPlugin(mode: "empty" | "inline", readFile: (file: string) => Promise<string>) {
+  return {
+    name: "vite-plugin-precooked:css",
+    resolveId: {
+      filter: { id: /\.css$/ },
+      handler(source: string, importer: string | undefined): string | null {
+        // One id for every stylesheet under "empty", so 75 imports collapse to a single module.
+        if (mode === "empty") {
+          return CSS_PREFIX;
+        }
+        if (isAbsoluteId(source)) {
+          return CSS_PREFIX + source + CSS_SUFFIX;
+        }
+        return importer === undefined ? null : CSS_PREFIX + pathResolve(pathDirname(importer), source) + CSS_SUFFIX;
+      },
+    },
+    load: {
+      filter: { id: /^\0precooked-css:/ },
+      async handler(id: string): Promise<string> {
+        const file = id.slice(CSS_PREFIX.length, -CSS_SUFFIX.length);
+        return `export default ${file === "" ? '""' : JSON.stringify(await readFile(file))};`;
+      },
+    },
+  };
+}
+
+/**
+ * Aliases applied inside the bundle, with vite's matching rule. Runs before everything else, exactly
+ * as vite's own alias plugin runs before resolution — so an alias can retarget a declared entry too.
+ *
+ * The result is handed back to the resolver rather than returned as final: a prefix alias yields a
+ * path fragment that still needs extension and `exports` resolution.
+ */
+export function buildAliasPlugin(aliases: readonly PrecookedAlias[]) {
+  return {
+    name: "vite-plugin-precooked:alias",
+    async resolveId(this: ResolveIdCtx, source: string, importer: string | undefined) {
+      for (let i = 0, len = aliases.length; i < len; ++i) {
+        const { find, replacement } = aliases[i] as PrecookedAlias;
+        const aliased = applyAlias(source, find, replacement);
+        if (aliased !== undefined) {
+          // `skipSelf` guards the loop: the replacement may still match this same alias.
+          return (await this.resolve(aliased, importer, { skipSelf: true }))?.id ?? aliased;
+        }
+      }
+      return null;
+    },
+  };
+}
+
+/** vite/rollup alias semantics: exact or `find/` prefix for a string, test-and-replace for a RegExp. */
+function applyAlias(source: string, find: string | RegExp, replacement: string): string | undefined {
+  if (typeof find !== "string") {
+    return find.test(source) ? source.replace(find, replacement) : undefined;
+  }
+  if (source === find) {
+    return replacement;
+  }
+  return source.startsWith(find) && source.charCodeAt(find.length) === SLASH_CODE
+    ? replacement + source.slice(find.length)
+    : undefined;
+}
+
+const SLASH_CODE = 47;
+
+/**
+ * Node's `require` resolution for bare specifiers — see {@link PrecookedBundleConfig.cjsResolution}.
+ * Runs after the externals plugin so declared entries and externalization still decide first; this
+ * only picks the file for something already destined to be bundled.
+ */
+export function buildCjsResolutionPlugin() {
+  return {
+    name: "vite-plugin-precooked:cjs-resolution",
+    resolveId: {
+      filter: { id: { exclude: /^[./\0]/ } },
+      handler(source: string, importer: string | undefined): string | null {
+        if (importer === undefined) {
+          return null;
+        }
+        try {
+          // Absolute only: `require.resolve` echoes the bare name for a builtin (`fs`, and `node:fs`
+          // alike), which rolldown would then try to load as a file in the project root.
+          const resolved = createRequire(importer).resolve(source);
+          return isAbsoluteId(resolved) ? resolved : null;
+        } catch {
+          return null;
+        }
+      },
+    },
+  };
+}
+
 /** Static fallback when `transitivePackages` isn't a callback. */
 function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
   return opt === "bundle" ? "bundle" : "external";
@@ -39,7 +177,17 @@ interface ResolveIdCtx {
 }
 
 export interface BuildExternalsPluginOptions {
-  internalSpecifiers: ReadonlySet<string>;
+  /**
+   * Selects what counts as a built-in. Under `"node"` a bare `fs` is one; under `"browser"` it is the
+   * npm shim a browser build is meant to bundle, so only the unambiguous `node:` prefix qualifies.
+   */
+  target: PrecookedTarget;
+  /**
+   * Declared specifier -> entry file. A bare import of a declared specifier from *inside* the bundle
+   * pins to the declared file, not to whatever node resolution picks: a package whose entry is its ESM
+   * build otherwise gets a second, CJS copy of itself inlined alongside the first, silently.
+   */
+  entries: Readonly<Record<string, string>>;
   perBundle: TransitivePackagesOption | undefined;
   handleLevel: TransitivePackagesOption | undefined;
   /**
@@ -60,7 +208,8 @@ export interface BuildExternalsPluginOptions {
  * 5. Static fallback (per-bundle ?? handle-level ?? "external").
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { internalSpecifiers, perBundle, handleLevel, externalIds } = opts;
+  const { entries, perBundle, handleLevel, externalIds } = opts;
+  const isBuiltinFor = opts.target === "node" ? isBuiltin : isNodeBuiltin;
   const cb1 = typeof perBundle === "function" ? perBundle : undefined;
   const cb2 = typeof handleLevel === "function" ? handleLevel : undefined;
   const staticIsExternal = staticTransitiveDecision(perBundle ?? handleLevel) === "external";
@@ -72,10 +221,13 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       // (`\0`). Only bare + `node:*` specifiers reach the handler.
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
-        if (internalSpecifiers.has(source)) {
-          return null;
+        const entry = entries[source];
+        if (entry !== undefined) {
+          // Unless the entry IS the importer: a wrapper entry re-exporting the package it declares
+          // (the only way to give a CJS-only package named ESM exports) would otherwise import itself.
+          return entry === importer ? null : entry;
         }
-        if (isNodeBuiltin(source)) {
+        if (isBuiltinFor(source)) {
           externalIds?.add(source);
           return { id: source, external: true };
         }

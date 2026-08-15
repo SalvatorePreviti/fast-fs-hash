@@ -21,6 +21,19 @@ export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
 export type SubpathsOption = boolean | readonly string[];
 
 /**
+ * One alias applied *inside* the bundle, in vite's `resolve.alias` shape and with the same matching
+ * rule — a string matches exactly or as a `find/` prefix, a RegExp by test-and-replace.
+ *
+ * An alias that rewrites a module inside a precooked package has to be mirrored here or the artifact
+ * is built from source the project would never run: vite's alias plugin resolves the consumer's graph,
+ * but the bundle is built by rolldown, which never sees it. Silently, with no error.
+ */
+export interface PrecookedAlias {
+  find: string | RegExp;
+  replacement: string;
+}
+
+/**
  * Extra values mixed into the cache fingerprint — anything affecting
  * output but invisible to the source scan (env-derived defines, etc.).
  * `string[]` is hashed in given order; sort yourself for order-independence.
@@ -117,6 +130,24 @@ export interface PrecookedBundleConfig {
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
   subpaths?: SubpathsOption | undefined;
+  /**
+   * How `.css` imports inside the bundle are answered. Rolldown has no CSS pipeline, so by default
+   * (`undefined`) one is a build error.
+   * - `"empty"`: every `.css` collapses to one module exporting `""` — what vite hands a `css: false`
+   *   test run, so a package that injects its stylesheet at runtime behaves the same bundled.
+   * - `"inline"`: each file's text, as its own default-exported string.
+   */
+  css?: "empty" | "inline" | undefined;
+  /** Aliases applied inside this bundle. See {@link PrecookedAlias}. Composes after handle-level. */
+  aliases?: readonly PrecookedAlias[] | undefined;
+  /**
+   * Resolve bare specifiers with Node's `require` algorithm, for a bundle whose graph is CJS
+   * throughout. A dual package otherwise yields its ESM half, whose default export is often the class
+   * itself — which is how a bundled `decimal.js` or `ws` turns `new Decimal()` into "is not a
+   * constructor". Only takes effect where the dep is bundled, so pair it with
+   * `transitivePackages: "bundle"`.
+   */
+  cjsResolution?: boolean | undefined;
   /**
    * Preserve per-file path intrinsics (`__dirname`, `__filename`,
    * `import.meta.*`, bare `require`) so each source file sees its
@@ -231,6 +262,8 @@ export interface DefinePrecookedBundlesOptions {
   extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined;
   /** Handle-level default; per-bundle wins. */
   transitivePackages?: TransitivePackagesOption | undefined;
+  /** Applied to every bundle, before each bundle's own. See {@link PrecookedAlias}. */
+  aliases?: readonly PrecookedAlias[] | undefined;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
@@ -403,4 +436,9 @@ export interface PrecookedBundlesHandle {
   readonly _names: readonly string[];
   /** @internal Declared specifier keys across all bundles. */
   readonly _declaredKeys: readonly string[];
+  /**
+   * @internal Setup stubs registered by `precookedSetup`, absolute path -> contents.
+   * The plugin writes them; the registry is here because `cacheDir` is the handle's.
+   */
+  readonly _setupStubs: Map<string, string>;
 }
