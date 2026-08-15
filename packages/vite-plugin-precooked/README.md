@@ -323,6 +323,24 @@ export interface PrecookedBundleConfig {
    */
   subpaths?: SubpathsOption;
   /**
+   * How `.css` imports inside the bundle are answered. Rolldown has no CSS pipeline, so by default
+   * (`undefined`) one is a build error.
+   * - `"empty"`: every `.css` collapses to one module exporting `""` — what vite hands a `css: false`
+   *   test run, so a package that injects its stylesheet at runtime behaves the same bundled.
+   * - `"inline"`: each file's text, as its own default-exported string.
+   */
+  css?: "empty" | "inline";
+  /** Aliases applied inside this bundle. See {@link PrecookedAlias}. Composes after handle-level. */
+  aliases?: readonly PrecookedAlias[];
+  /**
+   * Resolve bare specifiers with Node's `require` algorithm, for a bundle whose graph is CJS
+   * throughout. A dual package otherwise yields its ESM half, whose default export is often the class
+   * itself — which is how a bundled `decimal.js` or `ws` turns `new Decimal()` into "is not a
+   * constructor". Only takes effect where the dep is bundled, so pair it with
+   * `transitivePackages: "bundle"`.
+   */
+  cjsResolution?: boolean;
+  /**
    * Preserve per-file path intrinsics (`__dirname`, `__filename`,
    * `import.meta.*`, bare `require`) so each source file sees its
    * original on-disk path even after bundling. Default `true`.
@@ -392,6 +410,8 @@ export interface DefinePrecookedBundlesOptions {
   extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>);
   /** Handle-level default; per-bundle wins. */
   transitivePackages?: TransitivePackagesOption;
+  /** Applied to every bundle, before each bundle's own. See {@link PrecookedAlias}. */
+  aliases?: readonly PrecookedAlias[];
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
@@ -571,6 +591,21 @@ export interface PrecookedPruneOptions {
  * and one handle can serve a browser project and a node project at once.
  */
 export type PrecookedTarget = "node" | "browser";
+```
+
+```ts
+/**
+ * One alias applied *inside* the bundle, in vite's `resolve.alias` shape and with the same matching
+ * rule — a string matches exactly or as a `find/` prefix, a RegExp by test-and-replace.
+ *
+ * An alias that rewrites a module inside a precooked package has to be mirrored here or the artifact
+ * is built from source the project would never run: vite's alias plugin resolves the consumer's graph,
+ * but the bundle is built by rolldown, which never sees it. Silently, with no error.
+ */
+export interface PrecookedAlias {
+  find: string | RegExp;
+  replacement: string;
+}
 ```
 
 ```ts
@@ -836,6 +871,85 @@ Browser artifacts always carry a `//# sourceMappingURL=` and embedded
 sibling `.map` the way the node worker setup does. Both flags are in the
 fingerprint, so the two targets never collide on disk.
 
+### CSS imported by a bundled package
+
+Rolldown has no CSS pipeline, so a `.css` import anywhere in the graph
+is a build error unless something answers for it:
+
+```ts
+{ name: "ui-kit", entries: { ... }, css: "empty" }   // or "inline"
+```
+
+`"empty"` collapses every stylesheet to a single module exporting
+`""` — which is exactly what vite hands a `css: false` test run, so a
+package that reads its stylesheet as a string and injects it at
+runtime behaves the same precooked as not. `"inline"` gives each file
+its own text as a default-exported string.
+
+### Native addons (`.node`)
+
+Nothing to configure. A `.node` file is always externalized — there is
+no bundling a binary, and `transitivePackages: "bundle"` does not get
+a say. It is resolved against its importer and emitted as an absolute
+path, so the addon loads from the copy the package intended even
+though the artifact lives somewhere else entirely.
+
+Without this rolldown reads the binary as text and fails with "stream
+did not contain valid UTF-8", naming the addon rather than the package
+that asked to be bundled.
+
+### CJS-only dependency graphs
+
+```ts
+{ name: "jsdom", entries: { jsdom: ... }, transitivePackages: "bundle", cjsResolution: true }
+```
+
+A dual package's `exports` usually lists `import` first, so bundling a
+CJS graph picks each dep's **ESM** half — whose default export is
+frequently the class itself. `new Decimal()` then throws "is not a
+constructor" at runtime, far from the cause. `cjsResolution` resolves
+bare specifiers with Node's `require` algorithm instead, which is the
+half that graph can actually use. It only decides between files that
+were going to be bundled anyway; declared entries and externalization
+still win.
+
+### Aliases that must apply inside a bundle
+
+Vite's `resolve.alias` never reaches a precooked bundle: rolldown runs
+its own resolution. Declare it on the handle (or per bundle) so both
+pipelines see the same module:
+
+```ts
+definePrecookedBundles([...], {
+  aliases: [{ find: /^\.\.?\/flags$/, replacement: "/abs/path/test-flags.ts" }],
+});
+```
+
+Same matching rule as vite/rollup: exact-or-`find/`-prefix for a
+string, test-and-replace for a `RegExp`. The result goes back through
+resolution, so a prefix alias yielding a path fragment still gets
+extension and `exports` handling. Handle-level aliases apply first,
+then the bundle's own.
+
+### Loading a bundle from outside vite
+
+A vitest **environment**, a worker bootstrap or a `node --import` hook
+resolves modules through Node, not through vite — so the virtual proxy
+the plugin serves in-graph is unreachable, and pointing Node at the
+artifact directly does not work either (a merged bundle exposes its
+entries under internal slot names). `precookedNodeEntry` writes a real
+file that re-exports one declared specifier and returns its path:
+
+```ts
+const jsdomEntry = await precookedNodeEntry(handle, "jsdom");
+// … then, inside the environment, redirect the specifier to that file.
+```
+
+It builds the bundle if needed, so call it where awaiting is free — a
+config hook, not a hot path. The file is content-addressed on the
+artifact path, so a rebuild writes a new one rather than mutating a
+file a running worker may be importing; superseded ones age out.
+
 ### Monorepos with multiple versions of the same dep
 
 This works out of the box. Each project's vite/vitest config calls
@@ -906,6 +1020,24 @@ NODE_COMPILE_CACHE=node_modules/.precooked/compile-cache npm test
 See [`module.enableCompileCache()`](https://nodejs.org/api/module.html#moduleenablecompilecachecachedir).
 First run pays a small write cost on every module; subsequent runs
 skip V8 parse on the precooked bundle (~70ms/worker for a 6MB jsdom).
+
+That directory is never collected: node keys it by build, so every
+node upgrade orphans the previous one permanently. `pruneNodeCompileCache`
+(re-exported here from `fast-fs-hash`) reclaims them on the native
+thread pool — call it anywhere in your config:
+
+```ts
+void pruneNodeCompileCache();
+```
+
+It evicts whole build directories by age, never entries inside one:
+an entry's mtime is when it was *compiled*, so the hottest entry in a
+warm cache is also its oldest, and age inside a directory would evict
+precisely backwards. The directory this process is using is pinned and
+can never be evicted, however old; its mtime is refreshed so "old"
+means *unused* rather than merely fully warm. Gated on disk to once a
+day by default, so calling it on every run is free, and a no-op when
+no compile cache is configured.
 
 ### Extra files that should invalidate the cache
 

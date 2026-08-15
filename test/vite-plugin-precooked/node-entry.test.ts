@@ -4,7 +4,7 @@
  * which node cannot load; importing the artifact directly is not a substitute, because a merged
  * bundle exposes its entries under internal slot names. These tests import with real `node`.
  */
-import { existsSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { precookedNodeEntry } from "vite-plugin-precooked";
@@ -51,8 +51,8 @@ describe("vite-plugin-precooked: precookedNodeEntry", () => {
 describe("vite-plugin-precooked: node entry retention", () => {
   test("entries from old builds age out; the live one stays", async () => {
     const handle = host("sweep");
-    const live = await precookedNodeEntry(handle, "@precooked-fixtures/hello-pkg");
-    const dir = path.dirname(live);
+    const dir = handle.cacheDir;
+    mkdirSync(dir, { recursive: true });
 
     // A leftover from a build a fortnight ago — content-addressed, so a rebuild never overwrites it.
     const stale = path.join(dir, "node-entry.@precooked-fixtures_hello-pkg.deadbeef.mjs");
@@ -60,7 +60,9 @@ describe("vite-plugin-precooked: node entry retention", () => {
     const old = Date.now() - 14 * 24 * 60 * 60 * 1000;
     utimesSync(stale, old / 1000, old / 1000);
 
-    await precookedNodeEntry(handle, "@precooked-fixtures/hello-pkg");
+    // The artifact sweep stamps this same directory during the build below; the entry
+    // sweep must still run, which is what its own gate id buys.
+    const live = await precookedNodeEntry(handle, "@precooked-fixtures/hello-pkg");
     await new Promise((r) => setTimeout(r, 200));
 
     expect(existsSync(live)).toBe(true);

@@ -12,6 +12,8 @@ const PREFIX = "node-entry.";
 const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Never touch anything recent, whatever else says so — a concurrent run may have just written it. */
 const ENTRY_MIN_AGE_MS = 60 * 60 * 1000;
+/** Nothing here can age out faster than that floor, so sweeping more often only costs a readdir. */
+const ENTRY_SWEEP_INTERVAL_MS = ENTRY_MIN_AGE_MS;
 
 /**
  * Writes a real file re-exporting `specifier` from its artifact, and returns its path — for a loader
@@ -65,10 +67,9 @@ export async function precookedNodeEntry(
  * rebuild leaves the previous one behind, and their names match no artifact glob — bundle retention
  * never sees them.
  *
- * Ungated, unlike the artifact sweep: `leaseMs` and `minIntervalMs` are both keyed on the directory,
- * so a second policy over the same cacheDir is suppressed by the first one's marker and would
- * effectively never run. The cost is a readdir of a small directory once per config resolution — not
- * per test file — so the gates buy nothing here anyway.
+ * `id` is what makes this gateable at all: the lease and the on-disk marker are keyed on the
+ * directory, so without one the artifact sweep's marker would suppress this policy for its whole
+ * interval — they share a cacheDir.
  *
  * Age, not liveness: the path is computed fresh each run, so nothing holds a reference to yesterday's.
  * `keep` pins the live one and `pruneFiles` never evicts a unit newer than `minAgeMs`, so staying a
@@ -77,10 +78,13 @@ export async function precookedNodeEntry(
 async function sweepOldEntries(cacheDir: string, live: string): Promise<void> {
   try {
     await pruneFiles(cacheDir, {
+      id: "node-entry",
       match: [`${PREFIX}*.mjs`],
       keep: [live],
       maxAgeMs: ENTRY_MAX_AGE_MS,
       minAgeMs: ENTRY_MIN_AGE_MS,
+      minIntervalMs: ENTRY_SWEEP_INTERVAL_MS,
+      leaseMs: ENTRY_SWEEP_INTERVAL_MS,
     });
   } catch {
     // Housekeeping must never break a build.

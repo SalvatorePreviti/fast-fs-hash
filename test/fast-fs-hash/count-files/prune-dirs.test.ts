@@ -1,0 +1,216 @@
+/**
+ * pruneFiles with `unit: "dir"` — the candidates are the direct subdirectories and
+ * each is evicted with its whole tree. The retention policy is the file mode's, so
+ * this covers what differs: what counts as a candidate, what a symlink does, how
+ * bytes are measured, and that `id` lets two policies share one directory.
+ */
+
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
+import { afterEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
+
+const ROOT = tmpRoot(join(__dirname, ".."), "prune-dirs");
+
+let seq = 0;
+/** Fresh empty root for one test. */
+function freshRoot(): string {
+  const dir = join(ROOT, `case-${seq++}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * A subdirectory holding `files` × `size` bytes, with an explicit mtime for ordering.
+ * Stamped last, and again by {@link touch} for anything added afterwards: writing into a
+ * directory moves its mtime, which is the very thing these cases order units by.
+ */
+function unit(root: string, name: string, files: number, size: number, mtimeSec: number): string {
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < files; i++) {
+    writeFileSync(join(dir, `e${i}`), Buffer.alloc(size, 0x61));
+  }
+  return touch(dir, mtimeSec);
+}
+
+function touch(dir: string, mtimeSec: number): string {
+  utimesSync(dir, mtimeSec, mtimeSec);
+  return dir;
+}
+
+afterEach(() => {
+  rmSync(ROOT, { recursive: true, force: true });
+});
+
+const DIRS = { unit: "dir" } as const;
+
+describe("pruneFiles unit: dir", () => {
+  it("keeps the newest maxCount directories and removes the rest with their contents", async () => {
+    const root = freshRoot();
+    for (let i = 0; i < 4; i++) {
+      unit(root, `d${i}`, 3, 10, 1_000_000 + i);
+    }
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 2 });
+    expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 60n, errors: 0, kept: 2 });
+    expect(readdirSync(root).sort()).toEqual(["d2", "d3"]);
+  });
+
+  it("removes nested trees whole, counting every file's bytes", async () => {
+    const root = freshRoot();
+    const stale = unit(root, "stale", 1, 10, 1_000_000);
+    mkdirSync(join(stale, "a", "b"), { recursive: true });
+    writeFileSync(join(stale, "a", "deep"), Buffer.alloc(5, 0x61));
+    writeFileSync(join(stale, "a", "b", "deeper"), Buffer.alloc(7, 0x61));
+    touch(stale, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1 });
+    expect(r.deleted).toBe(1);
+    expect(r.deletedBytes).toBe(22n);
+    expect(readdirSync(root)).toEqual(["live"]);
+  });
+
+  it("reports what a dryRun would take without touching the tree", async () => {
+    const root = freshRoot();
+    for (let i = 0; i < 3; i++) {
+      unit(root, `d${i}`, 2, 10, 1_000_000 + i);
+    }
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1, dryRun: true });
+    expect(r).toEqual({ scanned: 3, deleted: 2, deletedBytes: 40n, errors: 0, kept: 1 });
+    expect(readdirSync(root).sort()).toEqual(["d0", "d1", "d2"]);
+  });
+
+  it("keep pins a directory the budget would evict", async () => {
+    const root = freshRoot();
+    for (let i = 0; i < 4; i++) {
+      unit(root, `d${i}`, 1, 10, 1_000_000 + i);
+    }
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1, keep: "d0" });
+    expect(r.deleted).toBe(2);
+    expect(readdirSync(root).sort()).toEqual(["d0", "d3"]);
+  });
+
+  it("never evicts the newest directory, whatever the policy says", async () => {
+    const root = freshRoot();
+    unit(root, "only", 1, 10, 1_000_000);
+    unit(root, "older", 1, 10, 999_000);
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 0, maxAgeMs: 1 });
+    expect(r.deleted).toBe(1);
+    expect(readdirSync(root)).toEqual(["only"]);
+  });
+
+  it("takes the loose files in the root for neither a candidate nor a casualty", async () => {
+    const root = freshRoot();
+    writeFileSync(join(root, "loose.log"), "x");
+    for (let i = 0; i < 3; i++) {
+      unit(root, `d${i}`, 1, 10, 1_000_000 + i);
+    }
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1 });
+    expect(r.scanned).toBe(3);
+    expect(readdirSync(root).sort()).toEqual(["d2", "loose.log"]);
+  });
+
+  it("leaves a symlinked directory and its target alone", async () => {
+    const root = freshRoot();
+    const outside = join(ROOT, `outside-${seq++}`);
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "precious"), "x");
+    symlinkSync(outside, join(root, "aaa-link"), "dir");
+    for (let i = 0; i < 3; i++) {
+      unit(root, `d${i}`, 1, 10, 1_000_000 + i);
+    }
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1 });
+    // The link is not a candidate, so only the two stale real directories go.
+    expect(r.deleted).toBe(2);
+    expect(existsSync(join(outside, "precious"))).toBe(true);
+    expect(readdirSync(root).sort()).toEqual(["aaa-link", "d2"]);
+  });
+
+  it("unlinks a symlink inside an evicted tree without following it", async () => {
+    const root = freshRoot();
+    const outside = join(ROOT, `outside-${seq++}`);
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "precious"), "x");
+    const stale = unit(root, "stale", 1, 10, 1_000_000);
+    symlinkSync(outside, join(stale, "link"), "dir");
+    touch(stale, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    expect((await pruneFiles(root, { ...DIRS, maxCount: 1 })).deleted).toBe(1);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(join(outside, "precious"))).toBe(true);
+  });
+
+  it("measures a byte budget from the tree, not the directory inode", async () => {
+    const root = freshRoot();
+    unit(root, "big", 10, 100, 1_000_000); // 1000 bytes
+    unit(root, "live", 1, 10, 1_000_100);
+    const r = await pruneFiles(root, { ...DIRS, maxTotalBytes: 500 });
+    expect(r.deleted).toBe(1);
+    expect(r.deletedBytes).toBe(1000n);
+    expect(readdirSync(root)).toEqual(["live"]);
+  });
+
+  it("evicts by age, with minAgeMs as the floor", async () => {
+    const root = freshRoot();
+    const nowSec = Math.floor(Date.now() / 1000);
+    unit(root, "stale", 1, 10, nowSec - 3600);
+    unit(root, "fresh", 1, 10, nowSec);
+    unit(root, "newest", 1, 10, nowSec);
+    const r = await pruneFiles(root, { ...DIRS, maxAgeMs: 60_000, minAgeMs: 60_000 });
+    expect(r.deleted).toBe(1);
+    expect(readdirSync(root).sort()).toEqual(["fresh", "newest"]);
+  });
+
+  it("agrees between the sync and async variants", () => {
+    const root = freshRoot();
+    for (let i = 0; i < 4; i++) {
+      unit(root, `d${i}`, 3, 10, 1_000_000 + i);
+    }
+    expect(pruneFilesSync(root, { ...DIRS, maxCount: 2 })).toEqual({
+      scanned: 4,
+      deleted: 2,
+      deletedBytes: 60n,
+      errors: 0,
+      kept: 2,
+    });
+  });
+});
+
+// The gates are keyed on the directory, so without an id the first policy to sweep
+// silences every other policy over the same directory for its whole interval.
+describe("id", () => {
+  it("gives each policy its own interval marker, so both sweep", async () => {
+    const root = freshRoot();
+    for (let i = 0; i < 3; i++) {
+      unit(root, `d${i}`, 1, 10, 1_000_000 + i);
+    }
+    writeFileSync(join(root, "a.log"), "x");
+    writeFileSync(join(root, "b.log"), "y");
+
+    const gated = { minIntervalMs: 60_000, leaseMs: 60_000 };
+    const dirs = await pruneFiles(root, { ...DIRS, ...gated, id: "dirs", maxCount: 1 });
+    const files = await pruneFiles(root, { ...gated, id: "files", match: "*.log", maxCount: 1 });
+
+    expect(dirs.deleted).toBe(2);
+    expect(files.deleted).toBe(1);
+    expect(existsSync(join(root, ".fast-fs-hash-prune.dirs"))).toBe(true);
+    expect(existsSync(join(root, ".fast-fs-hash-prune.files"))).toBe(true);
+  });
+
+  it("still gates a repeat of the same policy", async () => {
+    const root = freshRoot();
+    for (let i = 0; i < 3; i++) {
+      unit(root, `d${i}`, 1, 10, 1_000_000 + i);
+    }
+    const opts = { ...DIRS, id: "dirs", minIntervalMs: 60_000, maxCount: 1 };
+    expect((await pruneFiles(root, opts)).deleted).toBe(2);
+    for (let i = 3; i < 6; i++) {
+      unit(root, `d${i}`, 1, 10, 1_000_000 + i);
+    }
+    expect((await pruneFiles(root, opts)).skipped).toBe(true);
+  });
+});

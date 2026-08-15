@@ -209,7 +209,9 @@ export interface BindingExportNative {
     keep: readonly string[] | undefined,
     leaseKey: string,
     leaseTtlNs: number,
-    stampCutoffMs: number
+    stampCutoffMs: number,
+    stampName: string,
+    dirUnits: boolean
   ): Promise<PruneResult>;
   pruneFilesSync(
     dir: string | readonly string[],
@@ -229,7 +231,9 @@ export interface BindingExportNative {
     keep: readonly string[] | undefined,
     leaseKey: string,
     leaseTtlNs: number,
-    stampCutoffMs: number
+    stampCutoffMs: number,
+    stampName: string,
+    dirUnits: boolean
   ): PruneResult;
   watchStart(
     config: WatchNativeConfig,

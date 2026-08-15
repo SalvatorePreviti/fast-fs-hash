@@ -50,6 +50,7 @@ const EMIT_ORDER = [
   "PrecookedPruneOptions",
   // Reusable option types.
   "PrecookedTarget",
+  "PrecookedAlias",
   "SourceMapsOption",
   "SourceMapsObject",
   "SubpathsOption",

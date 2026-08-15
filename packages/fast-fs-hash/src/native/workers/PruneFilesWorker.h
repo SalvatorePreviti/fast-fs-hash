@@ -50,7 +50,9 @@ namespace fast_fs_hash {
       std::vector<std::string> keep,
       std::string leaseKey,
       uint64_t leaseTtlNs,
-      uint64_t stampCutoffMs
+      uint64_t stampCutoffMs,
+      std::string stampName,
+      bool dirUnits
     ) :
       AddonWorker(env, deferred),
       dirs_(std::move(dirs)),
@@ -70,7 +72,9 @@ namespace fast_fs_hash {
       keep_(std::move(keep)),
       leaseKey_(std::move(leaseKey)),
       leaseTtlNs_(leaseTtlNs),
-      stampCutoffMs_(stampCutoffMs) {}
+      stampCutoffMs_(stampCutoffMs),
+      stampName_(std::move(stampName)),
+      dirUnits_(dirUnits) {}
 
     void Execute() override {
       const PruneOptions o{
@@ -84,13 +88,15 @@ namespace fast_fs_hash {
         &leaseKey_,
         leaseTtlNs_,
         stampCutoffMs_,
+        &stampName_,
         maxTotalBytes_,
         minFreeBytes_,
         maxDeletes_,
         minEntries_,
         dryRun_,
         skipHidden_,
-        removeAll_
+        removeAll_,
+        dirUnits_
       };
       prune_files_run(dirs_, o, result_);
       this->signal();
@@ -117,6 +123,8 @@ namespace fast_fs_hash {
     std::string leaseKey_;
     uint64_t leaseTtlNs_;
     uint64_t stampCutoffMs_;
+    std::string stampName_;
+    bool dirUnits_;
     PruneResult result_;
   };
 

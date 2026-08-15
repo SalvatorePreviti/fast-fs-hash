@@ -14,7 +14,11 @@
  * @module
  */
 
+import { utimesSync } from "node:fs";
+import { utimes } from "node:fs/promises";
+import * as nodeModule from "node:module";
 import { homedir } from "node:os";
+import { basename, dirname } from "node:path";
 import { hashesToHexArray, hashToHex } from "./functions";
 import { binding } from "./init-native";
 import { releaseLease, tryLease } from "./lease";
@@ -26,6 +30,7 @@ import type {
   NearestFile,
   NearestProjectFiles,
   ProjectRoot,
+  PruneCompileCacheOptions,
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,
@@ -78,6 +83,7 @@ export type {
   NearestFile,
   NearestProjectFiles,
   ProjectRoot,
+  PruneCompileCacheOptions,
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,
@@ -593,15 +599,21 @@ function pruneBytes(v: number | bigint | undefined): number | undefined {
 }
 
 /**
- * Lease key for a sweep — the directories are the unit of work. Empty disables
- * leasing; the native side also declines to lease a `dryRun`.
+ * Lease key for a sweep — the directories and the policy id are the unit of work.
+ * Empty disables leasing; the native side also declines to lease a `dryRun`.
  */
 function pruneLeaseKey(dirs: string | string[], options: PruneFilesOptions | undefined): string {
   const ms = options?.leaseMs;
   if (ms === undefined || ms <= 0) {
     return "";
   }
-  return `fast-fs-hash:prune\0${typeof dirs === "string" ? dirs : dirs.join("\0")}`;
+  return `fast-fs-hash:prune\0${options?.id ?? ""}\0${typeof dirs === "string" ? dirs : dirs.join("\0")}`;
+}
+
+/** Marker basename for the interval gate — dot-prefixed, and suffixed per policy id. */
+function pruneStampName(options: PruneFilesOptions | undefined): string {
+  const id = options?.id;
+  return id ? `.fast-fs-hash-prune.${id.replace(/[^\w.-]+/g, "_")}` : "";
 }
 
 /** Lease TTL in nanoseconds, which is what the registry stores. */
@@ -666,7 +678,9 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
     pruneStrs(options?.keep),
     pruneLeaseKey(dirs, options),
     pruneLeaseTtlNs(options),
-    pruneStampCutoffMs(options)
+    pruneStampCutoffMs(options),
+    pruneStampName(options),
+    options?.unit === "dir"
   );
 }
 
@@ -696,7 +710,9 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
     pruneStrs(options?.keep),
     pruneLeaseKey(dirs, options),
     pruneLeaseTtlNs(options),
-    pruneStampCutoffMs(options)
+    pruneStampCutoffMs(options),
+    pruneStampName(options),
+    options?.unit === "dir"
   );
 }
 
@@ -736,7 +752,9 @@ export function removeFiles(dir: string | readonly string[], options?: RemoveFil
     undefined,
     "",
     0,
-    0
+    0,
+    "",
+    false
   );
 }
 
@@ -765,8 +783,105 @@ export function removeFilesSync(dir: string | readonly string[], options?: Remov
     undefined,
     "",
     0,
-    0
+    0,
+    "",
+    false
   );
+}
+
+/** Long enough that a build directory this stale belongs to a node you have stopped running. */
+const COMPILE_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** A day of grace, so a machine that swept while another run was starting cannot evict its cache. */
+const COMPILE_CACHE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Its own gate id: the root may hold caches for several tools, and each should sweep on its own clock. */
+const COMPILE_CACHE_ID = "node-compile-cache";
+
+/** Where to sweep and what to pin, or `undefined` when there is nothing to sweep. */
+function compileCachePlan(options: PruneCompileCacheOptions | undefined): { dir: string; live?: string } | undefined {
+  // Node ≥22.8; and `undefined` whenever this process has no compile cache enabled.
+  const live = (nodeModule as { getCompileCacheDir?: () => string | undefined }).getCompileCacheDir?.();
+  const dir = options?.dir === undefined ? (live === undefined ? undefined : dirname(live)) : pathResolve(options.dir);
+  if (dir === undefined) {
+    return undefined;
+  }
+  // Pin only a live directory that really sits in the root being swept.
+  return live !== undefined && dirname(live) === dir ? { dir, live } : { dir };
+}
+
+/**
+ * Shared native call. `keep` is by basename, and a directory holding the running node's
+ * code cache is exactly the ground truth `keep` is for — it outranks every age rule.
+ */
+function compileCacheArgs(plan: { dir: string; live?: string }, o: PruneCompileCacheOptions | undefined) {
+  const minIntervalMs = o?.minIntervalMs ?? COMPILE_CACHE_MIN_AGE_MS;
+  const options: PruneFilesOptions = {
+    unit: "dir",
+    id: COMPILE_CACHE_ID,
+    maxAgeMs: o?.maxAgeMs ?? COMPILE_CACHE_MAX_AGE_MS,
+    minAgeMs: o?.minAgeMs ?? COMPILE_CACHE_MIN_AGE_MS,
+    minIntervalMs,
+    leaseMs: minIntervalMs,
+    // Spread in only when set: under `exactOptionalPropertyTypes` an explicit
+    // `undefined` is not the same as an absent optional property.
+    ...(plan.live !== undefined && { keep: basename(plan.live) }),
+    ...(o?.maxCount !== undefined && { maxCount: o.maxCount }),
+    ...(o?.maxTotalBytes !== undefined && { maxTotalBytes: o.maxTotalBytes }),
+    ...(o?.dryRun !== undefined && { dryRun: o.dryRun }),
+  };
+  return [plan.dir, options] as const;
+}
+
+/**
+ * Reclaim node's V8 compile cache (`NODE_COMPILE_CACHE`): one directory per node build,
+ * and an upgrade orphans the previous one permanently — nothing in node ever deletes it.
+ *
+ * Evicts whole build directories by age, never files inside one: an entry's mtime is when
+ * it was *compiled*, so the hottest entry in a warm cache is also the oldest, and age
+ * inside a directory would evict precisely backwards. The directory this process is using
+ * is pinned outright and can never be evicted, however old — a year on one node version
+ * and one dependency tree is a warm cache, not a stale one.
+ *
+ * Refreshes the live directory's mtime, so "old" means *unused* rather than merely fully
+ * warm — otherwise a cache in daily use with nothing left to compile ages out on schedule.
+ * Directories belonging to tools that never call this still age on write time alone.
+ *
+ * Gated on disk to once a day by default, so calling it on every process start is free.
+ * Does nothing when this process has no compile cache and no `dir` was given.
+ *
+ * @param options Which root to sweep and how much to keep; every field has a default.
+ */
+export async function pruneNodeCompileCache(options?: PruneCompileCacheOptions): Promise<PruneResult> {
+  const plan = compileCachePlan(options);
+  if (plan === undefined) {
+    return { scanned: 0, deleted: 0, deletedBytes: 0n, errors: 0, kept: 0, skipped: true };
+  }
+  if (plan.live !== undefined && !options?.dryRun) {
+    const now = new Date();
+    await utimes(plan.live, now, now).catch(() => {}); // Best-effort: a read-only cache still prunes.
+  }
+  return pruneFiles(...compileCacheArgs(plan, options));
+}
+
+/**
+ * Synchronous variant of {@link pruneNodeCompileCache}. Blocks the JS thread for the scan
+ * and the deletions — but the interval gate makes all but one call a day a single `stat`.
+ * @param options Which root to sweep and how much to keep; every field has a default.
+ */
+export function pruneNodeCompileCacheSync(options?: PruneCompileCacheOptions): PruneResult {
+  const plan = compileCachePlan(options);
+  if (plan === undefined) {
+    return { scanned: 0, deleted: 0, deletedBytes: 0n, errors: 0, kept: 0, skipped: true };
+  }
+  if (plan.live !== undefined && !options?.dryRun) {
+    try {
+      const now = new Date();
+      utimesSync(plan.live, now, now);
+    } catch {
+      // Best-effort, exactly as in the async variant.
+    }
+  }
+  return pruneFilesSync(...compileCacheArgs(plan, options));
 }
 
 /**

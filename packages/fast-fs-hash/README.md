@@ -40,7 +40,7 @@ in C++ without putting it on the JS heap.
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
   - [Find Nearest File](#find-nearest-file) — walk up for a named file, optionally reading it in the same pass
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
-  - [Prune Files](#prune-files) — retention policies for cache directories
+  - [Prune Files](#prune-files) — retention policies for cache directories, including node's compile cache
   - [Global Leases](#global-leases) — run a chore at most once per interval, process-wide
 - Other
   - [LZ4 Block Compression](#lz4-block-compression)
@@ -68,15 +68,16 @@ Every export, grouped by the job it does. Each links to its section.
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                |
 | **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                               |
-| **Enforce cache retention**                   | [`pruneFiles`](#prune-files)                                                                           |
-| **Run a chore once per interval**             | [`tryLease`, `withLease`](#global-leases)                                                        |
+| **Enforce cache retention**                   | [`pruneFiles`, `removeFiles`](#prune-files)                                                            |
+| **Reclaim node's compile cache**              | [`pruneNodeCompileCache`](#prunenodecompilecache)                                                      |
+| **Run a chore once per interval**             | [`tryLease`, `withLease`](#global-leases)                                                              |
 | **Compress a block**                          | [`lz4CompressBlock`, `lz4DecompressBlock`, `lz4ReadAndCompress`](#lz4-block-compression)               |
 | **Normalize paths**                           | [`toRelativePath`, `normalizeFilePaths`, `findCommonRootPath`](#utility-functions)                     |
 | **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
-`findNearestFileSync`, `findNearestProjectFilesSync`).
+`pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`).
 
 ---
 
@@ -1396,7 +1397,8 @@ rejects. Combine any of four limits (**most-restrictive wins**):
 
 `group` lets an artifact's sidecar files prune as one unit — a group's age is its newest member (e.g.
 `[".mjs", ".mjs.map", ".fsh"]` keeps the map + manifest with their bundle). Only direct regular files
-are ever deleted — directories and symlinks are never touched, subdirectories are never entered.
+are ever deleted — directories and symlinks are never touched, subdirectories are never entered. For a
+cache whose unit of retention is a folder, [`unit: "dir"`](#pruning-directories) prunes those instead.
 
 The common "cache not full yet" call is made cheap: below `minEntries` (default `maxCount + 1` in the
 count-only case) it bails **before any `stat`, sort, or delete** — an O(1) directory-size read on macOS
@@ -1457,32 +1459,93 @@ const plan = await pruneFilesSync("dist", { maxCount: 10, dryRun: true });
 
 `dir` is a directory path or an array of them. `options`:
 
-| Option          | Type                 | Default | Description                                                              |
-| --------------- | -------------------- | ------- | ------------------------------------------------------------------------ |
-| `match`         | `string \| string[]` | —       | Glob(s) selecting which file names are candidates.                       |
-| `extensions`    | `string \| string[]` | —       | Extension(s) selecting candidates, dot optional. Case-sensitive.         |
-| `group`         | `string \| string[]` | —       | Suffixes that group sidecar files into one unit pruned together.         |
-| `maxCount`      | `number`             | `0`     | Keep at most N newest units. `0` = no count limit.                       |
-| `maxAgeMs`      | `number`             | `0`     | Delete units older than this many ms. `0` = no age limit.                |
-| `maxTotalBytes` | `number \| bigint`   | `0`     | Keep newest units under this byte budget. `0` = no size limit.           |
-| `minFreeBytes`  | `number \| bigint`   | `0`     | Delete oldest until the volume has this many bytes free. `0` = disabled. |
-| `maxDeletes`    | `number`             | `0`     | Cap files deleted per call (bounds latency). `0` = unlimited.            |
-| `minAgeMs`      | `number`             | `0`     | Protection floor: never evict a unit younger than this.                  |
-| `keep`          | `string \| string[]` | —       | File names never evicted; a match pins the whole unit.                   |
-| `minEntries`    | `number`             | auto    | Skip unless the dir holds ≥ this many entries (O(1) on macOS).           |
-| `leaseMs`       | `number`             | `0`     | Sweep at most once per interval, process-wide. `0` = every call sweeps.  |
-| `minIntervalMs` | `number`             | `0`     | As `leaseMs`, but remembered on disk so it survives a restart.           |
-| `dryRun`        | `boolean`            | `false` | Report what would be deleted without deleting anything.                  |
-| `skipHidden`    | `boolean`            | `true`  | Exclude dot-prefixed names from the candidate set.                       |
+| Option          | Type                 | Default  | Description                                                              |
+| --------------- | -------------------- | -------- | ------------------------------------------------------------------------ |
+| `unit`          | `"file" \| "dir"`    | `"file"` | What a candidate is — see [Pruning directories](#pruning-directories).   |
+| `id`            | `string`             | —        | Names this policy's gates so several can share a directory.              |
+| `match`         | `string \| string[]` | —        | Glob(s) selecting which file names are candidates.                       |
+| `extensions`    | `string \| string[]` | —        | Extension(s) selecting candidates, dot optional. Case-sensitive.         |
+| `group`         | `string \| string[]` | —        | Suffixes that group sidecar files into one unit pruned together.         |
+| `maxCount`      | `number`             | `0`      | Keep at most N newest units. `0` = no count limit.                       |
+| `maxAgeMs`      | `number`             | `0`      | Delete units older than this many ms. `0` = no age limit.                |
+| `maxTotalBytes` | `number \| bigint`   | `0`      | Keep newest units under this byte budget. `0` = no size limit.           |
+| `minFreeBytes`  | `number \| bigint`   | `0`      | Delete oldest until the volume has this many bytes free. `0` = disabled. |
+| `maxDeletes`    | `number`             | `0`      | Cap files deleted per call (bounds latency). `0` = unlimited.            |
+| `minAgeMs`      | `number`             | `0`      | Protection floor: never evict a unit younger than this.                  |
+| `keep`          | `string \| string[]` | —        | File names never evicted; a match pins the whole unit.                   |
+| `minEntries`    | `number`             | auto     | Skip unless the dir holds ≥ this many entries (O(1) on macOS).           |
+| `leaseMs`       | `number`             | `0`      | Sweep at most once per interval, process-wide. `0` = every call sweeps.  |
+| `minIntervalMs` | `number`             | `0`      | As `leaseMs`, but remembered on disk so it survives a restart.           |
+| `dryRun`        | `boolean`            | `false`  | Report what would be deleted without deleting anything.                  |
+| `skipHidden`    | `boolean`            | `true`   | Exclude dot-prefixed names from the candidate set.                       |
 
-Only regular files are ever candidates — directories, symlinks and (by default) dot-prefixed names are
-never touched, and subdirectories are never entered. Note `skipHidden` defaults to `true` here but to
+Only regular files are ever candidates (unless `unit: "dir"`) — directories, symlinks and (by default)
+dot-prefixed names are never touched, and subdirectories are never entered. Note `skipHidden` defaults to `true` here but to
 `false` on `countFiles`/`dirStats`: those read, this one deletes. When `maxDeletes` caps a call the
 stalest units go first, so repeated calls drain a backlog oldest-to-newest.
 
 `PruneResult` is `{ scanned: number; deleted: number; deletedBytes: bigint; errors: number; kept: number }` —
 `errors` counts files that were slated for deletion but could not be unlinked (in-use / permission), so a
 fully successful prune has `errors: 0`.
+
+### Pruning directories
+
+Some caches keep their unit of retention in a folder rather than a file. `unit: "dir"` flips the
+candidate set to the direct **subdirectories** of `dir`, each evicted with its whole tree:
+
+```ts
+// Keep the 3 newest build directories; older ones go with everything inside them.
+await pruneFiles(cacheRoot, { unit: "dir", maxCount: 3 });
+```
+
+Everything else is unchanged — the same filters, the same retention policy, the same never-delete-live
+rules — and the counts in `PruneResult` read as directories (`deletedBytes` is still the bytes of the
+files removed). Symlinks are never candidates and are never followed, in either mode: one inside an
+evicted tree is unlinked, its target untouched. A byte budget costs a tree walk per candidate to
+measure it, where the file mode gets sizes for free from the scan.
+
+### Several policies over one directory (`id`)
+
+`leaseMs` and `minIntervalMs` are keyed on the directory, so two different policies over one directory
+would take turns — the first to sweep silences the second for the whole interval. `id` names a policy
+and separates both gates:
+
+```ts
+await pruneFiles(cacheDir, { id: "artifacts", match: "*.mjs", maxCount: 8, minIntervalMs: 60_000 });
+await pruneFiles(cacheDir, { id: "entries", match: "entry.*.mjs", maxAgeMs: WEEK, minIntervalMs: 60_000 });
+```
+
+It becomes part of the lease key and suffixes the on-disk marker (`.fast-fs-hash-prune.artifacts`).
+Omit it when a directory has one policy, which is the common case.
+
+### pruneNodeCompileCache
+
+Node's V8 compile cache (`NODE_COMPILE_CACHE`, or `module.enableCompileCache()`) keeps one directory
+per node build, and nothing in node ever collects them — a version upgrade orphans the previous one
+permanently.
+
+```ts
+import { pruneNodeCompileCache } from "fast-fs-hash";
+
+void pruneNodeCompileCache(); // defaults are the whole configuration
+```
+
+It evicts whole build directories by age, **never entries inside one**: an entry's mtime is when it was
+_compiled_, so the hottest entry in a warm cache is also its oldest, and age inside a directory would
+evict precisely backwards. The directory this process is using is pinned by name and can never be
+evicted, however old — a year on one node version and one dependency tree is a warm cache, not a stale
+one. Its mtime is refreshed on each sweep so "old" means _unused_ rather than merely fully warm.
+
+Defaults: the root is the parent of `module.getCompileCacheDir()`, `maxAgeMs` 30 days, `minAgeMs` 1
+day, and an on-disk gate of one sweep per day — so calling it on every process start is a `stat`. Pass
+`dir` to sweep a root this process has not enabled (nothing is pinned then), plus `maxCount`,
+`maxTotalBytes`, `minIntervalMs` or `dryRun` to tighten it. With no compile cache and no `dir` it
+returns `{ ...zeros, skipped: true }` without touching anything.
+
+| Function                              | Description                                            |
+| ------------------------------------- | ------------------------------------------------------ |
+| `pruneNodeCompileCache(options?)`     | Sweep on the pool thread → `Promise<PruneResult>`      |
+| `pruneNodeCompileCacheSync(options?)` | Sweep synchronously → `PruneResult`                    |
 
 ### removeFiles / removeFilesSync
 
@@ -1571,7 +1634,8 @@ await pruneFiles(cacheDir, {
 rebuilds — or several worker threads sharing one cache directory — sweeps once instead of once each.
 A losing caller returns `{ ...zeros, skipped: true }` having touched nothing, and the winner releases
 its lease if the sweep throws, so a failure retries rather than waiting out the interval. The key is the
-directory, so two policies over one directory take turns; `dryRun` never leases.
+directory and the policy [`id`](#several-policies-over-one-directory-id), so two policies over one
+directory only take turns when they share an id; `dryRun` never leases.
 
 ```ts
 // Sweeps at most once every 5s no matter how many bundles just rebuilt.

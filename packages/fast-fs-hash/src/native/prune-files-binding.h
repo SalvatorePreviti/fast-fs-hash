@@ -4,7 +4,7 @@
  *   pruneFiles(dir, globs[], exts[], group[], maxCount, olderThanMs,
  *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun,
  *              skipHidden, removeAll, newerThanMs, keep[],
- *              leaseKey, leaseTtlNs, stampCutoffMs)
+ *              leaseKey, leaseTtlNs, stampCutoffMs, stampName, dirUnits)
  *     → Promise<{ scanned, deleted, deletedBytes, errors, kept }>
  *   pruneFilesSync(...same args...) → same object
  *
@@ -39,6 +39,7 @@ namespace fast_fs_hash {
     const std::vector<std::string> group = count_read_string_array_(info[3]);
     const std::vector<std::string> keep = count_read_string_array_(info[14]);
     const std::string leaseKey = info[15].IsString() ? info[15].As<Napi::String>().Utf8Value() : std::string();
+    const std::string stampName = info[18].IsString() ? info[18].As<Napi::String>().Utf8Value() : std::string();
     const PruneOptions o{
       &globs,
       &exts,
@@ -50,13 +51,15 @@ namespace fast_fs_hash {
       &leaseKey,
       count_read_max_(info[16]),  // leaseTtlNs
       count_read_max_(info[17]),  // stampCutoffMs
+      &stampName,
       count_read_max_(info[6]),  // maxTotalBytes
       count_read_max_(info[7]),  // minFreeBytes
       count_read_max_(info[8]),  // maxDeletes
       count_read_max_(info[9]),  // minEntries
       count_read_bool_(info, 10),  // dryRun
       count_read_bool_(info, 11),  // skipHidden
-      count_read_bool_(info, 12)  // removeAll
+      count_read_bool_(info, 12),  // removeAll
+      count_read_bool_(info, 19)  // dirUnits
     };
     PruneResult result;
     prune_files_run(dirs, o, result);
@@ -91,7 +94,9 @@ namespace fast_fs_hash {
       count_read_string_array_(info[14]),  // keep
       info[15].IsString() ? info[15].As<Napi::String>().Utf8Value() : std::string(),  // leaseKey
       count_read_max_(info[16]),  // leaseTtlNs
-      count_read_max_(info[17])  // stampCutoffMs
+      count_read_max_(info[17]),  // stampCutoffMs
+      info[18].IsString() ? info[18].As<Napi::String>().Utf8Value() : std::string(),  // stampName
+      count_read_bool_(info, 19)  // dirUnits
     );
     worker->Queue();
     return deferred.Promise();

@@ -1,3 +1,10 @@
+/**
+ * Re-exported so a config that already imports this plugin needs nothing else: a precooked run is
+ * exactly what fills node's compile cache — many short-lived workers over one `NODE_COMPILE_CACHE`
+ * — and nothing in node ever reclaims a build directory an upgrade left behind.
+ */
+export type { PruneCompileCacheOptions } from "fast-fs-hash";
+export { pruneNodeCompileCache, pruneNodeCompileCacheSync } from "fast-fs-hash";
 export { definePrecookedBundles } from "./define-bundles.ts";
 export type {
   BuiltBundle,
@@ -36,4 +43,5 @@ export type {
   VitePluginPrecookedModuleNode,
   VitePluginPrecookedServer,
 } from "./precooked-plugin-types.ts";
+export type { StubHost } from "./precooked-setup.ts";
 export { precookedSetup } from "./precooked-setup.ts";

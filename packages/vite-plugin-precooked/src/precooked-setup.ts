@@ -5,7 +5,7 @@ import { digestString, hashToHex } from "fast-fs-hash";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 
 /** Only the handle fields a stub needs, so a caller can pass a minimal object. */
-type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs">;
+export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs">;
 
 /**
  * Path to a one-line stub for vitest's `test.setupFiles`, forwarding to a precooked `specifier`.

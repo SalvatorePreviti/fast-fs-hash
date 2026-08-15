@@ -29,7 +29,9 @@ export type SubpathsOption = boolean | readonly string[];
  * but the bundle is built by rolldown, which never sees it. Silently, with no error.
  */
 export interface PrecookedAlias {
+  /** Matched against the specifier as written by the importer. */
   find: string | RegExp;
+  /** What it becomes — handed back to the resolver, so a path fragment still gets `exports` handling. */
   replacement: string;
 }
 

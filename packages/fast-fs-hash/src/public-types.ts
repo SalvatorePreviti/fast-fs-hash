@@ -13,7 +13,11 @@ export interface Lz4ReadAndCompressResult {
   uncompressedSize: number;
 }
 
-/** What a {@link pruneFiles} / {@link removeFiles} pass examined and deleted. */
+/**
+ * What a {@link pruneFiles} / {@link removeFiles} pass examined and deleted.
+ * Under `unit: "dir"` every count below is directories rather than files —
+ * except `deletedBytes`, which is always the bytes of the files removed.
+ */
 export interface PruneResult {
   /** Candidate files examined (`0` when the size guard skipped the scan entirely). */
   scanned: number;
@@ -94,6 +98,27 @@ export interface RemoveFilesOptions {
 
 /** Options for {@link pruneFiles} / {@link pruneFilesSync}. */
 export interface PruneFilesOptions {
+  /**
+   * What a candidate is. `"file"` (default) prunes the direct regular files and never
+   * enters a subdirectory. `"dir"` prunes the direct **subdirectories** instead, each
+   * evicted with its whole tree — for a cache whose unit of retention is a folder, like
+   * node's compile cache (see {@link pruneNodeCompileCache}).
+   *
+   * Under `"dir"` every filter, the retention policy and {@link PruneResult}'s counts
+   * read as directories; `maxTotalBytes` / `minFreeBytes` then cost a full tree walk per
+   * candidate to size it, where the file mode gets sizes for free from the scan.
+   *
+   * Symlinks are never candidates and never followed, in either mode.
+   */
+  unit?: "file" | "dir";
+  /**
+   * Names this policy's gates, so several policies can share a directory: it separates
+   * both the {@link PruneFilesOptions.leaseMs} key and the {@link PruneFilesOptions.minIntervalMs}
+   * marker, which are otherwise keyed on the directory alone — the first policy to sweep
+   * would then silence the second for the whole interval. Omitted ⇒ one unnamed policy
+   * per directory. Non-word characters are replaced, since it becomes part of a file name.
+   */
+  id?: string;
   /** Glob pattern(s) selecting which file names are prune candidates (e.g. `"*.tmp"`). */
   match?: string | readonly string[];
   /** Extension(s) selecting candidates, with or without the leading dot. Case-sensitive. */
@@ -161,9 +186,9 @@ export interface PruneFilesOptions {
    * or several worker threads sharing a cache directory, sweeps once rather than
    * once each. `0`/omitted = every call sweeps.
    *
-   * The lease is keyed on the directories, so two policies over one directory take
-   * turns rather than both running; `dryRun` never leases. For anything else, gate
-   * the call yourself with {@link tryLease}.
+   * The lease is keyed on the directories and {@link PruneFilesOptions.id}, so two
+   * policies over one directory only take turns when they share an id; `dryRun` never
+   * leases. For anything else, gate the call yourself with {@link tryLease}.
    */
   leaseMs?: number;
   /**
@@ -174,7 +199,8 @@ export interface PruneFilesOptions {
    * `{ skipped: true }`. `0`/omitted = no interval.
    *
    * The timestamp is the mtime of a `.fast-fs-hash-prune` file in the directory
-   * (the first one, when several are pruned together). It is dot-prefixed, so the
+   * (the first one, when several are pruned together), suffixed with
+   * {@link PruneFilesOptions.id} when there is one. It is dot-prefixed, so the
    * default `skipHidden` keeps the sweep from ever deleting its own marker — if you
    * pass `skipHidden: false`, expect the marker to be a candidate like anything
    * else. Writing it is best-effort: a read-only directory still prunes, it just
@@ -192,6 +218,32 @@ export interface PruneFilesOptions {
    * to prune hidden files too.
    */
   skipHidden?: boolean;
+}
+
+/**
+ * Options for {@link pruneNodeCompileCache} / {@link pruneNodeCompileCacheSync}.
+ * Every field has a default chosen to reclaim only what is unambiguously dead.
+ */
+export interface PruneCompileCacheOptions {
+  /**
+   * The `NODE_COMPILE_CACHE` root. Defaults to the parent of the directory this process
+   * is actually using, so the caller does not have to re-derive it from the environment.
+   * Pass it to sweep a root no process here has enabled — nothing is pinned then, so the
+   * `keep` rules below fall back to "never the newest".
+   */
+  dir?: string;
+  /** Evict a build's directory after this long unused. Default 30 days. */
+  maxAgeMs?: number;
+  /** Protection floor — never evict a directory younger than this. Default 1 day. */
+  minAgeMs?: number;
+  /** Also cap the root to this many build directories, newest first. Omitted ⇒ age only. */
+  maxCount?: number;
+  /** Also cap the root's total size. Costs a tree walk per directory to measure. */
+  maxTotalBytes?: number | bigint;
+  /** Re-sweep at most this often, remembered on disk across runs. Default 1 day. */
+  minIntervalMs?: number;
+  /** Report what would be deleted without deleting anything. */
+  dryRun?: boolean;
 }
 
 /**
