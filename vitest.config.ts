@@ -36,7 +36,12 @@ export default defineConfig({
           globalSetup,
           include: [`${FFH}/**/*.test.ts`],
           exclude: [...configDefaults.exclude, ...smokeTests],
-          pool: "threads",
+          // A process per file, not a thread: the lease registry is deliberately process-global
+          // across worker_threads, so under `threads` the size-bound tests — which must fill it
+          // past its 4096 cap to prove the bound — evicted the live claims of whatever prune test
+          // happened to be running beside them. Measured at no cost here (65 files, same 11s).
+          // Cross-thread sharing is still covered: lease.test.ts spawns real Workers itself.
+          pool: "forks",
           // Explicit per project: without it vitest's default `**/*.bench.ts`
           // makes every benchmark run once under each project — doubled, slow,
           // and misattributed in the JSON the README generators read.

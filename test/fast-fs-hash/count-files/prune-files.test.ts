@@ -430,7 +430,7 @@ describe("pruneFiles", () => {
       expect((await pruneFiles(a, LEASED)).skipped).toBe(true); // same dir, now leased
     });
 
-    it("keys on the directory alone, so two policies over one dir take turns", async () => {
+    it("keys on the directory, so two policies over one dir take turns unless they name an id", async () => {
       const dir = freshDir();
       build(dir);
 
@@ -438,6 +438,9 @@ describe("pruneFiles", () => {
       build(dir);
       // A different policy, same directory: the lease is already held.
       expect((await pruneFiles(dir, { maxTotalBytes: 20, leaseMs: 60_000 })).skipped).toBe(true);
+      // …until it says which policy it is, which is what `id` is for. Two survive a 20-byte
+      // budget over 10-byte files, so this is the byte policy running, not the count one.
+      expect((await pruneFiles(dir, { maxTotalBytes: 20, leaseMs: 60_000, id: "other" })).deleted).toBe(2);
     });
 
     it("never leases a dryRun — it mutates nothing, and the report must always arrive", async () => {

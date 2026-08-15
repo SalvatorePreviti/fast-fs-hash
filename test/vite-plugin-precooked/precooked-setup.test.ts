@@ -80,6 +80,27 @@ describe("vite-plugin-precooked: precookedSetup", () => {
     expect(path.basename(file)).not.toContain("/");
   });
 
+  // The shape this whole feature is documented with: a setup file declared under an imports-field
+  // specifier. Writing the stub is only half of it — the specifier in it has to resolve.
+  test("the plugin resolves the imports-field specifier the stub imports", async () => {
+    const cacheDir = path.join(testCacheDir(), "hash-specifier");
+    const handle = definePrecookedBundles(
+      [{ name: "setup", entries: { "#vitest-setup": fixtureEntry }, watch: false }],
+      {
+        cacheDir,
+      }
+    );
+    const plugin = precooked({ handle });
+
+    const resolved = (await plugin.resolveId?.handler.call({}, "#vitest-setup", undefined)) as string;
+    expect(resolved).toBeTypeOf("string");
+
+    // And the id it hands back has to load: the specifier is the tail of the proxy id, so its `#`
+    // must not be mistaken for a hash suffix on the way back in.
+    const code = (await plugin.load?.handler.call({}, resolved)) as string;
+    expect(code).toContain(".precook.mjs");
+  });
+
   test("a second configResolved leaves the file untouched, so watch mode does not rerun everything", async () => {
     const { handle, plugin } = setupHost("watch");
     const file = precookedSetup(handle, "#vitest-setup");

@@ -71,6 +71,9 @@ const ARTIFACT_RE = new RegExp(`\\.${PRECOOK_INFIX}\\.mjs$`);
  */
 const fsServedUrl = (file: string): string => "/@fs/" + file.replace(/^[/\\]+/, "").replace(/\\/g, "/");
 
+/** First char of {@link VIRTUAL_PREFIX}, so the common id skips the string compare entirely. */
+const VIRTUAL_PREFIX_CODE = VIRTUAL_PREFIX.charCodeAt(0);
+
 interface ViteConfigEnv {
   command?: "build" | "serve" | undefined;
   isSsrBuild?: boolean | undefined;
@@ -340,17 +343,35 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return sub === undefined ? null : generateProxyCode(mm.quotedFile, sub);
   };
 
-  // Split a `?query` / `#hash` suffix so map lookups hit the bare specifier;
-  // a suffixed id (e.g. `pkg/sub?raw`, `virtual:…?v=`) otherwise misses.
-  const splitSuffix = (id: string): [bare: string, suffix: string] => {
-    for (let i = 0, len = id.length; i < len; ++i) {
+  /**
+   * Where a `?query` / `#hash` suffix begins, or `id.length` when there is none — so map lookups hit
+   * the bare specifier and a suffixed id (`pkg/sub?raw`, `virtual:…?v=`) does not miss. An index
+   * rather than a pair: this runs on every resolve and load, and the common case now allocates nothing.
+   *
+   * Scanning from index 1, because a leading `#` is node's imports-field prefix — `#setup` is a whole
+   * specifier, not an empty one with a hash, and that is the shape a precooked setup entry takes.
+   */
+  const suffixIndex = (id: string): number => {
+    const len = id.length;
+    for (let i = 1; i < len; ++i) {
       const c = id.charCodeAt(i);
-      if (c === 63 /* ? */ || c === 35 /* # */) {
-        return [id.slice(0, i), id.slice(i)];
+      if (c === 63 /* ? */) {
+        return i;
+      }
+      // Tested only on a `#`, which is rare: in one of our own proxy ids the id ENDS in the
+      // specifier, whose `#` would otherwise cut the lookup key short and lose the module.
+      if (c === 35 && (id.charCodeAt(0) !== VIRTUAL_PREFIX_CODE || !id.startsWith(VIRTUAL_PREFIX))) {
+        return i;
       }
     }
-    return [id, ""];
+    return len;
   };
+
+  /** `id`'s specifier without its suffix, allocating only when there is one. */
+  const bareOf = (id: string, at: number): string => (at === id.length ? id : id.slice(0, at));
+
+  /** Re-attach whatever suffix `id` carried to a resolved `base`. */
+  const withSuffix = (base: string, id: string, at: number): string => (at === id.length ? base : base + id.slice(at));
 
   const unsubscribers: Array<() => void> = [];
 
@@ -495,7 +516,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     resolveId: {
       filter: { id: resolveIdFilter },
       async handler(this: PrecookedPluginContext, source: string, importer?: string) {
-        const [bare, suffix] = splitSuffix(source);
+        const at = suffixIndex(source);
+        const bare = bareOf(source, at);
         if (bare.startsWith(VIRTUAL_PREFIX)) {
           return source;
         }
@@ -505,7 +527,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         // sibling specifier in the same bundle) for this target.
         const cached = ts.specifierToProxyId.get(bare);
         if (cached !== undefined) {
-          return cached + suffix;
+          return withSuffix(cached, source, at);
         }
         // Lazy path: build the owning bundle on demand.
         const name = findBundleNameForSource(bare);
@@ -515,19 +537,19 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         await ensurePopulated(ts, name);
         const proxyId = ts.specifierToProxyId.get(bare);
         if (proxyId !== undefined) {
-          return proxyId + suffix;
+          return withSuffix(proxyId, source, at);
         }
         // Not a declared specifier — under `subpaths`, a deep import may still be
         // a reachable module in the chunk. Resolve → realpath → moduleSubpaths.
         const cherry = await resolveCherryPick(ts, name, bare, importer);
-        return cherry === undefined ? null : cherry + suffix;
+        return cherry === undefined ? null : withSuffix(cherry, source, at);
       },
     },
 
     load: {
       filter: { id: loadFilter },
       handler(this: PrecookedPluginContext, id) {
-        const [bare] = splitSuffix(id);
+        const bare = bareOf(id, suffixIndex(id));
         if (!bare.startsWith(VIRTUAL_PREFIX)) {
           // Deep import into a precooked package's own source tree.
           return loadFromPackageSource(bare, this?.environment?.config?.consumer);

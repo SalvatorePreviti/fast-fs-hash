@@ -5,10 +5,10 @@
  * work runs (so concurrent callers can't both win), a failed run releases its
  * claim, and the table stays bounded no matter how many distinct keys arrive.
  *
- * One file on purpose. The registry is process-global and vitest's `threads`
- * pool runs test files in one process, so `clearLeases` in a second file
- * would wipe this one's claims mid-test. Keys are unique per test instead of
- * clearing between them; the destructive size-bound tests run last.
+ * One file on purpose: keys are unique per test rather than cleared between them, and the
+ * destructive size-bound tests run last. Those must fill the table past its cap to prove the
+ * bound, which evicts every live claim in the process — hence the `forks` pool for this project,
+ * so the collateral stops at this file's own process (see vitest.config.ts).
  */
 
 import { Worker } from "node:worker_threads";
