@@ -59,6 +59,59 @@ describe("vite-plugin-precooked: watch auto-default for vendor packages", () => 
     expect(fired).toBe(0);
   });
 
+  test("`vendor: true` defaults watch off even when the entry is a local file", async () => {
+    // The heuristic can only read paths, and a one-line wrapper that re-exports a dependency is a
+    // local file — the shape every "bundle this package as one artifact" entry takes. `vendor` says
+    // outright what the path cannot.
+    const root = mkdtempSync(path.join(tmpdir(), "precooked-local-"));
+    cleanupRoots.push(root);
+    const entry = path.join(root, "wrapper.mjs");
+    writeFileSync(entry, `export const value = 1;\n`);
+
+    await using handle = definePrecookedBundles([
+      { name: "wrapped", entries: { "@x/wrapped": entry }, cache: false, vendor: true },
+    ]);
+    await handle.resolve("wrapped");
+
+    let fired = 0;
+    const unsub = handle._subscribe("wrapped", () => {
+      fired += 1;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(entry, `export const value = 2;\n`);
+    await new Promise((r) => setTimeout(r, 250));
+    unsub();
+    expect(fired).toBe(0);
+  });
+
+  test("explicit `watch: true` overrides `vendor`", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "precooked-local-"));
+    cleanupRoots.push(root);
+    const entry = path.join(root, "wrapper.mjs");
+    writeFileSync(entry, `export const value = 1;\n`);
+
+    await using handle = definePrecookedBundles([
+      { name: "wrapped-forced", entries: { "@x/wrapped": entry }, cache: false, vendor: true, watch: true },
+    ]);
+    await handle.resolve("wrapped-forced");
+
+    const fired = new Promise<void>((resolve) => {
+      const unsubscribe = handle._subscribe("wrapped-forced", () => {
+        unsubscribe();
+        resolve();
+      });
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(entry, `export const value = 2;\n`);
+
+    await Promise.race([
+      fired,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("watcher did not fire — explicit `watch: true` was ignored")), 4000)
+      ),
+    ]);
+  });
+
   test("explicit `watch: true` overrides the auto-default for entries inside node_modules", async () => {
     const { root, entry } = makeFakeVendorEntry();
     cleanupRoots.push(root);

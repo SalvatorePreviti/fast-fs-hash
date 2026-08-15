@@ -1,11 +1,21 @@
-import type { RolldownOptions } from "rolldown";
+import type { InputOptions, OutputOptions } from "rolldown";
 import type { SubpathInfo } from "./merge-plugin.ts";
 
 /**
- * Customize the rolldown configuration. Receives precooked's defaults,
- * returns the final `RolldownOptions`. Free to replace any field.
+ * What precooked builds: rolldown's input options plus exactly one output. Not `RolldownOptions`,
+ * whose `output` is `OutputOptions | OutputOptions[] | undefined` — a bundle is one artifact written
+ * to one path, and that union costs every `{ ...defaults.output }` a cast to say so.
  */
-export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
+export type PrecookedRolldownOptions = InputOptions & {
+  /** The artifact's output options. Always present, always one. */
+  output: OutputOptions;
+};
+
+/**
+ * Customize the rolldown configuration. Receives precooked's defaults,
+ * returns the final options. Free to replace any field.
+ */
+export type RolldownConfigure = (defaults: PrecookedRolldownOptions) => PrecookedRolldownOptions;
 
 /**
  * Subpath resolution.
@@ -156,6 +166,23 @@ export interface PrecookedBundleConfig {
    * original on-disk path even after bundling. Default `true`.
    */
   preservePaths?: boolean | undefined;
+  /**
+   * Installed code you neither edit nor step into. Lowers two defaults, both still overridable:
+   *
+   * - `sourceMaps` → `"none"`: no map built, none written, no remap prologue in the artifact.
+   * - `watch` → `false`: the `node_modules` heuristic can only read paths, and the entry for a
+   *   bundled dependency is routinely a local one-line file that re-exports it.
+   *
+   * Deliberately does NOT minify harder. The one lever there is mangling function and class names,
+   * which is worth ~0.4ms per worker on a 3 MB artifact and rewrites every `Function.prototype.name`
+   * in it — a precooked jsdom then reports `el.constructor.name === "d"`, breaking anything that
+   * branches on a constructor's name while `instanceof` and `Symbol.toStringTag` keep working.
+   *
+   * Not inferred from `node_modules` the way bare `watch` is: whether a dependency is worth debugging
+   * is a judgement about that dependency. A charting library whose frames land in your assertions
+   * wants its map; the DOM emulation underneath it does not.
+   */
+  vendor?: boolean | undefined;
   /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
   rolldown?: RolldownConfigure | undefined;
   /** Disable disk caching for this bundle. Default `true`. */
@@ -439,8 +466,10 @@ export interface PrecookedBundlesHandle {
   /** @internal Declared specifier keys across all bundles. */
   readonly _declaredKeys: readonly string[];
   /**
-   * @internal Setup stubs registered by `precookedSetup`, absolute path -> contents.
-   * The plugin writes them; the registry is here because `cacheDir` is the handle's.
+   * Setup stubs registered by `precookedSetup`, absolute path -> contents. The plugin writes them;
+   * the registry lives here because `cacheDir` does. Not for user code, but deliberately not tagged
+   * internal: `stripInternal` would drop it from the built `.d.ts` while the public `StubHost` still
+   * names it, and `precookedSetup(handle, …)` would stop compiling for every consumer.
    */
   readonly _setupStubs: Map<string, string>;
 }

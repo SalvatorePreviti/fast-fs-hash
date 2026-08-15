@@ -6,6 +6,7 @@ import type {
   BuiltBundle,
   PrecookedAlias,
   PrecookedBundleConfig,
+  PrecookedRolldownOptions,
   PrecookedTarget,
   ResolvedSourceMaps,
   RolldownConfigure,
@@ -147,6 +148,9 @@ const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
  *  package. Costs no portability — the artifact already names every external by absolute path. */
 const SETUP_IMPL = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
 
+/** Shared so every bundle's two minify sections point at the same object. */
+const KEEP_NAMES = { function: true, class: true } as const;
+
 /** The prologue's only variable is the remap mode, so both strings are built once. */
 const SETUP_INTRO_IMPORT = `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(SETUP_IMPL)};\n__precookedInstall(`;
 const SETUP_INTRO_ALL_EXTERNAL = `${SETUP_INTRO_IMPORT}true);\n`;
@@ -213,7 +217,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   if (preservePaths) {
     plugins.push(buildIntrinsicsPlugin(RolldownMagicString));
   }
-  const defaults: RolldownOptions = {
+  const defaults: PrecookedRolldownOptions = {
     input: mergedInputId,
     // Moves source-map generation for the intrinsics banner onto a rust
     // background thread. Experimental: rolldown may change it in a minor, but a
@@ -253,9 +257,11 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       // Mangles the merged↔entries cross-file re-exports; the hand-written proxy is unaffected.
       minifyInternalExports: true,
       minify: {
-        // keepNames: error.stack stays readable when source maps are off.
-        compress: { keepNames: { function: true, class: true }, joinVars: true, unused: true },
-        mangle: { keepNames: { function: true, class: true }, toplevel: true },
+        // keepNames, always — including for `vendor`. Mangling them saves ~0.4ms per worker on a 3 MB
+        // artifact and rewrites every `Function.prototype.name` in it: a precooked jsdom reports
+        // `el.constructor.name === "d"`, and the tests that branch on a DOM constructor's name fail.
+        compress: { keepNames: KEEP_NAMES, joinVars: true, unused: true },
+        mangle: { keepNames: KEEP_NAMES, toplevel: true },
         codegen: { removeWhitespace: true },
       },
     },

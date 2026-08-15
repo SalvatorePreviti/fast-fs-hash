@@ -179,6 +179,9 @@ export async function computeBundleFingerprint(
   s += "\0";
   s += preservePaths === false ? "0" : "1";
   s += "\0";
+  // Changes the bytes (mangled names) independently of the source-map mode below.
+  s += config.vendor ? "1" : "0";
+  s += "\0";
   s += config.css ?? "";
   s += "\0";
   s += config.cjsResolution ? "1" : "0";

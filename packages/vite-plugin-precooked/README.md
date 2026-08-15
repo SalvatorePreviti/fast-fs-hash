@@ -346,6 +346,15 @@ export interface PrecookedBundleConfig {
    * original on-disk path even after bundling. Default `true`.
    */
   preservePaths?: boolean;
+  /**
+   * Installed code you neither edit nor step into. Lowers two defaults, both still overridable:
+   * `sourceMaps` → `"none"` (no map built or written, no remap prologue) and `watch` → `false` (the
+   * `node_modules` heuristic reads paths, and a bundled dependency's entry is routinely a local
+   * one-line re-export).
+   *
+   * Deliberately does not minify harder — see the note below.
+   */
+  vendor?: boolean;
   /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
   rolldown?: RolldownConfigure;
   /** Disable disk caching for this bundle. Default `true`. */
@@ -912,6 +921,32 @@ bare specifiers with Node's `require` algorithm instead, which is the
 half that graph can actually use. It only decides between files that
 were going to be bundled anyway; declared entries and externalization
 still win.
+
+### Vendor bundles
+
+```ts
+{ name: "jsdom", entries: { jsdom: ... }, vendor: true }
+```
+
+`vendor` marks a bundle as code you neither edit nor step into, and
+lowers the two defaults that only pay for themselves when you do:
+`sourceMaps` to `"none"` and `watch` to `false`. Both remain
+overridable — set either explicitly and yours wins.
+
+It does **not** minify harder, and that is deliberate. The only lever
+left is mangling function and class names, which measured ~0.4 ms per
+worker on a 3 MB artifact and rewrites every `Function.prototype.name`
+in it: a precooked jsdom reports `el.constructor.name === "d"` while
+`instanceof` and `Symbol.toStringTag` keep working, so anything
+branching on a constructor's name fails somewhere unrelated. Not a
+trade this plugin will make for you.
+
+The larger win for a vendor bundle is usually `preservePaths: false`
+— worth ~2.6 ms per worker on jsdom. It is separate because it is a
+correctness question, not a debuggability one: it is safe only when
+nothing in the graph reads `__dirname`, `__filename`, `import.meta.url`
+or `require.resolve` (or when, as with jsdom's sync-XHR worker, a
+`rolldown` transform has already rewritten the one place that does).
 
 ### Aliases that must apply inside a bundle
 

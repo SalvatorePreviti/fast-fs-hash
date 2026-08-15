@@ -51,9 +51,10 @@ const SOURCE_MAP_MODE_RANK: Record<ResolvedSourceMaps["mode"], number> = { none:
 /** Resolve just the mode. Allocation-free. */
 function resolveSourceMapsMode(
   perBundle: SourceMapsOption | undefined,
-  handleLevel: SourceMapsOption | undefined
+  handleLevel: SourceMapsOption | undefined,
+  vendor: boolean | undefined
 ): ResolvedSourceMaps["mode"] {
-  return extractSourceMapsMode(perBundle) ?? extractSourceMapsMode(handleLevel) ?? "internal";
+  return extractSourceMapsMode(perBundle) ?? extractSourceMapsMode(handleLevel) ?? (vendor ? "none" : "internal");
 }
 
 /**
@@ -65,9 +66,15 @@ function resolveSourceMapsMode(
 export function resolveSourceMaps(
   perBundle: SourceMapsOption | undefined,
   handleLevel: SourceMapsOption | undefined,
-  target: PrecookedTarget
+  target: PrecookedTarget,
+  vendor?: boolean | undefined
 ): ResolvedSourceMaps {
-  const out: ResolvedSourceMaps = { mode: "internal", includeSourceMappingURL: false, includeSourcesContent: false };
+  // `vendor` moves the starting point only, so an explicit setting at either scope still wins.
+  const out: ResolvedSourceMaps = {
+    mode: vendor ? "none" : "internal",
+    includeSourceMappingURL: false,
+    includeSourcesContent: false,
+  };
   applySourceMaps(out, handleLevel);
   applySourceMaps(out, perBundle);
   // A browser can't read the sibling `.map` the way our Node worker setup does:
@@ -107,6 +114,11 @@ function applySourceMaps(out: ResolvedSourceMaps, opt: SourceMapsOption | undefi
 function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
   if (cfg.watch !== undefined) {
     return cfg.watch;
+  }
+  // `vendor` says so directly, which the entry paths cannot when the entry is a local file that only
+  // re-exports the dependency — the shape every "bundle this package as one file" wrapper takes.
+  if (cfg.vendor) {
+    return false;
   }
   const entries = cfg.entries;
   const keys = Object.keys(entries);
@@ -245,7 +257,8 @@ export function definePrecookedBundles(
   // a setup file that finds no map.
   let sourceMapsMode: ResolvedSourceMaps["mode"] = "none";
   for (let i = 0, len = effectiveBundles.length; i < len; ++i) {
-    const mode = resolveSourceMapsMode((effectiveBundles[i] as PrecookedBundleConfig).sourceMaps, options.sourceMaps);
+    const bundle = effectiveBundles[i] as PrecookedBundleConfig;
+    const mode = resolveSourceMapsMode(bundle.sourceMaps, options.sourceMaps, bundle.vendor);
     if (SOURCE_MAP_MODE_RANK[mode] > SOURCE_MAP_MODE_RANK[sourceMapsMode]) {
       sourceMapsMode = mode;
     }
@@ -328,7 +341,7 @@ export function definePrecookedBundles(
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
         handleAliases: options.aliases,
-        sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target),
+        sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target, cfg.vendor),
         target,
         extraInputs,
         projectMarkers,

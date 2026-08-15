@@ -11,8 +11,12 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { RolldownOptions } from "rolldown";
-import type { PrecookedBuildContext, PrecookedErrorContext, PrecookedLogger } from "vite-plugin-precooked";
+import type {
+  PrecookedBuildContext,
+  PrecookedErrorContext,
+  PrecookedLogger,
+  PrecookedRolldownOptions,
+} from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { definePrecookedBundles } from "./_precooked.ts";
 
@@ -63,7 +67,7 @@ describe("handle.invalidate({ filePath })", () => {
       name,
       entries: { [`@x/${name}`]: fixtureEntry },
       cache: false as const,
-      rolldown: (d: RolldownOptions): RolldownOptions => ({
+      rolldown: (d: PrecookedRolldownOptions): PrecookedRolldownOptions => ({
         ...d,
         plugins: [
           ...(Array.isArray(d.plugins) ? d.plugins : []),

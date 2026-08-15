@@ -20,6 +20,7 @@ export type {
   PrecookedLogger,
   PrecookedPruneOption,
   PrecookedPruneOptions,
+  PrecookedRolldownOptions,
   PrecookedTarget,
   RolldownConfigure,
   SourceMapsObject,
