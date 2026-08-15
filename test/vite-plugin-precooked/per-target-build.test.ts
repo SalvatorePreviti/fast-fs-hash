@@ -12,8 +12,8 @@ const ctx = (consumer: "client" | "server"): { environment: { config: { consumer
   environment: { config: { consumer } },
 });
 
-function loadCode(plugin: ReturnType<typeof precooked>, id: string): string {
-  const out = plugin.load?.handler(id);
+async function loadCode(plugin: ReturnType<typeof precooked>, id: string): Promise<string> {
+  const out = await plugin.load?.handler(id);
   return typeof out === "string" ? out : (out?.code ?? "");
 }
 
@@ -76,10 +76,13 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
     expect(typeof clientId).toBe("string");
     expect(serverId).not.toBe(clientId);
 
-    // The served proxy points server imports at `file://` (Node externalizes)
-    // and client imports at a dev-server `/@fs/` URL.
-    expect(loadCode(plugin, serverId as string)).toContain("file://");
-    expect(loadCode(plugin, clientId as string)).toContain("/@fs/");
+    // Each consumer is served its own target's artifact — the point of the split.
+    const artifactOf = (code: string): string | undefined => code.match(/["']([^"']+\.precook\.mjs)["']/)?.[1];
+    const serverArtifact = artifactOf(await loadCode(plugin, serverId as string));
+    const clientArtifact = artifactOf(await loadCode(plugin, clientId as string));
+    expect(serverArtifact).toBeTruthy();
+    expect(clientArtifact).toBeTruthy();
+    expect(serverArtifact).not.toBe(clientArtifact);
   });
 
   test("subpaths resolve per-target export conditions (browser vs node)", async () => {

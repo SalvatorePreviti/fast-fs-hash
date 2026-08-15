@@ -81,7 +81,8 @@ function classifyEntryExports(
   entryPath: string,
   all: readonly string[] | undefined,
   entryIndex: number,
-  readNearestPackageJson: ReadNearestPackageJson
+  readNearestPackageJson: ReadNearestPackageJson,
+  inputFormat: ModuleInputFormat
 ): ClassifiedEntry {
   const names = all ?? [];
   const len = names.length;
@@ -116,8 +117,16 @@ function classifyEntryExports(
   // when the module also has named `exports.x` keys (so info.exports is
   // non-empty). Deciding hasDefault from source kind — not from emptiness —
   // is what fixes `import def from "cjs-pkg-with-named-exports"`.
-  const pkg = readNearestPackageJson(entryPath);
-  const isCjsOrJson = isCjsOrJsonSource(entryPath, pkg?.json.type as string | undefined);
+  //
+  // rolldown's own verdict wins: it weighs syntax AND metadata (package `type`,
+  // extension, plugin-set module types), which no extension test can reproduce —
+  // a `.ts` under a CommonJS package is ESM if it uses `import`/`export`, and a
+  // `.js` is CJS if it assigns `module.exports`. `isCjsOrJsonSource` is the
+  // fallback for "unknown" and for the JSON case, which is not a format at all.
+  const isCjsOrJson =
+    inputFormat === "cjs" ||
+    (inputFormat !== "es" &&
+      isCjsOrJsonSource(entryPath, readNearestPackageJson(entryPath)?.json.type as string | undefined));
   return {
     hasDefault: hasDefault || isCjsOrJson,
     wildcards: hasWildcard || isEmpty,
@@ -184,10 +193,15 @@ function emitMergedSource(
   return out;
 }
 
+/** rolldown's detected module format; `undefined` on versions that don't report one. */
+type ModuleInputFormat = "es" | "cjs" | "unknown" | undefined;
+
 interface LoadedModuleInfo {
   exports?: string[] | undefined;
   importedIds?: readonly string[] | undefined;
   dynamicallyImportedIds?: readonly string[] | undefined;
+  /** Experimental in rolldown; absent or "unknown" falls back to the extension test. */
+  inputFormat?: ModuleInputFormat;
 }
 type RolldownPluginLoadCtx = {
   load(opts: { id: string; resolveDependencies?: boolean | undefined }): Promise<LoadedModuleInfo | null>;
@@ -281,7 +295,8 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
             uniqueEntryPaths[i] as string,
             infos[i]?.exports,
             i,
-            readNearestPackageJson
+            readNearestPackageJson,
+            infos[i]?.inputFormat
           );
         }
         // A lone wildcard+default entry can own the chunk's native `default`,
@@ -306,7 +321,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
             const idx = uniqueEntryPaths.length;
             entryIndexByPath.set(id, idx);
             uniqueEntryPaths.push(id);
-            classified[idx] = classifyEntryExports(id, info?.exports, idx, readNearestPackageJson);
+            classified[idx] = classifyEntryExports(id, info?.exports, idx, readNearestPackageJson, info?.inputFormat);
             if (info) {
               enqueueDeps(info, queue, visited, externalIds);
             }

@@ -52,15 +52,17 @@ export const BUILD_RECIPES = {
     // standalone .mjs rather than be bundled.
     copyFiles: ["setup-source-maps.mjs"],
     extraDts: {
-      // Fallbacks for optional peer deps. When the user has them installed
-      // TypeScript resolves the real types; empty interfaces merge harmlessly.
+      // Fallbacks for optional peer deps, so the package type-checks without them.
+      // An ambient `declare module` SHADOWS node resolution rather than merging with
+      // it, so empty interfaces would make `RolldownConfigure` unusable — reading any
+      // field off the defaults is an error. The index signature keeps it usable.
       "optional-peer-deps.d.ts": [
         "// Fallback type declarations for optional peer dependencies.",
         "",
         'declare module "rolldown" {',
-        "  export interface InputOptions {}",
-        "  export interface OutputOptions {}",
-        "  export interface RolldownOptions {}",
+        "  export interface InputOptions { [key: string]: any }",
+        "  export interface OutputOptions { [key: string]: any }",
+        "  export interface RolldownOptions { [key: string]: any }",
         "}",
         "",
       ].join("\n"),

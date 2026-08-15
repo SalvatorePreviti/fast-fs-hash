@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { PRECOOK_INFIX } from "./cache.ts";
 import { definePrecookedBundles } from "./define-bundles.ts";
 import type {
@@ -12,6 +12,7 @@ import type {
 import { loadResolverFactory } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
+import { createPackageJsonReader } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
 
@@ -29,9 +30,9 @@ interface ModuleMap {
 
 /**
  * A distinct build+serving mode. The artifact differs by {@link PrecookedTarget};
- * the served proxy string differs by all three: `server` → `file://` (Node
- * externalizes), `client-dev` → `/@fs/` (dev server fetches), `client-build` →
- * real path (rollup bundles it into production output).
+ * the served proxy string differs by all three: `server` and `client-dev` → `/@fs/`
+ * (vite resolves it in both transform modes), `client-build` → real path (rollup
+ * bundles it into production output).
  */
 type ProxyMode = "server" | "client-dev" | "client-build";
 
@@ -63,7 +64,13 @@ const SETUP_FILE = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.
  *  lose stack remapping, and pay a transform of a multi-MB bundle for it. */
 const ARTIFACT_RE = new RegExp(`\\.${PRECOOK_INFIX}\\.mjs$`);
 
-/** Vite's dev-server path for an on-disk file, so a browser can fetch the artifact. */
+/**
+ * Vite's dev-server path for an on-disk file. Used for every mode but `client-build`:
+ * `environment: "jsdom"` puts vitest's transform in WEB mode even with browser mode off,
+ * and vite's client `import-analysis` cannot resolve a `file://` specifier. `/@fs/` is
+ * also the one form vitest 2.x's `toFilePath` handles ahead of its absolute-path rewrite,
+ * which is what a `file://` URL was previously needed to dodge.
+ */
 const fsServedUrl = (file: string): string => "/@fs/" + file.replace(/^[/\\]+/, "").replace(/\\/g, "/");
 
 interface ViteConfigEnv {
@@ -245,7 +252,86 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     handle._declaredKeys.length > 0
       ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`)
       : new RegExp(`^${escapedVirtualPrefix}`);
-  const loadFilter = new RegExp(`^${escapedVirtualPrefix}`);
+  const readNearestPackageJson = createPackageJsonReader();
+  // Package root → bundle, for cherry-pick bundles only. `resolveId` cannot serve a deep
+  // import written as a relative (or absolute) path: its filter sees the specifier alone,
+  // and nothing in `../../packages/pkg/x` says which package it lands in — only the
+  // importer does, which the filter cannot see. By `load` the id IS the resolved absolute
+  // path, so one precise root test covers every spelling.
+  const cherryRoots: Array<{ root: string; name: string; specifiers: string[] }> = [];
+  for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
+    const b = handle.bundles[i] as (typeof handle.bundles)[number];
+    if (b.subpaths === undefined || b.subpaths === false) {
+      continue;
+    }
+    for (const [specifier, entryPath] of Object.entries(b.entries)) {
+      const pkg = readNearestPackageJson(entryPath);
+      if (!pkg) {
+        continue;
+      }
+      const root = toComparablePath(pkg.dir);
+      const existing = cherryRoots.find((r) => r.root === root);
+      if (existing) {
+        existing.specifiers.push(specifier);
+      } else {
+        cherryRoots.push({ root, name: b.name, specifiers: [specifier] });
+      }
+    }
+  }
+  const cherryRootsAlt = cherryRoots
+    .map((r) => r.root)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegex)
+    .join("|");
+  const loadFilter =
+    cherryRootsAlt.length > 0
+      ? new RegExp(`^(?:${escapedVirtualPrefix}|(?:${cherryRootsAlt})[/\\\\])`)
+      : new RegExp(`^${escapedVirtualPrefix}`);
+
+  /** The cherry-pick package `file` sits inside, if any. */
+  const cherryRootForFile = (file: string): (typeof cherryRoots)[number] | undefined => {
+    for (let i = 0, len = cherryRoots.length; i < len; ++i) {
+      const r = cherryRoots[i] as (typeof cherryRoots)[number];
+      const c = file.charCodeAt(r.root.length);
+      if ((c === 47 || c === 92) && file.startsWith(r.root)) {
+        return r;
+      }
+    }
+    return undefined;
+  };
+
+  /**
+   * Proxy source for a module imported by a path INTO a precooked package, so it resolves to the
+   * chunk's copy rather than being loaded a second time. `null` leaves the file to load normally.
+   *
+   * Never builds: it serves only what a prior `resolveId` already populated. That is also the scope
+   * test — a project that resolves the package elsewhere (an alias back to source, so it can test
+   * its own internals) never populates it here, and must go on loading source or its tests meet two
+   * copies of the very module they are patching.
+   */
+  const loadFromPackageSource = (file: string, consumer: "client" | "server" | undefined): string | null => {
+    const r = cherryRootForFile(file);
+    if (r === undefined) {
+      return null;
+    }
+    const ts = getTargetState(modeFor(consumer));
+    let served = false;
+    for (let i = 0, len = r.specifiers.length; i < len && !served; ++i) {
+      served = ts.specifierToProxyId.has(r.specifiers[i] as string);
+    }
+    const mm = served ? ts.moduleMapsByBundle.get(r.name) : undefined;
+    if (!mm || mm.moduleSubpaths.size === 0) {
+      return null;
+    }
+    let sub = mm.moduleSubpaths.get(toComparablePath(file));
+    if (sub === undefined) {
+      const real = safeRealpath(file);
+      if (real !== file) {
+        sub = mm.moduleSubpaths.get(toComparablePath(real));
+      }
+    }
+    return sub === undefined ? null : generateProxyCode(mm.quotedFile, sub);
+  };
 
   // Split a `?query` / `#hash` suffix so map lookups hit the bare specifier;
   // a suffixed id (e.g. `pkg/sub?raw`, `virtual:…?v=`) otherwise misses.
@@ -268,12 +354,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const populateProxyMaps = (ts: TargetState, name: string, built: BuiltBundle): void => {
     const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
     const nextSpecifiers = new Set<string>();
-    const target =
-      ts.mode === "server"
-        ? pathToFileURL(built.file).href
-        : ts.mode === "client-build"
-          ? built.file
-          : fsServedUrl(built.file);
+    const target = ts.mode === "client-build" ? built.file : fsServedUrl(built.file);
     const quotedFile = JSON.stringify(target);
     built.subpaths.forEach((sub, specifier) => {
       nextSpecifiers.add(specifier);
@@ -446,8 +527,12 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
     load: {
       filter: { id: loadFilter },
-      handler(id) {
+      handler(this: PrecookedPluginContext, id) {
         const [bare] = splitSuffix(id);
+        if (!bare.startsWith(VIRTUAL_PREFIX)) {
+          // Deep import into a precooked package's own source tree.
+          return loadFromPackageSource(bare, this?.environment?.config?.consumer);
+        }
         const entry = proxyById.get(bare);
         if (!entry) {
           return null;

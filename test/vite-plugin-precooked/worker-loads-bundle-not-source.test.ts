@@ -13,6 +13,10 @@ import { definePrecookedBundles, precooked } from "./_precooked.ts";
 // stops intercepting the specifier would resolve it to the source tree, which
 // these assertions catch.
 
+/** On-disk path behind a proxy target, in whichever form the plugin emitted it. */
+const artifactPathOf = (target: string): string =>
+  target.startsWith("file:") ? fileURLToPath(target) : target.replace(/^\/@fs\/?/, "/");
+
 let dir: string;
 
 beforeEach(() => {
@@ -24,7 +28,7 @@ afterEach(() => {
 });
 
 describe("vite-plugin-precooked: precooked imports terminate at the bundle artifact, not the package source", () => {
-  test("a bare specifier resolves to a proxy that loads the file:// artifact and never references node_modules source", async () => {
+  test("a bare specifier resolves to a proxy that loads the on-disk artifact and never references node_modules source", async () => {
     const pkgRoot = path.join(dir, "pkg");
     mkdirSync(pkgRoot, { recursive: true });
     const entry = path.join(pkgRoot, "index.mjs");
@@ -56,9 +60,10 @@ describe("vite-plugin-precooked: precooked imports terminate at the bundle artif
     expect(code).not.toContain(pkgRoot);
     expect(code).toMatch(/greeting/);
 
-    // 3. The artifact the proxy points at actually exists on disk.
-    const fileUrl = code.match(/["'](file:[^"']+\.precook\.mjs)["']/)?.[1];
-    expect(fileUrl).toBeTruthy();
-    expect(existsSync(fileURLToPath(fileUrl as string))).toBe(true);
+    // 3. The artifact the proxy points at actually exists on disk. Whether it is spelled
+    //    as a `file:` URL or one of vite's `/@fs/` paths is the plugin's business.
+    const target = code.match(/["']([^"']+\.precook\.mjs)["']/)?.[1];
+    expect(target).toBeTruthy();
+    expect(existsSync(artifactPathOf(target as string))).toBe(true);
   });
 });

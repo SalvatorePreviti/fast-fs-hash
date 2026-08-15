@@ -71,6 +71,15 @@ function extensionKind(entryPoint: string): number {
     return EXT_OTHER; // no dot at all, or a dotfile
   }
   const n = len - dot - 1;
+  if (n === 2) {
+    // `.ts` is ESM whatever the package `type` says — rolldown parses TypeScript
+    // as a module, so a CJS package's `.ts` has no synthesized `default`. `.cts`
+    // is the CommonJS spelling. `.js` still defers to `type`, hence only this one.
+    return (entryPoint.charCodeAt(dot + 1) | 32) === 116 /* t */ &&
+      (entryPoint.charCodeAt(dot + 2) | 32) === 115 /* s */
+      ? EXT_ESM_LIKE
+      : EXT_OTHER;
+  }
   if (n !== 3 && n !== 4) {
     return EXT_OTHER;
   }

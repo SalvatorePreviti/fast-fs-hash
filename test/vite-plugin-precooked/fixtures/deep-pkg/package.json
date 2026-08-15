@@ -1,0 +1,8 @@
+{
+  "name": "@precooked-fixtures/deep-pkg",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs"
+  }
+}
