@@ -373,6 +373,23 @@ export interface DefinePrecookedBundlesOptions {
   conditions?: ConditionsOption | undefined;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption | undefined;
+  /**
+   * Serve artifact source text from one process-wide buffer via `module.registerHooks`, instead of
+   * every worker reading and holding its own copy. Measured at 5.76 MB of isolate heap per worker for
+   * a 2.9 MB artifact, against 0.02 MB — so it is worth roughly a worker's whole heap budget at
+   * fourteen of them, and nothing at one.
+   *
+   * Defaults to on under vitest and off everywhere else: `vite dev` and `vite build` are a single
+   * process, where the hook would load the native addon to save nothing.
+   *
+   * Only reaches workers through {@link precookedSetup}, whose stub registers the hook before anything
+   * imports an artifact. A `.precook.mjs` is read once per worker at import, so there is no later point
+   * to install from — the artifact's own prologue, where the stack remap lives, already has its text.
+   *
+   * Requires node 22.15+ for `registerHooks`; below that it silently does nothing rather than asking
+   * the consumer to pass an experimental flag.
+   */
+  registerHooks?: boolean | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -504,6 +521,8 @@ export interface PrecookedBundlesHandle {
    * has to key off the whole handle.
    */
   readonly sourceMapsMode: ResolvedSourceMaps["mode"];
+  /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
+  readonly registerHooks: boolean;
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;

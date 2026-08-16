@@ -1,11 +1,25 @@
 /// <reference types="node" />
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { digestString, hashToHex } from "fast-fs-hash";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 
 /** Only the handle fields a stub needs, so a caller can pass a minimal object. */
-export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs">;
+export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs"> &
+  Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
+
+/**
+ * Registers the shared-source loader ahead of the stub's real import.
+ *
+ * A `file://` URL: vitest force-inlines the stub, and vite externalizes a `file://` import, so node
+ * loads this module itself — which is what makes its "already installed" flag survive vitest resetting
+ * the module registry between test files. Being external also makes the two imports sequential under
+ * vite's SSR transform, so the hook is in place before the artifact is fetched.
+ */
+const SOURCE_HOOK_IMPORT = `import ${JSON.stringify(
+  pathToFileURL(fileURLToPath(new URL("./setup-source-hook.mjs", import.meta.url))).href
+)};\n`;
 
 /**
  * Path to a one-line stub for vitest's `test.setupFiles`, forwarding to a precooked `specifier`.
@@ -35,6 +49,10 @@ export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs">;
  * global is the silent-failure case. The returned array keeps the given order, which is the order
  * vitest runs them in.
  *
+ * Under `registerHooks` the stub gains one more line, importing the shared-source loader ahead of the
+ * specifier — it has to be installed before anything pulls in an artifact, and this is the first thing
+ * a worker evaluates.
+ *
  * Side effects run on evaluation exactly as before, so `expect.extend`, polyfills and `beforeEach`
  * registrations still happen before the test file — the stub is imported at the same point the real
  * file would have been.
@@ -60,7 +78,8 @@ function registerStub(handle: StubHost, specifier: string): string {
   // which would silently give two setup files one stub.
   const safe = specifier.replace(/[^\w.-]+/g, "_");
   const file = path.join(handle.cacheDir, `setup-stub.${safe}.${hashToHex(digestString(specifier)).slice(0, 8)}.mjs`);
-  handle._setupStubs.set(file, `import ${JSON.stringify(specifier)};\n`);
+  const hook = handle.registerHooks ? SOURCE_HOOK_IMPORT : "";
+  handle._setupStubs.set(file, `${hook}import ${JSON.stringify(specifier)};\n`);
   return file;
 }
 

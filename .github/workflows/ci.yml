@@ -151,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","24","26"]') || fromJSON('["26"]') }}
+        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22.21","24","26"]') || fromJSON('["26"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -183,7 +183,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22","24"]') || fromJSON('["22"]') }}
+        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22.21","24"]') || fromJSON('["22.21"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -219,7 +219,7 @@ jobs:
           submodules: true
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "22.21"
           cache: npm
       - run: npm ci
       - run: npm run build:all
@@ -303,7 +303,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: ${{ !matrix.use-docker }}
         with:
-          node-version: "22"
+          node-version: "22.21"
           cache: npm
 
       - name: Install dependencies
@@ -344,7 +344,7 @@ jobs:
         if: ${{ matrix.can-test-rosetta }}
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "22.21"
           architecture: x64
 
       - name: Reinstall deps for x64 Node

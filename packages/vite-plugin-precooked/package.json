@@ -44,10 +44,11 @@
     "dist/fast-fs-hash.cjs",
     "dist/fast-fs-hash.d.ts",
     "dist/fast-fs-hash.d.cts",
-    "dist/setup-source-maps.mjs"
+    "dist/setup-source-maps.mjs",
+    "dist/setup-source-hook.mjs"
   ],
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.21.0"
   },
   "sideEffects": false,
   "dependencies": {

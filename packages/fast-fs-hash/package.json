@@ -27,6 +27,16 @@
         "default": "./dist/source-map.cjs"
       }
     },
+    "./source-text": {
+      "import": {
+        "types": "./dist/source-text.d.ts",
+        "default": "./dist/source-text.mjs"
+      },
+      "require": {
+        "types": "./dist/source-text.d.cts",
+        "default": "./dist/source-text.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -41,6 +51,10 @@
     "dist/source-map.cjs",
     "dist/source-map.d.ts",
     "dist/source-map.d.cts",
+    "dist/source-text.mjs",
+    "dist/source-text.cjs",
+    "dist/source-text.d.ts",
+    "dist/source-text.d.cts",
     "dist/_shared-SourceMap.cjs"
   ],
   "keywords": [
@@ -68,7 +82,7 @@
     "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.21.0"
   },
   "devDependencies": {
     "cmake-js": "^8.0.0",

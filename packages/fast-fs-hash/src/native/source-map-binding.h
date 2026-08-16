@@ -74,9 +74,11 @@ namespace fast_fs_hash {
    * Wrap decoded data in the External JS holds. The data may be shared with other isolates, so this
    * takes a reference rather than consuming it.
    *
-   * `reported` is the map's FULL size even when shared: it is what this isolate can reach through the
-   * handle, and under-reporting it would let this isolate's heap grow against memory it is keeping
-   * alive. Sharing therefore changes what is allocated, not what GC is told.
+   * EVERY holder charges the full size, so the process-wide total over-counts a shared map by the number
+   * of sharers. That is deliberate: the charge is a pressure signal about what this isolate's handle
+   * PINS, not an ownership tally. Charging only the isolate that decoded would lose the charge when that
+   * worker exits — its accounting dies with it while the map stays alive under the remaining holders,
+   * leaving live memory nobody is pressured to release. See {@link SourceMapCache}.
    */
   static napi_value sourceMapPublish(napi_env env, std::shared_ptr<const SourceMapData> data) noexcept {
     auto * handle = new (std::nothrow) SourceMapHandle();

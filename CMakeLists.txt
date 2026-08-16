@@ -120,6 +120,9 @@ function(fsh_add_addon SUFFIX ARCH_FLAGS)
 
     target_compile_definitions(${TARGET_NAME} PRIVATE
         NAPI_DISABLE_CPP_EXCEPTIONS
+        # External strings (node_api_create_external_string_*) are N-API 10, and node refuses to load
+        # an addon asking for more than it implements — so this IS the package's node floor, 22.14+.
+        NAPI_VERSION=10
         # Hide LZ4 symbols — override LZ4's default visibility("default") so
         # the linker can dead-strip unused functions (we only use compress_default,
         # compress_fast, decompress_safe, compressBound).

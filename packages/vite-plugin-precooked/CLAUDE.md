@@ -29,7 +29,7 @@ depends on. The two version and publish independently.
 
 ## Version matrix
 
-Supports **vite ≥ 5.4.19, vitest ≥ 2.1.9, rolldown ≥ 1.0.0, node ≥ 22**.
+Supports **vite ≥ 5.4.19, vitest ≥ 2.1.9, rolldown ≥ 1.0.0, node ≥ 22.21**.
 
 Two empirical constraints baked into the design that came from the cross-version compatibility work:
 
@@ -74,7 +74,7 @@ Tests in this repo prove **observable public behavior only** — never implement
 ## Conventions
 
 - **Package manager**: npm workspaces (`packages/*`).
-- **Node**: `>=22`.
+- **Node**: `>=22.21` — the addon uses N-API 10 external strings.
 - **Module type**: ESM throughout (`"type": "module"`).
 - **Linter**: biome (`npm run lint`, `npm run lint:fix`). Repo-wide; this package is held to
   cognitive complexity 30 via a biome override, the other to 60.

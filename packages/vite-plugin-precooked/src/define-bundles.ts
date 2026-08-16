@@ -915,6 +915,9 @@ export function definePrecookedBundles(
     projectRoot,
     cacheDir,
     sourceMapsMode,
+    // Vitest is the case this exists for — N workers loading the same artifact. `vite dev`/`vite build`
+    // has one process, where the hook would cost a native load to save nothing.
+    registerHooks: options.registerHooks ?? process.env.VITEST === "true",
     _names: names,
     _declaredKeys: declaredKeys,
     _setupStubs: new Map(),

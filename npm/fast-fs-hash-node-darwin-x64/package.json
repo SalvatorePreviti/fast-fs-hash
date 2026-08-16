@@ -28,6 +28,6 @@
     "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.21.0"
   }
 }

@@ -21,7 +21,7 @@ const PRECOOKED_EXTERNAL = [/^vite$/, /^vitest$/, /^rolldown(\/|$)/, /^@parcel\/
 /** @type {Record<string, object>} */
 export const BUILD_RECIPES = {
   "fast-fs-hash": {
-    entries: { index: "index.ts", "source-map": "source-map.ts" },
+    entries: { index: "index.ts", "source-map": "source-map.ts", "source-text": "source-text.ts" },
     external: [/^node:/, /^@fast-fs-hash\//],
     dtsExternal: [/^node:/],
     resolve: { extensions: [".ts", ".js"] },
@@ -41,6 +41,8 @@ export const BUILD_RECIPES = {
         'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
       "source-map.d.cts":
         'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
+      "source-text.d.ts": 'export { sharedSourceTextSync } from "./index.js";\n',
+      "source-text.d.cts": 'export { sharedSourceTextSync } from "./index.js";\n',
     },
     isStale: (f) =>
       f.startsWith("_bootstrap") ||
@@ -62,7 +64,7 @@ export const BUILD_RECIPES = {
     // standalone .mjs rather than be bundled.
     // `fast-fs-hash.*` re-export the dependency verbatim (see ./fast-fs-hash.mjs); they must stay
     // pass-throughs, so they are copied rather than bundled.
-    copyFiles: ["setup-source-maps.mjs", "fast-fs-hash.mjs", "fast-fs-hash.cjs"],
+    copyFiles: ["setup-source-maps.mjs", "setup-source-hook.mjs", "fast-fs-hash.mjs", "fast-fs-hash.cjs"],
     extraDts: {
       // Fallbacks for optional peer deps, so the package type-checks without them.
       // An ambient `declare module` SHADOWS node resolution rather than merging with

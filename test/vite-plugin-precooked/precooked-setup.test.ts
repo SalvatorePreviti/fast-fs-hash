@@ -9,18 +9,22 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { precookedSetup } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
 
-/** A handle + its plugin, on a cache dir of their own. */
-function setupHost(slot: string) {
+/**
+ * A handle + its plugin, on a cache dir of their own. `registerHooks` is off unless a test is about
+ * it: these tests run UNDER vitest, where it defaults on, and it prepends a line to every stub.
+ */
+function setupHost(slot: string, registerHooks = false) {
   const cacheDir = path.join(testCacheDir(), slot);
   const handle = definePrecookedBundles(
     [{ name: "stub-host", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry }, watch: false }],
-    { cacheDir }
+    { cacheDir, registerHooks }
   );
   return { handle, plugin: precooked({ handle }), cacheDir };
 }
@@ -86,9 +90,7 @@ describe("vite-plugin-precooked: precookedSetup", () => {
     const cacheDir = path.join(testCacheDir(), "hash-specifier");
     const handle = definePrecookedBundles(
       [{ name: "setup", entries: { "#vitest-setup": fixtureEntry }, watch: false }],
-      {
-        cacheDir,
-      }
+      { cacheDir, registerHooks: false }
     );
     const plugin = precooked({ handle });
 
@@ -99,6 +101,24 @@ describe("vite-plugin-precooked: precookedSetup", () => {
     // must not be mistaken for a hash suffix on the way back in.
     const code = (await plugin.load?.handler.call({}, resolved)) as string;
     expect(code).toContain(".precook.mjs");
+  });
+
+  /**
+   * The stub is the only place the shared-source hook can go: a `.precook.mjs` is read once per worker
+   * at import, so the artifact's own prologue — where the stack remap lives — already has its text.
+   */
+  test("registerHooks puts the shared-source loader ahead of the specifier", async () => {
+    const { handle, plugin } = setupHost("hooked", true);
+    const file = precookedSetup(handle, "#vitest-setup");
+
+    await plugin.configResolved?.();
+    const [first, second] = readFileSync(file, "utf8").split("\n");
+
+    // A `file://` URL, so vite externalizes it and node — not vitest's registry — owns the module.
+    // That is what keeps the hook installed once per worker instead of once per test file.
+    expect(first).toMatch(/^import "file:\/\/.*setup-source-hook\.mjs";$/);
+    expect(second).toBe('import "#vitest-setup";');
+    expect(existsSync(fileURLToPath((first as string).slice('import "'.length, -2)))).toBe(true);
   });
 
   test("a second configResolved leaves the file untouched, so watch mode does not rerun everything", async () => {

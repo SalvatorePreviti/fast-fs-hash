@@ -969,6 +969,7 @@ export const lz4DecompressAndWrite: (
 export const threadPoolTrim: () => void = binding.poolTrim;
 
 export { clearLeases, withLease } from "./lease";
+export { sharedSourceTextSync } from "./source-text";
 export {
   escapeGlob,
   findCommonRootPath,

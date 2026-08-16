@@ -137,6 +137,10 @@ namespace fast_fs_hash {
     // FfshFile destructors release locks and close fds.
     d->heldFiles.clear();
 
+    // Release this env's external-string buffers. Safe here and not a moment later: V8 disposes the
+    // strings without ever reading their characters again, and no JS can run on a closing env.
+    d->heldSourceText.clear();
+
     // Release the drain callback-scope resource while the env is still valid.
     if (d->async_context_) {
       napi_async_destroy(d->env_, d->async_context_);
