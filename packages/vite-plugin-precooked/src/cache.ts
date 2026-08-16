@@ -179,6 +179,35 @@ function builtFromPayload(
   };
 }
 
+/**
+ * Everything whose content decides whether the next run can skip this build: the outputs, the sources,
+ * and the proxies any auto-wired cross-bundle import resolved to.
+ *
+ * Asking `built` for the `.map` rather than the `sourceMaps` setting: rolldown writes none for a chunk
+ * with no mapped content — an entry that only re-exports externals is the reachable case — and tracking
+ * a file that was never written makes every later `open()` report it missing, so the bundle could never
+ * be served from cache again.
+ */
+function trackedFilesFor(bundleFile: string, built: BuiltBundle, autoProxies: ReadonlySet<string> | undefined) {
+  const inFiles = built.inputFiles;
+  const mapFile = built.sourceMapFile;
+  const tracked = new Array<string>((mapFile ? 2 : 1) + inFiles.size + (autoProxies?.size ?? 0));
+  let t = 0;
+  tracked[t++] = bundleFile;
+  if (mapFile) {
+    tracked[t++] = mapFile;
+  }
+  for (const f of inFiles) {
+    tracked[t++] = f;
+  }
+  if (autoProxies) {
+    for (const f of autoProxies) {
+      tracked[t++] = f;
+    }
+  }
+  return tracked;
+}
+
 /** The `.map` if the build tracked one, `undefined` if it emitted none. Same normalization as
  *  {@link collectInputFiles}, which decides membership of the same list. */
 function trackedSourceMap(file: string, sessionFiles: readonly string[]): string | undefined {
@@ -283,6 +312,16 @@ export interface ResolveWithCacheCtx {
   dependencies: DependencyExternals | undefined;
   /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
   siblingSpecifiers: ReadonlyMap<string, string> | undefined;
+  /** Resolves an undeclared cross-bundle import to a proxy path. See the externals plugin. */
+  siblingEntry: ((specifier: string, owner: string) => Promise<string>) | undefined;
+  /**
+   * Filled during the build with every proxy an *undeclared* cross-bundle import resolved to, and
+   * tracked as an input below. That is what keeps an auto edge honest without a fingerprint entry:
+   * the owner's configuration changing moves its artifact, and with it this path, so the tracked file
+   * goes missing and the cache misses. A declared `dependsOn` stays out of this on purpose — it is in
+   * the fingerprint already, and tracking its proxy would rebuild on every export it gains.
+   */
+  autoDependencyProxies: Set<string> | undefined;
   /** Each dependency's artifact name and export surface, sorted. See {@link BundleFingerprintInput}. */
   dependencyArtifacts: readonly string[];
   projectMarkers: ProjectMarkers;
@@ -636,6 +675,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       target: ctx.target,
       dependencies: ctx.dependencies,
       siblingSpecifiers: ctx.siblingSpecifiers,
+      siblingEntry: ctx.siblingEntry,
       readNearestPackageJson,
       watchExtras,
     });
@@ -649,17 +689,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     // mapped content — an entry that only re-exports externals is the reachable case — and tracking
     // a file that was never written makes every later `open()` report it missing, so the bundle
     // could never be served from cache again.
-    const inFiles = built.inputFiles;
-    const mapFile = built.sourceMapFile;
-    const tracked = new Array<string>((mapFile ? 2 : 1) + inFiles.size);
-    let t = 0;
-    tracked[t++] = bundleFile;
-    if (mapFile) {
-      tracked[t++] = mapFile;
-    }
-    for (const f of inFiles) {
-      tracked[t++] = f;
-    }
+    const tracked = trackedFilesFor(bundleFile, built, ctx.autoDependencyProxies);
     // Marks every entry dirty, which is required, not incidental: rolldown
     // rewrote the artifact after `open()` sampled it, and only a write that
     // re-stats everything records its new state.

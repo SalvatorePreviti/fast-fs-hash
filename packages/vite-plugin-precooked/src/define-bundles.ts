@@ -1,4 +1,4 @@
-import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { findProjectRootSync, removeFiles } from "fast-fs-hash";
 import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
@@ -161,8 +161,12 @@ interface ResolvedDeps {
 const NO_DEPENDENCY_STATE: ResolvedDeps = { dependencies: undefined, dependencyArtifacts: NO_DEPENDENCIES };
 
 /**
- * Reject unknown `dependsOn` names and cycles before anything builds. A cycle discovered later would
- * be a deadlock, not an error: each side's build awaits the other's `resolve()`.
+ * Reject unknown `dependsOn` names and cycles before anything builds.
+ *
+ * Only covers *declared* edges. An auto-wired one is discovered mid-build, and two bundles that import
+ * each other's entries deadlock rather than erroring — each side's build waits on the other's proxies.
+ * Left as a hang on purpose: packages that import each other in a loop are already broken by design,
+ * and paying a wait-for graph on every build to name one would cost more than it saves.
  */
 function validateDependencies(bundles: readonly PrecookedBundleConfig[], byName: Map<string, PrecookedBundleConfig>) {
   /** 1 = on the current path, 2 = fully explored. */
@@ -201,13 +205,13 @@ function validateDependencies(bundles: readonly PrecookedBundleConfig[], byName:
 
 /**
  * Specifier -> owning bundle, for every bundle `cfg` neither is nor depends on. Importing one of these
- * is the silent-double-copy bug the externals plugin now refuses to commit.
+ * used to be the silent-double-copy bug; it now wires the same edge `dependsOn` would have.
  *
- * Specifiers `cfg` declares itself are excluded, and that is the documented way to keep a second copy
- * on purpose: saying so in `entries` is the explicit decision a blanket `transitivePackages` is not.
+ * Specifiers `cfg` declares itself are excluded, and that is how to keep a second copy on purpose:
+ * saying so in `entries` is the explicit decision a blanket `transitivePackages` is not.
  *
- * Declared keys only: a sibling's expanded subpaths need that sibling built to enumerate, and building
- * a bundle to find out whether it should have been built first is the ordering `dependsOn` declares.
+ * Declared keys only. A sibling's *expanded* subpaths would need that sibling built to enumerate,
+ * which is the one thing this map must not require.
  */
 function siblingSpecifiersFor(
   cfg: PrecookedBundleConfig,
@@ -607,6 +611,24 @@ export function definePrecookedBundles(
     for (let i = 0, len = depBuilds.length; i < len; ++i) {
       (depBuilds[i] as Promise<BuiltBundle>).catch(() => undefined);
     }
+    // Filled by the externals plugin as it meets undeclared cross-bundle imports: the proxies to
+    // track, and the bundles to build so those proxies exist.
+    const autoDependencyProxies = new Set<string>();
+    const autoRequests = new Map<string, Set<string>>();
+    const siblings = siblingsByName.get(cfgName);
+    const siblingEntry = siblings
+      ? async (specifier: string, owner: string): Promise<string> => {
+          let wanted = autoRequests.get(owner);
+          if (!wanted) {
+            wanted = new Set();
+            autoRequests.set(owner, wanted);
+          }
+          wanted.add(specifier);
+          const file = nodeEntryPath(cacheDir, (await deriveArtifact(owner, target)).file, specifier);
+          autoDependencyProxies.add(file);
+          return file;
+        }
+      : undefined;
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest, deps] = await Promise.all([
@@ -622,7 +644,9 @@ export function definePrecookedBundles(
         skipCacheCheck: expanded.cache === false,
         dependencies: deps.dependencies,
         dependencyArtifacts: deps.dependencyArtifacts,
-        siblingSpecifiers: siblingsByName.get(cfgName),
+        siblingSpecifiers: siblings,
+        siblingEntry,
+        autoDependencyProxies,
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
         handleAliases: options.aliases,
@@ -638,9 +662,25 @@ export function definePrecookedBundles(
         track: startHousekeeping,
         logger,
       });
-      // Both before reporting done: our own proxies for anything downstream, and our dependencies'
-      // — an artifact that imports a proxy nobody has written yet fails at load, not at build.
-      await Promise.all([writeNodeEntries(built), ...depBuilds]);
+      // Both before reporting done: our own proxies for anything downstream, and every bundle we
+      // import from — an artifact that imports a proxy nobody has written yet fails at load, not at
+      // build. A cache hit needs no `autoOwners` pass: the proxies are tracked inputs, so the hit
+      // itself is proof they are on disk, and artifacts are retained longer than the proxies fronting
+      // them.
+      const ensure: Promise<unknown>[] = [writeNodeEntries(built), ...depBuilds];
+      for (const [owner, wanted] of autoRequests) {
+        // Per specifier, not the owner's whole surface: `writeNodeEntries` only fires for a *declared*
+        // dependency, and firing it here instead would emit a proxy for every subpath a cherry-picked
+        // bundle exposes — thousands, for the handful an auto edge actually imports.
+        ensure.push(
+          handle
+            .resolve(owner, target)
+            .then((ownerBuilt) =>
+              Promise.all([...wanted].map((specifier) => writeNodeEntry(cacheDir, ownerBuilt, specifier)))
+            )
+        );
+      }
+      await Promise.all(ensure);
       const durationMs = performance.now() - startedAt;
       logger?.info?.("build complete", {
         name: cfgName,

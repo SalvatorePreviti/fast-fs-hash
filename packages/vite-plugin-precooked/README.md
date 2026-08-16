@@ -344,20 +344,24 @@ export interface PrecookedBundleConfig {
    */
   entries: Record<string, string>;
   /**
-   * Names of sibling bundles this one imports from. Each of their specifiers then externalizes to
-   * that bundle's artifact instead of being inlined or left to node resolution, so the graph keeps
-   * exactly one copy of the shared code — which is what `ModuleRegistry`-style singletons need.
+   * Optional. Importing a sibling bundle's specifier already externalizes to that sibling's artifact
+   * on its own — its `entries` is the declaration — so the graph keeps exactly one copy of the shared
+   * code without this, which is what `ModuleRegistry`-style singletons need.
    *
-   * Dependencies build first, but a dependency's *content* never rebuilds its dependents: the proxy
-   * path baked in here outlives every edit to it, so in watch mode a dependent is told to reload
-   * instead. Only a dependency's *configuration* rebuilds this bundle, since that moves its artifact.
+   * What naming a sibling here adds is *eagerness*: it is resolved alongside this bundle whether or
+   * not anything imports it, and its artifact name joins this one's fingerprint, so changing its
+   * configuration rebuilds this bundle even on a run that never reaches the import. An auto-wired edge
+   * gets the same guarantee a step later, by tracking the proxy it resolved to as a build input.
    *
-   * Importing a sibling's specifier *without* declaring it here is an error, not a silent
-   * fall-through: node would resolve it to the package's own files and load a second copy. The error
-   * outranks `transitivePackages` — a declared entry is not a transitive package — so to keep a second
-   * copy deliberately, declare that specifier in this bundle's own {@link entries}.
+   * Either way a dependency's *content* never rebuilds its dependents: the proxy path outlives every
+   * edit to it, so in watch mode a dependent is told to reload instead.
    *
-   * Cycles and unknown names are rejected by {@link definePrecookedBundles}.
+   * To keep a second copy on purpose, declare that specifier in this bundle's own {@link entries} —
+   * which outranks everything else.
+   *
+   * Cycles and unknown names among *declared* edges are rejected by {@link definePrecookedBundles}.
+   * Two bundles that import each other's entries without declaring it deadlock instead; a loop between
+   * packages is a design problem in its own right, so it is not worth a check on every build.
    */
   dependsOn?: readonly string[];
   /**
@@ -1186,8 +1190,9 @@ fronts; entries left by configurations nothing resolves age out.
 ### One bundle importing another
 
 Two bundles that share a package must not each inline their own copy —
-a `ModuleRegistry`-style singleton then exists twice, silently.
-`dependsOn` makes the shared one a real external:
+a `ModuleRegistry`-style singleton then exists twice, silently. They
+don't: a specifier another bundle declares as an entry externalizes to
+that bundle's artifact automatically.
 
 ```ts
 definePrecookedBundles([
@@ -1195,20 +1200,18 @@ definePrecookedBundles([
   {
     name: "harness",
     entries: { "my-harness": ... },
-    // `@testing-library/dom` now externalizes to `test-lib`'s artifact
-    // instead of resolving through node to a second copy.
-    dependsOn: ["test-lib"],
+    // Nothing to declare. `my-harness` importing "@testing-library/dom"
+    // resolves to test-lib's artifact, because test-lib declared it.
   },
 ]);
 ```
 
-Dependencies build first, and the dependent's artifact imports a proxy
-named after theirs. That name is stable across every rebuild of the
-dependency, so **a dependent never rebuilds when its dependency
-changes** — in watch mode it is told to reload, which is all an
-external import needs. Only a change to the dependency's
-*configuration* rebuilds it, since that moves the artifact. Cycles and
-unknown names are rejected by `definePrecookedBundles`.
+The dependent's artifact imports a proxy named after the dependency's.
+That name is stable across every rebuild of the dependency, so **a
+dependent never rebuilds when its dependency changes** — in watch mode
+it is told to reload, which is all an external import needs. Only a
+change to the dependency's *configuration* moves the artifact, and that
+invalidates the dependent through the proxy it tracked as a build input.
 
 The import is **relative**, unlike every other external in an artifact:
 the proxy is a sibling of the artifact, so the two always travel
@@ -1217,22 +1220,12 @@ together. A bundle that has no absolute paths to begin with —
 `vendor` — keeps none, and its whole cache directory stays
 relocatable.
 
-Point edges at code more stable than the dependent — a vendor bundle
-that a grid bundle and a setup bundle both use — rather than the other
-way round.
-
-Importing a sibling's specifier *without* declaring it is an error
-naming both bundles. It used to fall through to node resolution, which
-lands on the package's own files and loads a second copy with nothing
-to say so.
-
-That error outranks `transitivePackages`, because **a declared entry is
-not a transitive package** — it is a stated override of what the
-specifier means, and `transitivePackages` is the policy for the
-packages nobody named. A blanket `transitivePackages: "bundle"` would
-otherwise answer for a sibling's entry and inline the second copy the
-error exists to catch. To keep one deliberately, declare that specifier
-in your own `entries`:
+`entries` — anyone's — outranks `transitivePackages`, because **a
+declared entry is not a transitive package**: it is a stated override of
+what the specifier means, where `transitivePackages` is the policy for
+the packages nobody named. A blanket `transitivePackages: "bundle"`
+would otherwise inline the second copy. To keep one deliberately,
+declare that specifier in your own `entries`:
 
 ```ts
 {
@@ -1241,6 +1234,25 @@ in your own `entries`:
   entries: { "my-harness": ..., "@testing-library/dom": ... },
 }
 ```
+
+#### When to still declare `dependsOn`
+
+Naming a sibling in `dependsOn` adds eagerness: it is resolved alongside
+this bundle whether or not anything imports it, and its artifact name
+joins this bundle's fingerprint, so a change to its configuration
+rebuilds this one even on a run that never reaches the import. Reach for
+it when a bundle must exist before the first import of it can happen —
+otherwise leave it out.
+
+#### Cycles
+
+Declared cycles are rejected up front by `definePrecookedBundles`. Two
+bundles that import *each other's* entries without declaring it deadlock
+instead, since each waits on the other's proxies. Packages that import
+each other in a loop are a design problem on their own, so this is left
+as a hang rather than paid for with a wait-for check on every build — if
+a build stops making progress with two bundles outstanding, that is what
+happened.
 
 ### Monorepos with multiple versions of the same dep
 

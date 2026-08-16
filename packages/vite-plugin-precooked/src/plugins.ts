@@ -260,7 +260,7 @@ export interface DependencyExternals {
 }
 
 export interface BuildExternalsPluginOptions {
-  /** This bundle's name, for the undeclared-cross-bundle-import error. */
+  /** This bundle's name. */
   name: string;
   /**
    * Selects what counts as a built-in. Under `"node"` a bare `fs` is one; under `"browser"` it is the
@@ -279,6 +279,11 @@ export interface BuildExternalsPluginOptions {
    * enumerate, which is exactly the ordering `dependsOn` exists to declare.
    */
   siblingSpecifiers?: ReadonlyMap<string, string> | undefined;
+  /**
+   * Resolves one of {@link siblingSpecifiers} to that bundle's proxy path, making the edge without
+   * anyone declaring it. Absent leaves those specifiers to the rules below.
+   */
+  siblingEntry?: ((specifier: string, owner: string) => Promise<string>) | undefined;
   /**
    * Declared specifier -> entry file. A bare import of a declared specifier from *inside* the bundle
    * pins to the declared file, not to whatever node resolution picks: a package whose entry is its ESM
@@ -302,19 +307,30 @@ export interface BuildExternalsPluginOptions {
  * 2. External: a `dependsOn` sibling's specifier, to that sibling's node entry.
  * 3. External: `node:*` built-ins. Above the next rule because a built-in is one instance the runtime
  *    hands out, so a sibling declaring one cannot produce the second copy rule 4 exists to catch.
- * 4. Throw: a non-dependency sibling's specifier — see {@link BuildExternalsPluginOptions.siblingSpecifiers}.
+ * 4. External: any other sibling's specifier, to that sibling's node entry — the same edge rule 2
+ *    makes, without anyone having declared it. See {@link BuildExternalsPluginOptions.siblingEntry}.
  * 5. Per-bundle `transitivePackages` callback (if function).
  * 6. Handle-level `transitivePackages` callback (if function).
  * 7. Static fallback (per-bundle ?? handle-level ?? "external").
  *
- * `entries` — anyone's — outranks `transitivePackages`, which is why rule 4 sits above the callbacks:
- * a declared entry is not a transitive package, it is a stated override of what that specifier means.
- * A blanket `transitivePackages: "bundle"` is a policy for the packages nobody named, and letting it
- * answer for a named one is how a second copy gets inlined with nothing to report it. To keep your own
- * copy anyway, declare the specifier in this bundle's `entries` and rule 1 takes it.
+ * `entries` — anyone's — outranks `transitivePackages`, which is why rules 2 and 4 sit above the
+ * callbacks: a declared entry is not a transitive package, it is a stated override of what that
+ * specifier means. A blanket `transitivePackages: "bundle"` is a policy for the packages nobody named,
+ * and letting it answer for a named one is how a second copy gets inlined with nothing to report it.
+ * To keep your own copy anyway, declare the specifier in this bundle's `entries` and rule 1 takes it.
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { name: bundleName, perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers } = opts;
+  const { perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers, siblingEntry } = opts;
+  /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
+  const crossBundleExternal = (file: string): { id: string; external: true } => {
+    // Relative, unlike every other external here: the proxy is a SIBLING of this artifact, so the two
+    // always move together and an absolute path would be the one thing pinning an otherwise
+    // self-contained bundle to the machine that built it.
+    const id = "./" + pathBasename(file);
+    externalIds?.add(id);
+    externalIds?.add(file);
+    return { id, external: true };
+  };
   // A Map, not the object: `entries` comes from user config, so a specifier named `toString` or
   // `constructor` would otherwise hit `Object.prototype` and be returned as a module id.
   const entries = new Map(Object.entries(opts.entries));
@@ -347,22 +363,17 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           return entry === importer ? null : entry;
         }
         if (dependencies?.has(source)) {
-          const file = dependencies.entry(source);
-          // Relative, unlike every other external here: a dependency's proxy is a SIBLING of this
-          // artifact, so the two always move together and an absolute path would be the one thing
-          // pinning an otherwise self-contained bundle to the machine that built it.
-          const id = "./" + pathBasename(file);
-          externalIds?.add(id);
-          externalIds?.add(file);
-          return { id, external: true };
+          return crossBundleExternal(dependencies.entry(source));
         }
         if (isBuiltinFor(source)) {
           externalIds?.add(source);
           return { id: source, external: true };
         }
         const owner = siblingSpecifiers?.get(source);
-        if (owner !== undefined) {
-          throw siblingImportError(bundleName, owner, source, importer);
+        if (owner !== undefined && siblingEntry) {
+          // Same treatment a declared `dependsOn` gets — the declaration only ever restated what the
+          // sibling's own `entries` already said.
+          return crossBundleExternal(await siblingEntry(source, owner));
         }
         const memoized = async (): Promise<{ id: string; external: true }> => {
           if (importer === undefined) {
@@ -398,20 +409,6 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       },
     },
   };
-}
-
-/**
- * The alternative is what used to happen silently: node resolution finds the package's own files, so
- * the artifact ends up with a second copy of everything the sibling bundle already holds — divergent
- * module state, no error, no way to notice from the output.
- */
-function siblingImportError(bundle: string, owner: string, source: string, importer: string | undefined): Error {
-  return new Error(
-    `vite-plugin-precooked: bundle ${JSON.stringify(bundle)} imports ${JSON.stringify(source)}, which bundle ` +
-      `${JSON.stringify(owner)} declares${importer ? ` (from ${importer})` : ""}. Add ${JSON.stringify(owner)} to ` +
-      `${JSON.stringify(bundle)}'s \`dependsOn\` to import it from that bundle, or declare ` +
-      `${JSON.stringify(source)} in ${JSON.stringify(bundle)}'s own \`entries\` to keep a second copy on purpose.`
-  );
 }
 
 /**

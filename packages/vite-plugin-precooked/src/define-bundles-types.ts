@@ -181,20 +181,24 @@ export interface PrecookedBundleConfig {
    */
   entries: Record<string, string>;
   /**
-   * Names of sibling bundles this one imports from. Each of their specifiers then externalizes to
-   * that bundle's artifact instead of being inlined or left to node resolution, so the graph keeps
-   * exactly one copy of the shared code — which is what `ModuleRegistry`-style singletons need.
+   * Optional. Importing a sibling bundle's specifier already externalizes to that sibling's artifact
+   * on its own — its `entries` is the declaration — so the graph keeps exactly one copy of the shared
+   * code without this, which is what `ModuleRegistry`-style singletons need.
    *
-   * Dependencies build first, but a dependency's *content* never rebuilds its dependents: the proxy
-   * path baked in here outlives every edit to it, so in watch mode a dependent is told to reload
-   * instead. Only a dependency's *configuration* rebuilds this bundle, since that moves its artifact.
+   * What naming a sibling here adds is *eagerness*: it is resolved alongside this bundle whether or
+   * not anything imports it, and its artifact name joins this one's fingerprint, so changing its
+   * configuration rebuilds this bundle even on a run that never reaches the import. An auto-wired edge
+   * gets the same guarantee a step later, by tracking the proxy it resolved to as a build input.
    *
-   * Importing a sibling's specifier *without* declaring it here is an error, not a silent
-   * fall-through: node would resolve it to the package's own files and load a second copy. The error
-   * outranks `transitivePackages` — a declared entry is not a transitive package — so to keep a second
-   * copy deliberately, declare that specifier in this bundle's own {@link entries}.
+   * Either way a dependency's *content* never rebuilds its dependents: the proxy path outlives every
+   * edit to it, so in watch mode a dependent is told to reload instead.
    *
-   * Cycles and unknown names are rejected by {@link definePrecookedBundles}.
+   * To keep a second copy on purpose, declare that specifier in this bundle's own {@link entries} —
+   * which outranks everything else.
+   *
+   * Cycles and unknown names among *declared* edges are rejected by {@link definePrecookedBundles}.
+   * Two bundles that import each other's entries without declaring it deadlock instead; a loop between
+   * packages is a design problem in its own right, so it is not worth a check on every build.
    */
   dependsOn?: readonly string[] | undefined;
   /**

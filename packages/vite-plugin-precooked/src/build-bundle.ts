@@ -140,6 +140,8 @@ export interface BuildBundleOptions {
   dependencies: DependencyExternals | undefined;
   /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
   siblingSpecifiers: ReadonlyMap<string, string> | undefined;
+  /** Makes an undeclared cross-bundle import an edge rather than an error. See the externals plugin. */
+  siblingEntry: ((specifier: string, owner: string) => Promise<string>) | undefined;
   readNearestPackageJson: ReadNearestPackageJson;
   /**
    * Extra absolute paths folded into `built.inputFiles` so the watcher reacts
@@ -206,6 +208,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       target,
       dependencies: opts.dependencies,
       siblingSpecifiers: opts.siblingSpecifiers,
+      siblingEntry: opts.siblingEntry,
       perBundle: perBundleTransitive,
       handleLevel: handleTransitivePackages,
       externalIds,

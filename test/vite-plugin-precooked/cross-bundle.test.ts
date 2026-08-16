@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite";
 import type { BuiltBundle, PrecookedBundleConfig } from "vite-plugin-precooked";
+import { precookedNodeEntry } from "vite-plugin-precooked";
 import { afterEach, describe, expect, test } from "vitest";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -82,14 +83,34 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     });
   });
 
-  test("importing a sibling's specifier without declaring it names both bundles", async () => {
+  test("importing a sibling's specifier wires the edge without declaring dependsOn", async () => {
     await using handle = definePrecookedBundles([
       { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
-      // No `dependsOn`: node would resolve `vendor-lib` to the package itself and load a second copy.
+      // No `dependsOn`: `vendor` declaring "vendor-lib" as an entry is the whole declaration needed.
       { name: "b", entries: { "pkg-b": pkgBEntry }, cache: false, watch: false },
     ]);
 
-    await expect(handle.resolve("b")).rejects.toThrow(/bundle "b" imports "vendor-lib", which bundle "vendor"/);
+    const b = await handle.resolve("b");
+    // Externalized to vendor's proxy rather than inlined, which is what one shared copy looks like.
+    expect(readCode(b)).not.toContain(VENDOR_SOURCE);
+    expect(readCode(b)).toMatch(/from"\.\/node-entry\.vendor\./);
+  });
+
+  test("an auto-wired edge produces one shared instance at runtime", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
+      { name: "b", entries: { "pkg-b": pkgBEntry }, cache: false, watch: false },
+    ]);
+
+    const [vendorEntryFile, bEntryFile] = await Promise.all([
+      precookedNodeEntry(handle, "vendor-lib"),
+      precookedNodeEntry(handle, "pkg-b"),
+    ]);
+    const [fromVendor, fromB] = await Promise.all([
+      import(pathToFileURL(vendorEntryFile).href),
+      import(pathToFileURL(bEntryFile).href),
+    ]);
+    expect(fromB.fromB.shared).toBe(fromVendor.shared);
   });
 
   test("declaring the specifier in your own entries keeps a second copy on purpose", async () => {
@@ -108,7 +129,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     expect(readCode(await handle.resolve("b"))).toContain(VENDOR_SOURCE);
   });
 
-  test("a blanket transitivePackages does NOT silently swallow the sibling check", async () => {
+  test("a blanket transitivePackages does not get to inline a sibling's entry", async () => {
     await using handle = definePrecookedBundles([
       { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
       {
@@ -116,14 +137,14 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
         entries: { "pkg-b": pkgBEntry },
         // The shape that regressed a real consumer: a catch-all answering for every id it is asked
         // about, including one another bundle declares. `entries` outranks it — a declared specifier
-        // is not a transitive package — so this must still be an error, not 372 modules inlined.
+        // is not a transitive package — so the edge wins over the policy, not the other way round.
         transitivePackages: (id) => (id === "some-runner" ? "external" : "bundle"),
         cache: false,
         watch: false,
       },
     ]);
 
-    await expect(handle.resolve("b")).rejects.toThrow(/bundle "b" imports "vendor-lib", which bundle "vendor"/);
+    expect(readCode(await handle.resolve("b"))).not.toContain(VENDOR_SOURCE);
   });
 
   test("a dependency's edits never rebuild its dependents", async () => {
