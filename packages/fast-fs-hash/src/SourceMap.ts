@@ -282,7 +282,9 @@ export class SourceMap {
    */
   public static openSync(mapPath: string): SourceMap | null {
     const handle = nativeOpenSync(mapPath);
-    return handle === null ? null : new SourceMap(handle, mapPath);
+    // Loose: the native side answers `undefined` for "no map here" and `null` for an allocation it
+    // could not make, and neither is something a caller can act on differently.
+    return handle == null ? null : new SourceMap(handle, mapPath);
   }
 
   /**

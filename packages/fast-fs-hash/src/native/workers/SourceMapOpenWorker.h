@@ -9,6 +9,7 @@
 #ifndef _FAST_FS_HASH_SOURCE_MAP_OPEN_WORKER_H
 #define _FAST_FS_HASH_SOURCE_MAP_OPEN_WORKER_H
 
+#include "../source-map-cache.h"
 #include "../source-map-core.h"
 #include "AddonWorker.h"
 
@@ -17,22 +18,22 @@ namespace fast_fs_hash {
   class SourceMapOpenWorker final : public AddonWorker {
    public:
     /** Supplied by the binding: turns the decoded data into the External handle. */
-    using Publisher = napi_value (*)(napi_env, SourceMapData &);
+    using Publisher = napi_value (*)(napi_env, std::shared_ptr<const SourceMapData>);
 
     SourceMapOpenWorker(Napi::Env env, Napi::Promise::Deferred deferred, std::string path, Publisher publish) :
       AddonWorker(env, deferred), path_(std::move(path)), publish_(publish) {}
 
     void Execute() override {
-      OwnedBuf<char> raw;
-      if (!source_map_read_file(this->path_.c_str(), raw)) {
-        this->missing_ = true;  // no map here — resolves null, not an error
-        this->signal();
-        return;
-      }
+      // Through the shared cache, so a second worker thread opening the same map pays a stat instead of
+      // a multi-MB read and a million VLQ digits — and the two end up on one decoded copy.
       const char * err = nullptr;
-      if (!source_map_parse(std::move(raw), this->data_, err)) {
-        this->signal(err ? err : "invalid source map");
-        return;
+      this->data_ = SourceMapCache::open(this->path_.c_str(), err);
+      if (!this->data_) {
+        if (err) {
+          this->signal(err);
+          return;
+        }
+        this->missing_ = true;  // no map here — resolves null, not an error
       }
       this->signal();
     }
@@ -45,7 +46,7 @@ namespace fast_fs_hash {
         this->deferred.Resolve(Napi::Value(e, nul));
         return;
       }
-      napi_value handle = this->publish_(e, this->data_);
+      napi_value handle = this->publish_(e, std::move(this->data_));
       if (!handle) {
         this->deferred.Reject(Napi::Error::New(Napi::Env(e), "SourceMap.open: failed to create handle").Value());
         return;
@@ -56,7 +57,7 @@ namespace fast_fs_hash {
    private:
     std::string path_;
     Publisher publish_ = nullptr;
-    SourceMapData data_;
+    std::shared_ptr<const SourceMapData> data_;
     bool missing_ = false;
   };
 

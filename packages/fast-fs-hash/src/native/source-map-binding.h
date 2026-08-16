@@ -11,6 +11,7 @@
  */
 
 #include "napi-helpers.h"
+#include "source-map-cache.h"
 #include "SourceMapOpenWorker.h"
 
 #include <cstdio>
@@ -25,12 +26,14 @@ namespace fast_fs_hash {
   struct SourceMapHandle {
     uint64_t magic = SOURCE_MAP_MAGIC;
     int64_t reported = 0;  // bytes currently declared to V8 as external memory
-    SourceMapData data;
+    /** Shared with every other isolate that opened the same file. Immutable once parsed, so the
+     *  accessors below read it with no lock. See {@link SourceMapCache}. */
+    std::shared_ptr<const SourceMapData> shared;
 
-    /** Free the decoded map now; the wrapper lives until GC runs the finalizer. */
+    /** Drop this isolate's reference now; the wrapper lives until GC runs the finalizer. */
     void release(napi_env env) noexcept {
       this->magic = 0;
-      this->data = SourceMapData();
+      this->shared.reset();
       if (this->reported != 0) {
         int64_t ignored;
         napi_adjust_external_memory(env, -this->reported, &ignored);
@@ -67,20 +70,27 @@ namespace fast_fs_hash {
     delete handle;
   }
 
-  /** Wrap decoded data in the External JS holds. Consumes `data`. */
-  static napi_value sourceMapPublish(napi_env env, SourceMapData & data) noexcept {
+  /**
+   * Wrap decoded data in the External JS holds. The data may be shared with other isolates, so this
+   * takes a reference rather than consuming it.
+   *
+   * `reported` is the map's FULL size even when shared: it is what this isolate can reach through the
+   * handle, and under-reporting it would let this isolate's heap grow against memory it is keeping
+   * alive. Sharing therefore changes what is allocated, not what GC is told.
+   */
+  static napi_value sourceMapPublish(napi_env env, std::shared_ptr<const SourceMapData> data) noexcept {
     auto * handle = new (std::nothrow) SourceMapHandle();
     if (!handle) [[unlikely]] {
       return nullptr;
     }
-    handle->data = std::move(data);
+    handle->shared = std::move(data);
     napi_value ext;
     if (napi_create_external(env, handle, sourceMapFinalize, nullptr, &ext) != napi_ok) [[unlikely]] {
       delete handle;
       return nullptr;
     }
     int64_t ignored;
-    handle->reported = static_cast<int64_t>(handle->data.memoryBytes());
+    handle->reported = static_cast<int64_t>(handle->shared->memoryBytes());
     napi_adjust_external_memory(env, handle->reported, &ignored);
     return ext;
   }
@@ -122,24 +132,41 @@ namespace fast_fs_hash {
       napi_throw_error(env, nullptr, msg);
       return nullptr;
     }
-    napi_value handle = sourceMapPublish(env, data);
+    napi_value handle = sourceMapPublish(env, std::make_shared<const SourceMapData>(std::move(data)));
     if (!handle) [[unlikely]] {
       napi_throw_error(env, nullptr, "SourceMap: out of memory");
     }
     return handle;
   }
 
-  /** sourceMapOpenSync(path) → External | null */
+  /**
+   * sourceMapOpenSync(path) → External | undefined | null
+   *
+   * `undefined` means there is no map to read — missing, unreadable, or not a regular file. That is a
+   * normal answer, not a failure: callers ask speculatively and fall back to unmapped positions.
+   * `null` means the map decoded but the wrapper could not be allocated. Only a file that exists and is
+   * malformed throws, since that is a caller naming a specific file that turned out not to be one.
+   */
   static Napi::Value bindSourceMapOpenSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (!fsh_require_string(env, info[0], "SourceMap.openSync: path must be a string")) {
       return Napi::Value(env, nullptr);
     }
-    OwnedBuf<char> raw;
-    if (!source_map_read_file(info[0].As<Napi::String>().Utf8Value().c_str(), raw)) {
-      return env.Null();
+    const char * err = nullptr;
+    auto decoded = SourceMapCache::open(info[0].As<Napi::String>().Utf8Value().c_str(), err);
+    if (!decoded) {
+      if (err) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "SourceMap.openSync: %s", err);
+        napi_throw_error(env, nullptr, msg);
+        return Napi::Value(env, nullptr);
+      }
+      return env.Undefined();  // no map to read
     }
-    return Napi::Value(env, sourceMapFromBuffer(env, std::move(raw), "SourceMap.openSync"));
+    // Null, not a throw, if the wrapper cannot be allocated: the caller's fallback is an unmapped stack
+    // trace, where an exception raised while formatting one would bury the error being reported.
+    napi_value handle = sourceMapPublish(env, std::move(decoded));
+    return handle ? Napi::Value(env, handle) : env.Null();
   }
 
   /** sourceMapParse(json: string | Uint8Array) → External */
@@ -213,7 +240,7 @@ namespace fast_fs_hash {
     if (!handle) {
       return Napi::Value(env, nullptr);
     }
-    const SourceMapData & d = handle->data;
+    const SourceMapData & d = *handle->shared;
     napi_value arr;
     if (napi_create_array_with_length(env, 8, &arr) != napi_ok) [[unlikely]] {
       return Napi::Value(env, nullptr);
@@ -280,7 +307,7 @@ namespace fast_fs_hash {
       return Napi::Boolean::New(env, false);
     }
 
-    const SourceMapOrigin * origin = source_map_query(handle->data, static_cast<uint32_t>(line - 1), column);
+    const SourceMapOrigin * origin = source_map_query((*handle->shared), static_cast<uint32_t>(line - 1), column);
     if (!origin || origin->sourceIndex < 0) {
       return Napi::Boolean::New(env, false);
     }
@@ -325,7 +352,7 @@ namespace fast_fs_hash {
       return Napi::Value(env, nullptr);
     }
 
-    const SourceMapData & d = handle->data;
+    const SourceMapData & d = *handle->shared;
     const int32_t * positions = static_cast<const int32_t *>(inData);
     int32_t * out = static_cast<int32_t *>(outData);
     int32_t hits = 0;
@@ -358,7 +385,7 @@ namespace fast_fs_hash {
     int32_t index = 0;
     napi_get_value_int32(env, info[1], &kind);
     napi_get_value_int32(env, info[2], &index);
-    const StringPool & from = kind == 0 ? handle->data.sources : handle->data.names;
+    const StringPool & from = kind == 0 ? (*handle->shared).sources : (*handle->shared).names;
     if (index < 0 || static_cast<size_t>(index) >= from.count()) {
       return env.Null();
     }
@@ -376,7 +403,7 @@ namespace fast_fs_hash {
     }
     int32_t kind = 0;
     napi_get_value_int32(env, info[1], &kind);
-    const StringPool & from = kind == 0 ? handle->data.sources : handle->data.names;
+    const StringPool & from = kind == 0 ? (*handle->shared).sources : (*handle->shared).names;
     const size_t count = from.count();
     auto arr = Napi::Array::New(env, count);
     for (size_t i = 0; i < count; ++i) {
@@ -396,7 +423,7 @@ namespace fast_fs_hash {
     }
     int32_t index = 0;
     napi_get_value_int32(env, info[1], &index);
-    const SourceMapData & d = handle->data;
+    const SourceMapData & d = *handle->shared;
     if (index < 0 || static_cast<size_t>(index) >= d.contentOffsets.size()) {
       return env.Null();
     }

@@ -1,10 +1,10 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-08-16T18:00:34.396Z",
+  "generatedAt": "2026-08-16T22:08:33.709Z",
   "distArtifacts": {
     "_shared-SourceMap.cjs": {
-      "sha256": "f71058e1159ec110df765fc1dc5b2aba1cc92881e0ac3767d33432061551eca3",
-      "bytes": 18691,
+      "sha256": "95c1fae725ac4d4eecbdb2fee5d28bfd40523ee719514554b1b329c70c26dce0",
+      "bytes": 18690,
       "lines": 547
     },
     "index.cjs": {
@@ -50,7 +50,7 @@
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 48,
+    "files": 49,
     "ts": {
       "FileHashCache.ts": {
         "sha256": "ca469516d56e522dbc5a629b3b1d402a184a772f828ad21e9577c43ca7c69c1a",
@@ -73,9 +73,9 @@
         "lines": 480
       },
       "SourceMap.ts": {
-        "sha256": "0ea15a253219e67ec1d739266f603eb1ed90977e3aa3bad44187be8a932cf515",
-        "bytes": 20668,
-        "lines": 564
+        "sha256": "f7b1765f397b679809a40ca5df4e9adcc4ccac3c351329d7ae4005c419f0640c",
+        "bytes": 20848,
+        "lines": 566
       },
       "Watcher.ts": {
         "sha256": "9cd6d7ed0ce19c4f16f9f38f943212c6058262d947346808ef13b290dd3b4e4b",
@@ -245,9 +245,14 @@
         "lines": 806
       },
       "source-map-binding.h": {
-        "sha256": "8bfe3c729ae198e74bd560501f5b8a7eb69b620525a7943b1df26c0232181d53",
-        "bytes": 17131,
-        "lines": 435
+        "sha256": "0b5e4e1856b4c7c128d89981893aecf2b38b012414e0db1f40d1ce2fa8383aaf",
+        "bytes": 18780,
+        "lines": 462
+      },
+      "source-map-cache.h": {
+        "sha256": "32227c5bf8416efe3111f3571e91697e7c306a09264a3e115a4ceb602a619446",
+        "bytes": 7082,
+        "lines": 178
       },
       "source-map-core.h": {
         "sha256": "771524030fe5992509444be34470350c12e7ae304b2df2a4cdcb323ad0755954",
