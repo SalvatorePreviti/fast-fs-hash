@@ -37,7 +37,7 @@ function trackLiveEntry(cacheDir: string, key: string, file: string): string[] {
 const ARTIFACT_SUFFIX = ".precook.mjs";
 
 /**
- * Where the proxy for `specifier` of an already-built bundle lives.
+ * Where the proxy for `specifier` of the artifact `artifactFile` lives.
  *
  * Named after the artifact rather than hashed over its own code, because a dependent bundle bakes this
  * path into its own artifact: it has to survive every content and export change of the bundle it fronts,
@@ -45,11 +45,14 @@ const ARTIFACT_SUFFIX = ".precook.mjs";
  * already carries the configuration fingerprint, so two configurations — or two targets — never share
  * a proxy and cannot stomp each other in a shared `cacheDir`.
  *
+ * Takes the filename, not a {@link BuiltBundle}: a dependent derives its dependency's artifact name
+ * from configuration and must reach the same path without having built it.
+ *
  * The specifier contributes a readable form for debugging plus a hash, since sanitizing `@scope/pkg`
  * into a filename is not injective.
  */
-export function nodeEntryPath(cacheDir: string, built: BuiltBundle, specifier: string): string {
-  const artifact = path.basename(built.file);
+export function nodeEntryPath(cacheDir: string, artifactFile: string, specifier: string): string {
+  const artifact = path.basename(artifactFile);
   const stem = artifact.endsWith(ARTIFACT_SUFFIX) ? artifact.slice(0, -ARTIFACT_SUFFIX.length) : artifact;
   const safe = specifier.replace(/[^\w.-]+/g, "_");
   return path.join(cacheDir, `${PREFIX}${stem}.${safe}.${hashToHex(digestString(specifier)).slice(0, 8)}.mjs`);
@@ -71,7 +74,7 @@ export async function writeNodeEntry(cacheDir: string, built: BuiltBundle, speci
   // cache directory relocatable. Resolves the same for a node `import`, a `require`, and a browser
   // fetching it through vite's `/@fs/` — all three resolve `./x` against the proxy's own location.
   const code = generateProxyCode(JSON.stringify("./" + path.basename(built.file)), sub);
-  const file = nodeEntryPath(cacheDir, built, specifier);
+  const file = nodeEntryPath(cacheDir, built.file, specifier);
   const keep = trackLiveEntry(cacheDir, built.name + "\0" + specifier, file);
   if ((await readFile(file, "utf8").catch(() => undefined)) === code) {
     // Unchanged, but still the moment we know which entry is live — and the sweep is gated anyway.

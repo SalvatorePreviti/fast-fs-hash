@@ -35,6 +35,16 @@ export const FP_HEX_LENGTH = FP_BYTES_IN_FILENAME * 2;
 export const PRECOOK_INFIX = "precook";
 
 /**
+ * The artifact filename a bundle's configuration produces. Shared with `define-bundles` so a
+ * dependent can name its dependency's artifact without building it — the two must agree exactly, or
+ * the proxy path baked into the dependent points at a file that never appears.
+ */
+export function artifactFileName(name: string, fingerprint: Uint8Array): string {
+  const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
+  return `${name}.${fpHex}.${PRECOOK_INFIX}.mjs`;
+}
+
+/**
  * Packed positional entry: `[key, entryIndex, flags, names[]]` — key is a
  * specifier (subpaths) or a module path (moduleSubpaths). `flags` bit 0 =
  * hasDefault, bit 1 = wildcards. Slot names are not stored: `buildSubpathExports`
@@ -555,7 +565,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
   // Fingerprint-suffixed so distinct configurations coexist on disk.
   const cachePath = join(cacheDir, `${name}.${fpHex}.fsh`);
-  const bundleFile = join(cacheDir, `${name}.${fpHex}.${PRECOOK_INFIX}.mjs`);
+  const bundleFile = join(cacheDir, artifactFileName(name, fingerprint));
   // FileHashCache drops files outside `rootPath` — pick the narrowest enclosing
   // path: typically the project root, widened to the common ancestor if any input
   // lives outside (e.g. `/tmp` cacheDirs). Entries are realpath'd because the set

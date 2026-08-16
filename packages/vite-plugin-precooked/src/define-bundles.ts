@@ -3,7 +3,7 @@ import { findProjectRootSync, removeFiles } from "fast-fs-hash";
 import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { BundleCacheSlot } from "./cache.ts";
-import { ARTIFACT_SUFFIXES, artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
+import { ARTIFACT_SUFFIXES, artifactFileName, artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
 import { clearResolutionMemos, resolveConditions, resolveWithConditions } from "./conditions.ts";
 import type {
   BuiltBundle,
@@ -18,7 +18,7 @@ import type {
   ResolvedSourceMaps,
   SourceMapsOption,
 } from "./define-bundles-types.ts";
-import { computeContextDigest } from "./fingerprint.ts";
+import { computeBundleFingerprint, computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
 import { nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
@@ -140,6 +140,14 @@ function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
 
 /** Shared empty list, so a bundle with no `dependsOn` allocates nothing on every build. */
 const NO_DEPENDENCIES: readonly string[] = [];
+
+/** A bundle's identity on disk, computed from configuration without building it. */
+interface DerivedArtifact {
+  /** Artifact filename. Absolute paths are the caller's business — `cacheDir` is fixed per handle. */
+  file: string;
+  /** The specifiers it serves: expanded entry keys, which is what a build keys `subpaths` by. */
+  specifiers: readonly string[];
+}
 
 /** What one bundle's `dependsOn` siblings contribute to its build. */
 interface ResolvedDeps {
@@ -378,6 +386,9 @@ export function definePrecookedBundles(
   const getExtraInputFiles = memoizePromiseByKey<readonly string[]>((name) =>
     resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot)
   );
+
+  /** Derived names, per bundle+target. Dropped whenever the resolvers are, since the expansion uses them. */
+  const derivedArtifacts = new Map<string, Promise<DerivedArtifact>>();
   validateDependencies(effectiveBundles, byName);
   const { dependentsOf, siblingsByName } = buildDependencyGraph(effectiveBundles);
 
@@ -461,38 +472,89 @@ export function definePrecookedBundles(
   const globalSourceMaps = options.sourceMaps;
 
   /**
-   * Build every `dependsOn` sibling and expose what they serve. Runs before this bundle takes its own
-   * cache lock, so a dependency's build never waits on a lock its dependent is holding.
+   * A bundle's artifact filename and the specifiers it serves, from its configuration alone — no
+   * bundling, so a dependent never waits on its dependency's build to learn where to point.
    *
-   * The proxy files themselves are written by the dependency's own resolve, so what this needs is only
-   * their paths — which {@link nodeEntryPath} derives from the artifact, no I/O and no ordering.
+   * Sound because every {@link computeBundleFingerprint} input is static config, and `expandSubpaths`
+   * yields exactly the keys the build puts in `subpaths`. Memoized: the expansion resolves through
+   * node's algorithm, which is not free.
+   */
+  const deriveArtifact = (name: string, target: PrecookedTarget): Promise<DerivedArtifact> => {
+    const key = stateKey(name, target);
+    let hit = derivedArtifacts.get(key);
+    if (!hit) {
+      hit = computeDerivedArtifact(name, target);
+      derivedArtifacts.set(key, hit);
+    }
+    return hit;
+  };
+
+  const computeDerivedArtifact = async (name: string, target: PrecookedTarget): Promise<DerivedArtifact> => {
+    const cfg = byName.get(name) as PrecookedBundleConfig;
+    const [expanded, extraInputs, projectMarkers, contextDigest, dependencyArtifacts] = await Promise.all([
+      expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target, name), createPackageJsonReader()),
+      getExtraInputFiles(name),
+      getProjectMarkers(),
+      getContextDigest(),
+      derivedDependencyArtifacts(cfg, target),
+    ]);
+    const fingerprint = await computeBundleFingerprint(expanded, {
+      contextDigest,
+      extraInputs,
+      projectMarkers,
+      sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target, cfg.vendor),
+      conditions: conditionsOf(name),
+      target,
+      dependencyArtifacts,
+    });
+    return { file: artifactFileName(name, fingerprint), specifiers: Object.keys(expanded.entries) };
+  };
+
+  /** Terminates because {@link validateDependencies} already proved the declared graph is a DAG. */
+  const derivedDependencyArtifacts = async (
+    cfg: PrecookedBundleConfig,
+    target: PrecookedTarget
+  ): Promise<readonly string[]> => {
+    const depNames = cfg.dependsOn ?? NO_DEPENDENCIES;
+    if (depNames.length === 0) {
+      return NO_DEPENDENCIES;
+    }
+    const derived = await Promise.all(depNames.map((name) => deriveArtifact(name, target)));
+    return derived.map((d) => d.file).sort();
+  };
+
+  /**
+   * What this bundle's `dependsOn` siblings serve, and where. Derived rather than built: the proxy
+   * files are written by each dependency's own resolve, which {@link buildOnce} kicks off in parallel
+   * with this build instead of ahead of it.
    */
   const resolveDependencies = async (cfg: PrecookedBundleConfig, target: PrecookedTarget): Promise<ResolvedDeps> => {
     const depNames = cfg.dependsOn ?? NO_DEPENDENCIES;
     if (depNames.length === 0) {
       return NO_DEPENDENCY_STATE;
     }
-    const builtDeps = await Promise.all(depNames.map((name) => handle.resolve(name, target)));
+    const derived = await Promise.all(depNames.map((name) => deriveArtifact(name, target)));
     // First declared wins: two dependencies exposing one specifier is a config problem, not something
     // to resolve by guessing which copy the importer meant.
-    const owners = new Map<string, BuiltBundle>();
-    for (let i = 0, len = builtDeps.length; i < len; ++i) {
-      const dep = builtDeps[i] as BuiltBundle;
-      for (const specifier of dep.subpaths.keys()) {
+    const owners = new Map<string, string>();
+    for (let i = 0, len = derived.length; i < len; ++i) {
+      const dep = derived[i] as DerivedArtifact;
+      for (let j = 0, sLen = dep.specifiers.length; j < sLen; ++j) {
+        const specifier = dep.specifiers[j] as string;
         if (!owners.has(specifier)) {
-          owners.set(specifier, dep);
+          owners.set(specifier, dep.file);
         }
       }
     }
     return {
       dependencies: {
         has: (specifier) => owners.has(specifier),
-        entry: (specifier) => nodeEntryPath(cacheDir, owners.get(specifier) as BuiltBundle, specifier),
+        entry: (specifier) => nodeEntryPath(cacheDir, owners.get(specifier) as string, specifier),
       },
       // Filenames only. A dependency's *content* deliberately does not appear: it is external, and its
       // proxy path outlives every edit to it, so a dependent reloads rather than rebuilds. Its
       // configuration does, because that moves the artifact — and with it the proxy.
-      dependencyArtifacts: builtDeps.map((dep) => basename(dep.file)).sort(),
+      dependencyArtifacts: derived.map((d) => d.file).sort(),
     };
   };
 
@@ -531,8 +593,20 @@ export function definePrecookedBundles(
     // A watch rebuild or an explicit invalidate means something on disk actually moved, and only
     // then are the resolver instances thrown away too — oxc caches manifests inside them.
     const readNearestPackageJson = createPackageJsonReader();
-    clearResolutionMemos(fromWatch || resolversSuspect);
+    if (fromWatch || resolversSuspect) {
+      clearResolutionMemos(true);
+      derivedArtifacts.clear();
+    }
     resolversSuspect = false;
+    // Started here rather than awaited before this build: a dependency contributes only its derived
+    // name, which needs no build — but its proxy files do, and this bundle's artifact imports them.
+    // Awaited after our own build, so the two run concurrently instead of nose to tail.
+    const depBuilds = (cfg.dependsOn ?? NO_DEPENDENCIES).map((name) => handle.resolve(name, target));
+    // Marks them handled: if OUR build throws first, the await below never runs and node would
+    // otherwise report an unhandled rejection for a failure we are about to report anyway.
+    for (let i = 0, len = depBuilds.length; i < len; ++i) {
+      (depBuilds[i] as Promise<BuiltBundle>).catch(() => undefined);
+    }
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest, deps] = await Promise.all([
@@ -564,7 +638,9 @@ export function definePrecookedBundles(
         track: startHousekeeping,
         logger,
       });
-      await writeNodeEntries(built);
+      // Both before reporting done: our own proxies for anything downstream, and our dependencies'
+      // — an artifact that imports a proxy nobody has written yet fails at load, not at build.
+      await Promise.all([writeNodeEntries(built), ...depBuilds]);
       const durationMs = performance.now() - startedAt;
       logger?.info?.("build complete", {
         name: cfgName,
