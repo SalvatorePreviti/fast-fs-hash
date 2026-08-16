@@ -1,8 +1,14 @@
+import { orderedWalk } from "./async-utils.ts";
 import { isIdentifier } from "./js-identifier.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
+import { entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, isCjsOrJsonSource, isNodeBuiltin, toComparablePath } from "./path-utils.ts";
 
 export const VIRTUAL_PREFIX = "virtual:precook:";
+
+/** In-flight `this.load` calls during the cherry-pick walk. Well past core count, since each is
+ *  mostly waiting on rolldown's own threads, but bounded — the queue can hold thousands of ids. */
+const WALK_CONCURRENCY = 32;
 
 /** One export of one entry, and the identifier-safe name it takes on the merged surface. */
 export interface SubpathExport {
@@ -33,6 +39,23 @@ export interface SubpathInfo {
   nativeDefault: boolean;
 }
 
+/**
+ * A specifier/module → export-shape lookup. Deliberately narrower than `ReadonlyMap`: a cache-hit
+ * map decodes an entry on `get`, so iterating the VALUES would decode every module in the bundle —
+ * the exact cost the packed form exists to avoid. Membership and keys stay free. A plain `Map`
+ * satisfies it, which is what a fresh build hands back.
+ */
+export interface SubpathMap {
+  /** How many specifiers (or modules) the bundle exposes. */
+  readonly size: number;
+  /** Is `key` served by this bundle? Never decodes. */
+  has(key: string): boolean;
+  /** The export shape of `key`, decoding it on first ask. */
+  get(key: string): SubpathInfo | undefined;
+  /** Every key, in the order the build produced them. Never decodes. */
+  keys(): IterableIterator<string>;
+}
+
 interface ClassifiedEntry {
   hasDefault: boolean;
   wildcards: boolean;
@@ -51,6 +74,28 @@ interface ClassifiedEntry {
 export const SLOT_PREFIX = "__precooked_";
 /** Default-export slot for entry index `i`. Capital `D` — see {@link SLOT_PREFIX}. */
 const defaultSlot = (i: number): string => SLOT_PREFIX + "D" + i.toString(36);
+
+/**
+ * Slot names for one entry's named exports, `default`/`*` already removed. The only place the
+ * scheme is written: the disk cache reconstructs slots from the names alone, and any divergence
+ * would hand a proxy slot names the artifact never exported — a missing-export crash on a cache hit
+ * and nowhere else.
+ */
+export function buildSubpathExports(names: readonly string[], entryIndex: number): SubpathExport[] {
+  const len = names.length;
+  const exports = new Array<SubpathExport>(len);
+  const idx36 = entryIndex.toString(36);
+  const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
+  const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
+  let nonIdentCount = 0;
+  for (let i = 0; i < len; ++i) {
+    const n = names[i] as string;
+    exports[i] = isIdentifier(n)
+      ? { name: n, slot: slotIdPrefix + n, emitName: n }
+      : { name: n, slot: slotFbPrefix + (nonIdentCount++).toString(36), emitName: JSON.stringify(n) };
+  }
+  return exports;
+}
 
 /**
  * Proxy module for one subpath: re-exports the merged bundle's names
@@ -87,12 +132,7 @@ function classifyEntryExports(
   const names = all ?? [];
   const len = names.length;
   const isEmpty = len === 0;
-  const idx36 = entryIndex.toString(36);
-  const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
-  const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
-  const exports: SubpathExport[] = new Array(len);
-  let exportCount = 0;
-  let nonIdentCount = 0;
+  const named: string[] = [];
   let hasDefault = false;
   let hasWildcard = false;
   for (let i = 0; i < len; ++i) {
@@ -101,18 +141,10 @@ function classifyEntryExports(
       hasDefault = true;
     } else if (n === "*") {
       hasWildcard = true;
-    } else if (isIdentifier(n)) {
-      exports[exportCount++] = { name: n, slot: slotIdPrefix + n, emitName: n };
     } else {
-      exports[exportCount++] = {
-        name: n,
-        slot: slotFbPrefix + nonIdentCount.toString(36),
-        emitName: JSON.stringify(n),
-      };
-      nonIdentCount += 1;
+      named.push(n);
     }
   }
-  exports.length = exportCount;
   // Node's CJS↔ESM interop ALWAYS exposes `default = module.exports`, even
   // when the module also has named `exports.x` keys (so info.exports is
   // non-empty). Deciding hasDefault from source kind — not from emptiness —
@@ -130,7 +162,7 @@ function classifyEntryExports(
   return {
     hasDefault: hasDefault || isCjsOrJson,
     wildcards: hasWildcard || isEmpty,
-    exports,
+    exports: buildSubpathExports(named, entryIndex),
   };
 }
 
@@ -272,6 +304,36 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
       uniqueEntryPaths.push(p);
     }
   }
+  /**
+   * The packages the declared entries live in. Only a module of one of these can ever be
+   * cherry-picked: a bare deep import must start with a declared key (the plugin's `resolveId`
+   * filter) and resolves inside that key's package, and a path-spelled deep import is gated by the
+   * plugin's `load` filter, built from these same roots.
+   *
+   * A slot for anything else is unreachable by construction — and worse than dead weight, since
+   * re-exporting a module pins every one of its exports and stops rolldown shaking the parts of a
+   * transitive dependency that nothing uses.
+   */
+  const servableRoots = new Set<string>();
+  if (cherryPick) {
+    for (let i = 0, len = uniqueEntryPaths.length; i < len; ++i) {
+      const root = entryPackageRoot(uniqueEntryPaths[i] as string, readNearestPackageJson);
+      if (root !== undefined) {
+        servableRoots.add(root);
+      }
+    }
+  }
+
+  /**
+   * Walked modules are traversed regardless; only these earn a slot. The module's OWN package has
+   * to be a root — a path-prefix test would claim a nested `node_modules`, which sits inside the
+   * root directory while belonging to a different package entirely.
+   */
+  const isServable = (id: string): boolean => {
+    const root = entryPackageRoot(id, readNearestPackageJson);
+    return root !== undefined && servableRoots.has(root);
+  };
+
   const classified: ClassifiedEntry[] = [];
   // Entry index that uses the chunk's native `default` (leak-free) instead of a
   // `__precooked_D<i>` slot: only when there's a single declared wildcard+default
@@ -305,9 +367,13 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         nativeDefaultIdx = declaredCount === 1 && first && first.wildcards && first.hasDefault ? 0 : -1;
 
         if (cherryPick) {
-          // Walk the reachable graph in THIS build. `this.load` parses each module
-          // once (rolldown caches; the main traversal reuses), so it's one build,
-          // not two. Externals are skipped — `this.load` on an external hangs.
+          // Walk the reachable graph in THIS build. `this.load` parses each module once (rolldown
+          // caches; the main traversal reuses), so it is one build, not two. Externals are skipped
+          // — `this.load` on an external hangs.
+          //
+          // Traversal stays complete even though only `servableRoots` modules get a slot: a module
+          // of a declared package can be reachable ONLY through a dependency of it, and dropping it
+          // would leave a deep import loading a second copy from disk with no error to say so.
           const visited = new Set<string>(uniqueEntryPaths);
           const queue: string[] = [];
           for (const info of infos) {
@@ -315,17 +381,28 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
               enqueueDeps(info, queue, visited, externalIds);
             }
           }
-          for (let head = 0; head < queue.length; ++head) {
-            const id = queue[head] as string;
-            const info = await this.load({ id, resolveDependencies: true });
-            const idx = uniqueEntryPaths.length;
-            entryIndexByPath.set(id, idx);
-            uniqueEntryPaths.push(id);
-            classified[idx] = classifyEntryExports(id, info?.exports, idx, readNearestPackageJson, info?.inputFormat);
-            if (info) {
-              enqueueDeps(info, queue, visited, externalIds);
+          await orderedWalk(
+            queue,
+            WALK_CONCURRENCY,
+            (id) => this.load({ id, resolveDependencies: true }),
+            (id, info) => {
+              if (isServable(id)) {
+                const idx = uniqueEntryPaths.length;
+                entryIndexByPath.set(id, idx);
+                uniqueEntryPaths.push(id);
+                classified[idx] = classifyEntryExports(
+                  id,
+                  info?.exports,
+                  idx,
+                  readNearestPackageJson,
+                  info?.inputFormat
+                );
+              }
+              if (info) {
+                enqueueDeps(info, queue, visited, externalIds);
+              }
             }
-          }
+          );
         }
         return emitMergedSource(uniqueEntryPaths, classified, nativeDefaultIdx);
       },

@@ -92,6 +92,8 @@ export interface ContextDigestInput {
    * lockfile marker can't catch upgrades on Bun / lockfile-less projects.
    */
   rolldownVersion: string;
+  /** This plugin's version — its code decides the artifact's bytes. See `loadPrecookedVersion`. */
+  precookedVersion: string;
 }
 
 /** Build the handle-level fingerprint prefix. Computed once per handle. */
@@ -100,6 +102,8 @@ export function computeContextDigest(input: ContextDigestInput): string {
   let s = process.env.NODE_ENV ?? "";
   s += "\0";
   s += input.rolldownVersion;
+  s += "\0";
+  s += input.precookedVersion;
   s += "\0";
   if (globalConfigure) {
     s += globalConfigure.toString();

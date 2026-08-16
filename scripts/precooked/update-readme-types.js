@@ -26,6 +26,7 @@ const README = resolve(rootDir, "packages/vite-plugin-precooked/README.md");
 const TYPE_FILES = [
   resolve(rootDir, "packages/vite-plugin-precooked/src/precooked-plugin-types.ts"),
   resolve(rootDir, "packages/vite-plugin-precooked/src/define-bundles-types.ts"),
+  resolve(rootDir, "packages/vite-plugin-precooked/src/merge-plugin.ts"),
 ];
 
 const START_MARKER = "<!-- TYPES:START -->";
@@ -44,6 +45,9 @@ const EMIT_ORDER = [
   "DefinePrecookedBundlesOptions",
   // Result shape + handle.
   "BuiltBundle",
+  "SubpathMap",
+  "SubpathInfo",
+  "SubpathExport",
   "PrecookedBundlesHandle",
   // Retention.
   "PrecookedPruneOption",

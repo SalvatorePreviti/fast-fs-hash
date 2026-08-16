@@ -195,11 +195,13 @@ jobs:
       - run: npm ci
       - run: npm run build:all
       - run: npm run test:precooked
-      # Before the smoke test, which installs the real tarball: if the declared
-      # fast-fs-hash range doesn't resolve, this says so instead of letting npm
-      # fail with an opaque ETARGET several steps later.
-      - run: npm run check-cross-deps
+      # The smoke test packs fast-fs-hash from this tree, so it no longer depends on
+      # the registry and runs first — it is the stronger signal, and gating it behind
+      # the registry check meant an unpublished version hid every packaging bug.
       - run: npm run smoke-test:precooked -- --no-build
+      # Release gate, not a build gate: whether the declared fast-fs-hash range can
+      # actually be installed by a consumer. Fails until fast-fs-hash is published.
+      - run: npm run check-cross-deps
 
   #  - Oldest supported vite/vitest pair
   #

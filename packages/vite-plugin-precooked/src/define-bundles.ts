@@ -4,7 +4,7 @@ import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { BundleCacheSlot } from "./cache.ts";
 import { ARTIFACT_SUFFIXES, artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
-import { resolveConditions, resolveWithConditions } from "./conditions.ts";
+import { clearResolutionMemos, resolveConditions, resolveWithConditions } from "./conditions.ts";
 import type {
   BuiltBundle,
   DefinePrecookedBundlesOptions,
@@ -14,11 +14,12 @@ import type {
   PrecookedBundlesHandle,
   PrecookedLogger,
   PrecookedTarget,
+  ResolvedConditions,
   ResolvedSourceMaps,
   SourceMapsOption,
 } from "./define-bundles-types.ts";
 import { computeContextDigest } from "./fingerprint.ts";
-import { loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
+import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
@@ -198,15 +199,20 @@ export function definePrecookedBundles(
   // Materialize effective configs: per-bundle `prebuild` wins, else
   // handle-level `options.prebuild`. Other fields untouched.
   const effectiveBundles: PrecookedBundleConfig[] = new Array(bundles.length);
+  /** The resolved conditions by name, so no later reader re-normalizes — nor breaks the resolver
+   *  cache keyed on this object's identity by handing it a fresh equal one. */
+  const conditionsByName = new Map<string, ResolvedConditions>();
   for (let i = 0, len = bundles.length; i < len; ++i) {
     const b = bundles[i] as PrecookedBundleConfig;
     // Conditions are folded in here, resolved, so every later reader — build, fingerprint, and the
     // plugin's own cherry-pick resolution — sees one composed answer instead of re-deriving it.
+    const conditions = resolveConditions(b.conditions, options.conditions);
     const effective: PrecookedBundleConfig = {
       ...b,
-      conditions: resolveConditions(b.conditions, options.conditions),
+      conditions,
       ...(b.prebuild === undefined && options.prebuild !== undefined ? { prebuild: options.prebuild } : {}),
     };
+    conditionsByName.set(effective.name, conditions);
     effectiveBundles[i] = effective;
     byName.set(effective.name, effective);
     names[i] = effective.name;
@@ -240,7 +246,11 @@ export function definePrecookedBundles(
   );
 
   const getContextDigest = memoizePromise(async () => {
-    const [rolldownVersion, projectMarkers] = await Promise.all([loadRolldownVersion(), getProjectMarkers()]);
+    const [rolldownVersion, precookedVersion, projectMarkers] = await Promise.all([
+      loadRolldownVersion(),
+      loadPrecookedVersion(),
+      getProjectMarkers(),
+    ]);
     return computeContextDigest({
       globalConfigure: options.rolldown,
       globalExtraFingerprint: options.extraFingerprint,
@@ -248,6 +258,7 @@ export function definePrecookedBundles(
       handleAliases: options.aliases,
       projectMarkers,
       rolldownVersion,
+      precookedVersion,
     });
   });
 
@@ -305,9 +316,26 @@ export function definePrecookedBundles(
     importerDir: string,
     specifier: string,
     target: PrecookedTarget,
-    cfg: PrecookedBundleConfig
+    name: string
   ): Promise<string | undefined> =>
-    resolveWithConditions(importerDir, specifier, target, undefined, resolveConditions(cfg.conditions));
+    resolveWithConditions(importerDir, specifier, target, undefined, conditionsOf(name));
+
+  /** The handle default, for a name none of these bundles declares — unreachable today, and still
+   *  the right answer if it ever is. */
+  const defaultConditions = resolveConditions(undefined, options.conditions);
+  const conditionsOf = (name: string): ResolvedConditions => conditionsByName.get(name) ?? defaultConditions;
+
+  /**
+   * Start a background cache sweep, unless the handle is gone. A thunk rather than a promise so a
+   * build that lands after dispose never starts one at all — a queued native sweep cannot be
+   * cancelled, so not starting it is the only lever there is. Whatever is already running is left
+   * to finish on its own: it is best-effort housekeeping, and nothing waits on it.
+   */
+  const startHousekeeping = (start: () => Promise<void>): void => {
+    if (!disposed) {
+      void start();
+    }
+  };
 
   // Hoist handle-level options read on every build into locals.
   const onBuiltCb = options.onBundleBuilt;
@@ -330,12 +358,17 @@ export function definePrecookedBundles(
     const startedAt = performance.now();
     const cfgName = cfg.name;
     // Per-build reader — memo dies with the build, so post-edit
-    // rebuilds see fresh package.json content.
+    // rebuilds see fresh package.json content. The resolver memos are dropped for the same
+    // reason: a dev server outlives an `npm install`, and a stale "does not resolve" with it.
+    // A watch rebuild or an explicit invalidate means something on disk actually moved, and only
+    // then are the resolver instances thrown away too — oxc caches manifests inside them.
     const readNearestPackageJson = createPackageJsonReader();
+    clearResolutionMemos(fromWatch || resolversSuspect);
+    resolversSuspect = false;
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
-        expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target, cfg), readNearestPackageJson),
+        expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target, cfgName), readNearestPackageJson),
         getExtraInputFiles(cfgName),
         getProjectMarkers(),
         getContextDigest(),
@@ -348,7 +381,7 @@ export function definePrecookedBundles(
         handleTransitivePackages: globalTransitivePackages,
         handleAliases: options.aliases,
         sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target, cfg.vendor),
-        conditions: resolveConditions(cfg.conditions),
+        conditions: conditionsOf(cfgName),
         target,
         extraInputs,
         projectMarkers,
@@ -356,6 +389,7 @@ export function definePrecookedBundles(
         readNearestPackageJson,
         prune,
         bundleNames,
+        track: startHousekeeping,
         logger,
       });
       const durationMs = performance.now() - startedAt;
@@ -530,7 +564,12 @@ export function definePrecookedBundles(
   };
 
   /** Drop in-memory state for one state key. Idempotent. */
+  /** An invalidation says "something changed" without saying what: assume a manifest did, so the
+   *  next build rebuilds the resolvers rather than trusting oxc's cache of the old one. */
+  let resolversSuspect = false;
+
   function _invalidateKey(key: string): void {
+    resolversSuspect = true;
     const st = states.get(key);
     if (!st) {
       return;

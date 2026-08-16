@@ -223,6 +223,35 @@ namespace fast_fs_hash {
     if (depth > PRUNE_MAX_TREE_DEPTH) {
       return false;
     }
+    // Sizing a byte budget and a `dryRun` both walk without deleting — so neither needs
+    // the child paths, which is most of this function's allocation.
+    const bool willDelete = remove && !dryRun;
+
+#  if defined(__APPLE__)
+    // Measuring only: bulk enumeration carries kind AND size, so the pass costs a handful
+    // of syscalls instead of a readdir plus one lstat per entry. Accumulated locally and
+    // committed only on success, since a volume without bulk support fails mid-scan.
+    if (!willDelete) {
+      uint64_t seen = 0;
+      std::vector<std::string> subdirs;
+      const bool bulk = fsh_bulk_scan_dir(path.c_str(), [&](const BulkDirEntry & e) {
+        if (e.kind == 1) {
+          subdirs.emplace_back(path + "/" + std::string(e.name, e.nameLen));
+        } else if (e.kind == 2) {
+          seen += e.size;
+        }
+      });
+      if (bulk) {
+        bytes += seen;
+        bool ok = true;
+        for (const std::string & sub : subdirs) {
+          ok = prune_walk_tree_(sub, depth + 1, remove, dryRun, bytes) && ok;
+        }
+        return ok;
+      }
+    }
+#  endif
+
     DIR * d = ::opendir(path.c_str());
     if (!d) {
       return false;
@@ -249,14 +278,16 @@ namespace fast_fs_hash {
       if (S_ISREG(st.st_mode)) {
         bytes += static_cast<uint64_t>(st.st_size);
       }
-      leaves.push_back(std::move(child));
+      if (willDelete) {
+        leaves.push_back(std::move(child));
+      }
     }
     ::closedir(d);
 
     for (const std::string & sub : subdirs) {
       ok = prune_walk_tree_(sub, depth + 1, remove, dryRun, bytes) && ok;
     }
-    if (!remove || dryRun) {
+    if (!willDelete) {
       return ok;
     }
     for (const std::string & leaf : leaves) {
@@ -359,6 +390,9 @@ namespace fast_fs_hash {
     if (depth > PRUNE_MAX_TREE_DEPTH) {
       return false;
     }
+    // Sizing a byte budget and a `dryRun` both walk without deleting — so neither needs the
+    // child paths, and on Win32 a path costs a UTF-16 → UTF-8 conversion as well as a string.
+    const bool willDelete = remove && !dryRun;
     std::wstring search = count_widen_(path);
     if (search.empty()) {
       return false;
@@ -378,30 +412,35 @@ namespace fast_fs_hash {
       if (wname[0] == L'.' && (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0'))) {
         continue;
       }
+      const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+      // A reparse point is never descended into: deleting through one reaches outside the tree.
+      const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+      if (!isDir) {
+        bytes += (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+      }
+      // Nothing left to remember unless there is a subdirectory to walk or a child to delete.
+      if (!willDelete && (!isDir || isReparse)) {
+        continue;
+      }
       int wlen = 0;
       while (wname[wlen]) {
         ++wlen;
       }
       std::string child = path + "/" + count_narrow_(wname, wlen);
-      const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-      // A reparse point is never descended into: deleting through one reaches outside the tree.
-      if (isDir && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+      if (isDir && !isReparse) {
         subdirs.push_back(std::move(child));
-        continue;
-      }
-      if (isDir) {
+      } else if (isDir) {
         links.push_back(std::move(child));
-        continue;
+      } else {
+        files.push_back(std::move(child));
       }
-      bytes += (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-      files.push_back(std::move(child));
     } while (::FindNextFileW(h, &fd));
     ::FindClose(h);
 
     for (const std::string & sub : subdirs) {
       ok = prune_walk_tree_(sub, depth + 1, remove, dryRun, bytes) && ok;
     }
-    if (!remove || dryRun) {
+    if (!willDelete) {
       return ok;
     }
     for (const std::string & file : files) {

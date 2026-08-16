@@ -96,6 +96,16 @@ describe("dirStats", () => {
     });
   });
 
+  it("does not walk an excluded directory, so its bytes never enter the sum", async () => {
+    expect(await stats(TMP_DIR, { recursive: true, exclude: "sub" })).toEqual({
+      count: 3,
+      files: 3,
+      dirs: 0,
+      others: 0,
+      bytes: 35n, // sub/d.ts's 100 bytes are not merely uncounted — the directory is never read
+    });
+  });
+
   it("sums across an array of directories", async () => {
     const sub = join(TMP_DIR, "sub");
     expect(await stats([TMP_DIR, sub])).toEqual({ count: 6, files: 5, dirs: 1, others: 0, bytes: 138n });

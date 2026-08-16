@@ -186,6 +186,8 @@ export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
  * only picks the file for something already destined to be bundled.
  */
 export function buildCjsResolutionPlugin() {
+  // One `require` per importer, not per resolve: every module in a package asks from the same path.
+  const requires = new Map<string, ReturnType<typeof createRequire>>();
   return {
     name: "vite-plugin-precooked:cjs-resolution",
     resolveId: {
@@ -195,9 +197,14 @@ export function buildCjsResolutionPlugin() {
           return null;
         }
         try {
+          let req = requires.get(importer);
+          if (req === undefined) {
+            req = createRequire(importer);
+            requires.set(importer, req);
+          }
           // Absolute only: `require.resolve` echoes the bare name for a builtin (`fs`, and `node:fs`
           // alike), which rolldown would then try to load as a file in the project root.
-          const resolved = createRequire(importer).resolve(source);
+          const resolved = req.resolve(source);
           return isAbsoluteId(resolved) ? resolved : null;
         } catch {
           return null;
@@ -267,11 +274,23 @@ export interface BuildExternalsPluginOptions {
  * 5. Static fallback (per-bundle ?? handle-level ?? "external").
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { entries, perBundle, handleLevel, externalIds } = opts;
+  const { perBundle, handleLevel, externalIds } = opts;
+  // A Map, not the object: `entries` comes from user config, so a specifier named `toString` or
+  // `constructor` would otherwise hit `Object.prototype` and be returned as a module id.
+  const entries = new Map(Object.entries(opts.entries));
   const isBuiltinFor = opts.target === "node" ? isBuiltin : isNodeBuiltin;
   const cb1 = transitiveResolver(perBundle);
   const cb2 = transitiveResolver(handleLevel);
   const staticIsExternal = staticTransitiveDecision(perBundle ?? handleLevel) === "external";
+  /**
+   * Externalization answers for this build, keyed by importer DIRECTORY rather than importer file.
+   * Node resolves a bare specifier from the parent's directory — node_modules walk, `imports`,
+   * `browser`, self-reference all start there — so every file in a package asks the same question,
+   * and each ask is a rust round-trip plus a full resolve. A package of 500 files importing the
+   * same 20 deps goes from 10 000 resolves to one per directory. The id is cached, not the result
+   * object — rolldown gets a fresh one each time rather than a shared instance.
+   */
+  const externalized = new Map<string, Promise<string>>();
 
   return {
     name: "vite-plugin-precooked:externals",
@@ -281,7 +300,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         const kind = extra?.kind;
-        const entry = entries[source];
+        const entry = entries.get(source);
         if (entry !== undefined) {
           // Unless the entry IS the importer: a wrapper entry re-exporting the package it declares
           // (the only way to give a CJS-only package named ESM exports) would otherwise import itself.
@@ -291,10 +310,22 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           externalIds?.add(source);
           return { id: source, external: true };
         }
+        const memoized = async (): Promise<{ id: string; external: true }> => {
+          if (importer === undefined) {
+            return { id: await externalIdFor(this, source, importer, externalIds, kind), external: true };
+          }
+          const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + source;
+          let hit = externalized.get(key);
+          if (hit === undefined) {
+            hit = externalIdFor(this, source, importer, externalIds, kind);
+            externalized.set(key, hit);
+          }
+          return { id: await hit, external: true };
+        };
         if (cb1) {
           const decision = await cb1(source, importer);
           if (decision === "external") {
-            return externalize(this, source, importer, externalIds, kind);
+            return memoized();
           }
           if (decision === "bundle") {
             return null;
@@ -303,13 +334,13 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (cb2) {
           const decision = await cb2(source, importer);
           if (decision === "external") {
-            return externalize(this, source, importer, externalIds, kind);
+            return memoized();
           }
           if (decision === "bundle") {
             return null;
           }
         }
-        return staticIsExternal ? externalize(this, source, importer, externalIds, kind) : null;
+        return staticIsExternal ? memoized() : null;
       },
     },
   };
@@ -327,6 +358,17 @@ async function externalize(
   externalIds: Set<string> | undefined,
   kind: ImportKind | undefined
 ): Promise<{ id: string; external: true }> {
+  return { id: await externalIdFor(ctx, source, importer, externalIds, kind), external: true };
+}
+
+/** The id {@link externalize} externalizes to. Split out so it can be memoized on its own. */
+async function externalIdFor(
+  ctx: ResolveIdCtx,
+  source: string,
+  importer: string | undefined,
+  externalIds: Set<string> | undefined,
+  kind: ImportKind | undefined
+): Promise<string> {
   if (importer !== undefined) {
     // `skipSelf` is load-bearing, not decoration: this hook externalizes every
     // bare specifier, so re-entering it would recurse forever. Rolldown defaults
@@ -339,9 +381,9 @@ async function externalize(
     const id = resolved?.id;
     if (id !== undefined && isAbsoluteId(id)) {
       externalIds?.add(id);
-      return { id, external: true };
+      return id;
     }
   }
   externalIds?.add(source);
-  return { id: source, external: true };
+  return source;
 }

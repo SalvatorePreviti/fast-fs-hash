@@ -9,6 +9,7 @@
 
 import { exec } from "node:child_process";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
@@ -32,6 +33,15 @@ export const BUILD_RECIPES = {
     comments: { jsdoc: false, annotation: true, legal: true },
     optimization: { inlineConst: { mode: "all", pass: 3 } },
     esmWrapper: "createRequire",
+    extraDts: {
+      // Re-exported from the index declaration rather than rolled up a second time: `SourceMap` is
+      // a class, and two structurally-identical declarations of it would not be assignable to each
+      // other. Only the RUNTIME is split (see src/source-map.ts) — types cost nothing to share.
+      "source-map.d.ts":
+        'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
+      "source-map.d.cts":
+        'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
+    },
     isStale: (f) =>
       f.startsWith("_bootstrap") ||
       (f.startsWith("_shared-") && (f.endsWith(".cjs") || f.endsWith(".cjs.map"))) ||
@@ -50,12 +60,16 @@ export const BUILD_RECIPES = {
     esmWrapper: "defaultImport",
     // Loaded as a vitest setup file before any transform runs — must stay a
     // standalone .mjs rather than be bundled.
-    copyFiles: ["setup-source-maps.mjs"],
+    // `fast-fs-hash.*` re-export the dependency verbatim (see ./fast-fs-hash.mjs); they must stay
+    // pass-throughs, so they are copied rather than bundled.
+    copyFiles: ["setup-source-maps.mjs", "fast-fs-hash.mjs", "fast-fs-hash.cjs"],
     extraDts: {
       // Fallbacks for optional peer deps, so the package type-checks without them.
       // An ambient `declare module` SHADOWS node resolution rather than merging with
       // it, so empty interfaces would make `RolldownConfigure` unusable — reading any
       // field off the defaults is an error. The index signature keeps it usable.
+      "fast-fs-hash.d.ts": 'export * from "fast-fs-hash";\n',
+      "fast-fs-hash.d.cts": 'export * from "fast-fs-hash";\n',
       "optional-peer-deps.d.ts": [
         "// Fallback type declarations for optional peer dependencies.",
         "",
@@ -140,48 +154,79 @@ async function buildBundle(pkg, recipe) {
       format: "cjs",
       entryFileNames: "[name].cjs",
       ...(recipe.chunkFileNames ? { chunkFileNames: recipe.chunkFileNames } : {}),
-      sourcemap: true,
+      // Not emitted at all, rather than emitted and left out of `files`: a published bundle
+      // carrying a `sourceMappingURL` for a map that was never shipped makes every consumer's
+      // bundler warn. Nothing here reads its own map — worker stack remapping targets the
+      // `.precook.mjs` artifacts, which carry their own.
+      sourcemap: false,
       comments: recipe.comments,
     },
     ...(recipe.optimization ? { optimization: recipe.optimization } : {}),
     treeshake: true,
   });
 
-  logOk(`${pkg.name}: index.cjs bundle (${elapsed(s)})`);
+  logOk(`${pkg.name}: cjs bundle (${elapsed(s)})`);
 }
 
+/**
+ * The wrapper's export list comes from a regex over the source, so an export form it does not
+ * recognise (`export * from`, say) would vanish from the ESM entry with no error anywhere — the
+ * import just resolves to `undefined` at the call site. Compare it against what the built CJS
+ * really exports.
+ *
+ * Skipped, not failed, when the bundle cannot be loaded here: fast-fs-hash's index pulls in the
+ * native addon, which may not be built yet in a types-only run.
+ */
+function verifyEsmWrapper(pkg, name, valueExports) {
+  const cjsPath = resolve(pkg.distDir, `${name}.cjs`);
+  let real;
+  try {
+    real = Object.keys(createRequire(import.meta.url)(cjsPath));
+  } catch (err) {
+    // Said out loud: a safety check that quietly does nothing reads exactly like one that passed.
+    logInfo(`${pkg.name}: ${name} — export cross-check skipped (${cjsPath} not loadable here: ${err.code ?? err})`);
+    return;
+  }
+  const missing = real.filter((exported) => !valueExports.includes(exported));
+  if (missing.length > 0) {
+    throw new Error(
+      `${pkg.name}: ESM wrapper for "${name}" is missing ${missing.length} export(s) the CJS bundle has: ` +
+        `${missing.join(", ")}. Teach collectValueExports the export form used in src/${name}.`
+    );
+  }
+}
+
+/** One wrapper per entry — a secondary entry point is unreachable from ESM without one. */
 function generateEsmWrapper(pkg, recipe) {
   const s = performance.now();
-  const src = readFileSync(resolve(pkg.srcDir, recipe.entries.index), "utf8");
-  const valueExports = collectValueExports(src);
+  for (const [name, file] of Object.entries(recipe.entries)) {
+    const valueExports = collectValueExports(readFileSync(resolve(pkg.srcDir, file), "utf8"));
+    if (valueExports.length === 0) {
+      throw new Error(`${pkg.name}: no value exports found in ${file} — ESM wrapper generation failed`);
+    }
 
-  if (valueExports.length === 0) {
-    throw new Error(`${pkg.name}: no value exports found in index.ts — ESM wrapper generation failed`);
+    const cjs = `./${name}.cjs`;
+    const preamble =
+      recipe.esmWrapper === "createRequire"
+        ? ['import { createRequire } from "node:module";', "", `const _cjs = createRequire(import.meta.url)("${cjs}");`]
+        : [`import _cjs from "${cjs}";`];
+
+    const lines = [
+      "// Auto-generated ESM wrapper — re-exports from the CJS bundle to avoid dual instances.",
+      "// Do not edit manually; regenerated by scripts/build-ts.js.",
+      ...preamble,
+      "",
+      "export const {",
+      ...valueExports.map((exported) => `  ${exported},`),
+      "} = _cjs;",
+      "",
+    ];
+
+    writeFileSync(resolve(pkg.distDir, `${name}.mjs`), lines.join("\n"));
+    verifyEsmWrapper(pkg, name, valueExports);
+    logInfo(`${pkg.name}: ${name} — ${valueExports.length} ESM exports`);
   }
-
-  const preamble =
-    recipe.esmWrapper === "createRequire"
-      ? [
-          'import { createRequire } from "node:module";',
-          "",
-          'const _cjs = createRequire(import.meta.url)("./index.cjs");',
-        ]
-      : ['import _cjs from "./index.cjs";'];
-
-  const lines = [
-    "// Auto-generated ESM wrapper — re-exports from the CJS bundle to avoid dual instances.",
-    "// Do not edit manually; regenerated by scripts/build-ts.js.",
-    ...preamble,
-    "",
-    "export const {",
-    ...valueExports.map((name) => `  ${name},`),
-    "} = _cjs;",
-    "",
-  ];
-
-  writeFileSync(resolve(pkg.distDir, "index.mjs"), lines.join("\n"));
-  logInfo(`${pkg.name}: ${valueExports.length} ESM exports`);
-  logOk(`${pkg.name}: ESM wrapper (${elapsed(s)})`);
+  logOk(`${pkg.name}: ESM wrappers (${elapsed(s)})`);
 }
 
 async function generateTypeDeclarations(pkg, recipe) {

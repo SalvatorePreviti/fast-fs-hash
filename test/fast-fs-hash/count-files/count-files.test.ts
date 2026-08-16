@@ -107,6 +107,15 @@ describe("countFiles", () => {
     expect(await count(TMP_DIR, { recursive: true, extensions: "ts", onlyFiles: true, skipHidden: true })).toBe(4);
   });
 
+  it("does not descend an excluded directory", async () => {
+    // Everything under sub/ goes with it, not just sub's own entry: 13 − sub − f − g − deep − h.
+    expect(await count(TMP_DIR, { recursive: true, exclude: "sub" })).toBe(8);
+    // The headline case, and the one where skipping the walk is also the cheaper answer.
+    expect(await count(TMP_DIR, { recursive: true, onlyFiles: true, exclude: [".git", "sub"] })).toBe(6);
+    // Excluding a name that only files carry leaves the tree walked in full.
+    expect(await count(TMP_DIR, { recursive: true, exclude: "*.ts" })).toBe(7); // 13 − a b .hidden f h config
+  });
+
   it("stops early at max and never exceeds it", async () => {
     expect(await count(TMP_DIR, { max: 2 })).toBe(2);
     expect(await count(TMP_DIR, { max: 3 })).toBe(3);

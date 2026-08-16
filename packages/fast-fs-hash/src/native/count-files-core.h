@@ -55,7 +55,7 @@ namespace fast_fs_hash {
   struct CountFilesOptions {
     const std::vector<std::string> * globs;  // basename globs; empty = no glob filter
     const std::vector<std::string> * exts;  // leading-dot extensions (".ts"); empty = no ext filter
-    const std::vector<std::string> * excludeGlobs;  // basename globs rejected outright; empty = none
+    const std::vector<std::string> * excludeGlobs;  // basename globs rejected, and not descended into; empty = none
     uint64_t max;  // 0 = unlimited; else stop once reached
     bool recursive;  // descend into subdirectories
     bool onlyFiles;  // count only regular files (exclude dirs / symlinks / …)
@@ -91,6 +91,18 @@ namespace fast_fs_hash {
   }
 #endif
 
+  /** Does `name` match an `exclude` glob? Its own function because an excluded directory is not
+   *  descended into either: carving a subtree out is what the option is for, and skipping the
+   *  walk is also the cheaper answer. Callers hoist `!excludeGlobs->empty()` out of their loop. */
+  inline bool count_name_excluded_(const char * name, const CountFilesOptions & o) noexcept {
+    for (const auto & g : *o.excludeGlobs) {
+      if (::wildmatch(g.c_str(), name, COUNT_GLOB_FLAGS) == WM_MATCH) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Does `name` (length `len`) pass the extension + glob filters? `exclude` wins over `globs`,
    *  so a name can be selected broadly and carved out precisely. */
   inline bool count_name_matches_(const char * name, size_t len, const CountFilesOptions & o) noexcept {
@@ -108,10 +120,8 @@ namespace fast_fs_hash {
         return false;
       }
     }
-    for (const auto & g : *o.excludeGlobs) {
-      if (::wildmatch(g.c_str(), name, COUNT_GLOB_FLAGS) == WM_MATCH) {
-        return false;
-      }
+    if (count_name_excluded_(name, o)) {
+      return false;
     }
     const auto & globs = *o.globs;
     if (!globs.empty()) {
@@ -187,6 +197,7 @@ namespace fast_fs_hash {
 #  endif
 
     const bool hasFilter = count_has_filter_(o);
+    const bool hasExclude = !o.excludeGlobs->empty();
     std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
 
     while (!stack.empty()) {
@@ -230,7 +241,7 @@ namespace fast_fs_hash {
           kind = S_ISDIR(st.st_mode) ? 1 : (S_ISREG(st.st_mode) ? 2 : 3);
         }
 
-        if (kind == 1 && o.recursive) {
+        if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
           stack.push_back(full.empty() ? dir + "/" + name : std::move(full));  // descend real dirs only
         }
         if (o.onlyFiles && kind != 2) {
@@ -255,6 +266,7 @@ namespace fast_fs_hash {
     const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
   ) noexcept {
     const bool hasFilter = count_has_filter_(o);
+    const bool hasExclude = !o.excludeGlobs->empty();
     std::vector<std::string> stack(roots.rbegin(), roots.rend());
 
     while (!stack.empty()) {
@@ -276,7 +288,7 @@ namespace fast_fs_hash {
           if (o.skipHidden && name[0] == '.') {
             return;
           }
-          if (kind == 1 && o.recursive) {
+          if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
             subdirs.emplace_back(dir + "/" + std::string(name, nlen));
           }
           if (o.onlyFiles && kind != 2) {
@@ -347,7 +359,7 @@ namespace fast_fs_hash {
           kind = S_ISDIR(st.st_mode) ? 1 : (S_ISREG(st.st_mode) ? 2 : 3);
         }
 
-        if (kind == 1 && o.recursive) {
+        if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
           stack.push_back(full.empty() ? dir + "/" + name : full);  // descend real dirs only
         }
         if (o.onlyFiles && kind != 2) {
@@ -422,6 +434,7 @@ namespace fast_fs_hash {
     const std::vector<std::string> & roots, const CountFilesOptions & o, CountFilesResult & res
   ) noexcept {
     const bool hasFilter = count_has_filter_(o);
+    const bool hasExclude = !o.excludeGlobs->empty();
     std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
 
     while (!stack.empty()) {
@@ -475,7 +488,8 @@ namespace fast_fs_hash {
         }
         const std::string name = count_narrow_(wname, wlen);
 
-        if (descend) {
+        // `hasExclude` implies `hasFilter`, so `name` is always converted by the time we get here.
+        if (descend && !(hasExclude && count_name_excluded_(name.c_str(), o))) {
           stack.push_back(dir + "/" + name);  // descend real dirs only, never reparse points
         }
         if (o.onlyFiles && !isFile) {
@@ -500,6 +514,7 @@ namespace fast_fs_hash {
     const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
   ) noexcept {
     const bool hasFilter = count_has_filter_(o);
+    const bool hasExclude = !o.excludeGlobs->empty();
     std::vector<std::string> stack(roots.rbegin(), roots.rend());
 
     while (!stack.empty()) {
@@ -538,7 +553,7 @@ namespace fast_fs_hash {
         }
         const std::string name = count_narrow_(wname, wlen);
 
-        if (isDir && !isReparse && o.recursive) {
+        if (isDir && !isReparse && o.recursive && !(hasExclude && count_name_excluded_(name.c_str(), o))) {
           stack.push_back(dir + "/" + name);
         }
         if (o.onlyFiles && !isFile) {

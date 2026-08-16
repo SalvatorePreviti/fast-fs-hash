@@ -58,6 +58,10 @@ export interface CountFilesOptions {
    * Glob pattern(s) whose matches are never candidates, whatever `match`/`extensions` say.
    * Selecting broadly and carving out precisely is the only way to express "everything except",
    * which no include-glob can.
+   *
+   * Under `recursive`, an excluded **directory** is not descended into either — `"node_modules"`
+   * skips the subtree rather than merely leaving its own entry uncounted, exactly as `skipHidden`
+   * treats dot-directories. That is also the cheaper answer.
    */
   exclude?: string | readonly string[];
   /** Stop counting once this many entries match. `0`/omitted = no limit. */
@@ -186,7 +190,11 @@ export interface PruneFilesOptions {
    * bytes free (measured on the first directory's volume). `0`/omitted = disabled.
    */
   minFreeBytes?: number | bigint;
-  /** Cap the number of files deleted in this call (bounds latency on a big backlog). `0`/omitted = unlimited. */
+  /**
+   * Cap the number of files deleted in this call (bounds latency on a big backlog), or of
+   * directories under `unit: "dir"` — where one of them is a whole tree, so the cap bounds
+   * far more work. `0`/omitted = unlimited.
+   */
   maxDeletes?: number;
   /**
    * Skip pruning entirely unless the directory holds at least this many entries —

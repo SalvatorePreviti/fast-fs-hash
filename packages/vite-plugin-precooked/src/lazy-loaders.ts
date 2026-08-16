@@ -31,6 +31,29 @@ export function loadRolldownVersion(): Promise<string> {
 }
 
 /**
+ * This plugin's own version, for the fingerprint. Its code decides the artifact's bytes — the
+ * merged surface, the slot scheme, the intrinsics runtime — so an upgrade has to invalidate every
+ * cached bundle. A consumer's lockfile usually moves too, but not for a linked or workspace
+ * install, which is exactly where the plugin gets upgraded most often.
+ *
+ * `../package.json` resolves the same from `src/` and from `dist/`. Editing the plugin WITHOUT
+ * bumping the version still goes unnoticed; that is a development concern, and `cache: false` is
+ * the answer to it.
+ */
+let _ownVersionPromise: Promise<string> | undefined;
+export function loadPrecookedVersion(): Promise<string> {
+  return (_ownVersionPromise ??= (async () => {
+    try {
+      const path = new URL("../package.json", import.meta.url);
+      const version = (JSON.parse(await readFile(path, "utf8")) as { version?: unknown }).version;
+      return typeof version === "string" ? version : "";
+    } catch {
+      return ""; // Unreadable: the lockfile marker is still in the digest.
+    }
+  })());
+}
+
+/**
  * Load `rolldown/experimental`, or `undefined` if the subpath was removed in a
  * future rolldown. Only a resolution miss is swallowed; other errors reject.
  */

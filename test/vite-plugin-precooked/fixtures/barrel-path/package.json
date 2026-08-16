@@ -1,0 +1,9 @@
+{
+  "name": "@precooked-fixtures/barrel-path",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs"
+  }
+}

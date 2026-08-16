@@ -10,23 +10,30 @@ import type {
   PrecookedTarget,
   ResolvedConditions,
 } from "./define-bundles-types.ts";
-import type { SubpathInfo } from "./merge-plugin.ts";
+import type { SubpathMap } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
-import { createPackageJsonReader } from "./package-json.ts";
+import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
 import { writeSetupStubs } from "./precooked-setup.ts";
 
+/**
+ * A registered proxy id, resolved to source only when something loads it. The export shape is held
+ * as `map` + `key` rather than a `SubpathInfo`: on a cache hit the map decodes an entry on demand,
+ * and a workspace that declares hundreds of subpaths but imports a handful must not decode the rest
+ * just to register them.
+ */
 interface LazyProxy {
   quotedFile: string;
-  sub: SubpathInfo;
+  map: SubpathMap;
+  key: string;
   code: string | undefined;
 }
 
 /** Per-bundle inputs for on-demand cherry-pick resolution (Reading B). */
 interface ModuleMap {
   quotedFile: string;
-  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
+  moduleSubpaths: SubpathMap;
 }
 
 /**
@@ -53,6 +60,13 @@ interface TargetState {
   specifiersByBundle: Map<string, Set<string>>;
   moduleMapsByBundle: Map<string, ModuleMap>;
   cherryAddedByBundle: Map<string, Set<string>>;
+  /**
+   * Specifiers this target has already failed to resolve. Without it every repeat import of a
+   * deep path that is not in the chunk re-runs the whole miss — a resolver call and a `realpath`
+   * syscall — and a miss is answered on every single import, since only hits are cached below.
+   * Dropped whenever a build republishes, which is the only thing that can change the answer.
+   */
+  unresolved: Set<string>;
   /** Shares an in-flight build+populate across concurrent resolveId calls. */
   populateInFlight: Map<string, Promise<void>>;
 }
@@ -100,6 +114,37 @@ const detectClientMode = (
 };
 
 /**
+ * Every declared entry FILE → its specifier, for all bundles rather than only cherry-pick ones. A
+ * consumer that imports the barrel by path (`../../packages/pkg/src/main.ts`) as well as by name
+ * would otherwise get the chunk's copy for one and a freshly loaded one for the other — two
+ * module-level states, no error. Cherry-pick already covered this for its own packages; a bundle
+ * without `subpaths` had no `load` reach at all.
+ *
+ * Both the declared path and its realpath are registered, since either spelling can reach `load`.
+ */
+function collectEntryFiles(bundles: PrecookedBundlesHandle["bundles"]): {
+  files: string[];
+  specifierByFile: Map<string, string>;
+} {
+  const files: string[] = [];
+  const specifierByFile = new Map<string, string>();
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    for (const [specifier, entryPath] of Object.entries((bundles[i] as (typeof bundles)[number]).entries)) {
+      const spellings = [entryPath, safeRealpath(entryPath)];
+      for (let s = 0; s < spellings.length; ++s) {
+        const spelling = spellings[s] as string;
+        const key = toComparablePath(spelling);
+        if (!specifierByFile.has(key)) {
+          specifierByFile.set(key, specifier);
+          files.push(spelling);
+        }
+      }
+    }
+  }
+  return { files, specifierByFile };
+}
+
+/**
  * The vite-plugin-precooked vite/vitest plugin. Pre-bundles the declared
  * packages once in the parent process and serves them to vitest workers
  * (and `vite dev` / `vite build`) as already-built ESM artifacts.
@@ -120,6 +165,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // Set in `config`: whether it was vitest that configured this instance.
   let vitestConfigured = false;
 
+  // Both lookups below run per resolve; the handle's array is a linear scan.
+  const bundlesByName = new Map(handle.bundles.map((b) => [b.name, b] as const));
+
   // Proxy code (a tiny module) is target-independent given its inputs, so keep
   // it in one instance-wide map keyed by the (mode-qualified) proxy id.
   const proxyById = new Map<string, LazyProxy>();
@@ -139,6 +187,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       specifiersByBundle: new Map(),
       moduleMapsByBundle: new Map(),
       cherryAddedByBundle: new Map(),
+      unresolved: new Set(),
       populateInFlight: new Map(),
     };
   };
@@ -180,15 +229,50 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   ): Promise<string | undefined> =>
     resolveWithConditions(baseDir, specifier, target, undefined, conditionsForBundle(name));
 
-  const conditionsForBundle = (name: string): ResolvedConditions =>
-    resolveConditions(handle.bundles.find((b) => b.name === name)?.conditions);
+  /**
+   * Normalized once per name, not per resolve: `definePrecookedBundles` already composed handle
+   * and bundle conditions onto each config and `resolveConditions` is idempotent over its own
+   * output, so this only settles the type. Identity matters too — the resolver cache behind
+   * `resolveWithConditions` is keyed on this object.
+   */
+  const conditionsByName = new Map<string, ResolvedConditions>();
+  const conditionsForBundle = (name: string): ResolvedConditions => {
+    let cond = conditionsByName.get(name);
+    if (cond === undefined) {
+      cond = resolveConditions(bundlesByName.get(name)?.conditions);
+      conditionsByName.set(name, cond);
+    }
+    return cond;
+  };
 
   // A directory inside the bundle's package, so a bare deep specifier resolves
   // by self-reference (the package's own `exports`, incl. `./*` patterns).
+  // Memoized: the entries never change, and `Object.values` allocates.
+  const entryDirByName = new Map<string, string>();
   const entryDirForBundle = (name: string): string => {
-    const cfg = handle.bundles.find((b) => b.name === name);
-    const first = cfg && Object.values(cfg.entries)[0];
-    return first ? dirname(first) : handle.projectRoot;
+    let dir = entryDirByName.get(name);
+    if (dir === undefined) {
+      const cfg = bundlesByName.get(name);
+      const first = cfg && Object.values(cfg.entries)[0];
+      dir = first ? dirname(first) : handle.projectRoot;
+      entryDirByName.set(name, dir);
+    }
+    return dir;
+  };
+
+  /**
+   * `safeRealpath` is a syscall, and both callers below run it on every miss — for `load`, that is
+   * every source file under a cherry-pick package that is not one of the chunk's modules. A file's
+   * canonical path does not change under a running build.
+   */
+  const realpaths = new Map<string, string>();
+  const realpathOf = (file: string): string => {
+    let real = realpaths.get(file);
+    if (real === undefined) {
+      real = safeRealpath(file);
+      realpaths.set(file, real);
+    }
+    return real;
   };
 
   // Serve a deep import as a cherry-pick from `name`'s shared chunk if it
@@ -212,20 +296,23 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     if (resolved === undefined) {
       return undefined;
     }
-    let sub = mm.moduleSubpaths.get(toComparablePath(resolved));
-    if (sub === undefined) {
-      const real = safeRealpath(resolved);
-      if (real !== resolved) {
-        sub = mm.moduleSubpaths.get(toComparablePath(real));
+    // `has`, not `get`: membership is all that decides the answer here, and on a cache hit `get`
+    // would decode the module's whole export shape for a proxy that may never be loaded.
+    let key = toComparablePath(resolved);
+    if (!mm.moduleSubpaths.has(key)) {
+      const real = realpathOf(resolved);
+      if (real === resolved) {
+        return undefined;
       }
-    }
-    if (sub === undefined) {
-      return undefined;
+      key = toComparablePath(real);
+      if (!mm.moduleSubpaths.has(key)) {
+        return undefined;
+      }
     }
     const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
     const proxyId = proxyIdPrefix + bare;
     ts.specifierToProxyId.set(bare, proxyId);
-    proxyById.set(proxyId, { quotedFile: mm.quotedFile, sub, code: undefined });
+    proxyById.set(proxyId, { quotedFile: mm.quotedFile, map: mm.moduleSubpaths, key, code: undefined });
     let added = ts.cherryAddedByBundle.get(name);
     if (added === undefined) {
       added = new Set();
@@ -272,11 +359,11 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       continue;
     }
     for (const [specifier, entryPath] of Object.entries(b.entries)) {
-      const pkg = readNearestPackageJson(entryPath);
-      if (!pkg) {
+      // The same derivation the merge plugin slots by — see `entryPackageRoot`.
+      const root = entryPackageRoot(entryPath, readNearestPackageJson);
+      if (root === undefined) {
         continue;
       }
-      const root = toComparablePath(pkg.dir);
       const existing = cherryRoots.find((r) => r.root === root);
       if (existing) {
         existing.specifiers.push(specifier);
@@ -285,15 +372,32 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       }
     }
   }
+  /**
+   * Every declared entry FILE → its specifier, for all bundles rather than only cherry-pick ones.
+   * A consumer that imports the barrel by path (`../../packages/pkg/src/main.ts`) as well as by
+   * name would otherwise get the chunk's copy for one and a freshly loaded one for the other —
+   * two module-level states, no error. Cherry-pick already covered this for its own packages; a
+   * plain bundle had no `load` reach at all.
+   *
+   * Registered under the declared path AND its realpath, since either spelling can reach `load`.
+   */
+  const { files: declaredEntryFiles, specifierByFile: specifierByEntryFile } = collectEntryFiles(handle.bundles);
+
+  const loadAlternatives = [escapedVirtualPrefix];
   const cherryRootsAlt = cherryRoots
     .map((r) => r.root)
     .sort((a, b) => b.length - a.length)
     .map(escapeRegex)
     .join("|");
-  const loadFilter =
-    cherryRootsAlt.length > 0
-      ? new RegExp(`^(?:${escapedVirtualPrefix}|(?:${cherryRootsAlt})[/\\\\])`)
-      : new RegExp(`^${escapedVirtualPrefix}`);
+  if (cherryRootsAlt.length > 0) {
+    loadAlternatives.push(`(?:${cherryRootsAlt})[/\\\\]`);
+  }
+  if (declaredEntryFiles.length > 0) {
+    // Anchored at both ends (bar a `?query`/`#hash`) so a longer path that merely starts with an
+    // entry file's name cannot enter `load`.
+    loadAlternatives.push(`(?:${declaredEntryFiles.map(escapeRegex).join("|")})(?:[?#]|$)`);
+  }
+  const loadFilter = new RegExp(`^(?:${loadAlternatives.join("|")})`);
 
   /** The cherry-pick package `file` sits inside, if any. */
   const cherryRootForFile = (file: string): (typeof cherryRoots)[number] | undefined => {
@@ -332,7 +436,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     }
     let sub = mm.moduleSubpaths.get(toComparablePath(file));
     if (sub === undefined) {
-      const real = safeRealpath(file);
+      const real = realpathOf(file);
       if (real !== file) {
         sub = mm.moduleSubpaths.get(toComparablePath(real));
       }
@@ -341,34 +445,53 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
-   * Where a `?query` / `#hash` suffix begins, or `id.length` when there is none — so map lookups hit
-   * the bare specifier and a suffixed id (`pkg/sub?raw`, `virtual:…?v=`) does not miss. An index
-   * rather than a pair: this runs on every resolve and load, and the common case now allocates nothing.
-   *
-   * Scanning from index 1, because a leading `#` is node's imports-field prefix — `#setup` is a whole
-   * specifier, not an empty one with a hash, and that is the shape a precooked setup entry takes.
+   * Proxy source for a declared entry file imported by PATH — the same module the bare specifier
+   * serves, so both spellings land on one copy. Reuses the specifier's own registered proxy, which
+   * carries the identical scope test: no proxy means no `resolveId` has served this bundle in this
+   * run, and the file must go on loading as source.
    */
-  const suffixIndex = (id: string): number => {
-    const len = id.length;
-    for (let i = 1; i < len; ++i) {
-      const c = id.charCodeAt(i);
-      if (c === 63 /* ? */) {
-        return i;
-      }
-      // Tested only on a `#`, which is rare: in one of our own proxy ids the id ENDS in the
-      // specifier, whose `#` would otherwise cut the lookup key short and lose the module.
-      if (c === 35 && (id.charCodeAt(0) !== VIRTUAL_PREFIX_CODE || !id.startsWith(VIRTUAL_PREFIX))) {
-        return i;
-      }
+  const loadDeclaredEntryByPath = (file: string, consumer: "client" | "server" | undefined): string | null => {
+    const specifier = specifierByEntryFile.get(toComparablePath(file));
+    if (specifier === undefined) {
+      return null;
     }
-    return len;
+    const ts = getTargetState(modeFor(consumer));
+    const proxyId = ts.specifierToProxyId.get(specifier);
+    const entry = proxyId === undefined ? undefined : proxyById.get(proxyId);
+    return entry === undefined ? null : proxyCodeOf(entry);
+  };
+
+  /** Is `id` one of our own proxy ids? One char rejects every real specifier and path. */
+  const isVirtualId = (id: string): boolean =>
+    id.charCodeAt(0) === VIRTUAL_PREFIX_CODE && id.startsWith(VIRTUAL_PREFIX);
+
+  /**
+   * Where a `?query` / `#hash` suffix begins, or `-1` when there is none — so map lookups hit the
+   * bare specifier and a suffixed id (`pkg/sub?raw`, `virtual:…?v=`) does not miss. An index rather
+   * than a pair: this runs on every resolve and load, and the common case now allocates nothing.
+   *
+   * `indexOf` rather than a `charCodeAt` loop: it is vectorized, so it costs about the same on a
+   * 90-char proxy id as on a bare package name where the loop cost 6× more (83ns → 14ns measured).
+   *
+   * Searching from index 1, because a leading `#` is node's imports-field prefix — `#setup` is a
+   * whole specifier, not an empty one with a hash, and that is the shape a precooked setup entry
+   * takes. `#` is not a suffix at all in one of our proxy ids: those END in the specifier, whose
+   * own `#` would otherwise cut the lookup key short and lose the module.
+   */
+  const suffixIndex = (id: string, virtual: boolean): number => {
+    const q = id.indexOf("?", 1);
+    if (virtual) {
+      return q;
+    }
+    const h = id.indexOf("#", 1);
+    return h < 0 ? q : q < 0 || h < q ? h : q;
   };
 
   /** `id`'s specifier without its suffix, allocating only when there is one. */
-  const bareOf = (id: string, at: number): string => (at === id.length ? id : id.slice(0, at));
+  const bareOf = (id: string, at: number): string => (at < 0 ? id : id.slice(0, at));
 
   /** Re-attach whatever suffix `id` carried to a resolved `base`. */
-  const withSuffix = (base: string, id: string, at: number): string => (at === id.length ? base : base + id.slice(at));
+  const withSuffix = (base: string, id: string, at: number): string => (at < 0 ? base : base + id.slice(at));
 
   const unsubscribers: Array<() => void> = [];
 
@@ -380,15 +503,15 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     const nextSpecifiers = new Set<string>();
     const target = ts.mode === "client-build" ? built.file : fsServedUrl(built.file);
     const quotedFile = JSON.stringify(target);
-    built.subpaths.forEach((sub, specifier) => {
+    // Keys only — reading a value would decode it. Defer the proxy ESM source too: store the
+    // inputs and let `load` fill `code` on first hit. Workspaces declaring 100+ subpaths but
+    // importing a handful skip the rest entirely.
+    for (const specifier of built.subpaths.keys()) {
       nextSpecifiers.add(specifier);
       const proxyId = proxyIdPrefix + specifier;
       ts.specifierToProxyId.set(specifier, proxyId);
-      // Defer the proxy ESM source: store the inputs and let `load` fill
-      // `code` on first hit. Workspaces declaring 100+ subpaths but
-      // importing a handful skip the rest entirely.
-      proxyById.set(proxyId, { quotedFile, sub, code: undefined });
-    });
+      proxyById.set(proxyId, { quotedFile, map: built.subpaths, key: specifier, code: undefined });
+    }
 
     const prevSpecifiers = ts.specifiersByBundle.get(name);
     if (prevSpecifiers) {
@@ -419,6 +542,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       prevCherry.clear();
     }
     ts.moduleMapsByBundle.set(name, { quotedFile, moduleSubpaths: built.moduleSubpaths });
+    // A new chunk can contain a module the last one did not, so every earlier "no" is void.
+    ts.unresolved.clear();
   };
 
   /**
@@ -444,10 +569,15 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return task;
   };
 
-  const proxyCodeOf = (entry: LazyProxy): string => {
+  /** `null` only if the entry outlived its map, which registration makes impossible. */
+  const proxyCodeOf = (entry: LazyProxy): string | null => {
     let code = entry.code;
     if (code === undefined) {
-      code = generateProxyCode(entry.quotedFile, entry.sub);
+      const sub = entry.map.get(entry.key);
+      if (sub === undefined) {
+        return null;
+      }
+      code = generateProxyCode(entry.quotedFile, sub);
       entry.code = code;
     }
     return code;
@@ -557,11 +687,11 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     resolveId: {
       filter: { id: resolveIdFilter },
       async handler(this: PrecookedPluginContext, source: string, importer?: string) {
-        const at = suffixIndex(source);
-        const bare = bareOf(source, at);
-        if (bare.startsWith(VIRTUAL_PREFIX)) {
-          return source;
+        if (isVirtualId(source)) {
+          return source; // Already ours — `load` reads the suffix, nothing here has to.
         }
+        const at = suffixIndex(source, false);
+        const bare = bareOf(source, at);
         const ts = getTargetState(modeFor(this?.environment?.config?.consumer));
         // Fast path: already populated (prebuilt at configResolved, or
         // lazily populated by a prior import of this specifier or any
@@ -570,9 +700,13 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         if (cached !== undefined) {
           return withSuffix(cached, source, at);
         }
+        if (ts.unresolved.has(bare)) {
+          return null; // Asked and answered; only a rebuild can change it.
+        }
         // Lazy path: build the owning bundle on demand.
         const name = findBundleNameForSource(bare);
         if (name === undefined) {
+          ts.unresolved.add(bare);
           return null;
         }
         await ensurePopulated(ts, name);
@@ -583,17 +717,24 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         // Not a declared specifier — under `subpaths`, a deep import may still be
         // a reachable module in the chunk. Resolve → realpath → moduleSubpaths.
         const cherry = await resolveCherryPick(ts, name, bare, importer);
-        return cherry === undefined ? null : withSuffix(cherry, source, at);
+        if (cherry === undefined) {
+          ts.unresolved.add(bare);
+          return null;
+        }
+        return withSuffix(cherry, source, at);
       },
     },
 
     load: {
       filter: { id: loadFilter },
       handler(this: PrecookedPluginContext, id) {
-        const bare = bareOf(id, suffixIndex(id));
-        if (!bare.startsWith(VIRTUAL_PREFIX)) {
-          // Deep import into a precooked package's own source tree.
-          return loadFromPackageSource(bare, this?.environment?.config?.consumer);
+        const virtual = isVirtualId(id);
+        const bare = bareOf(id, suffixIndex(id, virtual));
+        if (!virtual) {
+          // A path INTO a precooked package: its declared entry, or (under cherry-pick) any
+          // reachable module of it.
+          const consumer = this?.environment?.config?.consumer;
+          return loadDeclaredEntryByPath(bare, consumer) ?? loadFromPackageSource(bare, consumer);
         }
         const entry = proxyById.get(bare);
         if (!entry) {

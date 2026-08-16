@@ -17,6 +17,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./source-map": {
+      "import": {
+        "types": "./dist/source-map.d.ts",
+        "default": "./dist/source-map.mjs"
+      },
+      "require": {
+        "types": "./dist/source-map.d.cts",
+        "default": "./dist/source-map.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -26,7 +36,12 @@
     "dist/index.mjs",
     "dist/index.d.ts",
     "dist/index.cjs",
-    "dist/index.d.cts"
+    "dist/index.d.cts",
+    "dist/source-map.mjs",
+    "dist/source-map.cjs",
+    "dist/source-map.d.ts",
+    "dist/source-map.d.cts",
+    "dist/_shared-SourceMap.cjs"
   ],
   "keywords": [
     "fast-fs-hash",

@@ -13,11 +13,14 @@ import { fileURLToPath } from "node:url";
  * nothing throws. `createRequire` because `prepareStackTrace` is sync and can't
  * `await import()`; the call itself is deferred too, so a worker whose tests all
  * pass never builds a require function.
+ *
+ * The `/source-map` subpath, not the index: it exists precisely so this caller
+ * doesn't parse the whole package (~2ms) on the first throw.
  */
 let _SourceMap;
 
 const reqSourceMap = () => {
-  const result = createRequire(import.meta.url)("fast-fs-hash").SourceMap;
+  const result = createRequire(import.meta.url)("fast-fs-hash/source-map").SourceMap;
   _SourceMap = result;
   return result;
 };

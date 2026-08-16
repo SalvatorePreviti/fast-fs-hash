@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { findNearestProjectFilesSync } from "fast-fs-hash";
+import { toComparablePath } from "./path-utils.ts";
 
 interface NearestPackageJson {
   dir: string;
@@ -13,6 +14,22 @@ interface NearestPackageJson {
 }
 
 export type ReadNearestPackageJson = (startFile: string) => NearestPackageJson | undefined;
+
+/**
+ * The package root a declared entry lives in, as a comparable path — the boundary that decides
+ * what cherry-pick can serve, and therefore which modules get a slot on the merged surface.
+ *
+ * One function for both derivations on purpose. The merge plugin uses it to decide what to emit
+ * and the plugin uses it to build its `load` filter; if those two ever disagreed, a module the
+ * filter accepts would have no slot, and the deep import would silently load a second copy from
+ * disk — the one failure cherry-pick exists to prevent.
+ *
+ * `undefined` for an entry that sits in no package: nothing can be cherry-picked out of it.
+ */
+export function entryPackageRoot(entryPath: string, read: ReadNearestPackageJson): string | undefined {
+  const pkg = read(entryPath);
+  return pkg === undefined ? undefined : toComparablePath(pkg.dir);
+}
 
 /**
  * Nearest-`package.json` reader, memoized per call — not module-global:

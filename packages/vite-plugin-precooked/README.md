@@ -78,6 +78,21 @@ optional peer deps — bring whichever versions you already use.
 
 **Supported:** Vite ≥ 5.4.19 · Vitest ≥ 2.1.9 · Node ≥ 22 · Rolldown ≥ 1.2.4.
 
+### `vite-plugin-precooked/fast-fs-hash`
+
+The plugin's own [fast-fs-hash](https://www.npmjs.com/package/fast-fs-hash) dependency, re-exported
+so you can use it without declaring it:
+
+```ts
+import { FileHashCache, pruneFiles } from "vite-plugin-precooked/fast-fs-hash";
+```
+
+Reaching it any other way means relying on npm hoisting, which pnpm's strict layout and Yarn PnP
+deliberately break. This is a pass-through, not a bundled copy, so it is the same instance the
+plugin itself uses — which matters because fast-fs-hash is a native addon holding process-global
+state, and a second copy would split it silently. Install `fast-fs-hash` directly instead if you
+want to pin its version yourself.
+
 ---
 
 ## Quick start
@@ -485,20 +500,72 @@ export interface BuiltBundle {
    * Per-specifier export info keyed by bare specifier as declared
    * (`@scope/pkg`, `@scope/pkg/sub`).
    */
-  subpaths: ReadonlyMap<string, SubpathInfo>;
+  subpaths: SubpathMap;
   /**
    * Export info for every reachable module the bundle exposes, keyed by the
    * module's absolute realpath. Populated only under `subpaths` (the build's
    * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
    */
-  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
+  moduleSubpaths: SubpathMap;
   /**
-   * Every source file rolldown consumed, plus any handle-folded
-   * project markers / `extraInputFiles`. Used by the watch hook.
+   * Every source file rolldown consumed, plus any handle-folded project markers /
+   * `extraInputFiles`. Used by the watch hook; materialized on first read.
    */
   inputFiles: ReadonlySet<string>;
   /** `true` for a cache-hit reconstruction; `false` for a fresh rolldown build. */
   fromCache: boolean;
+}
+```
+
+```ts
+/**
+ * A specifier/module → export-shape lookup. Deliberately narrower than `ReadonlyMap`: a cache-hit
+ * map decodes an entry on `get`, so iterating the VALUES would decode every module in the bundle —
+ * the exact cost the packed form exists to avoid. Membership and keys stay free. A plain `Map`
+ * satisfies it, which is what a fresh build hands back.
+ */
+export interface SubpathMap {
+  /** How many specifiers (or modules) the bundle exposes. */
+  readonly size: number;
+  /** Is `key` served by this bundle? Never decodes. */
+  has(key: string): boolean;
+  /** The export shape of `key`, decoding it on first ask. */
+  get(key: string): SubpathInfo | undefined;
+  /** Every key, in the order the build produced them. Never decodes. */
+  keys(): IterableIterator<string>;
+}
+```
+
+```ts
+/** The export shape of one specifier, as the proxy generator needs to re-export it. */
+export interface SubpathInfo {
+  /** Named exports, excluding `default` and `*`. */
+  exports: readonly SubpathExport[];
+  /** Index in the bundle's `uniqueEntryPaths` order. */
+  entryIndex: number;
+  /** Whether the entry exports a `default` (source-declared, or CJS/JSON interop). */
+  hasDefault: boolean;
+  /** True if the entry contains `export *` declarations. */
+  wildcards: boolean;
+  /**
+   * Expose the entry's default as the chunk's NATIVE `default` (not a
+   * `__precooked_D<i>` slot). Only for a bundle's single declared wildcard
+   * entry — `export *` skips `default`, so the proxy's wildcard no longer
+   * re-grabs the slot into `import * as ns`. See generateProxyCode.
+   */
+  nativeDefault: boolean;
+}
+```
+
+```ts
+/** One export of one entry, and the identifier-safe name it takes on the merged surface. */
+export interface SubpathExport {
+  /** The export's user-facing name. */
+  name: string;
+  /** Identifier-safe slot name on the merged module's surface. */
+  slot: string;
+  /** `name` for identifiers, `JSON.stringify(name)` otherwise. */
+  emitName: string;
 }
 ```
 
@@ -546,7 +613,11 @@ export interface PrecookedBundlesHandle {
   /** Eagerly build every declared bundle in parallel. */
   warmup(): Promise<readonly BuiltBundle[]>;
 
-  /** Tear down watchers, clear cached state. Synchronous and idempotent. */
+  /**
+   * Tear down watchers, clear cached state. Synchronous and idempotent. It starts no further cache
+   * sweeps, but one already queued runs to completion — a native sweep cannot be cancelled — so
+   * deleting `cacheDir` immediately after can race it. Pass `prune: false` if you own its lifetime.
+   */
   dispose(): void;
 
   /** Disposable protocol — delegates to {@link dispose}. */

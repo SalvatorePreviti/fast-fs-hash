@@ -8,12 +8,22 @@
  *  3. CommonJS `require("vite-plugin-precooked")` exposes
  *     `precooked` and `definePrecookedBundles` as functions.
  *  4. ESM `import` of the same names works.
- *  5. `definePrecookedBundles([...]).resolve(name)` produces a real
+ *  5. The `vite-plugin-precooked/fast-fs-hash` subpath re-export resolves,
+ *     in both module systems, to the same instance the plugin uses.
+ *  6. `definePrecookedBundles([...]).resolve(name)` produces a real
  *     bundle on disk that imports cleanly under Node.
  *
+ * Everything is packed from THIS tree — the plugin, fast-fs-hash, and the
+ * current platform's binary package — and installed together. Resolving the
+ * `fast-fs-hash` dependency from the registry instead would test whatever
+ * happens to be published rather than the code in front of you, and would
+ * make the whole script unrunnable until a release lands. Whether the
+ * declared range is installable from the registry is a separate question,
+ * answered by `check-cross-deps`.
+ *
  * Usage:
- *   node scripts/smoke-test.js               build first, then smoke
- *   node scripts/smoke-test.js --no-build    skip the build (assumes dist/ is current)
+ *   node scripts/precooked/smoke-test.js               build first, then smoke
+ *   node scripts/precooked/smoke-test.js --no-build    skip the build (assumes dist/ is current)
  *
  * Designed to catch regressions in `files`, `exports`, type stripping,
  * peer dep wiring, and the CJS/ESM dual-publish surface that the test
@@ -21,13 +31,14 @@
  */
 
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { ROOT_DIR as rootDir } from "../lib/utils.js";
+import { NPM_DIR, ROOT_DIR as rootDir } from "../lib/utils.js";
 
 const pkgDir = resolve(rootDir, "packages/vite-plugin-precooked");
+const ffhDir = resolve(rootDir, "packages/fast-fs-hash");
 const skipBuild = process.argv.includes("--no-build");
 
 const t0 = performance.now();
@@ -61,23 +72,60 @@ if (!existsSync(join(pkgDir, "dist/index.cjs"))) {
 const smokeDir = mkdtempSync(join(tmpdir(), "precooked-smoke-"));
 console.log(`  smoke dir: ${smokeDir}`);
 
-try {
-  // 1. Pack — npm pack writes the tarball into the cwd / --pack-destination.
-  const tarballName = step("npm pack", () =>
-    run(`npm pack --silent --pack-destination ${JSON.stringify(smokeDir)}`, { cwd: pkgDir })
+/** `npm pack` `dir` into the smoke dir; returns the tarball path. */
+function pack(dir, label) {
+  const name = step(`npm pack ${label}`, () =>
+    run(`npm pack --silent --pack-destination ${JSON.stringify(smokeDir)}`, { cwd: dir })
   );
-  const tarball = join(smokeDir, tarballName.trim());
+  const tarball = join(smokeDir, name.trim());
   if (!existsSync(tarball)) {
     fail(`tarball not found at ${tarball}`);
   }
+  return tarball;
+}
 
-  // 2. Init a consumer + install the tarball + rolldown peer.
+/**
+ * Stage the platform binary package for THIS host, with the freshly built `.node` in it.
+ * `npm/<platform>/` only carries metadata in a working tree — CI fills in the binary from the
+ * build artifacts — so the file is copied out of the local build here.
+ */
+function packPlatformBinary() {
+  const { platform, arch } = process;
+  const suffix = platform === "win32" ? "-msvc" : platform === "linux" ? "-gnu" : "";
+  const dirName = `fast-fs-hash-node-${platform}-${arch}${suffix}`;
+  const src = resolve(NPM_DIR, dirName);
+  if (!existsSync(src)) {
+    fail(`no platform package for ${platform}-${arch} at ${src}`);
+  }
+  const binary = resolve(ffhDir, "build/Release/fast_fs_hash.node");
+  if (!existsSync(binary)) {
+    fail(`native binary missing at ${binary} — run \`npm run build:native\``);
+  }
+  const staged = join(smokeDir, "platform-pkg");
+  mkdirSync(staged, { recursive: true });
+  for (const file of readdirSync(src)) {
+    copyFileSync(join(src, file), join(staged, file));
+  }
+  copyFileSync(binary, join(staged, "fast_fs_hash.node"));
+  return pack(staged, "platform binary");
+}
+
+try {
+  // 1. Pack everything this install needs, all from the current tree.
+  const platformTarball = packPlatformBinary();
+  const ffhTarball = pack(ffhDir, "fast-fs-hash");
+  const tarball = pack(pkgDir, "vite-plugin-precooked");
+
+  // 2. Init a consumer + install the tarballs + rolldown peer. The platform package goes in
+  //    explicitly: it is an OPTIONAL dep of fast-fs-hash, so npm would silently skip the
+  //    unpublished version and leave the native binding unloadable at runtime.
   writeFileSync(
     join(smokeDir, "package.json"),
     JSON.stringify({ name: "smoke-consumer", private: true, type: "module" }, null, 2)
   );
-  step("npm install (tarball + rolldown peer)", () => {
-    run(`npm install --no-audit --no-fund --silent ${JSON.stringify(tarball)} rolldown@^1.0.0`, { cwd: smokeDir });
+  step("npm install (tarballs + rolldown peer)", () => {
+    const tarballs = [platformTarball, ffhTarball, tarball].map((t) => JSON.stringify(t)).join(" ");
+    run(`npm install --no-audit --no-fund --silent ${tarballs} rolldown@^1.0.0`, { cwd: smokeDir });
   });
 
   // 3. CJS require shape — written to a file to avoid `node -e` quoting hell.
@@ -108,7 +156,32 @@ try {
     run(`node ${JSON.stringify(probe)}`, { cwd: smokeDir });
   });
 
-  // 5. End-to-end resolve(): write a tiny pkg, define a bundle, resolve,
+  // 5. The fast-fs-hash subpath re-export, in both module systems. It must be the SAME instance
+  //    the plugin itself uses: fast-fs-hash is a native addon with process-global state.
+  step("fast-fs-hash subpath re-export", () => {
+    const probe = join(smokeDir, "probe-subpath.mjs");
+    writeFileSync(
+      probe,
+      [
+        `import { createRequire } from "node:module";`,
+        `import * as sub from "vite-plugin-precooked/fast-fs-hash";`,
+        `import * as direct from "fast-fs-hash";`,
+        `if (typeof sub.FileHashCache !== "function") { console.error("subpath: FileHashCache missing"); process.exit(5); }`,
+        `if (sub.FileHashCache !== direct.FileHashCache) { console.error("subpath: not the same instance"); process.exit(6); }`,
+        `const req = createRequire(import.meta.url);`,
+        `const cjs = req("vite-plugin-precooked/fast-fs-hash");`,
+        `if (cjs.FileHashCache !== direct.FileHashCache) { console.error("subpath: cjs half is a second instance"); process.exit(7); }`,
+        // fast-fs-hash's two entry points share a chunk precisely so this holds. If the shared
+        // chunk were ever duplicated instead, these would be two distinct classes and every
+        // `instanceof` across the boundary would quietly start failing.
+        `const sm = req("fast-fs-hash/source-map");`,
+        `if (sm.SourceMap !== direct.SourceMap) { console.error("source-map subpath is a second SourceMap class"); process.exit(8); }`,
+      ].join("\n") + "\n"
+    );
+    run(`node ${JSON.stringify(probe)}`, { cwd: smokeDir });
+  });
+
+  // 6. End-to-end resolve(): write a tiny pkg, define a bundle, resolve,
   //    import the resulting `.mjs` file directly under Node.
   step("end-to-end definePrecookedBundles.resolve()", () => {
     const fixtureDir = join(smokeDir, "pkg");

@@ -30,7 +30,8 @@ export async function precookedNodeEntry(
   specifier: string,
   target?: PrecookedTarget
 ): Promise<string> {
-  const bundle = handle.bundles.find((b) => specifier in b.entries);
+  // `hasOwn`, not `in`: `entries` is user config, so `in` would answer for `toString` too.
+  const bundle = handle.bundles.find((b) => Object.hasOwn(b.entries, specifier));
   if (!bundle) {
     throw new Error(`precookedNodeEntry: no bundle declares ${JSON.stringify(specifier)}`);
   }

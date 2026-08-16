@@ -18,6 +18,17 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./fast-fs-hash": {
+      "source": "./src/fast-fs-hash.mjs",
+      "import": {
+        "types": "./dist/fast-fs-hash.d.ts",
+        "default": "./dist/fast-fs-hash.mjs"
+      },
+      "require": {
+        "types": "./dist/fast-fs-hash.d.cts",
+        "default": "./dist/fast-fs-hash.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -25,11 +36,14 @@
     "README.md",
     "CHANGELOG.md",
     "dist/index.cjs",
-    "dist/index.cjs.map",
     "dist/index.mjs",
     "dist/index.d.ts",
     "dist/index.d.cts",
     "dist/optional-peer-deps.d.ts",
+    "dist/fast-fs-hash.mjs",
+    "dist/fast-fs-hash.cjs",
+    "dist/fast-fs-hash.d.ts",
+    "dist/fast-fs-hash.d.cts",
     "dist/setup-source-maps.mjs"
   ],
   "engines": {

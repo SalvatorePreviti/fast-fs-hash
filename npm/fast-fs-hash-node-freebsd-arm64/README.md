@@ -936,6 +936,16 @@ A Source Map v3 reader that decodes in C++ into a flat segment table which never
 heap. It exists for one moment: the first stack trace in a worker, where `JSON.parse` on a
 multi-MB `.map` plus a VLQ decoder allocating an array per segment is at its most expensive.
 
+It is also published on its own subpath, for the caller that has to stay cheap — a synchronous
+`require` inside `Error.prepareStackTrace`, where a process that never throws should pay nothing:
+
+```ts
+import { SourceMap } from "fast-fs-hash/source-map"; // ~19 KB instead of the ~70 KB index
+```
+
+Both spellings give the *same* class (the two entry points share one chunk), so `instanceof` holds
+across them and the native addon is loaded once.
+
 On a real 4.6 MB rolldown map (1131 sources, 222 generated lines × ~3900 segments each):
 
 | Reading the map                | Cold open + 10 lookups | Retained             |
@@ -1323,10 +1333,20 @@ const direct = countFilesSync("src");
 | ------------ | -------------------- | ------- | ---------------------------------------------------------------------- |
 | `match`      | `string \| string[]` | —       | Glob(s) matched against each entry's file name.                        |
 | `extensions` | `string \| string[]` | —       | Extension(s), dot optional (`"ts"`/`".ts"`). Case-sensitive.           |
+| `exclude`    | `string \| string[]` | —       | Glob(s) never counted, and never descended into. Opts out of O(1).     |
 | `max`        | `number`             | `0`     | Stop once this many match. `0` = no limit.                             |
 | `recursive`  | `boolean`            | `false` | Descend into subdirectories.                                           |
 | `onlyFiles`  | `boolean`            | `false` | Count only regular files (exclude dirs / symlinks). Opts out of O(1).  |
 | `skipHidden` | `boolean`            | `false` | Exclude dot-prefixed names (don't descend dot-dirs). Opts out of O(1). |
+
+`exclude` wins over `match`/`extensions`, which is the only way to say "everything except" — no
+include-glob can. Under `recursive` an excluded **directory** is not walked either, exactly as
+`skipHidden` treats dot-directories, so it prunes the scan rather than just the tally:
+
+```ts
+// Every source file in the tree, without paying for node_modules.
+await countFiles("src", { recursive: true, extensions: "ts", exclude: "node_modules" });
+```
 
 ---
 
@@ -1337,8 +1357,8 @@ pass. That's the count-plus-total-bytes you'd otherwise build from a `readdir` +
 `stat` a separate syscall / async round-trip). `bytes` is a `bigint`, so multi-terabyte trees never lose
 precision. On Windows the size comes free from the directory read; on POSIX only regular files are `lstat`'d.
 
-Takes the exact same options as [`countFiles`](#count-files) (`match`, `extensions`, `max`, `recursive`,
-`onlyFiles`, `skipHidden`) and accepts an array of directories to sum across them. Every entry is tallied
+Takes the exact same options as [`countFiles`](#count-files) (`match`, `extensions`, `exclude`, `max`,
+`recursive`, `onlyFiles`, `skipHidden`) and accepts an array of directories to sum across them. Every entry is tallied
 by default; `bytes` always sums regular-file sizes only. Tolerant — a missing or unreadable directory
 yields all-zeros.
 
@@ -1477,14 +1497,16 @@ const plan = await pruneFilesSync("dist", { maxCount: 10, dryRun: true });
 | `id`            | `string`             | —        | Names this policy's gates so several can share a directory.              |
 | `match`         | `string \| string[]` | —        | Glob(s) selecting which file names are candidates.                       |
 | `extensions`    | `string \| string[]` | —        | Extension(s) selecting candidates, dot optional. Case-sensitive.         |
+| `exclude`       | `string \| string[]` | —        | Glob(s) that disqualify a candidate, whatever `match` says.              |
 | `group`         | `string \| string[]` | —        | Suffixes that group sidecar files into one unit pruned together.         |
 | `maxCount`      | `number`             | `0`      | Keep at most N newest units. `0` = no count limit.                       |
 | `maxAgeMs`      | `number`             | `0`      | Delete units older than this many ms. `0` = no age limit.                |
 | `maxTotalBytes` | `number \| bigint`   | `0`      | Keep newest units under this byte budget. `0` = no size limit.           |
 | `minFreeBytes`  | `number \| bigint`   | `0`      | Delete oldest until the volume has this many bytes free. `0` = disabled. |
-| `maxDeletes`    | `number`             | `0`      | Cap files deleted per call (bounds latency). `0` = unlimited.            |
+| `maxDeletes`    | `number`             | `0`      | Cap units deleted per call (bounds latency). `0` = unlimited.            |
 | `minAgeMs`      | `number`             | `0`      | Protection floor: never evict a unit younger than this.                  |
 | `keep`          | `string \| string[]` | —        | File names never evicted; a match pins the whole unit.                   |
+| `keepNewest`    | `boolean`            | `true`   | Never let a budget evict the newest unit, so a policy can't empty a dir. |
 | `minEntries`    | `number`             | auto     | Skip unless the dir holds ≥ this many entries (O(1) on macOS).           |
 | `leaseMs`       | `number`             | `0`      | Sweep at most once per interval, process-wide. `0` = every call sweeps.  |
 | `minIntervalMs` | `number`             | `0`      | As `leaseMs`, but remembered on disk so it survives a restart.           |
@@ -1495,6 +1517,14 @@ Only regular files are ever candidates (unless `unit: "dir"`) — directories, s
 dot-prefixed names are never touched, and subdirectories are never entered. Note `skipHidden` defaults to `true` here but to
 `false` on `countFiles`/`dirStats`: those read, this one deletes. When `maxDeletes` caps a call the
 stalest units go first, so repeated calls drain a backlog oldest-to-newest.
+
+`exclude` and `keep` sound alike and are not. `keep` pins named files a policy would otherwise evict;
+`exclude` decides what the policy is allowed to see at all, so the budgets are computed over the
+remainder — "every artifact except this run's" is an `exclude`, and no include-glob can express it.
+`keepNewest` is the floor that stops a retention policy emptying the directory it exists to bound (a
+byte budget below one artifact's size would otherwise wipe the cache). Turn it off only when the
+candidates are known dead rather than merely surplus — artifacts of a config that no longer exists,
+say; `keep` and `minAgeMs` still apply. To delete everything unconditionally, use `removeFiles`.
 
 `PruneResult` is `{ scanned: number; deleted: number; deletedBytes: bigint; errors: number; kept: number }` —
 `errors` counts files that were slated for deletion but could not be unlinked (in-use / permission), so a
@@ -1574,8 +1604,9 @@ const { deleted } = await removeFiles(cacheDir, {
 });
 ```
 
-Takes the candidate filters of `pruneFiles` — `match`, `extensions`, `group`, `maxDeletes`,
-`dryRun`, `skipHidden` — and no policy fields. `group` only affects reporting here, since every unit
+Takes the candidate filters of `pruneFiles` — `match`, `extensions`, `exclude`, `group`,
+`maxDeletes`, `dryRun`, `skipHidden` — and no policy fields. `exclude` is the only protection left
+here, since there is no retention policy for `keep` to override. `group` only affects reporting here, since every unit
 is deleted either way; it keeps the option shape swappable with `pruneFiles`. Pass at least one
 filter: with none, every non-hidden direct file is deleted, which is rarely what you want. Build
 patterns from untrusted text with [`escapeGlob`](#utility-functions).

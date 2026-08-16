@@ -19,6 +19,65 @@ export function memoizePromise<T>(factory: () => Promise<T>): () => Promise<T> {
 }
 
 /**
+ * Breadth-first walk of a queue that grows as it is walked, with up to `limit` loads in flight.
+ *
+ * Loads run continuously — a worker starts the next id the moment its own settles — but `commit`
+ * is called in **queue order**, never in completion order, and it is `commit` that appends to
+ * `queue`. So however the loads interleave, the traversal is byte-for-byte the one a serial
+ * `for (head = 0; head < queue.length; ++head) await load(queue[head])` would have produced.
+ * That matters wherever the visit order is observable in the output.
+ *
+ * Rejects with the first load failure; nothing is committed after it.
+ */
+export async function orderedWalk<T>(
+  queue: string[],
+  limit: number,
+  load: (id: string) => Promise<T>,
+  commit: (id: string, value: T) => void
+): Promise<void> {
+  const results = new Map<number, T>();
+  let started = 0;
+  let committed = 0;
+  let inFlight = 0;
+  let failed = false;
+  await new Promise<void>((resolve, reject) => {
+    const pump = (): void => {
+      while (!failed && inFlight < limit && started < queue.length) {
+        const i = started++;
+        ++inFlight;
+        load(queue[i] as string).then(
+          (value) => {
+            results.set(i, value);
+            --inFlight;
+            drain();
+          },
+          (err) => {
+            failed = true;
+            reject(err);
+          }
+        );
+      }
+    };
+    const drain = (): void => {
+      if (failed) {
+        return;
+      }
+      while (committed < started && results.has(committed)) {
+        const i = committed++;
+        const value = results.get(i) as T;
+        results.delete(i);
+        commit(queue[i] as string, value); // May append to `queue`.
+      }
+      pump();
+      if (committed === queue.length && inFlight === 0) {
+        resolve();
+      }
+    };
+    drain();
+  });
+}
+
+/**
  * Like {@link memoizePromise}, but each distinct key gets its own slot
  * sharing one Map. Rejection clears only that key's slot.
  */

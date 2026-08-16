@@ -79,7 +79,10 @@ describe("vite-plugin-precooked: dynamic imports collapse into the one merged ch
 
   test("no sibling chunk is emitted for the internal dynamic import (subpaths off and on)", async () => {
     for (const subpaths of [false, true] as const) {
-      rmSync(cacheDir, { recursive: true, force: true });
+      // A directory per run, and `prune: false`: counting the chunks means nothing else may write
+      // here, and a background sweep started by the previous run outlives the handle that started
+      // it — it would still be unlinking inside a directory this loop was about to delete.
+      const runDir = path.join(cacheDir, subpaths ? "subpaths-on" : "subpaths-off");
       await using handle = definePrecookedBundles(
         [
           {
@@ -89,12 +92,12 @@ describe("vite-plugin-precooked: dynamic imports collapse into the one merged ch
             watch: false,
           },
         ],
-        { cacheDir }
+        { cacheDir: runDir, prune: false }
       );
       await handle.resolve("dyn");
       // Exactly one chunk on disk: the merged artifact. A split `./lazy.mjs`
       // would show up as a second chunk file here.
-      expect(chunkFiles(cacheDir)).toHaveLength(1);
+      expect(chunkFiles(runDir)).toHaveLength(1);
     }
   });
 });

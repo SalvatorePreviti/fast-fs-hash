@@ -15,9 +15,8 @@ import type {
   TransitivePackagesOption,
 } from "./define-bundles-types.ts";
 import { computeBundleFingerprint } from "./fingerprint.ts";
-import { isIdentifier } from "./js-identifier.ts";
-import type { SubpathExport, SubpathInfo } from "./merge-plugin.ts";
-import { SLOT_PREFIX } from "./merge-plugin.ts";
+import type { SubpathExport, SubpathInfo, SubpathMap } from "./merge-plugin.ts";
+import { buildSubpathExports } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import { safeRealpath } from "./path-utils.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
@@ -37,8 +36,8 @@ export const PRECOOK_INFIX = "precook";
 /**
  * Packed positional entry: `[key, entryIndex, flags, names[]]` — key is a
  * specifier (subpaths) or a module path (moduleSubpaths). `flags` bit 0 =
- * hasDefault, bit 1 = wildcards. Slots are recomputed deterministically on
- * read, same scheme as `classifyEntryExports`.
+ * hasDefault, bit 1 = wildcards. Slot names are not stored: `buildSubpathExports`
+ * recomputes them from the names, so the build and the cache cannot drift.
  */
 type PackedEntry = [key: string, entryIndex: number, flags: number, names: string[]];
 /** compressedPayloads[0] JSON: `[packedSubpaths, packedModuleSubpaths]`. */
@@ -48,56 +47,77 @@ const FLAG_DEFAULT = 1;
 const FLAG_WILDCARDS = 2;
 const FLAG_NATIVE_DEFAULT = 4;
 
-function packMap(map: ReadonlyMap<string, SubpathInfo>): PackedEntry[] {
+function packMap(map: SubpathMap): PackedEntry[] {
   const out: PackedEntry[] = new Array(map.size);
   let i = 0;
-  map.forEach((info, key) => {
+  for (const key of map.keys()) {
+    const info = map.get(key) as SubpathInfo;
     const exports = info.exports;
     const eLen = exports.length;
     const names = new Array<string>(eLen);
     for (let k = 0; k < eLen; ++k) {
-      names[k] = exports[k].name;
+      names[k] = (exports[k] as SubpathExport).name;
     }
     const flags =
       (info.hasDefault ? FLAG_DEFAULT : 0) |
       (info.wildcards ? FLAG_WILDCARDS : 0) |
       (info.nativeDefault ? FLAG_NATIVE_DEFAULT : 0);
     out[i++] = [key, info.entryIndex, flags, names];
-  });
+  }
   return out;
 }
 
-function unpackMap(packed: PackedEntry[] | undefined): Map<string, SubpathInfo> {
-  const map = new Map<string, SubpathInfo>();
-  if (!packed) {
-    return map;
-  }
-  for (let i = 0, len = packed.length; i < len; ++i) {
-    const [key, entryIndex, flags, names] = packed[i] as PackedEntry;
-    const nLen = names.length;
-    const exports = new Array<SubpathExport>(nLen);
-    const idx36 = entryIndex.toString(36);
-    const slotIdPrefix = SLOT_PREFIX + idx36 + "__";
-    const slotFbPrefix = SLOT_PREFIX + idx36 + "_";
-    let nonIdentCount = 0;
-    for (let k = 0; k < nLen; ++k) {
-      const exportName = names[k] as string;
-      const isIdent = isIdentifier(exportName);
-      exports[k] = {
-        name: exportName,
-        slot: isIdent ? slotIdPrefix + exportName : slotFbPrefix + (nonIdentCount++).toString(36),
-        emitName: isIdent ? exportName : JSON.stringify(exportName),
-      };
+/**
+ * A cache-hit {@link SubpathMap} that decodes an entry only when something asks for it. Under
+ * `subpaths` a big package exposes thousands of modules and a run imports a handful, so eagerly
+ * building every one's export objects and slot strings was work every process start paid and then
+ * threw away. Membership and keys are answered from the packed form and cost nothing.
+ */
+class PackedSubpathMap implements SubpathMap {
+  readonly #packed = new Map<string, PackedEntry>();
+  readonly #decoded = new Map<string, SubpathInfo>();
+
+  public constructor(packed: PackedEntry[] | undefined) {
+    if (packed) {
+      for (let i = 0, len = packed.length; i < len; ++i) {
+        const entry = packed[i] as PackedEntry;
+        this.#packed.set(entry[0], entry);
+      }
     }
-    map.set(key, {
-      exports,
-      entryIndex,
-      hasDefault: (flags & FLAG_DEFAULT) !== 0,
-      wildcards: (flags & FLAG_WILDCARDS) !== 0,
-      nativeDefault: (flags & FLAG_NATIVE_DEFAULT) !== 0,
-    });
   }
-  return map;
+
+  public get size(): number {
+    return this.#packed.size;
+  }
+
+  public has(key: string): boolean {
+    return this.#packed.has(key);
+  }
+
+  public keys(): IterableIterator<string> {
+    return this.#packed.keys();
+  }
+
+  public get(key: string): SubpathInfo | undefined {
+    let info = this.#decoded.get(key);
+    if (info === undefined) {
+      const entry = this.#packed.get(key);
+      if (entry === undefined) {
+        return undefined;
+      }
+      const entryIndex = entry[1];
+      const flags = entry[2];
+      info = {
+        exports: buildSubpathExports(entry[3], entryIndex),
+        entryIndex,
+        hasDefault: (flags & FLAG_DEFAULT) !== 0,
+        wildcards: (flags & FLAG_WILDCARDS) !== 0,
+        nativeDefault: (flags & FLAG_NATIVE_DEFAULT) !== 0,
+      };
+      this.#decoded.set(key, info);
+    }
+    return info;
+  }
 }
 
 function payloadFromBuilt(built: BuiltBundle): { compressedPayloads: Buffer[] } {
@@ -127,11 +147,31 @@ function builtFromPayload(
   } catch {
     return undefined;
   }
-  const subpaths = unpackMap(payload[0]);
-  const moduleSubpaths = unpackMap(payload[1]);
-  // inputFiles = tracked files minus the two output artifacts. Compare via
-  // path.resolve so a Windows separator / `.`-segment difference can't leave
-  // an artifact in the watch set (which would loop the watcher on its output).
+  // Only the watch hook reads `inputFiles`, so build it on first access: a run with no watcher —
+  // every CI run, every one-shot `vitest run` — otherwise paid a `path.resolve` per tracked file
+  // for a set nothing ever queries.
+  let inputFiles: Set<string> | undefined;
+  return {
+    name,
+    file,
+    subpaths: new PackedSubpathMap(payload[0]),
+    moduleSubpaths: new PackedSubpathMap(payload[1]),
+    get inputFiles(): ReadonlySet<string> {
+      if (inputFiles === undefined) {
+        inputFiles = collectInputFiles(file, sessionFiles);
+      }
+      return inputFiles;
+    },
+    fromCache: true,
+  };
+}
+
+/**
+ * Tracked files minus the two output artifacts. Compared via `path.resolve` so a Windows separator
+ * / `.`-segment difference can't leave an artifact in the watch set, which would loop the watcher
+ * on its own output.
+ */
+function collectInputFiles(file: string, sessionFiles: readonly string[]): Set<string> {
   const artifact = resolvePath(file);
   const artifactMap = resolvePath(file + ".map");
   const inputFiles = new Set<string>();
@@ -142,7 +182,7 @@ function builtFromPayload(
       inputFiles.add(f);
     }
   }
-  return { name, file, subpaths, moduleSubpaths, inputFiles, fromCache: true };
+  return inputFiles;
 }
 
 /**
@@ -223,6 +263,12 @@ export interface ResolveWithCacheCtx {
   prune: ResolvedPrune;
   /** Every bundle name this handle declares; anything else in the cache dir is an orphan. */
   bundleNames: readonly string[];
+  /**
+   * Start a background sweep, if the handle still wants one, and register it so its async dispose
+   * can await it. Housekeeping outlives the resolve that started it, and a caller that disposes and
+   * then deletes `cacheDir` would otherwise be unlinking the same files as a sweep still walking it.
+   */
+  track: (start: () => Promise<void>) => void;
   /** Handle logger, for reporting a degraded (uncacheable) build. */
   logger: PrecookedLogger | undefined;
 }
@@ -329,10 +375,10 @@ async function pruneOldArtifacts(
   live: readonly string[],
   prune: ResolvedPruneOptions
 ): Promise<void> {
-  // Per-name retention: keep this bundle's newest N fingerprints. Deliberately not
-  // gated — a lease could only collapse repeat rebuilds of the SAME name (distinct
-  // names need distinct keys, so it never helps a workspace-wide rebuild), and the
-  // sweep it would skip is ~1ms of already-backgrounded work.
+  // Per-name retention: keep this bundle's newest N fingerprints. Deliberately ungated even now
+  // that `id` would give it a key of its own: a lease would let a watch-mode rebuild inside the
+  // interval leave its surplus for the next one, and the sweep it skips is ~1ms of already
+  // backgrounded work. An on-disk gate would additionally cost a marker file per bundle name.
   try {
     await pruneFiles(cacheDir, {
       match: artifactGlobs([name]),
@@ -451,15 +497,16 @@ function schedulePrune(
   bundleFile: string,
   emitSourceMap: boolean
 ): void {
-  if (!ctx.prune) {
+  const prune = ctx.prune;
+  if (!prune) {
     return;
   }
   const live = [basename(cachePath), basename(bundleFile)];
   if (emitSourceMap) {
     live.push(`${basename(bundleFile)}.map`);
   }
-  void pruneOldArtifacts(ctx.cacheDir, name, live, ctx.prune);
-  void sweepOrphanNames(ctx.cacheDir, ctx.bundleNames, ctx.prune);
+  ctx.track(() => pruneOldArtifacts(ctx.cacheDir, name, live, prune));
+  ctx.track(() => sweepOrphanNames(ctx.cacheDir, ctx.bundleNames, prune));
 }
 
 /**

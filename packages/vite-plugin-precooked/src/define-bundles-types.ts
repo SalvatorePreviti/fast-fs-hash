@@ -1,5 +1,5 @@
 import type { InputOptions, OutputOptions } from "rolldown";
-import type { SubpathInfo } from "./merge-plugin.ts";
+import type { SubpathMap } from "./merge-plugin.ts";
 
 /**
  * What precooked builds: rolldown's input options plus exactly one output. Not `RolldownOptions`,
@@ -115,12 +115,7 @@ export interface ConditionsObject {
 }
 
 /** Normalized {@link ConditionsOption} produced by `resolveConditions`. */
-export interface ResolvedConditions {
-  /** Conditions to prepend, highest priority first. */
-  names: readonly string[];
-  /** Whether the conditions are restricted to packages outside `node_modules`. */
-  firstPartyOnly: boolean;
-}
+export type { ResolvedConditions } from "./conditions.ts";
 
 /**
  * What stack-trace remap covers and what's emitted to disk.
@@ -395,16 +390,16 @@ export interface BuiltBundle {
    * Per-specifier export info keyed by bare specifier as declared
    * (`@scope/pkg`, `@scope/pkg/sub`).
    */
-  subpaths: ReadonlyMap<string, SubpathInfo>;
+  subpaths: SubpathMap;
   /**
    * Export info for every reachable module the bundle exposes, keyed by the
    * module's absolute realpath. Populated only under `subpaths` (the build's
    * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
    */
-  moduleSubpaths: ReadonlyMap<string, SubpathInfo>;
+  moduleSubpaths: SubpathMap;
   /**
-   * Every source file rolldown consumed, plus any handle-folded
-   * project markers / `extraInputFiles`. Used by the watch hook.
+   * Every source file rolldown consumed, plus any handle-folded project markers /
+   * `extraInputFiles`. Used by the watch hook; materialized on first read.
    */
   inputFiles: ReadonlySet<string>;
   /** `true` for a cache-hit reconstruction; `false` for a fresh rolldown build. */
@@ -500,7 +495,11 @@ export interface PrecookedBundlesHandle {
   /** Eagerly build every declared bundle in parallel. */
   warmup(): Promise<readonly BuiltBundle[]>;
 
-  /** Tear down watchers, clear cached state. Synchronous and idempotent. */
+  /**
+   * Tear down watchers, clear cached state. Synchronous and idempotent. It starts no further cache
+   * sweeps, but one already queued runs to completion — a native sweep cannot be cancelled — so
+   * deleting `cacheDir` immediately after can race it. Pass `prune: false` if you own its lifetime.
+   */
   dispose(): void;
 
   /** Disposable protocol — delegates to {@link dispose}. */

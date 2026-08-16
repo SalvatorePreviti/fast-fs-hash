@@ -55,6 +55,12 @@ export default defineConfig({
         resolve: {
           extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"],
           alias: {
+            // Before the bare key: vite matches a string alias as a `find/` prefix too, so the
+            // package entry would otherwise swallow its own subpaths.
+            "vite-plugin-precooked/fast-fs-hash": path.resolve(
+              root,
+              "packages/vite-plugin-precooked/src/fast-fs-hash.mjs"
+            ),
             "vite-plugin-precooked": path.resolve(root, "packages/vite-plugin-precooked/src/index.ts"),
             ...fastFsHashAlias,
           },
