@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { findProjectRootSync, removeFiles } from "fast-fs-hash";
 import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
@@ -21,8 +21,10 @@ import type {
 import { computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
+import { nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
+import type { DependencyExternals } from "./plugins.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
 
 /** Coalesces flurries of save events (atomic-write-rename, multi-file refactors). */
@@ -134,6 +136,114 @@ function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
     }
   }
   return false;
+}
+
+/** Shared empty list, so a bundle with no `dependsOn` allocates nothing on every build. */
+const NO_DEPENDENCIES: readonly string[] = [];
+
+/** What one bundle's `dependsOn` siblings contribute to its build. */
+interface ResolvedDeps {
+  /** Specifiers they expose, or `undefined` when there are no dependencies. */
+  dependencies: DependencyExternals | undefined;
+  /** Their artifact filenames, sorted — fingerprint input. */
+  dependencyArtifacts: readonly string[];
+}
+
+/** The answer for the overwhelmingly common no-dependencies case, shared rather than reallocated. */
+const NO_DEPENDENCY_STATE: ResolvedDeps = { dependencies: undefined, dependencyArtifacts: NO_DEPENDENCIES };
+
+/**
+ * Reject unknown `dependsOn` names and cycles before anything builds. A cycle discovered later would
+ * be a deadlock, not an error: each side's build awaits the other's `resolve()`.
+ */
+function validateDependencies(bundles: readonly PrecookedBundleConfig[], byName: Map<string, PrecookedBundleConfig>) {
+  /** 1 = on the current path, 2 = fully explored. */
+  const visitState = new Map<string, number>();
+  const stack: string[] = [];
+  const visit = (name: string): void => {
+    const seen = visitState.get(name);
+    if (seen === 2) {
+      return;
+    }
+    if (seen === 1) {
+      const cycle = [...stack.slice(stack.indexOf(name)), name];
+      throw new Error(`definePrecookedBundles: dependsOn cycle ${cycle.map((n) => JSON.stringify(n)).join(" -> ")}`);
+    }
+    visitState.set(name, 1);
+    stack.push(name);
+    const deps = byName.get(name)?.dependsOn;
+    if (deps) {
+      for (let i = 0, len = deps.length; i < len; ++i) {
+        const dep = deps[i] as string;
+        if (!byName.has(dep)) {
+          throw new Error(
+            `definePrecookedBundles: bundle ${JSON.stringify(name)} dependsOn unknown bundle ${JSON.stringify(dep)}`
+          );
+        }
+        visit(dep);
+      }
+    }
+    stack.pop();
+    visitState.set(name, 2);
+  };
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    visit((bundles[i] as PrecookedBundleConfig).name);
+  }
+}
+
+/**
+ * Specifier -> owning bundle, for every bundle `cfg` neither is nor depends on. Importing one of these
+ * is the silent-double-copy bug the externals plugin now refuses to commit.
+ *
+ * Declared keys only: a sibling's expanded subpaths need that sibling built to enumerate, and building
+ * a bundle to find out whether it should have been built first is the ordering `dependsOn` declares.
+ */
+function siblingSpecifiersFor(
+  cfg: PrecookedBundleConfig,
+  bundles: readonly PrecookedBundleConfig[]
+): ReadonlyMap<string, string> | undefined {
+  const deps = cfg.dependsOn;
+  const out = new Map<string, string>();
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    const other = bundles[i] as PrecookedBundleConfig;
+    if (other.name === cfg.name || deps?.includes(other.name)) {
+      continue;
+    }
+    const keys = Object.keys(other.entries);
+    for (let j = 0, kLen = keys.length; j < kLen; ++j) {
+      const key = keys[j] as string;
+      if (!out.has(key)) {
+        out.set(key, other.name);
+      }
+    }
+  }
+  return out.size > 0 ? out : undefined;
+}
+
+/** The two static lookups every build reads: reverse edges, and each bundle's forbidden specifiers. */
+function buildDependencyGraph(bundles: readonly PrecookedBundleConfig[]) {
+  /** Reverse edges. A dependent's artifact embeds a path derived from its dependency's content, so
+   *  every invalidation and watch rebuild has to travel this way too. */
+  const dependentsOf = new Map<string, string[]>();
+  const siblingsByName = new Map<string, ReadonlyMap<string, string>>();
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    const b = bundles[i] as PrecookedBundleConfig;
+    const siblings = siblingSpecifiersFor(b, bundles);
+    if (siblings) {
+      siblingsByName.set(b.name, siblings);
+    }
+    const deps = b.dependsOn ?? NO_DEPENDENCIES;
+    for (let j = 0, dLen = deps.length; j < dLen; ++j) {
+      const dep = deps[j] as string;
+      let list = dependentsOf.get(dep);
+      if (!list) {
+        list = [];
+        dependentsOf.set(dep, list);
+      }
+      list.push(b.name);
+    }
+  }
+  return { dependentsOf, siblingsByName };
 }
 
 /**
@@ -265,6 +375,9 @@ export function definePrecookedBundles(
   const getExtraInputFiles = memoizePromiseByKey<readonly string[]>((name) =>
     resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot)
   );
+  validateDependencies(effectiveBundles, byName);
+  const { dependentsOf, siblingsByName } = buildDependencyGraph(effectiveBundles);
+
   // Handle-level: settled once, read by every build.
   const prune = resolvePrune(options.prune);
   /** Everything this handle owns in the cache dir; the sweep treats the rest as orphaned. */
@@ -345,6 +458,58 @@ export function definePrecookedBundles(
   const globalSourceMaps = options.sourceMaps;
 
   /**
+   * Build every `dependsOn` sibling and expose what they serve. Runs before this bundle takes its own
+   * cache lock, so a dependency's build never waits on a lock its dependent is holding.
+   *
+   * The proxy files themselves are written by the dependency's own resolve, so what this needs is only
+   * their paths — which {@link nodeEntryPath} derives from the artifact, no I/O and no ordering.
+   */
+  const resolveDependencies = async (cfg: PrecookedBundleConfig, target: PrecookedTarget): Promise<ResolvedDeps> => {
+    const depNames = cfg.dependsOn ?? NO_DEPENDENCIES;
+    if (depNames.length === 0) {
+      return NO_DEPENDENCY_STATE;
+    }
+    const builtDeps = await Promise.all(depNames.map((name) => handle.resolve(name, target)));
+    // First declared wins: two dependencies exposing one specifier is a config problem, not something
+    // to resolve by guessing which copy the importer meant.
+    const owners = new Map<string, BuiltBundle>();
+    for (let i = 0, len = builtDeps.length; i < len; ++i) {
+      const dep = builtDeps[i] as BuiltBundle;
+      for (const specifier of dep.subpaths.keys()) {
+        if (!owners.has(specifier)) {
+          owners.set(specifier, dep);
+        }
+      }
+    }
+    return {
+      dependencies: {
+        has: (specifier) => owners.has(specifier),
+        entry: (specifier) => nodeEntryPath(cacheDir, owners.get(specifier) as BuiltBundle, specifier),
+      },
+      // Filenames only. A dependency's *content* deliberately does not appear: it is external, and its
+      // proxy path outlives every edit to it, so a dependent reloads rather than rebuilds. Its
+      // configuration does, because that moves the artifact — and with it the proxy.
+      dependencyArtifacts: builtDeps.map((dep) => basename(dep.file)).sort(),
+    };
+  };
+
+  /**
+   * Materialize the proxies a dependent's artifact imports. Every resolve, cache hit included: the
+   * dependent's artifact outlives its own build, so a fully cached run must still put these on disk.
+   * Only for bundles something actually depends on — nothing else has a reader.
+   */
+  const writeNodeEntries = async (built: BuiltBundle): Promise<void> => {
+    if (!dependentsOf.has(built.name)) {
+      return;
+    }
+    const writes: Promise<string>[] = [];
+    for (const specifier of built.subpaths.keys()) {
+      writes.push(writeNodeEntry(cacheDir, built, specifier));
+    }
+    await Promise.all(writes);
+  };
+
+  /**
    * Build a bundle once. `fromWatch=true` means the trigger was a watch
    * event (vs. initial resolve / manual invalidate). `target` is in the
    * fingerprint, so each target's artifact is separate on disk.
@@ -367,16 +532,20 @@ export function definePrecookedBundles(
     resolversSuspect = false;
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
-      const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
+      const [expanded, extraInputs, projectMarkers, contextDigest, deps] = await Promise.all([
         expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target, cfgName), readNearestPackageJson),
         getExtraInputFiles(cfgName),
         getProjectMarkers(),
         getContextDigest(),
+        resolveDependencies(cfg, target),
       ]);
       const built = await resolveWithCache(expanded, {
         cacheDir,
         cacheSlot,
         skipCacheCheck: expanded.cache === false,
+        dependencies: deps.dependencies,
+        dependencyArtifacts: deps.dependencyArtifacts,
+        siblingSpecifiers: siblingsByName.get(cfgName),
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
         handleAliases: options.aliases,
@@ -392,6 +561,7 @@ export function definePrecookedBundles(
         track: startHousekeeping,
         logger,
       });
+      await writeNodeEntries(built);
       const durationMs = performance.now() - startedAt;
       logger?.info?.("build complete", {
         name: cfgName,
@@ -497,18 +667,43 @@ export function definePrecookedBundles(
       return;
     }
     st.latest = nextBuilt;
+    emit(key, nextBuilt);
+    // The watched set needs no maintenance here: it IS the cache's tracked set,
+    // which the build just replaced, and the cache keeps its watcher in step.
+    notifyDependents(st.name, st.target);
+  };
+
+  /** Hand `built` to everything subscribed to `key`. */
+  const emit = (key: string, built: BuiltBundle): void => {
     const listeners = listenersByKey.get(key);
     if (listeners) {
       for (const cb of listeners) {
         try {
-          cb(nextBuilt);
+          cb(built);
         } catch {
           /* listener errors must not break the watcher */
         }
       }
     }
-    // The watched set needs no maintenance here: it IS the cache's tracked set,
-    // which the build just replaced, and the cache keeps its watcher in step.
+  };
+
+  /**
+   * Tell every bundle downstream of `name` to reload — NOT to rebuild. A dependent imports this bundle
+   * externally, at a proxy path that survives its every content and export change, so its own artifact
+   * is still correct; it only has to stop serving the copy its workers already loaded. Its watcher will
+   * never say so itself, since artifacts live in `cacheDir` and that is ignored by design.
+   */
+  const notifyDependents = (name: string, target: PrecookedTarget): void => {
+    const dependents = dependentsOf.get(name);
+    for (let i = 0, len = dependents?.length ?? 0; i < len; ++i) {
+      const dependent = (dependents as string[])[i] as string;
+      const depState = states.get(stateKey(dependent, target));
+      if (depState?.latest) {
+        emit(stateKey(dependent, target), depState.latest);
+        // Cycles are rejected at declaration time, so this terminates.
+        notifyDependents(dependent, target);
+      }
+    }
   };
 
   const startWatching = async (key: string): Promise<void> => {
@@ -568,6 +763,9 @@ export function definePrecookedBundles(
    *  next build rebuilds the resolvers rather than trusting oxc's cache of the old one. */
   let resolversSuspect = false;
 
+  // No cascade to dependents: they import this bundle externally, at a proxy path that outlives its
+  // every rebuild, so their own artifacts stay correct. Watch mode tells them to reload — see
+  // `notifyDependents` — and that is all they need.
   function _invalidateKey(key: string): void {
     resolversSuspect = true;
     const st = states.get(key);

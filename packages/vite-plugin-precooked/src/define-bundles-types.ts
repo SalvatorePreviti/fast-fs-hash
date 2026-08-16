@@ -181,6 +181,21 @@ export interface PrecookedBundleConfig {
    */
   entries: Record<string, string>;
   /**
+   * Names of sibling bundles this one imports from. Each of their specifiers then externalizes to
+   * that bundle's artifact instead of being inlined or left to node resolution, so the graph keeps
+   * exactly one copy of the shared code — which is what `ModuleRegistry`-style singletons need.
+   *
+   * Dependencies build first, and this bundle rebuilds whenever one of them changes content. Point
+   * edges at code more stable than the dependent (a vendor bundle both a grid and a setup bundle use)
+   * rather than the other way round, or every edit to the dependency costs a rebuild here too.
+   *
+   * Importing a sibling's specifier *without* declaring it here is an error, not a silent
+   * fall-through: node would resolve it to the package's own files and load a second copy.
+   *
+   * Cycles and unknown names are rejected by {@link definePrecookedBundles}.
+   */
+  dependsOn?: readonly string[] | undefined;
+  /**
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
   subpaths?: SubpathsOption | undefined;
@@ -386,6 +401,12 @@ export interface BuiltBundle {
   name: string;
   /** Absolute path to the merged bundle file on disk. */
   file: string;
+  /**
+   * Absolute path to the emitted `.map`, or `undefined` when there is none. Not implied by the
+   * `sourceMaps` setting: a chunk with no mapped content — an entry that only re-exports externals —
+   * produces no map however it is configured.
+   */
+  sourceMapFile: string | undefined;
   /**
    * Per-specifier export info keyed by bare specifier as declared
    * (`@scope/pkg`, `@scope/pkg/sub`).

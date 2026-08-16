@@ -19,6 +19,7 @@ import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { buildMergePlugin, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
+import type { DependencyExternals } from "./plugins.ts";
 import {
   buildAliasPlugin,
   buildCjsResolutionPlugin,
@@ -135,6 +136,10 @@ export interface BuildBundleOptions {
   target: PrecookedTarget;
   /** Absolute path for the merged bundle artifact. */
   file: string;
+  /** Specifiers this bundle's `dependsOn` siblings expose, already built. */
+  dependencies: DependencyExternals | undefined;
+  /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
+  siblingSpecifiers: ReadonlyMap<string, string> | undefined;
   readNearestPackageJson: ReadNearestPackageJson;
   /**
    * Extra absolute paths folded into `built.inputFiles` so the watcher reacts
@@ -196,8 +201,11 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       readNearestPackageJson,
     }),
     buildExternalsPlugin({
+      name,
       entries,
       target,
+      dependencies: opts.dependencies,
+      siblingSpecifiers: opts.siblingSpecifiers,
       perBundle: perBundleTransitive,
       handleLevel: handleTransitivePackages,
       externalIds,
@@ -294,10 +302,11 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   } finally {
     await bundle.close();
   }
-  const entryModuleIds = findEntryModuleIds(output);
-  if (!entryModuleIds) {
+  const entryChunk = findEntryChunk(output);
+  if (!entryChunk) {
     throw new Error(`vite-plugin-precooked: bundle "${name}" produced no entry chunk`);
   }
+  const entryModuleIds = entryChunk.moduleIds ?? [];
 
   // The package's own bundled source files (skip the synthetic `\0` merged id).
   const inputFiles = new Set<string>();
@@ -313,16 +322,32 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     }
   }
 
-  return { name: config.name, file, subpaths: subpathInfo, moduleSubpaths, inputFiles, fromCache: false };
+  return {
+    name: config.name,
+    file,
+    // `chunk.map`, not the `sourceMaps` setting: a chunk with no mapped content produces neither,
+    // whatever was asked for. Tracking a `.map` nothing wrote is a cache that can never hit.
+    sourceMapFile: entryChunk.map != null ? file + ".map" : undefined,
+    subpaths: subpathInfo,
+    moduleSubpaths,
+    inputFiles,
+    fromCache: false,
+  };
 }
 
-function findEntryModuleIds(
-  output: ReadonlyArray<{ type: "chunk" | "asset"; isEntry?: boolean | undefined; moduleIds?: string[] | undefined }>
-): readonly string[] | undefined {
+/** One output entry, narrowed to what this module reads off it. */
+interface OutputEntry {
+  type: "chunk" | "asset";
+  isEntry?: boolean | undefined;
+  moduleIds?: string[] | undefined;
+  map?: unknown;
+}
+
+function findEntryChunk(output: readonly OutputEntry[]): OutputEntry | undefined {
   for (let i = 0, len = output.length; i < len; ++i) {
-    const item = output[i] as (typeof output)[number];
+    const item = output[i] as OutputEntry;
     if (item.type === "chunk" && item.isEntry) {
-      return item.moduleIds ?? [];
+      return item;
     }
   }
   return undefined;

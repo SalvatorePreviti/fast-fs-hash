@@ -1,5 +1,5 @@
 import { createRequire, isBuiltin } from "node:module";
-import { dirname as pathDirname, resolve as pathResolve } from "node:path";
+import { basename as pathBasename, dirname as pathDirname, resolve as pathResolve } from "node:path";
 import type { ImportKind } from "./conditions.ts";
 import { resolveConditionOverride } from "./conditions.ts";
 import type {
@@ -242,12 +242,42 @@ interface ResolveIdCtx {
   ): Promise<{ id: string } | null>;
 }
 
+/**
+ * What a bundle's `dependsOn` siblings expose, resolved for this build. A dependency's specifier
+ * externalizes to a real proxy file re-exporting it from that sibling's artifact — the artifact itself
+ * is not importable for a declared name, since a merged bundle keeps its entries in `__precooked_*`
+ * slots.
+ */
+export interface DependencyExternals {
+  /** Whether some dependency exposes `specifier`. */
+  has(specifier: string): boolean;
+  /**
+   * Absolute path of the node-loadable proxy for `specifier`. Only valid where {@link has} is true.
+   * Derived, not written here — the dependency's own resolve puts the file on disk, and the path
+   * survives its every rebuild, so nothing baked into this artifact goes stale.
+   */
+  entry(specifier: string): string;
+}
+
 export interface BuildExternalsPluginOptions {
+  /** This bundle's name, for the undeclared-cross-bundle-import error. */
+  name: string;
   /**
    * Selects what counts as a built-in. Under `"node"` a bare `fs` is one; under `"browser"` it is the
    * npm shim a browser build is meant to bundle, so only the unambiguous `node:` prefix qualifies.
    */
   target: PrecookedTarget;
+  /** Specifiers reachable through `dependsOn`. See {@link DependencyExternals}. */
+  dependencies?: DependencyExternals | undefined;
+  /**
+   * Specifier -> owning bundle, for every sibling this bundle does NOT depend on. Importing one is an
+   * error rather than a silent fall-through to node resolution, which lands on the package's real
+   * (usually unbuilt) `dist/` and yields a second copy nothing reports.
+   *
+   * Declared `entries` keys only — a sibling's *expanded* subpaths would need that sibling built to
+   * enumerate, which is exactly the ordering `dependsOn` exists to declare.
+   */
+  siblingSpecifiers?: ReadonlyMap<string, string> | undefined;
   /**
    * Declared specifier -> entry file. A bare import of a declared specifier from *inside* the bundle
    * pins to the declared file, not to whatever node resolution picks: a package whose entry is its ESM
@@ -268,13 +298,16 @@ export interface BuildExternalsPluginOptions {
 /**
  * Externals plugin. Decision precedence (high → low):
  * 1. Internal: declared bundle entries.
- * 2. External: `node:*` built-ins.
- * 3. Per-bundle `transitivePackages` callback (if function).
- * 4. Handle-level `transitivePackages` callback (if function).
- * 5. Static fallback (per-bundle ?? handle-level ?? "external").
+ * 2. External: a `dependsOn` sibling's specifier, to that sibling's node entry.
+ * 3. External: `node:*` built-ins.
+ * 4. Per-bundle `transitivePackages` callback (if function).
+ * 5. Handle-level `transitivePackages` callback (if function).
+ * 6. Throw: a non-dependency sibling's specifier — see {@link BuildExternalsPluginOptions.siblingSpecifiers}.
+ *    Last, so an explicit `transitivePackages` decision either way is still honoured.
+ * 7. Static fallback (per-bundle ?? handle-level ?? "external").
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { perBundle, handleLevel, externalIds } = opts;
+  const { name: bundleName, perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers } = opts;
   // A Map, not the object: `entries` comes from user config, so a specifier named `toString` or
   // `constructor` would otherwise hit `Object.prototype` and be returned as a module id.
   const entries = new Map(Object.entries(opts.entries));
@@ -305,6 +338,16 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           // Unless the entry IS the importer: a wrapper entry re-exporting the package it declares
           // (the only way to give a CJS-only package named ESM exports) would otherwise import itself.
           return entry === importer ? null : entry;
+        }
+        if (dependencies?.has(source)) {
+          const file = dependencies.entry(source);
+          // Relative, unlike every other external here: a dependency's proxy is a SIBLING of this
+          // artifact, so the two always move together and an absolute path would be the one thing
+          // pinning an otherwise self-contained bundle to the machine that built it.
+          const id = "./" + pathBasename(file);
+          externalIds?.add(id);
+          externalIds?.add(file);
+          return { id, external: true };
         }
         if (isBuiltinFor(source)) {
           externalIds?.add(source);
@@ -340,10 +383,28 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
             return null;
           }
         }
+        const owner = siblingSpecifiers?.get(source);
+        if (owner !== undefined) {
+          throw siblingImportError(bundleName, owner, source, importer);
+        }
         return staticIsExternal ? memoized() : null;
       },
     },
   };
+}
+
+/**
+ * The alternative is what used to happen silently: node resolution finds the package's own files, so
+ * the artifact ends up with a second copy of everything the sibling bundle already holds — divergent
+ * module state, no error, no way to notice from the output.
+ */
+function siblingImportError(bundle: string, owner: string, source: string, importer: string | undefined): Error {
+  return new Error(
+    `vite-plugin-precooked: bundle ${JSON.stringify(bundle)} imports ${JSON.stringify(source)}, which bundle ` +
+      `${JSON.stringify(owner)} declares${importer ? ` (from ${importer})` : ""}. Add ${JSON.stringify(owner)} to ` +
+      `${JSON.stringify(bundle)}'s \`dependsOn\` to import it from that bundle, or set \`transitivePackages\` ` +
+      `to decide explicitly.`
+  );
 }
 
 /**

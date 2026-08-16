@@ -161,17 +161,17 @@ and "what was the previous result?" — no separate metadata files needed.
 
 | Scenario           | Mean                  | Hz         | Files/s           | Throughput |
 | ------------------ | --------------------- | ---------- | ----------------- | ---------- |
-| no change          | 0.5 ms (506.3 µs)     | 1 975 op/s | 1 392 586 files/s | —          |
-| 1 file changed     | 0.8 ms (805.6 µs)     | 1 241 op/s | 875 150 files/s   | —          |
-| many files changed | 2.3 ms (2 276.9 µs)   | 439 op/s   | 309 631 files/s   | 10.8 GB/s  |
-| no existing cache  | 10.4 ms (10 427.6 µs) | 96 op/s    | 67 609 files/s    | 2.4 GB/s   |
-| overwrite          | 10.3 ms (10 332.6 µs) | 97 op/s    | 68 231 files/s    | 2.4 GB/s   |
+| no change          | 0.5 ms (548.4 µs)     | 1 824 op/s | 1 285 603 files/s | —          |
+| 1 file changed     | 0.8 ms (825.9 µs)     | 1 211 op/s | 853 575 files/s   | —          |
+| many files changed | 2.6 ms (2 620.7 µs)   | 382 op/s   | 269 014 files/s   | 9.4 GB/s   |
+| no existing cache  | 12.4 ms (12 405.0 µs) | 81 op/s    | 56 832 files/s    | 2.0 GB/s   |
+| overwrite          | 12.5 ms (12 503.6 µs) | 80 op/s    | 56 384 files/s    | 2.0 GB/s   |
 
 <!-- FHC_BENCHMARKS:END -->
 
 <!-- BENCH_ENV:START -->
 
-> Node.js v22.23.1, Vitest 4.x — Apple M4 Max, macOS 25.5.0 (arm64), with anti-virus.
+> Node.js v24.19.0, Vitest 4.x — Apple M4 Max, macOS 25.6.0 (arm64), with anti-virus.
 >
 > _Results vary by hardware, file sizes, and OS cache state._
 
@@ -517,16 +517,16 @@ backend runs on every interval.
 
 | Scenario                           | Mean                  | Hz       | Relative         |
 | ---------------------------------- | --------------------- | -------- | ---------------- |
-| native                             | 3.3 ms (3 260.5 µs)   | 307 op/s | **15.6× faster** |
-| Node.js (sync, readdir + statSync) | 29.4 ms (29 426.2 µs) | 34 op/s  | **1.7× faster**  |
-| Node.js (async, readdir + stat)    | 50.7 ms (50 718.3 µs) | 20 op/s  | baseline         |
+| native                             | 3.4 ms (3 364.9 µs)   | 297 op/s | **15.7× faster** |
+| Node.js (sync, readdir + statSync) | 33.8 ms (33 804.8 µs) | 30 op/s  | **1.6× faster**  |
+| Node.js (async, readdir + stat)    | 53.0 ms (52 982.7 µs) | 19 op/s  | baseline         |
 
 **getWatchEventsSince — unchanged tree (~5000 files):**
 
 | Scenario                       | Mean                  | Hz       | Relative        |
 | ------------------------------ | --------------------- | -------- | --------------- |
-| native                         | 3.6 ms (3 634.7 µs)   | 275 op/s | **8.2× faster** |
-| Node.js (sync, re-walk + diff) | 29.8 ms (29 798.0 µs) | 34 op/s  | baseline        |
+| native                         | 3.7 ms (3 740.4 µs)   | 267 op/s | **9.1× faster** |
+| Node.js (sync, re-walk + diff) | 34.1 ms (34 060.7 µs) | 29 op/s  | baseline        |
 
 <!-- WATCH_SNAPSHOT_BENCHMARKS:END -->
 
@@ -637,22 +637,22 @@ hood, but they are fully usable on their own.
 
 | Scenario             | Mean              | Hz          | Throughput | Relative        |
 | -------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native               | 0.04 ms (42.6 µs) | 23 458 op/s | 4.6 GB/s   | **6.5× faster** |
-| Node.js crypto (md5) | 0.3 ms (275.9 µs) | 3 624 op/s  | 715 MB/s   | baseline        |
+| native               | 0.04 ms (42.8 µs) | 23 364 op/s | 4.6 GB/s   | **6.6× faster** |
+| Node.js crypto (md5) | 0.3 ms (280.6 µs) | 3 564 op/s  | 703 MB/s   | baseline        |
 
 **medium file (~49.9 KB):**
 
 | Scenario             | Mean              | Hz          | Throughput | Relative        |
 | -------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native               | 0.03 ms (29.8 µs) | 33 550 op/s | 1.7 GB/s   | **3.7× faster** |
-| Node.js crypto (md5) | 0.1 ms (111.3 µs) | 8 984 op/s  | 448 MB/s   | baseline        |
+| native               | 0.03 ms (27.1 µs) | 36 902 op/s | 1.8 GB/s   | **4.2× faster** |
+| Node.js crypto (md5) | 0.1 ms (113.6 µs) | 8 806 op/s  | 439 MB/s   | baseline        |
 
 **small file (~1.0 KB):**
 
 | Scenario             | Mean              | Hz          | Relative        |
 | -------------------- | ----------------- | ----------- | --------------- |
-| native               | 0.02 ms (25.0 µs) | 40 025 op/s | **2.3× faster** |
-| Node.js crypto (md5) | 0.06 ms (56.7 µs) | 17 649 op/s | baseline        |
+| native               | 0.02 ms (21.7 µs) | 46 157 op/s | **2.8× faster** |
+| Node.js crypto (md5) | 0.06 ms (60.9 µs) | 16 423 op/s | baseline        |
 
 <!-- HASHFILE_BENCHMARKS:END -->
 
@@ -662,8 +662,8 @@ hood, but they are fully usable on their own.
 
 | Scenario             | Mean                  | Hz      | Throughput | Relative        |
 | -------------------- | --------------------- | ------- | ---------- | --------------- |
-| native               | 10.3 ms (10 287.3 µs) | 97 op/s | 2.4 GB/s   | **3.4× faster** |
-| Node.js crypto (md5) | 35.0 ms (35 001.9 µs) | 29 op/s | 706 MB/s   | baseline        |
+| native               | 12.6 ms (12 625.2 µs) | 79 op/s | 2.0 GB/s   | **3.0× faster** |
+| Node.js crypto (md5) | 38.4 ms (38 382.3 µs) | 26 op/s | 644 MB/s   | baseline        |
 
 <!-- BENCHMARKS:END -->
 
@@ -675,15 +675,15 @@ hood, but they are fully usable on their own.
 
 | Scenario           | Mean              | Hz           | Throughput | Relative         |
 | ------------------ | ----------------- | ------------ | ---------- | ---------------- |
-| native XXH3-128    | 0.001 ms (1.4 µs) | 706 460 op/s | 46.3 GB/s  | **47.0× faster** |
-| Node.js crypto md5 | 0.07 ms (66.5 µs) | 15 042 op/s  | 986 MB/s   | baseline         |
+| native XXH3-128    | 0.001 ms (1.5 µs) | 689 260 op/s | 45.2 GB/s  | **52.0× faster** |
+| Node.js crypto md5 | 0.08 ms (75.5 µs) | 13 247 op/s  | 868 MB/s   | baseline         |
 
 **1 MB buffer:**
 
 | Scenario           | Mean                | Hz          | Throughput | Relative         |
 | ------------------ | ------------------- | ----------- | ---------- | ---------------- |
-| native XXH3-128    | 0.02 ms (21.9 µs)   | 45 762 op/s | 48.0 GB/s  | **48.4× faster** |
-| Node.js crypto md5 | 1.1 ms (1 057.1 µs) | 946 op/s    | 992 MB/s   | baseline         |
+| native XXH3-128    | 0.02 ms (22.6 µs)   | 44 291 op/s | 46.4 GB/s  | **51.9× faster** |
+| Node.js crypto md5 | 1.2 ms (1 171.6 µs) | 854 op/s    | 895 MB/s   | baseline         |
 
 <!-- HASH_BUFFER_BENCHMARKS:END -->
 
@@ -837,29 +837,29 @@ compressed data and pass it to the decompression function.
 
 | Scenario                | Ratio | Mean              | Hz           | Throughput | Relative        |
 | ----------------------- | ----- | ----------------- | ------------ | ---------- | --------------- |
-| native LZ4              | 0.7%  | 0.003 ms (2.9 µs) | 343 809 op/s | 22.5 GB/s  | **8.8× faster** |
-| Node.js deflate level=1 | 1.0%  | 0.03 ms (25.6 µs) | 39 011 op/s  | 2.6 GB/s   | baseline        |
+| native LZ4              | 0.7%  | 0.003 ms (3.1 µs) | 327 294 op/s | 21.4 GB/s  | **8.7× faster** |
+| Node.js deflate level=1 | 1.0%  | 0.03 ms (26.6 µs) | 37 611 op/s  | 2.5 GB/s   | baseline        |
 
 **decompress 64 KB:**
 
 | Scenario        | Mean              | Hz           | Throughput | Relative        |
 | --------------- | ----------------- | ------------ | ---------- | --------------- |
-| native LZ4      | 0.002 ms (2.0 µs) | 495 770 op/s | 32.5 GB/s  | **3.8× faster** |
-| Node.js deflate | 0.008 ms (7.7 µs) | 129 810 op/s | 8.5 GB/s   | baseline        |
+| native LZ4      | 0.003 ms (3.2 µs) | 313 523 op/s | 20.5 GB/s  | **3.3× faster** |
+| Node.js deflate | 0.01 ms (10.4 µs) | 96 340 op/s  | 6.3 GB/s   | baseline        |
 
 **compress 1 MB:**
 
-| Scenario                | Ratio | Mean              | Hz          | Throughput | Relative         |
-| ----------------------- | ----- | ----------------- | ----------- | ---------- | ---------------- |
-| native LZ4              | 0.4%  | 0.03 ms (34.3 µs) | 29 159 op/s | 30.6 GB/s  | **10.1× faster** |
-| Node.js deflate level=1 | 0.7%  | 0.3 ms (345.4 µs) | 2 896 op/s  | 3.0 GB/s   | baseline         |
+| Scenario                | Ratio | Mean              | Hz          | Throughput | Relative        |
+| ----------------------- | ----- | ----------------- | ----------- | ---------- | --------------- |
+| native LZ4              | 0.4%  | 0.04 ms (35.8 µs) | 27 941 op/s | 29.3 GB/s  | **9.8× faster** |
+| Node.js deflate level=1 | 0.7%  | 0.4 ms (352.4 µs) | 2 838 op/s  | 3.0 GB/s   | baseline        |
 
 **decompress 1 MB:**
 
 | Scenario        | Mean              | Hz          | Throughput | Relative        |
 | --------------- | ----------------- | ----------- | ---------- | --------------- |
-| native LZ4      | 0.03 ms (32.1 µs) | 31 169 op/s | 32.7 GB/s  | **2.3× faster** |
-| Node.js deflate | 0.08 ms (75.0 µs) | 13 325 op/s | 14.0 GB/s  | baseline        |
+| native LZ4      | 0.03 ms (31.7 µs) | 31 553 op/s | 33.1 GB/s  | **3.0× faster** |
+| Node.js deflate | 0.09 ms (93.7 µs) | 10 667 op/s | 11.2 GB/s  | baseline        |
 
 <!-- LZ4_BENCHMARKS:END -->
 
@@ -1005,29 +1005,29 @@ either file cannot be opened/read or if sizes differ — never throws.
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.04 ms (40.3 µs) | 24 801 op/s | 1.2 GB/s   | **2.7× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (108.7 µs) | 9 197 op/s  | 459 MB/s   | baseline        |
+| native                             | 0.04 ms (43.0 µs) | 23 265 op/s | 1.2 GB/s   | **2.5× faster** |
+| Node.js (fs.open + read + compare) | 0.1 ms (108.8 µs) | 9 192 op/s  | 459 MB/s   | baseline        |
 
 **equal files (~197.3 KB):**
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.05 ms (52.6 µs) | 19 017 op/s | 3.8 GB/s   | **2.9× faster** |
-| Node.js (fs.open + read + compare) | 0.2 ms (151.7 µs) | 6 592 op/s  | 1.3 GB/s   | baseline        |
+| native                             | 0.05 ms (52.1 µs) | 19 209 op/s | 3.8 GB/s   | **2.9× faster** |
+| Node.js (fs.open + read + compare) | 0.2 ms (151.9 µs) | 6 583 op/s  | 1.3 GB/s   | baseline        |
 
 **different content, same size (~49.9 KB):**
 
 | Scenario                           | Mean              | Hz          | Throughput | Relative        |
 | ---------------------------------- | ----------------- | ----------- | ---------- | --------------- |
-| native                             | 0.04 ms (43.9 µs) | 22 792 op/s | 1.1 GB/s   | **2.4× faster** |
-| Node.js (fs.open + read + compare) | 0.1 ms (106.4 µs) | 9 396 op/s  | 469 MB/s   | baseline        |
+| native                             | 0.04 ms (41.0 µs) | 24 383 op/s | 1.2 GB/s   | **2.6× faster** |
+| Node.js (fs.open + read + compare) | 0.1 ms (104.6 µs) | 9 561 op/s  | 477 MB/s   | baseline        |
 
 **different sizes (early exit):**
 
 | Scenario                           | Mean              | Hz          | Relative        |
 | ---------------------------------- | ----------------- | ----------- | --------------- |
-| native                             | 0.04 ms (42.4 µs) | 23 591 op/s | **2.1× faster** |
-| Node.js (fs.open + read + compare) | 0.09 ms (87.8 µs) | 11 389 op/s | baseline        |
+| native                             | 0.04 ms (38.7 µs) | 25 851 op/s | **2.3× faster** |
+| Node.js (fs.open + read + compare) | 0.09 ms (89.8 µs) | 11 131 op/s | baseline        |
 
 <!-- FILES_EQUAL_BENCHMARKS:END -->
 
@@ -1065,26 +1065,26 @@ markers are returned as `null` rather than thrown.
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.03 ms (27.2 µs) | 36 755 op/s | **9.7× faster** |
-| native (async)              | 0.04 ms (36.6 µs) | 27 351 op/s | **7.2× faster** |
-| Node.js (sync, fs.statSync) | 0.1 ms (115.5 µs) | 8 654 op/s  | **2.3× faster** |
-| Node.js (async, fs.stat)    | 0.3 ms (263.7 µs) | 3 793 op/s  | baseline        |
+| native (sync)               | 0.03 ms (29.8 µs) | 33 547 op/s | **9.0× faster** |
+| native (async)              | 0.04 ms (39.1 µs) | 25 556 op/s | **6.9× faster** |
+| Node.js (sync, fs.statSync) | 0.1 ms (120.3 µs) | 8 311 op/s  | **2.2× faster** |
+| Node.js (async, fs.stat)    | 0.3 ms (268.4 µs) | 3 726 op/s  | baseline        |
 
 **deep (12 levels deep):**
 
 | Scenario                    | Mean              | Hz          | Relative         |
 | --------------------------- | ----------------- | ----------- | ---------------- |
-| native (sync)               | 0.06 ms (62.7 µs) | 15 946 op/s | **11.2× faster** |
-| native (async)              | 0.08 ms (77.6 µs) | 12 890 op/s | **9.1× faster**  |
-| Node.js (sync, fs.statSync) | 0.3 ms (336.0 µs) | 2 976 op/s  | **2.1× faster**  |
-| Node.js (async, fs.stat)    | 0.7 ms (703.2 µs) | 1 422 op/s  | baseline         |
+| native (sync)               | 0.07 ms (67.5 µs) | 14 808 op/s | **10.6× faster** |
+| native (async)              | 0.08 ms (77.4 µs) | 12 923 op/s | **9.2× faster**  |
+| Node.js (sync, fs.statSync) | 0.3 ms (339.0 µs) | 2 950 op/s  | **2.1× faster**  |
+| Node.js (async, fs.stat)    | 0.7 ms (713.8 µs) | 1 401 op/s  | baseline         |
 
 **missing start path (tolerant fallback):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.05 ms (54.1 µs) | 18 486 op/s | **2.8× faster** |
-| Node.js (sync, fs.statSync) | 0.1 ms (149.8 µs) | 6 676 op/s  | baseline        |
+| native (sync)               | 0.06 ms (57.3 µs) | 17 451 op/s | **2.5× faster** |
+| Node.js (sync, fs.statSync) | 0.1 ms (142.6 µs) | 7 015 op/s  | baseline        |
 
 <!-- FIND_PROJECT_ROOT_BENCHMARKS:END -->
 
@@ -1139,26 +1139,26 @@ returned as `null` rather than throwing.
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.01 ms (13.7 µs) | 73 227 op/s | **9.1× faster** |
-| native (async)              | 0.02 ms (23.3 µs) | 42 837 op/s | **5.3× faster** |
-| Node.js (sync, fs.statSync) | 0.05 ms (54.8 µs) | 18 262 op/s | **2.3× faster** |
-| Node.js (async, fs.stat)    | 0.1 ms (124.4 µs) | 8 040 op/s  | baseline        |
+| native (sync)               | 0.01 ms (14.8 µs) | 67 364 op/s | **8.8× faster** |
+| native (async)              | 0.02 ms (24.7 µs) | 40 469 op/s | **5.3× faster** |
+| Node.js (sync, fs.statSync) | 0.06 ms (58.8 µs) | 16 999 op/s | **2.2× faster** |
+| Node.js (async, fs.stat)    | 0.1 ms (130.3 µs) | 7 672 op/s  | baseline        |
 
 **deep (12 levels deep):**
 
 | Scenario                    | Mean              | Hz          | Relative         |
 | --------------------------- | ----------------- | ----------- | ---------------- |
-| native (sync)               | 0.04 ms (40.6 µs) | 24 649 op/s | **11.1× faster** |
-| native (async)              | 0.05 ms (49.7 µs) | 20 114 op/s | **9.1× faster**  |
-| Node.js (sync, fs.statSync) | 0.2 ms (213.0 µs) | 4 695 op/s  | **2.1× faster**  |
-| Node.js (async, fs.stat)    | 0.5 ms (450.9 µs) | 2 218 op/s  | baseline         |
+| native (sync)               | 0.04 ms (44.3 µs) | 22 549 op/s | **10.6× faster** |
+| native (async)              | 0.05 ms (52.1 µs) | 19 186 op/s | **9.0× faster**  |
+| Node.js (sync, fs.statSync) | 0.2 ms (232.2 µs) | 4 306 op/s  | **2.0× faster**  |
+| Node.js (async, fs.stat)    | 0.5 ms (471.4 µs) | 2 121 op/s  | baseline         |
 
 **missing start path (tolerant fallback):**
 
 | Scenario                    | Mean              | Hz          | Relative        |
 | --------------------------- | ----------------- | ----------- | --------------- |
-| native (sync)               | 0.03 ms (31.9 µs) | 31 383 op/s | **2.3× faster** |
-| Node.js (sync, fs.statSync) | 0.07 ms (74.6 µs) | 13 413 op/s | baseline        |
+| native (sync)               | 0.04 ms (36.1 µs) | 27 663 op/s | **2.2× faster** |
+| Node.js (sync, fs.statSync) | 0.08 ms (77.8 µs) | 12 846 op/s | baseline        |
 
 <!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:END -->
 
@@ -1253,28 +1253,28 @@ directories to sum their counts in a single scan (sharing one `max` budget).
 
 | Scenario                               | Mean                | Hz       | Relative        |
 | -------------------------------------- | ------------------- | -------- | --------------- |
-| native (async)                         | 1.2 ms (1 249.7 µs) | 800 op/s | **1.5× faster** |
-| native (sync)                          | 1.3 ms (1 267.7 µs) | 789 op/s | **1.5× faster** |
-| Node.js (async, readdir withFileTypes) | 1.8 ms (1 775.4 µs) | 563 op/s | **1.0× faster** |
-| Node.js (sync, readdir withFileTypes)  | 1.9 ms (1 857.1 µs) | 538 op/s | baseline        |
+| native (sync)                          | 1.2 ms (1 242.7 µs) | 805 op/s | **1.7× faster** |
+| native (async)                         | 1.3 ms (1 271.8 µs) | 786 op/s | **1.6× faster** |
+| Node.js (async, readdir withFileTypes) | 2.0 ms (1 972.5 µs) | 507 op/s | **1.0× faster** |
+| Node.js (sync, readdir withFileTypes)  | 2.1 ms (2 066.5 µs) | 484 op/s | baseline        |
 
 **recursive tree, files only (~5000):**
 
 | Scenario                           | Mean                  | Hz       | Relative        |
 | ---------------------------------- | --------------------- | -------- | --------------- |
-| native (async)                     | 2.0 ms (2 007.1 µs)   | 498 op/s | **7.3× faster** |
-| native (sync)                      | 2.1 ms (2 098.1 µs)   | 477 op/s | **6.9× faster** |
-| Node.js (async, readdir recursive) | 3.1 ms (3 118.9 µs)   | 321 op/s | **4.7× faster** |
-| Node.js (sync, readdir recursive)  | 14.6 ms (14 577.1 µs) | 69 op/s  | baseline        |
+| native (async)                     | 2.2 ms (2 203.2 µs)   | 454 op/s | **8.7× faster** |
+| native (sync)                      | 2.2 ms (2 216.5 µs)   | 451 op/s | **8.6× faster** |
+| Node.js (async, readdir recursive) | 3.6 ms (3 613.6 µs)   | 277 op/s | **5.3× faster** |
+| Node.js (sync, readdir recursive)  | 19.1 ms (19 057.9 µs) | 52 op/s  | baseline        |
 
 **all entries — macOS O(1) fast path (5000):**
 
 | Scenario                 | Mean                | Hz           | Relative          |
 | ------------------------ | ------------------- | ------------ | ----------------- |
-| native (sync)            | 0.003 ms (2.5 µs)   | 397 888 op/s | **733.1× faster** |
-| native (async)           | 0.01 ms (10.6 µs)   | 94 055 op/s  | **173.3× faster** |
-| Node.js (sync, readdir)  | 1.8 ms (1 814.6 µs) | 551 op/s     | **1.0× faster**   |
-| Node.js (async, readdir) | 1.8 ms (1 842.4 µs) | 543 op/s     | baseline          |
+| native (sync)            | 0.003 ms (3.0 µs)   | 335 702 op/s | **655.2× faster** |
+| native (async)           | 0.01 ms (10.5 µs)   | 95 501 op/s  | **186.4× faster** |
+| Node.js (async, readdir) | 1.9 ms (1 936.4 µs) | 516 op/s     | **1.0× faster**   |
+| Node.js (sync, readdir)  | 2.0 ms (1 951.6 µs) | 512 op/s     | baseline          |
 
 <!-- COUNT_FILES_BENCHMARKS:END -->
 
@@ -1360,19 +1360,19 @@ regular-file size as a `bigint`.
 
 | Scenario                           | Mean                  | Hz       | Relative         |
 | ---------------------------------- | --------------------- | -------- | ---------------- |
-| native (async)                     | 2.3 ms (2 256.8 µs)   | 443 op/s | **24.1× faster** |
-| native (sync)                      | 3.0 ms (3 007.6 µs)   | 332 op/s | **18.1× faster** |
-| Node.js (sync, readdir + statSync) | 17.6 ms (17 562.5 µs) | 57 op/s  | **3.1× faster**  |
-| Node.js (async, readdir + stat)    | 54.5 ms (54 468.3 µs) | 18 op/s  | baseline         |
+| native (sync)                      | 2.1 ms (2 063.8 µs)   | 485 op/s | **31.5× faster** |
+| native (async)                     | 2.2 ms (2 151.8 µs)   | 465 op/s | **30.2× faster** |
+| Node.js (sync, readdir + statSync) | 19.3 ms (19 325.7 µs) | 52 op/s  | **3.4× faster**  |
+| Node.js (async, readdir + stat)    | 65.0 ms (65 030.9 µs) | 15 op/s  | baseline         |
 
 **recursive tree (~5000 files):**
 
 | Scenario                           | Mean                  | Hz       | Relative         |
 | ---------------------------------- | --------------------- | -------- | ---------------- |
-| native (async)                     | 2.8 ms (2 765.0 µs)   | 362 op/s | **19.2× faster** |
-| native (sync)                      | 2.8 ms (2 770.3 µs)   | 361 op/s | **19.2× faster** |
-| Node.js (sync, readdir + statSync) | 28.0 ms (27 956.3 µs) | 36 op/s  | **1.9× faster**  |
-| Node.js (async, readdir + stat)    | 53.2 ms (53 226.8 µs) | 19 op/s  | baseline         |
+| native (async)                     | 3.5 ms (3 511.3 µs)   | 285 op/s | **15.6× faster** |
+| native (sync)                      | 3.7 ms (3 737.4 µs)   | 268 op/s | **14.7× faster** |
+| Node.js (sync, readdir + statSync) | 32.7 ms (32 727.0 µs) | 31 op/s  | **1.7× faster**  |
+| Node.js (async, readdir + stat)    | 54.9 ms (54 911.4 µs) | 18 op/s  | baseline         |
 
 <!-- DIR_STATS_BENCHMARKS:END -->
 
@@ -1432,19 +1432,19 @@ to prune them together under one shared budget.
 
 | Scenario                               | Mean                  | Hz       | Relative        |
 | -------------------------------------- | --------------------- | -------- | --------------- |
-| native (sync)                          | 2.3 ms (2 274.1 µs)   | 440 op/s | **6.9× faster** |
-| native (async)                         | 2.4 ms (2 383.9 µs)   | 419 op/s | **6.6× faster** |
-| Node.js (async, readdir + stat + sort) | 11.9 ms (11 917.3 µs) | 84 op/s  | **1.3× faster** |
-| Node.js (sync, readdir + stat + sort)  | 15.8 ms (15 781.2 µs) | 63 op/s  | baseline        |
+| native (sync)                          | 2.4 ms (2 370.3 µs)   | 422 op/s | **7.5× faster** |
+| native (async)                         | 2.4 ms (2 433.2 µs)   | 411 op/s | **7.3× faster** |
+| Node.js (async, readdir + stat + sort) | 11.0 ms (10 951.5 µs) | 91 op/s  | **1.6× faster** |
+| Node.js (sync, readdir + stat + sort)  | 17.9 ms (17 859.9 µs) | 56 op/s  | baseline        |
 
 **nothing to prune — macOS O(1) guard (5000):**
 
 | Scenario                       | Mean                | Hz           | Relative          |
 | ------------------------------ | ------------------- | ------------ | ----------------- |
-| native (sync)                  | 0.003 ms (3.1 µs)   | 318 941 op/s | **584.6× faster** |
-| native (async)                 | 0.009 ms (9.3 µs)   | 107 939 op/s | **197.8× faster** |
-| Node.js (async, readdir count) | 1.8 ms (1 782.6 µs) | 561 op/s     | **1.0× faster**   |
-| Node.js (sync, readdir count)  | 1.8 ms (1 833.0 µs) | 546 op/s     | baseline          |
+| native (sync)                  | 0.003 ms (3.4 µs)   | 295 537 op/s | **578.2× faster** |
+| native (async)                 | 0.009 ms (9.3 µs)   | 107 337 op/s | **210.0× faster** |
+| Node.js (async, readdir count) | 1.9 ms (1 937.2 µs) | 516 op/s     | **1.0× faster**   |
+| Node.js (sync, readdir count)  | 2.0 ms (1 956.4 µs) | 511 op/s     | baseline          |
 
 <!-- PRUNE_FILES_BENCHMARKS:END -->
 

@@ -25,24 +25,24 @@ vitest workers the savings compound.
 
 <!-- BENCHMARKS:START -->
 
-Results from Node.js v22.22.2.
+Results from Node.js v24.19.0.
 
 ### vitest run — date-fns, 20 isolated workers
 
 | Scenario              | Mean (ms) | Throughput (hz) | Relative         |
 | --------------------- | --------- | --------------- | ---------------- |
-| raw (no plugin)       | 1 245     | 0.80            | baseline         |
-| precooked, cold cache | 399       | 2.51            | **3.12× faster** |
-| precooked, warm cache | 394       | 2.54            | **3.16× faster** |
+| raw (no plugin)       | 1 442     | 0.69            | baseline         |
+| precooked, cold cache | 398       | 2.52            | **3.63× faster** |
+| precooked, warm cache | 385       | 2.60            | **3.74× faster** |
 
 ### vitest run — date-fns + jsdom, 20 isolated workers
 
 | Scenario                                    | Mean (ms) | Throughput (hz) | Relative         |
 | ------------------------------------------- | --------- | --------------- | ---------------- |
-| raw (no plugin)                             | 2 326     | 0.43            | baseline         |
-| precooked, bundled transitives, cold cache  | 1 116     | 0.90            | **2.08× faster** |
-| precooked, bundled transitives, warm cache  | 847       | 1.18            | **2.75× faster** |
-| precooked, external transitives, cold cache | 1 107     | 0.90            | **2.10× faster** |
+| raw (no plugin)                             | 2 150     | 0.47            | baseline         |
+| precooked, bundled transitives, cold cache  | 1 014     | 0.99            | **2.12× faster** |
+| precooked, bundled transitives, warm cache  | 715       | 1.40            | **3.01× faster** |
+| precooked, external transitives, cold cache | 1 021     | 0.98            | **2.11× faster** |
 
 <!-- BENCHMARKS:END -->
 
@@ -343,6 +343,21 @@ export interface PrecookedBundleConfig {
    * Multiple specifiers can point to the same entry (alias).
    */
   entries: Record<string, string>;
+  /**
+   * Names of sibling bundles this one imports from. Each of their specifiers then externalizes to
+   * that bundle's artifact instead of being inlined or left to node resolution, so the graph keeps
+   * exactly one copy of the shared code — which is what `ModuleRegistry`-style singletons need.
+   *
+   * Dependencies build first, and this bundle rebuilds whenever one of them changes content. Point
+   * edges at code more stable than the dependent (a vendor bundle both a grid and a setup bundle use)
+   * rather than the other way round, or every edit to the dependency costs a rebuild here too.
+   *
+   * Importing a sibling's specifier *without* declaring it here is an error, not a silent
+   * fall-through: node would resolve it to the package's own files and load a second copy.
+   *
+   * Cycles and unknown names are rejected by {@link definePrecookedBundles}.
+   */
+  dependsOn?: readonly string[];
   /**
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
@@ -1156,9 +1171,53 @@ const jsdomEntry = await precookedNodeEntry(handle, "jsdom");
 ```
 
 It builds the bundle if needed, so call it where awaiting is free — a
-config hook, not a hot path. The file is content-addressed on the
-artifact path, so a rebuild writes a new one rather than mutating a
-file a running worker may be importing; superseded ones age out.
+config hook, not a hot path. The file is named after the artifact, so
+its path survives every content and export change of the bundle it
+fronts; entries left by configurations nothing resolves age out.
+
+### One bundle importing another
+
+Two bundles that share a package must not each inline their own copy —
+a `ModuleRegistry`-style singleton then exists twice, silently.
+`dependsOn` makes the shared one a real external:
+
+```ts
+definePrecookedBundles([
+  { name: "test-lib", entries: { "@testing-library/dom": ... } },
+  {
+    name: "harness",
+    entries: { "my-harness": ... },
+    // `@testing-library/dom` now externalizes to `test-lib`'s artifact
+    // instead of resolving through node to a second copy.
+    dependsOn: ["test-lib"],
+  },
+]);
+```
+
+Dependencies build first, and the dependent's artifact imports a proxy
+named after theirs. That name is stable across every rebuild of the
+dependency, so **a dependent never rebuilds when its dependency
+changes** — in watch mode it is told to reload, which is all an
+external import needs. Only a change to the dependency's
+*configuration* rebuilds it, since that moves the artifact. Cycles and
+unknown names are rejected by `definePrecookedBundles`.
+
+The import is **relative**, unlike every other external in an artifact:
+the proxy is a sibling of the artifact, so the two always travel
+together. A bundle that has no absolute paths to begin with —
+`transitivePackages: "bundle"` plus `preservePaths: false` plus
+`vendor` — keeps none, and its whole cache directory stays
+relocatable.
+
+Point edges at code more stable than the dependent — a vendor bundle
+that a grid bundle and a setup bundle both use — rather than the other
+way round.
+
+Importing a sibling's specifier *without* declaring it is an error
+naming both bundles. It used to fall through to node resolution, which
+lands on the package's own files and loads a second copy with nothing
+to say so. An explicit `transitivePackages` decision still wins, so a
+deliberate second copy remains possible.
 
 ### Monorepos with multiple versions of the same dep
 

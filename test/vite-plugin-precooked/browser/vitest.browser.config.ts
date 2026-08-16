@@ -12,12 +12,30 @@ import { cacheDirFor } from "../_cache-dir.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");
+const crossBundle = path.resolve(import.meta.dirname, "..", "fixtures", "cross-bundle");
 
 export default defineConfig({
   plugins: [
     precooked({
       cacheDir: cacheDirFor("browser"),
-      bundles: [{ name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false }],
+      bundles: [
+        { name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false },
+        // A cross-bundle edge emits an absolute path to the dependency's proxy. In a browser that
+        // reaches the runtime only if vite rewrites it to `/@fs/` like any other absolute import.
+        {
+          name: "xb-vendor",
+          entries: { "vendor-lib": path.join(crossBundle, "node_modules/vendor-lib/index.mjs") },
+          cache: false,
+          watch: false,
+        },
+        {
+          name: "xb-b",
+          entries: { "pkg-b": path.join(crossBundle, "pkg-b/entry.mjs") },
+          dependsOn: ["xb-vendor"],
+          cache: false,
+          watch: false,
+        },
+      ],
     }),
   ],
   // Pre-bundle the map consumer the source-map test imports; otherwise vite's

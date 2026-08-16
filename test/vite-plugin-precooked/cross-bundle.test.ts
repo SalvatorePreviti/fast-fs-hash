@@ -1,0 +1,264 @@
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { runnerImport } from "vite";
+import type { BuiltBundle, PrecookedBundleConfig } from "vite-plugin-precooked";
+import { afterEach, describe, expect, test } from "vitest";
+import { definePrecookedBundles, precooked } from "./_precooked.ts";
+
+const fixturesDir = path.resolve(import.meta.dirname, "fixtures/cross-bundle");
+const vendorEntry = path.join(fixturesDir, "node_modules/vendor-lib/index.mjs");
+const pkgBEntry = path.join(fixturesDir, "pkg-b/entry.mjs");
+const pkgAEntry = path.join(fixturesDir, "pkg-a/entry.mjs");
+const consumer = path.join(fixturesDir, "consumer.mjs");
+
+/** Present in an artifact only if that bundle inlined the file instead of importing it. */
+const VENDOR_SOURCE = "vendor-lib-inlined-source";
+const B_SOURCE = "pkg-b-inlined-source";
+
+const readCode = (built: BuiltBundle): string => readFileSync(built.file, "utf8");
+
+/**
+ * The ag-grid shape in miniature: one installed package (`vendor-lib`), one local package on top of
+ * it (`pkg-b`), and one local package on top of both (`pkg-a`) — so `vendor-lib` is reached by two
+ * routes and has to stay a single instance.
+ */
+const GRAPH: readonly PrecookedBundleConfig[] = [
+  { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
+  { name: "b", entries: { "pkg-b": pkgBEntry }, dependsOn: ["vendor"], cache: false, watch: false },
+  { name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["b", "vendor"], cache: false, watch: false },
+];
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A writable copy of the vendor package, for the tests that edit it. */
+function makeVendorCopy(marker: string): { dir: string; entry: string } {
+  const dir = mkdtempSync(path.join(tmpdir(), "precooked-cross-bundle-"));
+  tempDirs.push(dir);
+  const pkgRoot = path.join(dir, "node_modules/vendor-lib");
+  mkdirSync(pkgRoot, { recursive: true });
+  writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: "vendor-lib", type: "module" }));
+  const entry = path.join(pkgRoot, "index.mjs");
+  writeFileSync(entry, `export const shared = { marker: ${JSON.stringify(marker)} };\n`);
+  return { dir, entry };
+}
+
+describe("vite-plugin-precooked: cross-bundle dependencies", () => {
+  test("a dependency's specifiers are imported from its artifact, not inlined or re-resolved", async () => {
+    await using handle = definePrecookedBundles(GRAPH);
+
+    const [vendor, b, a] = await Promise.all([handle.resolve("vendor"), handle.resolve("b"), handle.resolve("a")]);
+
+    // Each bundle holds its own source and nothing below it. Before `dependsOn`, `a` and `b` each
+    // resolved `vendor-lib` through node and inlined (or externalized to) a copy of their own.
+    expect(readCode(vendor)).toContain(VENDOR_SOURCE);
+    expect(readCode(b)).toContain(B_SOURCE);
+    expect(readCode(b)).not.toContain(VENDOR_SOURCE);
+    expect(readCode(a)).not.toContain(B_SOURCE);
+    expect(readCode(a)).not.toContain(VENDOR_SOURCE);
+  });
+
+  test("runtime: the diamond converges on one instance of the shared dependency", async () => {
+    await using handle = definePrecookedBundles(GRAPH);
+
+    const { module: mod } = await runnerImport<{ result: Record<string, unknown> }>(consumer, {
+      configFile: false,
+      plugins: [precooked({ handle })],
+    });
+
+    // `sameSharedObject` is the assertion that matters: `pkg-a` reaches `vendor-lib` directly AND
+    // through `pkg-b`, and only a single module instance makes those the same object.
+    expect(mod.result).toEqual({
+      sameSharedObject: true,
+      bMarker: B_SOURCE,
+      sharedMarker: VENDOR_SOURCE,
+    });
+  });
+
+  test("importing a sibling's specifier without declaring it names both bundles", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
+      // No `dependsOn`: node would resolve `vendor-lib` to the package itself and load a second copy.
+      { name: "b", entries: { "pkg-b": pkgBEntry }, cache: false, watch: false },
+    ]);
+
+    await expect(handle.resolve("b")).rejects.toThrow(/bundle "b" imports "vendor-lib", which bundle "vendor"/);
+  });
+
+  test("an explicit transitivePackages decision still wins over the sibling check", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
+      {
+        name: "b",
+        entries: { "pkg-b": pkgBEntry },
+        // Deliberately a second copy — the error exists for the silent case, not to forbid the choice.
+        transitivePackages: (id) => (id === "vendor-lib" ? "bundle" : undefined),
+        cache: false,
+        watch: false,
+      },
+    ]);
+
+    expect(readCode(await handle.resolve("b"))).toContain(VENDOR_SOURCE);
+  });
+
+  test("a dependency's edits never rebuild its dependents", async () => {
+    const { dir, entry } = makeVendorCopy("v1");
+    const localB = path.join(dir, "b.mjs");
+    writeFileSync(localB, `export { shared } from "vendor-lib";\nexport const b = 1;\n`);
+
+    await using handle = definePrecookedBundles(
+      [
+        { name: "vendor", entries: { "vendor-lib": entry }, watch: false },
+        { name: "b", entries: { "pkg-b": localB }, dependsOn: ["vendor"], watch: false },
+      ],
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+    );
+
+    const cold = await handle.resolve("b");
+    expect(cold.fromCache).toBe(false);
+    const proxyImport = readCode(cold).match(/node-entry\.[^"']+\.mjs/)?.[0];
+    expect(proxyImport).toBeDefined();
+
+    // A different vendor implementation, and a different export surface with it.
+    writeFileSync(entry, `export const shared = { marker: "v2" };\nexport const extra = 2;\n`);
+    handle.invalidate();
+
+    const after = await handle.resolve("b");
+    // `b` imports `vendor` externally at a path derived from vendor's *configuration*, so nothing
+    // about vendor's content or exports reaches it: same artifact, same proxy, served from cache.
+    expect(after.fromCache).toBe(true);
+    expect(after.file).toBe(cold.file);
+    expect(readCode(after)).toContain(proxyImport as string);
+    // ...and the proxy itself was refreshed, so it fronts the new build rather than the old one.
+    expect(readFileSync(path.join(dir, ".precooked", proxyImport as string), "utf8")).toContain(
+      path.basename((await handle.resolve("vendor")).file)
+    );
+  });
+
+  test("invalidating a dependency leaves its dependents alone", async () => {
+    const { dir, entry } = makeVendorCopy("v1");
+    const localB = path.join(dir, "b.mjs");
+    writeFileSync(localB, `export { shared } from "vendor-lib";\n`);
+
+    await using handle = definePrecookedBundles(
+      [
+        { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: false },
+        { name: "b", entries: { "pkg-b": localB }, dependsOn: ["vendor"], cache: false, watch: false },
+      ],
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+    );
+
+    const first = await handle.resolve("b");
+    handle.invalidate("vendor");
+    // Nothing to redo: `b`'s artifact imports a path that survives vendor's rebuild.
+    expect(await handle.resolve("b")).toBe(first);
+  });
+
+  test("a vendor-style graph stays relocatable: cache dir copied elsewhere still loads", async () => {
+    // The one shape that has no absolute paths to begin with — `preservePaths: false` drops the
+    // per-file intrinsics, `vendor` drops the source-map prologue, `"bundle"` leaves no external
+    // node_modules path. A cross-bundle edge must not be what pins it to the machine that built it.
+    const { dir, entry } = makeVendorCopy("relocatable");
+    const localB = path.join(dir, "b.mjs");
+    writeFileSync(localB, `export { shared } from "vendor-lib";\n`);
+    const portable = { transitivePackages: "bundle", preservePaths: false, vendor: true, watch: false } as const;
+    const cacheDir = path.join(dir, ".precooked");
+
+    await using handle = definePrecookedBundles(
+      [
+        { name: "vend", entries: { "vendor-lib": entry }, ...portable },
+        { name: "bb", entries: { "pkg-b": localB }, dependsOn: ["vend"], ...portable },
+      ],
+      { projectRoot: dir, cacheDir }
+    );
+
+    const built = await handle.resolve("bb");
+    const code = readCode(built);
+    expect(code).toMatch(/from"\.\/node-entry\./);
+    expect(code).not.toMatch(/["'`]\/[A-Za-z0-9_./@-]{10,}["'`]/);
+
+    // The real claim: move the whole directory somewhere the build never knew about, and import the
+    // proxy from there. Anything absolute inside would still reach back to the original.
+    const moved = path.join(mkdtempSync(path.join(tmpdir(), "precooked-moved-")), "elsewhere");
+    tempDirs.push(path.dirname(moved));
+    cpSync(cacheDir, moved, { recursive: true });
+    const proxy = readdirSync(moved).find((f) => f.startsWith("node-entry.vend."));
+    expect(proxy).toBeDefined();
+    const mod = (await import(pathToFileURL(path.join(moved, proxy as string)).href)) as { shared: { marker: string } };
+    expect(mod.shared.marker).toBe("relocatable");
+  });
+
+  test("watch: a dependency's rebuild keeps its artifact path, and reloads the dependent without rebuilding it", async () => {
+    const { dir, entry } = makeVendorCopy("v1");
+    const localB = path.join(dir, "b.mjs");
+    writeFileSync(localB, `export { shared } from "vendor-lib";\n`);
+
+    await using handle = definePrecookedBundles(
+      [
+        // Under node_modules, so `watch` has to be explicit — the path heuristic says vendor.
+        { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: true },
+        { name: "b", entries: { "pkg-b": localB }, dependsOn: ["vendor"], cache: false, watch: false },
+      ],
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+    );
+
+    const vendorFirst = await handle.resolve("vendor");
+    const bFirst = await handle.resolve("b");
+
+    const dependentNotified: string[] = [];
+    handle._subscribe("b", (built) => dependentNotified.push(built.file));
+    const vendorRebuilt = new Promise<void>((resolve) => {
+      handle._subscribe("vendor", (built) => {
+        if (readCode(built).includes("v2")) {
+          resolve();
+        }
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 100)); // let the watcher attach before mutating
+    writeFileSync(entry, `export const shared = { marker: "v2" };\n`);
+    await Promise.race([
+      vendorRebuilt,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000)),
+    ]);
+
+    // The invariant the whole design rests on: a rebuild does NOT move the artifact, because the
+    // fingerprint is over configuration and source content is tracked separately. If it moved, every
+    // dependent's baked import would be stale.
+    const vendorAfter = await handle.resolve("vendor");
+    expect(vendorAfter.file).toBe(vendorFirst.file);
+    expect(readCode(vendorAfter)).toContain("v2");
+
+    // So `b` is told to reload and nothing more — same BuiltBundle, never rebuilt.
+    expect(dependentNotified).toEqual([bFirst.file]);
+    expect(await handle.resolve("b")).toBe(bFirst);
+  });
+
+  test("a dependsOn cycle is rejected at declaration time", () => {
+    expect(() =>
+      definePrecookedBundles([
+        { name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["b"] },
+        { name: "b", entries: { "pkg-b": pkgBEntry }, dependsOn: ["a"] },
+      ])
+    ).toThrow(/dependsOn cycle "a" -> "b" -> "a"/);
+  });
+
+  test("a bundle depending on itself is rejected", () => {
+    expect(() => definePrecookedBundles([{ name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["a"] }])).toThrow(
+      /dependsOn cycle "a" -> "a"/
+    );
+  });
+
+  test("dependsOn an unknown bundle is rejected at declaration time", () => {
+    expect(() => definePrecookedBundles([{ name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["nope"] }])).toThrow(
+      /bundle "a" dependsOn unknown bundle "nope"/
+    );
+  });
+});

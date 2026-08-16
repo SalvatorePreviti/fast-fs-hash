@@ -19,6 +19,7 @@ import type { SubpathExport, SubpathInfo, SubpathMap } from "./merge-plugin.ts";
 import { buildSubpathExports } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import { safeRealpath } from "./path-utils.ts";
+import type { DependencyExternals } from "./plugins.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
@@ -154,6 +155,8 @@ function builtFromPayload(
   return {
     name,
     file,
+    // The build tracked it iff it existed, so the tracked list is the record of whether there is one.
+    sourceMapFile: trackedSourceMap(file, sessionFiles),
     subpaths: new PackedSubpathMap(payload[0]),
     moduleSubpaths: new PackedSubpathMap(payload[1]),
     get inputFiles(): ReadonlySet<string> {
@@ -164,6 +167,18 @@ function builtFromPayload(
     },
     fromCache: true,
   };
+}
+
+/** The `.map` if the build tracked one, `undefined` if it emitted none. Same normalization as
+ *  {@link collectInputFiles}, which decides membership of the same list. */
+function trackedSourceMap(file: string, sessionFiles: readonly string[]): string | undefined {
+  const artifactMap = resolvePath(file + ".map");
+  for (let i = 0, len = sessionFiles.length; i < len; ++i) {
+    if (resolvePath(sessionFiles[i] as string) === artifactMap) {
+      return file + ".map";
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -254,6 +269,12 @@ export interface ResolveWithCacheCtx {
   target: PrecookedTarget;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
   extraInputs: readonly string[];
+  /** Specifiers this bundle's `dependsOn` siblings expose, already built. */
+  dependencies: DependencyExternals | undefined;
+  /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
+  siblingSpecifiers: ReadonlyMap<string, string> | undefined;
+  /** Each dependency's artifact name and export surface, sorted. See {@link BundleFingerprintInput}. */
+  dependencyArtifacts: readonly string[];
   projectMarkers: ProjectMarkers;
   /** Precomputed handle-level fingerprint prefix (see fingerprint.ts). */
   contextDigest: string;
@@ -603,22 +624,28 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       sourceMaps,
       conditions: ctx.conditions,
       target: ctx.target,
+      dependencies: ctx.dependencies,
+      siblingSpecifiers: ctx.siblingSpecifiers,
       readNearestPackageJson,
       watchExtras,
     });
 
     // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
-    // alongside the input set; builtFromPayload excludes them on read. Skip the
-    // .map when unemitted — else every open would miss a nonexistent file.
-    // Set even when the manifest is not written: this is also the set the
-    // retained cache's watcher watches, and `cache: false` still wants rebuilds.
+    // alongside the input set; builtFromPayload excludes them on read. Set even
+    // when the manifest is not written: this is also the set the retained cache's
+    // watcher watches, and `cache: false` still wants rebuilds.
+    //
+    // Asking `built` rather than `emitSourceMap`: rolldown writes no `.map` for a chunk with no
+    // mapped content — an entry that only re-exports externals is the reachable case — and tracking
+    // a file that was never written makes every later `open()` report it missing, so the bundle
+    // could never be served from cache again.
     const inFiles = built.inputFiles;
-    const artifactCount = emitSourceMap ? 2 : 1;
-    const tracked = new Array<string>(artifactCount + inFiles.size);
+    const mapFile = built.sourceMapFile;
+    const tracked = new Array<string>((mapFile ? 2 : 1) + inFiles.size);
     let t = 0;
     tracked[t++] = bundleFile;
-    if (emitSourceMap) {
-      tracked[t++] = bundleFile + ".map";
+    if (mapFile) {
+      tracked[t++] = mapFile;
     }
     for (const f of inFiles) {
       tracked[t++] = f;

@@ -547,4 +547,23 @@ describe("vite-plugin-precooked: disk cache", () => {
     await runOnce(makeHandle(counter2, "none"));
     expect(counter2.n).toBe(0);
   });
+
+  test("an entry that maps to nothing gets no .map, and is still cacheable", async () => {
+    // Rolldown emits no `.map` for a chunk with no mapped content, whatever `sourceMaps` asks for.
+    // Tracking one anyway made every later `open()` report it missing — a bundle that rebuilt on
+    // every run, forever.
+    const entry = path.join(cacheDir, "reexport-only.mjs");
+    writeFileSync(entry, `export { basename } from "node:path";\n`);
+    const build = async (): Promise<boolean> => {
+      await using handle = definePrecookedBundles([{ name: "thin", entries: { thin: entry }, watch: false }], {
+        cacheDir,
+        projectRoot: cacheDir,
+      });
+      return (await handle.resolve("thin")).fromCache;
+    };
+
+    expect(await build()).toBe(false);
+    expect(readdirSync(cacheDir).some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
+    expect(await build()).toBe(true);
+  });
 });
