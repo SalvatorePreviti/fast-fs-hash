@@ -1,10 +1,14 @@
 import { createRequire, isBuiltin } from "node:module";
 import { dirname as pathDirname, resolve as pathResolve } from "node:path";
+import type { ImportKind } from "./conditions.ts";
+import { resolveConditionOverride } from "./conditions.ts";
 import type {
   PrecookedAlias,
   PrecookedTarget,
+  ResolvedConditions,
   TransitivePackagesDecision,
   TransitivePackagesOption,
+  TransitivePackagesResolver,
 } from "./define-bundles-types.ts";
 import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
 import { INTRINSICS_CODE_RE, INTRINSICS_FILE_RE, isAbsoluteId, isCjsSource, isNodeBuiltin } from "./path-utils.ts";
@@ -51,8 +55,8 @@ export function buildNativeAddonPlugin(externalIds?: Set<string> | undefined) {
     name: "vite-plugin-precooked:native-addons",
     resolveId: {
       filter: { id: /\.node$/ },
-      handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
-        return externalize(this, source, importer, externalIds);
+      handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
+        return externalize(this, source, importer, externalIds, extra?.kind);
       },
     },
   };
@@ -140,6 +144,42 @@ function applyAlias(source: string, find: string | RegExp, replacement: string):
 
 const SLASH_CODE = 47;
 
+export interface BuildConditionsPluginOptions {
+  target: PrecookedTarget;
+  conditions: ResolvedConditions;
+  /** Forces `require` semantics, so the two options compose instead of one silently undoing the other. */
+  cjsResolution: boolean | undefined;
+}
+
+/**
+ * Extra export conditions — see {@link ConditionsOption}. Runs after the externals plugin, so it only
+ * picks the *file* for something already destined to be bundled: an external is resolved with the
+ * conditions its runtime will actually use, and `source` is a lie there.
+ */
+export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
+  const { target, conditions } = opts;
+  const forcedKind: ImportKind | undefined = opts.cjsResolution ? "require-call" : undefined;
+  return {
+    name: "vite-plugin-precooked:conditions",
+    resolveId: {
+      // Same exclusion as the externals plugin: conditions only ever apply to a package's
+      // `exports`/`imports`, which relative and absolute ids never consult.
+      filter: { id: { exclude: /^[./\0]/ } },
+      async handler(
+        source: string,
+        importer: string | undefined,
+        extra?: { kind?: ImportKind }
+      ): Promise<string | null> {
+        if (importer === undefined) {
+          return null;
+        }
+        const kind = forcedKind ?? extra?.kind;
+        return (await resolveConditionOverride(pathDirname(importer), source, target, kind, conditions)) ?? null;
+      },
+    },
+  };
+}
+
 /**
  * Node's `require` resolution for bare specifiers — see {@link PrecookedBundleConfig.cjsResolution}.
  * Runs after the externals plugin so declared entries and externalization still decide first; this
@@ -167,13 +207,32 @@ export function buildCjsResolutionPlugin() {
   };
 }
 
-/** Static fallback when `transitivePackages` isn't a callback. */
+/** Static fallback when `transitivePackages` names no per-id rule. */
 function staticTransitiveDecision(opt: TransitivePackagesOption | undefined): TransitivePackagesDecision {
   return opt === "bundle" ? "bundle" : "external";
 }
 
+/**
+ * The per-id rule of a `transitivePackages` option, or `undefined` when it has none. A name list
+ * becomes the callback it is shorthand for: listed ids bundle, the rest defer to the next level.
+ */
+function transitiveResolver(opt: TransitivePackagesOption | undefined): TransitivePackagesResolver | undefined {
+  if (typeof opt === "function") {
+    return opt;
+  }
+  if (opt === undefined || typeof opt === "string") {
+    return undefined;
+  }
+  const set = opt instanceof Set ? opt : new Set(opt);
+  return (id: string) => (set.has(id) ? "bundle" : undefined);
+}
+
 interface ResolveIdCtx {
-  resolve(source: string, importer?: string, options?: { skipSelf?: boolean }): Promise<{ id: string } | null>;
+  resolve(
+    source: string,
+    importer?: string,
+    options?: { skipSelf?: boolean; kind?: ImportKind | undefined }
+  ): Promise<{ id: string } | null>;
 }
 
 export interface BuildExternalsPluginOptions {
@@ -210,8 +269,8 @@ export interface BuildExternalsPluginOptions {
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { entries, perBundle, handleLevel, externalIds } = opts;
   const isBuiltinFor = opts.target === "node" ? isBuiltin : isNodeBuiltin;
-  const cb1 = typeof perBundle === "function" ? perBundle : undefined;
-  const cb2 = typeof handleLevel === "function" ? handleLevel : undefined;
+  const cb1 = transitiveResolver(perBundle);
+  const cb2 = transitiveResolver(handleLevel);
   const staticIsExternal = staticTransitiveDecision(perBundle ?? handleLevel) === "external";
 
   return {
@@ -220,7 +279,8 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       // Excluded in rust: relative (`./`, `../`), absolute (`/`), virtual
       // (`\0`). Only bare + `node:*` specifiers reach the handler.
       filter: { id: { exclude: /^[./\0]/ } },
-      async handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
+      async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
+        const kind = extra?.kind;
         const entry = entries[source];
         if (entry !== undefined) {
           // Unless the entry IS the importer: a wrapper entry re-exporting the package it declares
@@ -234,7 +294,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (cb1) {
           const decision = await cb1(source, importer);
           if (decision === "external") {
-            return externalize(this, source, importer, externalIds);
+            return externalize(this, source, importer, externalIds, kind);
           }
           if (decision === "bundle") {
             return null;
@@ -243,13 +303,13 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (cb2) {
           const decision = await cb2(source, importer);
           if (decision === "external") {
-            return externalize(this, source, importer, externalIds);
+            return externalize(this, source, importer, externalIds, kind);
           }
           if (decision === "bundle") {
             return null;
           }
         }
-        return staticIsExternal ? externalize(this, source, importer, externalIds) : null;
+        return staticIsExternal ? externalize(this, source, importer, externalIds, kind) : null;
       },
     },
   };
@@ -264,13 +324,18 @@ async function externalize(
   ctx: ResolveIdCtx,
   source: string,
   importer: string | undefined,
-  externalIds: Set<string> | undefined
+  externalIds: Set<string> | undefined,
+  kind: ImportKind | undefined
 ): Promise<{ id: string; external: true }> {
   if (importer !== undefined) {
     // `skipSelf` is load-bearing, not decoration: this hook externalizes every
     // bare specifier, so re-entering it would recurse forever. Rolldown defaults
     // it to true, but nothing that guards an infinite loop should rely on a default.
-    const resolved = await ctx.resolve(source, importer, { skipSelf: true });
+    // `kind` forwarded, not defaulted: the artifact is ESM, so rolldown would otherwise pick the
+    // `import` condition for a `require()` call site too — externalizing a dual package's ESM half
+    // and then requiring it. That only loads at all because Node 22 permits `require()` of an ES
+    // module, and it breaks outright under any loader that does not.
+    const resolved = await ctx.resolve(source, importer, { skipSelf: true, kind });
     const id = resolved?.id;
     if (id !== undefined && isAbsoluteId(id)) {
       externalIds?.add(id);

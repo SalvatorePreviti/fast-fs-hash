@@ -8,6 +8,8 @@ export { pruneNodeCompileCache, pruneNodeCompileCacheSync } from "fast-fs-hash";
 export { definePrecookedBundles } from "./define-bundles.ts";
 export type {
   BuiltBundle,
+  ConditionsObject,
+  ConditionsOption,
   DefinePrecookedBundlesOptions,
   ExtraFingerprint,
   InvalidateByFile,
@@ -22,6 +24,7 @@ export type {
   PrecookedPruneOptions,
   PrecookedRolldownOptions,
   PrecookedTarget,
+  ResolvedConditions,
   RolldownConfigure,
   SourceMapsObject,
   SourceMapsOption,

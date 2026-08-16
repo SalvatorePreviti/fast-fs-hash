@@ -575,6 +575,62 @@ describe("pruneFiles", () => {
     });
   });
 
+  describe("exclude", () => {
+    it("drops matches from the candidate set, so the budget applies to what is left", async () => {
+      const r = await prune(
+        (dir) => {
+          for (let i = 0; i < 4; i++) {
+            file(dir, `f${i}.log`, 10, 1_000_000 + i);
+          }
+          for (let i = 0; i < 3; i++) {
+            file(dir, `mine${i}.log`, 10, 1_000_000 + i);
+          }
+        },
+        { maxCount: 2, exclude: "mine*" }
+      );
+      // Never candidates at all: not scanned, not counted against the budget, not deleted.
+      expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 20n, errors: 0, kept: 2 });
+    });
+
+    it("wins over match", async () => {
+      const dir = freshDir();
+      file(dir, "a.log", 10, 1_000_000);
+      file(dir, "b.log", 10, 1_000_001);
+      await pruneFiles(dir, { match: "*.log", exclude: "b.*", maxAgeMs: 1_000, keepNewest: false });
+      expect(readdirSync(dir).sort()).toEqual(["b.log"]);
+    });
+  });
+
+  describe("keepNewest", () => {
+    it("false lets a policy empty the directory, for candidates that are dead rather than surplus", async () => {
+      const r = await prune(
+        (dir) => {
+          for (let i = 0; i < 3; i++) {
+            file(dir, `f${i}.log`, 10, 1_000_000 + i);
+          }
+        },
+        { maxCount: 0, maxAgeMs: 1_000, keepNewest: false }
+      );
+      expect(r.deleted).toBe(3);
+      expect(r.kept).toBe(0);
+    });
+
+    it("false still honours keep and the minAgeMs floor", async () => {
+      const dir = freshDir();
+      file(dir, "old.log", 10, 1_000_000);
+      file(dir, "pinned.log", 10, 1_000_001);
+      writeFileSync(join(dir, "fresh.log"), "x"); // written now, so inside minAgeMs
+      await pruneFiles(dir, {
+        match: "*.log",
+        maxAgeMs: 1_000,
+        minAgeMs: 60_000,
+        keep: ["pinned.log"],
+        keepNewest: false,
+      });
+      expect(readdirSync(dir).sort()).toEqual(["fresh.log", "pinned.log"]);
+    });
+  });
+
   describe("never deleting live artifacts", () => {
     it("always keeps the newest unit, however small the budget", async () => {
       // A byte budget below one artifact must not empty the cache it exists to bound.

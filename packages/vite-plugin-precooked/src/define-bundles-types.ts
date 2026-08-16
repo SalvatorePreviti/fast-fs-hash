@@ -71,9 +71,56 @@ export type TransitivePackagesResolver = (
  * - `"external"` (default): keep them external; absolute-path requires
  *   resolve version-sensitive deps to the same copy the source intended.
  * - `"bundle"`: inline every transitive dep into the merged chunk.
+ * - a list or `Set` of package names: bundle those, defer the rest.
  * - callback: per-id decision (`undefined` defers to the static fallback).
+ *
+ * Prefer the list over the equivalent callback. A callback is fingerprinted by
+ * its source text, which cannot see what it closes over: `(id) => set.has(id)`
+ * reads the same after `set` gains a member, so the stale artifact is reused.
+ * A list is fingerprinted by its contents. A callback that closes over state
+ * still needs {@link PrecookedBundleConfig.extraFingerprint}.
  */
-export type TransitivePackagesOption = "bundle" | "external" | TransitivePackagesResolver;
+export type TransitivePackagesOption =
+  | "bundle"
+  | "external"
+  | readonly string[]
+  | ReadonlySet<string>
+  | TransitivePackagesResolver;
+
+/**
+ * Export conditions added *in front of* the ones the call site would use anyway — rolldown's
+ * `["import", "node", "default"]` and friends, picked per platform and per import kind. Additive, so
+ * a `require()` inside the bundle keeps resolving as a `require()`. (`rolldown.resolve.conditionNames`
+ * is the escape hatch that replaces them instead, at the cost of that kind-awareness.)
+ *
+ * Default `["source"]`: a linked package built from the same repo is bundled from its own sources
+ * rather than from a `dist` that may not have been rebuilt. Only packages declaring the condition are
+ * affected at all.
+ *
+ * The array shorthand keeps `firstPartyOnly`; pass the object form to change it.
+ */
+export type ConditionsOption = readonly string[] | ConditionsObject;
+
+/** The object form of {@link ConditionsOption}. */
+export interface ConditionsObject {
+  /** Conditions to prepend, highest priority first. Empty disables the feature. */
+  names: readonly string[];
+  /**
+   * Apply the conditions only to first-party packages — those whose realpath is outside
+   * `node_modules`, which includes a workspace package symlinked into it. Default `true`: a published
+   * package that happens to ship a `source` condition (preact, for one) should keep serving the build
+   * it published. Set `false` to apply them to dependencies too.
+   */
+  firstPartyOnly?: boolean | undefined;
+}
+
+/** Normalized {@link ConditionsOption} produced by `resolveConditions`. */
+export interface ResolvedConditions {
+  /** Conditions to prepend, highest priority first. */
+  names: readonly string[];
+  /** Whether the conditions are restricted to packages outside `node_modules`. */
+  firstPartyOnly: boolean;
+}
 
 /**
  * What stack-trace remap covers and what's emitted to disk.
@@ -152,6 +199,8 @@ export interface PrecookedBundleConfig {
   css?: "empty" | "inline" | undefined;
   /** Aliases applied inside this bundle. See {@link PrecookedAlias}. Composes after handle-level. */
   aliases?: readonly PrecookedAlias[] | undefined;
+  /** Extra export conditions for this bundle. See {@link ConditionsOption}. Composes after handle-level. */
+  conditions?: ConditionsOption | undefined;
   /**
    * Resolve bare specifiers with Node's `require` algorithm, for a bundle whose graph is CJS
    * throughout. A dual package otherwise yields its ESM half, whose default export is often the class
@@ -217,9 +266,10 @@ export interface PrecookedBundleConfig {
  * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
  * for CI, or when something else owns the directory's lifetime.
  *
- * Two sweeps run after a rebuild, in the background, and neither ever deletes the
- * artifacts of the build that just ran. Every field is optional; omitted fields
- * keep the default.
+ * Two sweeps run in the background whenever a bundle is resolved — served from cache
+ * as much as rebuilt, or a project that stops rebuilding would keep every generation
+ * it ever wrote — and neither ever deletes what the current run is being served.
+ * Every field is optional; omitted fields keep the default.
  */
 export type PrecookedPruneOption = false | PrecookedPruneOptions;
 
@@ -241,6 +291,16 @@ export interface PrecookedPruneOptions {
    * rebuild.
    */
   maxAgeMs?: number | undefined;
+  /**
+   * Reclaim age for artifacts of bundle names this handle does not declare — renamed,
+   * deleted, or moved to another config. Shorter than {@link maxAgeMs} because nothing
+   * here will ever ask for them again. Default `3` days; `0` disables the sweep.
+   *
+   * A name unknown here may still be another handle's live bundle in a shared cache
+   * directory, which is why this is an age policy and not a liveness one: `minAgeMs`
+   * keeps whatever was used recently, and being wrong costs that handle one rebuild.
+   */
+  orphanMaxAgeMs?: number | undefined;
   /**
    * Nothing used this recently is evicted by the size/count ceilings below,
    * whatever they say. A sibling project or a parallel test run may still be
@@ -293,6 +353,8 @@ export interface DefinePrecookedBundlesOptions {
   transitivePackages?: TransitivePackagesOption | undefined;
   /** Applied to every bundle, before each bundle's own. See {@link PrecookedAlias}. */
   aliases?: readonly PrecookedAlias[] | undefined;
+  /** Applied to every bundle, before each bundle's own. See {@link ConditionsOption}. */
+  conditions?: ConditionsOption | undefined;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */

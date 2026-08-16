@@ -55,6 +55,7 @@ namespace fast_fs_hash {
   struct CountFilesOptions {
     const std::vector<std::string> * globs;  // basename globs; empty = no glob filter
     const std::vector<std::string> * exts;  // leading-dot extensions (".ts"); empty = no ext filter
+    const std::vector<std::string> * excludeGlobs;  // basename globs rejected outright; empty = none
     uint64_t max;  // 0 = unlimited; else stop once reached
     bool recursive;  // descend into subdirectories
     bool onlyFiles;  // count only regular files (exclude dirs / symlinks / …)
@@ -76,7 +77,7 @@ namespace fast_fs_hash {
   /** True when any filter is configured. Hoisted out of scan loops: with no
    *  filter the name length is never needed, which saves a strlen per entry. */
   FSH_FORCE_INLINE bool count_has_filter_(const CountFilesOptions & o) noexcept {
-    return !o.exts->empty() || !o.globs->empty();
+    return !o.exts->empty() || !o.globs->empty() || !o.excludeGlobs->empty();
   }
 
 #ifndef _WIN32
@@ -90,7 +91,8 @@ namespace fast_fs_hash {
   }
 #endif
 
-  /** Does `name` (length `len`) pass the extension + glob filters? */
+  /** Does `name` (length `len`) pass the extension + glob filters? `exclude` wins over `globs`,
+   *  so a name can be selected broadly and carved out precisely. */
   inline bool count_name_matches_(const char * name, size_t len, const CountFilesOptions & o) noexcept {
     const auto & exts = *o.exts;
     if (!exts.empty()) {
@@ -103,6 +105,11 @@ namespace fast_fs_hash {
         }
       }
       if (!ok) {
+        return false;
+      }
+    }
+    for (const auto & g : *o.excludeGlobs) {
+      if (::wildmatch(g.c_str(), name, COUNT_GLOB_FLAGS) == WM_MATCH) {
         return false;
       }
     }
@@ -157,7 +164,7 @@ namespace fast_fs_hash {
     // Fast path: the default (count every entry of a single level, unfiltered) →
     // read the count straight from directory metadata. Any miss (missing dir /
     // unsupported volume) drops through to the enumeration, which is always correct.
-    if (!o.recursive && !o.onlyFiles && !o.skipHidden && o.globs->empty() && o.exts->empty()) {
+    if (!o.recursive && !o.onlyFiles && !o.skipHidden && !count_has_filter_(o)) {
       uint64_t total = 0;
       bool ok = true;
       for (const auto & root : roots) {

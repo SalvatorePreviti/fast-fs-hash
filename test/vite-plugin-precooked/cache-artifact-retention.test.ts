@@ -99,6 +99,51 @@ test("evicts a fingerprint whole — no orphaned .map or .fsh left behind", asyn
   }
 }, 60_000);
 
+test("applies the budget on a cache hit, not only after a rebuild", async () => {
+  // Four configurations, all inside the default budget, so nothing is swept yet.
+  for (let i = 0; i < 4; ++i) {
+    await buildVariant("hit", i);
+  }
+  expect(fingerprintsOf("hit").size).toBe(4);
+
+  // The same configuration again: served from disk without rebuilding. A run that only
+  // reads still has to apply the budget, or a project that stops editing its sources keeps
+  // every generation it ever built.
+  await using handle = definePrecookedBundles(
+    [{ name: "hit", entries: { "@x/x": fixtureEntry }, extraFingerprint: "variant-3" }],
+    { cacheDir, prune: { keepPerBundle: 1 } }
+  );
+  const built = await handle.resolve("hit");
+  await new Promise((r) => setTimeout(r, 50));
+
+  const survivor = /^hit\.([0-9a-f]{10})\./.exec(path.basename(built.file))?.[1];
+  expect(fingerprintsOf("hit")).toEqual(new Set([survivor]));
+}, 60_000);
+
+test("reclaims the artifacts of bundle names the handle no longer declares", async () => {
+  await buildVariant("still-here", 0);
+  await buildVariant("renamed-away", 0);
+  expect(fingerprintsOf("renamed-away").size).toBe(1);
+
+  // A handle that declares only one of the two. The other's artifacts are dead weight:
+  // nothing in this configuration will ever ask for them again.
+  await using handle = definePrecookedBundles(
+    // Same configuration as the build above, so this run is a pure cache hit and still sweeps.
+    [{ name: "still-here", entries: { "@x/x": fixtureEntry }, extraFingerprint: "variant-0" }],
+    {
+      cacheDir,
+      // `intervalMs: 0` because the builds above already swept: the sweep remembers on disk
+      // that it ran, and would otherwise skip this one as part of the same 20-minute window.
+      prune: { orphanMaxAgeMs: 1, minAgeMs: 0, intervalMs: 0 },
+    }
+  );
+  await handle.resolve("still-here");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(fingerprintsOf("renamed-away").size).toBe(0);
+  expect(fingerprintsOf("still-here").size).toBe(1);
+}, 60_000);
+
 test("a bundle's sweep never touches another bundle's artifacts", async () => {
   await buildVariant("keep-me", 0);
   const before = fingerprintsOf("keep-me");

@@ -36,6 +36,7 @@ namespace fast_fs_hash {
       std::vector<std::string> dirs,
       std::vector<std::string> globs,
       std::vector<std::string> exts,
+      std::vector<std::string> excludeGlobs,
       std::vector<std::string> groupSuffixes,
       uint64_t maxCount,
       uint64_t olderThanMs,
@@ -52,12 +53,14 @@ namespace fast_fs_hash {
       uint64_t leaseTtlNs,
       uint64_t stampCutoffMs,
       std::string stampName,
-      bool dirUnits
+      bool dirUnits,
+      bool keepNewest
     ) :
       AddonWorker(env, deferred),
       dirs_(std::move(dirs)),
       globs_(std::move(globs)),
       exts_(std::move(exts)),
+      excludeGlobs_(std::move(excludeGlobs)),
       groupSuffixes_(std::move(groupSuffixes)),
       maxCount_(maxCount),
       olderThanMs_(olderThanMs),
@@ -74,30 +77,14 @@ namespace fast_fs_hash {
       leaseTtlNs_(leaseTtlNs),
       stampCutoffMs_(stampCutoffMs),
       stampName_(std::move(stampName)),
-      dirUnits_(dirUnits) {}
+      dirUnits_(dirUnits),
+      keepNewest_(keepNewest) {}
 
     void Execute() override {
-      const PruneOptions o{
-        &globs_,
-        &exts_,
-        &groupSuffixes_,
-        maxCount_,
-        olderThanMs_,
-        newerThanMs_,
-        &keep_,
-        &leaseKey_,
-        leaseTtlNs_,
-        stampCutoffMs_,
-        &stampName_,
-        maxTotalBytes_,
-        minFreeBytes_,
-        maxDeletes_,
-        minEntries_,
-        dryRun_,
-        skipHidden_,
-        removeAll_,
-        dirUnits_
-      };
+      const PruneOptions o{&globs_,        &exts_,        &excludeGlobs_, &groupSuffixes_, maxCount_,      olderThanMs_,
+                           newerThanMs_,   &keep_,        &leaseKey_,     leaseTtlNs_,     stampCutoffMs_, &stampName_,
+                           maxTotalBytes_, minFreeBytes_, maxDeletes_,    minEntries_,     dryRun_,        skipHidden_,
+                           removeAll_,     dirUnits_,     keepNewest_};
       prune_files_run(dirs_, o, result_);
       this->signal();
     }
@@ -108,6 +95,7 @@ namespace fast_fs_hash {
     std::vector<std::string> dirs_;
     std::vector<std::string> globs_;
     std::vector<std::string> exts_;
+    std::vector<std::string> excludeGlobs_;
     std::vector<std::string> groupSuffixes_;
     uint64_t maxCount_;
     uint64_t olderThanMs_;
@@ -125,6 +113,7 @@ namespace fast_fs_hash {
     uint64_t stampCutoffMs_;
     std::string stampName_;
     bool dirUnits_;
+    bool keepNewest_;
     PruneResult result_;
   };
 

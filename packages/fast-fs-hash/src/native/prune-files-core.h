@@ -56,6 +56,7 @@ namespace fast_fs_hash {
   struct PruneOptions {
     const std::vector<std::string> * globs;  // candidate basename globs; empty = no glob filter
     const std::vector<std::string> * exts;  // candidate leading-dot extensions; empty = no ext filter
+    const std::vector<std::string> * excludeGlobs;  // basename globs rejected outright; wins over `globs`
     const std::vector<std::string> * groupSuffixes;  // unit-defining suffixes; empty = one file per unit
     uint64_t maxCount;  // keep at most N newest units; 0 = disabled
     uint64_t olderThanMs;  // evict units whose newest mtime < this (unix ms); 0 = disabled
@@ -73,6 +74,7 @@ namespace fast_fs_hash {
     bool skipHidden;  // dot-prefixed names are not candidates (defaults ON in JS — deleting dotfiles is unrecoverable)
     bool removeAll;  // no retention: every candidate is evicted (the removeFiles{,Sync} entry point)
     bool dirUnits;  // candidates are direct SUBDIRECTORIES, each removed with its whole tree
+    bool keepNewest;  // protect the newest unit from every budget (JS default true)
   };
 
   struct PruneResult {
@@ -567,7 +569,7 @@ namespace fast_fs_hash {
     }
 #endif
 
-    const CountFilesOptions filter{o.globs, o.exts, 0, false, true, o.skipHidden};
+    const CountFilesOptions filter{o.globs, o.exts, o.excludeGlobs, 0, false, true, o.skipHidden};
     std::vector<PruneEntry> entries;
     bool statsFilled = false;  // true when enumeration already supplied mtime/size
 
@@ -689,10 +691,13 @@ namespace fast_fs_hash {
       // Protection floor: a unit this fresh is never surplus, whatever the budgets
       // say. Its bytes still count toward `running`, so the budget can be exceeded
       // — deliberately: evicting a file still in use costs more than the overage.
-      // `i == 0` is the newest unit: a retention policy never empties a directory,
-      // or a byte budget below one artifact's size would wipe the cache it is meant
-      // to bound. `removeFiles` (removeAll) is the way to delete everything.
-      if (ev && !o.removeAll && (i == 0 || u.pinned || (o.newerThanMs != 0 && u.mtimeMs >= o.newerThanMs))) {
+      // `i == 0` is the newest unit: by default a retention policy never empties a
+      // directory, or a byte budget below one artifact's size would wipe the cache it
+      // is meant to bound. `keepNewest: false` drops that floor, for candidates already
+      // known dead; `removeFiles` (removeAll) is the way to delete everything.
+      if (
+        ev && !o.removeAll && ((o.keepNewest && i == 0) || u.pinned || (o.newerThanMs != 0 && u.mtimeMs >= o.newerThanMs))
+      ) {
         ev = false;
       }
       if (ev) {
@@ -709,7 +714,7 @@ namespace fast_fs_hash {
       uint64_t freeNow;
       if (prune_free_bytes_(roots[0], freeNow)) {
         for (size_t k = units.size(); k-- > 0 && freeNow + freed < o.minFreeBytes;) {
-          if (k == 0 || units[k].pinned || (o.newerThanMs != 0 && units[k].mtimeMs >= o.newerThanMs)) {
+          if ((o.keepNewest && k == 0) || units[k].pinned || (o.newerThanMs != 0 && units[k].mtimeMs >= o.newerThanMs)) {
             continue;  // the newest unit, pins and the floor hold under disk pressure too
           }
           if (!evict[k]) {

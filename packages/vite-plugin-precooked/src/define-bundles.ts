@@ -4,6 +4,7 @@ import { memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { BundleCacheSlot } from "./cache.ts";
 import { ARTIFACT_SUFFIXES, artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
+import { resolveConditions, resolveWithConditions } from "./conditions.ts";
 import type {
   BuiltBundle,
   DefinePrecookedBundlesOptions,
@@ -17,7 +18,7 @@ import type {
   SourceMapsOption,
 } from "./define-bundles-types.ts";
 import { computeContextDigest } from "./fingerprint.ts";
-import { loadResolverFactory, loadRolldownVersion } from "./lazy-loaders.ts";
+import { loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
@@ -199,8 +200,13 @@ export function definePrecookedBundles(
   const effectiveBundles: PrecookedBundleConfig[] = new Array(bundles.length);
   for (let i = 0, len = bundles.length; i < len; ++i) {
     const b = bundles[i] as PrecookedBundleConfig;
-    const effective =
-      b.prebuild !== undefined || options.prebuild === undefined ? b : { ...b, prebuild: options.prebuild };
+    // Conditions are folded in here, resolved, so every later reader — build, fingerprint, and the
+    // plugin's own cherry-pick resolution — sees one composed answer instead of re-deriving it.
+    const effective: PrecookedBundleConfig = {
+      ...b,
+      conditions: resolveConditions(b.conditions, options.conditions),
+      ...(b.prebuild === undefined && options.prebuild !== undefined ? { prebuild: options.prebuild } : {}),
+    };
     effectiveBundles[i] = effective;
     byName.set(effective.name, effective);
     names[i] = effective.name;
@@ -250,6 +256,8 @@ export function definePrecookedBundles(
   );
   // Handle-level: settled once, read by every build.
   const prune = resolvePrune(options.prune);
+  /** Everything this handle owns in the cache dir; the sweep treats the rest as orphaned. */
+  const bundleNames = effectiveBundles.map((b) => b.name);
 
   // The plugin installs its worker-side remap once per process, so it needs one
   // answer for the whole handle: the strongest mode any bundle asks for. Under-
@@ -285,23 +293,21 @@ export function definePrecookedBundles(
   // costs hundreds.
   for (let i = 0, len = bundles.length; i < len; ++i) {
     if ((bundles[i] as PrecookedBundleConfig).subpaths) {
-      void loadResolverFactory().catch(() => undefined);
+      void loadResolverCtor().catch(() => undefined);
       break;
     }
   }
 
-  // Singleton subpath resolver; see loadResolverFactory for rationale. The target
-  // selects the export conditions, so declared subpaths resolve to the same
-  // variant that target's build bundles.
-  const resolveSubpath = async (
+  // A declared subpath must land on the file the build's own graph lands on, so this resolves with
+  // exactly the bundle's conditions — target included. Disagree here and the artifact gets two copies
+  // of the same module, with no error to say so.
+  const resolveSubpath = (
     importerDir: string,
     specifier: string,
-    target: PrecookedTarget
-  ): Promise<string | undefined> => {
-    const resolver = await loadResolverFactory(target);
-    const result = await resolver.async(importerDir, specifier);
-    return result.error ? undefined : result.path;
-  };
+    target: PrecookedTarget,
+    cfg: PrecookedBundleConfig
+  ): Promise<string | undefined> =>
+    resolveWithConditions(importerDir, specifier, target, undefined, resolveConditions(cfg.conditions));
 
   // Hoist handle-level options read on every build into locals.
   const onBuiltCb = options.onBundleBuilt;
@@ -329,7 +335,7 @@ export function definePrecookedBundles(
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
-        expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target), readNearestPackageJson),
+        expandSubpaths(cfg, (dir, spec) => resolveSubpath(dir, spec, target, cfg), readNearestPackageJson),
         getExtraInputFiles(cfgName),
         getProjectMarkers(),
         getContextDigest(),
@@ -342,12 +348,14 @@ export function definePrecookedBundles(
         handleTransitivePackages: globalTransitivePackages,
         handleAliases: options.aliases,
         sourceMaps: resolveSourceMaps(cfg.sourceMaps, globalSourceMaps, target, cfg.vendor),
+        conditions: resolveConditions(cfg.conditions),
         target,
         extraInputs,
         projectMarkers,
         contextDigest,
         readNearestPackageJson,
         prune,
+        bundleNames,
         logger,
       });
       const durationMs = performance.now() - startedAt;

@@ -31,6 +31,7 @@ namespace fast_fs_hash {
       std::vector<std::string> dirs,
       std::vector<std::string> globs,
       std::vector<std::string> exts,
+      std::vector<std::string> excludeGlobs,
       uint64_t max,
       bool recursive,
       bool onlyFiles,
@@ -40,13 +41,14 @@ namespace fast_fs_hash {
       dirs_(std::move(dirs)),
       globs_(std::move(globs)),
       exts_(std::move(exts)),
+      excludeGlobs_(std::move(excludeGlobs)),
       max_(max),
       recursive_(recursive),
       onlyFiles_(onlyFiles),
       skipHidden_(skipHidden) {}
 
     void Execute() override {
-      const CountFilesOptions o{&globs_, &exts_, max_, recursive_, onlyFiles_, skipHidden_};
+      const CountFilesOptions o{&globs_, &exts_, &excludeGlobs_, max_, recursive_, onlyFiles_, skipHidden_};
       dir_stats_run(dirs_, o, result_);
       this->signal();
     }
@@ -57,6 +59,7 @@ namespace fast_fs_hash {
     std::vector<std::string> dirs_;
     std::vector<std::string> globs_;
     std::vector<std::string> exts_;
+    std::vector<std::string> excludeGlobs_;
     uint64_t max_;
     bool recursive_;
     bool onlyFiles_;

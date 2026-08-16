@@ -53,6 +53,8 @@ const EMIT_ORDER = [
   "PrecookedAlias",
   "SourceMapsOption",
   "SourceMapsObject",
+  "ConditionsOption",
+  "ConditionsObject",
   "SubpathsOption",
   "TransitivePackagesOption",
   "TransitivePackagesDecision",

@@ -4,7 +4,8 @@
  *   pruneFiles(dir, globs[], exts[], group[], maxCount, olderThanMs,
  *              maxTotalBytes, minFreeBytes, maxDeletes, minEntries, dryRun,
  *              skipHidden, removeAll, newerThanMs, keep[],
- *              leaseKey, leaseTtlNs, stampCutoffMs, stampName, dirUnits)
+ *              leaseKey, leaseTtlNs, stampCutoffMs, stampName, dirUnits,
+ *              excludeGlobs[], keepNewest)
  *     → Promise<{ scanned, deleted, deletedBytes, errors, kept }>
  *   pruneFilesSync(...same args...) → same object
  *
@@ -37,12 +38,14 @@ namespace fast_fs_hash {
     const std::vector<std::string> globs = count_read_string_array_(info[1]);
     const std::vector<std::string> exts = count_read_string_array_(info[2]);
     const std::vector<std::string> group = count_read_string_array_(info[3]);
+    const std::vector<std::string> exclude = count_read_string_array_(info[20]);
     const std::vector<std::string> keep = count_read_string_array_(info[14]);
     const std::string leaseKey = info[15].IsString() ? info[15].As<Napi::String>().Utf8Value() : std::string();
     const std::string stampName = info[18].IsString() ? info[18].As<Napi::String>().Utf8Value() : std::string();
     const PruneOptions o{
       &globs,
       &exts,
+      &exclude,
       &group,
       count_read_max_(info[4]),  // maxCount
       count_read_max_(info[5]),  // olderThanMs
@@ -59,7 +62,8 @@ namespace fast_fs_hash {
       count_read_bool_(info, 10),  // dryRun
       count_read_bool_(info, 11),  // skipHidden
       count_read_bool_(info, 12),  // removeAll
-      count_read_bool_(info, 19)  // dirUnits
+      count_read_bool_(info, 19),  // dirUnits
+      info.Length() <= 21 || info[21].ToBoolean().Value()  // keepNewest (default on)
     };
     PruneResult result;
     prune_files_run(dirs, o, result);
@@ -80,6 +84,7 @@ namespace fast_fs_hash {
       count_read_dirs_(info[0]),
       count_read_string_array_(info[1]),
       count_read_string_array_(info[2]),
+      count_read_string_array_(info[20]),  // excludeGlobs
       count_read_string_array_(info[3]),
       count_read_max_(info[4]),  // maxCount
       count_read_max_(info[5]),  // olderThanMs
@@ -96,7 +101,8 @@ namespace fast_fs_hash {
       count_read_max_(info[16]),  // leaseTtlNs
       count_read_max_(info[17]),  // stampCutoffMs
       info[18].IsString() ? info[18].As<Napi::String>().Utf8Value() : std::string(),  // stampName
-      count_read_bool_(info, 19)  // dirUnits
+      count_read_bool_(info, 19),  // dirUnits
+      info.Length() <= 21 || info[21].ToBoolean().Value()  // keepNewest (default on)
     );
     worker->Queue();
     return deferred.Promise();

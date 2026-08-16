@@ -1,14 +1,15 @@
 /// <reference types="node" />
 import { dirname } from "node:path";
 import { PRECOOK_INFIX } from "./cache.ts";
+import { resolveConditions, resolveWithConditions } from "./conditions.ts";
 import { definePrecookedBundles } from "./define-bundles.ts";
 import type {
   BuiltBundle,
   DefinePrecookedBundlesOptions,
   PrecookedBundlesHandle,
   PrecookedTarget,
+  ResolvedConditions,
 } from "./define-bundles-types.ts";
-import { loadResolverFactory } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { createPackageJsonReader } from "./package-json.ts";
@@ -169,22 +170,18 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return isBuild ? "client-build" : "client-dev";
   };
 
-  // Resolve `specifier` to an absolute module path from `baseDir` using the
-  // target's export conditions (so a browser cherry-pick matches the browser
-  // build's module set). Returns undefined on any resolution failure.
-  const resolveModuleFrom = async (
+  // Resolve `specifier` from `baseDir` with the same conditions the bundle was built with — the
+  // lookup below is by module path, so anything else silently misses every cherry-pick.
+  const resolveModuleFrom = (
     baseDir: string,
     specifier: string,
-    target: PrecookedTarget
-  ): Promise<string | undefined> => {
-    try {
-      const resolver = await loadResolverFactory(target);
-      const result = await resolver.async(baseDir, specifier);
-      return result.error ? undefined : result.path;
-    } catch {
-      return undefined;
-    }
-  };
+    target: PrecookedTarget,
+    name: string
+  ): Promise<string | undefined> =>
+    resolveWithConditions(baseDir, specifier, target, undefined, conditionsForBundle(name));
+
+  const conditionsForBundle = (name: string): ResolvedConditions =>
+    resolveConditions(handle.bundles.find((b) => b.name === name)?.conditions);
 
   // A directory inside the bundle's package, so a bare deep specifier resolves
   // by self-reference (the package's own `exports`, incl. `./*` patterns).
@@ -208,9 +205,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     }
     // Self-reference from inside the package first (covers bare deep specifiers
     // via the package's own exports); fall back to the importer for relative ids.
-    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare, ts.target);
+    let resolved = await resolveModuleFrom(entryDirForBundle(name), bare, ts.target, name);
     if (resolved === undefined && importer !== undefined) {
-      resolved = await resolveModuleFrom(dirname(importer), bare, ts.target);
+      resolved = await resolveModuleFrom(dirname(importer), bare, ts.target, name);
     }
     if (resolved === undefined) {
       return undefined;
@@ -447,6 +444,50 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return task;
   };
 
+  const proxyCodeOf = (entry: LazyProxy): string => {
+    let code = entry.code;
+    if (code === undefined) {
+      code = generateProxyCode(entry.quotedFile, entry.sub);
+      entry.code = code;
+    }
+    return code;
+  };
+
+  /**
+   * A proxy id that resolved but does not load. Cherry-pick proxies are registered by `resolveId`
+   * and dropped by the next `populateProxyMaps`, and the two run on separate round-trips from a
+   * worker — so an id minted before a rebuild, or by a *different* target's resolve, is gone by the
+   * time it is asked for. Recover it the way it was minted: rebuild the bundle, then re-run the
+   * cherry-pick for the specifier the id carries. Only a genuinely unknown id stays `null`, which
+   * the runner reports as "Cannot find module <virtual id>".
+   */
+  const reloadProxyAfterRebuild = async (
+    consumer: "client" | "server" | undefined,
+    bare: string
+  ): Promise<string | null> => {
+    const ts = getTargetState(modeFor(consumer));
+    let name: string | undefined;
+    let specifier = "";
+    for (const [candidate, prefix] of ts.proxyIdPrefixByName) {
+      if (bare.startsWith(prefix)) {
+        name = candidate;
+        specifier = bare.slice(prefix.length);
+        break;
+      }
+    }
+    if (name === undefined) {
+      return null;
+    }
+    await ensurePopulated(ts, name);
+    let entry = proxyById.get(bare);
+    if (entry === undefined && specifier !== "") {
+      // Not restored by the rebuild: `populateProxyMaps` republishes declared specifiers only.
+      await resolveCherryPick(ts, name, specifier, undefined);
+      entry = proxyById.get(bare);
+    }
+    return entry === undefined ? null : proxyCodeOf(entry);
+  };
+
   // Per-bundle wins over handle-level, already merged onto `b.prebuild` by
   // definePrecookedBundles — so this is just a read.
   const prebuildNames: string[] = [];
@@ -556,14 +597,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         }
         const entry = proxyById.get(bare);
         if (!entry) {
-          return null;
+          // Returned as a promise from a sync handler so the hit path above stays synchronous.
+          return reloadProxyAfterRebuild(this?.environment?.config?.consumer, bare);
         }
-        let code = entry.code;
-        if (code === undefined) {
-          code = generateProxyCode(entry.quotedFile, entry.sub);
-          entry.code = code;
-        }
-        return code;
+        return proxyCodeOf(entry);
       },
     },
 

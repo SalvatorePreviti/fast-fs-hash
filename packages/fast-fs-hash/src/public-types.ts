@@ -54,6 +54,12 @@ export interface CountFilesOptions {
   match?: string | readonly string[];
   /** Extension(s) to match, with or without the leading dot (e.g. `"ts"` or `".ts"`). Case-sensitive. */
   extensions?: string | readonly string[];
+  /**
+   * Glob pattern(s) whose matches are never candidates, whatever `match`/`extensions` say.
+   * Selecting broadly and carving out precisely is the only way to express "everything except",
+   * which no include-glob can.
+   */
+  exclude?: string | readonly string[];
   /** Stop counting once this many entries match. `0`/omitted = no limit. */
   max?: number;
   /** Recurse into subdirectories. Default `false` (direct entries only). */
@@ -82,6 +88,8 @@ export interface RemoveFilesOptions {
   match?: string | readonly string[];
   /** Extension(s) selecting files to delete, with or without the leading dot. Case-sensitive. */
   extensions?: string | readonly string[];
+  /** Glob pattern(s) protected from deletion, whatever `match`/`extensions` say. See {@link PruneFilesOptions.exclude}. */
+  exclude?: string | readonly string[];
   /**
    * Suffixes that bind several files into one unit (e.g. `[".mjs", ".mjs.map"]`).
    * Only affects reporting here — every unit is deleted either way — but keeps
@@ -123,6 +131,14 @@ export interface PruneFilesOptions {
   match?: string | readonly string[];
   /** Extension(s) selecting candidates, with or without the leading dot. Case-sensitive. */
   extensions?: string | readonly string[];
+  /**
+   * Glob pattern(s) that disqualify a candidate, whatever `match`/`extensions` say. Unlike
+   * {@link PruneFilesOptions.keep} — which pins named files a policy would otherwise evict —
+   * this decides what the policy is allowed to see at all, so its budgets are computed over
+   * the remainder. Selecting broadly and carving out precisely is the only way to express
+   * "every artifact except these bundles'", which no include-glob can.
+   */
+  exclude?: string | readonly string[];
   /**
    * Suffixes that group several files into one unit pruned together — the unit's
    * age is its newest member's mtime (e.g. `[".mjs", ".mjs.map", ".fsh"]` keeps a
@@ -209,6 +225,16 @@ export interface PruneFilesOptions {
    * Combines with `leaseMs`: the free in-process gate runs first, the stat second.
    */
   minIntervalMs?: number;
+  /**
+   * Protect the newest unit from every budget, so a retention policy can never empty
+   * the directory it exists to bound — a byte budget below one artifact's size would
+   * otherwise wipe the cache. Default `true`.
+   *
+   * Set `false` only when the candidates are known dead rather than merely surplus
+   * (artifacts of a config that no longer exists, say); `keep` and `minAgeMs` still
+   * apply. To delete everything unconditionally, use {@link removeFiles}.
+   */
+  keepNewest?: boolean;
   /** Report what would be deleted (`scanned`/`deleted`/`deletedBytes`) without deleting anything. */
   dryRun?: boolean;
   /**

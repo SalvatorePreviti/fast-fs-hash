@@ -8,6 +8,7 @@ import type {
   PrecookedBundleConfig,
   PrecookedRolldownOptions,
   PrecookedTarget,
+  ResolvedConditions,
   ResolvedSourceMaps,
   RolldownConfigure,
   SubpathsOption,
@@ -21,6 +22,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import {
   buildAliasPlugin,
   buildCjsResolutionPlugin,
+  buildConditionsPlugin,
   buildCssPlugin,
   buildExternalsPlugin,
   buildIntrinsicsPlugin,
@@ -127,6 +129,8 @@ export interface BuildBundleOptions {
   handleAliases: readonly PrecookedAlias[] | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
+  /** Normalized extra export conditions, composed across handle and bundle. */
+  conditions: ResolvedConditions;
   /** Target runtime — selects rolldown's platform and its export conditions. */
   target: PrecookedTarget;
   /** Absolute path for the merged bundle artifact. */
@@ -157,8 +161,8 @@ const SETUP_INTRO_ALL_EXTERNAL = `${SETUP_INTRO_IMPORT}true);\n`;
 const SETUP_INTRO_INTERNAL = `${SETUP_INTRO_IMPORT}false);\n`;
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
-  const { globalConfigure, handleTransitivePackages, sourceMaps, target, file, readNearestPackageJson, watchExtras } =
-    opts;
+  const { globalConfigure, handleTransitivePackages, sourceMaps, conditions, target, file, watchExtras } = opts;
+  const readNearestPackageJson = opts.readNearestPackageJson;
   const emitSourceMap = sourceMaps.mode !== "none";
   const { name, entries, transitivePackages: perBundleTransitive, rolldown: perBundleRolldown } = config;
   const preservePaths = config.preservePaths !== false;
@@ -203,6 +207,9 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   if (aliases.length > 0) {
     // Ahead of the merge plugin, as vite's alias plugin runs ahead of resolution.
     plugins.unshift(buildAliasPlugin(aliases));
+  }
+  if (conditions.names.length > 0) {
+    plugins.push(buildConditionsPlugin({ target, conditions, cjsResolution: config.cjsResolution }));
   }
   if (config.cjsResolution) {
     plugins.push(buildCjsResolutionPlugin());

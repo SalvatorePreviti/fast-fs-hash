@@ -517,7 +517,8 @@ export function countFiles(dir: string | readonly string[], options?: CountFiles
     options?.max,
     !!options?.recursive,
     !!options?.onlyFiles,
-    !!options?.skipHidden
+    !!options?.skipHidden,
+    countGlobs(options?.exclude)
   );
 }
 
@@ -535,7 +536,8 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
     options?.max,
     !!options?.recursive,
     !!options?.onlyFiles,
-    !!options?.skipHidden
+    !!options?.skipHidden,
+    countGlobs(options?.exclude)
   );
 }
 
@@ -561,7 +563,8 @@ export function dirStats(dir: string | readonly string[], options?: CountFilesOp
     options?.max,
     !!options?.recursive,
     !!options?.onlyFiles,
-    !!options?.skipHidden
+    !!options?.skipHidden,
+    countGlobs(options?.exclude)
   );
 }
 
@@ -578,7 +581,8 @@ export function dirStatsSync(dir: string | readonly string[], options?: CountFil
     options?.max,
     !!options?.recursive,
     !!options?.onlyFiles,
-    !!options?.skipHidden
+    !!options?.skipHidden,
+    countGlobs(options?.exclude)
   );
 }
 
@@ -680,7 +684,9 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
     pruneLeaseTtlNs(options),
     pruneStampCutoffMs(options),
     pruneStampName(options),
-    options?.unit === "dir"
+    options?.unit === "dir",
+    countGlobs(options?.exclude),
+    options?.keepNewest !== false
   );
 }
 
@@ -712,7 +718,9 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
     pruneLeaseTtlNs(options),
     pruneStampCutoffMs(options),
     pruneStampName(options),
-    options?.unit === "dir"
+    options?.unit === "dir",
+    countGlobs(options?.exclude),
+    options?.keepNewest !== false
   );
 }
 
@@ -754,7 +762,9 @@ export function removeFiles(dir: string | readonly string[], options?: RemoveFil
     0,
     0,
     "",
-    false
+    false,
+    countGlobs(options?.exclude),
+    true
   );
 }
 
@@ -785,7 +795,9 @@ export function removeFilesSync(dir: string | readonly string[], options?: Remov
     0,
     0,
     "",
-    false
+    false,
+    countGlobs(options?.exclude),
+    true
   );
 }
 

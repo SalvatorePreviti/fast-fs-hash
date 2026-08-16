@@ -299,7 +299,17 @@ export interface VitePluginPrecooked {
     (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>
   >;
   /** Emits the proxy module that re-exports from the on-disk artifact. */
-  load?: VitePluginPrecookedHook<(id: string) => string | VitePluginPrecookedLoadResult | null | undefined>;
+  /** Async on one path only: a proxy whose bundle rebuilt between resolve and load is rebuilt here. */
+  load?: VitePluginPrecookedHook<
+    (
+      id: string
+    ) =>
+      | string
+      | VitePluginPrecookedLoadResult
+      | null
+      | undefined
+      | Promise<string | VitePluginPrecookedLoadResult | null | undefined>
+  >;
   /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
   configureServer?: (server: VitePluginPrecookedServer) => void;
   /** Drops those subscriptions. */
@@ -332,6 +342,8 @@ export interface PrecookedBundleConfig {
   css?: "empty" | "inline";
   /** Aliases applied inside this bundle. See {@link PrecookedAlias}. Composes after handle-level. */
   aliases?: readonly PrecookedAlias[];
+  /** Extra export conditions for this bundle. See {@link ConditionsOption}. Composes after handle-level. */
+  conditions?: ConditionsOption;
   /**
    * Resolve bare specifiers with Node's `require` algorithm, for a bundle whose graph is CJS
    * throughout. A dual package otherwise yields its ESM half, whose default export is often the class
@@ -348,11 +360,19 @@ export interface PrecookedBundleConfig {
   preservePaths?: boolean;
   /**
    * Installed code you neither edit nor step into. Lowers two defaults, both still overridable:
-   * `sourceMaps` → `"none"` (no map built or written, no remap prologue) and `watch` → `false` (the
-   * `node_modules` heuristic reads paths, and a bundled dependency's entry is routinely a local
-   * one-line re-export).
    *
-   * Deliberately does not minify harder — see the note below.
+   * - `sourceMaps` → `"none"`: no map built, none written, no remap prologue in the artifact.
+   * - `watch` → `false`: the `node_modules` heuristic can only read paths, and the entry for a
+   *   bundled dependency is routinely a local one-line file that re-exports it.
+   *
+   * Deliberately does NOT minify harder. The one lever there is mangling function and class names,
+   * which is worth ~0.4ms per worker on a 3 MB artifact and rewrites every `Function.prototype.name`
+   * in it — a precooked jsdom then reports `el.constructor.name === "d"`, breaking anything that
+   * branches on a constructor's name while `instanceof` and `Symbol.toStringTag` keep working.
+   *
+   * Not inferred from `node_modules` the way bare `watch` is: whether a dependency is worth debugging
+   * is a judgement about that dependency. A charting library whose frames land in your assertions
+   * wants its map; the DOM emulation underneath it does not.
    */
   vendor?: boolean;
   /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
@@ -421,6 +441,8 @@ export interface DefinePrecookedBundlesOptions {
   transitivePackages?: TransitivePackagesOption;
   /** Applied to every bundle, before each bundle's own. See {@link PrecookedAlias}. */
   aliases?: readonly PrecookedAlias[];
+  /** Applied to every bundle, before each bundle's own. See {@link ConditionsOption}. */
+  conditions?: ConditionsOption;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
@@ -540,6 +562,13 @@ export interface PrecookedBundlesHandle {
    * rebuild replaces it.
    */
   readonly resolve: (name: string, target?: PrecookedTarget) => Promise<BuiltBundle>;
+  /**
+   * Setup stubs registered by `precookedSetup`, absolute path -> contents. The plugin writes them;
+   * the registry lives here because `cacheDir` does. Not for user code, but deliberately not tagged
+   * internal: `stripInternal` would drop it from the built `.d.ts` while the public `StubHost` still
+   * names it, and `precookedSetup(handle, …)` would stop compiling for every consumer.
+   */
+  readonly _setupStubs: Map<string, string>;
 }
 ```
 
@@ -548,9 +577,10 @@ export interface PrecookedBundlesHandle {
  * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
  * for CI, or when something else owns the directory's lifetime.
  *
- * Two sweeps run after a rebuild, in the background, and neither ever deletes the
- * artifacts of the build that just ran. Every field is optional; omitted fields
- * keep the default.
+ * Two sweeps run in the background whenever a bundle is resolved — served from cache
+ * as much as rebuilt, or a project that stops rebuilding would keep every generation
+ * it ever wrote — and neither ever deletes what the current run is being served.
+ * Every field is optional; omitted fields keep the default.
  */
 export type PrecookedPruneOption = false | PrecookedPruneOptions;
 ```
@@ -574,6 +604,16 @@ export interface PrecookedPruneOptions {
    * rebuild.
    */
   maxAgeMs?: number;
+  /**
+   * Reclaim age for artifacts of bundle names this handle does not declare — renamed,
+   * deleted, or moved to another config. Shorter than {@link maxAgeMs} because nothing
+   * here will ever ask for them again. Default `3` days; `0` disables the sweep.
+   *
+   * A name unknown here may still be another handle's live bundle in a shared cache
+   * directory, which is why this is an age policy and not a liveness one: `minAgeMs`
+   * keeps whatever was used recently, and being wrong costs that handle one rebuild.
+   */
+  orphanMaxAgeMs?: number;
   /**
    * Nothing used this recently is evicted by the size/count ceilings below,
    * whatever they say. A sibling project or a parallel test run may still be
@@ -612,7 +652,9 @@ export type PrecookedTarget = "node" | "browser";
  * but the bundle is built by rolldown, which never sees it. Silently, with no error.
  */
 export interface PrecookedAlias {
+  /** Matched against the specifier as written by the importer. */
   find: string | RegExp;
+  /** What it becomes — handed back to the resolver, so a path fragment still gets `exports` handling. */
   replacement: string;
 }
 ```
@@ -659,6 +701,37 @@ export interface SourceMapsObject {
 
 ```ts
 /**
+ * Export conditions added *in front of* the ones the call site would use anyway — rolldown's
+ * `["import", "node", "default"]` and friends, picked per platform and per import kind. Additive, so
+ * a `require()` inside the bundle keeps resolving as a `require()`. (`rolldown.resolve.conditionNames`
+ * is the escape hatch that replaces them instead, at the cost of that kind-awareness.)
+ *
+ * Default `["source"]`: a linked package built from the same repo is bundled from its own sources
+ * rather than from a `dist` that may not have been rebuilt. Only packages declaring the condition are
+ * affected at all.
+ *
+ * The array shorthand keeps `firstPartyOnly`; pass the object form to change it.
+ */
+export type ConditionsOption = readonly string[] | ConditionsObject;
+```
+
+```ts
+/** The object form of {@link ConditionsOption}. */
+export interface ConditionsObject {
+  /** Conditions to prepend, highest priority first. Empty disables the feature. */
+  names: readonly string[];
+  /**
+   * Apply the conditions only to first-party packages — those whose realpath is outside
+   * `node_modules`, which includes a workspace package symlinked into it. Default `true`: a published
+   * package that happens to ship a `source` condition (preact, for one) should keep serving the build
+   * it published. Set `false` to apply them to dependencies too.
+   */
+  firstPartyOnly?: boolean;
+}
+```
+
+```ts
+/**
  * Subpath resolution.
  * - `false` (default): only explicit `entries` keys resolve.
  * - `true`: every declared concrete `exports` subpath of each entry's package
@@ -678,9 +751,21 @@ export type SubpathsOption = boolean | readonly string[];
  * - `"external"` (default): keep them external; absolute-path requires
  *   resolve version-sensitive deps to the same copy the source intended.
  * - `"bundle"`: inline every transitive dep into the merged chunk.
+ * - a list or `Set` of package names: bundle those, defer the rest.
  * - callback: per-id decision (`undefined` defers to the static fallback).
+ *
+ * Prefer the list over the equivalent callback. A callback is fingerprinted by
+ * its source text, which cannot see what it closes over: `(id) => set.has(id)`
+ * reads the same after `set` gains a member, so the stale artifact is reused.
+ * A list is fingerprinted by its contents. A callback that closes over state
+ * still needs {@link PrecookedBundleConfig.extraFingerprint}.
  */
-export type TransitivePackagesOption = "bundle" | "external" | TransitivePackagesResolver;
+export type TransitivePackagesOption =
+  | "bundle"
+  | "external"
+  | readonly string[]
+  | ReadonlySet<string>
+  | TransitivePackagesResolver;
 ```
 
 ```ts
@@ -713,9 +798,9 @@ export type ExtraFingerprint = string | readonly string[];
 ```ts
 /**
  * Customize the rolldown configuration. Receives precooked's defaults,
- * returns the final `RolldownOptions`. Free to replace any field.
+ * returns the final options. Free to replace any field.
  */
-export type RolldownConfigure = (defaults: RolldownOptions) => RolldownOptions;
+export type RolldownConfigure = (defaults: PrecookedRolldownOptions) => PrecookedRolldownOptions;
 ```
 
 ```ts
@@ -809,12 +894,31 @@ Smaller bundle, faster per-worker parse, version-correct.
 `"bundle"` inlines every transitive into one self-contained file —
 larger artifact, no runtime `node_modules` traversal.
 
-Callback for selective control:
+A list or `Set` of package names for selective control:
 
 ```ts
-transitivePackages: (id) => (id === "tough-cookie" ? "bundle" : undefined);
+transitivePackages: ["tough-cookie", "dequal"];
+// listed → bundled; everything else falls through to the static fallback ("external")
+```
+
+A callback covers what a list cannot — matching on the importer, or on a
+prefix:
+
+```ts
+transitivePackages: (id, importer) => (id.startsWith("@scope/") ? "bundle" : undefined);
 // undefined → falls through to the static fallback ("external")
 ```
+
+Prefer the list. A callback is fingerprinted by its **source text**, which
+cannot see what it closes over: `(id) => set.has(id)` reads the same after
+`set` gains a member, so the cache serves the stale artifact. A list is
+fingerprinted by its contents. A callback that must close over state needs
+that state passed through `extraFingerprint`.
+
+Whichever form you use, a dep is resolved with the condition of the call
+site that reaches it — a `require()` inside the bundle gets the package's
+`require` half, an `import` its `import` half — so an externalized dual
+package behaves as it would unbundled.
 
 ### Source maps
 
@@ -994,6 +1098,41 @@ bundle artifacts that coexist in the shared cache directory. At
 runtime each bundle hardcodes the absolute paths it was built against
 — Node loads exactly the version the source intended, regardless of
 where the bundle file happens to live.
+
+### Workspace packages, bundled from source
+
+A package built in the same repo is bundled from its own sources, not
+from a `dist` that may not have been rebuilt since the last edit. That
+is `conditions`, defaulted to `["source"]`:
+
+```ts
+{
+  name: "app",
+  entries: { "@acme/app": require.resolve("@acme/app") },
+  transitivePackages: "bundle",
+  // The default. Only packages declaring the condition are affected.
+  conditions: ["source"],
+}
+```
+
+Three things make the default safe to leave on:
+
+- The names are **added in front of** the conditions the call site
+  would use anyway. A `require()` inside the bundle still resolves
+  through `require`, so a dual package cannot hand back its ESM half.
+- They apply to **first-party packages only** — anything whose
+  realpath is outside `node_modules`, which includes a workspace
+  package symlinked into it by npm/pnpm/yarn. A published dependency
+  that happens to ship a `source` condition keeps serving what it
+  published. Pass `{ names: ["source"], firstPartyOnly: false }` to
+  extend them to dependencies too.
+- They apply where the dep is **bundled**. An external is resolved
+  with the conditions its runtime will really use, since Node will not
+  know `source` unless you also pass `--conditions=source`.
+
+`conditions: []` turns the feature off. To replace the conditions
+outright rather than add to them, set `resolve.conditionNames` through
+`rolldown` — at the cost of the per-import-kind defaults above.
 
 ### Watch mode
 

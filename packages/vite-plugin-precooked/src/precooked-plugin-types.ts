@@ -81,7 +81,17 @@ export interface VitePluginPrecooked {
     (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>
   >;
   /** Emits the proxy module that re-exports from the on-disk artifact. */
-  load?: VitePluginPrecookedHook<(id: string) => string | VitePluginPrecookedLoadResult | null | undefined>;
+  /** Async on one path only: a proxy whose bundle rebuilt between resolve and load is rebuilt here. */
+  load?: VitePluginPrecookedHook<
+    (
+      id: string
+    ) =>
+      | string
+      | VitePluginPrecookedLoadResult
+      | null
+      | undefined
+      | Promise<string | VitePluginPrecookedLoadResult | null | undefined>
+  >;
   /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
   configureServer?: (server: VitePluginPrecookedServer) => void;
   /** Drops those subscriptions. */

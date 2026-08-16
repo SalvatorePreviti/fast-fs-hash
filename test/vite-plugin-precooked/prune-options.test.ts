@@ -14,6 +14,7 @@ it("defaults are the developer-machine policy", () => {
   expect(resolvePrune(undefined)).toEqual({
     keepPerBundle: 8,
     maxAgeMs: 14 * DAY,
+    orphanMaxAgeMs: 3 * DAY,
     minAgeMs: DAY,
     maxTotalBytes: 1024 * 1024 * 1024,
     maxEntries: 600,

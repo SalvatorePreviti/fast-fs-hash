@@ -162,7 +162,8 @@ export interface BindingExportNative {
     max: number | undefined,
     recursive: boolean,
     onlyFiles: boolean,
-    skipHidden: boolean
+    skipHidden: boolean,
+    exclude: readonly string[] | undefined
   ): Promise<number>;
   countFilesSync(
     dir: string | readonly string[],
@@ -171,7 +172,8 @@ export interface BindingExportNative {
     max: number | undefined,
     recursive: boolean,
     onlyFiles: boolean,
-    skipHidden: boolean
+    skipHidden: boolean,
+    exclude: readonly string[] | undefined
   ): number;
   dirStats(
     dir: string | readonly string[],
@@ -180,7 +182,8 @@ export interface BindingExportNative {
     max: number | undefined,
     recursive: boolean,
     onlyFiles: boolean,
-    skipHidden: boolean
+    skipHidden: boolean,
+    exclude: readonly string[] | undefined
   ): Promise<DirStats>;
   dirStatsSync(
     dir: string | readonly string[],
@@ -189,7 +192,8 @@ export interface BindingExportNative {
     max: number | undefined,
     recursive: boolean,
     onlyFiles: boolean,
-    skipHidden: boolean
+    skipHidden: boolean,
+    exclude: readonly string[] | undefined
   ): DirStats;
   pruneFiles(
     dir: string | readonly string[],
@@ -211,7 +215,9 @@ export interface BindingExportNative {
     leaseTtlNs: number,
     stampCutoffMs: number,
     stampName: string,
-    dirUnits: boolean
+    dirUnits: boolean,
+    exclude: readonly string[] | undefined,
+    keepNewest: boolean
   ): Promise<PruneResult>;
   pruneFilesSync(
     dir: string | readonly string[],
@@ -233,7 +239,9 @@ export interface BindingExportNative {
     leaseTtlNs: number,
     stampCutoffMs: number,
     stampName: string,
-    dirUnits: boolean
+    dirUnits: boolean,
+    exclude: readonly string[] | undefined,
+    keepNewest: boolean
   ): PruneResult;
   watchStart(
     config: WatchNativeConfig,

@@ -1,7 +1,7 @@
 /**
  * count-files-binding.h — napi bindings for countFiles{,Sync}.
  *
- *   countFiles(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden) → Promise<number>
+ *   countFiles(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → Promise<number>
  *   countFilesSync(...same args...) → number
  *
  * `dir` is an absolute path; `globs` are basename globs; `exts` are lowercased
@@ -57,7 +57,7 @@ namespace fast_fs_hash {
     return info.Length() > i && info[i].ToBoolean().Value();
   }
 
-  /** countFilesSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden) → number */
+  /** countFilesSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → number */
   static Napi::Value bindCountFilesSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
@@ -67,9 +67,11 @@ namespace fast_fs_hash {
     const std::vector<std::string> dirs = count_read_dirs_(info[0]);
     const std::vector<std::string> globs = count_read_string_array_(info[1]);
     const std::vector<std::string> exts = count_read_string_array_(info[2]);
+    const std::vector<std::string> exclude = count_read_string_array_(info[7]);
     const CountFilesOptions o{
       &globs,
       &exts,
+      &exclude,
       count_read_max_(info[3]),
       count_read_bool_(info, 4),
       count_read_bool_(info, 5),
@@ -80,7 +82,7 @@ namespace fast_fs_hash {
     return Napi::Number::New(env, static_cast<double>(result.count));
   }
 
-  /** countFiles(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden) → Promise<number> */
+  /** countFiles(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → Promise<number> */
   static Napi::Value bindCountFiles(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
@@ -94,6 +96,7 @@ namespace fast_fs_hash {
       count_read_dirs_(info[0]),
       count_read_string_array_(info[1]),
       count_read_string_array_(info[2]),
+      count_read_string_array_(info[7]),
       count_read_max_(info[3]),
       count_read_bool_(info, 4),
       count_read_bool_(info, 5),
@@ -103,7 +106,8 @@ namespace fast_fs_hash {
     return deferred.Promise();
   }
 
-  /** dirStatsSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden) → { count, files, dirs, others, bytes } */
+  /** dirStatsSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → { count, files, dirs,
+   * others, bytes } */
   static Napi::Value bindDirStatsSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
@@ -113,9 +117,11 @@ namespace fast_fs_hash {
     const std::vector<std::string> dirs = count_read_dirs_(info[0]);
     const std::vector<std::string> globs = count_read_string_array_(info[1]);
     const std::vector<std::string> exts = count_read_string_array_(info[2]);
+    const std::vector<std::string> exclude = count_read_string_array_(info[7]);
     const CountFilesOptions o{
       &globs,
       &exts,
+      &exclude,
       count_read_max_(info[3]),
       count_read_bool_(info, 4),
       count_read_bool_(info, 5),
@@ -126,7 +132,8 @@ namespace fast_fs_hash {
     return dir_stats_object(env, result);
   }
 
-  /** dirStats(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden) → Promise<{ count, files, dirs, others, bytes }>
+  /** dirStats(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → Promise<{ count, files, dirs,
+   * others, bytes }>
    */
   static Napi::Value bindDirStats(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -141,6 +148,7 @@ namespace fast_fs_hash {
       count_read_dirs_(info[0]),
       count_read_string_array_(info[1]),
       count_read_string_array_(info[2]),
+      count_read_string_array_(info[7]),
       count_read_max_(info[3]),
       count_read_bool_(info, 4),
       count_read_bool_(info, 5),

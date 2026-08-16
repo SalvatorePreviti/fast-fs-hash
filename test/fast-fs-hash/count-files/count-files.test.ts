@@ -86,6 +86,13 @@ describe("countFiles", () => {
     expect(await count(TMP_DIR, { match: "b.*" })).toBe(1);
   });
 
+  it("exclude removes entries whatever the include filters say", async () => {
+    expect(await count(TMP_DIR, { match: "*.ts", exclude: "b.*" })).toBe(2); // a .hidden
+    expect(await count(TMP_DIR, { extensions: "ts", exclude: ["a.ts", "b.ts"] })).toBe(1); // .hidden
+    // Alone it is a plain "everything but", which no include glob can express.
+    expect(await count(TMP_DIR, { exclude: "*.ts" })).toBe(5); // c d e sub .git
+  });
+
   it("intersects glob and extension filters (both must match)", async () => {
     expect(await count(TMP_DIR, { match: "a.*", extensions: "ts" })).toBe(1);
     expect(await count(TMP_DIR, { match: "a.*", extensions: "js" })).toBe(0);

@@ -60,6 +60,24 @@ describe("dirStats", () => {
     expect(await stats(TMP_DIR, { match: "a.*" })).toEqual({ count: 1, files: 1, dirs: 0, others: 0, bytes: 10n });
   });
 
+  it("honors an exclude filter, which outranks the include filters", async () => {
+    expect(await stats(TMP_DIR, { match: "*.ts", exclude: "b.*" })).toEqual({
+      count: 1,
+      files: 1,
+      dirs: 0,
+      others: 0,
+      bytes: 10n,
+    });
+    // Excluded entries are not candidates at all, so their bytes leave the sum too.
+    expect(await stats(TMP_DIR, { exclude: ["a.ts", "sub"] })).toEqual({
+      count: 2,
+      files: 2,
+      dirs: 0,
+      others: 0,
+      bytes: 25n,
+    });
+  });
+
   it("recurses and sums the whole tree", async () => {
     // root: a b c sub ; sub: d e
     expect(await stats(TMP_DIR, { recursive: true })).toEqual({

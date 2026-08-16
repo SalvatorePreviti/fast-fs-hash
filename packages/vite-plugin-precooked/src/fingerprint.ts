@@ -4,6 +4,7 @@ import type {
   PrecookedAlias,
   PrecookedBundleConfig,
   PrecookedTarget,
+  ResolvedConditions,
   ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
@@ -12,7 +13,12 @@ import type { ProjectMarkers } from "./project-markers.ts";
 
 /**
  * Append `transitivePackages` encoding with a type-discriminator prefix
- * so `"external"`/`"bundle"`/function/undefined produce distinct outputs.
+ * so `"external"`/`"bundle"`/list/function/undefined produce distinct outputs.
+ *
+ * A function contributes only its source text — nothing here can see what it
+ * closes over, so a callback reading a mutable set is invisible to this hash.
+ * That is what the list form exists to avoid; a closure over state needs
+ * `extraFingerprint`.
  */
 function appendTransitive(s: string, v: TransitivePackagesOption | undefined): string {
   if (v === undefined) {
@@ -21,7 +27,19 @@ function appendTransitive(s: string, v: TransitivePackagesOption | undefined): s
   if (typeof v === "function") {
     return s + "f" + v.toString();
   }
-  return s + "s" + v;
+  if (typeof v === "string") {
+    return s + "s" + v;
+  }
+  // Sorted so a set's iteration order — insertion order, in JS — cannot change the hash.
+  const names = [...v].sort();
+  return s + "l" + names.length + ":" + names.join("\0");
+}
+
+/** Order is semantic for conditions, so this one is NOT sorted. */
+function appendConditions(s: string, c: ResolvedConditions): string {
+  s += c.firstPartyOnly ? "1" : "0";
+  s += c.names.length + ":";
+  return s + c.names.join("\0");
 }
 
 /**
@@ -106,6 +124,8 @@ export interface BundleFingerprintInput {
   projectMarkers: ProjectMarkers;
   /** Normalized source-map config; toggling any field invalidates the cache. */
   sourceMaps: ResolvedSourceMaps;
+  /** Normalized extra conditions — they change which files the bundle is built from. */
+  conditions: ResolvedConditions;
   /** Target runtime — targets resolve differently, so they must not share a cache entry. */
   target: PrecookedTarget;
 }
@@ -200,6 +220,9 @@ export async function computeBundleFingerprint(
   s += "\0";
   s += sourceMaps.includeSourceMappingURL ? "1" : "0";
   s += sourceMaps.includeSourcesContent ? "1" : "0";
+  s += "\0";
+  s = appendConditions(s, input.conditions);
+  s += "\0";
   s += input.target;
 
   return digestString(s);

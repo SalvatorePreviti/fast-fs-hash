@@ -9,6 +9,7 @@ import type {
   PrecookedPruneOption,
   PrecookedPruneOptions,
   PrecookedTarget,
+  ResolvedConditions,
   ResolvedSourceMaps,
   RolldownConfigure,
   TransitivePackagesOption,
@@ -207,6 +208,8 @@ export interface ResolveWithCacheCtx {
   handleAliases: readonly PrecookedAlias[] | undefined;
   /** Normalized source-map config (mode + disk-emission knobs). */
   sourceMaps: ResolvedSourceMaps;
+  /** Normalized extra export conditions. In the fingerprint. */
+  conditions: ResolvedConditions;
   /** Target runtime — selects export conditions. In the fingerprint. */
   target: PrecookedTarget;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
@@ -218,6 +221,8 @@ export interface ResolveWithCacheCtx {
   readNearestPackageJson: ReadNearestPackageJson;
   /** Normalized retention policy, or `null` when pruning is disabled. */
   prune: ResolvedPrune;
+  /** Every bundle name this handle declares; anything else in the cache dir is an orphan. */
+  bundleNames: readonly string[];
   /** Handle logger, for reporting a degraded (uncacheable) build. */
   logger: PrecookedLogger | undefined;
 }
@@ -233,6 +238,9 @@ const PRUNE_DEFAULTS = {
   keepPerBundle: 8,
   /** Time since last USE (the cache stamps entries it serves), not since build. */
   maxAgeMs: 14 * 24 * 60 * 60_000,
+  /** Shorter, because nothing in this config will ever ask for these again — long
+   *  enough only to survive a branch switch, or a sibling handle's weekend. */
+  orphanMaxAgeMs: 3 * 24 * 60 * 60_000,
   /** Floor: another project or a parallel run may still be importing this. */
   minAgeMs: 24 * 60 * 60_000,
   maxTotalBytes: 1024 * 1024 * 1024,
@@ -250,6 +258,7 @@ const PRUNE_LEASE_MS = 5_000;
 export interface ResolvedPruneOptions {
   keepPerBundle: number;
   maxAgeMs: number;
+  orphanMaxAgeMs: number;
   minAgeMs: number;
   maxTotalBytes: number;
   maxEntries: number;
@@ -272,6 +281,7 @@ export function resolvePrune(option: PrecookedPruneOption | undefined): Resolved
   return {
     keepPerBundle: option.keepPerBundle ?? PRUNE_DEFAULTS.keepPerBundle,
     maxAgeMs: option.maxAgeMs ?? PRUNE_DEFAULTS.maxAgeMs,
+    orphanMaxAgeMs: option.orphanMaxAgeMs ?? PRUNE_DEFAULTS.orphanMaxAgeMs,
     minAgeMs: option.minAgeMs ?? PRUNE_DEFAULTS.minAgeMs,
     maxTotalBytes: option.maxTotalBytes ?? PRUNE_DEFAULTS.maxTotalBytes,
     maxEntries: option.maxEntries ?? PRUNE_DEFAULTS.maxEntries,
@@ -305,10 +315,10 @@ export function artifactGlobs(names: readonly string[]): string[] {
 }
 
 /**
- * Prune a bundle name's least-recently-built fingerprints, keeping the newest
- * {@link KEEP_FINGERPRINTS_PER_NAME} (the just-written one is always newest, so
- * always kept), then cap the directory as a whole. Runs after a rebuild, in the
- * background; the directory-wide pass is leased to once per {@link PRUNE_LEASE_MS}.
+ * Prune a bundle name's least-recently-used fingerprints, keeping the newest
+ * `keepPerBundle` (the one being served is pinned via `keep`, so always kept), then
+ * cap the directory as a whole. Runs on every resolve, in the background; the
+ * directory-wide pass is leased to once per {@link PRUNE_LEASE_MS}.
  *
  * Best-effort: POSIX unlink-while-open is safe (a worker importing an old
  * artifact keeps its fd); Windows leaves an in-use file in place.
@@ -338,9 +348,9 @@ async function pruneOldArtifacts(
     // Housekeeping must never break a build.
   }
 
-  // Directory-wide backstop: reclaim orphans of renamed/deleted bundles, which the
-  // per-name policy can never see, and cap the pathological case. Expensive (it
-  // stats every entry), rarely finds anything — hence both gates.
+  // Directory-wide backstop: cap the pathological case, and reclaim leftovers no
+  // name-based policy can see. Expensive (it stats every entry), rarely finds
+  // anything — hence both gates.
   try {
     await pruneFiles(cacheDir, {
       match: ARTIFACT_SUFFIXES.map((suffix) => `*.${FP_GLOB}${suffix}`),
@@ -359,6 +369,47 @@ async function pruneOldArtifacts(
 }
 
 /**
+ * Reclaim the artifacts of bundle names this handle no longer declares — renamed, deleted, or moved
+ * to another config. The per-name policy cannot see them (it is driven by the names being resolved)
+ * and the directory-wide one only reaches them at `maxAgeMs`, a fortnight of dead weight for names
+ * nothing will ever ask for again.
+ *
+ * A name unknown *here* may still be another handle's live bundle in a shared cacheDir, so this is
+ * an age policy, not a liveness one: `minAgeMs` keeps anything used recently, and being wrong costs
+ * that handle one rebuild.
+ */
+async function sweepOrphanNames(
+  cacheDir: string,
+  bundleNames: readonly string[],
+  prune: ResolvedPruneOptions
+): Promise<void> {
+  if (prune.orphanMaxAgeMs <= 0) {
+    return;
+  }
+  try {
+    await pruneFiles(cacheDir, {
+      // Its own policy id: sharing the directory-wide one's marker would let either
+      // suppress the other for a whole interval.
+      id: "precooked-orphans",
+      match: ARTIFACT_SUFFIXES.map((suffix) => `*.${FP_GLOB}${suffix}`),
+      // Every artifact except the ones this handle declares — the whole policy, expressed to
+      // the native sweep so it never enumerates the directory into JS to find out.
+      exclude: artifactGlobs(bundleNames),
+      group: ARTIFACT_SUFFIXES,
+      maxAgeMs: prune.orphanMaxAgeMs,
+      minAgeMs: prune.minAgeMs,
+      // These are dead, not merely surplus, so the usual "never empty the cache" floor
+      // would just strand the newest of them forever.
+      keepNewest: false,
+      leaseMs: PRUNE_LEASE_MS,
+      minIntervalMs: prune.intervalMs,
+    });
+  } catch {
+    // Housekeeping must never break a build.
+  }
+}
+
+/**
  * Persist the manifest for a freshly built bundle, unless doing so would create
  * a cache that can never go stale (see the `filesOutsideRoot` branch).
  * Best-effort throughout: a cache write must never break a build.
@@ -367,8 +418,6 @@ async function writeManifest(
   cache: FileHashCache,
   session: Awaited<ReturnType<FileHashCache["open"]>>,
   built: BuiltBundle,
-  bundleFile: string,
-  emitSourceMap: boolean,
   ctx: ResolveWithCacheCtx
 ): Promise<void> {
   // An input outside `rootPath` cannot be tracked, so a manifest written now
@@ -385,19 +434,32 @@ async function writeManifest(
       { name: built.name, untracked: untracked.slice(0, 8) }
     );
   }
+}
 
-  // Background best-effort: cap this name's fingerprints so the cache dir
-  // doesn't gain 3 files on every dep bump / source edit, without evicting
-  // the handful of configs that legitimately coexist.
-  // The files we just wrote are live by definition; pin them by name so no
-  // budget can evict the artifact this very build is about to be served from.
-  if (ctx.prune) {
-    const live = [basename(cache.cachePath), basename(bundleFile)];
-    if (emitSourceMap) {
-      live.push(`${basename(bundleFile)}.map`);
-    }
-    void pruneOldArtifacts(ctx.cacheDir, built.name, live, ctx.prune);
+/**
+ * Background best-effort housekeeping for one bundle name, on every resolve rather than only after
+ * a build: pruning attached to writes means a project that stops rebuilding — CI, or any day nobody
+ * edits a precooked source — keeps every generation it ever wrote, forever.
+ *
+ * The files this resolve is being served from are live by definition; pin them by name so no budget
+ * can evict the artifact under a worker that is about to import it.
+ */
+function schedulePrune(
+  ctx: ResolveWithCacheCtx,
+  name: string,
+  cachePath: string,
+  bundleFile: string,
+  emitSourceMap: boolean
+): void {
+  if (!ctx.prune) {
+    return;
   }
+  const live = [basename(cachePath), basename(bundleFile)];
+  if (emitSourceMap) {
+    live.push(`${basename(bundleFile)}.map`);
+  }
+  void pruneOldArtifacts(ctx.cacheDir, name, live, ctx.prune);
+  void sweepOrphanNames(ctx.cacheDir, ctx.bundleNames, ctx.prune);
 }
 
 /**
@@ -462,6 +524,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
             // Cache write failures must not break the build.
           }
         }
+        schedulePrune(ctx, name, cachePath, bundleFile, emitSourceMap);
         return cached;
       }
       // Fall through: corrupt payload, rebuild and overwrite.
@@ -491,6 +554,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       handleTransitivePackages,
       handleAliases,
       sourceMaps,
+      conditions: ctx.conditions,
       target: ctx.target,
       readNearestPackageJson,
       watchExtras,
@@ -521,10 +585,11 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     // skips the read-side hit-check, so the fingerprint would never be read.
     if (!skipCacheCheck && session.status !== "lockFailed") {
       try {
-        await writeManifest(cache, session, built, bundleFile, emitSourceMap, ctx);
+        await writeManifest(cache, session, built, ctx);
       } catch {
         // Cache write failures must not break the build.
       }
+      schedulePrune(ctx, name, cachePath, bundleFile, emitSourceMap);
     }
     return built;
   } finally {

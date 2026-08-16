@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as RolldownExperimentalNs from "rolldown/experimental";
-import type { PrecookedTarget } from "./define-bundles-types.ts";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
 export function loadRolldown(): Promise<typeof import("rolldown")> {
@@ -55,7 +54,7 @@ function loadRolldownExperimental(): Promise<typeof RolldownExperimentalNs | und
  * clear message if neither exposes it.
  */
 let _resolverCtorPromise: Promise<typeof RolldownExperimentalNs.ResolverFactory> | undefined;
-function loadResolverCtor(): Promise<typeof RolldownExperimentalNs.ResolverFactory> {
+export function loadResolverCtor(): Promise<typeof RolldownExperimentalNs.ResolverFactory> {
   return (_resolverCtorPromise ??= (async () => {
     const stable = (await loadRolldown()) as unknown as {
       ResolverFactory?: typeof RolldownExperimentalNs.ResolverFactory;
@@ -73,21 +72,4 @@ function loadResolverCtor(): Promise<typeof RolldownExperimentalNs.ResolverFacto
     }
     return Ctor;
   })());
-}
-
-// One singleton factory per target: browser resolves the `browser` export
-// condition (matching the browser build's platform), node keeps `node`.
-let _resolverFactoryNode: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
-let _resolverFactoryBrowser: Promise<RolldownExperimentalNs.ResolverFactory> | undefined;
-
-/** Process-wide singleton `ResolverFactory` for the given target's export conditions. */
-export function loadResolverFactory(target: PrecookedTarget = "node"): Promise<RolldownExperimentalNs.ResolverFactory> {
-  if (target === "browser") {
-    return (_resolverFactoryBrowser ??= loadResolverCtor().then(
-      (Ctor) => new Ctor({ conditionNames: ["browser", "import", "default"] })
-    ));
-  }
-  return (_resolverFactoryNode ??= loadResolverCtor().then(
-    (Ctor) => new Ctor({ conditionNames: ["import", "node", "default"] })
-  ));
 }
