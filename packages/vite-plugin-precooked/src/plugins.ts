@@ -270,9 +270,10 @@ export interface BuildExternalsPluginOptions {
   /** Specifiers reachable through `dependsOn`. See {@link DependencyExternals}. */
   dependencies?: DependencyExternals | undefined;
   /**
-   * Specifier -> owning bundle, for every sibling this bundle does NOT depend on. Importing one is an
-   * error rather than a silent fall-through to node resolution, which lands on the package's real
-   * (usually unbuilt) `dist/` and yields a second copy nothing reports.
+   * Specifier -> owning bundle, for every specifier a sibling declares that this bundle neither
+   * depends on nor declares itself. Importing one is an error rather than a silent fall-through to
+   * node resolution, which lands on the package's real (usually unbuilt) `dist/` and yields a second
+   * copy nothing reports.
    *
    * Declared `entries` keys only — a sibling's *expanded* subpaths would need that sibling built to
    * enumerate, which is exactly the ordering `dependsOn` exists to declare.
@@ -299,12 +300,18 @@ export interface BuildExternalsPluginOptions {
  * Externals plugin. Decision precedence (high → low):
  * 1. Internal: declared bundle entries.
  * 2. External: a `dependsOn` sibling's specifier, to that sibling's node entry.
- * 3. External: `node:*` built-ins.
- * 4. Per-bundle `transitivePackages` callback (if function).
- * 5. Handle-level `transitivePackages` callback (if function).
- * 6. Throw: a non-dependency sibling's specifier — see {@link BuildExternalsPluginOptions.siblingSpecifiers}.
- *    Last, so an explicit `transitivePackages` decision either way is still honoured.
+ * 3. External: `node:*` built-ins. Above the next rule because a built-in is one instance the runtime
+ *    hands out, so a sibling declaring one cannot produce the second copy rule 4 exists to catch.
+ * 4. Throw: a non-dependency sibling's specifier — see {@link BuildExternalsPluginOptions.siblingSpecifiers}.
+ * 5. Per-bundle `transitivePackages` callback (if function).
+ * 6. Handle-level `transitivePackages` callback (if function).
  * 7. Static fallback (per-bundle ?? handle-level ?? "external").
+ *
+ * `entries` — anyone's — outranks `transitivePackages`, which is why rule 4 sits above the callbacks:
+ * a declared entry is not a transitive package, it is a stated override of what that specifier means.
+ * A blanket `transitivePackages: "bundle"` is a policy for the packages nobody named, and letting it
+ * answer for a named one is how a second copy gets inlined with nothing to report it. To keep your own
+ * copy anyway, declare the specifier in this bundle's `entries` and rule 1 takes it.
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { name: bundleName, perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers } = opts;
@@ -353,6 +360,10 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           externalIds?.add(source);
           return { id: source, external: true };
         }
+        const owner = siblingSpecifiers?.get(source);
+        if (owner !== undefined) {
+          throw siblingImportError(bundleName, owner, source, importer);
+        }
         const memoized = async (): Promise<{ id: string; external: true }> => {
           if (importer === undefined) {
             return { id: await externalIdFor(this, source, importer, externalIds, kind), external: true };
@@ -383,10 +394,6 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
             return null;
           }
         }
-        const owner = siblingSpecifiers?.get(source);
-        if (owner !== undefined) {
-          throw siblingImportError(bundleName, owner, source, importer);
-        }
         return staticIsExternal ? memoized() : null;
       },
     },
@@ -402,8 +409,8 @@ function siblingImportError(bundle: string, owner: string, source: string, impor
   return new Error(
     `vite-plugin-precooked: bundle ${JSON.stringify(bundle)} imports ${JSON.stringify(source)}, which bundle ` +
       `${JSON.stringify(owner)} declares${importer ? ` (from ${importer})` : ""}. Add ${JSON.stringify(owner)} to ` +
-      `${JSON.stringify(bundle)}'s \`dependsOn\` to import it from that bundle, or set \`transitivePackages\` ` +
-      `to decide explicitly.`
+      `${JSON.stringify(bundle)}'s \`dependsOn\` to import it from that bundle, or declare ` +
+      `${JSON.stringify(source)} in ${JSON.stringify(bundle)}'s own \`entries\` to keep a second copy on purpose.`
   );
 }
 

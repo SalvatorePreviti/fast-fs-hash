@@ -195,6 +195,9 @@ function validateDependencies(bundles: readonly PrecookedBundleConfig[], byName:
  * Specifier -> owning bundle, for every bundle `cfg` neither is nor depends on. Importing one of these
  * is the silent-double-copy bug the externals plugin now refuses to commit.
  *
+ * Specifiers `cfg` declares itself are excluded, and that is the documented way to keep a second copy
+ * on purpose: saying so in `entries` is the explicit decision a blanket `transitivePackages` is not.
+ *
  * Declared keys only: a sibling's expanded subpaths need that sibling built to enumerate, and building
  * a bundle to find out whether it should have been built first is the ordering `dependsOn` declares.
  */
@@ -212,7 +215,7 @@ function siblingSpecifiersFor(
     const keys = Object.keys(other.entries);
     for (let j = 0, kLen = keys.length; j < kLen; ++j) {
       const key = keys[j] as string;
-      if (!out.has(key)) {
+      if (!out.has(key) && !Object.hasOwn(cfg.entries, key)) {
         out.set(key, other.name);
       }
     }

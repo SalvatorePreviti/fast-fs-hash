@@ -185,12 +185,14 @@ export interface PrecookedBundleConfig {
    * that bundle's artifact instead of being inlined or left to node resolution, so the graph keeps
    * exactly one copy of the shared code — which is what `ModuleRegistry`-style singletons need.
    *
-   * Dependencies build first, and this bundle rebuilds whenever one of them changes content. Point
-   * edges at code more stable than the dependent (a vendor bundle both a grid and a setup bundle use)
-   * rather than the other way round, or every edit to the dependency costs a rebuild here too.
+   * Dependencies build first, but a dependency's *content* never rebuilds its dependents: the proxy
+   * path baked in here outlives every edit to it, so in watch mode a dependent is told to reload
+   * instead. Only a dependency's *configuration* rebuilds this bundle, since that moves its artifact.
    *
    * Importing a sibling's specifier *without* declaring it here is an error, not a silent
-   * fall-through: node would resolve it to the package's own files and load a second copy.
+   * fall-through: node would resolve it to the package's own files and load a second copy. The error
+   * outranks `transitivePackages` — a declared entry is not a transitive package — so to keep a second
+   * copy deliberately, declare that specifier in this bundle's own {@link entries}.
    *
    * Cycles and unknown names are rejected by {@link definePrecookedBundles}.
    */

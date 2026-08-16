@@ -92,20 +92,38 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     await expect(handle.resolve("b")).rejects.toThrow(/bundle "b" imports "vendor-lib", which bundle "vendor"/);
   });
 
-  test("an explicit transitivePackages decision still wins over the sibling check", async () => {
+  test("declaring the specifier in your own entries keeps a second copy on purpose", async () => {
     await using handle = definePrecookedBundles([
       { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
       {
         name: "b",
-        entries: { "pkg-b": pkgBEntry },
         // Deliberately a second copy — the error exists for the silent case, not to forbid the choice.
-        transitivePackages: (id) => (id === "vendor-lib" ? "bundle" : undefined),
+        // Saying so in `entries` is what makes it a decision rather than a default that happened to answer.
+        entries: { "pkg-b": pkgBEntry, "vendor-lib": vendorEntry },
         cache: false,
         watch: false,
       },
     ]);
 
     expect(readCode(await handle.resolve("b"))).toContain(VENDOR_SOURCE);
+  });
+
+  test("a blanket transitivePackages does NOT silently swallow the sibling check", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
+      {
+        name: "b",
+        entries: { "pkg-b": pkgBEntry },
+        // The shape that regressed a real consumer: a catch-all answering for every id it is asked
+        // about, including one another bundle declares. `entries` outranks it — a declared specifier
+        // is not a transitive package — so this must still be an error, not 372 modules inlined.
+        transitivePackages: (id) => (id === "some-runner" ? "external" : "bundle"),
+        cache: false,
+        watch: false,
+      },
+    ]);
+
+    await expect(handle.resolve("b")).rejects.toThrow(/bundle "b" imports "vendor-lib", which bundle "vendor"/);
   });
 
   test("a dependency's edits never rebuild its dependents", async () => {
