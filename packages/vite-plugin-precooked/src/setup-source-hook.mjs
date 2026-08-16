@@ -1,5 +1,7 @@
 /**
- * Imported first by a setup stub — see `precookedSetup` and the `registerHooks` option.
+ * Imported first by a setup stub — see `precookedSetup` and the `registerHooks` option. Also published
+ * as `vite-plugin-precooked/source-hook`, for code that loads an artifact before setup files run: a
+ * custom vitest environment builds its window before them, so a stub cannot get there first.
  *
  * Node reads an artifact's text per worker and V8 keeps it for as long as the module lives, so a 2.9 MB
  * `.precook.mjs` costs 5.76 MB of heap in every one of them. This serves that text from one

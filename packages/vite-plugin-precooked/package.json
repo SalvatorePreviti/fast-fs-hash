@@ -29,6 +29,10 @@
         "default": "./dist/fast-fs-hash.cjs"
       }
     },
+    "./source-hook": {
+      "source": "./src/setup-source-hook.mjs",
+      "default": "./dist/setup-source-hook.mjs"
+    },
     "./package.json": "./package.json"
   },
   "files": [
