@@ -94,7 +94,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     const b = await handle.resolve("b");
     // Externalized to vendor's proxy rather than inlined, which is what one shared copy looks like.
     expect(readCode(b)).not.toContain(VENDOR_SOURCE);
-    expect(readCode(b)).toMatch(/from"\.\.\/vendor\.[0-9a-f]+\/entry\./);
+    expect(readCode(b)).toMatch(/from"\.\.\/\.\.\/vendor\/node\/entry\./);
   });
 
   test("an auto-wired edge produces one shared instance at runtime", async () => {
@@ -163,7 +163,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
 
     const cold = await handle.resolve("b");
     expect(cold.fromCache).toBe(false);
-    const proxyImport = readCode(cold).match(/\.\.\/[^"']+\/entry\.[^"']+\.mjs/)?.[0];
+    const proxyImport = readCode(cold).match(/\.\.\/\.\.\/[^"']+\/entry\.[^"']+\.mjs/)?.[0];
     expect(proxyImport).toBeDefined();
 
     // A different vendor implementation, and a different export surface with it.
@@ -223,7 +223,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
 
     const built = await handle.resolve("bb");
     const code = readCode(built);
-    expect(code).toMatch(/from"\.\.\/vend\.[0-9a-f]+\/entry\./);
+    expect(code).toMatch(/from"\.\.\/\.\.\/vend\/node\/entry\./);
     expect(code).not.toMatch(/["'`]\/[A-Za-z0-9_./@-]{10,}["'`]/);
 
     // The real claim: move the whole directory somewhere the build never knew about, and import the
@@ -231,7 +231,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     const moved = path.join(mkdtempSync(path.join(tmpdir(), "precooked-moved-")), "elsewhere");
     tempDirs.push(path.dirname(moved));
     cpSync(cacheDir, moved, { recursive: true });
-    const proxy = cacheFiles(moved).find((f) => f.startsWith("vend.") && f.includes("/entry."));
+    const proxy = cacheFiles(moved).find((f) => f.includes("/vend/") && f.includes("/entry."));
     expect(proxy).toBeDefined();
     const mod = (await import(pathToFileURL(path.join(moved, proxy as string)).href)) as { shared: { marker: string } };
     expect(mod.shared.marker).toBe("relocatable");

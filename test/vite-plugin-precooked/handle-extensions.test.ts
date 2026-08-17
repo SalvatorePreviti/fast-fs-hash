@@ -133,15 +133,14 @@ describe("handle.invalidateDisk(name?)", () => {
     await handle.resolve("x");
     await handle.dispose();
     const before = cacheFiles(cacheDir);
-    expect(before.some((f) => f.startsWith("x.") && f.endsWith("/bundle.fsh"))).toBe(true);
-    expect(before.some((f) => f.startsWith("x.") && f.endsWith("/bundle.precook.mjs"))).toBe(true);
+    expect(before.some((f) => f.endsWith("/x/node/bundle.fsh"))).toBe(true);
+    expect(before.some((f) => f.endsWith("/x/node/bundle.precook.mjs"))).toBe(true);
 
     // Reopen the handle and invalidate the disk cache for "x".
     await using handle2 = definePrecookedBundles([{ name: "x", entries: { "@x/x": fixtureEntry } }], { cacheDir });
     const removed = await handle2.invalidateDisk("x");
-    expect(removed).toBe(1); // the generation, with its artifact, map, record and proxies
-    const after = cacheFiles(cacheDir);
-    expect(after.some((f) => f.startsWith("x."))).toBe(false);
+    expect(removed).toBe(1); // the bundle's directory, with its artifact, map, record and proxies
+    expect(cacheFiles(cacheDir).some((f) => f.includes("/x/"))).toBe(false);
   });
 
   test("with no arg, clears every declared bundle's artifacts", async () => {
@@ -164,11 +163,9 @@ describe("handle.invalidateDisk(name?)", () => {
     );
     const removed = await handle2.invalidateDisk();
     expect(removed).toBe(2); // one generation per bundle
-    // The handle-scope `__project_markers__.fsh` is intentionally NOT
-    // removed — it's not a per-bundle artifact. Only per-bundle .fsh
-    // files should be gone.
+    // Only per-bundle generations go; anything else in the directory is not this call's to remove.
     const remaining = cacheFiles(cacheDir);
-    expect(remaining.some((f) => f.startsWith("a.") || f.startsWith("b."))).toBe(false);
+    expect(remaining.some((f) => f.includes("/a/") || f.includes("/b/"))).toBe(false);
   });
 
   test("throws on unknown bundle name", async () => {

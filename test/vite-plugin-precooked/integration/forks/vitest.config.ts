@@ -27,7 +27,7 @@ const handle = definePrecookedBundles(
       watch: false,
     },
   ],
-  { cacheDir: cacheDirFor("integration-forks"), registerHooks: true }
+  { id: "forks", cacheDir: cacheDirFor("integration-forks"), registerHooks: true }
 );
 
 export default defineConfig({

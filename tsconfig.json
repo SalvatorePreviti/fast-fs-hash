@@ -5,6 +5,7 @@
   // `npm run typecheck` runs all four projects.
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    "noEmit": true,
     "types": ["node"]
   },
   "include": ["*.ts"],

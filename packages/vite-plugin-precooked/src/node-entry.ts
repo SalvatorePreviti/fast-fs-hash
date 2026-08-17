@@ -1,7 +1,8 @@
 /// <reference types="node" />
+import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { digestString, hashToHex, pruneFiles, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+import { digestString, hashToHex, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
 import { trackBackground } from "./async-utils.ts";
 import type { BuiltBundle, PrecookedBundlesHandle, PrecookedTarget } from "./define-bundles-types.ts";
 import { generateProxyCode } from "./merge-plugin.ts";
@@ -16,13 +17,6 @@ const MANIFEST_PREFIX = "node-entry.manifest.";
  * Sharing the promise also means the second caller does no work at all.
  */
 const inFlight = new Map<string, Promise<string>>();
-
-/** A week: long enough that a stale entry is unambiguously from a build nothing is still running. */
-const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-/** Never touch anything recent, whatever else says so — a concurrent run may have just written it. */
-const ENTRY_MIN_AGE_MS = 60 * 60 * 1000;
-/** Nothing here can age out faster than that floor, so sweeping more often only costs a readdir. */
-const ENTRY_SWEEP_INTERVAL_MS = ENTRY_MIN_AGE_MS;
 
 /**
  * Every entry this process still serves, per cache dir, then per HANDLE, keyed by
@@ -151,17 +145,17 @@ export async function precookedNodeEntry(
   if (!bundle) {
     throw new Error(`precookedNodeEntry: no bundle declares ${JSON.stringify(specifier)}`);
   }
-  return writeNodeEntry(handle.cacheDir, handle.id, await handle.resolve(bundle.name, target), specifier);
+  return writeNodeEntry(handle.cacheDir, handle.token, await handle.resolve(bundle.name, target), specifier);
 }
 
 /**
  * Where THIS process publishes the manifest — see `__PRECOOKED_MANIFEST`, which is how its workers
- * find it. Scoped by pid because a cache dir is shared by every run that points at it: one fixed name
- * and two concurrent runs would overwrite each other's, silently redirecting one run's workers to the
- * other's artifacts, which are a different configuration by definition (same config, same filename).
+ * find it.
  *
- * Under the node-entry prefix because that is what it is — a run-scoped file the node side reads beside
- * the artifacts — so one glob and one retention policy cover both.
+ * Scoped by pid because an `id` folder may be shared by concurrent runs: one fixed name and the run
+ * declaring fewer bundles would overwrite the other's entries, and its workers would silently lose a
+ * redirect and load a second copy of the package. The pid is also what makes the file collectable —
+ * see {@link reapDeadManifests}.
  *
  * Handles within one process still share it, which is deliberate: their entries merge, so a worker
  * reads one file whatever declared the specifier.
@@ -281,36 +275,51 @@ async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   // is ignored, unlike the proxy write above: everything this file carries is an optimization the
   // worker falls back from on its own — the redirect degrades to node's own resolution plus a warning.
   await writeFileAtomicIfChanged(file, code);
-  trackBackground(sweepOldManifests(cacheDir));
+  trackBackground(reapDeadManifests(cacheDir));
 }
 
 /**
- * Age out manifests left by processes that are gone. Nothing else collects them: they are scoped to a
- * pid so that concurrent runs cannot overwrite each other's, which is exactly what stops any one run
- * from knowing when another's is dead.
+ * Delete the manifests of processes that no longer exist.
  *
- * Proxies are not swept here — they live inside their generation directory and are evicted with it,
- * which is the whole point of that layout: an age policy over proxies could only ever approximate
- * "no artifact imports this any more".
+ * Liveness, not age: the owner's pid is right there in the name, so this is exact and needs no policy,
+ * no interval and no configuration — the two things it can get wrong are both harmless. A pid reused
+ * by an unrelated process leaves one stale file behind, and a file we cannot stat is left alone.
  *
- * `id` is what makes this gateable at all: the lease and the on-disk marker are keyed on the
- * directory, so without one the artifact sweep's marker would suppress this policy for its whole
- * interval — they share a cacheDir.
+ * Nothing else in the cache accumulates: a bundle owns one directory and rebuilds into it, so a
+ * manifest per run is the only thing that would otherwise grow without bound.
  */
-async function sweepOldManifests(cacheDir: string): Promise<void> {
+async function reapDeadManifests(cacheDir: string): Promise<void> {
+  const mine = workerManifestFile(cacheDir);
+  let names: string[];
   try {
-    await pruneFiles(cacheDir, {
-      id: "node-entry",
-      // Covers temp files an interrupted write left behind as a bonus — nothing matching is younger
-      // than `minAgeMs`, so nothing in flight.
-      match: [`${MANIFEST_PREFIX}*`],
-      keep: [workerManifestFile(cacheDir)],
-      maxAgeMs: ENTRY_MAX_AGE_MS,
-      minAgeMs: ENTRY_MIN_AGE_MS,
-      minIntervalMs: ENTRY_SWEEP_INTERVAL_MS,
-      leaseMs: ENTRY_SWEEP_INTERVAL_MS,
-    });
+    names = await readdir(cacheDir);
   } catch {
-    // Housekeeping must never break a build.
+    return; // Nothing published yet, or not ours to read.
+  }
+  await Promise.all(
+    names.map(async (name) => {
+      if (!name.startsWith(MANIFEST_PREFIX) || path.join(cacheDir, name) === mine) {
+        return;
+      }
+      const pid = Number.parseInt(name.slice(MANIFEST_PREFIX.length), 36);
+      if (!(pid > 0) || isRunning(pid)) {
+        return;
+      }
+      try {
+        await unlink(path.join(cacheDir, name));
+      } catch {
+        // Another run got there first, or it is not ours to delete.
+      }
+    })
+  );
+}
+
+/** `EPERM` means alive and owned by someone else — the one error that is not "gone". */
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }

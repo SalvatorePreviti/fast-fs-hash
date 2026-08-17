@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    "noEmit": true,
     "types": ["node", "vitest/globals"],
     "allowImportingTsExtensions": true,
     // Must mirror vitest.config.ts's resolve.alias, or the editor and the test

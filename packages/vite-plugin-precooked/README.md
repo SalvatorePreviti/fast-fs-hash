@@ -277,7 +277,6 @@ node_modules/.precooked/
     entry.ag-grid-community.<h>.mjs  # one proxy per exposed specifier
   node-entry.manifest.<pid>.json   # run-scoped, for the worker runtime
   setup-stub.<specifier>.<h>.mjs   # named in vitest's `setupFiles`
-  __project_markers__.<h>.fsh      # shared by every bundle
 ```
 
 The path is an implementation detail — nothing outside the plugin

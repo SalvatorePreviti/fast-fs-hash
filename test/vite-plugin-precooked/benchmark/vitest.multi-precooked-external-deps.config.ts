@@ -19,10 +19,13 @@ const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js")
 const jsdomEntry = path.join(repoRoot, "node_modules", "jsdom", "lib", "api.js");
 
 // transitivePackages omitted — defaults to "external" everywhere.
-const handle = definePrecookedBundles([
-  { name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false },
-  { name: "jsdom", entries: { jsdom: jsdomEntry }, cache: false, watch: false },
-]);
+const handle = definePrecookedBundles(
+  [
+    { name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false },
+    { name: "jsdom", entries: { jsdom: jsdomEntry }, cache: false, watch: false },
+  ],
+  { id: "bench-multi-external" }
+);
 
 export default defineConfig({
   plugins: [precooked({ handle })],

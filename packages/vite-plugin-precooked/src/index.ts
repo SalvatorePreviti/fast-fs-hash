@@ -22,8 +22,6 @@ export type {
   PrecookedBundlesHandle,
   PrecookedErrorContext,
   PrecookedLogger,
-  PrecookedPruneOption,
-  PrecookedPruneOptions,
   PrecookedRolldownOptions,
   PrecookedTarget,
   ResolvedConditions,

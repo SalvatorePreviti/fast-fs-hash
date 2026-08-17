@@ -136,6 +136,8 @@ export interface BuildBundleOptions {
   target: PrecookedTarget;
   /** Absolute path for the merged bundle artifact. */
   file: string;
+  /** This handle's cache directory — the root a cross-bundle proxy import is made relative to. */
+  cacheDir: string;
   /** Portability boundary: an external under it is emitted relative to `file`, not absolutely. */
   projectRoot: string;
   /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
@@ -211,6 +213,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       aliases,
       target,
       outDir: dirname(file),
+      cacheDir: opts.cacheDir,
       projectRoot: opts.projectRoot,
       siblingSpecifiers: opts.siblingSpecifiers,
       siblingEntry: opts.siblingEntry,

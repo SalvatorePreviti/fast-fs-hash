@@ -23,7 +23,7 @@ const handle = definePrecookedBundles(
       watch: false,
     },
   ],
-  { cacheDir }
+  { id: "bench-cached", cacheDir }
 );
 
 export default defineConfig({

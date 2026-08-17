@@ -26,7 +26,7 @@ const entry = path.resolve(import.meta.dirname, "../fixtures/hello-pkg/index.mjs
 // Module scope, so both projects below share one handle — and one build.
 const handle = definePrecookedBundles(
   [{ name: "shared", entries: { "@precooked-fixtures/hello-pkg": entry }, watch: false }],
-  { cacheDir, projectRoot: import.meta.dirname }
+  { id: "projects", cacheDir, projectRoot: import.meta.dirname }
 );
 
 const project = (name: string) => ({

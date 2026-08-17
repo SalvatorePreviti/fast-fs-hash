@@ -22,22 +22,52 @@ export function testCacheDir(): string {
   return cacheDirFor(basename(testPath).replace(/\.test\.ts$/, ""));
 }
 
-/** {@link definePrecookedBundlesReal} defaulted to a per-file {@link testCacheDir}. */
+/**
+ * {@link definePrecookedBundlesReal} defaulted to a per-file {@link testCacheDir} and a fixed `id`.
+ *
+ * The id is defaulted rather than exercised here: the cache dir is already per test FILE, so a shared
+ * id inside it is what makes two handles in one test share a folder — which is what most of these
+ * tests are about. A test that needs two distinct caches passes its own.
+ */
 export function definePrecookedBundles(
   bundles: readonly PrecookedBundleConfig[],
-  options?: DefinePrecookedBundlesOptions
+  options?: Partial<DefinePrecookedBundlesOptions>
 ): PrecookedBundlesHandle {
-  return definePrecookedBundlesReal(bundles, { ...options, cacheDir: options?.cacheDir ?? testCacheDir() });
+  return definePrecookedBundlesReal(bundles, {
+    ...options,
+    id: options?.id ?? TEST_ID,
+    cacheDir: options?.cacheDir ?? testCacheDir(),
+  });
 }
+
+/** The default {@link definePrecookedBundles} id — see {@link workerEnvFor}. */
+export const TEST_ID = "t";
 
 /** {@link precookedReal} defaulted to a per-file {@link testCacheDir}. A handle
  *  carries its own cacheDir, so only the array shorthand needs one. */
-export function precooked(options: PrecookedOptions): VitePluginPrecooked {
+export function precooked(options: TestPrecookedOptions): VitePluginPrecooked {
   if (options.handle) {
     return precookedReal({ handle: options.handle });
   }
-  return precookedReal({ ...options, cacheDir: options.cacheDir ?? testCacheDir() });
+  const { handle: _handle, ...rest } = options;
+  return precookedReal({
+    ...rest,
+    bundles: options.bundles as readonly PrecookedBundleConfig[],
+    id: options.id ?? TEST_ID,
+    cacheDir: options.cacheDir ?? testCacheDir(),
+  });
 }
+
+/**
+ * {@link PrecookedOptions} with `id` optional on the shorthand branch — the wrapper supplies
+ * {@link TEST_ID}. Spelled as a union rather than `Omit<PrecookedOptions, "id">`, which would
+ * collapse the handle-XOR-options exclusivity the real type exists to enforce.
+ */
+type TestPrecookedOptions =
+  | PrecookedOptions
+  | (Omit<Extract<PrecookedOptions, { bundles: readonly PrecookedBundleConfig[] }>, "id"> & {
+      id?: DefinePrecookedBundlesOptions["id"];
+    });
 
 /** The variable naming every manifest a worker should read — a JSON array of absolute paths. */
 const MANIFEST_ENV = "__PRECOOKED_MANIFEST";
@@ -59,7 +89,7 @@ export function publishedManifests(): string[] {
  * test deliberately left unbuilt.
  */
 export function workerEnvFor(cacheDir: string): NodeJS.ProcessEnv {
-  const mine = publishedManifests().filter((file) => dirname(file) === cacheDir);
+  const mine = publishedManifests().filter((file) => dirname(file).startsWith(cacheDir));
   return { ...process.env, [MANIFEST_ENV]: JSON.stringify(mine) };
 }
 

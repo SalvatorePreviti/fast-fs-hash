@@ -101,7 +101,8 @@ export interface ContextDigestInput {
   handleTransitivePackages: TransitivePackagesOption | undefined;
   /** Handle-level aliases — they change what the bundle is built from. */
   handleAliases: readonly PrecookedAlias[] | undefined;
-  /** Already hashed at handle scope. */
+  /** Only its {@link ProjectMarkers.identity} — WHICH files are markers. Their contents are tracked
+   *  inputs of every bundle's cache entry, so they invalidate without naming anything. */
   projectMarkers: ProjectMarkers;
   /**
    * rolldown's `VERSION`. Bundle bytes depend on it (minify/codegen), and a
@@ -115,9 +116,10 @@ export interface ContextDigestInput {
 /** Build the handle-level fingerprint prefix. Computed once per handle. */
 export function computeContextDigest(input: ContextDigestInput): string {
   const { globalConfigure, globalExtraFingerprint, handleAliases, handleTransitivePackages, projectMarkers } = input;
-  let s = process.env.NODE_ENV ?? "";
-  s += "\0";
-  s += input.rolldownVersion;
+  // No `NODE_ENV`: it is the default `profile`, which is a directory rather than a hash input — so
+  // development and production are separate WARM caches instead of one entry they evict each other
+  // from. Anything else the build reads from the environment is `profile`'s or `extraFingerprint`'s.
+  let s = input.rolldownVersion;
   s += "\0";
   s += input.precookedVersion;
   s += "\0";
@@ -131,7 +133,7 @@ export function computeContextDigest(input: ContextDigestInput): string {
   s += "\0";
   s = appendAliases(s, handleAliases);
   s += "\0";
-  s += projectMarkers.digest;
+  s += projectMarkers.identity;
   return s;
 }
 

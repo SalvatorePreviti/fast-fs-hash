@@ -82,9 +82,10 @@ describe("vite-plugin-precooked: vendor option", () => {
   });
 
   test("vendor and non-vendor never share a cache entry", async () => {
-    // Same cacheDir on purpose: the fingerprint, not the directory, has to keep them apart.
+    // Same cacheDir AND the same path on purpose: the fingerprint recorded inside `bundle.fsh`, not
+    // the file name, is what has to keep them apart — so a swap shows up as a rebuild.
     const cacheDir = path.join(testCacheDir(), "vendor-fingerprint");
-    const resolve = async (vendor: boolean): Promise<string> => {
+    const resolve = async (vendor: boolean): Promise<boolean> => {
       await using handle = definePrecookedBundles(
         [
           {
@@ -98,8 +99,10 @@ describe("vite-plugin-precooked: vendor option", () => {
         ],
         { cacheDir }
       );
-      return (await handle.resolve("v")).file;
+      return (await handle.resolve("v")).fromCache;
     };
-    expect(await resolve(false)).not.toBe(await resolve(true));
+    expect(await resolve(false)).toBe(false);
+    expect(await resolve(true)).toBe(false); // different fingerprint ⇒ rebuilt, not reused
+    expect(await resolve(true)).toBe(true); // ...and now its own entry is warm
   });
 });

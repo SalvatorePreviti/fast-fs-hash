@@ -31,7 +31,7 @@ describe("vite-plugin-precooked: plugin array shorthand", () => {
   });
 
   test("forwards the whole handle option set, not a hand-picked subset", async () => {
-    // `projectRoot` and `prune` were unreachable through the shorthand: the
+    // `projectRoot` was unreachable through the shorthand: the
     // plugin used to forward `cacheDir` alone.
     const projectRoot = mkdtempSync(path.join(tmpdir(), "precooked-plugin-root-"));
     try {
@@ -40,7 +40,6 @@ describe("vite-plugin-precooked: plugin array shorthand", () => {
         bundles: [{ name: "h", entries: { hello: entry }, watch: false }],
         cacheDir,
         projectRoot,
-        prune: false,
         onBundleBuilt: (b) => built.push(b.name),
       });
       await plugin.resolveId?.handler("hello");

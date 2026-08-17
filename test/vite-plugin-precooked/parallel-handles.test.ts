@@ -88,7 +88,7 @@ test("two handles on different cache dirs both reach the worker", async () => {
 
 test("a manifest is named per process, so a parallel run cannot overwrite it", async () => {
   const cacheDir = await instance("parallel-c", "dual-conditions", DUAL);
-  const mine = publishedManifests().find((file) => path.dirname(file) === cacheDir);
+  const mine = publishedManifests().find((file) => path.dirname(file).startsWith(cacheDir));
   expect(mine).toBeDefined();
   expect(existsSync(mine as string)).toBe(true);
   // Another run of the same configuration writes the same artifacts — deliberately, they are content

@@ -70,7 +70,7 @@ const RESOLUTIONS_NAME = "vite-plugin-precooked:node-resolve:1";
 let resolutionsPinned = false;
 
 /** Only the handle fields {@link publishWorkerManifest} reads. */
-export type RootsHost = Pick<PrecookedBundlesHandle, "id" | "bundles" | "projectRoot" | "cacheDir"> &
+export type RootsHost = Pick<PrecookedBundlesHandle, "token" | "bundles" | "projectRoot" | "cacheDir"> &
   Partial<Pick<PrecookedBundlesHandle, "registerHooks" | "shareSourceText" | "shareResolutions">>;
 
 /**
@@ -118,7 +118,7 @@ export function publishWorkerManifest(handle: RootsHost, toProcessEnv = true): P
   // The handle's id is the publisher key, so two handles on one cache dir merge instead of overwriting.
   // Share paths travel as `file://` prefixes, like the roots: the worker compares them against the URL
   // node hands its load hook, and converting there would cost a call per module it loads.
-  setWorkerManifestClaims(handle.cacheDir, handle.id, {
+  setWorkerManifestClaims(handle.cacheDir, handle.token, {
     roots: [...roots],
     share: {
       // Absent only for a partial host in a test; the handle always resolves it.

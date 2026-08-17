@@ -124,6 +124,22 @@ describe("vite-plugin-precooked: project markers participate in cache invalidati
     expect(counter.n).toBe(0);
   });
 
+  test("a config-file change rebuilds in place — the artifact path does not move", async () => {
+    // Marker CONTENT is a tracked input, not part of the fingerprint. Were it hashed into the name,
+    // every `npm i` would move every artifact on disk and rebuild every dependent that baked one in.
+    const counter = { n: 0 };
+    const before = await makeHandle(counter).resolve("proj");
+    expect(counter.n).toBe(1);
+
+    await new Promise((r) => setTimeout(r, 1100));
+    writeFileSync(path.join(projectDir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2015" } }));
+
+    counter.n = 0;
+    const after = await makeHandle(counter).resolve("proj");
+    expect(counter.n).toBe(1); // rebuilt...
+    expect(after.file).toBe(before.file); // ...into the very same file
+  });
+
   test("a monorepo package as projectRoot still caches, though its markers sit above it", async () => {
     // The markers come from the repo-root walk, so a `projectRoot` one package deep puts them
     // OUTSIDE it. They are tracked inputs like any other, and an input the cache cannot track

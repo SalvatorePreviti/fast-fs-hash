@@ -303,6 +303,12 @@ export interface BuildExternalsPluginOptions {
   aliases: readonly PrecookedAlias[];
   /** Directory the artifact is written to — what a relative external is resolved against. */
   outDir: string;
+  /**
+   * The handle's cache directory. A sibling bundle's proxy lives in ITS own directory under this one,
+   * so this is the root the relative import has to be computed within — `outDir`'s parent is only
+   * that bundle, and a proxy outside it would fall back to an absolute path.
+   */
+  cacheDir: string;
   /** An external under this root is emitted relative to {@link outDir}; anything else stays absolute. */
   projectRoot: string;
   /**
@@ -367,7 +373,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     // Relative, unlike every other external here: the proxy lives in its own bundle's generation
     // directory beside this one, so the two always move together and an absolute path would be the one
     // thing pinning an otherwise self-contained bundle to the machine that built it.
-    const id = relativeUnder(pathDirname(outDir), outDir, file) ?? file;
+    const id = relativeUnder(opts.cacheDir, outDir, file) ?? file;
     externalIds?.add(id);
     externalIds?.add(file);
     return { id, external: true };

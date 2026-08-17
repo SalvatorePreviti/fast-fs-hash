@@ -15,14 +15,17 @@ import { definePrecookedBundles, precooked } from "../../../packages/vite-plugin
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 const dateFnsEntry = path.join(repoRoot, "node_modules", "date-fns", "index.js");
 
-const handle = definePrecookedBundles([
-  {
-    name: "date-fns",
-    entries: { "date-fns": dateFnsEntry },
-    cache: false,
-    watch: false,
-  },
-]);
+const handle = definePrecookedBundles(
+  [
+    {
+      name: "date-fns",
+      entries: { "date-fns": dateFnsEntry },
+      cache: false,
+      watch: false,
+    },
+  ],
+  { id: "bench" }
+);
 
 export default defineConfig({
   plugins: [precooked({ handle })],

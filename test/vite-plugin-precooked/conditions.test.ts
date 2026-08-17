@@ -140,7 +140,8 @@ describe("vite-plugin-precooked: extra export conditions", () => {
     const b = handleFor([]);
     try {
       const [fileA, fileB] = await Promise.all([a.resolve("cond-fp"), b.resolve("cond-fp")]);
-      expect(fileA.file).not.toBe(fileB.file);
+      expect(fileA.file).toBe(fileB.file);
+      expect(fileB.fromCache).toBe(false); // rebuilt in place, not a second copy
     } finally {
       a.dispose();
       b.dispose();

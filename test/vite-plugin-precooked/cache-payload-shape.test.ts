@@ -34,7 +34,7 @@ describe("vite-plugin-precooked: cache payload shape", () => {
       plugins: [precooked({ handle })],
     });
 
-    const files = cacheFiles(cacheDir).filter((f) => f.startsWith("audit."));
+    const files = cacheFiles(cacheDir).filter((f) => f.includes("/audit/"));
     const mjsFile = files.find((f) => f.endsWith(".mjs"));
     const mapFile = files.find((f) => f.endsWith(".mjs.map"));
     const fshFile = files.find((f) => f.endsWith(".fsh"));

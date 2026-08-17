@@ -76,7 +76,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(counter.n).toBe(1);
 
     // The generation is on disk: <bundleName>.<hex10>/bundle.fsh
-    expect(cacheFiles(cacheDir).some((f) => /^hello\.[0-9a-f]{10}\/bundle\.fsh$/.test(f))).toBe(true);
+    expect(cacheFiles(cacheDir).some((f) => f.endsWith("/hello/node/bundle.fsh"))).toBe(true);
 
     // Second run: cache hit. New handle (so the in-process Promise dedup
     // doesn't apply) but same cacheDir → should load from disk, no build.
@@ -257,7 +257,10 @@ describe("vite-plugin-precooked: disk cache", () => {
         }
       );
 
-      expect(handle.cacheDir).toBe(path.join(realpathSync.native(realDir), "nested/cache"));
+      // Canonicalized, then the handle's own `<id>/<profile>` folder below it.
+      expect(handle.cacheDir).toBe(
+        path.join(realpathSync.native(realDir), "nested/cache", "t", process.env.NODE_ENV ?? "default")
+      );
 
       let n = 0;
       const makeLinked = () =>
@@ -343,21 +346,19 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(n).toBe(1);
 
     // The bundle artifacts (.mjs + .mjs.map) are on disk regardless.
-    const ours = cacheFiles(cacheDir).filter((f) => f.startsWith("no-cache."));
+    const ours = cacheFiles(cacheDir).filter((f) => f.includes("/no-cache/"));
     expect(ours.some((f) => f.endsWith(".mjs") && !f.endsWith(".mjs.map"))).toBe(true);
     expect(ours.some((f) => f.endsWith(".mjs.map"))).toBe(true);
   });
 
-  test("changing NODE_ENV produces a second cache file; alternating envs both stay warm", async () => {
+  test("NODE_ENV picks the profile, so dev and prod are separate caches and both stay warm", async () => {
+    // NODE_ENV is not in the fingerprint: it is the default `profile`, which is a DIRECTORY. So the
+    // two environments cannot evict each other, and alternating between them costs nothing.
     let n = 0;
-    const buildCounter = {
-      name: "counter",
-      buildStart() {
-        n += 1;
-      },
-    };
-    const makeHandle = () =>
-      definePrecookedBundles(
+    const buildCounter = { name: "counter", buildStart: () => void (n += 1) };
+    const run = async (): Promise<number> => {
+      n = 0;
+      const handle = definePrecookedBundles(
         [
           {
             name: "envtest",
@@ -368,45 +369,25 @@ describe("vite-plugin-precooked: disk cache", () => {
             }),
           },
         ],
-        { cacheDir }
+        { id: "env", cacheDir }
       );
+      await runnerImport(consumerEntry, { configFile: false, plugins: [precooked({ handle })] });
+      return n;
+    };
 
     const original = process.env.NODE_ENV;
     try {
       process.env.NODE_ENV = "development";
-      n = 0;
-      await runnerImport(consumerEntry, {
-        configFile: false,
-        plugins: [precooked({ handle: makeHandle() })],
-      });
-      expect(n).toBe(1); // first run in dev, cache miss
-
-      n = 0;
-      await runnerImport(consumerEntry, {
-        configFile: false,
-        plugins: [precooked({ handle: makeHandle() })],
-      });
-      expect(n).toBe(0); // same NODE_ENV, cache hit
+      expect(await run()).toBe(1);
+      expect(await run()).toBe(0);
 
       process.env.NODE_ENV = "production";
-      n = 0;
-      await runnerImport(consumerEntry, {
-        configFile: false,
-        plugins: [precooked({ handle: makeHandle() })],
-      });
-      expect(n).toBe(1); // NODE_ENV changed, different fingerprint → different file → cache miss
+      expect(await run()).toBe(1); // its own profile, so its own first build
 
-      // Two generations coexist on disk: dev and prod.
-      expect(generationDirs(cacheDir).filter((d) => d.startsWith("envtest."))).toHaveLength(2);
-
-      // Switching back to dev hits the original cache entry — not a fresh build.
       process.env.NODE_ENV = "development";
-      n = 0;
-      await runnerImport(consumerEntry, {
-        configFile: false,
-        plugins: [precooked({ handle: makeHandle() })],
-      });
-      expect(n).toBe(0);
+      expect(await run()).toBe(0); // ...and dev was never evicted
+
+      expect(generationDirs(path.join(cacheDir, "env")).sort()).toEqual(["development", "production"]);
     } finally {
       if (original === undefined) {
         delete process.env.NODE_ENV;
@@ -505,7 +486,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     await runOnce(makeHandle(counter));
     expect(counter.n).toBe(1);
 
-    const mjs = cacheFiles(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\/bundle\.precook\.mjs$/.test(f));
+    const mjs = cacheFiles(cacheDir).find((f) => f.endsWith("/hello/node/bundle.precook.mjs"));
     expect(mjs).toBeDefined();
     unlinkSync(path.join(cacheDir, mjs as string));
 
@@ -519,7 +500,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     await runOnce(makeHandle(counter));
     expect(counter.n).toBe(1);
 
-    const mjs = cacheFiles(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\/bundle\.precook\.mjs$/.test(f));
+    const mjs = cacheFiles(cacheDir).find((f) => f.endsWith("/hello/node/bundle.precook.mjs"));
     expect(mjs).toBeDefined();
     appendFileSync(path.join(cacheDir, mjs as string), "\n// externally tampered\n");
 

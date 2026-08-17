@@ -1,6 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    // Belt and braces: `tsconfig.base.json` sets it too, but a config that stops
+    // extending it must not start writing .js next to every source file.
+    "noEmit": true,
     "exactOptionalPropertyTypes": true,
     "allowImportingTsExtensions": true,
     "stripInternal": true,

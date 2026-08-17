@@ -10,6 +10,7 @@ export default defineConfig({
   root: import.meta.dirname,
   plugins: [
     precooked({
+      id: "source-frame",
       cacheDir: cacheDirFor("integration-source-frame"),
       bundles: [
         {

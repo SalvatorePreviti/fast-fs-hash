@@ -286,66 +286,38 @@ export interface PrecookedBundleConfig {
   prebuild?: boolean | undefined;
 }
 
-/**
- * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
- * for CI, or when something else owns the directory's lifetime.
- *
- * Two sweeps run in the background whenever a bundle is resolved — served from cache
- * as much as rebuilt, or a project that stops rebuilding would keep every generation
- * it ever wrote — and neither ever deletes what the current run is being served.
- * Every field is optional; omitted fields keep the default.
- */
-export type PrecookedPruneOption = false | PrecookedPruneOptions;
-
-/** The retention budgets. Every field is optional; an omitted one keeps its default. */
-export interface PrecookedPruneOptions {
-  /**
-   * Generations kept per bundle name — one directory each, holding that configuration's artifact,
-   * source map, input record and node-entry proxies. A package whose config never changes has
-   * exactly one, so this is headroom for the variants that legitimately coexist —
-   * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
-   * Default `8`.
-   */
-  keepPerBundle?: number | undefined;
-  /**
-   * Reclaim age for the directory-wide sweep — the only thing that can ever see a
-   * renamed or deleted bundle's leftovers, since no per-name pattern matches them.
-   *
-   * This is time since last **use**, not since last build: the cache stamps an
-   * entry whenever it is served from. Default `14` days. Being wrong costs one
-   * rebuild.
-   */
-  maxAgeMs?: number | undefined;
-  /**
-   * Reclaim age for artifacts of bundle names this handle does not declare — renamed,
-   * deleted, or moved to another config. Shorter than {@link maxAgeMs} because nothing
-   * here will ever ask for them again. Default `3` days; `0` disables the sweep.
-   *
-   * A name unknown here may still be another handle's live bundle in a shared cache
-   * directory, which is why this is an age policy and not a liveness one: `minAgeMs`
-   * keeps whatever was used recently, and being wrong costs that handle one rebuild.
-   */
-  orphanMaxAgeMs?: number | undefined;
-  /**
-   * Nothing used this recently is evicted by the size/count ceilings below,
-   * whatever they say. A sibling project or a parallel test run may still be
-   * importing an artifact this process considers idle. Default `24` hours.
-   */
-  minAgeMs?: number | undefined;
-  /** Directory-wide byte ceiling. Default `1` GiB. */
-  maxTotalBytes?: number | undefined;
-  /** Directory-wide generation ceiling, across every bundle sharing it. Default `200`. */
-  maxEntries?: number | undefined;
-  /**
-   * Minimum gap between directory-wide sweeps, remembered on disk so it survives
-   * process restarts — twenty `vitest run`s in an afternoon sweep once, not twenty
-   * times. Default `20` minutes.
-   */
-  intervalMs?: number | undefined;
-}
-
 /** Handle-level settings: defaults for every bundle, plus where and how the cache lives. */
 export interface DefinePrecookedBundlesOptions {
+  /**
+   * **Required.** Names this handle's cache: everything it writes lives under
+   * `<cacheDir>/<id>/<profile>/` and nothing of it lives anywhere else, so `rm -rf` on that directory
+   * is both safe and complete.
+   *
+   * It is an identity, not a hash — you choose it, so you decide what counts as a separate cache. Two
+   * runs that should keep their own warm artifacts (a config that branches on a flag, a CI variant, a
+   * second vitest project) get distinct ids; two that should share one build get the same. Sharing an
+   * id with a configuration that genuinely differs is not an error — the fingerprint stored inside
+   * each cache entry catches it and rebuilds — but the two then take turns rebuilding, which is what
+   * distinct ids are for.
+   *
+   * Mandatory rather than defaulted because the failure it prevents is invisible: a default would be
+   * shared by handles that never meant to share, and nothing on disk would say so.
+   *
+   * `target` (`node` / `browser`) is NOT yours to encode — one handle serves both at once, so it is
+   * always a directory further down.
+   */
+  id: string;
+  /**
+   * Which build profile this is, defaulting to `process.env.NODE_ENV` (so `test` under vitest, since
+   * vitest sets it) and to `"default"` when that is unset.
+   *
+   * A second identity dimension beside {@link id}, defaulted rather than required because it is the
+   * one people forget: a `rolldown` configurer that reads the environment produces different bytes in
+   * development and production, and without this they would share one entry and evict each other on
+   * every switch. Set it explicitly for anything else the build reads — `profile: process.env.CI ?
+   * "ci" : "local"`.
+   */
+  profile?: string | undefined;
   /** Handle-level rolldown configurer; per-bundle composes after. */
   rolldown?: RolldownConfigure | undefined;
   /**
@@ -361,17 +333,12 @@ export interface DefinePrecookedBundlesOptions {
    * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
    */
   cacheDir?: string | undefined;
-  /**
-   * Retention policy for `cacheDir`, or `false` to never prune. Defaults are tuned
-   * for a developer machine — see {@link PrecookedPruneOptions}.
-   */
-  prune?: PrecookedPruneOption | undefined;
   /** Handle-level fingerprint extras; per-bundle composes after. */
   extraFingerprint?: ExtraFingerprint | undefined;
   /**
-   * Project-wide config files (no globs) that invalidate every bundle.
-   * Hashed once per process. Root `package.json` + nearest/root
-   * `tsconfig.json` are tracked automatically.
+   * Project-wide config files (no globs) that invalidate every bundle: they are tracked inputs of
+   * every cache entry. Root `package.json` + lockfile + nearest/root `tsconfig.json` are tracked
+   * automatically.
    */
   extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined;
   /** Handle-level default; per-bundle wins. */
@@ -581,8 +548,14 @@ export interface InvalidateByFile {
  * across multiple vite plugin instances (e.g. vitest workspaces).
  */
 export interface PrecookedBundlesHandle {
-  /** Identity used by the plugin to look up state. */
-  readonly id: symbol;
+  /** Resolved {@link DefinePrecookedBundlesOptions.id} — the name of this handle's cache folder. */
+  readonly id: string;
+  /**
+   * Per-INSTANCE identity, for the per-directory maps the plugin and the node-entry writer key on.
+   * Distinct from {@link id}, which two handles may deliberately share: they then write into one
+   * folder, and each still has to be able to withdraw only its own contributions when disposed.
+   */
+  readonly token: symbol;
   /** Bundle definitions in declaration order. */
   readonly bundles: readonly PrecookedBundleConfig[];
 
@@ -629,11 +602,7 @@ export interface PrecookedBundlesHandle {
   /** Eagerly build every declared bundle in parallel. */
   warmup(): Promise<readonly BuiltBundle[]>;
 
-  /**
-   * Tear down watchers, clear cached state. Synchronous and idempotent. It starts no further cache
-   * sweeps, but one already queued runs to completion — a native sweep cannot be cancelled — so
-   * deleting `cacheDir` immediately after can race it. Pass `prune: false` if you own its lifetime.
-   */
+  /** Tear down watchers and clear cached state. Synchronous and idempotent. */
   dispose(): void;
 
   /** Disposable protocol — delegates to {@link dispose}. */

@@ -17,6 +17,7 @@ const crossBundle = path.resolve(import.meta.dirname, "..", "fixtures", "cross-b
 export default defineConfig({
   plugins: [
     precooked({
+      id: "browser",
       cacheDir: cacheDirFor("browser"),
       bundles: [
         { name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false },

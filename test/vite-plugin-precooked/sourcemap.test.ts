@@ -83,13 +83,21 @@ describe("vite-plugin-precooked: source map", () => {
     expect(contents.some((c) => typeof c === "string" && c.length > 0)).toBe(true);
   });
 
-  test("toggling sourceMaps shape invalidates the fingerprint (different cache files)", async () => {
-    await using h1 = makeHandle("sm-fp", {});
-    await using h2 = makeHandle("sm-fp", { includeSourceMappingURL: true });
-    await using h3 = makeHandle("sm-fp", { includeSourcesContent: true });
-    const [b1, b2, b3] = await Promise.all([h1.resolve("sm-fp"), h2.resolve("sm-fp"), h3.resolve("sm-fp")]);
-    expect(b1.file).not.toBe(b2.file);
-    expect(b1.file).not.toBe(b3.file);
-    expect(b2.file).not.toBe(b3.file);
+  test("toggling sourceMaps shape invalidates the fingerprint, so each shape rebuilds", async () => {
+    // Sequential, and each asserted on `fromCache`: the three shapes share one path now, so a
+    // differing fingerprint shows up as a rebuild rather than as a second file.
+    // Its own handle rather than `makeHandle`, which pins `cache: false` — the hit-check is the
+    // whole instrument here.
+    const build = async (sourceMaps: SourceMapsOption): Promise<boolean> => {
+      await using handle = definePrecookedBundles([
+        { name: "sm-fp", entries: { "@precooked-fixtures/throwing-pkg": fixtureEntry }, sourceMaps },
+      ]);
+      return (await handle.resolve("sm-fp")).fromCache;
+    };
+    expect(await build({})).toBe(false);
+    expect(await build({})).toBe(true); // same shape: hit
+    expect(await build({ includeSourceMappingURL: true })).toBe(false);
+    expect(await build({ includeSourcesContent: true })).toBe(false);
+    expect(await build({})).toBe(false); // and back again — none of them is reusable as another
   });
 });

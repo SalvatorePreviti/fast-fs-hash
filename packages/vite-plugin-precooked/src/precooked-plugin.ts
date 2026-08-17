@@ -607,7 +607,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     }
     const written = await Promise.all(
       [...built.subpaths.keys()].map(
-        async (specifier) => [specifier, await writeNodeEntry(handle.cacheDir, handle.id, built, specifier)] as const
+        async (specifier) => [specifier, await writeNodeEntry(handle.cacheDir, handle.token, built, specifier)] as const
       )
     );
     // Cleared by what this bundle used to serve, not by what it just wrote: a rebuild that stops

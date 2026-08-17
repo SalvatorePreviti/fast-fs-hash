@@ -34,7 +34,7 @@ describe("vite-plugin-precooked: precookedSetup", () => {
     const { handle, plugin, cacheDir } = setupHost("forwards");
     const file = precookedSetup(handle, "#vitest-setup");
 
-    expect(path.dirname(file)).toBe(cacheDir);
+    expect(path.dirname(file)).toBe(handle.cacheDir);
     // Nothing on disk yet: a vitest config must not pay fs on its own thread.
     expect(existsSync(file)).toBe(false);
 

@@ -1,14 +1,11 @@
-import { utimes } from "node:fs/promises";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
-import { escapeGlob, FileHashCache, findCommonRootPath, pruneFiles } from "fast-fs-hash";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { FileHashCache, findCommonRootPath } from "fast-fs-hash";
 import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
   PrecookedAlias,
   PrecookedBundleConfig,
   PrecookedLogger,
-  PrecookedPruneOption,
-  PrecookedPruneOptions,
   PrecookedTarget,
   ResolvedConditions,
   ResolvedSourceMaps,
@@ -25,36 +22,35 @@ import type { ProjectMarkers } from "./project-markers.ts";
 /** Bumped when any on-disk cache shape changes. */
 export const CACHE_VERSION = 5;
 
-/** Bytes of fingerprint embedded in the generation directory name. */
-const FP_BYTES_IN_FILENAME = 5;
-
-/** Hex chars in the generation directory's fingerprint portion. */
-export const FP_HEX_LENGTH = FP_BYTES_IN_FILENAME * 2;
-
 /** Filename infix: `bundle.precook.mjs`. Every artifact ends in `.precook.mjs`, which is what the
  *  plugin's externalizing regex and the worker runtime both recognize an artifact by. */
 export const PRECOOK_INFIX = "precook";
 
 /**
- * One generation's files, inside its {@link generationDirName}. The fingerprint names the directory,
- * so repeating it here would say the same thing twice; the artifact keeps its `.precook.mjs` suffix
- * because that suffix — not its path — is what marks a file as an artifact everywhere else.
+ * One bundle's files, inside its own directory. Fixed names, because the directory already says which
+ * bundle and which target these are — and because a stable path is the whole point: a dependent bakes
+ * the proxy path beside them into its own artifact, and nothing about this bundle's *content* may
+ * ever move it.
+ *
+ * The configuration that produced them is recorded INSIDE `bundle.fsh` as its fingerprint, so a
+ * config change opens as `stale` and rebuilds in place rather than naming a second copy on disk.
  */
 export const ARTIFACT_BASENAME = `bundle.${PRECOOK_INFIX}.mjs`;
 export const INPUTS_BASENAME = "bundle.fsh";
 
 /**
- * The directory a bundle's configuration produces, holding its artifact, source map, input record and
- * node-entry proxies. Shared with `define-bundles` so a dependent can name its dependency's artifact
- * without building it — the two must agree exactly, or the proxy path baked into the dependent points
- * at a file that never appears.
+ * Where a bundle's files live: `<cacheDir>/<id>/<bundle>/<target>/`.
  *
- * A directory rather than a filename prefix so retention has one unit: a generation is evicted whole,
- * and a proxy cannot outlive — or be reaped before — the artifact it re-exports.
+ * `id` is the user's — see `DefinePrecookedBundlesOptions.id` — and is already part of `cacheDir` by
+ * the time this runs. `target` is not theirs to choose: one handle serves node and browser at once,
+ * so the two must not share a directory.
+ *
+ * Shared with `define-bundles` so a dependent can name its dependency's artifact without building it;
+ * the two must agree exactly, or the proxy path baked into the dependent points at a file that never
+ * appears.
  */
-export function generationDirName(name: string, fingerprint: Uint8Array): string {
-  const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
-  return `${name}.${fpHex}`;
+export function bundleDir(cacheDir: string, name: string, target: PrecookedTarget): string {
+  return join(cacheDir, name, target);
 }
 
 /**
@@ -307,7 +303,7 @@ export interface ResolveWithCacheCtx {
   cacheDir: string;
   /** The bundle state's retained cache. See {@link BundleCacheSlot}. */
   cacheSlot: BundleCacheSlot;
-  /** Skip the hit-check and always rebuild (filename is still fingerprinted). */
+  /** Skip the hit-check and always rebuild. */
   skipCacheCheck: boolean;
   globalConfigure: RolldownConfigure | undefined;
   handleTransitivePackages: TransitivePackagesOption | undefined;
@@ -338,194 +334,8 @@ export interface ResolveWithCacheCtx {
   contextDigest: string;
   /** Per-build memoizing package.json reader (lifetime = one build). */
   readNearestPackageJson: ReadNearestPackageJson;
-  /** Normalized retention policy, or `null` when pruning is disabled. */
-  prune: ResolvedPrune;
-  /** Every bundle name this handle declares; anything else in the cache dir is an orphan. */
-  bundleNames: readonly string[];
-  /**
-   * Start a background sweep, if the handle still wants one, and register it so its async dispose
-   * can await it. Housekeeping outlives the resolve that started it, and a caller that disposes and
-   * then deletes `cacheDir` would otherwise be unlinking the same files as a sweep still walking it.
-   */
-  track: (start: () => Promise<void>) => void;
   /** Handle logger, for reporting a degraded (uncacheable) build. */
   logger: PrecookedLogger | undefined;
-}
-
-/**
- * Default retention, tuned for a developer machine: a cache directory nobody ever
- * clears by hand, where some bundles stay valid for months and others rebuild on
- * every save. Overridable per handle via `prune`.
- */
-const PRUNE_DEFAULTS = {
-  /** A package whose config never changes holds exactly one; this is headroom for
-   *  dev/prod × node/browser, plus a branch or two with a different lockfile. */
-  keepPerBundle: 8,
-  /** Time since last USE (the cache stamps entries it serves), not since build. */
-  maxAgeMs: 14 * 24 * 60 * 60_000,
-  /** Shorter, because nothing in this config will ever ask for these again — long
-   *  enough only to survive a branch switch, or a sibling handle's weekend. */
-  orphanMaxAgeMs: 3 * 24 * 60 * 60_000,
-  /** Floor: another project or a parallel run may still be importing this. */
-  minAgeMs: 24 * 60 * 60_000,
-  maxTotalBytes: 1024 * 1024 * 1024,
-  /** Generations, across every bundle sharing the directory; a healthy 20-bundle workspace is ~160. */
-  maxEntries: 200,
-  /** Persisted across processes, so repeated CLI runs sweep once. */
-  intervalMs: 20 * 60_000,
-} satisfies ResolvedPruneOptions;
-
-/** Collapses a burst within ONE process (several bundles rebuilding on one save).
- *  Not configurable: it bounds redundant work, not retention. */
-const PRUNE_LEASE_MS = 5_000;
-
-/** {@link PrecookedPruneOptions} with every field settled. */
-export interface ResolvedPruneOptions {
-  keepPerBundle: number;
-  maxAgeMs: number;
-  orphanMaxAgeMs: number;
-  minAgeMs: number;
-  maxTotalBytes: number;
-  maxEntries: number;
-  intervalMs: number;
-}
-
-/** Normalized retention, or `null` when pruning is off. */
-export type ResolvedPrune = ResolvedPruneOptions | null;
-
-/** Resolve the handle-level `prune` option against {@link PRUNE_DEFAULTS}. */
-export function resolvePrune(option: PrecookedPruneOption | undefined): ResolvedPrune {
-  if (option === false) {
-    return null;
-  }
-  if (option === undefined) {
-    return { ...PRUNE_DEFAULTS };
-  }
-  // Field-by-field rather than a spread: an explicit `undefined` must fall back to
-  // the default, not overwrite it with `undefined`.
-  return {
-    keepPerBundle: option.keepPerBundle ?? PRUNE_DEFAULTS.keepPerBundle,
-    maxAgeMs: option.maxAgeMs ?? PRUNE_DEFAULTS.maxAgeMs,
-    orphanMaxAgeMs: option.orphanMaxAgeMs ?? PRUNE_DEFAULTS.orphanMaxAgeMs,
-    minAgeMs: option.minAgeMs ?? PRUNE_DEFAULTS.minAgeMs,
-    maxTotalBytes: option.maxTotalBytes ?? PRUNE_DEFAULTS.maxTotalBytes,
-    maxEntries: option.maxEntries ?? PRUNE_DEFAULTS.maxEntries,
-    intervalMs: option.intervalMs ?? PRUNE_DEFAULTS.intervalMs,
-  };
-}
-
-/** `?`-per-hex-digit so `<name>.<fp>` can't match a longer-named sibling
- *  bundle (`a` must not sweep `a.b`'s generations). */
-const FP_GLOB = "?".repeat(FP_HEX_LENGTH);
-
-/** Every generation directory, whatever bundle wrote it. */
-export const ALL_GENERATIONS_GLOB = `*.${FP_GLOB}`;
-
-/**
- * Globs matching every generation directory of `names`. Bundle names come from user config, so each
- * is `escapeGlob`'d: an unescaped `*` or `[` would silently widen the sweep.
- */
-export function artifactGlobs(names: readonly string[]): string[] {
-  const out: string[] = new Array(names.length);
-  for (let i = 0, len = names.length; i < len; ++i) {
-    out[i] = `${escapeGlob(names[i] as string)}.${FP_GLOB}`;
-  }
-  return out;
-}
-
-/**
- * Prune a bundle name's least-recently-used generations, keeping the newest
- * `keepPerBundle` (the one being served is pinned via `keep`, so always kept), then
- * cap the directory as a whole. Runs on every resolve, in the background; the
- * directory-wide pass is leased to once per {@link PRUNE_LEASE_MS}.
- *
- * Best-effort: POSIX unlink-while-open is safe (a worker importing an old
- * artifact keeps its fd); Windows leaves an in-use file in place.
- */
-async function pruneOldArtifacts(
-  cacheDir: string,
-  name: string,
-  live: readonly string[],
-  prune: ResolvedPruneOptions
-): Promise<void> {
-  // Per-name retention: keep this bundle's newest N generations. Deliberately ungated even now
-  // that `id` would give it a key of its own: a lease would let a watch-mode rebuild inside the
-  // interval leave its surplus for the next one, and the sweep it skips is ~1ms of already
-  // backgrounded work. An on-disk gate would additionally cost a marker file per bundle name.
-  try {
-    await pruneFiles(cacheDir, {
-      unit: "dir",
-      match: artifactGlobs([name]),
-      maxCount: prune.keepPerBundle,
-      keep: live,
-      // Only bails on a near-empty dir: this counts the DIRECTORY's entries, not
-      // this name's, and a shared cache dir is past the threshold immediately. Kept
-      // because it makes a cold/empty dir free, not because it guards the hot case.
-      minEntries: prune.keepPerBundle + 1,
-    });
-  } catch {
-    // Housekeeping must never break a build.
-  }
-
-  // Directory-wide backstop: cap the pathological case, and reclaim leftovers no
-  // name-based policy can see. Expensive — `maxTotalBytes` walks each generation to
-  // size it — and it rarely finds anything, hence both gates.
-  try {
-    await pruneFiles(cacheDir, {
-      unit: "dir",
-      match: ALL_GENERATIONS_GLOB,
-      maxAgeMs: prune.maxAgeMs,
-      maxCount: prune.maxEntries,
-      maxTotalBytes: prune.maxTotalBytes,
-      minAgeMs: prune.minAgeMs,
-      keep: live,
-      leaseMs: PRUNE_LEASE_MS,
-      minIntervalMs: prune.intervalMs,
-    });
-  } catch {
-    // Housekeeping must never break a build.
-  }
-}
-
-/**
- * Reclaim the generations of bundle names this handle no longer declares — renamed, deleted, or moved
- * to another config. The per-name policy cannot see them (it is driven by the names being resolved)
- * and the directory-wide one only reaches them at `maxAgeMs`, a fortnight of dead weight for names
- * nothing will ever ask for again.
- *
- * A name unknown *here* may still be another handle's live bundle in a shared cacheDir, so this is
- * an age policy, not a liveness one: `minAgeMs` keeps anything used recently, and being wrong costs
- * that handle one rebuild.
- */
-async function sweepOrphanNames(
-  cacheDir: string,
-  bundleNames: readonly string[],
-  prune: ResolvedPruneOptions
-): Promise<void> {
-  if (prune.orphanMaxAgeMs <= 0) {
-    return;
-  }
-  try {
-    await pruneFiles(cacheDir, {
-      // Its own policy id: sharing the directory-wide one's marker would let either
-      // suppress the other for a whole interval.
-      id: "precooked-orphans",
-      unit: "dir",
-      match: ALL_GENERATIONS_GLOB,
-      // Every generation except the ones this handle declares — the whole policy, expressed to
-      // the native sweep so it never enumerates the directory into JS to find out.
-      exclude: artifactGlobs(bundleNames),
-      maxAgeMs: prune.orphanMaxAgeMs,
-      minAgeMs: prune.minAgeMs,
-      // These are dead, not merely surplus, so the usual "never empty the cache" floor
-      // would just strand the newest of them forever.
-      keepNewest: false,
-      leaseMs: PRUNE_LEASE_MS,
-      minIntervalMs: prune.intervalMs,
-    });
-  } catch {
-    // Housekeeping must never break a build.
-  }
 }
 
 /**
@@ -556,41 +366,6 @@ async function writeManifest(
 }
 
 /**
- * Stamp the generation being served, so retention orders by USE and not by build.
- *
- * The cache's own `touchOnUse` stamps the `.fsh`, and a directory's mtime does not follow its
- * contents' — so without this a generation imported daily but never rewritten looks as old as the
- * day it was built, and the newest 8 would be the 8 most recently BUILT.
- */
-async function touchGeneration(dir: string): Promise<void> {
-  try {
-    const now = new Date();
-    await utimes(dir, now, now);
-  } catch {
-    // Housekeeping must never break a build.
-  }
-}
-
-/**
- * Background best-effort housekeeping for one bundle name, on every resolve rather than only after
- * a build: pruning attached to writes means a project that stops rebuilding — CI, or any day nobody
- * edits a precooked source — keeps every generation it ever wrote, forever.
- *
- * The generation this resolve is being served from is live by definition; pin it by name so no budget
- * can evict the artifact under a worker that is about to import it.
- */
-function schedulePrune(ctx: ResolveWithCacheCtx, name: string, generationDir: string): void {
-  const prune = ctx.prune;
-  if (!prune) {
-    return;
-  }
-  const live = [basename(generationDir)];
-  ctx.track(() => touchGeneration(generationDir));
-  ctx.track(() => pruneOldArtifacts(ctx.cacheDir, name, live, prune));
-  ctx.track(() => sweepOrphanNames(ctx.cacheDir, ctx.bundleNames, prune));
-}
-
-/**
  * Try to satisfy a bundle from disk; fall back to building. FileHashCache.open
  * decides a hit (version + fingerprint + every tracked input unchanged).
  */
@@ -611,10 +386,12 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   const { name, entries } = config;
 
   const fingerprint = await computeBundleFingerprint(config, ctx);
-  // One directory per configuration, so distinct ones coexist on disk and each is evicted whole.
-  const generationDir = join(cacheDir, generationDirName(name, fingerprint));
-  const cachePath = join(generationDir, INPUTS_BASENAME);
-  const bundleFile = join(generationDir, ARTIFACT_BASENAME);
+  // Fixed, and not a function of the fingerprint: the configuration that produced these files is
+  // recorded inside `bundle.fsh`, so a change to it opens as `stale` and rebuilds in place. Naming
+  // the path after it instead would move every artifact — and every proxy a dependent baked in.
+  const dir = bundleDir(cacheDir, name, ctx.target);
+  const cachePath = join(dir, INPUTS_BASENAME);
+  const bundleFile = join(dir, ARTIFACT_BASENAME);
   // FileHashCache drops files outside `rootPath` — pick the narrowest enclosing
   // path: typically the project root, widened to the common ancestor if any input
   // lives outside (e.g. `/tmp` cacheDirs). Entries are realpath'd because the set
@@ -656,7 +433,6 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
             // Cache write failures must not break the build.
           }
         }
-        schedulePrune(ctx, name, generationDir);
         return cached;
       }
       // Fall through: corrupt payload, rebuild and overwrite.
@@ -682,6 +458,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
 
     const built = await buildBundle(config, {
       file: bundleFile,
+      cacheDir,
       projectRoot,
       globalConfigure,
       handleTransitivePackages,
@@ -718,7 +495,6 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       } catch {
         // Cache write failures must not break the build.
       }
-      schedulePrune(ctx, name, generationDir);
     }
     return built;
   } finally {

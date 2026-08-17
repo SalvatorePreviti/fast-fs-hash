@@ -9,10 +9,11 @@
  * resolve still produces a usable bundle.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -70,7 +71,7 @@ describe("vite-plugin-precooked: cache corruption recovery", () => {
     // JSON parser can't recover. fast-fs-hash's FileHashCache opens it,
     // validates the version/fingerprint, surfaces the payload bytes —
     // the JSON parse failure must be caught in cache.ts.
-    const fshFile = readdirSync(cacheDir).find((f) => f.endsWith(".fsh"));
+    const fshFile = cacheFiles(cacheDir).find((f) => f.endsWith(".fsh"));
     expect(fshFile).toBeDefined();
     const fshPath = path.join(cacheDir, fshFile as string);
 

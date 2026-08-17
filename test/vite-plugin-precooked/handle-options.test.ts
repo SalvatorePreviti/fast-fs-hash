@@ -30,8 +30,11 @@ afterEach(() => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-const makeHandle = (options: Parameters<typeof definePrecookedBundles>[1]) =>
-  definePrecookedBundles([{ name: "p", entries: { "@f/p": entry }, cache: false, watch: false }], options);
+const makeHandle = (options?: Partial<Parameters<typeof definePrecookedBundles>[1]>) =>
+  definePrecookedBundles([{ name: "p", entries: { "@f/p": entry }, cache: false, watch: false }], {
+    id: "handle-options",
+    ...options,
+  });
 
 describe("vite-plugin-precooked: handle options", () => {
   test("projectRoot lands in the same path space as cacheDir", () => {
@@ -42,7 +45,15 @@ describe("vite-plugin-precooked: handle options", () => {
 
     expect(handle.projectRoot).toBe(realpathSync.native(projectDir));
     expect(handle.cacheDir.startsWith(handle.projectRoot)).toBe(true);
-    expect(handle.cacheDir).toBe(path.join(realpathSync.native(projectDir), "node_modules/.precooked"));
+    // `<cacheDir>/<id>/<profile>` — the profile defaults to NODE_ENV.
+    expect(handle.cacheDir).toBe(
+      path.join(
+        realpathSync.native(projectDir),
+        "node_modules/.precooked",
+        "handle-options",
+        process.env.NODE_ENV ?? "default"
+      )
+    );
   });
 
   test("projectRoot accepts a relative path and an explicit one wins over discovery", () => {

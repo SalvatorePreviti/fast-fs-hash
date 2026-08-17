@@ -24,6 +24,7 @@ export default defineConfig({
   root: import.meta.dirname,
   plugins: [
     precooked({
+      id: "integration",
       cacheDir: cacheDirFor("integration"),
       bundles: [
         {

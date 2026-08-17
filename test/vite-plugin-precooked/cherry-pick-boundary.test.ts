@@ -35,7 +35,7 @@ test("a deep import into the declared package is still served from the chunk", a
 });
 
 test("a bundled dependency's modules get no slot, so its unused exports still shake out", async () => {
-  await using handle = definePrecookedBundles([bundle], { cacheDir: testCacheDir(), prune: false });
+  await using handle = definePrecookedBundles([bundle], { cacheDir: testCacheDir() });
   const built = await handle.resolve("dep-boundary");
 
   const served = [...built.moduleSubpaths.keys()];

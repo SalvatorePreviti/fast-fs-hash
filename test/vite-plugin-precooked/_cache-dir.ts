@@ -2,24 +2,25 @@ import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * Every file a cache dir holds, as `/`-joined relative paths — `<bundle>.<fp>/bundle.precook.mjs`
- * alongside the root-level manifests and stubs. One level of nesting is all the layout has.
+ * Every file under a cache dir, as `/`-joined relative paths — `<id>/<bundle>/<target>/bundle.fsh`
+ * from the root, or `bundle.fsh` if you pass the bundle's own directory.
+ *
+ * Recursive because the depth is not the test's business: what a test asserts is that a file with a
+ * given name exists somewhere below, and the layout above it is free to change.
  */
-export function cacheFiles(cacheDir: string): string[] {
+export function cacheFiles(cacheDir: string, prefix = ""): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      for (const inner of readdirSync(join(cacheDir, entry.name))) {
-        out.push(`${entry.name}/${inner}`);
-      }
+      out.push(...cacheFiles(join(cacheDir, entry.name), `${prefix}${entry.name}/`));
     } else {
-      out.push(entry.name);
+      out.push(prefix + entry.name);
     }
   }
   return out;
 }
 
-/** The generation directories — one per bundle configuration, each evicted whole. */
+/** Direct subdirectories — the bundles inside an `<id>` folder, or the ids inside a cache root. */
 export function generationDirs(cacheDir: string): string[] {
   return readdirSync(cacheDir, { withFileTypes: true })
     .filter((e) => e.isDirectory())

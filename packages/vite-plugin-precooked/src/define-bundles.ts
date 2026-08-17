@@ -1,9 +1,9 @@
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
-import { findProjectRootSync, removeFiles } from "fast-fs-hash";
-import { drainBackground, memoizePromise, memoizePromiseByKey, trackBackground } from "./async-utils.ts";
+import { escapeGlob, findProjectRootSync, removeFiles } from "fast-fs-hash";
+import { drainBackground, memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { BundleCacheSlot } from "./cache.ts";
-import { artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
+import { resolveWithCache } from "./cache.ts";
 import { clearResolutionMemos, resolveConditions, resolveWithConditions } from "./conditions.ts";
 import type {
   BuiltBundle,
@@ -31,6 +31,16 @@ import {
   resolveWatchSetting,
 } from "./resolve-options.ts";
 
+/** Both name a directory, so both are held to what a directory name may safely contain. */
+function validSegment(option: string, value: string): string {
+  if (typeof value !== "string" || value.length === 0 || value !== value.replace(/[^\w.-]+/g, "")) {
+    throw new Error(
+      `definePrecookedBundles: \`${option}\` must be a non-empty string of word characters, \`.\` or \`-\` (got ${JSON.stringify(value)})`
+    );
+  }
+  return value;
+}
+
 /** Coalesces flurries of save events (atomic-write-rename, multi-file refactors). */
 const DEFAULT_REBUILD_DEBOUNCE_MS = 30;
 /** Keep the watcher alive briefly so vite config reloads don't churn it. */
@@ -43,7 +53,7 @@ const DEFAULT_WATCHER_LINGER_MS = 200;
  */
 export function definePrecookedBundles(
   bundles: readonly PrecookedBundleConfig[],
-  options: DefinePrecookedBundlesOptions = {}
+  options: DefinePrecookedBundlesOptions
 ): PrecookedBundlesHandle {
   if (bundles.length === 0) {
     throw new Error("definePrecookedBundles: must declare at least one bundle");
@@ -139,10 +149,19 @@ export function definePrecookedBundles(
   // Canonicalized because it seeds the cache root, which is compared against
   // realpath'd input paths: a raw `/var/...` here shares no prefix with the
   // `/private/var/...` inputs, collapsing the root to the cache dir itself.
-  const cacheDir = realpathAllowingMissing(options.cacheDir ?? join(projectRoot, "node_modules/.precooked"));
+  const cacheRoot = realpathAllowingMissing(options.cacheDir ?? join(projectRoot, "node_modules/.precooked"));
+
+  // Settled here so `cacheDir` is a real path for the whole life of the handle — `precookedSetup`
+  // hands vitest a path from sync config code, and nothing may await to name a directory.
+  const id = validSegment("id", options.id);
+  // NODE_ENV by default, which is what makes dev and prod separate WARM caches without anyone opting
+  // in — the alternative is one entry the two evict from each other on every switch.
+  const profile = validSegment("profile", options.profile ?? process.env.NODE_ENV ?? "default");
+  /** Everything this handle writes lives here, and nothing of it lives anywhere else. */
+  const cacheDir = join(cacheRoot, id, profile);
 
   const getProjectMarkers = memoizePromise(() =>
-    resolveProjectMarkers(projectRoot, rootInfo, cacheDir, options.extraConfigFiles)
+    resolveProjectMarkers(projectRoot, rootInfo, options.extraConfigFiles)
   );
 
   const getContextDigest = memoizePromise(async () => {
@@ -172,11 +191,6 @@ export function definePrecookedBundles(
    * cross-bundle import — the graph is discovered, not declared, so nothing here is known up front.
    */
   const dependentsOf = new Map<string, string[]>();
-
-  // Handle-level: settled once, read by every build.
-  const prune = resolvePrune(options.prune);
-  /** Everything this handle owns in the cache dir; the sweep treats the rest as orphaned. */
-  const bundleNames = effectiveBundles.map((b) => b.name);
 
   const sourceMapsMode = handleSourceMapsMode(effectiveBundles, options.sourceMaps);
 
@@ -228,12 +242,6 @@ export function definePrecookedBundles(
    * cancelled, so not starting it is the only lever there is. Whatever is already running is left
    * to finish on its own: it is best-effort housekeeping, and nothing waits on it.
    */
-  const startHousekeeping = (start: () => Promise<void>): void => {
-    if (!disposed) {
-      trackBackground(start());
-    }
-  };
-
   // Hoist handle-level options read on every build into locals.
   const onBuiltCb = options.onBundleBuilt;
   const onErrorCb = options.onBundleError;
@@ -254,7 +262,7 @@ export function definePrecookedBundles(
   const writeNodeEntries = async (built: BuiltBundle): Promise<void> => {
     const writes: Promise<string>[] = [];
     for (const specifier of built.subpaths.keys()) {
-      writes.push(writeNodeEntry(cacheDir, handle.id, built, specifier));
+      writes.push(writeNodeEntry(cacheDir, handle.token, built, specifier));
     }
     await Promise.all(writes);
   };
@@ -297,7 +305,7 @@ export function definePrecookedBundles(
           // wasted rebuild of every dependent, every time the cache is cold. Memoized per bundle, so a
           // sibling already building is awaited rather than built again.
           const ownerBuilt = await handle.resolve(owner, target);
-          const file = await writeNodeEntry(cacheDir, handle.id, ownerBuilt, specifier);
+          const file = await writeNodeEntry(cacheDir, handle.token, ownerBuilt, specifier);
           autoDependencyProxies.add(file);
           return file;
         }
@@ -327,9 +335,6 @@ export function definePrecookedBundles(
         projectMarkers,
         contextDigest,
         readNearestPackageJson,
-        prune,
-        bundleNames,
-        track: startHousekeeping,
         logger,
       });
       // Before reporting done: an artifact that imports a proxy nobody has written yet fails at load,
@@ -571,7 +576,8 @@ export function definePrecookedBundles(
   }
 
   const handle: PrecookedBundlesHandle = {
-    id: Symbol("PrecookedBundlesHandle"),
+    id,
+    token: Symbol("PrecookedBundlesHandle"),
     bundles: effectiveBundles,
     projectRoot,
     cacheDir,
@@ -624,8 +630,8 @@ export function definePrecookedBundles(
         _invalidateName(n);
       }
       // One native pass over the dir instead of readdir + RegExp + N unlinks. Tolerant of a missing
-      // cacheDir, and never touches another bundle's generations.
-      const { deleted } = await removeFiles(cacheDir, { unit: "dir", match: artifactGlobs(targets) });
+      // cacheDir, and never touches another bundle's directory.
+      const { deleted } = await removeFiles(cacheDir, { unit: "dir", match: targets.map(escapeGlob) });
       return deleted;
     },
 
@@ -645,8 +651,8 @@ export function definePrecookedBundles(
       // Nothing else drops them: they are held per cache dir, which outlives any one handle. The
       // entries as well as the claims — left behind they keep being published and keep being pinned
       // by the sweep, and a watch session disposes a handle per config reload.
-      clearWorkerManifestClaims(cacheDir, handle.id);
-      clearLiveEntries(cacheDir, handle.id);
+      clearWorkerManifestClaims(cacheDir, handle.token);
+      clearLiveEntries(cacheDir, handle.token);
       // Watcher.close() is synchronous, so teardown needs no await.
       for (const st of states.values()) {
         if (st.lingerTimer) {

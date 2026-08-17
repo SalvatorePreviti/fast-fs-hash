@@ -34,7 +34,7 @@ const handle = definePrecookedBundles(
       transitivePackages: "bundle",
     },
   ],
-  { cacheDir }
+  { id: "bench-multi-cached", cacheDir }
 );
 
 export default defineConfig({
