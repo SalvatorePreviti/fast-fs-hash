@@ -100,9 +100,8 @@ function dedupe(names: readonly string[]): readonly string[] {
 }
 
 /**
- * One resolver plus the answers it has already given. Both outlive a build; {@link
- * clearResolutionMemos} drops the answers at every build start and the factory too when something
- * moved on disk, since oxc's own package.json cache lives inside it. Within a build the memo
+ * One resolver plus the answers it has already given. Both outlive a build, and {@link
+ * clearResolutionMemos} drops both together when something moved on disk. Within a build the memo
  * plateaus, because a graph asks the same (dir, specifier) questions over and over.
  */
 interface ResolverEntry {
@@ -189,27 +188,22 @@ async function runResolve(entry: ResolverEntry, baseDir: string, specifier: stri
 const firstPartyReal = new Map<string, string | null>();
 
 /**
- * Forget every resolution. Called when a build starts: a dev server lives across `npm install`s and
- * file creations, and a cached "does not resolve" would outlive the thing that made it true.
+ * Forget every resolution, and the resolvers that gave them. Called when a build was triggered by
+ * something moving on disk: a dev server lives across `npm install`s and file creations, and a cached
+ * "does not resolve" would outlive the thing that made it true.
  *
- * `dropResolvers` additionally throws the resolver instances away, for when something on disk
- * actually moved. oxc caches package.json reads INSIDE a factory, where our memo cannot reach, so a
- * manifest rewritten mid-session goes on resolving to its old target for that factory's whole life
- * (verified against oxc, not assumed). Dropped rather than `clearCache()`d: that mutates an instance
- * other bundles may be mid-resolve on, which oxc's own docs say returns wrong results — and bundles
- * do build concurrently here.
+ * The instances go too, not just the memo: oxc caches package.json reads INSIDE a factory, where our
+ * memo cannot reach, so a manifest rewritten mid-session goes on resolving to its old target for that
+ * factory's whole life (verified against oxc, not assumed). Dropped rather than `clearCache()`d — that
+ * mutates an instance other bundles may be mid-resolve on, which oxc's own docs say returns wrong
+ * results, and bundles do build concurrently here. An in-flight resolve holds its own reference, so
+ * dropping ours only stops the next one from finding it.
  */
-export function clearResolutionMemos(dropResolvers: boolean): void {
+export function clearResolutionMemos(): void {
   firstPartyReal.clear();
-  if (dropResolvers) {
-    resolvers.clear();
-    baseEntries.fill(undefined);
-    ++resolversGeneration;
-    return;
-  }
-  for (const entry of resolvers.values()) {
-    entry.memo.clear();
-  }
+  resolvers.clear();
+  baseEntries.fill(undefined);
+  ++resolversGeneration;
 }
 
 function firstPartyRealpath(path: string): string | null {

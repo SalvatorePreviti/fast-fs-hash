@@ -47,6 +47,8 @@ export type {
   VitePluginPrecookedLoadResult,
   VitePluginPrecookedModuleGraph,
   VitePluginPrecookedModuleNode,
+  VitePluginPrecookedResolvedConfig,
+  VitePluginPrecookedResolveResult,
   VitePluginPrecookedServer,
 } from "./precooked-plugin-types.ts";
 export type { StubHost } from "./precooked-setup.ts";

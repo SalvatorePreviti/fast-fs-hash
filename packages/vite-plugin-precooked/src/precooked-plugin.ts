@@ -176,6 +176,10 @@ function collectEntryFiles(bundles: PrecookedBundlesHandle["bundles"]): {
  * is built at most once (per target) across all projects.
  */
 export function precooked(options: PrecookedOptions): VitePluginPrecooked {
+  // A handle passed in is the caller's to dispose — several plugin instances share one, and disposing
+  // it here would take every other project's bundles with it. One built from the shorthand has no
+  // other owner, so this plugin is what has to release its watchers. See `closeBundle`.
+  const ownsHandle = options.handle === undefined;
   const handle: PrecookedBundlesHandle =
     options.handle ?? definePrecookedBundles(options.bundles, options as DefinePrecookedBundlesOptions);
   // Detected in the `config` hook. `baseClientMode` is the instance default
@@ -295,8 +299,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   /**
    * `safeRealpath` is a syscall, and both callers below run it on every miss — for `load`, that is
-   * every source file under a cherry-pick package that is not one of the chunk's modules. A file's
-   * canonical path does not change under a running build.
+   * every source file under a cherry-pick package that is not one of the chunk's modules. Valid for
+   * one build: a rebuild is the one event that can have moved a link, and clearing it there is also
+   * what bounds it in a dev server that never restarts.
    */
   const realpaths = new Map<string, string>();
   const realpathOf = (file: string): string => {
@@ -575,8 +580,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       prevCherry.clear();
     }
     ts.moduleMapsByBundle.set(name, { quotedFile, moduleSubpaths: built.moduleSubpaths });
-    // A new chunk can contain a module the last one did not, so every earlier "no" is void.
+    // A new chunk can contain a module the last one did not, so every earlier "no" is void — and the
+    // realpaths that decided some of them were only ever valid for the build that is now gone.
     ts.unresolved.clear();
+    realpaths.clear();
   };
 
   /**
@@ -887,7 +894,13 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       }
     },
 
-    /** Detach handle subscriptions. Idempotent across multiple calls. */
+    /**
+     * Detach handle subscriptions, and release a handle this plugin owns. Idempotent across calls.
+     *
+     * Not while building: vite fires this after every build, and `build --watch` has more coming — a
+     * disposed handle would reject the next one. Everywhere else it is teardown (a dev server closing,
+     * a vitest run ending), which is the only chance to close the watchers the handle armed.
+     */
     closeBundle() {
       for (const unsub of unsubscribers) {
         try {
@@ -897,6 +910,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         }
       }
       unsubscribers.length = 0;
+      if (ownsHandle && !isBuild) {
+        handle.dispose();
+      }
     },
   };
 }

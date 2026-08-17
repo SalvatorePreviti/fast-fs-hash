@@ -15,156 +15,27 @@ import type {
   PrecookedLogger,
   PrecookedTarget,
   ResolvedConditions,
-  ResolvedSourceMaps,
-  SourceMapsOption,
 } from "./define-bundles-types.ts";
+import { buildDependencyGraph, NO_DEPENDENCIES, validateDependencies } from "./dependency-graph.ts";
 import { computeBundleFingerprint, computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
 import { clearLiveEntries, clearWorkerManifestClaims, nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
-import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
+import { inputFilesContain, realpathAllowingMissing } from "./path-utils.ts";
 import type { DependencyExternals } from "./plugins.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
+import {
+  handleSourceMapsMode,
+  resolveShareSourceText,
+  resolveSourceMaps,
+  resolveWatchSetting,
+} from "./resolve-options.ts";
 
 /** Coalesces flurries of save events (atomic-write-rename, multi-file refactors). */
 const DEFAULT_REBUILD_DEBOUNCE_MS = 30;
 /** Keep the watcher alive briefly so vite config reloads don't churn it. */
 const DEFAULT_WATCHER_LINGER_MS = 200;
-
-/** Extract just `mode` from a {@link SourceMapsOption}; `undefined` when the object form omits it. Allocation-free. */
-function extractSourceMapsMode(opt: SourceMapsOption | undefined): ResolvedSourceMaps["mode"] | undefined {
-  if (opt === undefined) {
-    return undefined;
-  }
-  if (opt === false || opt === "none") {
-    return "none";
-  }
-  if (opt === true || opt === "internal") {
-    return "internal";
-  }
-  if (opt === "all-external") {
-    return "all-external";
-  }
-  return opt.mode;
-}
-
-/** Escalation order, so a handle can report the strongest mode across its bundles. */
-const SOURCE_MAP_MODE_RANK: Record<ResolvedSourceMaps["mode"], number> = { none: 0, internal: 1, "all-external": 2 };
-
-const NO_SHARED_PATHS: readonly string[] = [];
-
-/**
- * Normalize {@link DefinePrecookedBundlesOptions.shareSourceText}. Resolved and canonicalized here,
- * once per handle, because the worker matches them as plain string prefixes on a hook that runs for
- * every module it loads — and because the path it compares against is the one node resolved, which is
- * a realpath.
- */
-function resolveShareSourceText(
-  option: boolean | readonly string[] | undefined,
-  projectRoot: string
-): PrecookedBundlesHandle["shareSourceText"] {
-  if (option === false) {
-    return { nodeModules: false, paths: NO_SHARED_PATHS };
-  }
-  if (option === undefined || option === true) {
-    return { nodeModules: true, paths: NO_SHARED_PATHS };
-  }
-  const paths: string[] = [];
-  for (let i = 0, len = option.length; i < len; ++i) {
-    paths.push(safeRealpath(resolvePath(projectRoot, option[i] as string)));
-  }
-  return { nodeModules: true, paths };
-}
-
-/** Resolve just the mode. Allocation-free. */
-function resolveSourceMapsMode(
-  perBundle: SourceMapsOption | undefined,
-  handleLevel: SourceMapsOption | undefined,
-  vendor: boolean | undefined
-): ResolvedSourceMaps["mode"] {
-  return extractSourceMapsMode(perBundle) ?? extractSourceMapsMode(handleLevel) ?? (vendor ? "none" : "internal");
-}
-
-/**
- * Normalize {@link SourceMapsOption} into the three knobs the build path
- * consumes. Precedence: per-bundle > handle-level > default `"internal"`, then
- * the target's own policy — which wins outright, since it is a hard requirement
- * of the runtime rather than a preference.
- */
-export function resolveSourceMaps(
-  perBundle: SourceMapsOption | undefined,
-  handleLevel: SourceMapsOption | undefined,
-  target: PrecookedTarget,
-  vendor?: boolean | undefined
-): ResolvedSourceMaps {
-  // `vendor` moves the starting point only, so an explicit setting at either scope still wins.
-  const out: ResolvedSourceMaps = {
-    mode: vendor ? "none" : "internal",
-    includeSourceMappingURL: false,
-    includeSourcesContent: false,
-  };
-  applySourceMaps(out, handleLevel);
-  applySourceMaps(out, perBundle);
-  // A browser can't read the sibling `.map` the way our Node worker setup does:
-  // it needs the directive, and the embedded sources keep vite's dev server from
-  // reading (and rejecting, with an "outside its package" warning) each original
-  // off disk. Both are in the fingerprint, so the targets never share an artifact.
-  if (target === "browser" && out.mode !== "none") {
-    out.includeSourceMappingURL = true;
-    out.includeSourcesContent = true;
-  }
-  return out;
-}
-
-function applySourceMaps(out: ResolvedSourceMaps, opt: SourceMapsOption | undefined): void {
-  if (opt === undefined) {
-    return;
-  }
-  if (typeof opt !== "object") {
-    out.mode = extractSourceMapsMode(opt) ?? out.mode;
-    return;
-  }
-  if (opt.mode !== undefined) {
-    out.mode = opt.mode;
-  }
-  if (opt.includeSourceMappingURL !== undefined) {
-    out.includeSourceMappingURL = opt.includeSourceMappingURL;
-  }
-  if (opt.includeSourcesContent !== undefined) {
-    out.includeSourcesContent = opt.includeSourcesContent;
-  }
-}
-
-/**
- * Default `watch` to true only if some entry lives outside `node_modules`
- * (vendor packages don't change mid-session).
- */
-function resolveWatchSetting(cfg: PrecookedBundleConfig): boolean {
-  if (cfg.watch !== undefined) {
-    return cfg.watch;
-  }
-  // `vendor` says so directly, which the entry paths cannot when the entry is a local file that only
-  // re-exports the dependency — the shape every "bundle this package as one file" wrapper takes.
-  if (cfg.vendor) {
-    return false;
-  }
-  const entries = cfg.entries;
-  const keys = Object.keys(entries);
-  for (let i = 0, len = keys.length; i < len; ++i) {
-    const raw = entries[keys[i] as string] as string;
-    if (isUnderNodeModules(raw)) {
-      continue;
-    }
-    if (!isUnderNodeModules(safeRealpath(raw))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Shared empty list, so a bundle with no `dependsOn` allocates nothing on every build. */
-const NO_DEPENDENCIES: readonly string[] = [];
 
 /** A bundle's identity on disk, computed from configuration without building it. */
 interface DerivedArtifact {
@@ -184,107 +55,6 @@ interface ResolvedDeps {
 
 /** The answer for the overwhelmingly common no-dependencies case, shared rather than reallocated. */
 const NO_DEPENDENCY_STATE: ResolvedDeps = { dependencies: undefined, dependencyArtifacts: NO_DEPENDENCIES };
-
-/**
- * Reject unknown `dependsOn` names and cycles before anything builds.
- *
- * Only covers *declared* edges. An auto-wired one is discovered mid-build, and two bundles that import
- * each other's entries deadlock rather than erroring — each side's build waits on the other's proxies.
- * Left as a hang on purpose: packages that import each other in a loop are already broken by design,
- * and paying a wait-for graph on every build to name one would cost more than it saves.
- */
-function validateDependencies(bundles: readonly PrecookedBundleConfig[], byName: Map<string, PrecookedBundleConfig>) {
-  /** 1 = on the current path, 2 = fully explored. */
-  const visitState = new Map<string, number>();
-  const stack: string[] = [];
-  const visit = (name: string): void => {
-    const seen = visitState.get(name);
-    if (seen === 2) {
-      return;
-    }
-    if (seen === 1) {
-      const cycle = [...stack.slice(stack.indexOf(name)), name];
-      throw new Error(`definePrecookedBundles: dependsOn cycle ${cycle.map((n) => JSON.stringify(n)).join(" -> ")}`);
-    }
-    visitState.set(name, 1);
-    stack.push(name);
-    const deps = byName.get(name)?.dependsOn;
-    if (deps) {
-      for (let i = 0, len = deps.length; i < len; ++i) {
-        const dep = deps[i] as string;
-        if (!byName.has(dep)) {
-          throw new Error(
-            `definePrecookedBundles: bundle ${JSON.stringify(name)} dependsOn unknown bundle ${JSON.stringify(dep)}`
-          );
-        }
-        visit(dep);
-      }
-    }
-    stack.pop();
-    visitState.set(name, 2);
-  };
-  for (let i = 0, len = bundles.length; i < len; ++i) {
-    visit((bundles[i] as PrecookedBundleConfig).name);
-  }
-}
-
-/**
- * Specifier -> owning bundle, for every bundle `cfg` neither is nor depends on. Importing one of these
- * used to be the silent-double-copy bug; it now wires the same edge `dependsOn` would have.
- *
- * Specifiers `cfg` declares itself are excluded, and that is how to keep a second copy on purpose:
- * saying so in `entries` is the explicit decision a blanket `transitivePackages` is not.
- *
- * Declared keys only. A sibling's *expanded* subpaths would need that sibling built to enumerate,
- * which is the one thing this map must not require.
- */
-function siblingSpecifiersFor(
-  cfg: PrecookedBundleConfig,
-  bundles: readonly PrecookedBundleConfig[]
-): ReadonlyMap<string, string> | undefined {
-  const deps = cfg.dependsOn;
-  const out = new Map<string, string>();
-  for (let i = 0, len = bundles.length; i < len; ++i) {
-    const other = bundles[i] as PrecookedBundleConfig;
-    if (other.name === cfg.name || deps?.includes(other.name)) {
-      continue;
-    }
-    const keys = Object.keys(other.entries);
-    for (let j = 0, kLen = keys.length; j < kLen; ++j) {
-      const key = keys[j] as string;
-      if (!out.has(key) && !Object.hasOwn(cfg.entries, key)) {
-        out.set(key, other.name);
-      }
-    }
-  }
-  return out.size > 0 ? out : undefined;
-}
-
-/** The two static lookups every build reads: reverse edges, and each bundle's forbidden specifiers. */
-function buildDependencyGraph(bundles: readonly PrecookedBundleConfig[]) {
-  /** Reverse edges. A dependent's artifact embeds a path derived from its dependency's content, so
-   *  every invalidation and watch rebuild has to travel this way too. */
-  const dependentsOf = new Map<string, string[]>();
-  const siblingsByName = new Map<string, ReadonlyMap<string, string>>();
-  for (let i = 0, len = bundles.length; i < len; ++i) {
-    const b = bundles[i] as PrecookedBundleConfig;
-    const siblings = siblingSpecifiersFor(b, bundles);
-    if (siblings) {
-      siblingsByName.set(b.name, siblings);
-    }
-    const deps = b.dependsOn ?? NO_DEPENDENCIES;
-    for (let j = 0, dLen = deps.length; j < dLen; ++j) {
-      const dep = deps[j] as string;
-      let list = dependentsOf.get(dep);
-      if (!list) {
-        list = [];
-        dependentsOf.set(dep, list);
-      }
-      list.push(b.name);
-    }
-  }
-  return { dependentsOf, siblingsByName };
-}
 
 /**
  * Declare a set of precooked bundles. Returns a handle passable to one
@@ -426,18 +196,7 @@ export function definePrecookedBundles(
   /** Everything this handle owns in the cache dir; the sweep treats the rest as orphaned. */
   const bundleNames = effectiveBundles.map((b) => b.name);
 
-  // The plugin installs its worker-side remap once per process, so it needs one
-  // answer for the whole handle: the strongest mode any bundle asks for. Under-
-  // reporting silently disables remapping for that bundle; over-reporting costs
-  // a setup file that finds no map.
-  let sourceMapsMode: ResolvedSourceMaps["mode"] = "none";
-  for (let i = 0, len = effectiveBundles.length; i < len; ++i) {
-    const bundle = effectiveBundles[i] as PrecookedBundleConfig;
-    const mode = resolveSourceMapsMode(bundle.sourceMaps, options.sourceMaps, bundle.vendor);
-    if (SOURCE_MAP_MODE_RANK[mode] > SOURCE_MAP_MODE_RANK[sourceMapsMode]) {
-      sourceMapsMode = mode;
-    }
-  }
+  const sourceMapsMode = handleSourceMapsMode(effectiveBundles, options.sourceMaps);
 
   let disposed = false;
 
@@ -623,7 +382,7 @@ export function definePrecookedBundles(
     // then are the resolver instances thrown away too — oxc caches manifests inside them.
     const readNearestPackageJson = createPackageJsonReader();
     if (fromWatch || resolversSuspect) {
-      clearResolutionMemos(true);
+      clearResolutionMemos();
       derivedArtifacts.clear();
     }
     resolversSuspect = false;
