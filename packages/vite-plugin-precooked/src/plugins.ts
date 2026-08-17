@@ -124,24 +124,24 @@ export function buildCssPlugin(mode: "empty" | "inline", readFile: (file: string
 export function buildAliasPlugin(aliases: readonly PrecookedAlias[]) {
   return {
     name: "vite-plugin-precooked:alias",
-    async resolveId(this: ResolveIdCtx, source: string, importer: string | undefined) {
-      // Bare specifiers belong to the externals plugin, aliases and all: rewriting one to a path here
-      // would stop it looking like a package, and that plugin only considers bare ids — so an aliased
-      // dependency could never be externalized, only inlined. In the handler rather than a rust
-      // `filter`, which can exclude a pattern but not require one.
-      const first = source.charCodeAt(0);
-      if (first !== 46 /* . */ && first !== 47 /* / */ && first !== 0 /* \0 */) {
-        return null;
-      }
-      for (let i = 0, len = aliases.length; i < len; ++i) {
-        const { find, replacement } = aliases[i] as PrecookedAlias;
-        const aliased = applyAlias(source, find, replacement);
-        if (aliased !== undefined) {
-          // `skipSelf` guards the loop: the replacement may still match this same alias.
-          return (await this.resolve(aliased, importer, { skipSelf: true }))?.id ?? aliased;
+    resolveId: {
+      // The inverse of the externals plugin's exclusion, and the reason it is a rust filter rather than
+      // a test in the handler: bare specifiers belong to that plugin, aliases and all — rewriting one to
+      // a path here would stop it looking like a package, and it only considers bare ids, so an aliased
+      // dependency could then only ever be inlined. Every one of them used to make the round trip into
+      // JS to be told exactly that.
+      filter: { id: /^[./\0]/ },
+      async handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
+        for (let i = 0, len = aliases.length; i < len; ++i) {
+          const { find, replacement } = aliases[i] as PrecookedAlias;
+          const aliased = applyAlias(source, find, replacement);
+          if (aliased !== undefined) {
+            // `skipSelf` guards the loop: the replacement may still match this same alias.
+            return (await this.resolve(aliased, importer, { skipSelf: true }))?.id ?? aliased;
+          }
         }
-      }
-      return null;
+        return null;
+      },
     },
   };
 }
@@ -202,25 +202,34 @@ function packageNameOf(id: string): string {
   return i === -1 ? id : id.slice(0, i);
 }
 
-export interface BuildConditionsPluginOptions {
+export interface BuildResolutionPluginOptions {
   target: PrecookedTarget;
+  /** Extra export conditions — see {@link ConditionsOption}. Empty names skip that half. */
   conditions: ResolvedConditions;
   /** Forces `require` semantics, so the two options compose instead of one silently undoing the other. */
   cjsResolution: CjsResolutionResolver | undefined;
 }
 
 /**
- * Extra export conditions — see {@link ConditionsOption}. Runs after the externals plugin, so it only
- * picks the *file* for something already destined to be bundled: an external is resolved with the
- * conditions its runtime will actually use, and `source` is a lie there.
+ * Export conditions and `require` resolution — see {@link ConditionsOption} and
+ * {@link PrecookedBundleConfig.cjsResolution}. Runs after the externals plugin, so it only picks the
+ * *file* for something already destined to be bundled: an external is resolved with the conditions its
+ * runtime will actually use, and `source` is a lie there.
+ *
+ * One plugin for two options because they share a filter and a question. Two meant two rust→JS round
+ * trips for every bare specifier in the graph, and — since the conditions half needs the `require`
+ * verdict to pick its kind — two calls to the user's own `cjsResolution` predicate per resolve.
  */
-export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
+export function buildResolutionPlugin(opts: BuildResolutionPluginOptions) {
   const { target, conditions, cjsResolution } = opts;
+  const hasConditions = conditions.names.length > 0;
+  // One `require` per importer, not per resolve: every module in a package asks from the same path.
+  const requires = new Map<string, ReturnType<typeof createRequire>>();
   return {
-    name: "vite-plugin-precooked:conditions",
+    name: "vite-plugin-precooked:resolution",
     resolveId: {
-      // Same exclusion as the externals plugin: conditions only ever apply to a package's
-      // `exports`/`imports`, which relative and absolute ids never consult.
+      // Same exclusion as the externals plugin: both halves only ever consult a package's
+      // `exports`/`imports`, which relative and absolute ids never reach.
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(
         source: string,
@@ -230,28 +239,15 @@ export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
         if (importer === undefined) {
           return null;
         }
-        const kind = (await cjsResolution?.(source, importer)) ? "require-call" : extra?.kind;
-        return (await resolveConditionOverride(pathDirname(importer), source, target, kind, conditions)) ?? null;
-      },
-    },
-  };
-}
-
-/**
- * Node's `require` resolution for the bare specifiers `selects` accepts — see
- * {@link PrecookedBundleConfig.cjsResolution}. Runs after the externals plugin so declared entries and
- * externalization still decide first; this only picks the file for something already destined to be
- * bundled.
- */
-export function buildCjsResolutionPlugin(selects: CjsResolutionResolver) {
-  // One `require` per importer, not per resolve: every module in a package asks from the same path.
-  const requires = new Map<string, ReturnType<typeof createRequire>>();
-  return {
-    name: "vite-plugin-precooked:cjs-resolution",
-    resolveId: {
-      filter: { id: { exclude: /^[./\0]/ } },
-      async handler(source: string, importer: string | undefined): Promise<string | null> {
-        if (importer === undefined || !(await selects(source, importer))) {
+        const asRequire = cjsResolution !== undefined && (await cjsResolution(source, importer)) === true;
+        if (hasConditions) {
+          const kind = asRequire ? "require-call" : extra?.kind;
+          const hit = await resolveConditionOverride(pathDirname(importer), source, target, kind, conditions);
+          if (hit !== undefined) {
+            return hit;
+          }
+        }
+        if (!asRequire) {
           return null;
         }
         try {
@@ -418,8 +414,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   // `constructor` would otherwise hit `Object.prototype` and be returned as a module id.
   const entries = new Map(Object.entries(opts.entries));
   const isBuiltinFor = opts.target === "node" ? isBuiltin : isNodeBuiltin;
-  const cb1 = transitiveResolver(perBundle);
-  const cb2 = transitiveResolver(handleLevel);
+  const callbacks = [transitiveResolver(perBundle), transitiveResolver(handleLevel)].filter((cb) => cb !== undefined);
   const staticIsExternal = staticTransitiveDecision(perBundle ?? handleLevel) === "external";
   /**
    * Externalization answers for this build, keyed by importer DIRECTORY rather than importer file.
@@ -431,6 +426,64 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
    */
   const externalized = new Map<string, Promise<string>>();
 
+  /**
+   * Externalize `target`, memoized per (importer directory, kind) — see {@link externalized}.
+   *
+   * Hoisted out of the handler, like the two below it: three closures capturing four variables each
+   * were allocated on every resolve of every module in the graph, to be called at most once.
+   */
+  const externalTarget = async (
+    ctx: ResolveIdCtx,
+    target: string,
+    importer: string | undefined,
+    kind: ImportKind | undefined
+  ): Promise<{ id: string; external: true }> => {
+    if (importer === undefined) {
+      return { id: portable(await externalIdFor(ctx, target, importer, externalIds, kind)), external: true };
+    }
+    const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
+    let hit = externalized.get(key);
+    if (hit === undefined) {
+      hit = externalIdFor(ctx, target, importer, externalIds, kind).then(portable);
+      externalized.set(key, hit);
+    }
+    return { id: await hit, external: true };
+  };
+
+  /** `null` hands an unaliased specifier back to normal resolution, which is what inlines it. */
+  const bundleTarget = async (
+    ctx: ResolveIdCtx,
+    target: string,
+    source: string,
+    importer: string | undefined
+  ): Promise<string | null> =>
+    target === source ? null : ((await ctx.resolve(target, importer, { skipSelf: true }))?.id ?? target);
+
+  /**
+   * Inline `target`, or leave it a runtime import of it. `target` is the aliased path when an alias
+   * matched and the original bare specifier otherwise, so the two share one decision.
+   */
+  const decide = async (
+    ctx: ResolveIdCtx,
+    target: string,
+    source: string,
+    importer: string | undefined,
+    kind: ImportKind | undefined
+  ): Promise<{ id: string; external: true } | string | null> => {
+    // `callbacks` is hoisted and usually empty — the loop over a fresh `[cb1, cb2]` allocated an
+    // array on every resolve of every module in the graph, to iterate two `undefined`s.
+    for (let i = 0; i < callbacks.length; ++i) {
+      const decision = await (callbacks[i] as TransitivePackagesResolver)(source, importer);
+      if (decision === "external") {
+        return externalTarget(ctx, target, importer, kind);
+      }
+      if (decision === "bundle") {
+        return bundleTarget(ctx, target, source, importer);
+      }
+    }
+    return staticIsExternal ? externalTarget(ctx, target, importer, kind) : bundleTarget(ctx, target, source, importer);
+  };
+
   return {
     name: "vite-plugin-precooked:externals",
     resolveId: {
@@ -439,44 +492,13 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         const kind = extra?.kind;
-        /**
-         * Inline `target`, or leave it a runtime import of it. `target` is the aliased path when an
-         * alias matched and the original bare specifier otherwise, so the two share one decision.
-         */
-        const decide = async (target: string): Promise<{ id: string; external: true } | string | null> => {
-          for (const cb of [cb1, cb2]) {
-            const decision = cb && (await cb(source, importer));
-            if (decision === "external") {
-              return externalTarget(target);
-            }
-            if (decision === "bundle") {
-              return bundleTarget(target);
-            }
-          }
-          return staticIsExternal ? externalTarget(target) : bundleTarget(target);
-        };
-        const externalTarget = async (target: string): Promise<{ id: string; external: true }> => {
-          if (importer === undefined) {
-            return { id: portable(await externalIdFor(this, target, importer, externalIds, kind)), external: true };
-          }
-          const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
-          let hit = externalized.get(key);
-          if (hit === undefined) {
-            hit = externalIdFor(this, target, importer, externalIds, kind).then(portable);
-            externalized.set(key, hit);
-          }
-          return { id: await hit, external: true };
-        };
-        /** `null` hands an unaliased specifier back to normal resolution, which is what inlines it. */
-        const bundleTarget = async (target: string): Promise<string | null> =>
-          target === source ? null : ((await this.resolve(target, importer, { skipSelf: true }))?.id ?? target);
         // Ahead of every ownership rule below, because an alias says this specifier is not that package
         // any more — the same precedence vite's alias plugin has. Handled here rather than there because
         // rewriting a bare id to a path would hide it from this plugin's rust filter, and an aliased
         // dependency could then only ever be inlined. What remains for the chain is inline-vs-external.
         const target = aliasedTarget(aliases, source);
         if (target !== undefined) {
-          return decide(target);
+          return decide(this, target, source, importer, kind);
         }
         const entry = entries.get(source);
         if (entry !== undefined) {
@@ -497,7 +519,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           // sibling's own `entries` already said.
           return crossBundleExternal(await siblingEntry(source, owner));
         }
-        return decide(source);
+        return decide(this, source, source, importer, kind);
       },
     },
   };

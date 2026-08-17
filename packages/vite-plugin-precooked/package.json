@@ -29,9 +29,9 @@
         "default": "./dist/fast-fs-hash.cjs"
       }
     },
-    "./source-hook": {
-      "source": "./src/setup-source-hook.mjs",
-      "default": "./dist/setup-source-hook.mjs"
+    "./runtime": {
+      "source": "./src/precooked-runtime.mjs",
+      "default": "./dist/precooked-runtime.mjs"
     },
     "./package.json": "./package.json"
   },
@@ -48,13 +48,15 @@
     "dist/fast-fs-hash.cjs",
     "dist/fast-fs-hash.d.ts",
     "dist/fast-fs-hash.d.cts",
-    "dist/setup-source-maps.mjs",
-    "dist/setup-source-hook.mjs"
+    "dist/precooked-runtime.mjs",
+    "dist/precooked-runtime.mjs.map"
   ],
   "engines": {
     "node": ">=22.21.0"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/precooked-runtime.mjs"
+  ],
   "dependencies": {
     "fast-fs-hash": "^0.0.4"
   },

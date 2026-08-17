@@ -15,13 +15,14 @@ import { beforeAll, expect, test } from "vitest";
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const FIXTURES = path.resolve(import.meta.dirname, "fixtures/stack-graph");
-const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/setup-source-hook.mjs");
+const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/precooked-runtime.mjs");
 
 const WORKER = `
 const { parentPort, workerData } = require('node:worker_threads');
 (async () => {
   if (workerData.hook) {
-    await import(workerData.hook);
+    // Called, not just imported: the runtime auto-installs only when the plugin published a manifest.
+    (await import(workerData.hook)).installPrecookedHooks();
   }
   const mod = await import(workerData.artifact);
   try {

@@ -23,12 +23,11 @@ import { relativeUnder } from "./path-utils.ts";
 import type { DependencyExternals } from "./plugins.ts";
 import {
   buildAliasPlugin,
-  buildCjsResolutionPlugin,
-  buildConditionsPlugin,
   buildCssPlugin,
   buildExternalsPlugin,
   buildIntrinsicsPlugin,
   buildNativeAddonPlugin,
+  buildResolutionPlugin,
   cjsResolutionPredicate,
 } from "./plugins.ts";
 
@@ -158,11 +157,11 @@ export interface BuildBundleOptions {
  *  matches the user-facing proxy ids. */
 const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
 
-/** The stack-remap installer, imported by a node artifact's own prologue. An absolute path, not a bare
+/** The worker runtime, imported by a node artifact's own prologue for the stack remap. An absolute path, not a bare
  *  specifier: `cacheDir` is configurable and need not sit under a `node_modules` that can reach this
  *  package. Absolute rather than relative like the externals below, because this package is often
  *  outside the consumer's `projectRoot` — a linked checkout, or a different node_modules root. */
-const SETUP_IMPL = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
+const SETUP_IMPL = fileURLToPath(new URL("./precooked-runtime.mjs", import.meta.url));
 
 /** Shared so every bundle's two minify sections point at the same object. */
 const KEEP_NAMES = { function: true, class: true } as const;
@@ -230,11 +229,8 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     plugins.unshift(buildAliasPlugin(aliases));
   }
   const cjsResolution = cjsResolutionPredicate(config.cjsResolution);
-  if (conditions.names.length > 0) {
-    plugins.push(buildConditionsPlugin({ target, conditions, cjsResolution }));
-  }
-  if (cjsResolution) {
-    plugins.push(buildCjsResolutionPlugin(cjsResolution));
+  if (conditions.names.length > 0 || cjsResolution) {
+    plugins.push(buildResolutionPlugin({ target, conditions, cjsResolution }));
   }
   if (config.css) {
     plugins.push(buildCssPlugin(config.css, (f) => readFile(f, "utf8")));

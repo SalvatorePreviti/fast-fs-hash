@@ -591,6 +591,24 @@ namespace fast_fs_hash {
     /** Close a raw fd. */
     static inline void close_fd(int f) noexcept { ::_close(f); }
 
+    /** Atomic replace, as POSIX `rename`: without REPLACE_EXISTING this fails when the target exists. */
+    static inline bool rename_file(const char * from, const char * to) noexcept {
+      wchar_t wfrom[FSH_MAX_PATH];
+      wchar_t wto[FSH_MAX_PATH];
+      if (path_to_wide_(from, wfrom) <= 0 || path_to_wide_(to, wto) <= 0) [[unlikely]] {
+        return false;
+      }
+      return MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING) != 0;
+    }
+
+    /** Best-effort delete; a file that is already gone is the wanted state. */
+    static inline void unlink_file(const char * path) noexcept {
+      wchar_t wpath[FSH_MAX_PATH];
+      if (path_to_wide_(path, wpath) > 0) {
+        DeleteFileW(wpath);
+      }
+    }
+
     /** stat using a pre-converted UTF-16 path, writing raw fields into CacheEntry. */
     static FSH_FORCE_INLINE bool stat_into(const wchar_t * wpath, CacheEntry & entry) noexcept {
       if (!wpath) [[unlikely]] {

@@ -116,7 +116,7 @@ describe("vite-plugin-precooked: precookedSetup", () => {
 
     // A `file://` URL, so vite externalizes it and node — not vitest's registry — owns the module.
     // That is what keeps the hook installed once per worker instead of once per test file.
-    expect(first).toMatch(/^import "file:\/\/.*setup-source-hook\.mjs";$/);
+    expect(first).toMatch(/^import "file:\/\/.*precooked-runtime\.mjs";$/);
     expect(second).toBe('import "#vitest-setup";');
     expect(existsSync(fileURLToPath((first as string).slice('import "'.length, -2)))).toBe(true);
   });

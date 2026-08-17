@@ -34,6 +34,7 @@ import type {
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,
+  WriteFileAtomicResult,
 } from "./public-types";
 import {
   escapeGlob,
@@ -87,6 +88,7 @@ export type {
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,
+  WriteFileAtomicResult,
 } from "./public-types";
 export type { SourceMapPosition } from "./SourceMap";
 export { SourceMap } from "./SourceMap";
@@ -331,6 +333,47 @@ export const lz4DecompressBlockAsync: (
  * @param pathB Second file path.
  */
 export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = binding.filesEqual;
+
+/**
+ * Write `data` to `path` so a concurrent reader sees the old file or the new one, never a partial
+ * write: the bytes go to a temp file beside the target, which is renamed over it. Missing parent
+ * directories are created. Any failure removes the temp file, so nothing partial is ever left behind.
+ *
+ * Never rejects — see {@link WriteFileAtomicResult}, which the caller is expected to check.
+ *
+ * One trip to the thread pool for the whole operation, where `writeFile` + `rename` is four; the temp
+ * name carries the pid and a counter, so concurrent writers — in this process or another — never share
+ * one. Deliberately no `fsync`: this is for caches and generated files, which a crash rebuilds.
+ */
+/** {@link writeFileAtomic}: the bytes are NOT there. Nothing partial was left behind. */
+export const WRITE_FILE_FAILED = -1;
+
+/** The file already held exactly these bytes: it was left alone, and so was its mtime. */
+export const WRITE_FILE_UNCHANGED = 0;
+
+/** This call put the bytes there. */
+export const WRITE_FILE_WRITTEN = 1;
+
+/** This call's write lost, but a concurrent writer left exactly these bytes — the wanted outcome. */
+export const WRITE_FILE_RACED = 2;
+
+export const writeFileAtomic: (
+  path: string,
+  data: string | ArrayBufferView | ArrayBuffer
+) => Promise<WriteFileAtomicResult> = binding.writeFileAtomic;
+
+/**
+ * {@link writeFileAtomic}, skipped when the file already holds exactly these bytes — so an unchanged
+ * file keeps its mtime, which is what everything watching it keys on: a test runner deciding to rerun,
+ * a reader gating its own reload, a retention sweep reading age as use.
+ *
+ * Resolves to whether it wrote. The comparison runs on the pool thread, so an unchanged file costs one
+ * trip and never materializes the old contents as a JS string — unlike reading it back here to compare.
+ */
+export const writeFileAtomicIfChanged: (
+  path: string,
+  data: string | ArrayBufferView | ArrayBuffer
+) => Promise<WriteFileAtomicResult> = binding.writeFileAtomicIfChanged;
 
 /**
  * Walk the parent chain from `startPath` and locate project markers:

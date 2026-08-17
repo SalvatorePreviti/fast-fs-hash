@@ -411,3 +411,10 @@ export interface IXxHash128Functions {
     throwOnError?: boolean
   ): Promise<TOut>;
 }
+
+/**
+ * What {@link writeFileAtomic} did — see the `WRITE_FILE_*` constants. It never rejects: writing a
+ * cache file is something the caller decides how to survive, and only one of these outcomes is a
+ * failure. Negative is that one, so `result < 0` is the whole check.
+ */
+export type WriteFileAtomicResult = -1 | 0 | 1 | 2;

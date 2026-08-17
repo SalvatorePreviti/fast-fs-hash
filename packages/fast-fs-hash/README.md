@@ -35,8 +35,10 @@ in C++ without putting it on the JS heap.
   - [xxHash128](#xxhash128--direct-hashing) — buffers, strings, files, streaming
 - Reading files fast
   - [SourceMap](#sourcemap--native-source-map-reader) — decode a `.map` in C++, off the JS heap
+  - [Shared Source Text](#shared-source-text) — one buffer per process instead of one copy per worker
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
+  - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
   - [Find Nearest File](#find-nearest-file) — walk up for a named file, optionally reading it in the same pass
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
@@ -64,7 +66,9 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience) |
 | **Remap a bundled stack frame**               | [`SourceMap`](#sourcemap--native-source-map-reader)                                                    |
+| **Share a file's text across threads**        | [`sharedSourceTextSync`](#shared-source-text)                                                          |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                       |
+| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                   |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                |
 | **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                               |
@@ -993,6 +997,39 @@ a whole stack in a single crossing.
 
 ---
 
+## Shared Source Text
+
+A file's text as **one buffer shared by every isolate in the process** — a V8 external string rather
+than a copy per worker thread.
+
+Built for module load hooks. Node reads a module's source per worker and V8 keeps it for as long as
+the module lives, so a 2.9 MB bundle costs 5.76 MB of heap in _every_ worker; through here it costs
+0.02 MB. Once a file is in the store, a worker gets it for nothing: 46 files (1.6 MB) measured at
+**0.1 ms and no heap growth**, against 1.7 ms and 2.1 MB for the same worker reading them itself.
+
+Sync, and returns `undefined` instead of throwing when the file is missing or unreadable — a load
+hook should simply fall through to reading it. The buffer is released once the isolates using it are
+gone, and re-read when the file's size or mtime changes.
+
+Its own entry point, so a load hook on the boot path of every worker doesn't parse the whole package
+to reach it.
+
+```ts
+import { sharedSourceTextSync } from "fast-fs-hash/source-text";
+
+const text = sharedSourceTextSync("/abs/path/to/bundle.mjs");
+```
+
+| Function                     | Description                                       |
+| ---------------------------- | ------------------------------------------------- |
+| `sharedSourceTextSync(path)` | Process-wide shared text → `string \| undefined`  |
+
+Only worth it for text several isolates load, which is exactly what a module load hook sees. For a
+one-off read, `fs.readFileSync` is cheaper: V8 copies short strings rather than externalizing them,
+so there is nothing left pinned to share.
+
+---
+
 ## File Comparison
 
 Compare two files for byte-equality asynchronously on a native pool thread. Opens both files,
@@ -1044,6 +1081,53 @@ if (await filesEqual("output.bin", "expected.bin")) {
 | Function                   | Description                                                   |
 | -------------------------- | ------------------------------------------------------------- |
 | `filesEqual(pathA, pathB)` | Async byte-equality check on pool thread → `Promise<boolean>` |
+
+---
+
+## Atomic File Writes
+
+Write a file so a concurrent reader sees either the old bytes or the new ones, never a partial
+write: the data goes to a temp file **beside** the target — a rename is only atomic within one
+filesystem — which is then renamed over it. Parent directories are created on the way, and any
+failure removes the temp file rather than leaving a partial one nothing will ever collect.
+
+Deliberately no `fsync`. This is for caches and generated artifacts, where a machine that dies
+mid-write rebuilds them, and the barrier costs more than the whole write.
+
+`writeFileAtomicIfChanged` compares first and leaves an identical file — and its **mtime** — alone.
+That is the whole point of it: a watcher, a test runner and a reader's own reload gate all key on
+mtime, so rewriting identical bytes is what makes everything rerun. The comparison runs on the pool
+thread, so an unchanged file costs one trip and the old bytes never become a JS string.
+
+**Neither one rejects.** Both resolve to a number, and `< 0` is the only failure:
+
+| Constant               | Value | Meaning                                                       |
+| ---------------------- | ----- | ------------------------------------------------------------- |
+| `WRITE_FILE_FAILED`    | `-1`  | The bytes are **not** there. Nothing partial was left behind. |
+| `WRITE_FILE_UNCHANGED` | `0`   | The file already held exactly these bytes; mtime untouched.   |
+| `WRITE_FILE_WRITTEN`   | `1`   | Written.                                                      |
+| `WRITE_FILE_RACED`     | `2`   | Our write lost a race, and the file holds these exact bytes.  |
+
+`RACED` is a success on purpose. The usual caller is a content-addressed cache, where the filename
+derives from the contents — so a concurrent writer of _identical_ bytes is the expected collision,
+not a fault, and throwing would make the recoverable case look like a defect.
+
+```ts
+import { WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+
+if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
+  throw new Error(`could not write ${file}`);
+}
+```
+
+| Function                               | Description                                              |
+| -------------------------------------- | -------------------------------------------------------- |
+| `writeFileAtomic(path, data)`          | Temp file + rename → `Promise<WriteFileAtomicResult>`    |
+| `writeFileAtomicIfChanged(path, data)` | Same write, skipped when the file already holds it       |
+
+`data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an
+`ArrayBuffer`. It is copied before the write is queued, so the caller may reuse the buffer
+immediately.
 
 ---
 

@@ -1,7 +1,7 @@
 /// <reference types="node" />
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { digestString, hashToHex, pruneFiles } from "fast-fs-hash";
+import { pathToFileURL } from "node:url";
+import { digestString, hashToHex, pruneFiles, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
 import type { BuiltBundle, PrecookedBundlesHandle, PrecookedTarget } from "./define-bundles-types.ts";
 import { generateProxyCode } from "./merge-plugin.ts";
 
@@ -9,12 +9,12 @@ import { generateProxyCode } from "./merge-plugin.ts";
 const PREFIX = "node-entry.";
 
 /**
- * Per-call, not per-process: two plugin instances on one handle — two targets, or two vitest projects —
- * write the same entry concurrently, and a temp name keyed only on the pid means one rename lands and
- * the other fails ENOENT.
+ * In-flight writes, keyed by TARGET FILE and dropped on settle — so it holds concurrent writers, never
+ * history. Two plugin instances on one handle (two targets, or two vitest projects) ask for the same
+ * entry at once; without this both write the same temp path and the loser's rename fails ENOENT.
+ * Sharing the promise also means the second caller does no work at all.
  */
-let tmpSeq = 0;
-const tmpSuffix = (): string => `${process.pid.toString(36)}.${(tmpSeq++).toString(36)}.tmp`;
+const inFlight = new Map<string, Promise<string>>();
 
 /** A week: long enough that a stale entry is unambiguously from a build nothing is still running. */
 const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -73,7 +73,29 @@ export function nodeEntryPath(cacheDir: string, artifactFile: string, specifier:
  * build. A dependent's artifact outlives its own build, so the file it imports has to be re-materialized
  * whenever anything asks for the bundle, or a fully cached run inherits whatever the sweep left behind.
  */
-export async function writeNodeEntry(cacheDir: string, built: BuiltBundle, specifier: string): Promise<string> {
+export function writeNodeEntry(cacheDir: string, built: BuiltBundle, specifier: string): Promise<string> {
+  const file = nodeEntryPath(cacheDir, built.file, specifier);
+  const existing = inFlight.get(file);
+  if (existing) {
+    return existing;
+  }
+  const task = writeNodeEntryNow(cacheDir, built, specifier, file);
+  inFlight.set(file, task);
+  const clear = (): void => {
+    if (inFlight.get(file) === task) {
+      inFlight.delete(file);
+    }
+  };
+  task.then(clear, clear);
+  return task;
+}
+
+async function writeNodeEntryNow(
+  cacheDir: string,
+  built: BuiltBundle,
+  specifier: string,
+  file: string
+): Promise<string> {
   const sub = built.subpaths.get(specifier);
   if (!sub) {
     throw new Error(`precooked: bundle ${JSON.stringify(built.name)} exposes no ${JSON.stringify(specifier)}`);
@@ -82,19 +104,13 @@ export async function writeNodeEntry(cacheDir: string, built: BuiltBundle, speci
   // cache directory relocatable. Resolves the same for a node `import`, a `require`, and a browser
   // fetching it through vite's `/@fs/` — all three resolve `./x` against the proxy's own location.
   const code = generateProxyCode(JSON.stringify("./" + path.basename(built.file)), sub);
-  const file = nodeEntryPath(cacheDir, built.file, specifier);
   const keep = trackLiveEntry(cacheDir, built.name + "\0" + specifier, file);
-  if ((await readFile(file, "utf8").catch(() => undefined)) === code) {
-    // Unchanged, but still the moment we know which entry is live — and the sweep is gated anyway.
-    void sweepOldEntries(cacheDir, keep);
-    return file;
+  // Unconditional: an unchanged file — and its mtime — is left alone by the write itself. A failure
+  // has to be loud, because a proxy that silently did not appear is a module resolution error later,
+  // far from here.
+  if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
+    throw new Error(`precooked: could not write ${JSON.stringify(file)}`);
   }
-  await mkdir(cacheDir, { recursive: true });
-  // Via rename: this runs outside the handle's build lock, and a concurrent run sharing the cacheDir
-  // must never import a half-written file. Same directory, so the rename is atomic.
-  const tmp = `${file}.${tmpSuffix()}`;
-  await writeFile(tmp, code);
-  await rename(tmp, file);
   void sweepOldEntries(cacheDir, keep);
   return file;
 }
@@ -122,36 +138,110 @@ export async function precookedNodeEntry(
   return writeNodeEntry(handle.cacheDir, await handle.resolve(bundle.name, target), specifier);
 }
 
-/** The worker hook finds it by this name inside the cache dir — see `PRECOOKED_REDIRECTS`. */
-export const REDIRECT_MANIFEST = "node-redirects.json";
+/**
+ * Where THIS process publishes the manifest — see `__PRECOOKED_MANIFEST`, which is how its workers
+ * find it. Scoped by pid because a cache dir is shared by every run that points at it: one fixed name
+ * and two concurrent runs would overwrite each other's, silently redirecting one run's workers to the
+ * other's artifacts, which are a different configuration by definition (same config, same filename).
+ *
+ * Under the node-entry prefix because that is what it is — a run-scoped file the node side reads beside
+ * the artifacts — so one glob and one retention policy cover both.
+ *
+ * Handles within one process still share it, which is deliberate: their entries merge, so a worker
+ * reads one file whatever declared the specifier.
+ */
+export function workerManifestFile(cacheDir: string): string {
+  return path.join(cacheDir, `${PREFIX}manifest.${process.pid.toString(36)}.json`);
+}
 
 /**
- * Refresh the specifier -> node-entry map the worker hook redirects with, so a `require` from a module
- * vite externalised lands on the file vite serves everything else.
+ * Package roots per cache dir, from `publishWorkerManifest` — static, unlike the entries.
+ *
+ * Keyed by handle inside each cache dir, not by cache dir alone: two handles sharing one (the default
+ * is derived from the project root, so they usually do) would otherwise overwrite each other's claims
+ * instead of merging, and whichever published first would silently stop reporting. Keyed rather than
+ * accumulated so a handle that republishes — every `configResolved`, so every watch reload — replaces
+ * its own contribution instead of growing a set of roots it no longer claims.
+ *
+ * By the handle's `id` SYMBOL rather than the handle: a watch session re-evaluates the config, and a
+ * strong key here would pin every handle it ever built — watchers, caches and all — for the life of the
+ * process. {@link clearWorkerManifestRoots} drops the rest when a handle is disposed.
+ */
+const manifestRoots = new Map<string, Map<symbol, ReadonlyArray<readonly [string, string]>>>();
+
+/** Record `publisher`'s claimed roots. Takes effect on the next {@link refreshWorkerManifest}. */
+export function setWorkerManifestRoots(
+  cacheDir: string,
+  publisher: symbol,
+  roots: ReadonlyArray<readonly [string, string]>
+): void {
+  let byPublisher = manifestRoots.get(cacheDir);
+  if (!byPublisher) {
+    byPublisher = new Map();
+    manifestRoots.set(cacheDir, byPublisher);
+  }
+  byPublisher.set(publisher, roots);
+}
+
+/** Forget a disposed handle's claims. The manifest keeps them until something publishes again. */
+export function clearWorkerManifestRoots(cacheDir: string, publisher: symbol): void {
+  const byPublisher = manifestRoots.get(cacheDir);
+  if (byPublisher?.delete(publisher) && byPublisher.size === 0) {
+    manifestRoots.delete(cacheDir);
+  }
+}
+
+/**
+ * Refresh everything a worker cannot be told any other way: the package roots the bundles claim, and
+ * the specifier -> node-entry map that points node's own resolution at an artifact.
  *
  * A file rather than the environment: a worker's environment is a snapshot from spawn, so it could
- * never learn about a bundle built lazily, mid-run. Filenames only, since the reader knows the
- * directory — which keeps the cache dir relocatable, like the proxies themselves.
+ * never learn about a bundle built lazily, mid-run. Entries are `file://` URLs, like the roots beside
+ * them, so the runtime needs neither `node:path` nor `node:url` to use one — a builtin import it would
+ * otherwise pay for in every worker. Run-scoped anyway (the name carries this pid), so there is no
+ * relocatability left to keep.
  */
-export async function refreshRedirectManifest(cacheDir: string): Promise<void> {
-  const byKey = liveEntries.get(cacheDir);
-  if (!byKey) {
-    return;
+export function refreshWorkerManifest(cacheDir: string): Promise<void> {
+  // Chained rather than shared like `inFlight` above: this recomputes from `liveEntries` when it runs,
+  // so a queued call picks up whatever finished meanwhile — coalescing would drop that bundle's entry.
+  // One key per cache dir, dropped on settle, so this holds at most the handles building right now.
+  const prev = manifestTail.get(cacheDir);
+  const run = (): Promise<void> => refreshWorkerManifestNow(cacheDir);
+  const task = prev ? prev.then(run, run) : run();
+  manifestTail.set(cacheDir, task);
+  const clear = (): void => {
+    if (manifestTail.get(cacheDir) === task) {
+      manifestTail.delete(cacheDir);
+    }
+  };
+  task.then(clear, clear);
+  return task;
+}
+
+const manifestTail = new Map<string, Promise<void>>();
+
+async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
+  const entries: Record<string, string> = {};
+  for (const [key, entryFile] of liveEntries.get(cacheDir) ?? []) {
+    entries[key.slice(key.indexOf("\0") + 1)] = pathToFileURL(entryFile).href;
   }
-  const map: Record<string, string> = {};
-  for (const [key, file] of byKey) {
-    map[key.slice(key.indexOf("\0") + 1)] = path.basename(file);
+  // Deduped by directory: two handles claiming the same package name it twice, and the runtime walks
+  // this list on resolutions it did not redirect.
+  const roots = new Map<string, string>();
+  for (const claimed of manifestRoots.get(cacheDir)?.values() ?? []) {
+    for (const [dir, specifier] of claimed) {
+      roots.set(dir, specifier);
+    }
   }
-  const code = JSON.stringify(map);
-  const file = path.join(cacheDir, REDIRECT_MANIFEST);
-  // Unchanged means the hook's mtime gate stays shut, which is the point of comparing first.
-  if ((await readFile(file, "utf8").catch(() => undefined)) === code) {
-    return;
-  }
-  await mkdir(cacheDir, { recursive: true });
-  const tmp = `${file}.${tmpSuffix()}`;
-  await writeFile(tmp, code);
-  await rename(tmp, file);
+  const code = JSON.stringify({ roots: [...roots], entries });
+  const file = workerManifestFile(cacheDir);
+  // Unchanged leaves the file untouched, which is what keeps the runtime's reload gate shut. A failure
+  // is ignored, unlike the proxy write above: everything this file carries is an optimization the
+  // worker falls back from on its own — the redirect degrades to node's own resolution plus a warning.
+  await writeFileAtomicIfChanged(file, code);
+  // Swept here too, not only after a proxy write: a run that publishes roots but builds no node bundle
+  // leaves a manifest and nothing else, and one per pid would accumulate with nothing to collect it.
+  void sweepOldEntries(cacheDir, [...(liveEntries.get(cacheDir)?.values() ?? []), file]);
 }
 
 /**
@@ -171,8 +261,10 @@ async function sweepOldEntries(cacheDir: string, live: readonly string[]): Promi
   try {
     await pruneFiles(cacheDir, {
       id: "node-entry",
-      match: [`${PREFIX}*.mjs`],
-      keep: live,
+      // The whole prefix, not just `*.mjs`: it covers the manifests and, as a bonus, temp files an
+      // interrupted write left behind — nothing here is younger than `minAgeMs`, so nothing in flight.
+      match: [`${PREFIX}*`],
+      keep: [...live, workerManifestFile(cacheDir)],
       maxAgeMs: ENTRY_MAX_AGE_MS,
       minAgeMs: ENTRY_MIN_AGE_MS,
       minIntervalMs: ENTRY_SWEEP_INTERVAL_MS,

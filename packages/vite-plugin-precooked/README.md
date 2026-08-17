@@ -1117,30 +1117,24 @@ that asked to be bundled.
 Precooking a package splits it in two whenever something reaches it from
 **outside vite's graph**. A `require()` inside a module vite externalised
 never enters vite's resolution at all — Node resolves it — so no plugin
-hook can redirect it. Both copies work; only their module-level state
-diverges, silently and far from the cause.
+hook can redirect it *there*. Both copies work; only their module-level
+state diverges, silently and far from the cause.
 
-Under `registerHooks` the plugin warns once per package when this
-happens, naming the file and the importer. It only warns: which build to
-load is a resolution policy, and sometimes two instances are intended.
-
-`preferEsm` is the prevention. It contributes
-`resolve.mainFields: ["module", "jsnext:main", "jsnext", "main"]`, so a
-dependency's ESM half is loaded and vite stays in charge of it:
+`registerHooks` closes it from the other side: node's own resolve hook
+points a precooked specifier at that bundle's node entry, so both sides
+name the same file and node's module cache guarantees one instance. **On
+by default** — it is the only thing that can fix a `require()` node
+resolves itself, and a run that has nothing to redirect installs nothing:
 
 ```ts
-definePrecookedBundles([...], { preferEsm: true })
+definePrecookedBundles([...], { registerHooks: false }) // opt out
 ```
 
-Narrower than it reads — `exports` outranks `mainFields`, so it only
-moves packages predating it, which are exactly the ones with a CJS
-`main` vite would otherwise pick. `main` stays last, so a package with
-no ESM build resolves as before.
-
-Off by default: it changes resolution for every dependency in the
-project, and it exposes code relying on CJS default-interop
-(`import X from "pkg"` where the ESM half exports no default). That is a
-real bug, but one this surfaces.
+It touches only specifiers this handle declares, leaving every other
+dependency in the project alone. A specifier whose bundle has not been
+built yet cannot be redirected — the plugin names an entry only once it
+exists — and falls through to a `PrecookedTwoInstances` warning naming
+the file and the importer. `prebuild` closes that window.
 
 ### CJS-only dependency graphs
 

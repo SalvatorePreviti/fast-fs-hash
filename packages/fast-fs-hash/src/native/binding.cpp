@@ -2,6 +2,7 @@
 #include "stream-functions.h"
 #include "lz4-functions.h"
 #include "files-equal-binding.h"
+#include "write-file-atomic-binding.h"
 #include "find-project-root-binding.h"
 #include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
@@ -104,6 +105,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
   // File comparison
   exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
+  exports.Set("writeFileAtomic", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomic));
+  exports.Set("writeFileAtomicIfChanged", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicIfChanged));
 
   // Path normalization (relativize + sort + dedup over the encoded buffer)
   exports.Set("normalizeEncodePaths", Napi::Function::New(env, fast_fs_hash::bindNormalizeEncodePaths));

@@ -10,22 +10,19 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterAll, expect, test } from "vitest";
-import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
+import {
+  definePrecookedBundles,
+  forgetPublishedManifests,
+  precooked,
+  testCacheDir,
+  workerEnvFor,
+} from "./_precooked.ts";
 
-// Publishing the roots writes `process.env`, which outlives this file inside the worker thread that
-// ran it — every later test file would then start with roots claimed by this one's fixtures.
-const ENV_BEFORE = process.env.PRECOOKED_PACKAGE_ROOTS;
-afterAll(() => {
-  if (ENV_BEFORE === undefined) {
-    delete process.env.PRECOOKED_PACKAGE_ROOTS;
-  } else {
-    process.env.PRECOOKED_PACKAGE_ROOTS = ENV_BEFORE;
-  }
-});
+afterAll(forgetPublishedManifests);
 
 const CLAIMED = path.resolve(import.meta.dirname, "fixtures/claimed-pkg");
 const LOCAL = path.resolve(import.meta.dirname, "fixtures/stack-graph");
-const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/setup-source-hook.mjs");
+const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/precooked-runtime.mjs");
 
 /**
  * Reports every process warning it sees, then a terminator — a warning is emitted on a later tick, so
@@ -68,9 +65,11 @@ async function loadInWorker(slot: string, targets: string[]): Promise<Seen> {
     { cacheDir: path.join(testCacheDir(), slot), registerHooks: true }
   );
   await precooked({ handle }).configResolved?.();
+  const env = workerEnvFor(handle.cacheDir);
   return new Promise((resolve, reject) => {
     const w = new Worker(WORKER, {
       eval: true,
+      env,
       workerData: { hook: pathToFileURL(HOOK).href, targets: targets.map((t) => pathToFileURL(t).href) },
     });
     w.once("message", (m) => {

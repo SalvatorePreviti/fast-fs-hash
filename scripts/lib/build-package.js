@@ -64,7 +64,11 @@ export const BUILD_RECIPES = {
     // standalone .mjs rather than be bundled.
     // `fast-fs-hash.*` re-export the dependency verbatim (see ./fast-fs-hash.mjs); they must stay
     // pass-throughs, so they are copied rather than bundled.
-    copyFiles: ["setup-source-maps.mjs", "setup-source-hook.mjs", "fast-fs-hash.mjs", "fast-fs-hash.cjs"],
+    copyFiles: ["fast-fs-hash.mjs", "fast-fs-hash.cjs"],
+    // Built and minified rather than copied: a worker loads this once, and under vitest's per-file
+    // isolation that is once per TEST FILE — so its comments would be parse cost paid hundreds of
+    // times. Standalone, not bundled into the index: it must stay loadable by node directly.
+    minifyFiles: ["precooked-runtime.mjs"],
     extraDts: {
       // Fallbacks for optional peer deps, so the package type-checks without them.
       // An ambient `declare module` SHADOWS node resolution rather than merging with
@@ -168,6 +172,43 @@ async function buildBundle(pkg, recipe) {
   });
 
   logOk(`${pkg.name}: cjs bundle (${elapsed(s)})`);
+}
+
+/**
+ * Standalone ESM files, minified, each its own entry — see `minifyFiles`. Everything they import stays
+ * external (they only reach node builtins and, lazily, `fast-fs-hash` subpaths), so each output is the
+ * one file node loads.
+ *
+ * `keepNames` is deliberately NOT set: nothing here is reached by `Function.prototype.name`, unlike a
+ * precooked artifact, whose consumers branch on constructor names.
+ */
+async function buildStandaloneEsm(pkg, recipe) {
+  const files = recipe.minifyFiles ?? [];
+  if (files.length === 0) {
+    return;
+  }
+  const s = performance.now();
+  const { build } = await import("rolldown");
+  await build({
+    input: Object.fromEntries(files.map((file) => [file.replace(/\.mjs$/, ""), resolve(pkg.srcDir, file)])),
+    external: () => true,
+    platform: "node",
+    output: {
+      dir: pkg.distDir,
+      format: "esm",
+      entryFileNames: "[name].mjs",
+      // Shipped, unlike the CJS bundles': this one is MINIFIED, so a frame in it is unreadable
+      // without a map — and it is the file every worker's hooks and stack remap live in.
+      sourcemap: true,
+      minify: {
+        compress: { joinVars: true, unused: true },
+        mangle: { toplevel: true },
+        codegen: { removeWhitespace: true },
+      },
+    },
+    treeshake: true,
+  });
+  logOk(`${pkg.name}: standalone esm (${elapsed(s)})`);
 }
 
 /**
@@ -295,6 +336,7 @@ export async function buildPackage(name) {
   }
 
   await buildBundle(pkg, recipe);
+  await buildStandaloneEsm(pkg, recipe);
   generateEsmWrapper(pkg, recipe);
 
   for (const file of recipe.copyFiles ?? []) {

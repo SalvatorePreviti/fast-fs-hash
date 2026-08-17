@@ -15,7 +15,7 @@ import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const ROOT = path.join(testCacheDir(), "register-hooks");
 const ARTIFACT = path.join(ROOT, "big.precook.mjs");
-const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/setup-source-hook.mjs");
+const RUNTIME = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/precooked-runtime.mjs");
 
 /** Non-ASCII, like a real artifact: it forces V8's two-byte representation, the expensive case. */
 const MARKS = "✅🖍️⏳❌";
@@ -35,7 +35,9 @@ const { parentPort, workerData } = require('node:worker_threads');
 const v8 = require('node:v8');
 (async () => {
   if (workerData.hook) {
-    await import(workerData.hook);
+    // Called, not just imported: the runtime auto-installs only when the plugin published a manifest,
+    // and this test is the loader in isolation.
+    (await import(workerData.hook)).installPrecookedHooks();
   }
   const before = v8.getHeapStatistics().used_heap_size;
   const mod = await import(workerData.artifact);
@@ -59,7 +61,7 @@ function run(hook: string | undefined): Promise<{ heap: number; marks: string; e
 }
 
 test("the hook serves the artifact's text without a per-worker copy", async () => {
-  const hooked = await run(HOOK);
+  const hooked = await run(RUNTIME);
   const plain = await run(undefined);
 
   expect(hooked.error).toBeUndefined();
@@ -73,7 +75,7 @@ test("the hook serves the artifact's text without a per-worker copy", async () =
   expect(plain.heap - hooked.heap).toBeGreaterThan(SOURCE.length);
 });
 
-test("registerHooks defaults on under vitest, where the workers that make it pay off are", () => {
+test("registerHooks defaults on, in every runtime rather than a guessed one", () => {
   const cacheDir = path.join(ROOT, "default");
   const bundles = [{ name: "b", entries: { "#e": ARTIFACT }, watch: false }];
   expect(definePrecookedBundles(bundles, { cacheDir }).registerHooks).toBe(true);

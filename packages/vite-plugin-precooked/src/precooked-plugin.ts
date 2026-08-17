@@ -12,11 +12,11 @@ import type {
 } from "./define-bundles-types.ts";
 import type { SubpathMap } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
-import { refreshRedirectManifest, writeNodeEntry } from "./node-entry.ts";
+import { refreshWorkerManifest, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
-import { publishPackageRoots, writeSetupStubs } from "./precooked-setup.ts";
+import { publishWorkerManifest, workerManifestEnv, writeSetupStubs } from "./precooked-setup.ts";
 
 /**
  * A registered proxy id, resolved to source only when something loads it. The export shape is held
@@ -86,6 +86,15 @@ const ARTIFACT_RE = new RegExp(`\\.${PRECOOK_INFIX}\\.mjs$`);
  * which is what a `file://` URL was previously needed to dodge.
  */
 const fsServedUrl = (file: string): string => "/@fs/" + file.replace(/^[/\\]+/, "").replace(/\\/g, "/");
+
+/**
+ * Manifests contributed per vitest project, so two plugin instances in one compose rather than
+ * overwrite. Weak: a project's config object is dropped on reload, and nothing here should keep it.
+ */
+const manifestsByProject = new WeakMap<object, Set<string>>();
+
+/** Stand-in key for a config hook called without a user config, which only tests do. */
+const EMPTY_PROJECT = {};
 
 /** First char of {@link VIRTUAL_PREFIX}, so the common id skips the string compare entirely. */
 const VIRTUAL_PREFIX_CODE = VIRTUAL_PREFIX.charCodeAt(0);
@@ -556,19 +565,19 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
    * browser artifact is nothing node's loader could use.
    */
   const publishRedirects = async (ts: TargetState, name: string, built: BuiltBundle): Promise<void> => {
-    if (!handle.redirectNodeResolution || ts.target !== "node") {
+    if (!handle.registerHooks || ts.target !== "node") {
       return;
     }
-    const bundle = handle.bundles.find((b) => b.name === name);
+    const bundle = bundlesByName.get(name);
     if (!bundle) {
       return;
     }
-    for (const specifier of Object.keys(bundle.entries)) {
-      if (built.subpaths.has(specifier)) {
-        await writeNodeEntry(handle.cacheDir, built, specifier);
-      }
-    }
-    await refreshRedirectManifest(handle.cacheDir);
+    await Promise.all(
+      Object.keys(bundle.entries)
+        .filter((specifier) => built.subpaths.has(specifier))
+        .map((specifier) => writeNodeEntry(handle.cacheDir, built, specifier))
+    );
+    await refreshWorkerManifest(handle.cacheDir);
   };
 
   /**
@@ -688,7 +697,16 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       // (which is what used to force a `server.fs.allow` widening on linked installs).
       const config: Record<string, unknown> = {};
       if (!baseClientMode) {
-        config.test = { server: { deps: { external: [ARTIFACT_RE] } } };
+        // `test.env`, so each project's workers get the manifests of the handles THIS project
+        // configured — a process running several vitest instances at once must not cross them. Keyed
+        // on the user config object, which is the one thing every plugin of a project shares.
+        const key = (userConfig ?? EMPTY_PROJECT) as object;
+        let siblings = manifestsByProject.get(key);
+        if (siblings === undefined) {
+          siblings = new Set();
+          manifestsByProject.set(key, siblings);
+        }
+        config.test = { server: { deps: { external: [ARTIFACT_RE] } }, env: workerManifestEnv(handle, siblings) };
       }
       // Keep vite's own dep optimizer (esbuild) from independently discovering and
       // pre-bundling the precooked specifiers — we resolve them to the merged
@@ -696,18 +714,15 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       if (handle._declaredKeys.length > 0) {
         config.optimizeDeps = { exclude: [...new Set(handle._declaredKeys)] };
       }
-      if (handle.preferEsm) {
-        // `main` stays, last: a package with neither `exports` nor `module` still has to resolve.
-        config.resolve = { mainFields: ["module", "jsnext:main", "jsnext", "main"] };
-      }
       return config;
     },
 
     async configResolved() {
       // Before anything can import one: vitest loads setup files per test file, long after this.
       await writeSetupStubs(handle);
-      // Before workers exist, so they inherit it.
-      publishPackageRoots(handle);
+      // Before workers exist, so they inherit where it lives. Under vitest the `config` hook has
+      // already told each project through `test.env`, which is narrower than the whole process.
+      await publishWorkerManifest(handle, !vitestConfigured);
       // Only prebuild opt-ins; the rest build lazily on first matching resolveId.
       if (prebuildNames.length === 0) {
         return;

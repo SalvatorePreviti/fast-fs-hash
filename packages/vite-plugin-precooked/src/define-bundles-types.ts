@@ -408,56 +408,27 @@ export interface DefinePrecookedBundlesOptions {
    * a 2.9 MB artifact, against 0.02 MB — so it is worth roughly a worker's whole heap budget at
    * fourteen of them, and nothing at one.
    *
-   * Defaults to on under vitest and off everywhere else: `vite dev` and `vite build` are a single
-   * process, where the hook would load the native addon to save nothing.
+   * Default `true`. The sharing is worth nothing in a single-process `vite dev`, but it costs nothing
+   * there either — that process has already opened the addon for its own cache — and the resolution
+   * fix below is worth having wherever node resolves a precooked specifier.
    *
    * Only reaches workers through {@link precookedSetup}, whose stub registers the hook before anything
    * imports an artifact. A `.precook.mjs` is read once per worker at import, so there is no later point
    * to install from — the artifact's own prologue, where the stack remap lives, already has its text.
    *
-   * Also warns, once per package, when node resolves a module *inside* a precooked package — a second
-   * instance of it, which nothing else reports because both copies work and only their module-level
-   * state diverges. It is a warning rather than a fix: a `require` inside an externalised CJS module
-   * never enters vite's resolution, so the plugin cannot redirect it, and which build to load instead
-   * is the consumer's call.
+   * Also points node's OWN resolution of a precooked specifier at that bundle's artifact, so a
+   * `require` from a module vite externalised gets the instance vite serves everything else rather
+   * than its own copy — one instance, guaranteed by node's module cache instead of by matching two
+   * resolvers. Only specifiers this handle declares are affected, unlike a project-wide
+   * `resolve.mainFields`, which also moves packages nothing here touches.
    *
-   * Requires node 22.15+ for `registerHooks`; below that it silently does nothing rather than asking
-   * the consumer to pass an experimental flag.
+   * A specifier is redirectable once its bundle has been built, since the manifest names an entry only
+   * when the file exists. The residual case — something outside vite's graph requiring a package before
+   * its first build finishes — falls through to a `PrecookedTwoInstances` warning naming the specifier
+   * and the importer; `prebuild` closes it. Nothing else reports that split, because both copies work
+   * and only their module-level state diverges.
    */
   registerHooks?: boolean | undefined;
-  /**
-   * Prefer a dependency's `module` (ESM) build over its `main` (CJS) one, project-wide, by
-   * contributing `resolve.mainFields` to the consumer's config.
-   *
-   * The point is instance identity, not modernity. A CJS dependency reaches its own deps with
-   * `require`, and a `require` inside a module vite externalised never enters vite's resolution at
-   * all — so it gets its own copy of a package this plugin precooked, and any module-level state in
-   * that package silently exists twice. Loading its ESM half instead keeps vite in charge.
-   * {@link registerHooks} warns when this has already happened; this is what prevents it.
-   *
-   * Narrower than it reads: `exports` outranks `mainFields`, so this only moves packages that
-   * predate it — and it is exactly those that have a CJS `main` vite would otherwise pick. `main`
-   * stays last, so a package with no ESM build resolves as before.
-   *
-   * Off by default. It changes resolution for every dependency in the project, not just precooked
-   * ones, and it exposes any code that relied on CJS default-interop (`import X from "pkg"` against
-   * a package whose ESM half has no default export) — a real bug, but one that surfaces here.
-   */
-  preferEsm?: boolean | undefined;
-  /**
-   * Point node's own resolution of a precooked specifier at that bundle's artifact, so a `require`
-   * from a module vite externalised gets the instance vite serves everything else rather than its own
-   * copy. One instance, guaranteed by node's module cache instead of by matching two resolvers.
-   *
-   * Strictly narrower than {@link preferEsm}: it changes resolution for precooked specifiers only,
-   * leaving every other dependency in the project alone. Prefer it where it applies.
-   *
-   * Defaults to {@link registerHooks}, whose hook it rides. A specifier is redirectable once its
-   * bundle has been built — the plugin names it in a manifest beside the artifacts at that point — so
-   * the residual case is something outside vite's graph requiring a package before its first build
-   * finishes. That falls through to the `PrecookedTwoInstances` warning; `prebuild` closes it.
-   */
-  redirectNodeResolution?: boolean | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -591,10 +562,6 @@ export interface PrecookedBundlesHandle {
   readonly sourceMapsMode: ResolvedSourceMaps["mode"];
   /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
   readonly registerHooks: boolean;
-  /** Resolved {@link DefinePrecookedBundlesOptions.preferEsm}; read by the plugin's `config` hook. */
-  readonly preferEsm: boolean;
-  /** Resolved {@link DefinePrecookedBundlesOptions.redirectNodeResolution}. */
-  readonly redirectNodeResolution: boolean;
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;

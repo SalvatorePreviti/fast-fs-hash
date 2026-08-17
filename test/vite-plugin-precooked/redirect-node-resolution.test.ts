@@ -1,5 +1,5 @@
 /**
- * `redirectNodeResolution` points node's own resolution of a precooked specifier at that bundle's
+ * Under `registerHooks`, node's OWN resolution of a precooked specifier lands on that bundle's
  * artifact, so a `require` from a module vite externalised gets the instance vite serves everything
  * else — one instance, guaranteed by node's module cache rather than by keeping two resolvers in
  * agreement.
@@ -7,18 +7,29 @@
  * Asserted on WHICH FILE node picked, because that is the whole mechanism: once both sides name the
  * same file, node's cache does the rest. (That the sharing then holds end to end is
  * `two-instances-warning.test.ts`' negative, and the `act` warnings it was built for.)
+ *
+ * The negative is the documented residual case: the manifest names an entry only once the bundle has
+ * been built, so a require that arrives first falls through to node — and says so.
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { expect, test } from "vitest";
-import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
+import { afterAll, expect, test } from "vitest";
+import {
+  definePrecookedBundles,
+  forgetPublishedManifests,
+  precooked,
+  testCacheDir,
+  workerEnvFor,
+} from "./_precooked.ts";
 
 // An installed-shaped package, so node resolves it unaided — which is what the negative case needs:
 // without the redirect it must find its OWN copy rather than fail outright.
 const GRAPH = path.resolve(import.meta.dirname, "fixtures/cjs-graph");
 const PKG = path.join(GRAPH, "node_modules/dual-conditions/req.js");
-const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/setup-source-hook.mjs");
+const HOOK = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/precooked-runtime.mjs");
+
+afterAll(forgetPublishedManifests);
 
 const WORKER = `
 const { parentPort, workerData } = require('node:worker_threads');
@@ -48,21 +59,24 @@ interface Result {
   error?: string;
 }
 
-async function run(redirectNodeResolution: boolean): Promise<Result & { cacheDir: string }> {
-  const cacheDir = path.join(testCacheDir(), String(redirectNodeResolution));
+async function run(built: boolean): Promise<Result & { cacheDir: string }> {
+  const cacheDir = path.join(testCacheDir(), String(built));
   const handle = definePrecookedBundles([{ name: "dual", entries: { "dual-conditions": PKG }, watch: false }], {
     cacheDir,
     registerHooks: true,
-    redirectNodeResolution,
   });
   const plugin = precooked({ handle });
   // What a real run does: `configResolved` publishes where the manifest lives, and resolving the
   // specifier — which is what a test file importing it triggers — is what puts an entry in it.
   await plugin.configResolved?.();
-  await plugin.resolveId?.handler.call({}, "dual-conditions", undefined);
+  if (built) {
+    await plugin.resolveId?.handler.call({}, "dual-conditions", undefined);
+  }
+  const env = workerEnvFor(cacheDir);
   const result = await new Promise<Result>((resolve, reject) => {
     const w = new Worker(WORKER, {
       eval: true,
+      env,
       workerData: { hook: pathToFileURL(HOOK).href, from: path.join(GRAPH, "index.js") },
     });
     w.once("message", (m) => {
@@ -84,7 +98,7 @@ test("a bare require of a precooked specifier lands on the artifact", async () =
   expect(warnings).not.toContain("PrecookedTwoInstances");
 });
 
-test("without it the same require finds its own copy, and says so", async () => {
+test("before the bundle exists the same require finds its own copy, and says so", async () => {
   const { resolved, half, warnings, error } = await run(false);
   expect(error).toBeUndefined();
   expect(resolved).toBe(PKG);

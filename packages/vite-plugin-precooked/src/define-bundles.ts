@@ -21,7 +21,7 @@ import type {
 import { computeBundleFingerprint, computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
-import { nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
+import { clearWorkerManifestRoots, nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
 import type { DependencyExternals } from "./plugins.ts";
@@ -915,15 +915,11 @@ export function definePrecookedBundles(
     projectRoot,
     cacheDir,
     sourceMapsMode,
-    // Vitest is the case this exists for — N workers loading the same artifact. `vite dev`/`vite build`
-    // has one process, where the hook would cost a native load to save nothing.
-    registerHooks: options.registerHooks ?? process.env.VITEST === "true",
-    // No default from the environment, unlike `registerHooks`: this one reaches every dependency in
-    // the project, so it is the consumer's to turn on.
-    preferEsm: options.preferEsm ?? false,
-    // Rides `registerHooks`' hook, and only touches specifiers this handle declares — so unlike
-    // `preferEsm` there is nothing project-wide to opt into.
-    redirectNodeResolution: options.redirectNodeResolution ?? options.registerHooks ?? process.env.VITEST === "true",
+    // On by default, in every runtime rather than only where it pays: guessing from `process.env.VITEST`
+    // meant the answer depended on which module got evaluated first, and the cost it was avoiding is not
+    // real — a single-process `vite dev` has already opened the addon for its own cache, so the hooks
+    // are a map lookup there and the sharing is simply worth nothing rather than costing something.
+    registerHooks: options.registerHooks ?? true,
     _names: names,
     _declaredKeys: declaredKeys,
     _setupStubs: new Map(),
@@ -985,6 +981,8 @@ export function definePrecookedBundles(
       }
       disposed = true;
       listenersByKey.clear();
+      // Nothing else drops them: they are held per cache dir, which outlives any one handle.
+      clearWorkerManifestRoots(cacheDir, handle.id);
       // Watcher.close() is synchronous, so teardown needs no await.
       for (const st of states.values()) {
         if (st.lingerTimer) {

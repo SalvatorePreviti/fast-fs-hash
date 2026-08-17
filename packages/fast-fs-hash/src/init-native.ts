@@ -8,7 +8,14 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
-import type { DirStats, NearestFile, NearestProjectFiles, ProjectRoot, PruneResult } from "./public-types";
+import type {
+  DirStats,
+  NearestFile,
+  NearestProjectFiles,
+  ProjectRoot,
+  PruneResult,
+  WriteFileAtomicResult,
+} from "./public-types";
 import { DIST_DIR } from "./utils";
 
 /** Native watcher config passed to `watchStart`. All paths absolute, forward-slash. */
@@ -135,6 +142,8 @@ export interface BindingExportNative {
   cacheStatHash(stateBuf: Uint8Array, cachePath: Uint8Array): boolean;
   cacheFileStatGet(stateBuf: Uint8Array, cachePath: Uint8Array): void;
   filesEqual(pathA: string, pathB: string): Promise<boolean>;
+  writeFileAtomic(path: string, data: string | ArrayBufferView | ArrayBuffer): Promise<WriteFileAtomicResult>;
+  writeFileAtomicIfChanged(path: string, data: string | ArrayBufferView | ArrayBuffer): Promise<WriteFileAtomicResult>;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
   normalizeEncodePaths(rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
   findProjectRoot(startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;

@@ -486,6 +486,12 @@ namespace fast_fs_hash {
     /** Close a raw fd. */
     static inline void close_fd(int f) noexcept { ::close(f); }
 
+    /** Atomic replace. Only atomic within a filesystem — a temp file beside its target always is. */
+    static inline bool rename_file(const char * from, const char * to) noexcept { return ::rename(from, to) == 0; }
+
+    /** Best-effort delete; a file that is already gone is the wanted state. */
+    static inline void unlink_file(const char * path) noexcept { ::unlink(path); }
+
     /** fstatat: stat relative to a directory fd. Falls back to stat() when dir_fd < 0. */
     static FSH_FORCE_INLINE bool stat_into_at(int dir_fd, const char * path, CacheEntry & entry) noexcept {
       struct stat st;
