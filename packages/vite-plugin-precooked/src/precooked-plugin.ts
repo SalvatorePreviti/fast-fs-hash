@@ -12,6 +12,7 @@ import type {
 } from "./define-bundles-types.ts";
 import type { SubpathMap } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
+import { refreshRedirectManifest, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
@@ -547,6 +548,30 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
+   * Name this bundle's declared specifiers in the manifest the worker hook redirects with, so a
+   * `require` from a module vite externalised reaches the artifact rather than its own copy.
+   *
+   * Declared entries only, not every subpath: a package name is what something outside vite's graph
+   * writes, while a subpath under cherry-pick is an internal of the bundle. Node target only — a
+   * browser artifact is nothing node's loader could use.
+   */
+  const publishRedirects = async (ts: TargetState, name: string, built: BuiltBundle): Promise<void> => {
+    if (!handle.redirectNodeResolution || ts.target !== "node") {
+      return;
+    }
+    const bundle = handle.bundles.find((b) => b.name === name);
+    if (!bundle) {
+      return;
+    }
+    for (const specifier of Object.keys(bundle.entries)) {
+      if (built.subpaths.has(specifier)) {
+        await writeNodeEntry(handle.cacheDir, built, specifier);
+      }
+    }
+    await refreshRedirectManifest(handle.cacheDir);
+  };
+
+  /**
    * Build (or await an in-flight build of) `name` for `ts`'s target, then
    * populate proxies. Stampede-safe: concurrent callers share one promise.
    * Cleared on settle so a post-invalidate call rebuilds and re-prunes.
@@ -556,8 +581,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     if (existing) {
       return existing;
     }
-    const task = handle.resolve(name, ts.target).then((built) => {
+    const task = handle.resolve(name, ts.target).then(async (built) => {
       populateProxyMaps(ts, name, built);
+      await publishRedirects(ts, name, built);
     });
     ts.populateInFlight.set(name, task);
     const clear = (): void => {

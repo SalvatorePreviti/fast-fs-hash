@@ -921,6 +921,9 @@ export function definePrecookedBundles(
     // No default from the environment, unlike `registerHooks`: this one reaches every dependency in
     // the project, so it is the consumer's to turn on.
     preferEsm: options.preferEsm ?? false,
+    // Rides `registerHooks`' hook, and only touches specifiers this handle declares — so unlike
+    // `preferEsm` there is nothing project-wide to opt into.
+    redirectNodeResolution: options.redirectNodeResolution ?? options.registerHooks ?? process.env.VITEST === "true",
     _names: names,
     _declaredKeys: declaredKeys,
     _setupStubs: new Map(),

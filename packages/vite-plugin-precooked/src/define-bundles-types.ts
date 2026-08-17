@@ -444,6 +444,20 @@ export interface DefinePrecookedBundlesOptions {
    * a package whose ESM half has no default export) — a real bug, but one that surfaces here.
    */
   preferEsm?: boolean | undefined;
+  /**
+   * Point node's own resolution of a precooked specifier at that bundle's artifact, so a `require`
+   * from a module vite externalised gets the instance vite serves everything else rather than its own
+   * copy. One instance, guaranteed by node's module cache instead of by matching two resolvers.
+   *
+   * Strictly narrower than {@link preferEsm}: it changes resolution for precooked specifiers only,
+   * leaving every other dependency in the project alone. Prefer it where it applies.
+   *
+   * Defaults to {@link registerHooks}, whose hook it rides. A specifier is redirectable once its
+   * bundle has been built — the plugin names it in a manifest beside the artifacts at that point — so
+   * the residual case is something outside vite's graph requiring a package before its first build
+   * finishes. That falls through to the `PrecookedTwoInstances` warning; `prebuild` closes it.
+   */
+  redirectNodeResolution?: boolean | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -579,6 +593,8 @@ export interface PrecookedBundlesHandle {
   readonly registerHooks: boolean;
   /** Resolved {@link DefinePrecookedBundlesOptions.preferEsm}; read by the plugin's `config` hook. */
   readonly preferEsm: boolean;
+  /** Resolved {@link DefinePrecookedBundlesOptions.redirectNodeResolution}. */
+  readonly redirectNodeResolution: boolean;
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;

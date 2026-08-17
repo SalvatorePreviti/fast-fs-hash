@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digestString, hashToHex } from "fast-fs-hash";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
+import { REDIRECT_MANIFEST } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 
 /** Only the handle fields a stub needs, so a caller can pass a minimal object. */
@@ -11,8 +12,8 @@ export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs"> 
   Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
 
 /** Only the handle fields {@link publishPackageRoots} reads. */
-export type RootsHost = Pick<PrecookedBundlesHandle, "bundles" | "projectRoot"> &
-  Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
+export type RootsHost = Pick<PrecookedBundlesHandle, "bundles" | "projectRoot" | "cacheDir"> &
+  Partial<Pick<PrecookedBundlesHandle, "registerHooks" | "redirectNodeResolution">>;
 
 /**
  * @internal Publish the package roots the bundles claim, so the source hook can warn when node
@@ -31,6 +32,8 @@ export function publishPackageRoots(handle: RootsHost): void {
   if (!handle.registerHooks) {
     return;
   }
+  // The manifest itself is written as bundles build; only its location has to be known up front.
+  process.env.PRECOOKED_REDIRECTS = handle.redirectNodeResolution ? path.join(handle.cacheDir, REDIRECT_MANIFEST) : "";
   const read = createPackageJsonReader();
   const roots = new Map<string, string>();
   for (const bundle of handle.bundles) {

@@ -8,6 +8,14 @@ import { generateProxyCode } from "./merge-plugin.ts";
 /** Shared by the writer and the sweep, so one cannot drift from the other. */
 const PREFIX = "node-entry.";
 
+/**
+ * Per-call, not per-process: two plugin instances on one handle — two targets, or two vitest projects —
+ * write the same entry concurrently, and a temp name keyed only on the pid means one rename lands and
+ * the other fails ENOENT.
+ */
+let tmpSeq = 0;
+const tmpSuffix = (): string => `${process.pid.toString(36)}.${(tmpSeq++).toString(36)}.tmp`;
+
 /** A week: long enough that a stale entry is unambiguously from a build nothing is still running. */
 const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Never touch anything recent, whatever else says so — a concurrent run may have just written it. */
@@ -84,7 +92,7 @@ export async function writeNodeEntry(cacheDir: string, built: BuiltBundle, speci
   await mkdir(cacheDir, { recursive: true });
   // Via rename: this runs outside the handle's build lock, and a concurrent run sharing the cacheDir
   // must never import a half-written file. Same directory, so the rename is atomic.
-  const tmp = `${file}.${process.pid.toString(36)}.tmp`;
+  const tmp = `${file}.${tmpSuffix()}`;
   await writeFile(tmp, code);
   await rename(tmp, file);
   void sweepOldEntries(cacheDir, keep);
@@ -112,6 +120,38 @@ export async function precookedNodeEntry(
     throw new Error(`precookedNodeEntry: no bundle declares ${JSON.stringify(specifier)}`);
   }
   return writeNodeEntry(handle.cacheDir, await handle.resolve(bundle.name, target), specifier);
+}
+
+/** The worker hook finds it by this name inside the cache dir — see `PRECOOKED_REDIRECTS`. */
+export const REDIRECT_MANIFEST = "node-redirects.json";
+
+/**
+ * Refresh the specifier -> node-entry map the worker hook redirects with, so a `require` from a module
+ * vite externalised lands on the file vite serves everything else.
+ *
+ * A file rather than the environment: a worker's environment is a snapshot from spawn, so it could
+ * never learn about a bundle built lazily, mid-run. Filenames only, since the reader knows the
+ * directory — which keeps the cache dir relocatable, like the proxies themselves.
+ */
+export async function refreshRedirectManifest(cacheDir: string): Promise<void> {
+  const byKey = liveEntries.get(cacheDir);
+  if (!byKey) {
+    return;
+  }
+  const map: Record<string, string> = {};
+  for (const [key, file] of byKey) {
+    map[key.slice(key.indexOf("\0") + 1)] = path.basename(file);
+  }
+  const code = JSON.stringify(map);
+  const file = path.join(cacheDir, REDIRECT_MANIFEST);
+  // Unchanged means the hook's mtime gate stays shut, which is the point of comparing first.
+  if ((await readFile(file, "utf8").catch(() => undefined)) === code) {
+    return;
+  }
+  await mkdir(cacheDir, { recursive: true });
+  const tmp = `${file}.${tmpSuffix()}`;
+  await writeFile(tmp, code);
+  await rename(tmp, file);
 }
 
 /**
