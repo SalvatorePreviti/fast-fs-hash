@@ -206,6 +206,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     buildExternalsPlugin({
       name,
       entries,
+      aliases,
       target,
       dependencies: opts.dependencies,
       siblingSpecifiers: opts.siblingSpecifiers,

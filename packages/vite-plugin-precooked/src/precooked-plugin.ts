@@ -78,12 +78,6 @@ interface TargetState {
 const ARTIFACT_RE = new RegExp(`\\.${PRECOOK_INFIX}\\.mjs$`);
 
 /**
- * {@link DefinePrecookedBundlesOptions.preferEsm}. `main` stays, last: a package with neither
- * `exports` nor `module` still has to resolve, and dropping it breaks every CJS-only dependency.
- */
-const ESM_MAIN_FIELDS = ["module", "jsnext:main", "jsnext", "main"];
-
-/**
  * Vite's dev-server path for an on-disk file. Used for every mode but `client-build`:
  * `environment: "jsdom"` puts vitest's transform in WEB mode even with browser mode off,
  * and vite's client `import-analysis` cannot resolve a `file://` specifier. `/@fs/` is
@@ -677,7 +671,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         config.optimizeDeps = { exclude: [...new Set(handle._declaredKeys)] };
       }
       if (handle.preferEsm) {
-        config.resolve = { mainFields: ESM_MAIN_FIELDS };
+        // `main` stays, last: a package with neither `exports` nor `module` still has to resolve.
+        config.resolve = { mainFields: ["module", "jsnext:main", "jsnext", "main"] };
       }
       return config;
     },

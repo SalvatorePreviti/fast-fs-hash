@@ -108,8 +108,8 @@ export function buildCssPlugin(mode: "empty" | "inline", readFile: (file: string
 }
 
 /**
- * Aliases applied inside the bundle, with vite's matching rule. Runs before everything else, exactly
- * as vite's own alias plugin runs before resolution — so an alias can retarget a declared entry too.
+ * Aliases for RELATIVE and ABSOLUTE ids inside the bundle, with vite's matching rule. Bare specifiers
+ * are aliased by the externals plugin instead, so that an aliased dependency can still be externalized.
  *
  * The result is handed back to the resolver rather than returned as final: a prefix alias yields a
  * path fragment that still needs extension and `exports` resolution.
@@ -118,6 +118,14 @@ export function buildAliasPlugin(aliases: readonly PrecookedAlias[]) {
   return {
     name: "vite-plugin-precooked:alias",
     async resolveId(this: ResolveIdCtx, source: string, importer: string | undefined) {
+      // Bare specifiers belong to the externals plugin, aliases and all: rewriting one to a path here
+      // would stop it looking like a package, and that plugin only considers bare ids — so an aliased
+      // dependency could never be externalized, only inlined. In the handler rather than a rust
+      // `filter`, which can exclude a pattern but not require one.
+      const first = source.charCodeAt(0);
+      if (first !== 46 /* . */ && first !== 47 /* / */ && first !== 0 /* \0 */) {
+        return null;
+      }
       for (let i = 0, len = aliases.length; i < len; ++i) {
         const { find, replacement } = aliases[i] as PrecookedAlias;
         const aliased = applyAlias(source, find, replacement);
@@ -146,6 +154,18 @@ function applyAlias(source: string, find: string | RegExp, replacement: string):
 
 const SLASH_CODE = 47;
 
+/** First matching alias for a bare specifier, or `undefined` when none matches. */
+function aliasedTarget(aliases: readonly PrecookedAlias[], source: string): string | undefined {
+  for (let i = 0, len = aliases.length; i < len; ++i) {
+    const { find, replacement } = aliases[i] as PrecookedAlias;
+    const aliased = applyAlias(source, find, replacement);
+    if (aliased !== undefined) {
+      return aliased;
+    }
+  }
+  return undefined;
+}
+
 /**
  * A `cjsResolution` option as one predicate, or `undefined` when it selects nothing — which is what
  * lets the caller skip installing the plugin at all.
@@ -169,13 +189,11 @@ export function cjsResolutionPredicate(opt: CjsResolutionOption | undefined): Cj
 /** The package a bare specifier belongs to: two segments when scoped, one otherwise. */
 function packageNameOf(id: string): string {
   let i = id.indexOf("/");
-  if (i !== -1 && id.charCodeAt(0) === AT_CODE) {
+  if (i !== -1 && id.charCodeAt(0) === 64 /* @ */) {
     i = id.indexOf("/", i + 1);
   }
   return i === -1 ? id : id.slice(0, i);
 }
-
-const AT_CODE = 64;
 
 export interface BuildConditionsPluginOptions {
   target: PrecookedTarget;
@@ -295,6 +313,8 @@ export interface DependencyExternals {
 export interface BuildExternalsPluginOptions {
   /** This bundle's name. */
   name: string;
+  /** Composed handle + bundle aliases. Applied to bare specifiers here, not in the alias plugin. */
+  aliases: readonly PrecookedAlias[];
   /**
    * Selects what counts as a built-in. Under `"node"` a bare `fs` is one; under `"browser"` it is the
    * npm shim a browser build is meant to bundle, so only the unambiguous `node:` prefix qualifies.
@@ -353,7 +373,7 @@ export interface BuildExternalsPluginOptions {
  * To keep your own copy anyway, declare the specifier in this bundle's `entries` and rule 1 takes it.
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers, siblingEntry } = opts;
+  const { perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers, siblingEntry, aliases } = opts;
   /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
   const crossBundleExternal = (file: string): { id: string; external: true } => {
     // Relative, unlike every other external here: the proxy is a SIBLING of this artifact, so the two
@@ -389,6 +409,45 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         const kind = extra?.kind;
+        /**
+         * Inline `target`, or leave it a runtime import of it. `target` is the aliased path when an
+         * alias matched and the original bare specifier otherwise, so the two share one decision.
+         */
+        const decide = async (target: string): Promise<{ id: string; external: true } | string | null> => {
+          for (const cb of [cb1, cb2]) {
+            const decision = cb && (await cb(source, importer));
+            if (decision === "external") {
+              return externalTarget(target);
+            }
+            if (decision === "bundle") {
+              return bundleTarget(target);
+            }
+          }
+          return staticIsExternal ? externalTarget(target) : bundleTarget(target);
+        };
+        const externalTarget = async (target: string): Promise<{ id: string; external: true }> => {
+          if (importer === undefined) {
+            return { id: await externalIdFor(this, target, importer, externalIds, kind), external: true };
+          }
+          const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
+          let hit = externalized.get(key);
+          if (hit === undefined) {
+            hit = externalIdFor(this, target, importer, externalIds, kind);
+            externalized.set(key, hit);
+          }
+          return { id: await hit, external: true };
+        };
+        /** `null` hands an unaliased specifier back to normal resolution, which is what inlines it. */
+        const bundleTarget = async (target: string): Promise<string | null> =>
+          target === source ? null : ((await this.resolve(target, importer, { skipSelf: true }))?.id ?? target);
+        // Ahead of every ownership rule below, because an alias says this specifier is not that package
+        // any more — the same precedence vite's alias plugin has. Handled here rather than there because
+        // rewriting a bare id to a path would hide it from this plugin's rust filter, and an aliased
+        // dependency could then only ever be inlined. What remains for the chain is inline-vs-external.
+        const target = aliasedTarget(aliases, source);
+        if (target !== undefined) {
+          return decide(target);
+        }
         const entry = entries.get(source);
         if (entry !== undefined) {
           // Unless the entry IS the importer: a wrapper entry re-exporting the package it declares
@@ -408,37 +467,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           // sibling's own `entries` already said.
           return crossBundleExternal(await siblingEntry(source, owner));
         }
-        const memoized = async (): Promise<{ id: string; external: true }> => {
-          if (importer === undefined) {
-            return { id: await externalIdFor(this, source, importer, externalIds, kind), external: true };
-          }
-          const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + source;
-          let hit = externalized.get(key);
-          if (hit === undefined) {
-            hit = externalIdFor(this, source, importer, externalIds, kind);
-            externalized.set(key, hit);
-          }
-          return { id: await hit, external: true };
-        };
-        if (cb1) {
-          const decision = await cb1(source, importer);
-          if (decision === "external") {
-            return memoized();
-          }
-          if (decision === "bundle") {
-            return null;
-          }
-        }
-        if (cb2) {
-          const decision = await cb2(source, importer);
-          if (decision === "external") {
-            return memoized();
-          }
-          if (decision === "bundle") {
-            return null;
-          }
-        }
-        return staticIsExternal ? memoized() : null;
+        return decide(source);
       },
     },
   };

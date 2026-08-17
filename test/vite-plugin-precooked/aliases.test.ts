@@ -3,6 +3,7 @@
  * the artifact is built from source the project would never run — silently, with no error, because
  * vite's alias plugin only ever sees the consumer's graph.
  */
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { precookedNodeEntry } from "vite-plugin-precooked";
@@ -56,6 +57,30 @@ describe("vite-plugin-precooked: aliases", () => {
     expect(await consumedBuild("miss", [{ find: "not-a-real-package", replacement: path.join(dir, "cjs.js") }])).toBe(
       "esm"
     );
+  });
+
+  test("an aliased dependency can still be externalized", async () => {
+    // The alias decides WHICH file; `transitivePackages` still decides inline-vs-external. Before, an
+    // alias rewrote the specifier to a path before externalization could see it, so an aliased
+    // dependency could only ever be inlined — and a package pinned this way (a suite pinning `react`
+    // past a copy its own dependency keeps) ended up as a second instance beside the one vite serves.
+    const handle = definePrecookedBundles(
+      [
+        {
+          name: "alias-external",
+          entries: { "@precooked-fixtures/dual-consumer": path.join(dir, "consumer.mjs") },
+          aliases: [{ find: "@precooked-fixtures/dual-pkg", replacement: path.join(dir, "cjs.js") }],
+          transitivePackages: "external",
+          watch: false,
+        },
+      ],
+      { cacheDir: path.join(testCacheDir(), "alias-external") }
+    );
+    const file = await precookedNodeEntry(handle, "@precooked-fixtures/dual-consumer");
+    // Externalized to the aliased file, so the value is the aliased one and the artifact imports it
+    // rather than containing it.
+    expect(((await import(pathToFileURL(file).href)) as { consumedBuild?: string }).consumedBuild).toBe("cjs");
+    expect(readFileSync((await handle.resolve("alias-external")).file, "utf8")).toContain("cjs.js");
   });
 
   test("a different alias is a different cache entry", async () => {

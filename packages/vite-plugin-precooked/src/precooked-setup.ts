@@ -14,9 +14,6 @@ export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs"> 
 export type RootsHost = Pick<PrecookedBundlesHandle, "bundles" | "projectRoot"> &
   Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
 
-/** Environment key the source hook reads its package roots from. @internal */
-export const PACKAGE_ROOTS_ENV = "PRECOOKED_PACKAGE_ROOTS";
-
 /**
  * @internal Publish the package roots the bundles claim, so the source hook can warn when node
  * resolves a module *inside* one — a second instance of a precooked package, which nothing else
@@ -47,7 +44,7 @@ export function publishPackageRoots(handle: RootsHost): void {
       roots.set(href.endsWith("/") ? href : `${href}/`, name);
     }
   }
-  process.env[PACKAGE_ROOTS_ENV] = roots.size === 0 ? "" : JSON.stringify([...roots]);
+  process.env.PRECOOKED_PACKAGE_ROOTS = roots.size === 0 ? "" : JSON.stringify([...roots]);
 }
 
 /**
