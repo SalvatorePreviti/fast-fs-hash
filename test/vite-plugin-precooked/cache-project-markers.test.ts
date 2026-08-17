@@ -123,4 +123,40 @@ describe("vite-plugin-precooked: project markers participate in cache invalidati
     await makeHandle(counter).resolve("proj");
     expect(counter.n).toBe(0);
   });
+
+  test("a monorepo package as projectRoot still caches, though its markers sit above it", async () => {
+    // The markers come from the repo-root walk, so a `projectRoot` one package deep puts them
+    // OUTSIDE it. They are tracked inputs like any other, and an input the cache cannot track
+    // stops the manifest being written at all — which rebuilt this bundle on every run, forever.
+    const pkgRoot = path.join(projectDir, "pkg");
+    const warnings: string[] = [];
+    const counter = { n: 0 };
+    const build = async (): Promise<void> => {
+      await using handle = definePrecookedBundles(
+        [
+          {
+            name: "deep",
+            entries: { "@precooked-fixtures/proj-pkg": entry },
+            rolldown: (defaults) => ({
+              ...defaults,
+              plugins: [
+                ...(Array.isArray(defaults.plugins) ? defaults.plugins : []),
+                { name: "counter", buildStart: () => void (counter.n += 1) },
+              ],
+            }),
+          },
+        ],
+        { cacheDir, projectRoot: pkgRoot, logger: { warn: (m: string) => void warnings.push(m) } }
+      );
+      await handle.resolve("deep");
+    };
+
+    await build();
+    expect(counter.n).toBe(1);
+
+    counter.n = 0;
+    await build();
+    expect(counter.n).toBe(0);
+    expect(warnings).toEqual([]);
+  });
 });

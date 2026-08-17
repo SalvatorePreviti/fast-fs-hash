@@ -620,9 +620,14 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
   // lives outside (e.g. `/tmp` cacheDirs). Entries are realpath'd because the set
   // this root has to contain — `built.inputFiles` — is realpath'd by rolldown; a
   // seed straddling both spaces shares no common prefix and collapses the root.
+  //
+  // The markers are seeded too, because they are tracked like any other input: in a monorepo whose
+  // `projectRoot` is one package, the root `package.json` / lockfile / `tsconfig.json` sit ABOVE it,
+  // and a root that excluded them made every input untrackable — a bundle that rebuilt on every run
+  // for the life of the project, with only a warning to say so.
   const projectRoot = projectMarkers.projectRoot;
   const entryPaths = Object.values(entries);
-  const rootSeed = [cachePath, ...extraInputs];
+  const rootSeed = [cachePath, ...extraInputs, ...projectMarkers.files];
   for (let i = 0, len = entryPaths.length; i < len; ++i) {
     rootSeed.push(safeRealpath(entryPaths[i] as string));
   }
