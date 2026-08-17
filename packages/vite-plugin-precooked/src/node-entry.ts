@@ -1,11 +1,21 @@
 /// <reference types="node" />
-import { readdir, unlink } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { digestString, hashToHex, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  digestString,
+  escapeGlob,
+  hashToHex,
+  removeFiles,
+  WRITE_FILE_FAILED,
+  writeFileAtomicIfChanged,
+} from "fast-fs-hash";
 import { trackBackground } from "./async-utils.ts";
 import type { BuiltBundle, PrecookedBundlesHandle, PrecookedTarget } from "./define-bundles-types.ts";
+import type { SubpathInfo } from "./merge-plugin.ts";
 import { generateProxyCode } from "./merge-plugin.ts";
+import { safeRealpath, toComparablePath } from "./path-utils.ts";
 
 /** Shared by the writer and the sweep, so one cannot drift from the other. */
 const MANIFEST_PREFIX = "node-entry.manifest.";
@@ -50,24 +60,40 @@ export function clearLiveEntries(cacheDir: string, publisher: symbol): void {
   if (byPublisher?.delete(publisher) && byPublisher.size === 0) {
     liveEntries.delete(cacheDir);
   }
+  const declared = declaredBundles.get(cacheDir);
+  if (declared?.delete(publisher) && declared.size === 0) {
+    declaredBundles.delete(cacheDir);
+  }
 }
 
 /**
- * Where the proxy for `specifier` of the artifact `artifactFile` lives: beside it, in its generation
- * directory.
+ * What each handle on a cache dir DECLARES, which is not what {@link liveEntries} holds: a bundle
+ * nothing has resolved yet has no entry, and the sweep below must not read that as abandoned.
+ */
+const declaredBundles = new Map<string, Map<symbol, readonly string[]>>();
+
+/** @internal Register a handle's bundle names, so the sweep can tell abandoned from merely unbuilt. */
+export function registerDeclaredBundles(cacheDir: string, publisher: symbol, names: readonly string[]): void {
+  let byPublisher = declaredBundles.get(cacheDir);
+  if (!byPublisher) {
+    byPublisher = new Map();
+    declaredBundles.set(cacheDir, byPublisher);
+  }
+  byPublisher.set(publisher, names);
+}
+
+/**
+ * Where the proxy for `specifier` of the artifact `artifactFile` lives: beside it, in the bundle's
+ * own directory.
  *
- * Placed by the artifact rather than hashed over its own code, because a dependent bundle bakes this
- * path into its own artifact: it has to survive every content and export change of the bundle it
+ * Named after the specifier rather than hashed over its own code, because a dependent bundle bakes
+ * this path into its own artifact: it has to survive every content and export change of the bundle it
  * fronts, or the dependent would need rebuilding for an import that is external anyway. The directory
- * carries the configuration fingerprint, so two configurations — or two targets — never share a proxy
- * and cannot stomp each other in a shared `cacheDir`; and a proxy can neither outlive the artifact it
- * re-exports nor be reaped before it, since retention evicts the generation whole.
+ * separates bundles and targets, so no two can stomp each other in a shared `cacheDir`.
  *
- * Takes the filename, not a {@link BuiltBundle}: a dependent derives its dependency's artifact path
- * from configuration and must reach the same proxy without having built it.
- *
- * The specifier contributes a readable form for debugging plus a hash, since sanitizing `@scope/pkg`
- * into a filename is not injective.
+ * Pure, and that is what it is for: everything that has already been written can be named again
+ * without touching the disk. The specifier contributes a readable form for debugging plus a hash,
+ * since sanitizing `@scope/pkg` into a filename is not injective.
  */
 export function nodeEntryPath(artifactFile: string, specifier: string): string {
   const safe = specifier.replace(/[^\w.-]+/g, "_");
@@ -81,12 +107,17 @@ export function nodeEntryPath(artifactFile: string, specifier: string): string {
  * Called on every resolve of a bundle that has dependents, cache hit included — not only on a cold
  * build. A dependent's artifact outlives its own build, so the file it imports has to be re-materialized
  * whenever anything asks for the bundle, or a fully cached run inherits whatever the sweep left behind.
+ *
+ * `moduleFile` names a module the bundle merely REACHES rather than declares — a deep import of a
+ * package it owns, which only a cherry-pick build can address. Absent means the specifier must be a
+ * declared one, and not finding it is an error.
  */
 export function writeNodeEntry(
   cacheDir: string,
   publisher: symbol,
   built: BuiltBundle,
-  specifier: string
+  specifier: string,
+  moduleFile?: string
 ): Promise<string> {
   const file = nodeEntryPath(built.file, specifier);
   // Before the dedup, not inside the write: two handles with the same configuration produce the same
@@ -96,7 +127,7 @@ export function writeNodeEntry(
   if (existing) {
     return existing;
   }
-  const task = writeNodeEntryNow(built, specifier, file);
+  const task = writeNodeEntryNow(built, specifier, file, moduleFile);
   inFlight.set(file, task);
   const clear = (): void => {
     if (inFlight.get(file) === task) {
@@ -107,8 +138,28 @@ export function writeNodeEntry(
   return task;
 }
 
-async function writeNodeEntryNow(built: BuiltBundle, specifier: string, file: string): Promise<string> {
-  const sub = built.subpaths.get(specifier);
+/**
+ * The export shape for a module the bundle reaches but does not declare, or `undefined` when its walk
+ * never got there. Both spellings are tried, as the serve-side cherry-pick does: the walk keys on the
+ * module's realpath, and a caller resolving through a symlinked package has the link path in hand.
+ */
+function reachedModule(built: BuiltBundle, moduleFile: string): SubpathInfo | undefined {
+  const direct = built.moduleSubpaths.get(toComparablePath(moduleFile));
+  if (direct !== undefined) {
+    return direct;
+  }
+  const real = safeRealpath(moduleFile);
+  return real === moduleFile ? undefined : built.moduleSubpaths.get(toComparablePath(real));
+}
+
+async function writeNodeEntryNow(
+  built: BuiltBundle,
+  specifier: string,
+  file: string,
+  moduleFile: string | undefined
+): Promise<string> {
+  const sub =
+    built.subpaths.get(specifier) ?? (moduleFile === undefined ? undefined : reachedModule(built, moduleFile));
   if (!sub) {
     throw new Error(`precooked: bundle ${JSON.stringify(built.name)} exposes no ${JSON.stringify(specifier)}`);
   }
@@ -275,7 +326,46 @@ async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   // is ignored, unlike the proxy write above: everything this file carries is an optimization the
   // worker falls back from on its own — the redirect degrades to node's own resolution plus a warning.
   await writeFileAtomicIfChanged(file, code);
-  trackBackground(reapDeadManifests(cacheDir));
+  // Once per cache dir per process: what it collects is one file per dead run, and every refresh
+  // after the first would re-`readdir` the directory to find the same nothing. Marked before the
+  // walk, so a concurrent refresh does not start a second one.
+  sweepCacheDir(cacheDir);
+}
+
+/** Cache dirs already swept — see {@link sweepCacheDir}. */
+const swept = new Set<string>();
+
+/**
+ * @internal Collect what no live run needs: the manifests of processes that have exited, then the
+ * bundle directories nothing declares any more.
+ *
+ * Once per cache dir per process. Driven from a BUILD as well as from publishing a manifest, because
+ * a handle used without the vite plugin publishes nothing and still leaves directories behind.
+ *
+ * Ordered, not raced: a dead run's manifest still names its bundles, so sweeping first would protect
+ * exactly the directories the reaper is about to stop vouching for.
+ */
+export function sweepCacheDir(cacheDir: string): void {
+  if (swept.has(cacheDir)) {
+    return;
+  }
+  swept.add(cacheDir);
+  // Snapshotted HERE, not read when the sweep runs: `dispose` drops a handle's declarations and only
+  // then drains this, so a handle disposed while its own sweep was in flight would collect its own
+  // directories. The live map is consulted too, for a handle created after this point.
+  const declaredAtSchedule = declaredNames(cacheDir);
+  trackBackground(reapDeadManifests(cacheDir).then(() => sweepOrphanBundles(cacheDir, declaredAtSchedule)));
+}
+
+/** Every bundle name the handles on `cacheDir` declare right now. */
+function declaredNames(cacheDir: string): Set<string> {
+  const out = new Set<string>();
+  for (const names of declaredBundles.get(cacheDir)?.values() ?? []) {
+    for (const name of names) {
+      out.add(name);
+    }
+  }
+  return out;
 }
 
 /**
@@ -312,6 +402,80 @@ async function reapDeadManifests(cacheDir: string): Promise<void> {
       }
     })
   );
+}
+
+/**
+ * Delete the directory of a bundle nothing declares any more — one renamed or removed from the config.
+ *
+ * The reaper above says nothing else in the cache accumulates because a bundle rebuilds into its own
+ * directory. That holds while the bundle exists: rename it and the old directory is left with a
+ * megabyte-scale artifact and nothing that will ever rewrite it.
+ *
+ * Liveness again rather than age, from the same two sources the manifest already gives: what the
+ * handles in THIS process declare, and what the surviving manifests — every other live run's — name.
+ * A bundle no one has resolved yet is declared but has no entry, which is why both are consulted.
+ *
+ * The race it can lose is benign and the only one: another run declares a bundle it has not built, so
+ * neither source names it and its directory goes. Nothing is importing it — that is what unbuilt
+ * means — and the run rebuilds it. Losing it the other way would delete an artifact a worker is
+ * loading, which is why nothing here is age-based or best-effort about the two sources.
+ */
+async function sweepOrphanBundles(cacheDir: string, declaredAtSchedule: ReadonlySet<string>): Promise<void> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(cacheDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const keep = declaredNames(cacheDir);
+  for (const name of declaredAtSchedule) {
+    keep.add(name);
+  }
+  const manifests = entries.filter((e) => e.isFile() && e.name.startsWith(MANIFEST_PREFIX));
+  await Promise.all(
+    manifests.map(async (m) => {
+      try {
+        const json = JSON.parse(await readFile(path.join(cacheDir, m.name), "utf8"));
+        for (const url of Object.values(json.entries as Record<string, string>)) {
+          // `<cacheDir>/<bundle>/<target>/entry.*.mjs` — the segment after the cache dir is the bundle.
+          const rest = path.relative(cacheDir, fileURLToPath(url));
+          const cut = rest.indexOf(path.sep);
+          keep.add(cut === -1 ? rest : rest.slice(0, cut));
+        }
+      } catch {
+        // Half-written or not ours to read: leaving it out can only make the sweep keep more.
+      }
+    })
+  );
+  const orphans = entries.filter((e) => e.isDirectory() && !keep.has(e.name));
+  if (orphans.length === 0) {
+    return;
+  }
+  // Only a directory that IS one of ours: a cache dir can be pointed anywhere, and a name we do not
+  // recognize is not ours to interpret, let alone delete.
+  const confirmed = (
+    await Promise.all(orphans.map(async (o) => ((await isBundleDir(path.join(cacheDir, o.name))) ? o.name : undefined)))
+  ).filter((name) => name !== undefined);
+  if (confirmed.length > 0) {
+    await removeFiles(cacheDir, { unit: "dir", match: confirmed.map(escapeGlob) });
+  }
+}
+
+/** A bundle directory holds one directory per target, each with the artifact and its manifest. */
+async function isBundleDir(dir: string): Promise<boolean> {
+  try {
+    for (const target of await readdir(dir, { withFileTypes: true })) {
+      if (target.isDirectory()) {
+        const files = await readdir(path.join(dir, target.name));
+        if (files.includes("bundle.fsh") || files.includes("bundle.precook.mjs")) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Unreadable is not ours.
+  }
+  return false;
 }
 
 /** `EPERM` means alive and owned by someone else — the one error that is not "gone". */

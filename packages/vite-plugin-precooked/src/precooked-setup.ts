@@ -210,9 +210,8 @@ export function precookedSetup(handle: StubHost, specifier: string | readonly st
 
 function registerStub(handle: StubHost, specifier: string): string {
   // Named for the specifier, not its content: the path goes in the vitest config, so it has to be the
-  // same on every run. Not a `.precook.mjs`, so cache retention never reaps it.
-  // The digest disambiguates — the readable part is lossy, and `#a/b` and `#a_b` both flatten to `_a_b`,
-  // which would silently give two setup files one stub.
+  // same on every run. The digest disambiguates — the readable part is lossy, and `#a/b` and `#a_b`
+  // both flatten to `_a_b`, which would silently give two setup files one stub.
   const safe = specifier.replace(/[^\w.-]+/g, "_");
   const file = path.join(handle.cacheDir, `setup-stub.${safe}.${hashToHex(digestString(specifier)).slice(0, 8)}.mjs`);
   const hook = handle.registerHooks ? RUNTIME_IMPORT : "";

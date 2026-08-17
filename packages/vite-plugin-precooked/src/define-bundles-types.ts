@@ -196,6 +196,16 @@ export interface ResolvedSourceMaps {
  */
 export type PrecookedTarget = "node" | "browser";
 
+/**
+ * Called for every bare specifier this bundle resolves. **Throw to reject it** — your error is the one
+ * the build reports, so the message is yours to write.
+ *
+ * Throwing rather than returning a verdict: there is one thing to say and one way to say it, and the
+ * reason is worth more than the rejection. Precooked knows the specifier; you know why this bundle
+ * exists. Sync, because a boundary violation should fail before anything waits on it.
+ */
+export type ForbiddenImportChecker = (specifier: string, importer: string | undefined) => void;
+
 /** One precooked bundle: what goes in it, and how it is built and cached. */
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
@@ -210,6 +220,30 @@ export interface PrecookedBundleConfig {
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
   subpaths?: SubpathsOption | undefined;
+  /**
+   * Specifiers this bundle may not import, as a hard build error naming the file that did.
+   *
+   * For the dependency you split a bundle to avoid: nothing warns when one creeps back in, because
+   * importing it *works* — it just lands in the merged chunk, and a merged chunk evaluates whole, so
+   * every consumer of this bundle silently starts paying for it again. Stating the boundary is what
+   * makes that a failed build instead of a number nobody was watching.
+   *
+   * Called with the specifier as WRITTEN — a relative path reaching into a package's source is a
+   * different question, and one `entries` and `subpaths` already answer.
+   *
+   * ```ts
+   * forbid(specifier, importer) {
+   *   if (specifier === "ag-grid-enterprise") {
+   *     throw new Error(`${importer} pulls enterprise into the community chunk — every file that
+   *       imports the harness would then evaluate it. Import it from the test file instead.`);
+   *   }
+   * }
+   * ```
+   *
+   * Part of the fingerprint, so tightening the rule rebuilds rather than serving the artifact the old
+   * one allowed — a check that a cache hit skips is a check you cannot trust.
+   */
+  forbid?: ForbiddenImportChecker | undefined;
   /**
    * How `.css` imports inside the bundle are answered. Rolldown has no CSS pipeline, so by default
    * (`undefined`) one is a build error.
@@ -567,12 +601,6 @@ export interface PrecookedBundlesHandle {
    * {@link DefinePrecookedBundlesOptions.cacheDir}.
    */
   readonly cacheDir: string;
-  /**
-   * Strongest {@link SourceMapsOption} mode across the declared bundles. The
-   * plugin's worker-side remap is installed per process, not per bundle, so it
-   * has to key off the whole handle.
-   */
-  readonly sourceMapsMode: ResolvedSourceMaps["mode"];
   /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
   readonly registerHooks: boolean;
   /**
@@ -636,4 +664,6 @@ export interface PrecookedBundlesHandle {
    * names it, and `precookedSetup(handle, …)` would stop compiling for every consumer.
    */
   readonly _setupStubs: Map<string, string>;
+  /** @internal The handle's resolved logger, so a plugin instance reports through the same channel. */
+  readonly _logger: PrecookedLogger | undefined;
 }

@@ -49,9 +49,6 @@ const EMIT_ORDER = [
   "SubpathInfo",
   "SubpathExport",
   "PrecookedBundlesHandle",
-  // Retention.
-  "PrecookedPruneOption",
-  "PrecookedPruneOptions",
   // Reusable option types.
   "PrecookedTarget",
   "PrecookedAlias",

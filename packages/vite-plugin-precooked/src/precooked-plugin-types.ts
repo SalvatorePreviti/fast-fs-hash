@@ -76,6 +76,16 @@ export interface VitePluginPrecookedResolvedConfig {
 }
 
 /**
+ * The fields of the user config the `config` hook reads: whether this is a browser project, and the
+ * aliases a declared specifier has to be claimed back from — see `declaredAliasClaims`.
+ */
+export interface VitePluginPrecookedUserConfig {
+  test?: { browser?: { enabled?: boolean } };
+  /** Either shape vite accepts: the array form, or the `{ find: replacement }` object. */
+  resolve?: { alias?: unknown };
+}
+
+/**
  * Structural shape returned by `precooked()`, declared without a `vite`
  * dependency so consumers needn't install vite to import this package. Each
  * member mirrors the vite hook of the same name.
@@ -87,7 +97,7 @@ export interface VitePluginPrecooked {
   enforce?: "pre" | "post" | undefined;
   /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
-    userConfig: { test?: { browser?: { enabled?: boolean } } },
+    userConfig: VitePluginPrecookedUserConfig,
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
   ) => Record<string, unknown> | undefined;
   /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */

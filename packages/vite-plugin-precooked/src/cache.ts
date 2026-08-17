@@ -12,6 +12,7 @@ import type {
   RolldownConfigure,
   TransitivePackagesOption,
 } from "./define-bundles-types.ts";
+import type { SiblingPackage } from "./dependency-graph.ts";
 import { computeBundleFingerprint } from "./fingerprint.ts";
 import type { SubpathExport, SubpathInfo, SubpathMap } from "./merge-plugin.ts";
 import { buildSubpathExports } from "./merge-plugin.ts";
@@ -35,21 +36,15 @@ export const PRECOOK_INFIX = "precook";
  * The configuration that produced them is recorded INSIDE `bundle.fsh` as its fingerprint, so a
  * config change opens as `stale` and rebuilds in place rather than naming a second copy on disk.
  */
-export const ARTIFACT_BASENAME = `bundle.${PRECOOK_INFIX}.mjs`;
-export const INPUTS_BASENAME = "bundle.fsh";
+const ARTIFACT_BASENAME = `bundle.${PRECOOK_INFIX}.mjs`;
+const INPUTS_BASENAME = "bundle.fsh";
 
 /**
- * Where a bundle's files live: `<cacheDir>/<id>/<bundle>/<target>/`.
- *
- * `id` is the user's — see `DefinePrecookedBundlesOptions.id` — and is already part of `cacheDir` by
- * the time this runs. `target` is not theirs to choose: one handle serves node and browser at once,
- * so the two must not share a directory.
- *
- * Shared with `define-bundles` so a dependent can name its dependency's artifact without building it;
- * the two must agree exactly, or the proxy path baked into the dependent points at a file that never
- * appears.
+ * Where a bundle's files live: `<cacheDir>/<bundle>/<target>/`, `cacheDir` already carrying the
+ * handle's `id` and `profile`. `target` is not the user's to fold in: one handle serves node and
+ * browser at once, so the two must not share a directory.
  */
-export function bundleDir(cacheDir: string, name: string, target: PrecookedTarget): string {
+function bundleDir(cacheDir: string, name: string, target: PrecookedTarget): string {
   return join(cacheDir, name, target);
 }
 
@@ -264,10 +259,10 @@ export interface BundleCacheSlot {
 /**
  * The bundle's retained cache, configured for this build.
  *
- * `files: null` reuses the list stored in the manifest; the real one is set once
- * the build knows it. `touchOnUse`: a cache hit stamps the .fsh, so the directory
- * sweep's `maxAgeMs` measures last USE — without it the artifacts that never
- * change (the expensive vendor bundles) look stalest and get evicted first.
+ * `files: null` reuses the list stored in the manifest; the real one is set once the build knows it.
+ * `cachePath` is set once and never revisited: a slot belongs to one (bundle, target) and the path is
+ * a pure function of those plus the handle's `cacheDir`, so a build cannot move it. A configuration
+ * change lands in the fingerprint instead, which opens as `stale` and rebuilds in place.
  */
 function bundleCache(
   slot: BundleCacheSlot,
@@ -277,24 +272,10 @@ function bundleCache(
 ): FileHashCache {
   const cache = slot.cache;
   if (!cache) {
-    slot.cache = new FileHashCache({
-      cachePath,
-      rootPath,
-      version: CACHE_VERSION,
-      fingerprint,
-      files: null,
-      touchOnUse: true,
-    });
+    slot.cache = new FileHashCache({ cachePath, rootPath, version: CACHE_VERSION, fingerprint, files: null });
     return slot.cache;
   }
-  // Before cachePath — a relative one resolves against the root.
   cache.rootPath = rootPath;
-  if (cache.cachePath !== cachePath) {
-    // A different fingerprint is a different configuration, so the tracked list
-    // we are carrying describes the old one: drop it and adopt the new file's.
-    cache.cachePath = cachePath;
-    cache.files = null;
-  }
   cache.fingerprint = fingerprint;
   return cache;
 }
@@ -321,6 +302,12 @@ export interface ResolveWithCacheCtx {
   siblingSpecifiers: ReadonlyMap<string, string> | undefined;
   /** Resolves an undeclared cross-bundle import to a proxy path. See the externals plugin. */
   siblingEntry: ((specifier: string, owner: string) => Promise<string>) | undefined;
+  /** Package -> owning sibling, for a specifier reaching inside one. See the externals plugin. */
+  siblingPackages: ReadonlyMap<string, SiblingPackage> | undefined;
+  /** Resolves a module inside a sibling's package to that sibling's proxy. See the externals plugin. */
+  siblingModule: ((specifier: string, owner: string, file: string) => Promise<string | undefined>) | undefined;
+  /** Reports a deep sibling import that had to be inlined — a second copy of that package. */
+  onUndeclaredSubpath: ((specifier: string, owner: string, reason: string) => void) | undefined;
   /**
    * Filled during the build with every proxy an *undeclared* cross-bundle import resolved to, and
    * tracked as an input below. That is what keeps an auto edge honest without a fingerprint entry:
@@ -468,6 +455,9 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       target: ctx.target,
       siblingSpecifiers: ctx.siblingSpecifiers,
       siblingEntry: ctx.siblingEntry,
+      siblingPackages: ctx.siblingPackages,
+      siblingModule: ctx.siblingModule,
+      onUndeclaredSubpath: ctx.onUndeclaredSubpath,
       readNearestPackageJson,
       watchExtras,
     });

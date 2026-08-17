@@ -30,9 +30,6 @@ function extractSourceMapsMode(opt: SourceMapsOption | undefined): ResolvedSourc
   return opt.mode;
 }
 
-/** Escalation order, so a handle can report the strongest mode across its bundles. */
-const SOURCE_MAP_MODE_RANK: Record<ResolvedSourceMaps["mode"], number> = { none: 0, internal: 1, "all-external": 2 };
-
 const NO_SHARED_PATHS: readonly string[] = [];
 
 /**
@@ -56,35 +53,6 @@ export function resolveShareSourceText(
     paths.push(safeRealpath(resolvePath(projectRoot, option[i] as string)));
   }
   return { nodeModules: true, paths };
-}
-
-/** Resolve just the mode. Allocation-free. */
-function resolveSourceMapsMode(
-  perBundle: SourceMapsOption | undefined,
-  handleLevel: SourceMapsOption | undefined,
-  vendor: boolean | undefined
-): ResolvedSourceMaps["mode"] {
-  return extractSourceMapsMode(perBundle) ?? extractSourceMapsMode(handleLevel) ?? (vendor ? "none" : "internal");
-}
-
-/**
- * The strongest mode any bundle asks for. The plugin installs its worker-side remap once per process,
- * so it needs one answer for the whole handle: under-reporting silently disables remapping for that
- * bundle, over-reporting costs a setup file that finds no map.
- */
-export function handleSourceMapsMode(
-  bundles: readonly PrecookedBundleConfig[],
-  handleLevel: SourceMapsOption | undefined
-): ResolvedSourceMaps["mode"] {
-  let strongest: ResolvedSourceMaps["mode"] = "none";
-  for (let i = 0, len = bundles.length; i < len; ++i) {
-    const bundle = bundles[i] as PrecookedBundleConfig;
-    const mode = resolveSourceMapsMode(bundle.sourceMaps, handleLevel, bundle.vendor);
-    if (SOURCE_MAP_MODE_RANK[mode] > SOURCE_MAP_MODE_RANK[strongest]) {
-      strongest = mode;
-    }
-  }
-  return strongest;
 }
 
 /**

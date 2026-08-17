@@ -5,6 +5,7 @@ import { resolveConditionOverride } from "./conditions.ts";
 import type {
   CjsResolutionOption,
   CjsResolutionResolver,
+  ForbiddenImportChecker,
   PrecookedAlias,
   PrecookedTarget,
   ResolvedConditions,
@@ -12,6 +13,8 @@ import type {
   TransitivePackagesOption,
   TransitivePackagesResolver,
 } from "./define-bundles-types.ts";
+// Type-only, so the `packageNameOf` value import the other way is not a runtime cycle.
+import type { SiblingPackage } from "./dependency-graph.ts";
 import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
 import {
   INTRINSICS_CODE_RE,
@@ -33,6 +36,10 @@ export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined)
       // tokens. Banner returns null for comment-only matches (the `!== null` guard).
       filter: { id: INTRINSICS_FILE_RE, code: INTRINSICS_CODE_RE },
       handler(code: string, id: string): { code: unknown; map?: null } | null {
+        // Extension alone, deliberately: the package `type` is NOT consulted. Rolldown classifies a
+        // `.js` by syntax, so a CJS-authored file in a `"type": "module"` package is CJS to it — and
+        // a banner that called it ESM would shadow `require`, taking the calls rolldown would have
+        // inlined and routing them through the runtime instead. This hook cannot see that verdict.
         const banner = buildIntrinsicsBanner(code, id, isCjsSource(id, undefined));
         if (banner === null) {
           return null;
@@ -194,7 +201,7 @@ export function cjsResolutionPredicate(opt: CjsResolutionOption | undefined): Cj
 }
 
 /** The package a bare specifier belongs to: two segments when scoped, one otherwise. */
-function packageNameOf(id: string): string {
+export function packageNameOf(id: string): string {
   let i = id.indexOf("/");
   if (i !== -1 && id.charCodeAt(0) === 64 /* @ */) {
     i = id.indexOf("/", i + 1);
@@ -331,6 +338,24 @@ export interface BuildExternalsPluginOptions {
    * anyone declaring it. Absent leaves those specifiers to the rules below.
    */
   siblingEntry?: ((specifier: string, owner: string) => Promise<string>) | undefined;
+  /** Rejects a specifier by throwing — see {@link PrecookedBundleConfig.forbid}. */
+  forbid?: ForbiddenImportChecker | undefined;
+  /**
+   * Package name -> the sibling owning it, for specifiers reaching INSIDE one. See
+   * `siblingPackagesFor`.
+   */
+  siblingPackages?: ReadonlyMap<string, SiblingPackage> | undefined;
+  /**
+   * Resolves a module *inside* a sibling's package to that sibling's proxy path, given the file the
+   * specifier resolved to here. `undefined` when the owner's build cannot reach that module, which
+   * leaves it to the rules below.
+   */
+  siblingModule?: ((specifier: string, owner: string, file: string) => Promise<string | undefined>) | undefined;
+  /**
+   * A deep import of a sibling's package that had to be inlined after all — a second copy of it, which
+   * nothing downstream can detect. Called once per specifier.
+   */
+  onUndeclaredSubpath?: ((specifier: string, owner: string, reason: string) => void) | undefined;
   /**
    * Declared specifier -> entry file. A bare import of a declared specifier from *inside* the bundle
    * pins to the declared file, not to whatever node resolution picks: a package whose entry is its ESM
@@ -355,9 +380,13 @@ export interface BuildExternalsPluginOptions {
  *    hands out, so a sibling declaring one cannot produce the second copy rule 3 exists to catch.
  * 3. External: a sibling bundle's specifier, to that sibling's node entry. See
  *    {@link BuildExternalsPluginOptions.siblingEntry}.
- * 4. Per-bundle `transitivePackages` callback (if function).
- * 5. Handle-level `transitivePackages` callback (if function).
- * 6. Static fallback (per-bundle ?? handle-level ?? "external").
+ * 4. External: a module *inside* a package a sibling owns, to that sibling's proxy for it. Same rule
+ *    as 3 — a package is one instance whichever of its files you ask for — and the reason it is
+ *    separate is only that it needs the owner's cherry-pick to name the module. See
+ *    {@link BuildExternalsPluginOptions.siblingModule}.
+ * 5. Per-bundle `transitivePackages` callback (if function).
+ * 6. Handle-level `transitivePackages` callback (if function).
+ * 7. Static fallback (per-bundle ?? handle-level ?? "external").
  *
  * `entries` — anyone's — outranks `transitivePackages`, which is why rule 3 sits above the callbacks:
  * a declared entry is not a transitive package, it is a stated override of what that specifier means.
@@ -367,7 +396,10 @@ export interface BuildExternalsPluginOptions {
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { perBundle, handleLevel, externalIds, siblingSpecifiers, siblingEntry, aliases } = opts;
-  const { outDir, projectRoot } = opts;
+  const { outDir, projectRoot, siblingPackages, siblingModule, onUndeclaredSubpath } = opts;
+  const forbid = opts.forbid;
+  /** Deep imports already answered for, so one specifier costs one resolve and warns at most once. */
+  const deepSiblings = siblingPackages === undefined ? undefined : new Map<string, Promise<string | undefined>>();
   /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
   const crossBundleExternal = (file: string): { id: string; external: true } => {
     // Relative, unlike every other external here: the proxy lives in its own bundle's generation
@@ -436,6 +468,55 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     return { id: await hit, external: true };
   };
 
+  /**
+   * The owner's proxy for a module *inside* a package a sibling declares, or `undefined` when this
+   * specifier is nobody else's — the common answer, and the only one on the hot path.
+   *
+   * Memoized on the specifier alone, not on the importer's directory like {@link externalized}: the
+   * owner bundle IS the single instance of that package, so where the ask came from cannot change
+   * which one answers. That also makes the warning below fire once rather than per importing file.
+   */
+  const deepSibling = async (
+    ctx: ResolveIdCtx,
+    source: string,
+    importer: string | undefined,
+    kind: ImportKind | undefined
+  ): Promise<string | undefined> => {
+    const sibling = (siblingPackages as ReadonlyMap<string, SiblingPackage>).get(packageNameOf(source));
+    if (sibling === undefined) {
+      return undefined;
+    }
+    let hit = (deepSiblings as Map<string, Promise<string | undefined>>).get(source);
+    if (hit === undefined) {
+      hit = resolveDeepSibling(ctx, source, importer, kind, sibling);
+      (deepSiblings as Map<string, Promise<string | undefined>>).set(source, hit);
+    }
+    return hit;
+  };
+
+  const resolveDeepSibling = async (
+    ctx: ResolveIdCtx,
+    source: string,
+    importer: string | undefined,
+    kind: ImportKind | undefined,
+    sibling: SiblingPackage
+  ): Promise<string | undefined> => {
+    const owner = sibling.owner;
+    const fail = (reason: string): undefined => {
+      onUndeclaredSubpath?.(source, owner, reason);
+      return undefined;
+    };
+    if (!sibling.cherry || siblingModule === undefined) {
+      return fail(`bundle ${JSON.stringify(owner)} does not set \`subpaths\`, so it cannot serve one`);
+    }
+    const file =
+      importer === undefined ? undefined : (await ctx.resolve(source, importer, { skipSelf: true, kind }))?.id;
+    if (file === undefined || !isAbsoluteId(file)) {
+      return fail("it does not resolve to a file here");
+    }
+    return (await siblingModule(source, owner, file)) ?? fail(`bundle ${JSON.stringify(owner)} does not reach it`);
+  };
+
   /** `null` hands an unaliased specifier back to normal resolution, which is what inlines it. */
   const bundleTarget = async (
     ctx: ResolveIdCtx,
@@ -478,6 +559,11 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         const kind = extra?.kind;
+        // Ahead of the alias rule and every ownership rule below: whether this specifier is allowed
+        // here at all is not a resolution question, and answering it after an alias rewrote the
+        // specifier would test something the author never wrote. Its error propagates untouched —
+        // nothing here wraps or reformats what a consumer chose to say.
+        forbid?.(source, importer);
         // Ahead of every ownership rule below, because an alias says this specifier is not that package
         // any more — the same precedence vite's alias plugin has. Handled here rather than there because
         // rewriting a bare id to a path would hide it from this plugin's rust filter, and an aliased
@@ -500,11 +586,26 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (owner !== undefined && siblingEntry) {
           return crossBundleExternal(await siblingEntry(source, owner));
         }
+        // Only a specifier with a subpath can be reaching inside someone else's package; the bare
+        // name is rule 3's, and it already answered.
+        if (deepSiblings !== undefined && source.indexOf("/", 1) !== -1) {
+          const deep = await deepSibling(this, source, importer, kind);
+          if (deep !== undefined) {
+            return crossBundleExternal(deep);
+          }
+        }
         return decide(this, source, source, importer, kind);
       },
     },
   };
 }
+
+/**
+ * Throw when `source` is one this bundle declared it may not import.
+ *
+ * The importer is in the message because it is the only actionable half: the specifier says what got
+ * in, and only the file says how.
+ */
 
 /**
  * Externalize `source` against the **importer's** location — a bare external

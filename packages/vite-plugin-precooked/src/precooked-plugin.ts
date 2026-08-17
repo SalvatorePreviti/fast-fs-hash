@@ -7,21 +7,85 @@ import type {
   BuiltBundle,
   DefinePrecookedBundlesOptions,
   PrecookedBundlesHandle,
+  PrecookedLogger,
   PrecookedTarget,
   ResolvedConditions,
 } from "./define-bundles-types.ts";
 import type { SubpathMap } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
-import { refreshWorkerManifest, writeNodeEntry } from "./node-entry.ts";
-import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
-import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
+import { nodeEntryPath, refreshWorkerManifest } from "./node-entry.ts";
+import { safeRealpath, toComparablePath } from "./path-utils.ts";
+import { createPluginIndex } from "./plugin-index.ts";
 import type {
   PrecookedOptions,
   PrecookedPluginContext,
   VitePluginPrecooked,
   VitePluginPrecookedResolvedConfig,
+  VitePluginPrecookedUserConfig,
 } from "./precooked-plugin-types.ts";
 import { publishWorkerManifest, workerExecArgv, workerManifestEnv, writeSetupStubs } from "./precooked-setup.ts";
+
+/**
+ * Warn when a consumer alias covers a specifier this handle declares.
+ *
+ * Vite's alias stage runs before EVERY plugin, `enforce: "pre"` included, so such an alias wins and
+ * the package is never offered to precooked at all. Not inlined, not duplicated — simply not
+ * precooked: no artifact, no error, every test still green, and the only trace a transform time
+ * nobody was watching. That is how `ag-grid-enterprise` stopped being precooked the moment it moved
+ * into a bundle of its own and fell off the consumer's hand-written strip-list.
+ *
+ * A warning rather than a fix or a failure, and both halves of that are deliberate. Nothing here can
+ * fix it: aliasing the specifier to its own entry file would reach the artifact only for a bundle
+ * something else had already built, because serving a declared entry BY PATH deliberately never
+ * builds — that is what lets a project alias a package back to source to test its own internals.
+ * Which is also why this cannot throw: that project is not misconfigured, it just wants source.
+ */
+function warnShadowedSpecifiers(
+  userConfig: VitePluginPrecookedUserConfig | undefined,
+  handle: PrecookedBundlesHandle,
+  logger: PrecookedLogger | undefined
+): void {
+  const warn = logger?.warn;
+  const alias = normalizeAlias(userConfig?.resolve?.alias);
+  if (warn === undefined || alias.length === 0) {
+    return;
+  }
+  for (const bundle of handle.bundles) {
+    for (const specifier of Object.keys(bundle.entries)) {
+      const hit = alias.find((a) => shadows(a.find, specifier));
+      if (hit !== undefined) {
+        warn.call(
+          logger,
+          `resolve.alias entry ${JSON.stringify(String(hit.find))} covers ${JSON.stringify(specifier)}, which ` +
+            `bundle ${JSON.stringify(bundle.name)} declares. Vite's alias stage runs before this plugin, so ` +
+            `that specifier will NOT be precooked — it will be resolved and transformed as source, per test ` +
+            `file. Drop the alias for it if you meant to precook it; if you meant to keep source, drop it ` +
+            `from the bundle's \`entries\`.`,
+          { name: bundle.name, specifier }
+        );
+      }
+    }
+  }
+}
+
+/** `resolve.alias` in either shape vite accepts, as the array form. Anything else contributes nothing. */
+function normalizeAlias(alias: unknown): { find: string | RegExp }[] {
+  if (Array.isArray(alias)) {
+    return alias as { find: string | RegExp }[];
+  }
+  if (typeof alias === "object" && alias !== null) {
+    return Object.keys(alias).map((find) => ({ find }));
+  }
+  return [];
+}
+
+/** Vite's own matching rule: a string is exact or a `find/` prefix, a RegExp is tested as written. */
+function shadows(find: string | RegExp, specifier: string): boolean {
+  if (typeof find !== "string") {
+    return find.test(specifier);
+  }
+  return specifier === find || (specifier.startsWith(find) && specifier.charCodeAt(find.length) === 47);
+}
 
 /**
  * A registered proxy id, resolved to source only when something loads it. The export shape is held
@@ -135,37 +199,6 @@ const detectClientMode = (
   }
   return true;
 };
-
-/**
- * Every declared entry FILE → its specifier, for all bundles rather than only cherry-pick ones. A
- * consumer that imports the barrel by path (`../../packages/pkg/src/main.ts`) as well as by name
- * would otherwise get the chunk's copy for one and a freshly loaded one for the other — two
- * module-level states, no error. Cherry-pick already covered this for its own packages; a bundle
- * without `subpaths` had no `load` reach at all.
- *
- * Both the declared path and its realpath are registered, since either spelling can reach `load`.
- */
-function collectEntryFiles(bundles: PrecookedBundlesHandle["bundles"]): {
-  files: string[];
-  specifierByFile: Map<string, string>;
-} {
-  const files: string[] = [];
-  const specifierByFile = new Map<string, string>();
-  for (let i = 0, len = bundles.length; i < len; ++i) {
-    for (const [specifier, entryPath] of Object.entries((bundles[i] as (typeof bundles)[number]).entries)) {
-      const spellings = [entryPath, safeRealpath(entryPath)];
-      for (let s = 0; s < spellings.length; ++s) {
-        const spelling = spellings[s] as string;
-        const key = toComparablePath(spelling);
-        if (!specifierByFile.has(key)) {
-          specifierByFile.set(key, specifier);
-          files.push(spelling);
-        }
-      }
-    }
-  }
-  return { files, specifierByFile };
-}
 
 /**
  * The vite-plugin-precooked vite/vitest plugin. Pre-bundles the declared
@@ -362,95 +395,16 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     added.add(bare);
     return proxyId;
   };
-  // Declared-key → bundle name, so lazy resolveId maps a bare specifier (or
-  // `pkg/subpath`) to its bundle before any build. Last-declared wins on collision.
-  const declaredKeyToBundleName = new Map<string, string>();
-  for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
-    const b = handle.bundles[i] as (typeof handle.bundles)[number];
-    const keys = Object.keys(b.entries);
-    for (let k = 0, kLen = keys.length; k < kLen; ++k) {
-      declaredKeyToBundleName.set(keys[k] as string, b.name);
-    }
-  }
-
-  // Loose filter: declared-key head segments plus our virtual prefix.
-  // Sort by length-desc so longer prefixes win the alternation (avoids
-  // backtracking when one key is a prefix of another).
-  const keysAlt = [...handle._declaredKeys]
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegex)
-    .join("|");
-  const escapedVirtualPrefix = escapeRegex(VIRTUAL_PREFIX);
-  // A declared key matches only at a `/`, `?`, `#`, or end boundary so
-  // `react` can't swallow `react-dom`.
-  const resolveIdFilter =
-    handle._declaredKeys.length > 0
-      ? new RegExp(`^(?:(?:${keysAlt})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`)
-      : new RegExp(`^${escapedVirtualPrefix}`);
-  const readNearestPackageJson = createPackageJsonReader();
-  // Package root → bundle, for cherry-pick bundles only. `resolveId` cannot serve a deep
-  // import written as a relative (or absolute) path: its filter sees the specifier alone,
-  // and nothing in `../../packages/pkg/x` says which package it lands in — only the
-  // importer does, which the filter cannot see. By `load` the id IS the resolved absolute
-  // path, so one precise root test covers every spelling.
-  const cherryRoots: Array<{ root: string; name: string; specifiers: string[] }> = [];
-  for (let i = 0, bLen = handle.bundles.length; i < bLen; ++i) {
-    const b = handle.bundles[i] as (typeof handle.bundles)[number];
-    if (b.subpaths === undefined || b.subpaths === false) {
-      continue;
-    }
-    for (const [specifier, entryPath] of Object.entries(b.entries)) {
-      // The same derivation the merge plugin slots by — see `entryPackageRoot`.
-      const root = entryPackageRoot(entryPath, readNearestPackageJson);
-      if (root === undefined) {
-        continue;
-      }
-      const existing = cherryRoots.find((r) => r.root === root);
-      if (existing) {
-        existing.specifiers.push(specifier);
-      } else {
-        cherryRoots.push({ root, name: b.name, specifiers: [specifier] });
-      }
-    }
-  }
-  /**
-   * Every declared entry FILE → its specifier, for all bundles rather than only cherry-pick ones.
-   * A consumer that imports the barrel by path (`../../packages/pkg/src/main.ts`) as well as by
-   * name would otherwise get the chunk's copy for one and a freshly loaded one for the other —
-   * two module-level states, no error. Cherry-pick already covered this for its own packages; a
-   * plain bundle had no `load` reach at all.
-   *
-   * Registered under the declared path AND its realpath, since either spelling can reach `load`.
-   */
-  const { files: declaredEntryFiles, specifierByFile: specifierByEntryFile } = collectEntryFiles(handle.bundles);
-
-  const loadAlternatives = [escapedVirtualPrefix];
-  const cherryRootsAlt = cherryRoots
-    .map((r) => r.root)
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegex)
-    .join("|");
-  if (cherryRootsAlt.length > 0) {
-    loadAlternatives.push(`(?:${cherryRootsAlt})[/\\\\]`);
-  }
-  if (declaredEntryFiles.length > 0) {
-    // Anchored at both ends (bar a `?query`/`#hash`) so a longer path that merely starts with an
-    // entry file's name cannot enter `load`.
-    loadAlternatives.push(`(?:${declaredEntryFiles.map(escapeRegex).join("|")})(?:[?#]|$)`);
-  }
-  const loadFilter = new RegExp(`^(?:${loadAlternatives.join("|")})`);
-
-  /** The cherry-pick package `file` sits inside, if any. */
-  const cherryRootForFile = (file: string): (typeof cherryRoots)[number] | undefined => {
-    for (let i = 0, len = cherryRoots.length; i < len; ++i) {
-      const r = cherryRoots[i] as (typeof cherryRoots)[number];
-      const c = file.charCodeAt(r.root.length);
-      if ((c === 47 || c === 92) && file.startsWith(r.root)) {
-        return r;
-      }
-    }
-    return undefined;
-  };
+  // Pure functions of the handle's declarations, settled once — see `plugin-index.ts`. Destructured
+  // rather than kept as an object so the hooks below still read a closed-over binding.
+  const {
+    resolveIdFilter,
+    loadFilter,
+    prebuildNames,
+    specifierByEntryFile,
+    findBundleNameForSource,
+    cherryRootForFile,
+  } = createPluginIndex(handle);
 
   /**
    * Proxy source for a module imported by a path INTO a precooked package, so it resolves to the
@@ -536,9 +490,6 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   const unsubscribers: Array<() => void> = [];
 
-  // From the handle: the setup file is installed once per process, so it has to
-  // reflect what the bundles actually emit, not a plugin-local opinion.
-
   const populateProxyMaps = (ts: TargetState, name: string, built: BuiltBundle): void => {
     const proxyIdPrefix = ts.proxyIdPrefixByName.get(name) as string;
     const nextSpecifiers = new Set<string>();
@@ -600,19 +551,17 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
    * have no name outside the bundle, so they stay virtual.
    *
    * Node target only; a browser artifact is nothing node's loader could use.
+   *
+   * Derives each path rather than writing it: the handle wrote every one of them on its way out of
+   * the build — cache hit included, since a dependent's artifact outlives its own build — so writing
+   * again would only re-read each file to be told it is unchanged.
    */
   const publishRedirects = async (ts: TargetState, name: string, built: BuiltBundle): Promise<void> => {
     if (ts.target !== "node" || (!handle.registerHooks && !handle.externalizeEntries)) {
       return;
     }
-    const written = await Promise.all(
-      [...built.subpaths.keys()].map(
-        async (specifier) => [specifier, await writeNodeEntry(handle.cacheDir, handle.token, built, specifier)] as const
-      )
-    );
-    // Cleared by what this bundle used to serve, not by what it just wrote: a rebuild that stops
-    // exposing an entry must stop externalizing to the proxy that fronted it, or the import resolves
-    // to a file the sweep is free to delete.
+    // Cleared by what this bundle used to serve, not by what it just published: a rebuild that stops
+    // exposing an entry must stop externalizing to the proxy that fronted it.
     const previous = ts.publishedByBundle.get(name);
     if (previous) {
       for (const specifier of previous) {
@@ -620,8 +569,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       }
     }
     const now = new Set<string>();
-    for (const [specifier, file] of written) {
-      ts.specifierToNodeEntry.set(specifier, file);
+    for (const specifier of built.subpaths.keys()) {
+      ts.specifierToNodeEntry.set(specifier, nodeEntryPath(built.file, specifier));
       now.add(specifier);
     }
     ts.publishedByBundle.set(name, now);
@@ -717,42 +666,11 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     return entry === undefined ? null : proxyCodeOf(entry);
   };
 
-  // Per-bundle wins over handle-level, already merged onto `b.prebuild` by
-  // definePrecookedBundles — so this is just a read.
-  const prebuildNames: string[] = [];
-  for (let i = 0, len = handle.bundles.length; i < len; ++i) {
-    const b = handle.bundles[i] as (typeof handle.bundles)[number];
-    if (b.prebuild === true) {
-      prebuildNames.push(b.name);
-    }
-  }
-
-  /**
-   * Bundle owning `source`: exact declared key, or the longest `/`-boundary
-   * prefix that is a declared key (covers arbitrarily deep cherry-pick paths).
-   * The resolveId filter already gates entry to plausibly-precooked specifiers.
-   */
-  const findBundleNameForSource = (source: string): string | undefined => {
-    const exact = declaredKeyToBundleName.get(source);
-    if (exact !== undefined) {
-      return exact;
-    }
-    let i = source.lastIndexOf("/");
-    while (i > 0) {
-      const hit = declaredKeyToBundleName.get(source.slice(0, i));
-      if (hit !== undefined) {
-        return hit;
-      }
-      i = source.lastIndexOf("/", i - 1);
-    }
-    return undefined;
-  };
-
   return {
     name: "vite-plugin-precooked",
     enforce: "pre",
 
-    config(userConfig?: { test?: { browser?: { enabled?: boolean } } }, env?: ViteConfigEnv): Record<string, unknown> {
+    config(userConfig?: VitePluginPrecookedUserConfig, env?: ViteConfigEnv): Record<string, unknown> {
       baseClientMode = detectClientMode(userConfig, env);
       isBuild = env?.command === "build";
       vitestConfigured = process.env.VITEST !== undefined;
@@ -784,6 +702,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       if (handle._declaredKeys.length > 0) {
         config.optimizeDeps = { exclude: [...new Set(handle._declaredKeys)] };
       }
+      warnShadowedSpecifiers(userConfig, handle, handle._logger);
       return config;
     },
 

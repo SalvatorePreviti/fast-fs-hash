@@ -94,19 +94,6 @@ describe("vite-plugin-precooked: sourceMaps option", () => {
     expect(readdirSync(cacheDir).filter((f) => f.endsWith(".map"))).toEqual([]);
   });
 
-  test("a single bundle asking for remap decides the mode for the whole handle", async () => {
-    // The remap is installed once per realm, so the handle reports the strongest mode any bundle asks
-    // for — a per-bundle opt-in used to be invisible to the plugin.
-    await using handle = definePrecookedBundles(
-      [
-        { name: "quiet", entries: { a: fixtureEntry }, sourceMaps: "none", watch: false },
-        { name: "loud", entries: { b: fixtureEntry }, sourceMaps: "all-external", watch: false },
-      ],
-      { cacheDir: testCacheDir() }
-    );
-    expect(handle.sourceMapsMode).toBe("all-external");
-  });
-
   test('"all-external": process.env.PRECOOKED_REMAP_ALL is NOT mutated', () => {
     // The migration removed the env-var IPC channel; if anyone ever
     // re-introduces a `process.env.PRECOOKED_REMAP_ALL = "1"` they'd

@@ -1,0 +1,185 @@
+/**
+ * Everything the plugin derives from a handle's DECLARATIONS alone: its two rust pre-filters, the
+ * specifier lookups behind them, and the cherry-pick roots.
+ *
+ * Split out because none of it depends on a build, a target or a request — it settles once per plugin
+ * instance and is never touched again, which is exactly what the state machine around it is not. The
+ * caller destructures the result into consts, so the hot hooks still read a closed-over binding rather
+ * than a property of an object.
+ */
+import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
+import { VIRTUAL_PREFIX } from "./merge-plugin.ts";
+import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
+import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
+
+type Bundles = PrecookedBundlesHandle["bundles"];
+
+/** A cherry-pick package: the root its modules sit under, and the bundle that serves them. */
+export interface CherryRoot {
+  root: string;
+  name: string;
+  specifiers: string[];
+}
+
+export interface PluginIndex {
+  /** `resolveId`'s rust pre-filter: declared-key head segments plus our virtual prefix. */
+  resolveIdFilter: RegExp;
+  /** `load`'s rust pre-filter: our virtual prefix, the cherry-pick roots, the declared entry files. */
+  loadFilter: RegExp;
+  /** Bundles opted into building at `configResolved` instead of on first matching resolve. */
+  prebuildNames: string[];
+  /** Declared entry FILE → its specifier, under both the declared spelling and its realpath. */
+  specifierByEntryFile: Map<string, string>;
+  /**
+   * Bundle owning `source`: exact declared key, or the longest `/`-boundary prefix that is one
+   * (which covers arbitrarily deep cherry-pick paths). {@link resolveIdFilter} has already gated
+   * entry to plausibly-precooked specifiers.
+   */
+  findBundleNameForSource: (source: string) => string | undefined;
+  /** The cherry-pick package `file` sits inside, if any. */
+  cherryRootForFile: (file: string) => CherryRoot | undefined;
+}
+
+/**
+ * Every declared entry FILE → its specifier, for all bundles rather than only cherry-pick ones. A
+ * consumer that imports the barrel by path (`../../packages/pkg/src/main.ts`) as well as by name
+ * would otherwise get the chunk's copy for one and a freshly loaded one for the other — two
+ * module-level states, no error. Cherry-pick already covered this for its own packages; a bundle
+ * without `subpaths` had no `load` reach at all.
+ *
+ * Both the declared path and its realpath are registered, since either spelling can reach `load`.
+ */
+function collectEntryFiles(bundles: Bundles): { files: string[]; specifierByFile: Map<string, string> } {
+  const files: string[] = [];
+  const specifierByFile = new Map<string, string>();
+  for (let i = 0, len = bundles.length; i < len; ++i) {
+    for (const [specifier, entryPath] of Object.entries((bundles[i] as Bundles[number]).entries)) {
+      const spellings = [entryPath, safeRealpath(entryPath)];
+      for (let s = 0; s < spellings.length; ++s) {
+        const spelling = spellings[s] as string;
+        const key = toComparablePath(spelling);
+        if (!specifierByFile.has(key)) {
+          specifierByFile.set(key, specifier);
+          files.push(spelling);
+        }
+      }
+    }
+  }
+  return { files, specifierByFile };
+}
+
+/**
+ * Package root → bundle, for cherry-pick bundles only. `resolveId` cannot serve a deep import written
+ * as a relative (or absolute) path: its filter sees the specifier alone, and nothing in
+ * `../../packages/pkg/x` says which package it lands in — only the importer does, which the filter
+ * cannot see. By `load` the id IS the resolved absolute path, so one precise root test covers every
+ * spelling.
+ */
+function collectCherryRoots(bundles: Bundles): CherryRoot[] {
+  const readNearestPackageJson = createPackageJsonReader();
+  const roots: CherryRoot[] = [];
+  for (let i = 0, bLen = bundles.length; i < bLen; ++i) {
+    const b = bundles[i] as Bundles[number];
+    if (b.subpaths === undefined || b.subpaths === false) {
+      continue;
+    }
+    for (const [specifier, entryPath] of Object.entries(b.entries)) {
+      // The same derivation the merge plugin slots by — see `entryPackageRoot`.
+      const root = entryPackageRoot(entryPath, readNearestPackageJson);
+      if (root === undefined) {
+        continue;
+      }
+      const existing = roots.find((r) => r.root === root);
+      if (existing) {
+        existing.specifiers.push(specifier);
+      } else {
+        roots.push({ root, name: b.name, specifiers: [specifier] });
+      }
+    }
+  }
+  return roots;
+}
+
+/** Longest first, so a key that is another's prefix cannot win the alternation and force backtracking. */
+function longestFirstAlternation(values: readonly string[]): string {
+  return [...values]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegex)
+    .join("|");
+}
+
+export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
+  const bundles = handle.bundles;
+
+  // Declared-key → bundle name, so lazy resolveId maps a bare specifier (or `pkg/subpath`) to its
+  // bundle before any build. Last-declared wins on collision.
+  const declaredKeyToBundleName = new Map<string, string>();
+  const prebuildNames: string[] = [];
+  for (let i = 0, bLen = bundles.length; i < bLen; ++i) {
+    const b = bundles[i] as Bundles[number];
+    const keys = Object.keys(b.entries);
+    for (let k = 0, kLen = keys.length; k < kLen; ++k) {
+      declaredKeyToBundleName.set(keys[k] as string, b.name);
+    }
+    // Per-bundle wins over handle-level, already merged onto `b.prebuild` by definePrecookedBundles.
+    if (b.prebuild === true) {
+      prebuildNames.push(b.name);
+    }
+  }
+
+  const escapedVirtualPrefix = escapeRegex(VIRTUAL_PREFIX);
+  // A declared key matches only at a `/`, `?`, `#`, or end boundary so `react` can't swallow `react-dom`.
+  const resolveIdFilter =
+    handle._declaredKeys.length > 0
+      ? new RegExp(
+          `^(?:(?:${longestFirstAlternation(handle._declaredKeys)})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`
+        )
+      : new RegExp(`^${escapedVirtualPrefix}`);
+
+  const cherryRoots = collectCherryRoots(bundles);
+  const { files: declaredEntryFiles, specifierByFile: specifierByEntryFile } = collectEntryFiles(bundles);
+
+  const loadAlternatives = [escapedVirtualPrefix];
+  if (cherryRoots.length > 0) {
+    loadAlternatives.push(`(?:${longestFirstAlternation(cherryRoots.map((r) => r.root))})[/\\\\]`);
+  }
+  if (declaredEntryFiles.length > 0) {
+    // Anchored at both ends (bar a `?query`/`#hash`) so a longer path that merely starts with an
+    // entry file's name cannot enter `load`.
+    loadAlternatives.push(`(?:${declaredEntryFiles.map(escapeRegex).join("|")})(?:[?#]|$)`);
+  }
+
+  return {
+    resolveIdFilter,
+    loadFilter: new RegExp(`^(?:${loadAlternatives.join("|")})`),
+    prebuildNames,
+    specifierByEntryFile,
+
+    findBundleNameForSource(source: string): string | undefined {
+      const exact = declaredKeyToBundleName.get(source);
+      if (exact !== undefined) {
+        return exact;
+      }
+      let i = source.lastIndexOf("/");
+      while (i > 0) {
+        const hit = declaredKeyToBundleName.get(source.slice(0, i));
+        if (hit !== undefined) {
+          return hit;
+        }
+        i = source.lastIndexOf("/", i - 1);
+      }
+      return undefined;
+    },
+
+    cherryRootForFile(file: string): CherryRoot | undefined {
+      for (let i = 0, len = cherryRoots.length; i < len; ++i) {
+        const r = cherryRoots[i] as CherryRoot;
+        const c = file.charCodeAt(r.root.length);
+        if ((c === 47 /** / */ || c === 92) /** \ */ && file.startsWith(r.root)) {
+          return r;
+        }
+      }
+      return undefined;
+    },
+  };
+}

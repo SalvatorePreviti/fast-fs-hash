@@ -543,4 +543,35 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(cacheFiles(cacheDir).some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
     expect(await build()).toBe(true);
   });
+
+  test("a config change is `stale`: one rebuild into the SAME path, then warm again", async () => {
+    // The fingerprint lives inside `bundle.fsh`, not in any filename, so a changed configuration
+    // opens as `stale` rather than naming a second copy. That is the whole reason the layout needs
+    // no retention: the directory a bundle owns holds one generation, whatever the config does.
+    const entry = path.join(cacheDir, "stale-entry.mjs");
+    writeFileSync(entry, `export const value = 1;\n`);
+    const build = async (extraFingerprint: string) => {
+      await using handle = definePrecookedBundles(
+        [{ name: "st", entries: { st: entry }, extraFingerprint, watch: false }],
+        { cacheDir, projectRoot: cacheDir }
+      );
+      const built = await handle.resolve("st");
+      return { file: built.file, fromCache: built.fromCache };
+    };
+
+    const first = await build("a");
+    expect(first.fromCache).toBe(false);
+    expect((await build("a")).fromCache).toBe(true);
+
+    // Changed config: rebuilt, and at the very same path — which is what lets a dependent bake that
+    // path into its own artifact and never rebuild for it.
+    const changed = await build("b");
+    expect(changed.fromCache).toBe(false);
+    expect(changed.file).toBe(first.file);
+
+    // And warm again straight after, so `stale` costs exactly one rebuild, not one per run.
+    expect((await build("b")).fromCache).toBe(true);
+    // One artifact, not two: nothing accumulated for the superseded configuration.
+    expect(cacheFiles(cacheDir).filter((f) => f.endsWith(".precook.mjs")).length).toBe(1);
+  });
 });

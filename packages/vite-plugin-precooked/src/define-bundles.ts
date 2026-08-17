@@ -20,16 +20,17 @@ import { addDependent, buildDependencyGraph } from "./dependency-graph.ts";
 import { computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
-import { clearLiveEntries, clearWorkerManifestClaims, writeNodeEntry } from "./node-entry.ts";
+import {
+  clearLiveEntries,
+  clearWorkerManifestClaims,
+  registerDeclaredBundles,
+  sweepCacheDir,
+  writeNodeEntry,
+} from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, realpathAllowingMissing } from "./path-utils.ts";
 import { resolveFilesSupplier, resolveProjectMarkers } from "./project-markers.ts";
-import {
-  handleSourceMapsMode,
-  resolveShareSourceText,
-  resolveSourceMaps,
-  resolveWatchSetting,
-} from "./resolve-options.ts";
+import { resolveShareSourceText, resolveSourceMaps, resolveWatchSetting } from "./resolve-options.ts";
 
 /** Both name a directory, so both are held to what a directory name may safely contain. */
 function validSegment(option: string, value: string): string {
@@ -185,14 +186,12 @@ export function definePrecookedBundles(
     resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot)
   );
 
-  const { siblingsByName } = buildDependencyGraph(effectiveBundles);
+  const { siblingsByName, siblingPackagesByName } = buildDependencyGraph(effectiveBundles);
   /**
    * Reverse edges: who has to be told when this bundle rebuilds. Empty until a build meets a
    * cross-bundle import — the graph is discovered, not declared, so nothing here is known up front.
    */
   const dependentsOf = new Map<string, string[]>();
-
-  const sourceMapsMode = handleSourceMapsMode(effectiveBundles, options.sourceMaps);
 
   let disposed = false;
 
@@ -236,12 +235,6 @@ export function definePrecookedBundles(
   const defaultConditions = resolveConditions(undefined, options.conditions);
   const conditionsOf = (name: string): ResolvedConditions => conditionsByName.get(name) ?? defaultConditions;
 
-  /**
-   * Start a background cache sweep, unless the handle is gone. A thunk rather than a promise so a
-   * build that lands after dispose never starts one at all — a queued native sweep cannot be
-   * cancelled, so not starting it is the only lever there is. Whatever is already running is left
-   * to finish on its own: it is best-effort housekeeping, and nothing waits on it.
-   */
   // Hoist handle-level options read on every build into locals.
   const onBuiltCb = options.onBundleBuilt;
   const onErrorCb = options.onBundleError;
@@ -310,6 +303,23 @@ export function definePrecookedBundles(
           return file;
         }
       : undefined;
+    const siblingPackages = siblingPackagesByName.get(cfgName);
+    // The deep-import twin of `siblingEntry`: same edge, same proxy directory, but the module is one
+    // the owner merely REACHES, so only its cherry-pick walk can name it. `undefined` when that walk
+    // never got there, which leaves the decision to `transitivePackages` and warns below.
+    const siblingModule = siblingPackages
+      ? async (specifier: string, owner: string, file: string): Promise<string | undefined> => {
+          addDependent(dependentsOf, owner, cfgName);
+          const ownerBuilt = await handle.resolve(owner, target);
+          try {
+            const proxy = await writeNodeEntry(cacheDir, handle.token, ownerBuilt, specifier, file);
+            autoDependencyProxies.add(proxy);
+            return proxy;
+          } catch {
+            return undefined;
+          }
+        }
+      : undefined;
     logger?.debug?.("build start", { name: cfgName, fromWatch });
     try {
       const [expanded, extraInputs, projectMarkers, contextDigest] = await Promise.all([
@@ -324,6 +334,18 @@ export function definePrecookedBundles(
         skipCacheCheck: expanded.cache === false,
         siblingSpecifiers: siblings,
         siblingEntry,
+        siblingPackages,
+        siblingModule,
+        onUndeclaredSubpath: (specifier, owner, reason) =>
+          logger?.warn?.(
+            `${specifier} reaches inside a package bundle ${JSON.stringify(owner)} owns, but ${reason}. ` +
+              `It is therefore resolved on its own here — inlined, or externalized to the file itself — ` +
+              `which leaves this graph with a SECOND copy of that package, its module state separate ` +
+              `from the artifact everything else loads. Nothing downstream can detect that: both copies ` +
+              `work. Fix it by declaring the subpath in ${JSON.stringify(owner)}'s \`entries\`, turning on ` +
+              `its \`subpaths\`, or importing through a specifier it already declares.`,
+            { name: cfgName, specifier, owner }
+          ),
         autoDependencyProxies,
         globalConfigure: globalRolldown,
         handleTransitivePackages: globalTransitivePackages,
@@ -341,6 +363,9 @@ export function definePrecookedBundles(
       // not at build. The proxies this bundle IMPORTS are already on disk — `siblingEntry` wrote each
       // one as it met it — so what is left is the ones anything downstream will import from us.
       await writeNodeEntries(built);
+      // After a build rather than at handle creation: by now every declaration is registered, and a
+      // cache dir nothing ever builds into has nothing to collect.
+      sweepCacheDir(cacheDir);
       const durationMs = performance.now() - startedAt;
       logger?.info?.("build complete", {
         name: cfgName,
@@ -581,7 +606,7 @@ export function definePrecookedBundles(
     bundles: effectiveBundles,
     projectRoot,
     cacheDir,
-    sourceMapsMode,
+    _logger: logger,
     // On by default, in every runtime rather than only where it pays: guessing from `process.env.VITEST`
     // meant the answer depended on which module got evaluated first, and the cost it was avoiding is not
     // real — a single-process `vite dev` has already opened the addon for its own cache, so the hooks
@@ -732,6 +757,10 @@ export function definePrecookedBundles(
       };
     },
   };
+
+  // Before anything can resolve, so the orphan sweep never reads a declared-but-unbuilt bundle of ours
+  // as abandoned. Dropped again by `clearLiveEntries` on dispose.
+  registerDeclaredBundles(cacheDir, handle.token, names);
 
   return handle;
 }

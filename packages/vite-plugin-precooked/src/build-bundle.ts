@@ -14,6 +14,7 @@ import type {
   SubpathsOption,
   TransitivePackagesOption,
 } from "./define-bundles-types.ts";
+import type { SiblingPackage } from "./dependency-graph.ts";
 import { INTRINSICS_DEFINE } from "./intrinsics.ts";
 import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
@@ -144,6 +145,12 @@ export interface BuildBundleOptions {
   siblingSpecifiers: ReadonlyMap<string, string> | undefined;
   /** Makes an undeclared cross-bundle import an edge rather than an error. See the externals plugin. */
   siblingEntry: ((specifier: string, owner: string) => Promise<string>) | undefined;
+  /** Package -> owning sibling, for a specifier reaching inside one. See the externals plugin. */
+  siblingPackages: ReadonlyMap<string, SiblingPackage> | undefined;
+  /** Resolves a module inside a sibling's package to that sibling's proxy. See the externals plugin. */
+  siblingModule: ((specifier: string, owner: string, file: string) => Promise<string | undefined>) | undefined;
+  /** Reports a deep sibling import that had to be inlined — a second copy of that package. */
+  onUndeclaredSubpath: ((specifier: string, owner: string, reason: string) => void) | undefined;
   readNearestPackageJson: ReadNearestPackageJson;
   /**
    * Extra absolute paths folded into `built.inputFiles` so the watcher reacts
@@ -217,6 +224,10 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       projectRoot: opts.projectRoot,
       siblingSpecifiers: opts.siblingSpecifiers,
       siblingEntry: opts.siblingEntry,
+      forbid: config.forbid,
+      siblingPackages: opts.siblingPackages,
+      siblingModule: opts.siblingModule,
+      onUndeclaredSubpath: opts.onUndeclaredSubpath,
       perBundle: perBundleTransitive,
       handleLevel: handleTransitivePackages,
       externalIds,
@@ -270,6 +281,12 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       ...(emitSourceMap && target === "node"
         ? { intro: setupIntro(sourceMaps.mode === "all-external", dirname(file), opts.projectRoot) }
         : {}),
+      // `polyfillRequire` is deliberately LEFT ON. Rolldown's fallback is anchored at the artifact,
+      // so the intrinsics banner shadows it per file wherever it can — but it is not a redundant
+      // safety net, it is the only `require` some modules get: `preservePaths: false` installs no
+      // banner at all, and a literal `require("x")` rolldown cannot resolve (an optional dep in a
+      // try/catch) stays a runtime call the banner has no reason to shadow. Turning it off cost
+      // ag-grid3's suite 580 workers, every one of them "require is not defined".
       // One merged chunk is the invariant: this inlines internal `import()`
       // instead of splitting into sibling chunks (each a fresh worker disk read
       // + parse, defeating the point); external dynamic imports stay external.

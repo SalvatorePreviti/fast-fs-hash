@@ -20,6 +20,81 @@ export const INTRINSICS_DEFINE: Readonly<Record<string, string>> = {
   "require.cache": "__precook_m.require.cache",
 };
 
+/** `$`, `_`, a letter or a digit — the code units that continue a JS identifier. */
+const isIdentPart = (c: number): boolean =>
+  ((c | 32) - 97) >>> 0 < 26 || (c - 48) >>> 0 < 10 || c === 95 /** _ */ || c === 36; /** $ */
+
+/** The file binds `require` itself, so nothing may shadow it. */
+const REQUIRE_BOUND = 1;
+/** The file uses `require` in a way rolldown cannot settle at build time — see {@link requireUsage}. */
+const REQUIRE_RUNTIME = 2;
+
+/** Index of the first code unit at or after `j` that is not whitespace. */
+function skipSpace(code: string, j: number): number {
+  for (;;) {
+    const c = code.charCodeAt(j);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) {
+      return j;
+    }
+    ++j;
+  }
+}
+
+/**
+ * How a source uses `require`, as {@link REQUIRE_BOUND} | {@link REQUIRE_COMPUTED}.
+ *
+ * Both answers decide whether the banner shadows `require`, and both come out of one vectorized
+ * `indexOf` walk — the characters either side of each whole-word occurrence are the whole analysis.
+ * Asking about the binding rather than matching declaration syntax is what makes it hard to fool:
+ * `require$1 = x` is not a binding (rolldown's own rename, and `$` continues an identifier), while a
+ * declarator list — `const x = 1, require = f()` — is caught for free, since nothing about the
+ * `const` is consulted. `require("x")`, `require.resolve`, `const x = require` and `declare const
+ * require: NodeRequire` are all uses, so they keep the shadow they need.
+ *
+ * Misses `function require(){}`, a binding followed by `(`. Bizarre, and it fails loudly at build
+ * rather than silently at runtime.
+ */
+/** `import { createRequire as require }` binds it without ever assigning. */
+function isAliasBinding(code: string, at: number): boolean {
+  let k = at - 1;
+  let c = 0;
+  while (k >= 0 && ((c = code.charCodeAt(k)) === 32 || c === 9 || c === 10 || c === 13)) {
+    --k;
+  }
+  return c === 115 /** s */ && code.charCodeAt(k - 1) === 97 /** a */ && !isIdentPart(code.charCodeAt(k - 2));
+}
+
+function requireUsage(code: string): number {
+  let flags = 0;
+  let i = code.indexOf("require");
+  while (i >= 0) {
+    const end = i + 7;
+    // Whole word only, or `require$1` and `prequire` would answer for `require`.
+    if (!isIdentPart(code.charCodeAt(end)) && !isIdentPart(code.charCodeAt(i - 1))) {
+      const j = skipSpace(code, end);
+      const c = code.charCodeAt(j);
+      if (c === 61 /** = */ && code.charCodeAt(j + 1) !== 61 /** = */ && code.charCodeAt(j + 1) !== 62 /** > */) {
+        return flags | REQUIRE_BOUND; // Bound: nothing later can change the answer.
+      }
+      if (c === 40 /** ( */) {
+        // A quoted argument is a specifier rolldown resolves and INLINES at build time — leaving it
+        // alone is what keeps the module in the graph at all. Anything else it cannot settle, and
+        // this is the ONLY shape that earns a shadow: a bare value use (`const r = require`) does
+        // not, because rolldown follows the alias into a literal call on its own, and counting it
+        // would let the word `require` in a COMMENT cost a file every inline it had.
+        const a = code.charCodeAt(skipSpace(code, j + 1));
+        if (a !== 34 /** " */ && a !== 39 /** ' */ && a !== 96 /** ` */) {
+          flags |= REQUIRE_RUNTIME;
+        }
+      } else if (c !== 46 /** . */ && isAliasBinding(code, i)) {
+        return flags | REQUIRE_BOUND;
+      }
+    }
+    i = code.indexOf("require", end);
+  }
+  return flags;
+}
+
 /**
  * Single-line banner declaring `__precook_m` for one source file, or
  * `null` when the rust filter matched only inside a comment. Kept on
@@ -40,14 +115,17 @@ export function buildIntrinsicsBanner(code: string, filePath: string, isCjs: boo
 
   let banner = "var __precook_m=__precook_d(";
   banner += JSON.stringify(filePath);
-  if (isCjs) {
-    banner += ");";
-  } else if (hasRequireToken) {
-    banner += ",1),require=__precook_m.require;";
-  } else {
-    banner += ",1);";
+  banner += isCjs ? ")" : ",1)";
+  // Shadowed exactly when rolldown cannot settle the call itself AND the file has no `require` of its
+  // own to clobber. Otherwise rolldown's chunk-level polyfill answers — which still resolves, but from
+  // the ARTIFACT, so a relative specifier fails and a bare one finds a second copy of the package.
+  // Narrow on purpose: over-shadowing takes the literal calls rolldown would have INLINED and routes
+  // them through the runtime loader, which is how a package stops being bundled at all.
+  const usage = hasRequireToken ? requireUsage(code) : 0;
+  if ((usage & REQUIRE_RUNTIME) !== 0 && (usage & REQUIRE_BOUND) === 0) {
+    banner += ",require=__precook_m.require";
   }
-  return banner;
+  return banner + ";";
 }
 
 /**

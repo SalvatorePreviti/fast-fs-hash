@@ -108,6 +108,7 @@ const require = createRequire(import.meta.url);
 export default defineConfig({
   plugins: [
     precooked({
+      id: "app",
       bundles: [
         {
           name: "date-fns",
@@ -122,6 +123,10 @@ export default defineConfig({
 Any test that imports `"date-fns"` now resolves into the precooked
 bundle. `require.resolve` picks the same copy your config would
 otherwise have loaded — including nested versions in a monorepo.
+
+`id` names the folder this handle owns under `cacheDir`. It is required,
+because that name is the only thing keeping two configurations that
+share a `cacheDir` out of each other's way — see [Naming the cache](#naming-the-cache-id-and-profile).
 
 ---
 
@@ -139,15 +144,18 @@ import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
 
 const require = createRequire(import.meta.url);
 
-const handle = definePrecookedBundles([
-  {
-    name: "deps",
-    entries: {
-      jsdom: require.resolve("jsdom"),
-      "date-fns": require.resolve("date-fns"),
+const handle = definePrecookedBundles(
+  [
+    {
+      name: "deps",
+      entries: {
+        jsdom: require.resolve("jsdom"),
+        "date-fns": require.resolve("date-fns"),
+      },
     },
-  },
-]);
+  ],
+  { id: "deps" }
+);
 
 export default defineConfig({
   test: {
@@ -175,9 +183,10 @@ import { definePrecookedBundles } from "vite-plugin-precooked";
 
 const require = createRequire(import.meta.url);
 
-export const handle = definePrecookedBundles([
-  { name: "deps", entries: { "date-fns": require.resolve("date-fns") } },
-]);
+export const handle = definePrecookedBundles(
+  [{ name: "deps", entries: { "date-fns": require.resolve("date-fns") } }],
+  { id: "deps" }
+);
 ```
 
 ```ts
@@ -206,6 +215,37 @@ error, but a `vitest.workspace.ts` **file** is ignored in silence — no error,
 no warning, exit 0, the suite just runs as one unconfigured project. Move it
 to `test.projects` before you upgrade.
 
+### Naming the cache: `id` and `profile`
+
+`id` is required and names the directory this handle owns; `profile`
+splits it once more and defaults to `process.env.NODE_ENV ?? "default"`
+(so `test` under vitest). Everything the handle writes lives under
+`<cacheDir>/<id>/<profile>/` and nothing of it lives anywhere else.
+
+```ts
+definePrecookedBundles([...], { id: "app" });                 // .precooked/app/test/
+definePrecookedBundles([...], { id: "app", profile: "wasm" }); // .precooked/app/wasm/
+```
+
+They exist because a `cacheDir` is shared by default — it is derived
+from the project root — so two handles declaring a bundle of the same
+name would otherwise land on the same files. Anything that differs
+between configurations **meant to coexist** belongs in the name;
+anything that merely changes over time for one configuration does not,
+and is tracked inside `bundle.fsh` instead.
+
+That is the whole rule, and it is why there is no retention policy:
+two `id`s are two directories that stay warm side by side, while one
+`id` built two ways is one directory whose newer build wins. The
+common case — the same suite run in dev and in CI — is handled by the
+`profile` default without anyone opting in.
+
+Reach for `profile` when one project builds the same bundles more than
+one way (a feature flag, a target matrix); reach for a second `id`
+when it is really a different application.
+
+---
+
 ### Handle or shorthand, not both
 
 `precooked()` takes **either** a handle **or** the array shorthand with
@@ -213,7 +253,7 @@ the same options `definePrecookedBundles` accepts:
 
 ```ts
 precooked({ handle });                                  // already configured
-precooked({ bundles: [...], cacheDir, prune, logger }); // built internally
+precooked({ bundles: [...], id: "app", logger });       // built internally
 ```
 
 The plugin has no configuration of its own, so there is nowhere for a
@@ -233,10 +273,13 @@ Precedence per bundle: **per-bundle `prebuild` → handle-level → `false`**.
 
 ```ts
 // Lazy everywhere except one critical bundle:
-definePrecookedBundles([
-  { name: "always-used", entries: {...}, prebuild: true },
-  { name: "rarely-used", entries: {...} },              // lazy
-]);
+definePrecookedBundles(
+  [
+    { name: "always-used", entries: {...}, prebuild: true },
+    { name: "rarely-used", entries: {...} },            // lazy
+  ],
+  { id: "app" }
+);
 ```
 
 ---
@@ -264,20 +307,34 @@ runs, pass `projectRoot: import.meta.dirname` explicitly to pin it.
   has hardcoded path-rewriting for that directory that would mangle
   the bundle ids. The sibling location dodges it.
 
-Inside it, one directory per bundle *configuration* — the unit
-retention evicts whole, so a proxy can never outlive, or be reaped
-before, the artifact it re-exports:
+Inside it, every path is a function of your `id`, your `profile` and
+the bundle name — never of the configuration's hash:
 
 ```text
 node_modules/.precooked/
-  ag-grid.3ab4b40fa2/              # <bundle>.<fingerprint>
-    bundle.precook.mjs             # the artifact workers import()
-    bundle.precook.mjs.map
-    bundle.fsh                     # tracked inputs + their hashes
-    entry.ag-grid-community.<h>.mjs  # one proxy per exposed specifier
-  node-entry.manifest.<pid>.json   # run-scoped, for the worker runtime
-  setup-stub.<specifier>.<h>.mjs   # named in vitest's `setupFiles`
+  app/                             # the handle's `id`
+    test/                          # `profile` — NODE_ENV by default
+      ag-grid/                     # bundle name
+        node/                      # target: `node` and `browser` never share
+          bundle.precook.mjs       # the artifact workers import()
+          bundle.precook.mjs.map
+          bundle.fsh               # tracked inputs, their hashes, the fingerprint
+          entry.ag-grid-community.<h>.mjs  # one proxy per exposed specifier
+      node-entry.manifest.<pid>.json   # run-scoped, for the worker runtime
+      setup-stub.<specifier>.<h>.mjs   # named in vitest's `setupFiles`
 ```
+
+Nothing here grows. The configuration that produced a bundle is recorded
+*inside* `bundle.fsh`, so changing it makes the entry **stale** and the
+bundle rebuilds into the same directory rather than naming a second copy
+beside it — which is why there is no retention policy to tune, and why a
+dependent can bake a proxy path into its own artifact and never rebuild
+for it. Give two configurations meant to coexist two different `id`s (or
+`profile`s) and they get two directories; give them the same and the
+newer one simply wins.
+
+The only run-scoped file is the worker manifest, named for the pid that
+wrote it and collected when that process is gone.
 
 The path is an implementation detail — nothing outside the plugin
 should glob it — but `rm -rf node_modules/.precooked` is always safe.
@@ -456,6 +513,36 @@ export interface PrecookedBundleConfig {
 ```ts
 /** Handle-level settings: defaults for every bundle, plus where and how the cache lives. */
 export interface DefinePrecookedBundlesOptions {
+  /**
+   * **Required.** Names this handle's cache: everything it writes lives under
+   * `<cacheDir>/<id>/<profile>/` and nothing of it lives anywhere else, so `rm -rf` on that directory
+   * is both safe and complete.
+   *
+   * It is an identity, not a hash — you choose it, so you decide what counts as a separate cache. Two
+   * runs that should keep their own warm artifacts (a config that branches on a flag, a CI variant, a
+   * second vitest project) get distinct ids; two that should share one build get the same. Sharing an
+   * id with a configuration that genuinely differs is not an error — the fingerprint stored inside
+   * each cache entry catches it and rebuilds — but the two then take turns rebuilding, which is what
+   * distinct ids are for.
+   *
+   * Mandatory rather than defaulted because the failure it prevents is invisible: a default would be
+   * shared by handles that never meant to share, and nothing on disk would say so.
+   *
+   * `target` (`node` / `browser`) is NOT yours to encode — one handle serves both at once, so it is
+   * always a directory further down.
+   */
+  id: string;
+  /**
+   * Which build profile this is, defaulting to `process.env.NODE_ENV` (so `test` under vitest, since
+   * vitest sets it) and to `"default"` when that is unset.
+   *
+   * A second identity dimension beside {@link id}, defaulted rather than required because it is the
+   * one people forget: a `rolldown` configurer that reads the environment produces different bytes in
+   * development and production, and without this they would share one entry and evict each other on
+   * every switch. Set it explicitly for anything else the build reads — `profile: process.env.CI ?
+   * "ci" : "local"`.
+   */
+  profile?: string;
   /** Handle-level rolldown configurer; per-bundle composes after. */
   rolldown?: RolldownConfigure;
   /**
@@ -471,17 +558,12 @@ export interface DefinePrecookedBundlesOptions {
    * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
    */
   cacheDir?: string;
-  /**
-   * Retention policy for `cacheDir`, or `false` to never prune. Defaults are tuned
-   * for a developer machine — see {@link PrecookedPruneOptions}.
-   */
-  prune?: PrecookedPruneOption;
   /** Handle-level fingerprint extras; per-bundle composes after. */
   extraFingerprint?: ExtraFingerprint;
   /**
-   * Project-wide config files (no globs) that invalidate every bundle.
-   * Hashed once per process. Root `package.json` + nearest/root
-   * `tsconfig.json` are tracked automatically.
+   * Project-wide config files (no globs) that invalidate every bundle: they are tracked inputs of
+   * every cache entry. Root `package.json` + lockfile + nearest/root `tsconfig.json` are tracked
+   * automatically.
    */
   extraConfigFiles?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>);
   /** Handle-level default; per-bundle wins. */
@@ -701,8 +783,14 @@ export interface SubpathExport {
  * across multiple vite plugin instances (e.g. vitest workspaces).
  */
 export interface PrecookedBundlesHandle {
-  /** Identity used by the plugin to look up state. */
-  readonly id: symbol;
+  /** Resolved {@link DefinePrecookedBundlesOptions.id} — the name of this handle's cache folder. */
+  readonly id: string;
+  /**
+   * Per-INSTANCE identity, for the per-directory maps the plugin and the node-entry writer key on.
+   * Distinct from {@link id}, which two handles may deliberately share: they then write into one
+   * folder, and each still has to be able to withdraw only its own contributions when disposed.
+   */
+  readonly token: symbol;
   /** Bundle definitions in declaration order. */
   readonly bundles: readonly PrecookedBundleConfig[];
 
@@ -714,12 +802,6 @@ export interface PrecookedBundlesHandle {
    * {@link DefinePrecookedBundlesOptions.cacheDir}.
    */
   readonly cacheDir: string;
-  /**
-   * Strongest {@link SourceMapsOption} mode across the declared bundles. The
-   * plugin's worker-side remap is installed per process, not per bundle, so it
-   * has to key off the whole handle.
-   */
-  readonly sourceMapsMode: ResolvedSourceMaps["mode"];
   /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
   readonly registerHooks: boolean;
   /**
@@ -749,11 +831,7 @@ export interface PrecookedBundlesHandle {
   /** Eagerly build every declared bundle in parallel. */
   warmup(): Promise<readonly BuiltBundle[]>;
 
-  /**
-   * Tear down watchers, clear cached state. Synchronous and idempotent. It starts no further cache
-   * sweeps, but one already queued runs to completion — a native sweep cannot be cancelled — so
-   * deleting `cacheDir` immediately after can race it. Pass `prune: false` if you own its lifetime.
-   */
+  /** Tear down watchers and clear cached state. Synchronous and idempotent. */
   dispose(): void;
 
   /** Disposable protocol — delegates to {@link dispose}. */
@@ -776,68 +854,6 @@ export interface PrecookedBundlesHandle {
    * names it, and `precookedSetup(handle, …)` would stop compiling for every consumer.
    */
   readonly _setupStubs: Map<string, string>;
-}
-```
-
-```ts
-/**
- * Retention policy for the on-disk artifact cache. Pass `false` to never prune —
- * for CI, or when something else owns the directory's lifetime.
- *
- * Two sweeps run in the background whenever a bundle is resolved — served from cache
- * as much as rebuilt, or a project that stops rebuilding would keep every generation
- * it ever wrote — and neither ever deletes what the current run is being served.
- * Every field is optional; omitted fields keep the default.
- */
-export type PrecookedPruneOption = false | PrecookedPruneOptions;
-```
-
-```ts
-/** The retention budgets. Every field is optional; an omitted one keeps its default. */
-export interface PrecookedPruneOptions {
-  /**
-   * Generations kept per bundle name — one directory each, holding that configuration's artifact,
-   * source map, input record and node-entry proxies. A package whose config never changes has
-   * exactly one, so this is headroom for the variants that legitimately coexist —
-   * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
-   * Default `8`.
-   */
-  keepPerBundle?: number;
-  /**
-   * Reclaim age for the directory-wide sweep — the only thing that can ever see a
-   * renamed or deleted bundle's leftovers, since no per-name pattern matches them.
-   *
-   * This is time since last **use**, not since last build: the cache stamps an
-   * entry whenever it is served from. Default `14` days. Being wrong costs one
-   * rebuild.
-   */
-  maxAgeMs?: number;
-  /**
-   * Reclaim age for artifacts of bundle names this handle does not declare — renamed,
-   * deleted, or moved to another config. Shorter than {@link maxAgeMs} because nothing
-   * here will ever ask for them again. Default `3` days; `0` disables the sweep.
-   *
-   * A name unknown here may still be another handle's live bundle in a shared cache
-   * directory, which is why this is an age policy and not a liveness one: `minAgeMs`
-   * keeps whatever was used recently, and being wrong costs that handle one rebuild.
-   */
-  orphanMaxAgeMs?: number;
-  /**
-   * Nothing used this recently is evicted by the size/count ceilings below,
-   * whatever they say. A sibling project or a parallel test run may still be
-   * importing an artifact this process considers idle. Default `24` hours.
-   */
-  minAgeMs?: number;
-  /** Directory-wide byte ceiling. Default `1` GiB. */
-  maxTotalBytes?: number;
-  /** Directory-wide generation ceiling, across every bundle sharing it. Default `200`. */
-  maxEntries?: number;
-  /**
-   * Minimum gap between directory-wide sweeps, remembered on disk so it survives
-   * process restarts — twenty `vitest run`s in an afternoon sweep once, not twenty
-   * times. Default `20` minutes.
-   */
-  intervalMs?: number;
 }
 ```
 
@@ -1364,15 +1380,18 @@ don't: a specifier another bundle declares as an entry externalizes to
 that bundle's artifact automatically.
 
 ```ts
-definePrecookedBundles([
-  { name: "test-lib", entries: { "@testing-library/dom": ... } },
-  {
-    name: "harness",
-    entries: { "my-harness": ... },
-    // Nothing to declare. `my-harness` importing "@testing-library/dom"
-    // resolves to test-lib's artifact, because test-lib declared it.
-  },
-]);
+definePrecookedBundles(
+  [
+    { name: "test-lib", entries: { "@testing-library/dom": ... } },
+    {
+      name: "harness",
+      entries: { "my-harness": ... },
+      // Nothing to declare. `my-harness` importing "@testing-library/dom"
+      // resolves to test-lib's artifact, because test-lib declared it.
+    },
+  ],
+  { id: "app" }
+);
 ```
 
 The dependent's artifact imports a proxy named after the dependency's.
@@ -1530,9 +1549,9 @@ paths so every file keeps its real `__dirname` / `__filename`, so
 `node_modules/.precooked` is not portable — don't restore it into a
 different checkout path or share it between CI runners. A moved
 checkout fingerprint-misses and rebuilds cleanly; only an identical
-path on a different machine could serve stale paths. On each rebuild a
-bundle's superseded fingerprints are pruned automatically, so the
-directory doesn't grow across dependency upgrades.
+path on a different machine could serve stale paths. Every rebuild
+overwrites the one directory that bundle owns, so the cache doesn't
+grow across dependency upgrades.
 
 ### Faster worker startup with Node's compile cache
 
