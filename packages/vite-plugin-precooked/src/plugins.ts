@@ -13,7 +13,14 @@ import type {
   TransitivePackagesResolver,
 } from "./define-bundles-types.ts";
 import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
-import { INTRINSICS_CODE_RE, INTRINSICS_FILE_RE, isAbsoluteId, isCjsSource, isNodeBuiltin } from "./path-utils.ts";
+import {
+  INTRINSICS_CODE_RE,
+  INTRINSICS_FILE_RE,
+  isAbsoluteId,
+  isCjsSource,
+  isNodeBuiltin,
+  relativeUnder,
+} from "./path-utils.ts";
 
 /** Native rust MagicString ctor (`RolldownMagicString`), when available. */
 type MagicStringCtor = new (source: string) => { prepend(content: string): unknown };
@@ -315,6 +322,10 @@ export interface BuildExternalsPluginOptions {
   name: string;
   /** Composed handle + bundle aliases. Applied to bare specifiers here, not in the alias plugin. */
   aliases: readonly PrecookedAlias[];
+  /** Directory the artifact is written to — what a relative external is resolved against. */
+  outDir: string;
+  /** An external under this root is emitted relative to {@link outDir}; anything else stays absolute. */
+  projectRoot: string;
   /**
    * Selects what counts as a built-in. Under `"node"` a bare `fs` is one; under `"browser"` it is the
    * npm shim a browser build is meant to bundle, so only the unambiguous `node:` prefix qualifies.
@@ -374,6 +385,7 @@ export interface BuildExternalsPluginOptions {
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers, siblingEntry, aliases } = opts;
+  const { outDir, projectRoot } = opts;
   /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
   const crossBundleExternal = (file: string): { id: string; external: true } => {
     // Relative, unlike every other external here: the proxy is a SIBLING of this artifact, so the two
@@ -383,6 +395,24 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     externalIds?.add(id);
     externalIds?.add(file);
     return { id, external: true };
+  };
+  /**
+   * Relative to the artifact, for the same reason {@link crossBundleExternal} is: an absolute path is
+   * the one thing pinning an otherwise self-contained bundle to the machine that built it, and the
+   * artifact name is already checkout-independent (the fingerprint relativizes its inputs) — so a
+   * shared or restored cache would otherwise serve paths from someone else's disk.
+   *
+   * Only under `projectRoot`, where the distance from the cache dir is the same in every checkout.
+   * Outside it — a linked package, another node_modules root — absolute is the only stable answer.
+   * Rolldown resolves a relative external against the output chunk, not the importing module.
+   */
+  const portable = (id: string): string => {
+    const rel = relativeUnder(projectRoot, outDir, id);
+    if (rel === undefined) {
+      return id;
+    }
+    externalIds?.add(rel);
+    return rel;
   };
   // A Map, not the object: `entries` comes from user config, so a specifier named `toString` or
   // `constructor` would otherwise hit `Object.prototype` and be returned as a module id.
@@ -427,12 +457,12 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         };
         const externalTarget = async (target: string): Promise<{ id: string; external: true }> => {
           if (importer === undefined) {
-            return { id: await externalIdFor(this, target, importer, externalIds, kind), external: true };
+            return { id: portable(await externalIdFor(this, target, importer, externalIds, kind)), external: true };
           }
           const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
           let hit = externalized.get(key);
           if (hit === undefined) {
-            hit = externalIdFor(this, target, importer, externalIds, kind);
+            hit = externalIdFor(this, target, importer, externalIds, kind).then(portable);
             externalized.set(key, hit);
           }
           return { id: await hit, external: true };

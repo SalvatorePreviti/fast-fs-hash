@@ -667,6 +667,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
 
     const built = await buildBundle(config, {
       file: bundleFile,
+      projectRoot,
       globalConfigure,
       handleTransitivePackages,
       handleAliases,

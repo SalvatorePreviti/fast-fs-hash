@@ -1,5 +1,13 @@
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  join,
+  isAbsolute as pathIsAbsolute,
+  relative as pathRelative,
+  sep as pathSep,
+  resolve,
+} from "node:path";
 import { toComparablePath } from "fast-fs-hash";
 
 // One canonical form across both packages: `Watcher` keys its watched set the same
@@ -145,6 +153,25 @@ export function isNodeBuiltin(id: string): boolean {
  * POSIX `/…` (incl. `//`-UNC), a `\\server\share` UNC path, or a Windows drive
  * (`C:\` / `C:/`). Code units rather than a regex: measured ~4× cheaper.
  */
+/**
+ * `target` as a `./`-prefixed path relative to `fromDir`, or `undefined` when either sits outside
+ * `root`. Both must be under it for the distance between them to be the same in every checkout —
+ * which is what makes an artifact that names it portable. Outside, absolute is the only stable answer.
+ */
+export function relativeUnder(root: string, fromDir: string, target: string): string | undefined {
+  if (!isAbsoluteId(target) || !isUnder(root, target) || !isUnder(root, fromDir)) {
+    return undefined;
+  }
+  const rel = pathRelative(fromDir, target).split(pathSep).join("/");
+  return rel.charCodeAt(0) === 46 /* . */ ? rel : `./${rel}`;
+}
+
+/** Containment without the `/a/bc` vs `/a/b` false positive a bare `startsWith` gives. */
+function isUnder(root: string, file: string): boolean {
+  const rel = pathRelative(root, file);
+  return rel !== "" && !rel.startsWith("..") && !pathIsAbsolute(rel);
+}
+
 export function isAbsoluteId(id: string): boolean {
   const c0 = id.charCodeAt(0);
   if (c0 === 47 /* / */) {

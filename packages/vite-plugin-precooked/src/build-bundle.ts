@@ -19,6 +19,7 @@ import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { buildMergePlugin, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
+import { relativeUnder } from "./path-utils.ts";
 import type { DependencyExternals } from "./plugins.ts";
 import {
   buildAliasPlugin,
@@ -137,6 +138,8 @@ export interface BuildBundleOptions {
   target: PrecookedTarget;
   /** Absolute path for the merged bundle artifact. */
   file: string;
+  /** Portability boundary: an external under it is emitted relative to `file`, not absolutely. */
+  projectRoot: string;
   /** Specifiers this bundle's `dependsOn` siblings expose, already built. */
   dependencies: DependencyExternals | undefined;
   /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
@@ -157,16 +160,19 @@ const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
 
 /** The stack-remap installer, imported by a node artifact's own prologue. An absolute path, not a bare
  *  specifier: `cacheDir` is configurable and need not sit under a `node_modules` that can reach this
- *  package. Costs no portability — the artifact already names every external by absolute path. */
+ *  package. Absolute rather than relative like the externals below, because this package is often
+ *  outside the consumer's `projectRoot` — a linked checkout, or a different node_modules root. */
 const SETUP_IMPL = fileURLToPath(new URL("./setup-source-maps.mjs", import.meta.url));
 
 /** Shared so every bundle's two minify sections point at the same object. */
 const KEEP_NAMES = { function: true, class: true } as const;
 
-/** The prologue's only variable is the remap mode, so both strings are built once. */
-const SETUP_INTRO_IMPORT = `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(SETUP_IMPL)};\n__precookedInstall(`;
-const SETUP_INTRO_ALL_EXTERNAL = `${SETUP_INTRO_IMPORT}true);\n`;
-const SETUP_INTRO_INTERNAL = `${SETUP_INTRO_IMPORT}false);\n`;
+/** Relative when this package sits under the consumer's root, which a normal install does — same rule
+ *  as the externals. A linked checkout is outside it, where absolute is the only stable answer. */
+const setupIntro = (allExternal: boolean, outDir: string, projectRoot: string): string =>
+  `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(
+    relativeUnder(projectRoot, outDir, SETUP_IMPL) ?? SETUP_IMPL
+  )};\n__precookedInstall(${allExternal});\n`;
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, sourceMaps, conditions, target, file, watchExtras } = opts;
@@ -208,6 +214,8 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       entries,
       aliases,
       target,
+      outDir: dirname(file),
+      projectRoot: opts.projectRoot,
       dependencies: opts.dependencies,
       siblingSpecifiers: opts.siblingSpecifiers,
       siblingEntry: opts.siblingEntry,
@@ -265,7 +273,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       // once per realm, and loads exactly when there is something to remap. Node-only — a browser
       // artifact has no `createRequire`/`process` to remap with.
       ...(emitSourceMap && target === "node"
-        ? { intro: sourceMaps.mode === "all-external" ? SETUP_INTRO_ALL_EXTERNAL : SETUP_INTRO_INTERNAL }
+        ? { intro: setupIntro(sourceMaps.mode === "all-external", dirname(file), opts.projectRoot) }
         : {}),
       // One merged chunk is the invariant: this inlines internal `import()`
       // instead of splitting into sibling chunks (each a fresh worker disk read

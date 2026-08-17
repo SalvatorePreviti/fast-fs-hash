@@ -8,8 +8,10 @@ import { definePrecookedBundles, precooked } from "./_precooked.ts";
 const fixturesDir = path.resolve(import.meta.dirname, "fixtures/monorepo-versions");
 const appAEntry = path.join(fixturesDir, "app-a/entry.mjs");
 const appBEntry = path.join(fixturesDir, "app-b/entry.mjs");
-const appADualTarget = path.join(fixturesDir, "app-a/node_modules/dual-target");
-const appBDualTarget = path.join(fixturesDir, "app-b/node_modules/dual-target");
+// A path SUFFIX, not an absolute path: an external under the project root is emitted relative to the
+// artifact, so only the tail is stable. Which copy was chosen is the whole assertion either way.
+const appADualTarget = "app-a/node_modules/dual-target";
+const appBDualTarget = "app-b/node_modules/dual-target";
 const consumerA = path.join(fixturesDir, "consumer-a.mjs");
 const consumerB = path.join(fixturesDir, "consumer-b.mjs");
 
