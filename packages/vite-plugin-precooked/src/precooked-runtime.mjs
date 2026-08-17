@@ -61,8 +61,37 @@ function parseManifests(raw) {
  */
 let _installed = false;
 
-/** Lazy: a worker that loads no artifact must not pay for the addon. */
-let _sharedSourceTextSync;
+/**
+ * The addon's loader caches — a file's text, and where a specifier resolved to — or `undefined` until
+ * something has needed one. Lazy, so a worker that loads no artifact and resolves nothing bare never
+ * pays the ~1.5ms to open the addon; one module for both, since a worker that needs either needs it
+ * early and a second `require` would be paid on the same boot path.
+ */
+let _cache;
+let _cacheLoading = false;
+
+/**
+ * `undefined` until it has been tried and while it is being tried, `null` when there is no addon to
+ * open, the module otherwise — so every caller has one truthiness test and no path throws.
+ *
+ * The re-entrancy is not hypothetical: requiring this module resolves a bare specifier, which lands in
+ * the resolve hook below, which asks for this module. The flag is what makes that inner ask answer
+ * "not yet" instead of recursing until the stack ends.
+ */
+const loaderCache = () => {
+  if (_cache === undefined && !_cacheLoading) {
+    _cacheLoading = true;
+    try {
+      _cache = requirePrecooked("fast-fs-hash/loader-cache");
+    } catch {
+      // No addon, or unloadable: node doing the read and the resolve itself is the whole fallback.
+      _cache = null;
+    } finally {
+      _cacheLoading = false;
+    }
+  }
+  return _cache;
+};
 
 /**
  * Whether `node_modules` text is shared, and the extra `file://` prefixes that are — from the manifest,
@@ -128,13 +157,12 @@ const _load = (url, context, nextLoad) => {
     return nextLoad(url, context);
   }
   let source;
-  try {
-    const shared = (_sharedSourceTextSync ??= requirePrecooked("fast-fs-hash/source-text").sharedSourceTextSync);
+  const cache = loaderCache();
+  if (cache != null) {
     // No guards for an artifact: its NAME carries its content hash, so the cache key cannot go stale,
     // and the workers that start right after a build are exactly the ones this exists for.
+    const shared = cache.sharedSourceTextSync;
     source = artifact ? shared(fileURLToPath(file)) : shared(fileURLToPath(file), SHARE_MIN_BYTES, SHARE_MIN_AGE_MS);
-  } catch {
-    // Addon missing or unloadable — node reading the file itself is the whole fallback.
   }
   if (source === undefined) {
     return nextLoad(url, context);
@@ -144,8 +172,8 @@ const _load = (url, context, nextLoad) => {
 };
 
 /**
- * `require` from this file, for the addon's two subpaths. Built on demand and not kept: both callers
- * memoize what they took from it, so a second one only ever happens on a path that failed.
+ * `require` from this file, for the addon's worker-side subpaths. Built on demand and not kept: both
+ * callers memoize what they took from it, so a second one only happens on a path that failed.
  */
 const requirePrecooked = (specifier) =>
   process.getBuiltinModule("node:module").createRequire(import.meta.url)(specifier);
@@ -168,8 +196,8 @@ const _warned = new Set();
  * to redirect or claim yet.
  */
 function readManifest(file) {
-  if (_sharedSourceTextSync !== undefined) {
-    return _sharedSourceTextSync(file);
+  if (_cache != null) {
+    return _cache.sharedSourceTextSync(file);
   }
   try {
     return process.getBuiltinModule("node:fs").readFileSync(file, "utf8");
@@ -204,6 +232,9 @@ function loadManifest() {
   // Permissive across manifests, as the writer already is across handles: sharing text changes who owns
   // the bytes, not what they are, so there is nothing for a sibling to be harmed by.
   let shareNodeModules = false;
+  // Restrictive where the text flags are permissive, as the writer already is across handles: `rc` is an
+  // opt-out of a stale resolution surviving an install, and this worker gets one answer for every manifest.
+  let shareResolutions = true;
   let sawShare = false;
   const sharePaths = new Set();
   for (let i = 0; i < MANIFESTS.length; i++) {
@@ -216,6 +247,7 @@ function loadManifest() {
       if (share !== undefined) {
         sawShare = true;
         shareNodeModules ||= share.nm;
+        shareResolutions &&= share.rc;
         for (const p of share.paths) {
           sharePaths.add(p);
         }
@@ -240,6 +272,7 @@ function loadManifest() {
   // defaults rather than silently turning sharing off for the rest of the worker's life.
   if (sawShare) {
     _shareNodeModules = shareNodeModules;
+    _shareResolutions = shareResolutions;
     _sharePaths = [...sharePaths];
   }
   _absent.clear();
@@ -276,6 +309,67 @@ function isBareSpecifier(s) {
   const c = s.charCodeAt(0);
   return c !== 46 /* . */ && c !== 47 /* / */ && c !== 35 /* # */ && !s.includes(":");
 }
+
+/** Whether resolutions are memoized process-wide — from the manifest, like the sharing above. */
+let _shareResolutions = true;
+
+/**
+ * The name this plugin's resolutions live under, and the object that OWNS them: the entries are strong
+ * — outliving the isolate that computed one is the whole point — so the namespace is what a worker
+ * holds, and the map is freed once every worker that opened it has gone.
+ *
+ * The name is the key SCHEME, not this instance: two copies of this package compose keys identically
+ * and should share, and anything that changes what a key means has to change this string with it.
+ *
+ * The PLUGIN opens the same name in the parent process, which is what keeps these entries alive between
+ * workers — see `publishWorkerManifest`. Without that holder the last worker to exit frees them, and
+ * every worker refills a cache nobody ever reads from.
+ */
+const RESOLUTIONS_NAME = "vite-plugin-precooked:node-resolve:1";
+let _resolutions;
+
+const resolutions = () => {
+  if (_resolutions === undefined) {
+    const cache = loaderCache();
+    // `undefined` is "still opening", not "absent": the load hook opens the addon, and a resolve during
+    // that require reaches here first — memoizing it would answer "no cache" for the thread's whole life.
+    if (cache === undefined) {
+      return null;
+    }
+    _resolutions = cache === null ? null : cache.sharedResolutions(RESOLUTIONS_NAME);
+  }
+  return _resolutions;
+};
+
+/**
+ * The key a resolution is memoized under, or `undefined` when this one must not be.
+ *
+ * Everything the answer depends on has to be in it: node resolves from the importer's DIRECTORY (the
+ * `node_modules` walk, `imports`, `browser`, self-reference all start there), so every file in a package
+ * asks the same question and shares one entry — and the conditions decide which half of a dual package
+ * it lands on.
+ *
+ * Skipped without a parent, which is an entry point resolved against the cwd and happens once, and
+ * whenever import attributes are present: they change what the specifier means, and there is no reason
+ * to model that for the handful of loads that carry one.
+ */
+const resolutionKey = (specifier, context) => {
+  if (!_shareResolutions) {
+    return undefined;
+  }
+  const parent = context.parentURL;
+  if (parent === undefined) {
+    return undefined;
+  }
+  const attributes = context.importAttributes;
+  if (attributes !== undefined) {
+    for (const _ in attributes) {
+      return undefined;
+    }
+  }
+  const conditions = context.conditions;
+  return `${specifier}\0${parent.slice(0, parent.lastIndexOf("/") + 1)}\0${conditions === undefined ? "" : conditions.join(",")}`;
+};
 
 /**
  * Warn once per package when node resolves a module to a file *inside* a precooked package. That is a
@@ -329,15 +423,38 @@ export function installPrecookedHooks() {
   registerHooks({
     load: _load,
     resolve: (specifier, context, nextResolve) => {
+      let key;
       if (isBareSpecifier(specifier)) {
         const redirect = lookupRedirect(specifier);
         if (redirect !== undefined) {
           return { url: redirect, shortCircuit: true };
         }
+        key = resolutionKey(specifier, context);
+        const shared = key === undefined ? null : resolutions();
+        if (shared != null) {
+          const hit = shared.get(key);
+          if (hit !== undefined) {
+            // Still reported: a cache hit is the same resolution, so it can be the same second
+            // instance — skipping the check would make the warning depend on which worker ran first.
+            if (_roots.length > 0) {
+              checkSecondInstance(hit, context.parentURL);
+            }
+            return { url: hit, shortCircuit: true };
+          }
+        }
       }
       const resolved = nextResolve(specifier, context);
+      const url = resolved.url;
+      // `file:` only: a builtin or a `data:` URL has nothing to stat, and validating the answer is the
+      // whole reason this is safe to keep across isolates.
+      if (key !== undefined && url.charCodeAt(0) === 102 /* f */ && url.startsWith("file:")) {
+        const shared = resolutions();
+        if (shared != null) {
+          shared.set(key, url, fileURLToPath(url));
+        }
+      }
       if (_roots.length > 0) {
-        checkSecondInstance(resolved.url, context?.parentURL);
+        checkSecondInstance(url, context.parentURL);
       }
       return resolved;
     },

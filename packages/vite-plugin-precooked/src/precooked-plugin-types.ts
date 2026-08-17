@@ -59,6 +59,22 @@ export interface VitePluginPrecookedModuleGraph {
   invalidateModule(mod: VitePluginPrecookedModuleNode): void;
 }
 
+/** A resolution that leaves vite's graph: node loads `id` itself. */
+export interface VitePluginPrecookedResolveResult {
+  /** Absolute path to the on-disk node-entry proxy. */
+  id: string;
+  external: true;
+}
+
+/**
+ * The fields of vite's resolved config the plugin reads. `_vitest` is vitest's own resolved options,
+ * which is where the watch flag survives CLI merging; `server.watch` is nulled by vitest in run mode.
+ */
+export interface VitePluginPrecookedResolvedConfig {
+  readonly _vitest?: { readonly watch?: boolean };
+  readonly server?: { readonly watch?: unknown };
+}
+
 /**
  * Structural shape returned by `precooked()`, declared without a `vite`
  * dependency so consumers needn't install vite to import this package. Each
@@ -74,11 +90,22 @@ export interface VitePluginPrecooked {
     userConfig: { test?: { browser?: { enabled?: boolean } } },
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
   ) => Record<string, unknown> | undefined;
-  /** Builds the bundles opted into `prebuild`; the rest stay lazy. */
-  configResolved?: () => void | Promise<void>;
-  /** Maps a precooked specifier to its virtual proxy id. */
+  /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
+  configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
+  /**
+   * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
+   * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it.
+   */
   resolveId?: VitePluginPrecookedHook<
-    (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>
+    (
+      source: string,
+      importer?: string
+    ) =>
+      | string
+      | VitePluginPrecookedResolveResult
+      | null
+      | undefined
+      | Promise<string | VitePluginPrecookedResolveResult | null | undefined>
   >;
   /** Emits the proxy module that re-exports from the on-disk artifact. */
   /** Async on one path only: a proxy whose bundle rebuilt between resolve and load is rebuilt here. */

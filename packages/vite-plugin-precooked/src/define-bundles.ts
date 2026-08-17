@@ -21,7 +21,7 @@ import type {
 import { computeBundleFingerprint, computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
-import { clearWorkerManifestClaims, nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
+import { clearLiveEntries, clearWorkerManifestClaims, nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
 import type { DependencyExternals } from "./plugins.ts";
@@ -598,7 +598,7 @@ export function definePrecookedBundles(
     }
     const writes: Promise<string>[] = [];
     for (const specifier of built.subpaths.keys()) {
-      writes.push(writeNodeEntry(cacheDir, built, specifier));
+      writes.push(writeNodeEntry(cacheDir, handle.id, built, specifier));
     }
     await Promise.all(writes);
   };
@@ -701,7 +701,7 @@ export function definePrecookedBundles(
           handle
             .resolve(owner, target)
             .then((ownerBuilt) =>
-              Promise.all([...wanted].map((specifier) => writeNodeEntry(cacheDir, ownerBuilt, specifier)))
+              Promise.all([...wanted].map((specifier) => writeNodeEntry(cacheDir, handle.id, ownerBuilt, specifier)))
             )
         );
       }
@@ -946,6 +946,8 @@ export function definePrecookedBundles(
     // are a map lookup there and the sharing is simply worth nothing rather than costing something.
     registerHooks: options.registerHooks ?? true,
     shareSourceText: resolveShareSourceText(options.shareSourceText, projectRoot),
+    shareResolutions: options.shareResolutions ?? true,
+    externalizeEntries: options.externalizeEntries ?? true,
     _names: names,
     _declaredKeys: declaredKeys,
     _setupStubs: new Map(),
@@ -1007,8 +1009,11 @@ export function definePrecookedBundles(
       }
       disposed = true;
       listenersByKey.clear();
-      // Nothing else drops them: they are held per cache dir, which outlives any one handle.
+      // Nothing else drops them: they are held per cache dir, which outlives any one handle. The
+      // entries as well as the claims — left behind they keep being published and keep being pinned
+      // by the sweep, and a watch session disposes a handle per config reload.
       clearWorkerManifestClaims(cacheDir, handle.id);
+      clearLiveEntries(cacheDir, handle.id);
       // Watcher.close() is synchronous, so teardown needs no await.
       for (const st of states.values()) {
         if (st.lingerTimer) {

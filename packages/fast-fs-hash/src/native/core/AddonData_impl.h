@@ -141,6 +141,10 @@ namespace fast_fs_hash {
     // strings without ever reading their characters again, and no JS can run on a closing env.
     d->heldSourceText.clear();
 
+    // And this env's resolution namespaces: the last holder frees the entries, which is the only thing
+    // that bounds a cache whose whole value is outliving the isolate that filled it.
+    d->heldResolutions.clear();
+
     // Release the drain callback-scope resource while the env is still valid.
     if (d->async_context_) {
       napi_async_destroy(d->env_, d->async_context_);

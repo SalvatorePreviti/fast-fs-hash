@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { digestString, hashToHex, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+import { digestString, hashToHex, sharedResolutions, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { refreshWorkerManifest, setWorkerManifestClaims, workerManifestFile } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
@@ -46,9 +46,32 @@ export function workerManifestEnv(
   return { [ENV_KEY]: JSON.stringify([...siblings]) };
 }
 
+/**
+ * The namespace the worker runtime memoizes node's resolutions in — the literal has to match
+ * `RESOLUTIONS_NAME` in `precooked-runtime.mjs`, and `share-resolutions.test.ts` fails if it drifts.
+ */
+const RESOLUTIONS_NAME = "vite-plugin-precooked:node-resolve:1";
+
+/**
+ * Hold that namespace open for this process.
+ *
+ * Its entries are owned by the isolates that opened it, and under vitest those are the workers — so
+ * without a holder here they are freed the moment the last one exits, and every worker refills a cache
+ * nobody reads. Measured: five sequential workers stay at ~6.2ms of resolves each without this, and drop
+ * to ~2.2ms from the second one on with it.
+ *
+ * The parent is the right holder because it is the thing that outlives them all. Nothing is kept in JS:
+ * opening the namespace is what registers this env as a holder, and the addon releases it when the env
+ * goes — so the flag here only stops a watch reload from re-asking, and is process-wide because the hold is.
+ *
+ * Any handle wanting it is enough to hold, unlike the manifest flag the workers read, which every handle has
+ * to agree on: holding an unused namespace costs nothing, and not holding one that is used costs the cache.
+ */
+let resolutionsPinned = false;
+
 /** Only the handle fields {@link publishWorkerManifest} reads. */
 export type RootsHost = Pick<PrecookedBundlesHandle, "id" | "bundles" | "projectRoot" | "cacheDir"> &
-  Partial<Pick<PrecookedBundlesHandle, "registerHooks" | "shareSourceText">>;
+  Partial<Pick<PrecookedBundlesHandle, "registerHooks" | "shareSourceText" | "shareResolutions">>;
 
 /**
  * @internal Tell the workers where the manifest lives, and seed it with the package roots the bundles
@@ -67,6 +90,10 @@ export type RootsHost = Pick<PrecookedBundlesHandle, "id" | "bundles" | "project
 export function publishWorkerManifest(handle: RootsHost, toProcessEnv = true): Promise<void> {
   if (!handle.registerHooks) {
     return Promise.resolve();
+  }
+  if (!resolutionsPinned && (handle.shareResolutions ?? true)) {
+    resolutionsPinned = true;
+    sharedResolutions(RESOLUTIONS_NAME);
   }
   published.add(workerManifestFile(handle.cacheDir));
   if (toProcessEnv) {
@@ -97,6 +124,7 @@ export function publishWorkerManifest(handle: RootsHost, toProcessEnv = true): P
       // Absent only for a partial host in a test; the handle always resolves it.
       nodeModules: handle.shareSourceText?.nodeModules ?? true,
       paths: (handle.shareSourceText?.paths ?? []).map((p) => pathToFileURL(p).href),
+      resolutions: handle.shareResolutions ?? true,
     },
   });
   return refreshWorkerManifest(handle.cacheDir);
@@ -110,9 +138,25 @@ export function publishWorkerManifest(handle: RootsHost, toProcessEnv = true): P
  * the module registry between test files. Being external also makes the two imports sequential under
  * vite's SSR transform, so the hooks are in place before the artifact is fetched.
  */
-const RUNTIME_IMPORT = `import ${JSON.stringify(
-  pathToFileURL(fileURLToPath(new URL("./precooked-runtime.mjs", import.meta.url))).href
-)};\n`;
+const RUNTIME_URL = pathToFileURL(fileURLToPath(new URL("./precooked-runtime.mjs", import.meta.url))).href;
+const RUNTIME_IMPORT = `import ${JSON.stringify(RUNTIME_URL)};\n`;
+
+/**
+ * @internal What a vitest project must add to `test.execArgv` so the hooks are installed before its
+ * workers boot, rather than most of the way through.
+ *
+ * A worker DOES run an `--import` preload — it inherits `execArgv`, and vitest appends this to what it
+ * passes each one. (`NODE_OPTIONS` is the thing that does not travel, which is easy to confuse for it.)
+ *
+ * This is the difference between hooking a worker's boot and watching it: measured over a vitest run,
+ * the runtime otherwise arrives at module load 110 of 113, after 22.3ms of resolution and 5.2ms of
+ * reads it can no longer do anything about. Preloading is not eager — the runtime has no static
+ * imports and opens the addon only on the first hook that needs it — so this buys the position without
+ * the graph.
+ */
+export function workerExecArgv(handle: Pick<RootsHost, "registerHooks">): string[] {
+  return handle.registerHooks === false ? [] : ["--import", RUNTIME_URL];
+}
 
 /**
  * Path to a one-line stub for vitest's `test.setupFiles`, forwarding to a precooked `specifier`.

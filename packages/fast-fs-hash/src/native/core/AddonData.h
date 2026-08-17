@@ -13,6 +13,7 @@ namespace fast_fs_hash {
   class AddonWorker;
   class Watcher;
   struct SourceTextData;
+  class ResolutionNamespace;
 
   /**
    * Per-addon-instance state. One per napi_env.
@@ -68,6 +69,26 @@ namespace fast_fs_hash {
         }
       }
       this->heldSourceText.push_back(text);
+    }
+
+    /**
+     * Resolution namespaces this env opened, kept alive until it goes away.
+     *
+     * The entries are strong and deliberately outlive the isolate that computed them — that is what
+     * makes them worth having — so nothing here is reclaimable by a garbage collector. This is the
+     * owner instead: a namespace lives while some env holds it, and its whole map is freed when the
+     * last one is torn down. JS-thread-only, like heldSourceText.
+     */
+    std::vector<std::shared_ptr<ResolutionNamespace>> heldResolutions;
+
+    /** Hold `ns` for this env's lifetime, once. Linear scan: one entry per distinct key scheme. */
+    void holdResolutions(const std::shared_ptr<ResolutionNamespace> & ns) {
+      for (const auto & held : this->heldResolutions) {
+        if (held == ns) {
+          return;
+        }
+      }
+      this->heldResolutions.push_back(ns);
     }
 
     /** Live watchers keyed by an int32 handle stored in the JS wrapper.

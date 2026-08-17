@@ -15,8 +15,13 @@ import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { refreshWorkerManifest, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
-import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
-import { publishWorkerManifest, workerManifestEnv, writeSetupStubs } from "./precooked-setup.ts";
+import type {
+  PrecookedOptions,
+  PrecookedPluginContext,
+  VitePluginPrecooked,
+  VitePluginPrecookedResolvedConfig,
+} from "./precooked-plugin-types.ts";
+import { publishWorkerManifest, workerExecArgv, workerManifestEnv, writeSetupStubs } from "./precooked-setup.ts";
 
 /**
  * A registered proxy id, resolved to source only when something loads it. The export shape is held
@@ -70,6 +75,12 @@ interface TargetState {
   unresolved: Set<string>;
   /** Shares an in-flight build+populate across concurrent resolveId calls. */
   populateInFlight: Map<string, Promise<void>>;
+  /**
+   * Declared specifier -> its node-entry proxy on disk, for the specifiers `publishRedirects` wrote.
+   * Externalizing to this instead of serving a virtual proxy takes the module out of vite's graph
+   * entirely — no fetch round-trip, no `AsyncFunction`, and node's bytecode cache applies.
+   */
+  specifierToNodeEntry: Map<string, string>;
 }
 
 /** Our artifacts, for vitest's externalization list. Vitest inlines anything
@@ -182,6 +193,17 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   // it in one instance-wide map keyed by the (mode-qualified) proxy id.
   const proxyById = new Map<string, LazyProxy>();
   const targetStates = new Map<ProxyMode, TargetState>();
+  /** Vite's resolved config, kept so {@link isWatchMode} can read vitest's options at resolve time. */
+  let resolvedConfig: VitePluginPrecookedResolvedConfig | undefined;
+
+  /**
+   * Is something going to re-run on file changes? An externalized module leaves vite's graph, so vite
+   * stops invalidating its importers when the artifact rebuilds — fine for a one-shot run, wrong for a
+   * watch session. `_vitest` is vitest's resolved options (CLI included); `server.watch` is nulled in
+   * run mode and covers a vitest that stops exposing it. Anything unrecognized counts as watching,
+   * because that is the answer that keeps the module in vite's graph.
+   */
+  const isWatchMode = (): boolean => resolvedConfig?._vitest?.watch ?? resolvedConfig?.server?.watch !== null;
 
   const createTargetState = (mode: ProxyMode): TargetState => {
     const proxyIdPrefixByName = new Map<string, string>();
@@ -199,6 +221,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       cherryAddedByBundle: new Map(),
       unresolved: new Set(),
       populateInFlight: new Map(),
+      specifierToNodeEntry: new Map(),
     };
   };
 
@@ -563,21 +586,51 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
    * Declared entries only, not every subpath: a package name is what something outside vite's graph
    * writes, while a subpath under cherry-pick is an internal of the bundle. Node target only — a
    * browser artifact is nothing node's loader could use.
+   *
+   * The files have two readers, so either option alone is reason to write them: the worker hook, and
+   * `externalizeEntries` resolving to them. Only the manifest is the hook's alone.
    */
   const publishRedirects = async (ts: TargetState, name: string, built: BuiltBundle): Promise<void> => {
-    if (!handle.registerHooks || ts.target !== "node") {
+    if (ts.target !== "node" || (!handle.registerHooks && !handle.externalizeEntries)) {
       return;
     }
     const bundle = bundlesByName.get(name);
     if (!bundle) {
       return;
     }
-    await Promise.all(
-      Object.keys(bundle.entries)
+    const declared = Object.keys(bundle.entries);
+    const written = await Promise.all(
+      declared
         .filter((specifier) => built.subpaths.has(specifier))
-        .map((specifier) => writeNodeEntry(handle.cacheDir, built, specifier))
+        .map(
+          async (specifier) => [specifier, await writeNodeEntry(handle.cacheDir, handle.id, built, specifier)] as const
+        )
     );
-    await refreshWorkerManifest(handle.cacheDir);
+    // Cleared by declared key, not by what was written: a rebuild that stops exposing an entry must
+    // stop externalizing to the proxy that fronted it, or the import resolves to a swept file.
+    for (const specifier of declared) {
+      ts.specifierToNodeEntry.delete(specifier);
+    }
+    for (const [specifier, file] of written) {
+      ts.specifierToNodeEntry.set(specifier, file);
+    }
+    if (handle.registerHooks) {
+      await refreshWorkerManifest(handle.cacheDir);
+    }
+  };
+
+  /**
+   * Hand a declared specifier straight to node instead of serving a virtual proxy: the proxy is
+   * already on disk, so this drops a fetch round-trip and an `AsyncFunction` compile per isolate, and
+   * node's bytecode cache covers what it loads. A suffixed import keeps the virtual path — the suffix
+   * is vite's to interpret, and node would take it as part of the URL.
+   */
+  const externalNodeEntry = (ts: TargetState, bare: string, at: number): { id: string; external: true } | undefined => {
+    if (!handle.externalizeEntries || at >= 0 || ts.target !== "node" || isBuild || isWatchMode()) {
+      return undefined;
+    }
+    const file = ts.specifierToNodeEntry.get(bare);
+    return file === undefined ? undefined : { id: file, external: true };
   };
 
   /**
@@ -706,7 +759,13 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
           siblings = new Set();
           manifestsByProject.set(key, siblings);
         }
-        config.test = { server: { deps: { external: [ARTIFACT_RE] } }, env: workerManifestEnv(handle, siblings) };
+        // `execArgv` beside the env: both are read once per worker spawn, and the preload is what puts
+        // the hooks in front of vitest's own boot instead of 110 module loads into it.
+        config.test = {
+          server: { deps: { external: [ARTIFACT_RE] } },
+          env: workerManifestEnv(handle, siblings),
+          execArgv: workerExecArgv(handle),
+        };
       }
       // Keep vite's own dep optimizer (esbuild) from independently discovering and
       // pre-bundling the precooked specifiers — we resolve them to the merged
@@ -717,7 +776,10 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       return config;
     },
 
-    async configResolved() {
+    async configResolved(config?: VitePluginPrecookedResolvedConfig) {
+      // Read at resolve time, not here: vitest attaches `_vitest` in ITS `configResolved`, and this
+      // plugin is `enforce: "pre"` — so ours has already run by the time that property exists.
+      resolvedConfig = config;
       // Before anything can import one: vitest loads setup files per test file, long after this.
       await writeSetupStubs(handle);
       // Before workers exist, so they inherit where it lives. Under vitest the `config` hook has
@@ -745,7 +807,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         // sibling specifier in the same bundle) for this target.
         const cached = ts.specifierToProxyId.get(bare);
         if (cached !== undefined) {
-          return withSuffix(cached, source, at);
+          return externalNodeEntry(ts, bare, at) ?? withSuffix(cached, source, at);
         }
         if (ts.unresolved.has(bare)) {
           return null; // Asked and answered; only a rebuild can change it.
@@ -759,7 +821,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         await ensurePopulated(ts, name);
         const proxyId = ts.specifierToProxyId.get(bare);
         if (proxyId !== undefined) {
-          return withSuffix(proxyId, source, at);
+          return externalNodeEntry(ts, bare, at) ?? withSuffix(proxyId, source, at);
         }
         // Not a declared specifier — under `subpaths`, a deep import may still be
         // a reachable module in the chunk. Resolve → realpath → moduleSubpaths.

@@ -1450,11 +1450,44 @@ and anything whose format node has not already decided — taking over a
 load without knowing CJS from ESM is the one way this turns a slow load
 into a broken one.
 
-One caveat worth knowing: a `load` hook registered *before* precooked's
-runtime — a `--import` preload — sits below it in node's chain and will
-not see files served from the buffer. Hooks registered normally run
-*first* (node runs them in reverse registration order) and can still
-transform the text.
+**Where the hook installs matters more than anything else here.** Under
+vitest the plugin adds an `--import` preload to `test.execArgv`, because
+that is the only seam ahead of the worker's own boot. Without it the
+runtime arrives at module load **110 of 113** — after 22.3 ms of
+resolution and 5.2 ms of reads it can no longer do anything about. It is
+not eager: the runtime has no static imports and opens the addon only on
+the first hook that needs one.
+
+One consequence, by construction: precooked's hooks are registered first
+and therefore run *last* (node runs them in reverse registration order),
+so your own `load` hook registered normally still runs first and can
+still transform the text.
+
+### One `node_modules` walk, not one per worker
+
+Also on by default, and the other half of the same worker's boot.
+Node resolves a bare specifier by walking `node_modules` upwards,
+reading a `package.json` at each level and matching `exports` — and it
+caches that **per isolate**. Measured at 56µs per bare specifier, 8.7 ms
+in a vitest worker before it runs a line of test, for an answer that is
+identical in every worker because they all ask about the same tree.
+`shareResolutions` memoizes it process-wide.
+
+```ts
+definePrecookedBundles([...], { shareResolutions: false })
+```
+
+Bare specifiers only — a relative one is cheap, and it is the kind that
+moves when you edit a file. Every hit is checked with a `stat` (2µs)
+before it is used, so a dependency that was deleted or moved is never
+handed back. Measured over a vitest worker with the preload in place:
+161 bare specifiers costing 15.4 ms, down to 83 costing 7.2 ms.
+
+The one thing that check cannot see is a package appearing *nearer* on
+the walk than the one cached, which takes an `npm install` while the
+process is running. That is the same contract vite's own resolver cache
+has — and why it asks you to restart the dev server after installing.
+Set `false` if that matters more than the time.
 
 ### Extra files that should invalidate the cache
 

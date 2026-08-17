@@ -290,6 +290,11 @@ export interface BindingExportNative {
   sourceMapContentAt(handle: object, index: number): string | null;
   sourceMapClose(handle: object): void;
   sourceTextSync(path: string, minBytes?: number, minAgeMs?: number): string | undefined;
+  /** Opaque handle to one resolution namespace, pinned to this env — see `sharedResolutions`. */
+  resolutionsOpen(name: string): object;
+  resolutionsGet(handle: object, key: string): string | undefined;
+  resolutionsSet(handle: object, key: string, url: string, path: string): void;
+  resolutionsClear(handle: object): number;
   leaseClaim(key: string, ttlMs: number): boolean;
   leaseRelease(key: string): void;
   leaseSize(): number;

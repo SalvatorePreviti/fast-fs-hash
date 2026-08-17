@@ -10,6 +10,7 @@
 #include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
 #include "source-map-binding.h"
+#include "resolution-cache-binding.h"
 #include "source-text-binding.h"
 #include "InstanceHashWorker_impl.h"
 #include "file-cache-binding.h"
@@ -147,6 +148,10 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
   // Shared source text
   exports.Set("sourceTextSync", Napi::Function::New(env, fast_fs_hash::bindSourceTextSync));
+  exports.Set("resolutionsOpen", Napi::Function::New(env, fast_fs_hash::bindResolutionsOpen));
+  exports.Set("resolutionsGet", Napi::Function::New(env, fast_fs_hash::bindResolutionsGet));
+  exports.Set("resolutionsSet", Napi::Function::New(env, fast_fs_hash::bindResolutionsSet));
+  exports.Set("resolutionsClear", Napi::Function::New(env, fast_fs_hash::bindResolutionsClear));
 
   // File watcher
   exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));

@@ -412,9 +412,11 @@ export interface DefinePrecookedBundlesOptions {
    * there either — that process has already opened the addon for its own cache — and the resolution
    * fix below is worth having wherever node resolves a precooked specifier.
    *
-   * Only reaches workers through {@link precookedSetup}, whose stub registers the hook before anything
-   * imports an artifact. A `.precook.mjs` is read once per worker at import, so there is no later point
-   * to install from — the artifact's own prologue, where the stack remap lives, already has its text.
+   * Reaches workers two ways, and wants both. The plugin adds an `--import` preload to `test.execArgv`,
+   * which is the only seam ahead of vitest's own boot — measured there, the runtime otherwise arrives at
+   * module load 110 of 113, after 22.3ms of resolution and 5.2ms of reads it can no longer affect.
+   * {@link precookedSetup}'s stub installs it too, for a project that reaches an artifact without going
+   * through the plugin's config. Both are idempotent; whichever runs first wins.
    *
    * Also points node's OWN resolution of a precooked specifier at that bundle's artifact, so a
    * `require` from a module vite externalised gets the instance vite serves everything else rather
@@ -451,6 +453,42 @@ export interface DefinePrecookedBundlesOptions {
    * not `forks`.
    */
   shareSourceText?: boolean | readonly string[] | undefined;
+  /**
+   * Memoize node's own module resolutions process-wide, so a worker skips the `node_modules` walk every
+   * other worker already did. Default `true`.
+   *
+   * Node resolves a bare specifier by walking upwards, reading a `package.json` at each level and
+   * matching `exports`, and caches that per ISOLATE — so a run that starts a worker per test file pays
+   * the whole thing again in each. Measured at 56µs per bare specifier, 8.7ms in a vitest worker before
+   * it runs a line of test, for an answer identical in every one of them.
+   *
+   * Bare specifiers only: a relative one is cheap, and it is the kind that moves when you edit a file.
+   * Every hit is checked with a `stat` first, so a dependency that was deleted or moved is never handed
+   * back.
+   *
+   * The one thing that check cannot see is a package appearing NEARER on the walk than the one cached,
+   * which takes an `npm install` while the process is running — the same contract vite's own resolver
+   * cache has, and the reason it asks you to restart the server after installing. Set `false` if that
+   * matters more than the time.
+   *
+   * Needs {@link registerHooks}, and a pool that shares one process — `threads`, not `forks`.
+   */
+  shareResolutions?: boolean | undefined;
+  /**
+   * Resolve a declared specifier to its on-disk node-entry proxy and mark it EXTERNAL, instead of
+   * serving a virtual proxy inside vite's graph. Default `true`.
+   *
+   * A virtual proxy costs a fetch round-trip to the config thread and an `AsyncFunction` compile in
+   * every isolate, neither of which node's bytecode cache can see — measured at ~2ms per test file,
+   * and 25 fewer modules across 11. It also removes a way for the artifact to be reached under a
+   * second URL: a `require` from an externalized package already took the node-entry, so this makes
+   * both callers agree.
+   *
+   * Node targets only, and never while watching: an external module is out of vite's graph, so vite
+   * stops invalidating its importers when the artifact rebuilds. Cherry-picked subpaths keep the
+   * virtual proxy either way — only declared entries have a node-entry written for them.
+   */
+  externalizeEntries?: boolean | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -589,6 +627,10 @@ export interface PrecookedBundlesHandle {
    * and the extra paths, absolute. Published to the workers in the manifest.
    */
   readonly shareSourceText: { readonly nodeModules: boolean; readonly paths: readonly string[] };
+  /** Resolved {@link DefinePrecookedBundlesOptions.shareResolutions}. Published in the manifest. */
+  readonly shareResolutions: boolean;
+  /** Resolved {@link DefinePrecookedBundlesOptions.externalizeEntries}. */
+  readonly externalizeEntries: boolean;
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;

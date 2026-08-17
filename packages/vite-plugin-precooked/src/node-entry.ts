@@ -24,21 +24,47 @@ const ENTRY_MIN_AGE_MS = 60 * 60 * 1000;
 const ENTRY_SWEEP_INTERVAL_MS = ENTRY_MIN_AGE_MS;
 
 /**
- * Every entry this process still serves, per cache dir, keyed by `<bundle>\0<specifier>` so a rebuild
- * replaces its predecessor instead of accumulating. Cross-bundle dependencies make several entries live
- * at once, and a sweep pinning only the one it was called for would evict its siblings.
+ * Every entry this process still serves, per cache dir, then per HANDLE, keyed by
+ * `<bundle>\0<specifier>` so a rebuild replaces its predecessor instead of accumulating.
+ *
+ * By handle like {@link manifestClaims}, and for the same reason: a cache dir is shared by every run
+ * pointing at it — the default is derived from the project root — so two handles declaring a bundle of
+ * the same name would otherwise overwrite each other's entry. Their configurations differ, so their
+ * artifacts and proxies do too, and the loser would lose its sweep pin and vanish from the manifest.
  */
-const liveEntries = new Map<string, Map<string, string>>();
+const liveEntries = new Map<string, Map<symbol, Map<string, string>>>();
 
-/** Record `file` as the live entry for `key` and return everything the sweep must pin. */
-function trackLiveEntry(cacheDir: string, key: string, file: string): string[] {
-  let byKey = liveEntries.get(cacheDir);
+/** Everything in `cacheDir` the sweep must pin: cross-bundle deps and sibling handles alike. */
+function allLiveEntries(cacheDir: string): string[] {
+  const keep: string[] = [];
+  for (const byKey of liveEntries.get(cacheDir)?.values() ?? []) {
+    keep.push(...byKey.values());
+  }
+  return keep;
+}
+
+/** Record `file` as `publisher`'s live entry for `key`, and return everything the sweep must pin. */
+function trackLiveEntry(cacheDir: string, publisher: symbol, key: string, file: string): string[] {
+  let byPublisher = liveEntries.get(cacheDir);
+  if (!byPublisher) {
+    byPublisher = new Map();
+    liveEntries.set(cacheDir, byPublisher);
+  }
+  let byKey = byPublisher.get(publisher);
   if (!byKey) {
     byKey = new Map();
-    liveEntries.set(cacheDir, byKey);
+    byPublisher.set(publisher, byKey);
   }
   byKey.set(key, file);
-  return [...byKey.values()];
+  return allLiveEntries(cacheDir);
+}
+
+/** Forget a disposed handle's entries, so they stop being published and stop being pinned. */
+export function clearLiveEntries(cacheDir: string, publisher: symbol): void {
+  const byPublisher = liveEntries.get(cacheDir);
+  if (byPublisher?.delete(publisher) && byPublisher.size === 0) {
+    liveEntries.delete(cacheDir);
+  }
 }
 
 /** What the artifact filename ends with; stripped to key a proxy to its bundle AND configuration. */
@@ -73,13 +99,21 @@ export function nodeEntryPath(cacheDir: string, artifactFile: string, specifier:
  * build. A dependent's artifact outlives its own build, so the file it imports has to be re-materialized
  * whenever anything asks for the bundle, or a fully cached run inherits whatever the sweep left behind.
  */
-export function writeNodeEntry(cacheDir: string, built: BuiltBundle, specifier: string): Promise<string> {
+export function writeNodeEntry(
+  cacheDir: string,
+  publisher: symbol,
+  built: BuiltBundle,
+  specifier: string
+): Promise<string> {
   const file = nodeEntryPath(cacheDir, built.file, specifier);
+  // Before the dedup, not inside the write: two handles with the same configuration produce the same
+  // proxy path, and the one that joins an in-flight write must still record that it needs the file.
+  const keep = trackLiveEntry(cacheDir, publisher, built.name + "\0" + specifier, file);
   const existing = inFlight.get(file);
   if (existing) {
     return existing;
   }
-  const task = writeNodeEntryNow(cacheDir, built, specifier, file);
+  const task = writeNodeEntryNow(cacheDir, built, specifier, file, keep);
   inFlight.set(file, task);
   const clear = (): void => {
     if (inFlight.get(file) === task) {
@@ -94,7 +128,8 @@ async function writeNodeEntryNow(
   cacheDir: string,
   built: BuiltBundle,
   specifier: string,
-  file: string
+  file: string,
+  keep: string[]
 ): Promise<string> {
   const sub = built.subpaths.get(specifier);
   if (!sub) {
@@ -104,7 +139,6 @@ async function writeNodeEntryNow(
   // cache directory relocatable. Resolves the same for a node `import`, a `require`, and a browser
   // fetching it through vite's `/@fs/` — all three resolve `./x` against the proxy's own location.
   const code = generateProxyCode(JSON.stringify("./" + path.basename(built.file)), sub);
-  const keep = trackLiveEntry(cacheDir, built.name + "\0" + specifier, file);
   // Unconditional: an unchanged file — and its mtime — is left alone by the write itself. A failure
   // has to be loud, because a proxy that silently did not appear is a module resolution error later,
   // far from here.
@@ -135,7 +169,7 @@ export async function precookedNodeEntry(
   if (!bundle) {
     throw new Error(`precookedNodeEntry: no bundle declares ${JSON.stringify(specifier)}`);
   }
-  return writeNodeEntry(handle.cacheDir, await handle.resolve(bundle.name, target), specifier);
+  return writeNodeEntry(handle.cacheDir, handle.id, await handle.resolve(bundle.name, target), specifier);
 }
 
 /**
@@ -158,8 +192,9 @@ export function workerManifestFile(cacheDir: string): string {
 export interface WorkerManifestClaims {
   /** `[packageRootHref, specifier]`, for the two-instances warning. */
   roots: ReadonlyArray<readonly [string, string]>;
-  /** Whether `node_modules` text is shared, and the extra `file://` prefixes that are. */
-  share: { nodeModules: boolean; paths: readonly string[] };
+  /** Whether `node_modules` text is shared, the extra `file://` prefixes that are, and whether
+   *  resolutions are memoized process-wide. */
+  share: { nodeModules: boolean; paths: readonly string[]; resolutions: boolean };
 }
 
 /**
@@ -226,27 +261,39 @@ const manifestTail = new Map<string, Promise<void>>();
 
 async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   const entries: Record<string, string> = {};
-  for (const [key, entryFile] of liveEntries.get(cacheDir) ?? []) {
-    entries[key.slice(key.indexOf("\0") + 1)] = pathToFileURL(entryFile).href;
+  // Across handles, like the roots and the share flags below: a worker resolves one specifier against
+  // one process-wide map, so whichever handle serves it, the entry has to be in here.
+  for (const byKey of liveEntries.get(cacheDir)?.values() ?? []) {
+    for (const [key, entryFile] of byKey) {
+      entries[key.slice(key.indexOf("\0") + 1)] = pathToFileURL(entryFile).href;
+    }
   }
   // Deduped by directory: two handles claiming the same package name it twice, and the runtime walks
   // this list on resolutions it did not redirect.
   const roots = new Map<string, string>();
-  // Merged permissively, because a worker gets one answer for the whole process: any handle that shares
-  // a path makes it shared for everyone. Sharing text is not a behaviour a sibling handle can be harmed
-  // by — it changes who owns the bytes, not what they are.
+  // Text sharing is merged permissively, because a worker gets one answer for the whole process: any handle
+  // that shares a path makes it shared for everyone. Nothing a sibling can be harmed by — it changes who
+  // owns the bytes, not what they are.
   const sharePaths = new Set<string>();
   let shareNodeModules = false;
+  // Resolutions the other way, and for the same reason there is only one answer: `shareResolutions: false`
+  // opts out of a stale resolution surviving an install, so any handle asking for it has to win.
+  let shareResolutions: boolean | undefined;
   for (const claimed of manifestClaims.get(cacheDir)?.values() ?? []) {
     for (const [dir, specifier] of claimed.roots) {
       roots.set(dir, specifier);
     }
     shareNodeModules ||= claimed.share.nodeModules;
+    shareResolutions = (shareResolutions ?? true) && claimed.share.resolutions;
     for (const p of claimed.share.paths) {
       sharePaths.add(p);
     }
   }
-  const code = JSON.stringify({ roots: [...roots], entries, share: { nm: shareNodeModules, paths: [...sharePaths] } });
+  const code = JSON.stringify({
+    roots: [...roots],
+    entries,
+    share: { nm: shareNodeModules, rc: shareResolutions ?? false, paths: [...sharePaths] },
+  });
   const file = workerManifestFile(cacheDir);
   // Unchanged leaves the file untouched, which is what keeps the runtime's reload gate shut. A failure
   // is ignored, unlike the proxy write above: everything this file carries is an optimization the
@@ -254,7 +301,7 @@ async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   await writeFileAtomicIfChanged(file, code);
   // Swept here too, not only after a proxy write: a run that publishes roots but builds no node bundle
   // leaves a manifest and nothing else, and one per pid would accumulate with nothing to collect it.
-  void sweepOldEntries(cacheDir, [...(liveEntries.get(cacheDir)?.values() ?? []), file]);
+  void sweepOldEntries(cacheDir, [...allLiveEntries(cacheDir), file]);
 }
 
 /**

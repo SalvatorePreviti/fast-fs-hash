@@ -48,6 +48,7 @@ in C++ without putting it on the JS heap.
 - Reading files fast
   - [SourceMap](#sourcemap--native-source-map-reader) — decode a `.map` in C++, off the JS heap
   - [Shared Source Text](#shared-source-text) — one buffer per process instead of one copy per worker
+  - [Shared Resolutions](#shared-resolutions) — one `node_modules` walk per process, not per worker
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
@@ -79,6 +80,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience) |
 | **Remap a bundled stack frame**               | [`SourceMap`](#sourcemap--native-source-map-reader)                                                    |
 | **Share a file's text across threads**        | [`sharedSourceTextSync`](#shared-source-text)                                                          |
+| **Skip a repeated module resolution**         | [`sharedResolutions`](#shared-resolutions)                                                             |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                       |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                   |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                     |
@@ -1027,7 +1029,7 @@ Its own entry point, so a load hook on the boot path of every worker doesn't par
 to reach it.
 
 ```ts
-import { sharedSourceTextSync } from "fast-fs-hash/source-text";
+import { sharedSourceTextSync } from "fast-fs-hash/loader-cache";
 
 const text = sharedSourceTextSync("/abs/path/to/bundle.mjs");
 ```
@@ -1039,6 +1041,66 @@ const text = sharedSourceTextSync("/abs/path/to/bundle.mjs");
 Only worth it for text several isolates load, which is exactly what a module load hook sees. For a
 one-off read, `fs.readFileSync` is cheaper: V8 copies short strings rather than externalizing them,
 so there is nothing left pinned to share.
+
+It is for text you **load**, not a `readFileSync` replacement. Every buffer V8 holds a pointer into
+is pinned for that isolate's lifetime — its finalizer cannot run safely at teardown — so a loop over
+thousands of files the isolate will not keep would pin every one of them.
+
+---
+
+## Shared Resolutions
+
+The other half of a worker's boot, and the sibling of the buffer above: a process-global memo of
+_this specifier, from this place, resolves to this file_.
+
+Node resolves a bare specifier by walking `node_modules` upwards, reading a `package.json` at each
+level and matching `exports` — and it caches that **per isolate**. A run that starts a worker per
+test file pays the whole walk again in every one of them: measured at **56µs per bare specifier**,
+8.7 ms in a vitest worker before it runs a line of test, for an answer that is identical in each,
+because they are all asking about the same tree.
+
+The key is yours to compose, and must carry everything the answer depends on — the specifier, the
+directory it is resolved from, and the conditions in force. Anything left out is a wrong answer
+served quickly.
+
+```ts
+import { sharedResolutions } from "fast-fs-hash/loader-cache";
+
+// Name the key SCHEME, not the instance: two copies of one resolver should share, two different
+// ones must not collide, and changing what a key means takes a new name.
+const cache = sharedResolutions("my-resolver:v1");
+
+const key = `${specifier}\0${importerDir}\0${conditions.join(",")}`;
+const hit = cache.get(key);
+if (hit === undefined) {
+  const url = resolveTheHardWay(specifier);
+  cache.set(key, url, fileURLToPath(url));
+}
+```
+
+Every hit is checked with a `stat` (2µs, against the 56µs walk it replaces) before it is returned,
+so a dependency that was deleted or moved is never handed back — the entry is dropped and the next
+caller resolves properly. What that cannot see is a package appearing **nearer** on the walk than
+the one cached, which takes an install while the process is running; that is the same contract a
+bundler's own resolver cache has, and what `clearSharedResolutions` is for.
+
+Entries are strong and never expire — outliving the isolate that computed one is the entire point,
+and a weak one would be collected between two workers and help nobody. That leaves nothing for a
+garbage collector to reclaim, so **the object you get back is the owner**: opening a name pins it to
+this isolate, and the whole map is freed once every isolate that opened it has gone. Bounded at
+65536 entries per namespace as a backstop against a caller generating keys — well above what any
+real key scheme reaches, and a few MB even if it does.
+
+The text cache above needs none of this, and the difference is the point: text is keyed by the
+file's own identity, so two callers asking about one file are asking the same question and must
+share the answer — and its entries are weak, held alive by the very strings V8 handed out.
+
+| Function                    | Description                                           |
+| --------------------------- | ----------------------------------------------------- |
+| `sharedResolutions(name)`   | The namespace object; opening it pins the entries     |
+| `cache.get(key)`            | Cached resolution, if its file is still there         |
+| `cache.set(key, url, path)` | Remember `url`; `path` is the same file, for the stat |
+| `cache.clear()`             | Forget this namespace's entries, and report the count |
 
 ---
 

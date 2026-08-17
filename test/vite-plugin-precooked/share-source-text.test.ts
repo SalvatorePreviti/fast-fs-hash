@@ -17,7 +17,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { sharedSourceTextSync } from "../../packages/fast-fs-hash/src/source-text.ts";
+import { sharedSourceTextSync } from "../../packages/fast-fs-hash/src/loader-cache.ts";
 import {
   definePrecookedBundles,
   forgetPublishedManifests,

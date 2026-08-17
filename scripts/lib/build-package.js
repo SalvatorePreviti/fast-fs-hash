@@ -16,12 +16,20 @@ import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
 
 const execAsync = promisify(exec);
 
+/** One line, used for both the ESM and CJS declaration of the loader-cache entry. */
+const LOADER_CACHE_DTS =
+  'export type { SharedResolutions } from "./index.js";\nexport { sharedResolutions, sharedSourceTextSync } from "./index.js";\n';
+
 const PRECOOKED_EXTERNAL = [/^vite$/, /^vitest$/, /^rolldown(\/|$)/, /^@parcel\/watcher$/, /^fast-fs-hash$/, /^node:/];
 
 /** @type {Record<string, object>} */
 export const BUILD_RECIPES = {
   "fast-fs-hash": {
-    entries: { index: "index.ts", "source-map": "source-map.ts", "source-text": "source-text.ts" },
+    entries: {
+      index: "index.ts",
+      "source-map": "source-map.ts",
+      "loader-cache": "loader-cache.ts",
+    },
     external: [/^node:/, /^@fast-fs-hash\//],
     dtsExternal: [/^node:/],
     resolve: { extensions: [".ts", ".js"] },
@@ -41,8 +49,8 @@ export const BUILD_RECIPES = {
         'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
       "source-map.d.cts":
         'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
-      "source-text.d.ts": 'export { sharedSourceTextSync } from "./index.js";\n',
-      "source-text.d.cts": 'export { sharedSourceTextSync } from "./index.js";\n',
+      "loader-cache.d.ts": LOADER_CACHE_DTS,
+      "loader-cache.d.cts": LOADER_CACHE_DTS,
     },
     isStale: (f) =>
       f.startsWith("_bootstrap") ||

@@ -1012,7 +1012,8 @@ export const lz4DecompressAndWrite: (
 export const threadPoolTrim: () => void = binding.poolTrim;
 
 export { clearLeases, withLease } from "./lease";
-export { sharedSourceTextSync } from "./source-text";
+export type { SharedResolutions } from "./loader-cache";
+export { sharedResolutions, sharedSourceTextSync } from "./loader-cache";
 export {
   escapeGlob,
   findCommonRootPath,

@@ -27,14 +27,14 @@
         "default": "./dist/source-map.cjs"
       }
     },
-    "./source-text": {
+    "./loader-cache": {
       "import": {
-        "types": "./dist/source-text.d.ts",
-        "default": "./dist/source-text.mjs"
+        "types": "./dist/loader-cache.d.ts",
+        "default": "./dist/loader-cache.mjs"
       },
       "require": {
-        "types": "./dist/source-text.d.cts",
-        "default": "./dist/source-text.cjs"
+        "types": "./dist/loader-cache.d.cts",
+        "default": "./dist/loader-cache.cjs"
       }
     },
     "./package.json": "./package.json"
@@ -51,10 +51,10 @@
     "dist/source-map.cjs",
     "dist/source-map.d.ts",
     "dist/source-map.d.cts",
-    "dist/source-text.mjs",
-    "dist/source-text.cjs",
-    "dist/source-text.d.ts",
-    "dist/source-text.d.cts",
+    "dist/loader-cache.mjs",
+    "dist/loader-cache.cjs",
+    "dist/loader-cache.d.ts",
+    "dist/loader-cache.d.cts",
     "dist/_shared-SourceMap.cjs"
   ],
   "keywords": [

@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { sharedSourceTextSync } from "../../../packages/fast-fs-hash/src/source-text";
+import { sharedSourceTextSync } from "../../../packages/fast-fs-hash/src/loader-cache";
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "source-text-sharing");
