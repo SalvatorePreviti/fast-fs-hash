@@ -280,6 +280,47 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     expect(await handle.resolve("b")).toBe(bFirst);
   });
 
+  test("watch: an auto-wired edge reloads its dependent too, the same as a declared one", async () => {
+    // The declared case above proves the reload. This is the same graph with `dependsOn` left off, so
+    // the edge is discovered mid-build instead — and a dependent whose workers hold a stale copy of a
+    // rebuilt dependency is the failure it is there to prevent, however the edge got wired.
+    const { dir, entry } = makeVendorCopy("v1");
+    const localB = path.join(dir, "b.mjs");
+    writeFileSync(localB, `export { shared } from "vendor-lib";\n`);
+
+    await using handle = definePrecookedBundles(
+      [
+        { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: true },
+        { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
+      ],
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+    );
+
+    // `b` first: the auto edge is only discovered while building it.
+    const bFirst = await handle.resolve("b");
+    await handle.resolve("vendor");
+
+    const dependentNotified: string[] = [];
+    handle._subscribe("b", (built) => dependentNotified.push(built.file));
+    const vendorRebuilt = new Promise<void>((resolve) => {
+      handle._subscribe("vendor", (built) => {
+        if (readCode(built).includes("v2")) {
+          resolve();
+        }
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(entry, `export const shared = { marker: "v2" };\n`);
+    await Promise.race([
+      vendorRebuilt,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000)),
+    ]);
+
+    expect(dependentNotified).toEqual([bFirst.file]);
+    expect(await handle.resolve("b")).toBe(bFirst);
+  });
+
   test("a dependsOn cycle is rejected at declaration time", () => {
     expect(() =>
       definePrecookedBundles([

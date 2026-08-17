@@ -16,7 +16,7 @@ import type {
   PrecookedTarget,
   ResolvedConditions,
 } from "./define-bundles-types.ts";
-import { buildDependencyGraph, NO_DEPENDENCIES, validateDependencies } from "./dependency-graph.ts";
+import { addDependent, buildDependencyGraph, NO_DEPENDENCIES, validateDependencies } from "./dependency-graph.ts";
 import { computeBundleFingerprint, computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
@@ -189,7 +189,7 @@ export function definePrecookedBundles(
   /** Derived names, per bundle+target. Dropped whenever the resolvers are, since the expansion uses them. */
   const derivedArtifacts = new Map<string, Promise<DerivedArtifact>>();
   validateDependencies(effectiveBundles, byName);
-  const { dependentsOf, siblingsByName } = buildDependencyGraph(effectiveBundles);
+  const { dependentsOf, declaredDependencies, siblingsByName } = buildDependencyGraph(effectiveBundles);
 
   // Handle-level: settled once, read by every build.
   const prune = resolvePrune(options.prune);
@@ -349,10 +349,13 @@ export function definePrecookedBundles(
   /**
    * Materialize the proxies a dependent's artifact imports. Every resolve, cache hit included: the
    * dependent's artifact outlives its own build, so a fully cached run must still put these on disk.
-   * Only for bundles something actually depends on — nothing else has a reader.
+   *
+   * Only for a bundle something DECLARED a dependency on, not every bundle with a dependent: this
+   * writes a file per subpath, which is thousands for a cherry-pick bundle. An auto edge writes the
+   * handful it imports instead, from `autoRequests` below.
    */
   const writeNodeEntries = async (built: BuiltBundle): Promise<void> => {
-    if (!dependentsOf.has(built.name)) {
+    if (!declaredDependencies.has(built.name)) {
       return;
     }
     const writes: Promise<string>[] = [];
@@ -408,6 +411,10 @@ export function definePrecookedBundles(
             autoRequests.set(owner, wanted);
           }
           wanted.add(specifier);
+          // The reverse edge, so the owner's watch rebuild reaches this bundle the way a declared one
+          // does. Recorded on discovery rather than after the build: a build that fails still leaves a
+          // dependent importing the owner, and the edge is a fact about the graph either way.
+          addDependent(dependentsOf, owner, cfgName);
           const file = nodeEntryPath(cacheDir, (await deriveArtifact(owner, target)).file, specifier);
           autoDependencyProxies.add(file);
           return file;
@@ -596,15 +603,21 @@ export function definePrecookedBundles(
    * is still correct; it only has to stop serving the copy its workers already loaded. Its watcher will
    * never say so itself, since artifacts live in `cacheDir` and that is ignored by design.
    */
-  const notifyDependents = (name: string, target: PrecookedTarget): void => {
+  const notifyDependents = (name: string, target: PrecookedTarget, seen?: Set<string>): void => {
     const dependents = dependentsOf.get(name);
     for (let i = 0, len = dependents?.length ?? 0; i < len; ++i) {
       const dependent = (dependents as string[])[i] as string;
       const depState = states.get(stateKey(dependent, target));
       if (depState?.latest) {
         emit(stateKey(dependent, target), depState.latest);
-        // Cycles are rejected at declaration time, so this terminates.
-        notifyDependents(dependent, target);
+        // Guarded rather than assumed acyclic: only DECLARED cycles are rejected up front, and this
+        // graph also carries auto-wired edges, discovered one build at a time.
+        const visited = seen ?? new Set<string>([name]);
+        if (visited.has(dependent)) {
+          continue;
+        }
+        visited.add(dependent);
+        notifyDependents(dependent, target, visited);
       }
     }
   };

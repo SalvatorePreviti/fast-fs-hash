@@ -86,14 +86,36 @@ function siblingSpecifiersFor(
   return out.size > 0 ? out : undefined;
 }
 
-/** The two static lookups every build reads: reverse edges, and each bundle's forbidden specifiers. */
+/** Record `dependent` as reachable from `owner`, once. */
+export function addDependent(dependentsOf: Map<string, string[]>, owner: string, dependent: string): void {
+  let list = dependentsOf.get(owner);
+  if (!list) {
+    list = [];
+    dependentsOf.set(owner, list);
+  }
+  if (!list.includes(dependent)) {
+    list.push(dependent);
+  }
+}
+
+/** The static lookups every build reads. */
 export function buildDependencyGraph(bundles: readonly PrecookedBundleConfig[]): {
   dependentsOf: Map<string, string[]>;
+  declaredDependencies: Set<string>;
   siblingsByName: Map<string, ReadonlyMap<string, string>>;
 } {
-  /** Reverse edges. A dependent's artifact embeds a path derived from its dependency's content, so
-   *  every invalidation and watch rebuild has to travel this way too. */
+  /**
+   * Reverse edges: who has to be told when this bundle rebuilds. Seeded from the declarations and
+   * added to as a build discovers an auto-wired import, because the failure it prevents — a dependent
+   * whose workers hold a stale copy — does not care how the edge got there.
+   */
   const dependentsOf = new Map<string, string[]>();
+  /**
+   * Bundles some other bundle declares a `dependsOn` for. Narrower than {@link dependentsOf} on
+   * purpose: this decides whether a build materializes a proxy for EVERY subpath it exposes, which is
+   * thousands of files for a cherry-pick bundle. An auto edge writes only the specifiers it imports.
+   */
+  const declaredDependencies = new Set<string>();
   const siblingsByName = new Map<string, ReadonlyMap<string, string>>();
   for (let i = 0, len = bundles.length; i < len; ++i) {
     const b = bundles[i] as PrecookedBundleConfig;
@@ -104,13 +126,9 @@ export function buildDependencyGraph(bundles: readonly PrecookedBundleConfig[]):
     const deps = b.dependsOn ?? NO_DEPENDENCIES;
     for (let j = 0, dLen = deps.length; j < dLen; ++j) {
       const dep = deps[j] as string;
-      let list = dependentsOf.get(dep);
-      if (!list) {
-        list = [];
-        dependentsOf.set(dep, list);
-      }
-      list.push(b.name);
+      declaredDependencies.add(dep);
+      addDependent(dependentsOf, dep, b.name);
     }
   }
-  return { dependentsOf, siblingsByName };
+  return { dependentsOf, declaredDependencies, siblingsByName };
 }
