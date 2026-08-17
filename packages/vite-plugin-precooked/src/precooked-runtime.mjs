@@ -65,34 +65,82 @@ let _installed = false;
 let _sharedSourceTextSync;
 
 /**
- * Node reads an artifact's text per worker and V8 keeps it for as long as the module lives, so a 2.9 MB
- * `.precook.mjs` costs 5.76 MB of heap in every one of them. This serves that text from one
+ * Whether `node_modules` text is shared, and the extra `file://` prefixes that are — from the manifest,
+ * so a consumer's `shareSourceText` reaches the worker. Defaults apply when no manifest names it, which
+ * is the hook installed by hand with `registerHooks` off.
+ */
+let _shareNodeModules = true;
+let _sharePaths = [];
+
+/** V8 copies a string this short instead of sharing it, so the read would repeat with nothing to show. */
+const SHARE_MIN_BYTES = 4096;
+/** See `sharedSourceTextSync`: a file nothing has touched for this long cannot be racing its own mtime. */
+const SHARE_MIN_AGE_MS = 2000;
+
+/**
+ * Is this file worth serving from the shared buffer? Only what node loads ITSELF gets here — anything
+ * vite transforms is fetched over vitest's RPC and never meets a loader hook.
+ *
+ * `format` decides first: node has already worked out what this file is, and taking over the load
+ * without it would mean guessing CJS-vs-ESM, which is the one thing that turns a slow load into a
+ * broken one. A `.node` addon is `dlopen`ed rather than read, so it is never text.
+ */
+const isShareable = (url, format) => {
+  if (format !== "module" && format !== "commonjs" && format !== "json") {
+    return false;
+  }
+  if (url.endsWith(".node")) {
+    return false;
+  }
+  if (_shareNodeModules && url.includes("/node_modules/")) {
+    return true;
+  }
+  for (let i = 0; i < _sharePaths.length; i++) {
+    const prefix = _sharePaths[i];
+    // A directory prefix must stop at a separator, or `/pkg` would claim `/pkg-other`. Equality covers
+    // a prefix naming one file.
+    if (
+      url.length === prefix.length ? url === prefix : url.charCodeAt(prefix.length) === 47 && url.startsWith(prefix)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Node reads a module's text per worker and V8 keeps it for as long as the module lives, so a 2.9 MB
+ * `.precook.mjs` costs 5.76 MB of heap in every one of them, and the ~1 MB of `node_modules` a vitest
+ * worker loads before it runs a line of test costs ~1 ms and ~1.3 MB more. This serves both from one
  * process-wide buffer instead.
  */
 const _load = (url, context, nextLoad) => {
-  let file = url;
-  if (!url.endsWith(".precook.mjs")) {
-    // Vitest appends `?vitest=<timestamp>` to externalized URLs to bust node's ESM cache on reload, so
-    // matching the raw URL would quietly never fire in the one environment this exists for. Behind the
-    // suffix test rather than in front of it: this runs for every module the worker loads, and the
-    // scan for a `?` most URLs do not have cost more than the twelve characters that answer it.
-    const q = url.indexOf("?");
-    if (q === -1) {
-      return nextLoad(url, context);
-    }
-    file = url.slice(0, q);
-    if (!file.endsWith(".precook.mjs")) {
-      return nextLoad(url, context);
-    }
+  // Only a file has text to share: `node:`, `data:` and the rest go straight through.
+  if (url.charCodeAt(0) !== 102 /* f */ || !url.startsWith("file:")) {
+    return nextLoad(url, context);
+  }
+  // Vitest appends `?vitest=<timestamp>` to externalized URLs to bust node's ESM cache on reload, so
+  // matching the raw URL would quietly never fire in the one environment this exists for.
+  const q = url.indexOf("?", 7);
+  const file = q === -1 ? url : url.slice(0, q);
+  const artifact = file.endsWith(".precook.mjs");
+  if (!artifact && !isShareable(file, context.format)) {
+    return nextLoad(url, context);
   }
   let source;
   try {
     const shared = (_sharedSourceTextSync ??= requirePrecooked("fast-fs-hash/source-text").sharedSourceTextSync);
-    source = shared(fileURLToPath(file));
+    // No guards for an artifact: its NAME carries its content hash, so the cache key cannot go stale,
+    // and the workers that start right after a build are exactly the ones this exists for.
+    source = artifact ? shared(fileURLToPath(file)) : shared(fileURLToPath(file), SHARE_MIN_BYTES, SHARE_MIN_AGE_MS);
   } catch {
     // Addon missing or unloadable — node reading the file itself is the whole fallback.
   }
-  return source === undefined ? nextLoad(url, context) : { format: "module", source, shortCircuit: true };
+  if (source === undefined) {
+    return nextLoad(url, context);
+  }
+  // The format node had already decided, never one of ours — except for an artifact, which we emitted.
+  return { format: artifact ? "module" : context.format, source, shortCircuit: true };
 };
 
 /**
@@ -153,12 +201,25 @@ function loadManifest() {
   // By directory, because two handles can claim the same package: a duplicate would warn once per copy
   // of the claim, and the whole contract is once per package.
   const roots = new Map();
+  // Permissive across manifests, as the writer already is across handles: sharing text changes who owns
+  // the bytes, not what they are, so there is nothing for a sibling to be harmed by.
+  let shareNodeModules = false;
+  let sawShare = false;
+  const sharePaths = new Set();
   for (let i = 0; i < MANIFESTS.length; i++) {
     if (_texts[i] === undefined) {
       continue;
     }
     try {
       const json = JSON.parse(_texts[i]);
+      const share = json.share;
+      if (share !== undefined) {
+        sawShare = true;
+        shareNodeModules ||= share.nm;
+        for (const p of share.paths) {
+          sharePaths.add(p);
+        }
+      }
       // Already `file://` URLs, like the roots beside them: the manifest is written per run and read
       // by one, so resolving them here would only buy `node:path` and `node:url` back.
       for (const [specifier, url] of Object.entries(json.entries)) {
@@ -175,6 +236,12 @@ function loadManifest() {
   }
   _entries = entries;
   _roots = [...roots];
+  // Only when a manifest actually said, so a run whose manifests are all half-written keeps the
+  // defaults rather than silently turning sharing off for the rest of the worker's life.
+  if (sawShare) {
+    _shareNodeModules = shareNodeModules;
+    _sharePaths = [...sharePaths];
+  }
   _absent.clear();
   return true;
 }

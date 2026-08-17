@@ -112,12 +112,33 @@ namespace fast_fs_hash {
     /** Entries past which expired keys are swept on insert; an entry costs a key and a weak ref. */
     static constexpr size_t SOFT_LIMIT = 64;
 
-    /** The text of `path`, from the cache when its size and mtime still match. Null when unreadable. */
-    static std::shared_ptr<const SourceTextData> open(const char * path) {
-      std::string key;
-      if (!fsh_file_stamp_key(path, key)) {
+    /**
+     * The text of `path`, from the cache when its size and mtime still match. Null when unreadable, and
+     * null — deliberately, so the caller reads it itself — in the two cases sharing does not pay:
+     *
+     * `minBytes`: V8 copies a short string rather than externalizing it, which drops the last reference
+     * and expires the entry, so every call would re-read a file nothing can share. The size is already
+     * in hand from the stat that builds the key, so the test is free.
+     *
+     * `minAgeTicks`: the key is size+mtime, which is airtight only while mtime has real resolution. On a
+     * filesystem that rounds it (HFS+, FAT, some network and container mounts) an in-place rewrite of
+     * identical length inside one tick repeats the key and would serve stale text. A file nothing has
+     * touched for a couple of seconds cannot be in that race. Pass 0 where the name is content-addressed
+     * — there the key cannot lie, and the first workers after a build are exactly the ones sharing is for.
+     */
+    static std::shared_ptr<const SourceTextData> open(const char * path, uint64_t minBytes, uint64_t minAgeTicks) {
+      FshFileStamp stamp;
+      if (!fsh_file_stamp(path, stamp) || stamp.bytes < minBytes) {
         return nullptr;
       }
+      if (minAgeTicks != 0) {
+        const uint64_t now = fsh_now_stamp();
+        if (now < stamp.mtime || now - stamp.mtime < minAgeTicks) {
+          return nullptr;
+        }
+      }
+      std::string key;
+      fsh_file_stamp_key(path, stamp, key);
 
       auto & self = instance_();
       {

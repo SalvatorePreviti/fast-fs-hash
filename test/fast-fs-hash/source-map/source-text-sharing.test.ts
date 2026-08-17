@@ -11,7 +11,7 @@
  * string when it exits used to segfault the whole process rather than fail a test.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -42,6 +42,26 @@ test("returns the file's exact text, both representations", () => {
 test("returns undefined rather than throwing when there is nothing to read", () => {
   expect(sharedSourceTextSync(join(ROOT, "absent.mjs"))).toBeUndefined();
   expect(sharedSourceTextSync(ROOT)).toBeUndefined(); // a directory is not a file to read
+});
+
+test("skips a file below minBytes, where V8 would copy the string and leave nothing shared", () => {
+  const small = join(ROOT, "small.mjs");
+  writeFileSync(small, "export const a = 1;\n");
+  expect(sharedSourceTextSync(small, 4096)).toBeUndefined();
+  // The floor is the caller's policy, not a property of the file: unasked, it still reads.
+  expect(sharedSourceTextSync(small)).toBe("export const a = 1;\n");
+  expect(sharedSourceTextSync(ASCII_FILE, 4096)).toBeDefined();
+});
+
+test("skips a file written inside minAgeMs, where a rounded mtime could still repeat the key", () => {
+  const fresh = join(ROOT, "fresh.mjs");
+  const text = "export const v = 1;\n".repeat(500);
+  writeFileSync(fresh, text);
+  expect(sharedSourceTextSync(fresh, 0, 60_000)).toBeUndefined();
+  // Nothing has touched it for two minutes, so it cannot be racing its own stamp any more.
+  const past = new Date(Date.now() - 120_000);
+  utimesSync(fresh, past, past);
+  expect(sharedSourceTextSync(fresh, 0, 60_000)).toBe(text);
 });
 
 test("re-reads once the file changes", () => {

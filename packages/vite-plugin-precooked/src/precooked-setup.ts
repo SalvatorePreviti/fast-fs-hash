@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digestString, hashToHex, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
-import { refreshWorkerManifest, setWorkerManifestRoots, workerManifestFile } from "./node-entry.ts";
+import { refreshWorkerManifest, setWorkerManifestClaims, workerManifestFile } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 
 /** Only the handle fields a stub needs, so a caller can pass a minimal object. */
@@ -48,7 +48,7 @@ export function workerManifestEnv(
 
 /** Only the handle fields {@link publishWorkerManifest} reads. */
 export type RootsHost = Pick<PrecookedBundlesHandle, "id" | "bundles" | "projectRoot" | "cacheDir"> &
-  Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
+  Partial<Pick<PrecookedBundlesHandle, "registerHooks" | "shareSourceText">>;
 
 /**
  * @internal Tell the workers where the manifest lives, and seed it with the package roots the bundles
@@ -89,7 +89,16 @@ export function publishWorkerManifest(handle: RootsHost, toProcessEnv = true): P
     }
   }
   // The handle's id is the publisher key, so two handles on one cache dir merge instead of overwriting.
-  setWorkerManifestRoots(handle.cacheDir, handle.id, [...roots]);
+  // Share paths travel as `file://` prefixes, like the roots: the worker compares them against the URL
+  // node hands its load hook, and converting there would cost a call per module it loads.
+  setWorkerManifestClaims(handle.cacheDir, handle.id, {
+    roots: [...roots],
+    share: {
+      // Absent only for a partial host in a test; the handle always resolves it.
+      nodeModules: handle.shareSourceText?.nodeModules ?? true,
+      paths: (handle.shareSourceText?.paths ?? []).map((p) => pathToFileURL(p).href),
+    },
+  });
   return refreshWorkerManifest(handle.cacheDir);
 }
 

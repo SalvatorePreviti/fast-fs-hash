@@ -21,7 +21,7 @@ import type {
 import { computeBundleFingerprint, computeContextDigest } from "./fingerprint.ts";
 import { loadPrecookedVersion, loadResolverCtor, loadRolldownVersion } from "./lazy-loaders.ts";
 import { defaultLoggerEnabled, PrecookedDefaultLogger } from "./logger.ts";
-import { clearWorkerManifestRoots, nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
+import { clearWorkerManifestClaims, nodeEntryPath, writeNodeEntry } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
 import { inputFilesContain, isUnderNodeModules, realpathAllowingMissing, safeRealpath } from "./path-utils.ts";
 import type { DependencyExternals } from "./plugins.ts";
@@ -51,6 +51,31 @@ function extractSourceMapsMode(opt: SourceMapsOption | undefined): ResolvedSourc
 
 /** Escalation order, so a handle can report the strongest mode across its bundles. */
 const SOURCE_MAP_MODE_RANK: Record<ResolvedSourceMaps["mode"], number> = { none: 0, internal: 1, "all-external": 2 };
+
+const NO_SHARED_PATHS: readonly string[] = [];
+
+/**
+ * Normalize {@link DefinePrecookedBundlesOptions.shareSourceText}. Resolved and canonicalized here,
+ * once per handle, because the worker matches them as plain string prefixes on a hook that runs for
+ * every module it loads — and because the path it compares against is the one node resolved, which is
+ * a realpath.
+ */
+function resolveShareSourceText(
+  option: boolean | readonly string[] | undefined,
+  projectRoot: string
+): PrecookedBundlesHandle["shareSourceText"] {
+  if (option === false) {
+    return { nodeModules: false, paths: NO_SHARED_PATHS };
+  }
+  if (option === undefined || option === true) {
+    return { nodeModules: true, paths: NO_SHARED_PATHS };
+  }
+  const paths: string[] = [];
+  for (let i = 0, len = option.length; i < len; ++i) {
+    paths.push(safeRealpath(resolvePath(projectRoot, option[i] as string)));
+  }
+  return { nodeModules: true, paths };
+}
 
 /** Resolve just the mode. Allocation-free. */
 function resolveSourceMapsMode(
@@ -920,6 +945,7 @@ export function definePrecookedBundles(
     // real — a single-process `vite dev` has already opened the addon for its own cache, so the hooks
     // are a map lookup there and the sharing is simply worth nothing rather than costing something.
     registerHooks: options.registerHooks ?? true,
+    shareSourceText: resolveShareSourceText(options.shareSourceText, projectRoot),
     _names: names,
     _declaredKeys: declaredKeys,
     _setupStubs: new Map(),
@@ -982,7 +1008,7 @@ export function definePrecookedBundles(
       disposed = true;
       listenersByKey.clear();
       // Nothing else drops them: they are held per cache dir, which outlives any one handle.
-      clearWorkerManifestRoots(cacheDir, handle.id);
+      clearWorkerManifestClaims(cacheDir, handle.id);
       // Watcher.close() is synchronous, so teardown needs no await.
       for (const st of states.values()) {
         if (st.lingerTimer) {

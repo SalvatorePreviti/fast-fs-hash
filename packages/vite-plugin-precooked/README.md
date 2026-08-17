@@ -1419,6 +1419,43 @@ means *unused* rather than merely fully warm. Gated on disk to once a
 day by default, so calling it on every run is free, and a no-op when
 no compile cache is configured.
 
+### One copy of `node_modules` text, not one per worker
+
+On by default. Under isolation a vitest worker natively loads ~70 files
+and ~1 MB of `node_modules` before it runs a line of test — vitest's own
+chunks, chai, the expect and runner packages — and it does that once per
+*test file*. V8 keeps each module's source for as long as the module
+lives, so that is ~1 ms and ~1.3 MB of isolate heap, per file, per
+worker. `shareSourceText` serves it from the same process-wide buffer
+the artifacts already come from: ~0.05 ms and no heap.
+
+```ts
+definePrecookedBundles([...], {
+  // Add paths OUTSIDE node_modules — a linked package a monorepo
+  // externalizes, whose realpath is not under a node_modules at all.
+  shareSourceText: ["../shared-lib/dist"],
+})
+```
+
+`false` turns it off (the artifacts are always shared). It needs
+`registerHooks`, which installs the loader hook, and a pool that shares
+one process — `threads`, not `forks`.
+
+Only files **node** loads are affected, which is the whole set a loader
+hook can reach: anything vite transforms is fetched over vitest's own
+RPC and never meets one. Skipped on purpose: files under 4 KB (V8 copies
+a string that short rather than sharing it, so the read would repeat for
+nothing), files written in the last couple of seconds, `.node` addons,
+and anything whose format node has not already decided — taking over a
+load without knowing CJS from ESM is the one way this turns a slow load
+into a broken one.
+
+One caveat worth knowing: a `load` hook registered *before* precooked's
+runtime — a `--import` preload — sits below it in node's chain and will
+not see files served from the buffer. Hooks registered normally run
+*first* (node runs them in reverse registration order) and can still
+transform the text.
+
 ### Extra files that should invalidate the cache
 
 ```ts

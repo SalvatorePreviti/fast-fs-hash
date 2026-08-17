@@ -8,12 +8,15 @@
 namespace fast_fs_hash {
 
   /**
-   * sourceTextSync(path) → string | undefined
+   * sourceTextSync(path, minBytes?, minAgeMs?) → string | undefined
    *
    * The file's text as an EXTERNAL string: V8 reads the characters straight out of the process-wide
    * buffer instead of copying them into this isolate's heap, so N workers loading the same artifact hold
    * one copy between them rather than N. `undefined` when the file is missing or unreadable — the caller
    * simply reads it itself.
+   *
+   * `minBytes` and `minAgeMs` are the two guards a general-purpose caller wants; both mean "not worth
+   * sharing, read it yourself" rather than an error. See {@link SourceTextCache::open}.
    *
    * Deliberately passes NO finalizer: node's would fire against an already-destroyed env at isolate
    * teardown. The buffer is pinned to this env instead — see {@link AddonData::heldSourceText}.
@@ -31,7 +34,11 @@ namespace fast_fs_hash {
     if (!addon) {
       return env.Undefined();
     }
-    auto text = SourceTextCache::open(info[0].As<Napi::String>().Utf8Value().c_str());
+    const uint64_t minBytes = info[1].IsNumber() ? static_cast<uint64_t>(info[1].As<Napi::Number>().Int64Value()) : 0;
+    const uint64_t minAgeMs = info[2].IsNumber() ? static_cast<uint64_t>(info[2].As<Napi::Number>().Int64Value()) : 0;
+    auto text = SourceTextCache::open(
+      info[0].As<Napi::String>().Utf8Value().c_str(), minBytes, minAgeMs * (FSH_STAMP_TICKS_PER_SEC / 1000)
+    );
     if (!text) {
       return env.Undefined();
     }

@@ -154,40 +154,44 @@ export function workerManifestFile(cacheDir: string): string {
   return path.join(cacheDir, `${PREFIX}manifest.${process.pid.toString(36)}.json`);
 }
 
+/** What one handle tells the workers, beyond the entries — see `publishWorkerManifest`. */
+export interface WorkerManifestClaims {
+  /** `[packageRootHref, specifier]`, for the two-instances warning. */
+  roots: ReadonlyArray<readonly [string, string]>;
+  /** Whether `node_modules` text is shared, and the extra `file://` prefixes that are. */
+  share: { nodeModules: boolean; paths: readonly string[] };
+}
+
 /**
- * Package roots per cache dir, from `publishWorkerManifest` — static, unlike the entries.
+ * Per-handle claims per cache dir, from `publishWorkerManifest` — static, unlike the entries.
  *
  * Keyed by handle inside each cache dir, not by cache dir alone: two handles sharing one (the default
  * is derived from the project root, so they usually do) would otherwise overwrite each other's claims
  * instead of merging, and whichever published first would silently stop reporting. Keyed rather than
  * accumulated so a handle that republishes — every `configResolved`, so every watch reload — replaces
- * its own contribution instead of growing a set of roots it no longer claims.
+ * its own contribution instead of growing claims it no longer makes.
  *
  * By the handle's `id` SYMBOL rather than the handle: a watch session re-evaluates the config, and a
  * strong key here would pin every handle it ever built — watchers, caches and all — for the life of the
- * process. {@link clearWorkerManifestRoots} drops the rest when a handle is disposed.
+ * process. {@link clearWorkerManifestClaims} drops the rest when a handle is disposed.
  */
-const manifestRoots = new Map<string, Map<symbol, ReadonlyArray<readonly [string, string]>>>();
+const manifestClaims = new Map<string, Map<symbol, WorkerManifestClaims>>();
 
-/** Record `publisher`'s claimed roots. Takes effect on the next {@link refreshWorkerManifest}. */
-export function setWorkerManifestRoots(
-  cacheDir: string,
-  publisher: symbol,
-  roots: ReadonlyArray<readonly [string, string]>
-): void {
-  let byPublisher = manifestRoots.get(cacheDir);
+/** Record `publisher`'s claims. Takes effect on the next {@link refreshWorkerManifest}. */
+export function setWorkerManifestClaims(cacheDir: string, publisher: symbol, claims: WorkerManifestClaims): void {
+  let byPublisher = manifestClaims.get(cacheDir);
   if (!byPublisher) {
     byPublisher = new Map();
-    manifestRoots.set(cacheDir, byPublisher);
+    manifestClaims.set(cacheDir, byPublisher);
   }
-  byPublisher.set(publisher, roots);
+  byPublisher.set(publisher, claims);
 }
 
 /** Forget a disposed handle's claims. The manifest keeps them until something publishes again. */
-export function clearWorkerManifestRoots(cacheDir: string, publisher: symbol): void {
-  const byPublisher = manifestRoots.get(cacheDir);
+export function clearWorkerManifestClaims(cacheDir: string, publisher: symbol): void {
+  const byPublisher = manifestClaims.get(cacheDir);
   if (byPublisher?.delete(publisher) && byPublisher.size === 0) {
-    manifestRoots.delete(cacheDir);
+    manifestClaims.delete(cacheDir);
   }
 }
 
@@ -228,12 +232,21 @@ async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   // Deduped by directory: two handles claiming the same package name it twice, and the runtime walks
   // this list on resolutions it did not redirect.
   const roots = new Map<string, string>();
-  for (const claimed of manifestRoots.get(cacheDir)?.values() ?? []) {
-    for (const [dir, specifier] of claimed) {
+  // Merged permissively, because a worker gets one answer for the whole process: any handle that shares
+  // a path makes it shared for everyone. Sharing text is not a behaviour a sibling handle can be harmed
+  // by — it changes who owns the bytes, not what they are.
+  const sharePaths = new Set<string>();
+  let shareNodeModules = false;
+  for (const claimed of manifestClaims.get(cacheDir)?.values() ?? []) {
+    for (const [dir, specifier] of claimed.roots) {
       roots.set(dir, specifier);
     }
+    shareNodeModules ||= claimed.share.nodeModules;
+    for (const p of claimed.share.paths) {
+      sharePaths.add(p);
+    }
   }
-  const code = JSON.stringify({ roots: [...roots], entries });
+  const code = JSON.stringify({ roots: [...roots], entries, share: { nm: shareNodeModules, paths: [...sharePaths] } });
   const file = workerManifestFile(cacheDir);
   // Unchanged leaves the file untouched, which is what keeps the runtime's reload gate shut. A failure
   // is ignored, unlike the proxy write above: everything this file carries is an optimization the

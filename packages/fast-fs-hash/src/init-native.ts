@@ -289,7 +289,7 @@ export interface BindingExportNative {
   sourceMapStrings(handle: object, kind: 0 | 1): string[];
   sourceMapContentAt(handle: object, index: number): string | null;
   sourceMapClose(handle: object): void;
-  sourceTextSync(path: string): string | undefined;
+  sourceTextSync(path: string, minBytes?: number, minAgeMs?: number): string | undefined;
   leaseClaim(key: string, ttlMs: number): boolean;
   leaseRelease(key: string): void;
   leaseSize(): number;

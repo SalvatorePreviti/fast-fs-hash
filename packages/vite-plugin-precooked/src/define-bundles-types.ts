@@ -429,6 +429,28 @@ export interface DefinePrecookedBundlesOptions {
    * and only their module-level state diverges.
    */
   registerHooks?: boolean | undefined;
+  /**
+   * Serve every worker's `node_modules` text from the same process-wide buffer the artifacts already
+   * come from, instead of each one reading and holding its own copy. Default `true`.
+   *
+   * A `threads` worker natively loads ~70 files and 1 MB of `node_modules` before it runs a line of
+   * test — vitest's own chunks, chai, the expect/runner packages — and under isolation it does that once
+   * per TEST FILE. Measured at ~1 ms and ~1.3 MB of isolate heap each time, against ~0.05 ms and nothing
+   * through the shared buffer.
+   *
+   * An array adds paths OUTSIDE `node_modules` — a directory or a file, absolute or relative to
+   * `projectRoot`. Worth it for a linked package a monorepo externalizes, whose realpath is not under a
+   * `node_modules` at all. `false` turns everything but the artifacts off.
+   *
+   * Only files node loads itself are affected, which is the whole set this can reach: anything vite
+   * transforms is fetched over vitest's own RPC and never meets a loader hook. Files below 4 KB are left
+   * alone (V8 copies a string that short rather than sharing it) as are ones written in the last couple
+   * of seconds, `.node` addons, and anything whose format node has not already decided.
+   *
+   * Needs {@link registerHooks}, which installs the hook, and a pool that shares one process — `threads`,
+   * not `forks`.
+   */
+  shareSourceText?: boolean | readonly string[] | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -562,6 +584,11 @@ export interface PrecookedBundlesHandle {
   readonly sourceMapsMode: ResolvedSourceMaps["mode"];
   /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
   readonly registerHooks: boolean;
+  /**
+   * Resolved {@link DefinePrecookedBundlesOptions.shareSourceText}: whether `node_modules` is shared,
+   * and the extra paths, absolute. Published to the workers in the manifest.
+   */
+  readonly shareSourceText: { readonly nodeModules: boolean; readonly paths: readonly string[] };
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;
