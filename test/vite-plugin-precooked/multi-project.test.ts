@@ -11,9 +11,10 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { testCacheDir } from "./_precooked.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
@@ -37,7 +38,7 @@ describe("vite-plugin-precooked: test.projects (vitest 3.2+)", () => {
     expect(output).toMatch(/2 passed/);
 
     // The point of sharing a handle: one bundle on disk, not one per project.
-    const artifacts = readdirSync(cacheDir).filter((f) => f.endsWith(".precook.mjs"));
+    const artifacts = cacheFiles(cacheDir).filter((f) => f.endsWith(".precook.mjs"));
     expect(artifacts).toHaveLength(1);
   }, 120_000);
 });

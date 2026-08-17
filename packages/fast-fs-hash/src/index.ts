@@ -774,10 +774,11 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
  * runs it in one native pass on the thread pool.
  *
  * Pass at least one of `match` / `extensions`: with no filter every non-hidden
- * direct file in `dir` is deleted, which is rarely what you want. Only regular
- * files are removed — directories, symlinks and (by default) dot-prefixed names
- * are never touched, and subdirectories are never entered. Tolerant: unreadable
- * directories and in-use files are left in place and counted in `errors`.
+ * direct entry in `dir` is deleted, which is rarely what you want. Only regular
+ * files are removed — symlinks and (by default) dot-prefixed names are never
+ * touched, and subdirectories are neither entered nor deleted unless `unit: "dir"`
+ * makes them the candidates. Tolerant: unreadable directories and in-use files are
+ * left in place and counted in `errors`.
  *
  * Build patterns from untrusted text with {@link escapeGlob}.
  *
@@ -805,7 +806,7 @@ export function removeFiles(dir: string | readonly string[], options?: RemoveFil
     0,
     0,
     "",
-    false,
+    options?.unit === "dir",
     countGlobs(options?.exclude),
     true
   );
@@ -838,7 +839,7 @@ export function removeFilesSync(dir: string | readonly string[], options?: Remov
     0,
     0,
     "",
-    false,
+    options?.unit === "dir",
     countGlobs(options?.exclude),
     true
   );

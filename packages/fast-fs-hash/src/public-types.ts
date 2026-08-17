@@ -88,6 +88,12 @@ export interface CountFilesOptions {
  * match is deleted.
  */
 export interface RemoveFilesOptions {
+  /**
+   * What a candidate is — see {@link PruneFilesOptions.unit}. `"dir"` deletes matching direct
+   * **subdirectories** with their whole tree, which is how a cache whose unit is a folder
+   * invalidates one: the alternative is enumerating the tree into JS to unlink it file by file.
+   */
+  unit?: "file" | "dir";
   /** Glob pattern(s) selecting which file names are deleted (e.g. `"*.tmp"`). Use `escapeGlob` for literal text. */
   match?: string | readonly string[];
   /** Extension(s) selecting files to delete, with or without the leading dot. Case-sensitive. */

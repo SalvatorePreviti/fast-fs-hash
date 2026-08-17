@@ -300,7 +300,8 @@ export type PrecookedPruneOption = false | PrecookedPruneOptions;
 /** The retention budgets. Every field is optional; an omitted one keeps its default. */
 export interface PrecookedPruneOptions {
   /**
-   * Fingerprints kept per bundle name. A package whose config never changes has
+   * Generations kept per bundle name — one directory each, holding that configuration's artifact,
+   * source map, input record and node-entry proxies. A package whose config never changes has
    * exactly one, so this is headroom for the variants that legitimately coexist —
    * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
    * Default `8`.
@@ -333,7 +334,7 @@ export interface PrecookedPruneOptions {
   minAgeMs?: number | undefined;
   /** Directory-wide byte ceiling. Default `1` GiB. */
   maxTotalBytes?: number | undefined;
-  /** Directory-wide fingerprint ceiling (three files each). Default `600`. */
+  /** Directory-wide generation ceiling, across every bundle sharing it. Default `200`. */
   maxEntries?: number | undefined;
   /**
    * Minimum gap between directory-wide sweeps, remembered on disk so it survives
@@ -620,9 +621,9 @@ export interface PrecookedBundlesHandle {
    */
   invalidate(target?: string | InvalidateByFile): void;
   /**
-   * Delete on-disk cache artifacts for `name` (or every bundle when
-   * called without args) and drop in-memory state for the same.
-   * Returns the count of files removed.
+   * Delete the on-disk generations of `name` (or of every bundle when called without args) and drop
+   * in-memory state for the same. Returns the count of generations removed, each a directory holding
+   * that configuration's artifact, source map, input record and proxies.
    */
   invalidateDisk(name?: string): Promise<number>;
   /** Eagerly build every declared bundle in parallel. */

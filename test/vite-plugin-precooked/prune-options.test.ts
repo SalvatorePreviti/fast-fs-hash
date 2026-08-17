@@ -17,7 +17,7 @@ it("defaults are the developer-machine policy", () => {
     orphanMaxAgeMs: 3 * DAY,
     minAgeMs: DAY,
     maxTotalBytes: 1024 * 1024 * 1024,
-    maxEntries: 600,
+    maxEntries: 200,
     intervalMs: 20 * 60_000,
   });
 });
@@ -35,7 +35,7 @@ it("overrides only the fields given", () => {
   expect(r).toMatchObject({ keepPerBundle: 2, maxAgeMs: 60_000 });
   // Untouched fields keep their defaults.
   expect(r?.minAgeMs).toBe(DAY);
-  expect(r?.maxEntries).toBe(600);
+  expect(r?.maxEntries).toBe(200);
 });
 
 it("treats an explicit undefined as 'not set' rather than clobbering the default", () => {

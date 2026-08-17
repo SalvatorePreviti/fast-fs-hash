@@ -3,7 +3,7 @@ import { findProjectRootSync, removeFiles } from "fast-fs-hash";
 import { drainBackground, memoizePromise, memoizePromiseByKey, trackBackground } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { BundleCacheSlot } from "./cache.ts";
-import { ARTIFACT_SUFFIXES, artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
+import { artifactGlobs, resolvePrune, resolveWithCache } from "./cache.ts";
 import { clearResolutionMemos, resolveConditions, resolveWithConditions } from "./conditions.ts";
 import type {
   BuiltBundle,
@@ -623,12 +623,9 @@ export function definePrecookedBundles(
       for (const n of targets) {
         _invalidateName(n);
       }
-      // One native pass over the dir instead of readdir + RegExp + N unlinks.
-      // Tolerant of a missing cacheDir, and never touches another bundle's files.
-      const { deleted } = await removeFiles(cacheDir, {
-        match: artifactGlobs(targets),
-        group: ARTIFACT_SUFFIXES,
-      });
+      // One native pass over the dir instead of readdir + RegExp + N unlinks. Tolerant of a missing
+      // cacheDir, and never touches another bundle's generations.
+      const { deleted } = await removeFiles(cacheDir, { unit: "dir", match: artifactGlobs(targets) });
       return deleted;
     },
 

@@ -1,8 +1,9 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -17,7 +18,7 @@ afterEach(() => {
 });
 
 describe("vite-plugin-precooked: cache payload shape", () => {
-  test("each bundle writes <name>.<fp>.mjs (code) and <name>.<fp>.mjs.map (sourcemap) alongside the .fsh fingerprint cache", async () => {
+  test("each generation holds the code, its sourcemap and the .fsh input record", async () => {
     const handle = definePrecookedBundles(
       [
         {
@@ -33,7 +34,7 @@ describe("vite-plugin-precooked: cache payload shape", () => {
       plugins: [precooked({ handle })],
     });
 
-    const files = readdirSync(cacheDir).filter((f) => f.startsWith("audit."));
+    const files = cacheFiles(cacheDir).filter((f) => f.startsWith("audit."));
     const mjsFile = files.find((f) => f.endsWith(".mjs"));
     const mapFile = files.find((f) => f.endsWith(".mjs.map"));
     const fshFile = files.find((f) => f.endsWith(".fsh"));

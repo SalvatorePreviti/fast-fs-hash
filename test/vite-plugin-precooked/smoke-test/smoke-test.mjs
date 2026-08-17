@@ -197,17 +197,19 @@ async function main() {
 
   // -- Cache artifact shape on disk.
   heading("\nCache artifact shape:");
-  const cacheFiles = readdirSync(cacheDir);
+  const generation = readdirSync(cacheDir, { withFileTypes: true }).find((e) => e.isDirectory());
+  check("cache dir contains a generation directory", generation !== undefined);
+  const cacheFiles = generation ? readdirSync(join(cacheDir, generation.name)) : [];
   check(
-    "cache dir contains a .fsh fingerprint file",
+    "the generation contains a .fsh input record",
     cacheFiles.some((f) => f.endsWith(".fsh"))
   );
   check(
-    "cache dir contains a .precook.mjs bundle file",
+    "the generation contains a .precook.mjs bundle file",
     cacheFiles.some((f) => f.endsWith(".precook.mjs"))
   );
   check(
-    "cache dir contains a .precook.mjs.map source map",
+    "the generation contains a .precook.mjs.map source map",
     cacheFiles.some((f) => f.endsWith(".precook.mjs.map"))
   );
 

@@ -1,5 +1,5 @@
 import { createRequire, isBuiltin } from "node:module";
-import { basename as pathBasename, dirname as pathDirname, resolve as pathResolve } from "node:path";
+import { dirname as pathDirname, resolve as pathResolve } from "node:path";
 import type { ImportKind } from "./conditions.ts";
 import { resolveConditionOverride } from "./conditions.ts";
 import type {
@@ -364,10 +364,10 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { outDir, projectRoot } = opts;
   /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
   const crossBundleExternal = (file: string): { id: string; external: true } => {
-    // Relative, unlike every other external here: the proxy is a SIBLING of this artifact, so the two
-    // always move together and an absolute path would be the one thing pinning an otherwise
-    // self-contained bundle to the machine that built it.
-    const id = "./" + pathBasename(file);
+    // Relative, unlike every other external here: the proxy lives in its own bundle's generation
+    // directory beside this one, so the two always move together and an absolute path would be the one
+    // thing pinning an otherwise self-contained bundle to the machine that built it.
+    const id = relativeUnder(pathDirname(outDir), outDir, file) ?? file;
     externalIds?.add(id);
     externalIds?.add(file);
     return { id, external: true };

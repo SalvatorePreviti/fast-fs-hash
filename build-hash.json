@@ -1,6 +1,6 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-08-17T12:31:28.645Z",
+  "generatedAt": "2026-08-17T16:37:31.877Z",
   "distArtifacts": {
     "_shared-SourceMap.cjs": {
       "sha256": "09180b0da8460249b3a121cb7c88db965de86a7156dd2158d8a7fafda57de843",
@@ -13,8 +13,8 @@
       "lines": 290
     },
     "index.cjs": {
-      "sha256": "d995af85b452b205bf99c85334fa523e9009ea41a16e4e995d806fafbe6ac355",
-      "bytes": 70723,
+      "sha256": "e9f038180337993b6e0c7d182c0d43e13b5c0e9d5cdd2c35979fd199c9b8d7c3",
+      "bytes": 70759,
       "lines": 2061
     },
     "index.d.cts": {
@@ -23,9 +23,9 @@
       "lines": 2
     },
     "index.d.ts": {
-      "sha256": "34d7656cb78382e4e8b66e96a4383f002037407f1875395142a3dbd3abfe52a3",
-      "bytes": 135009,
-      "lines": 2606
+      "sha256": "2799f8bd143a239f0fc99acc59259f3463f903a22b713699ffcc87cb581f8c60",
+      "bytes": 135395,
+      "lines": 2613
     },
     "index.mjs": {
       "sha256": "292bca972e2d95ed9a2576ebc7864b0c17aeab19858f6551ac087daec80accdb",
@@ -158,9 +158,9 @@
         "lines": 197
       },
       "index.ts": {
-        "sha256": "88a07c4d8f2e62726d7c592ba5adc42d192bf5eeb7cf2b58609947d7488e2d09",
-        "bytes": 41014,
-        "lines": 1028
+        "sha256": "52f4d72a550fb3900d2c503b375987ef613e951327f4e391e90573c3260c52f3",
+        "bytes": 41102,
+        "lines": 1029
       },
       "init-native.ts": {
         "sha256": "895656d153caba78da15c521b4d81ca22453f560a55a6e8a6fcafb223c7aa0dc",
@@ -178,9 +178,9 @@
         "lines": 105
       },
       "public-types.ts": {
-        "sha256": "c8460023f7f703f1b1873f228f7e84102b7158d2d144c8f14f73ed54bfbcbea0",
-        "bytes": 19952,
-        "lines": 421
+        "sha256": "1eff7a6a997c742f02826a6936f97bc47f4a2d0016c8a1785e8c41ddd22c01aa",
+        "bytes": 20274,
+        "lines": 427
       },
       "source-map.ts": {
         "sha256": "2e8862ac593c8246db87270a2ba4b27aaed0edcbe0ba28f1436444a648fc89c3",

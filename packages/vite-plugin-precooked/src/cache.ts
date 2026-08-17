@@ -1,3 +1,4 @@
+import { utimes } from "node:fs/promises";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { escapeGlob, FileHashCache, findCommonRootPath, pruneFiles } from "fast-fs-hash";
 import { buildBundle } from "./build-bundle.ts";
@@ -22,25 +23,38 @@ import { safeRealpath } from "./path-utils.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
-export const CACHE_VERSION = 4;
+export const CACHE_VERSION = 5;
 
-/** Bytes of fingerprint embedded in the artifact filename suffix. */
+/** Bytes of fingerprint embedded in the generation directory name. */
 const FP_BYTES_IN_FILENAME = 5;
 
-/** Hex chars in the artifact filename's fingerprint portion. */
+/** Hex chars in the generation directory's fingerprint portion. */
 export const FP_HEX_LENGTH = FP_BYTES_IN_FILENAME * 2;
 
-/** Filename infix: `<name>.<fp10>.precook.mjs`. */
+/** Filename infix: `bundle.precook.mjs`. Every artifact ends in `.precook.mjs`, which is what the
+ *  plugin's externalizing regex and the worker runtime both recognize an artifact by. */
 export const PRECOOK_INFIX = "precook";
 
 /**
- * The artifact filename a bundle's configuration produces. Shared with `define-bundles` so a
- * dependent can name its dependency's artifact without building it — the two must agree exactly, or
- * the proxy path baked into the dependent points at a file that never appears.
+ * One generation's files, inside its {@link generationDirName}. The fingerprint names the directory,
+ * so repeating it here would say the same thing twice; the artifact keeps its `.precook.mjs` suffix
+ * because that suffix — not its path — is what marks a file as an artifact everywhere else.
  */
-export function artifactFileName(name: string, fingerprint: Uint8Array): string {
+export const ARTIFACT_BASENAME = `bundle.${PRECOOK_INFIX}.mjs`;
+export const INPUTS_BASENAME = "bundle.fsh";
+
+/**
+ * The directory a bundle's configuration produces, holding its artifact, source map, input record and
+ * node-entry proxies. Shared with `define-bundles` so a dependent can name its dependency's artifact
+ * without building it — the two must agree exactly, or the proxy path baked into the dependent points
+ * at a file that never appears.
+ *
+ * A directory rather than a filename prefix so retention has one unit: a generation is evicted whole,
+ * and a proxy cannot outlive — or be reaped before — the artifact it re-exports.
+ */
+export function generationDirName(name: string, fingerprint: Uint8Array): string {
   const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
-  return `${name}.${fpHex}.${PRECOOK_INFIX}.mjs`;
+  return `${name}.${fpHex}`;
 }
 
 /**
@@ -355,8 +369,8 @@ const PRUNE_DEFAULTS = {
   /** Floor: another project or a parallel run may still be importing this. */
   minAgeMs: 24 * 60 * 60_000,
   maxTotalBytes: 1024 * 1024 * 1024,
-  /** ~1800 files at three per fingerprint; a healthy 20-bundle workspace is ~160. */
-  maxEntries: 600,
+  /** Generations, across every bundle sharing the directory; a healthy 20-bundle workspace is ~160. */
+  maxEntries: 200,
   /** Persisted across processes, so repeated CLI runs sweep once. */
   intervalMs: 20 * 60_000,
 } satisfies ResolvedPruneOptions;
@@ -400,33 +414,27 @@ export function resolvePrune(option: PrecookedPruneOption | undefined): Resolved
   };
 }
 
-/** The three files one fingerprint produces. Order matters: `pruneFiles` strips
- *  the LONGEST matching suffix, so all three collapse to the same `<name>.<fp>`
- *  group key and a fingerprint is always evicted whole. */
-export const ARTIFACT_SUFFIXES = [`.${PRECOOK_INFIX}.mjs.map`, `.${PRECOOK_INFIX}.mjs`, ".fsh"];
-
-/** `?`-per-hex-digit so `<name>.<fp>.<ext>` can't match a longer-named sibling
- *  bundle (`a` must not sweep `a.b`'s artifacts). */
+/** `?`-per-hex-digit so `<name>.<fp>` can't match a longer-named sibling
+ *  bundle (`a` must not sweep `a.b`'s generations). */
 const FP_GLOB = "?".repeat(FP_HEX_LENGTH);
 
+/** Every generation directory, whatever bundle wrote it. */
+export const ALL_GENERATIONS_GLOB = `*.${FP_GLOB}`;
+
 /**
- * Globs matching every on-disk artifact of `names` — `<name>.<fp10>.{fsh,
- * precook.mjs, precook.mjs.map}`. Bundle names come from user config, so each is
- * `escapeGlob`'d: an unescaped `*` or `[` would silently widen the sweep.
+ * Globs matching every generation directory of `names`. Bundle names come from user config, so each
+ * is `escapeGlob`'d: an unescaped `*` or `[` would silently widen the sweep.
  */
 export function artifactGlobs(names: readonly string[]): string[] {
-  const out: string[] = [];
+  const out: string[] = new Array(names.length);
   for (let i = 0, len = names.length; i < len; ++i) {
-    const escaped = escapeGlob(names[i] as string);
-    for (let j = 0, sLen = ARTIFACT_SUFFIXES.length; j < sLen; ++j) {
-      out.push(`${escaped}.${FP_GLOB}${ARTIFACT_SUFFIXES[j]}`);
-    }
+    out[i] = `${escapeGlob(names[i] as string)}.${FP_GLOB}`;
   }
   return out;
 }
 
 /**
- * Prune a bundle name's least-recently-used fingerprints, keeping the newest
+ * Prune a bundle name's least-recently-used generations, keeping the newest
  * `keepPerBundle` (the one being served is pinned via `keep`, so always kept), then
  * cap the directory as a whole. Runs on every resolve, in the background; the
  * directory-wide pass is leased to once per {@link PRUNE_LEASE_MS}.
@@ -440,14 +448,14 @@ async function pruneOldArtifacts(
   live: readonly string[],
   prune: ResolvedPruneOptions
 ): Promise<void> {
-  // Per-name retention: keep this bundle's newest N fingerprints. Deliberately ungated even now
+  // Per-name retention: keep this bundle's newest N generations. Deliberately ungated even now
   // that `id` would give it a key of its own: a lease would let a watch-mode rebuild inside the
   // interval leave its surplus for the next one, and the sweep it skips is ~1ms of already
   // backgrounded work. An on-disk gate would additionally cost a marker file per bundle name.
   try {
     await pruneFiles(cacheDir, {
+      unit: "dir",
       match: artifactGlobs([name]),
-      group: ARTIFACT_SUFFIXES,
       maxCount: prune.keepPerBundle,
       keep: live,
       // Only bails on a near-empty dir: this counts the DIRECTORY's entries, not
@@ -460,12 +468,12 @@ async function pruneOldArtifacts(
   }
 
   // Directory-wide backstop: cap the pathological case, and reclaim leftovers no
-  // name-based policy can see. Expensive (it stats every entry), rarely finds
-  // anything — hence both gates.
+  // name-based policy can see. Expensive — `maxTotalBytes` walks each generation to
+  // size it — and it rarely finds anything, hence both gates.
   try {
     await pruneFiles(cacheDir, {
-      match: ARTIFACT_SUFFIXES.map((suffix) => `*.${FP_GLOB}${suffix}`),
-      group: ARTIFACT_SUFFIXES,
+      unit: "dir",
+      match: ALL_GENERATIONS_GLOB,
       maxAgeMs: prune.maxAgeMs,
       maxCount: prune.maxEntries,
       maxTotalBytes: prune.maxTotalBytes,
@@ -480,7 +488,7 @@ async function pruneOldArtifacts(
 }
 
 /**
- * Reclaim the artifacts of bundle names this handle no longer declares — renamed, deleted, or moved
+ * Reclaim the generations of bundle names this handle no longer declares — renamed, deleted, or moved
  * to another config. The per-name policy cannot see them (it is driven by the names being resolved)
  * and the directory-wide one only reaches them at `maxAgeMs`, a fortnight of dead weight for names
  * nothing will ever ask for again.
@@ -502,11 +510,11 @@ async function sweepOrphanNames(
       // Its own policy id: sharing the directory-wide one's marker would let either
       // suppress the other for a whole interval.
       id: "precooked-orphans",
-      match: ARTIFACT_SUFFIXES.map((suffix) => `*.${FP_GLOB}${suffix}`),
-      // Every artifact except the ones this handle declares — the whole policy, expressed to
+      unit: "dir",
+      match: ALL_GENERATIONS_GLOB,
+      // Every generation except the ones this handle declares — the whole policy, expressed to
       // the native sweep so it never enumerates the directory into JS to find out.
       exclude: artifactGlobs(bundleNames),
-      group: ARTIFACT_SUFFIXES,
       maxAgeMs: prune.orphanMaxAgeMs,
       minAgeMs: prune.minAgeMs,
       // These are dead, not merely surplus, so the usual "never empty the cache" floor
@@ -548,28 +556,36 @@ async function writeManifest(
 }
 
 /**
+ * Stamp the generation being served, so retention orders by USE and not by build.
+ *
+ * The cache's own `touchOnUse` stamps the `.fsh`, and a directory's mtime does not follow its
+ * contents' — so without this a generation imported daily but never rewritten looks as old as the
+ * day it was built, and the newest 8 would be the 8 most recently BUILT.
+ */
+async function touchGeneration(dir: string): Promise<void> {
+  try {
+    const now = new Date();
+    await utimes(dir, now, now);
+  } catch {
+    // Housekeeping must never break a build.
+  }
+}
+
+/**
  * Background best-effort housekeeping for one bundle name, on every resolve rather than only after
  * a build: pruning attached to writes means a project that stops rebuilding — CI, or any day nobody
  * edits a precooked source — keeps every generation it ever wrote, forever.
  *
- * The files this resolve is being served from are live by definition; pin them by name so no budget
+ * The generation this resolve is being served from is live by definition; pin it by name so no budget
  * can evict the artifact under a worker that is about to import it.
  */
-function schedulePrune(
-  ctx: ResolveWithCacheCtx,
-  name: string,
-  cachePath: string,
-  bundleFile: string,
-  emitSourceMap: boolean
-): void {
+function schedulePrune(ctx: ResolveWithCacheCtx, name: string, generationDir: string): void {
   const prune = ctx.prune;
   if (!prune) {
     return;
   }
-  const live = [basename(cachePath), basename(bundleFile)];
-  if (emitSourceMap) {
-    live.push(`${basename(bundleFile)}.map`);
-  }
+  const live = [basename(generationDir)];
+  ctx.track(() => touchGeneration(generationDir));
   ctx.track(() => pruneOldArtifacts(ctx.cacheDir, name, live, prune));
   ctx.track(() => sweepOrphanNames(ctx.cacheDir, ctx.bundleNames, prune));
 }
@@ -592,14 +608,13 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     projectMarkers,
     readNearestPackageJson,
   } = ctx;
-  const emitSourceMap = sourceMaps.mode !== "none";
   const { name, entries } = config;
 
   const fingerprint = await computeBundleFingerprint(config, ctx);
-  const fpHex = Buffer.from(fingerprint.buffer, fingerprint.byteOffset, FP_BYTES_IN_FILENAME).toString("hex");
-  // Fingerprint-suffixed so distinct configurations coexist on disk.
-  const cachePath = join(cacheDir, `${name}.${fpHex}.fsh`);
-  const bundleFile = join(cacheDir, artifactFileName(name, fingerprint));
+  // One directory per configuration, so distinct ones coexist on disk and each is evicted whole.
+  const generationDir = join(cacheDir, generationDirName(name, fingerprint));
+  const cachePath = join(generationDir, INPUTS_BASENAME);
+  const bundleFile = join(generationDir, ARTIFACT_BASENAME);
   // FileHashCache drops files outside `rootPath` — pick the narrowest enclosing
   // path: typically the project root, widened to the common ancestor if any input
   // lives outside (e.g. `/tmp` cacheDirs). Entries are realpath'd because the set
@@ -636,7 +651,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
             // Cache write failures must not break the build.
           }
         }
-        schedulePrune(ctx, name, cachePath, bundleFile, emitSourceMap);
+        schedulePrune(ctx, name, generationDir);
         return cached;
       }
       // Fall through: corrupt payload, rebuild and overwrite.
@@ -698,7 +713,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       } catch {
         // Cache write failures must not break the build.
       }
-      schedulePrune(ctx, name, cachePath, bundleFile, emitSourceMap);
+      schedulePrune(ctx, name, generationDir);
     }
     return built;
   } finally {

@@ -1,19 +1,20 @@
 /**
  * On-disk artifact retention: the cache dir must not grow without bound as a
  * bundle is rebuilt under changing configurations. Each distinct configuration
- * gets its own fingerprint-suffixed `<name>.<fp>.{fsh,precook.mjs,precook.mjs.map}`
- * triple, and stale fingerprints are swept in the background after a rebuild.
+ * gets its own `<name>.<fp>/` generation directory, and stale generations are
+ * swept in the background after a rebuild.
  *
- * Observable behaviour only: how many artifacts survive in the directory, and
+ * Observable behaviour only: how many generations survive in the directory, and
  * that they are evicted whole. The sweep is leased process-globally (a burst
  * of rebuilds sweeps once), so `clearLeases()` stands in for waiting.
  */
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { clearLeases } from "fast-fs-hash";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { cacheFiles, generationDirs } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -33,11 +34,11 @@ afterEach(() => {
   clearLeases();
 });
 
-/** Fingerprints present for `name`, derived from the artifact filenames. */
+/** Fingerprints present for `name`, derived from the generation directory names. */
 function fingerprintsOf(name: string): Set<string> {
   const out = new Set<string>();
-  for (const f of readdirSync(cacheDir)) {
-    const m = new RegExp(`^${name}\\.([0-9a-f]{10})\\.(?:fsh|precook\\.mjs(?:\\.map)?)$`).exec(f);
+  for (const d of generationDirs(cacheDir)) {
+    const m = new RegExp(`^${name}\\.([0-9a-f]{10})$`).exec(d);
     if (m) {
       out.add(m[1] as string);
     }
@@ -74,28 +75,31 @@ test("leaves the directory alone while it is under the retention budget", async 
   expect(fingerprintsOf("small").size).toBe(3);
 }, 60_000);
 
-test("evicts a fingerprint whole — no orphaned .map or .fsh left behind", async () => {
+test("evicts a generation whole — no orphaned .map or .fsh left behind", async () => {
   for (let i = 0; i < 16; ++i) {
     await buildVariant("y", i);
   }
-  const files = readdirSync(cacheDir).filter((f) => f.startsWith("y."));
   const byFp = new Map<string, string[]>();
-  for (const f of files) {
-    const m = /^y\.([0-9a-f]{10})\./.exec(f);
+  for (const f of cacheFiles(cacheDir)) {
+    const m = /^y\.([0-9a-f]{10})\/(.+)$/.exec(f);
     if (m) {
       const fp = m[1] as string;
-      byFp.set(fp, [...(byFp.get(fp) ?? []), f]);
+      byFp.set(fp, [...(byFp.get(fp) ?? []), m[2] as string]);
     }
   }
   expect(byFp.size).toBeGreaterThan(0);
-  // Every surviving fingerprint keeps its full triple; a partial group means the
-  // sweep split an artifact from its sidecars.
+  // Every surviving generation keeps its full set — sidecars and the node-entry proxy that
+  // re-exports the artifact. A partial one means the sweep tore a generation apart.
   for (const [fp, group] of byFp) {
-    expect(group.sort(), `fingerprint ${fp}`).toEqual([
-      `y.${fp}.fsh`,
-      `y.${fp}.precook.mjs`,
-      `y.${fp}.precook.mjs.map`,
+    expect(group.filter((f) => !f.startsWith("entry.")).sort(), `fingerprint ${fp}`).toEqual([
+      "bundle.fsh",
+      "bundle.precook.mjs",
+      "bundle.precook.mjs.map",
     ]);
+    expect(
+      group.filter((f) => f.startsWith("entry.")),
+      `fingerprint ${fp}`
+    ).toHaveLength(1);
   }
 }, 60_000);
 
@@ -116,7 +120,7 @@ test("applies the budget on a cache hit, not only after a rebuild", async () => 
   const built = await handle.resolve("hit");
   await new Promise((r) => setTimeout(r, 50));
 
-  const survivor = /^hit\.([0-9a-f]{10})\./.exec(path.basename(built.file))?.[1];
+  const survivor = /^hit\.([0-9a-f]{10})$/.exec(path.basename(path.dirname(built.file)))?.[1];
   expect(fingerprintsOf("hit")).toEqual(new Set([survivor]));
 }, 60_000);
 

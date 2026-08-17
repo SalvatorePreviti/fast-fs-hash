@@ -1,8 +1,9 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PrecookedBundlesHandle } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { precooked } from "./_precooked.ts";
 
 const entry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -26,8 +27,7 @@ describe("vite-plugin-precooked: plugin array shorthand", () => {
     expect(id).toMatch(/^virtual:precook:/);
 
     // The build wrote its artifact into the chosen folder, not the default.
-    const files = readdirSync(cacheDir);
-    expect(files.some((f) => f.endsWith(".precook.mjs"))).toBe(true);
+    expect(cacheFiles(cacheDir).some((f) => f.endsWith(".precook.mjs"))).toBe(true);
   });
 
   test("forwards the whole handle option set, not a hand-picked subset", async () => {

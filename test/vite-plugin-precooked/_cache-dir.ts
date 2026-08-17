@@ -1,6 +1,31 @@
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+/**
+ * Every file a cache dir holds, as `/`-joined relative paths — `<bundle>.<fp>/bundle.precook.mjs`
+ * alongside the root-level manifests and stubs. One level of nesting is all the layout has.
+ */
+export function cacheFiles(cacheDir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(cacheDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const inner of readdirSync(join(cacheDir, entry.name))) {
+        out.push(`${entry.name}/${inner}`);
+      }
+    } else {
+      out.push(entry.name);
+    }
+  }
+  return out;
+}
+
+/** The generation directories — one per bundle configuration, each evicted whole. */
+export function generationDirs(cacheDir: string): string[] {
+  return readdirSync(cacheDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name);
+}
+
 /** Gitignored scratch; one subdirectory per test file (or per child vitest run). */
 export const CACHE_ROOT = join(import.meta.dirname, "tmp", "cache");
 

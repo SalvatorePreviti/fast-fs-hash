@@ -7,7 +7,7 @@ import type { BuiltBundle, PrecookedBundlesHandle, PrecookedTarget } from "./def
 import { generateProxyCode } from "./merge-plugin.ts";
 
 /** Shared by the writer and the sweep, so one cannot drift from the other. */
-const PREFIX = "node-entry.";
+const MANIFEST_PREFIX = "node-entry.manifest.";
 
 /**
  * In-flight writes, keyed by TARGET FILE and dropped on settle — so it holds concurrent writers, never
@@ -35,17 +35,8 @@ const ENTRY_SWEEP_INTERVAL_MS = ENTRY_MIN_AGE_MS;
  */
 const liveEntries = new Map<string, Map<symbol, Map<string, string>>>();
 
-/** Everything in `cacheDir` the sweep must pin: cross-bundle deps and sibling handles alike. */
-function allLiveEntries(cacheDir: string): string[] {
-  const keep: string[] = [];
-  for (const byKey of liveEntries.get(cacheDir)?.values() ?? []) {
-    keep.push(...byKey.values());
-  }
-  return keep;
-}
-
-/** Record `file` as `publisher`'s live entry for `key`, and return everything the sweep must pin. */
-function trackLiveEntry(cacheDir: string, publisher: symbol, key: string, file: string): string[] {
+/** Record `file` as `publisher`'s live entry for `key` — the manifest is rebuilt from these. */
+function trackLiveEntry(cacheDir: string, publisher: symbol, key: string, file: string): void {
   let byPublisher = liveEntries.get(cacheDir);
   if (!byPublisher) {
     byPublisher = new Map();
@@ -57,7 +48,6 @@ function trackLiveEntry(cacheDir: string, publisher: symbol, key: string, file: 
     byPublisher.set(publisher, byKey);
   }
   byKey.set(key, file);
-  return allLiveEntries(cacheDir);
 }
 
 /** Forget a disposed handle's entries, so they stop being published and stop being pinned. */
@@ -68,29 +58,27 @@ export function clearLiveEntries(cacheDir: string, publisher: symbol): void {
   }
 }
 
-/** What the artifact filename ends with; stripped to key a proxy to its bundle AND configuration. */
-const ARTIFACT_SUFFIX = ".precook.mjs";
-
 /**
- * Where the proxy for `specifier` of the artifact `artifactFile` lives.
+ * Where the proxy for `specifier` of the artifact `artifactFile` lives: beside it, in its generation
+ * directory.
  *
- * Named after the artifact rather than hashed over its own code, because a dependent bundle bakes this
- * path into its own artifact: it has to survive every content and export change of the bundle it fronts,
- * or the dependent would need rebuilding for an import that is external anyway. The artifact's name
- * already carries the configuration fingerprint, so two configurations — or two targets — never share
- * a proxy and cannot stomp each other in a shared `cacheDir`.
+ * Placed by the artifact rather than hashed over its own code, because a dependent bundle bakes this
+ * path into its own artifact: it has to survive every content and export change of the bundle it
+ * fronts, or the dependent would need rebuilding for an import that is external anyway. The directory
+ * carries the configuration fingerprint, so two configurations — or two targets — never share a proxy
+ * and cannot stomp each other in a shared `cacheDir`; and a proxy can neither outlive the artifact it
+ * re-exports nor be reaped before it, since retention evicts the generation whole.
  *
- * Takes the filename, not a {@link BuiltBundle}: a dependent derives its dependency's artifact name
- * from configuration and must reach the same path without having built it.
+ * Takes the filename, not a {@link BuiltBundle}: a dependent derives its dependency's artifact path
+ * from configuration and must reach the same proxy without having built it.
  *
  * The specifier contributes a readable form for debugging plus a hash, since sanitizing `@scope/pkg`
  * into a filename is not injective.
  */
-export function nodeEntryPath(cacheDir: string, artifactFile: string, specifier: string): string {
-  const artifact = path.basename(artifactFile);
-  const stem = artifact.endsWith(ARTIFACT_SUFFIX) ? artifact.slice(0, -ARTIFACT_SUFFIX.length) : artifact;
+export function nodeEntryPath(artifactFile: string, specifier: string): string {
   const safe = specifier.replace(/[^\w.-]+/g, "_");
-  return path.join(cacheDir, `${PREFIX}${stem}.${safe}.${hashToHex(digestString(specifier)).slice(0, 8)}.mjs`);
+  const digest = hashToHex(digestString(specifier)).slice(0, 8);
+  return path.join(path.dirname(artifactFile), `entry.${safe}.${digest}.mjs`);
 }
 
 /**
@@ -106,15 +94,15 @@ export function writeNodeEntry(
   built: BuiltBundle,
   specifier: string
 ): Promise<string> {
-  const file = nodeEntryPath(cacheDir, built.file, specifier);
+  const file = nodeEntryPath(built.file, specifier);
   // Before the dedup, not inside the write: two handles with the same configuration produce the same
   // proxy path, and the one that joins an in-flight write must still record that it needs the file.
-  const keep = trackLiveEntry(cacheDir, publisher, built.name + "\0" + specifier, file);
+  trackLiveEntry(cacheDir, publisher, built.name + "\0" + specifier, file);
   const existing = inFlight.get(file);
   if (existing) {
     return existing;
   }
-  const task = writeNodeEntryNow(cacheDir, built, specifier, file, keep);
+  const task = writeNodeEntryNow(built, specifier, file);
   inFlight.set(file, task);
   const clear = (): void => {
     if (inFlight.get(file) === task) {
@@ -125,13 +113,7 @@ export function writeNodeEntry(
   return task;
 }
 
-async function writeNodeEntryNow(
-  cacheDir: string,
-  built: BuiltBundle,
-  specifier: string,
-  file: string,
-  keep: string[]
-): Promise<string> {
+async function writeNodeEntryNow(built: BuiltBundle, specifier: string, file: string): Promise<string> {
   const sub = built.subpaths.get(specifier);
   if (!sub) {
     throw new Error(`precooked: bundle ${JSON.stringify(built.name)} exposes no ${JSON.stringify(specifier)}`);
@@ -146,7 +128,6 @@ async function writeNodeEntryNow(
   if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
     throw new Error(`precooked: could not write ${JSON.stringify(file)}`);
   }
-  trackBackground(sweepOldEntries(cacheDir, keep));
   return file;
 }
 
@@ -186,7 +167,7 @@ export async function precookedNodeEntry(
  * reads one file whatever declared the specifier.
  */
 export function workerManifestFile(cacheDir: string): string {
-  return path.join(cacheDir, `${PREFIX}manifest.${process.pid.toString(36)}.json`);
+  return path.join(cacheDir, `${MANIFEST_PREFIX}${process.pid.toString(36)}.json`);
 }
 
 /** What one handle tells the workers, beyond the entries — see `publishWorkerManifest`. */
@@ -300,32 +281,30 @@ async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   // is ignored, unlike the proxy write above: everything this file carries is an optimization the
   // worker falls back from on its own — the redirect degrades to node's own resolution plus a warning.
   await writeFileAtomicIfChanged(file, code);
-  // Swept here too, not only after a proxy write: a run that publishes roots but builds no node bundle
-  // leaves a manifest and nothing else, and one per pid would accumulate with nothing to collect it.
-  trackBackground(sweepOldEntries(cacheDir, [...allLiveEntries(cacheDir), file]));
+  trackBackground(sweepOldManifests(cacheDir));
 }
 
 /**
- * Age out node entries left by earlier builds — a renamed bundle, a configuration nothing resolves any
- * more, a specifier that stopped being declared. Their names match no artifact glob, so bundle
- * retention never sees them.
+ * Age out manifests left by processes that are gone. Nothing else collects them: they are scoped to a
+ * pid so that concurrent runs cannot overwrite each other's, which is exactly what stops any one run
+ * from knowing when another's is dead.
+ *
+ * Proxies are not swept here — they live inside their generation directory and are evicted with it,
+ * which is the whole point of that layout: an age policy over proxies could only ever approximate
+ * "no artifact imports this any more".
  *
  * `id` is what makes this gateable at all: the lease and the on-disk marker are keyed on the
  * directory, so without one the artifact sweep's marker would suppress this policy for its whole
  * interval — they share a cacheDir.
- *
- * `live` pins every entry this process still serves, which is what makes an age policy safe here: a
- * live proxy whose content never changes is never rewritten, so its mtime alone would eventually make
- * it look abandoned while a dependent's artifact still imports it.
  */
-async function sweepOldEntries(cacheDir: string, live: readonly string[]): Promise<void> {
+async function sweepOldManifests(cacheDir: string): Promise<void> {
   try {
     await pruneFiles(cacheDir, {
       id: "node-entry",
-      // The whole prefix, not just `*.mjs`: it covers the manifests and, as a bonus, temp files an
-      // interrupted write left behind — nothing here is younger than `minAgeMs`, so nothing in flight.
-      match: [`${PREFIX}*`],
-      keep: [...live, workerManifestFile(cacheDir)],
+      // Covers temp files an interrupted write left behind as a bonus — nothing matching is younger
+      // than `minAgeMs`, so nothing in flight.
+      match: [`${MANIFEST_PREFIX}*`],
+      keep: [workerManifestFile(cacheDir)],
       maxAgeMs: ENTRY_MAX_AGE_MS,
       minAgeMs: ENTRY_MIN_AGE_MS,
       minIntervalMs: ENTRY_SWEEP_INTERVAL_MS,

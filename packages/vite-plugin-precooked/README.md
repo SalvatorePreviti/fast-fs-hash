@@ -264,6 +264,25 @@ runs, pass `projectRoot: import.meta.dirname` explicitly to pin it.
   has hardcoded path-rewriting for that directory that would mangle
   the bundle ids. The sibling location dodges it.
 
+Inside it, one directory per bundle *configuration* — the unit
+retention evicts whole, so a proxy can never outlive, or be reaped
+before, the artifact it re-exports:
+
+```text
+node_modules/.precooked/
+  ag-grid.3ab4b40fa2/              # <bundle>.<fingerprint>
+    bundle.precook.mjs             # the artifact workers import()
+    bundle.precook.mjs.map
+    bundle.fsh                     # tracked inputs + their hashes
+    entry.ag-grid-community.<h>.mjs  # one proxy per exposed specifier
+  node-entry.manifest.<pid>.json   # run-scoped, for the worker runtime
+  setup-stub.<specifier>.<h>.mjs   # named in vitest's `setupFiles`
+  __project_markers__.<h>.fsh      # shared by every bundle
+```
+
+The path is an implementation detail — nothing outside the plugin
+should glob it — but `rm -rf node_modules/.precooked` is always safe.
+
 <!-- TYPES:START -->
 
 ```ts
@@ -723,9 +742,9 @@ export interface PrecookedBundlesHandle {
    */
   invalidate(target?: string | InvalidateByFile): void;
   /**
-   * Delete on-disk cache artifacts for `name` (or every bundle when
-   * called without args) and drop in-memory state for the same.
-   * Returns the count of files removed.
+   * Delete the on-disk generations of `name` (or of every bundle when called without args) and drop
+   * in-memory state for the same. Returns the count of generations removed, each a directory holding
+   * that configuration's artifact, source map, input record and proxies.
    */
   invalidateDisk(name?: string): Promise<number>;
   /** Eagerly build every declared bundle in parallel. */
@@ -778,7 +797,8 @@ export type PrecookedPruneOption = false | PrecookedPruneOptions;
 /** The retention budgets. Every field is optional; an omitted one keeps its default. */
 export interface PrecookedPruneOptions {
   /**
-   * Fingerprints kept per bundle name. A package whose config never changes has
+   * Generations kept per bundle name — one directory each, holding that configuration's artifact,
+   * source map, input record and node-entry proxies. A package whose config never changes has
    * exactly one, so this is headroom for the variants that legitimately coexist —
    * dev/prod × node/browser is four — plus a branch or two whose lockfile differs.
    * Default `8`.
@@ -811,7 +831,7 @@ export interface PrecookedPruneOptions {
   minAgeMs?: number;
   /** Directory-wide byte ceiling. Default `1` GiB. */
   maxTotalBytes?: number;
-  /** Directory-wide fingerprint ceiling (three files each). Default `600`. */
+  /** Directory-wide generation ceiling, across every bundle sharing it. Default `200`. */
   maxEntries?: number;
   /**
    * Minimum gap between directory-wide sweeps, remembered on disk so it survives
@@ -1490,8 +1510,8 @@ go.
 `cache: false` skips the fingerprint-hit check so every run rebuilds.
 The cross-process lock is still acquired (parallel vitest workspace
 projects can't stomp each other), and the bundle artifact itself
-(`.precook.mjs` + sibling `.map`) is still written — workers
-`import()` it directly, it's not optional. The `.fsh` manifest is not
+(`bundle.precook.mjs` + sibling `.map`) is still written — workers
+`import()` it directly, it's not optional. The `.fsh` record is not
 written when `cache: false` (no point — nobody will read it).
 
 Mostly useful for testing the build pipeline. In normal use, leave it

@@ -69,7 +69,7 @@ describe("vite-plugin-precooked: source map", () => {
     await using handle = makeHandle("sm-url-on", { includeSourceMappingURL: true });
     const built = await handle.resolve("sm-url-on");
     const bundleSource = readFileSync(built.file, "utf8");
-    expect(bundleSource).toMatch(/\/\/# sourceMappingURL=sm-url-on\.[0-9a-f]+\.precook\.mjs\.map/);
+    expect(bundleSource).toMatch(/\/\/# sourceMappingURL=bundle\.precook\.mjs\.map/);
   });
 
   test("opt-in: `sourceMaps.includeSourcesContent: true` embeds original source text", async () => {

@@ -87,6 +87,6 @@ describe("vite-plugin-precooked: aliases", () => {
     const a = await host("fp-a", [{ find: "x", replacement: "/a" }]).resolve("alias-host");
     const b = await host("fp-b", [{ find: "x", replacement: "/b" }]).resolve("alias-host");
     // Same inputs otherwise: only the alias differs, and it must not be served from the other's cache.
-    expect(path.basename(a.file)).not.toBe(path.basename(b.file));
+    expect(a.file).not.toBe(b.file);
   });
 });

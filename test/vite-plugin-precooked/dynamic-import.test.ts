@@ -1,23 +1,23 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runnerImport } from "vite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
 const rootEntry = path.resolve(dir, "fixtures/dyn-pkg/index.mjs");
 const subEntry = path.resolve(dir, "fixtures/dyn-pkg/sub.mjs");
 
-/** Chunk artifacts (`.mjs`/`.js`, excluding source maps) in the cache dir. */
 /**
- * What rolldown emitted, which is what a split chunk would show up in. Not filtered to `.precook.mjs`
- * — a split chunk gets a name of rolldown's choosing, and hiding it is the whole point of the count.
- * The node-entry proxies are ours, one per exposed specifier, and are not chunks.
+ * What rolldown emitted into the generations, which is what a split chunk would show up in. Not
+ * filtered to `.precook.mjs` — a split chunk gets a name of rolldown's choosing, and hiding it is the
+ * whole point of the count. The node-entry proxies are ours, one per exposed specifier, not chunks.
  */
 const chunkFiles = (cacheDir: string): string[] =>
-  readdirSync(cacheDir).filter(
-    (f) => (f.endsWith(".mjs") || f.endsWith(".js")) && !f.endsWith(".map") && !f.startsWith("node-entry.")
+  cacheFiles(cacheDir).filter(
+    (f) => (f.endsWith(".mjs") || f.endsWith(".js")) && !f.endsWith(".map") && !path.basename(f).startsWith("entry.")
   );
 
 let cacheDir: string;

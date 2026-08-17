@@ -55,7 +55,8 @@
     "dist/loader-cache.cjs",
     "dist/loader-cache.d.ts",
     "dist/loader-cache.d.cts",
-    "dist/_shared-SourceMap.cjs"
+    "dist/_shared-SourceMap.cjs",
+    "dist/_shared-init-native.cjs"
   ],
   "keywords": [
     "fast-fs-hash",

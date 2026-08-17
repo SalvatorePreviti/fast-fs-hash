@@ -82,8 +82,8 @@ test("two handles on different cache dirs both reach the worker", async () => {
   expect(error).toBeUndefined();
   // Each to ITS OWN cache dir: one publisher overwriting the other is the whole failure mode, and it
   // would show up as the second specifier falling back to node — which cannot find it at all.
-  expect(path.dirname(resolved?.["dual-conditions"] as string)).toBe(dual);
-  expect(path.dirname(resolved?.["@precooked-fixtures/hello-pkg"] as string)).toBe(hello);
+  expect(resolved?.["dual-conditions"] as string).toContain(dual + path.sep);
+  expect(resolved?.["@precooked-fixtures/hello-pkg"] as string).toContain(hello + path.sep);
 });
 
 test("a manifest is named per process, so a parallel run cannot overwrite it", async () => {

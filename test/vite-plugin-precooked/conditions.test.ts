@@ -6,7 +6,7 @@
  */
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import path, { basename } from "node:path";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ConditionsOption } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
@@ -140,7 +140,7 @@ describe("vite-plugin-precooked: extra export conditions", () => {
     const b = handleFor([]);
     try {
       const [fileA, fileB] = await Promise.all([a.resolve("cond-fp"), b.resolve("cond-fp")]);
-      expect(basename(fileA.file)).not.toBe(basename(fileB.file));
+      expect(fileA.file).not.toBe(fileB.file);
     } finally {
       a.dispose();
       b.dispose();

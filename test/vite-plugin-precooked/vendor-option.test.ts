@@ -6,10 +6,11 @@
  * Both are defaults. An explicit `sourceMaps` still wins, because the judgement of which dependency
  * is worth debugging belongs to the caller.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { runnerImport } from "vite";
 import { describe, expect, test } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -36,7 +37,7 @@ async function build(slot: string, options: BuildOptions): Promise<{ code: strin
     { cacheDir }
   );
   const built = await handle.resolve("v");
-  return { code: readFileSync(built.file, "utf8"), files: readdirSync(cacheDir) };
+  return { code: readFileSync(built.file, "utf8"), files: cacheFiles(cacheDir) };
 }
 
 describe("vite-plugin-precooked: vendor option", () => {

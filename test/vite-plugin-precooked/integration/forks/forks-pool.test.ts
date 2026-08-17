@@ -27,5 +27,5 @@ test("a forked child inherits the manifest and redirects node's own resolution t
   // Nothing installs `@precooked-fixtures/throwing-pkg`, so plain node resolution throws here. That it
   // resolves at all is the hook; that it lands in the cache dir is the redirect.
   const resolved = createRequire(import.meta.url).resolve("@precooked-fixtures/throwing-pkg");
-  expect(path.dirname(resolved)).toBe(path.dirname(manifest));
+  expect(resolved).toContain(path.dirname(manifest) + path.sep);
 });

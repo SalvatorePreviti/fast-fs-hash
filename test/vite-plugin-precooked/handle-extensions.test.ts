@@ -8,7 +8,7 @@
  *   - `PRECOOKED_DEBUG=1` env var → default logger
  */
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
@@ -18,6 +18,7 @@ import type {
   PrecookedRolldownOptions,
 } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -127,21 +128,20 @@ describe("handle.invalidate({ filePath })", () => {
 });
 
 describe("handle.invalidateDisk(name?)", () => {
-  test("removes .fsh + .precook.mjs + .map artifacts and forces rebuild", async () => {
+  test("removes the generation directory whole and forces a rebuild", async () => {
     const handle = definePrecookedBundles([{ name: "x", entries: { "@x/x": fixtureEntry } }], { cacheDir });
     await handle.resolve("x");
     await handle.dispose();
-    const before = readdirSync(cacheDir);
-    expect(before.some((f) => f.startsWith("x.") && f.endsWith(".fsh"))).toBe(true);
-    expect(before.some((f) => f.startsWith("x.") && f.endsWith(".precook.mjs"))).toBe(true);
+    const before = cacheFiles(cacheDir);
+    expect(before.some((f) => f.startsWith("x.") && f.endsWith("/bundle.fsh"))).toBe(true);
+    expect(before.some((f) => f.startsWith("x.") && f.endsWith("/bundle.precook.mjs"))).toBe(true);
 
     // Reopen the handle and invalidate the disk cache for "x".
     await using handle2 = definePrecookedBundles([{ name: "x", entries: { "@x/x": fixtureEntry } }], { cacheDir });
     const removed = await handle2.invalidateDisk("x");
-    expect(removed).toBeGreaterThanOrEqual(3); // .fsh + .precook.mjs + .precook.mjs.map
-    const after = readdirSync(cacheDir);
-    expect(after.some((f) => f.startsWith("x.") && f.endsWith(".fsh"))).toBe(false);
-    expect(after.some((f) => f.startsWith("x.") && f.endsWith(".precook.mjs"))).toBe(false);
+    expect(removed).toBe(1); // the generation, with its artifact, map, record and proxies
+    const after = cacheFiles(cacheDir);
+    expect(after.some((f) => f.startsWith("x."))).toBe(false);
   });
 
   test("with no arg, clears every declared bundle's artifacts", async () => {
@@ -163,11 +163,11 @@ describe("handle.invalidateDisk(name?)", () => {
       { cacheDir }
     );
     const removed = await handle2.invalidateDisk();
-    expect(removed).toBeGreaterThanOrEqual(6); // 3 artifacts × 2 bundles
+    expect(removed).toBe(2); // one generation per bundle
     // The handle-scope `__project_markers__.fsh` is intentionally NOT
     // removed — it's not a per-bundle artifact. Only per-bundle .fsh
     // files should be gone.
-    const remaining = readdirSync(cacheDir);
+    const remaining = cacheFiles(cacheDir);
     expect(remaining.some((f) => f.startsWith("a.") || f.startsWith("b."))).toBe(false);
   });
 

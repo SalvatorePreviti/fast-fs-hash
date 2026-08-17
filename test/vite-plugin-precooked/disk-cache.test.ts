@@ -1,7 +1,6 @@
 import {
   appendFileSync,
   mkdtempSync,
-  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -15,6 +14,7 @@ import path from "node:path";
 import { runnerImport } from "vite";
 import type { SourceMapsOption } from "vite-plugin-precooked";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { cacheFiles, generationDirs } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
@@ -75,9 +75,8 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(m1.result.greeting).toBe("hello from precooked");
     expect(counter.n).toBe(1);
 
-    // Cache file exists on disk: <bundleName>.<hex16>.fsh
-    const files = readdirSync(cacheDir);
-    expect(files.some((f) => /^hello\.[0-9a-f]{10}\.fsh$/.test(f))).toBe(true);
+    // The generation is on disk: <bundleName>.<hex10>/bundle.fsh
+    expect(cacheFiles(cacheDir).some((f) => /^hello\.[0-9a-f]{10}\/bundle\.fsh$/.test(f))).toBe(true);
 
     // Second run: cache hit. New handle (so the in-process Promise dedup
     // doesn't apply) but same cacheDir → should load from disk, no build.
@@ -344,7 +343,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(n).toBe(1);
 
     // The bundle artifacts (.mjs + .mjs.map) are on disk regardless.
-    const ours = readdirSync(cacheDir).filter((f) => f.startsWith("no-cache."));
+    const ours = cacheFiles(cacheDir).filter((f) => f.startsWith("no-cache."));
     expect(ours.some((f) => f.endsWith(".mjs") && !f.endsWith(".mjs.map"))).toBe(true);
     expect(ours.some((f) => f.endsWith(".mjs.map"))).toBe(true);
   });
@@ -397,11 +396,8 @@ describe("vite-plugin-precooked: disk cache", () => {
       });
       expect(n).toBe(1); // NODE_ENV changed, different fingerprint → different file → cache miss
 
-      // Two cache fingerprints coexist on disk: dev and prod.
-      // Each fingerprint produces three files (.fsh + .mjs + .mjs.map),
-      // so we count distinct fingerprint suffixes by looking at the .fsh files.
-      const fshFiles = readdirSync(cacheDir).filter((f) => f.startsWith("envtest.") && f.endsWith(".fsh"));
-      expect(fshFiles.length).toBe(2);
+      // Two generations coexist on disk: dev and prod.
+      expect(generationDirs(cacheDir).filter((d) => d.startsWith("envtest."))).toHaveLength(2);
 
       // Switching back to dev hits the original cache entry — not a fresh build.
       process.env.NODE_ENV = "development";
@@ -509,7 +505,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     await runOnce(makeHandle(counter));
     expect(counter.n).toBe(1);
 
-    const mjs = readdirSync(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\.precook\.mjs$/.test(f));
+    const mjs = cacheFiles(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\/bundle\.precook\.mjs$/.test(f));
     expect(mjs).toBeDefined();
     unlinkSync(path.join(cacheDir, mjs as string));
 
@@ -523,7 +519,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     await runOnce(makeHandle(counter));
     expect(counter.n).toBe(1);
 
-    const mjs = readdirSync(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\.precook\.mjs$/.test(f));
+    const mjs = cacheFiles(cacheDir).find((f) => /^hello\.[0-9a-f]{10}\/bundle\.precook\.mjs$/.test(f));
     expect(mjs).toBeDefined();
     appendFileSync(path.join(cacheDir, mjs as string), "\n// externally tampered\n");
 
@@ -539,7 +535,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     expect(counter.n).toBe(1);
 
     // No .map should have been emitted alongside the .mjs.
-    const files = readdirSync(cacheDir);
+    const files = cacheFiles(cacheDir);
     expect(files.some((f) => f.endsWith(".precook.mjs"))).toBe(true);
     expect(files.some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
 
@@ -563,7 +559,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     };
 
     expect(await build()).toBe(false);
-    expect(readdirSync(cacheDir).some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
+    expect(cacheFiles(cacheDir).some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
     expect(await build()).toBe(true);
   });
 });

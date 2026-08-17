@@ -6,7 +6,7 @@
  *
  * The plugin emits each merged bundle as a real `.mjs` file in the
  * cache dir under `node_modules/.vite/precooked/` with a sibling
- * `<bundle>.<fp>.precook.mjs.map`. Vitest externalizes those paths
+ * `<bundle>.<fp>/bundle.precook.mjs.map`. Vitest externalizes those paths
  * (workers `import()` them natively, skipping vite's SSR transform
  * pipeline).
  *

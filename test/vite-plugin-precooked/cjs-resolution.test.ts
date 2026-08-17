@@ -79,8 +79,8 @@ describe("vite-plugin-precooked: cjsResolution", () => {
 
   test("each form is its own cache entry", async () => {
     const names = await Promise.all(
-      [true, false, ["dual-conditions"], ["dual-untouched"]].map(async (opt, i) =>
-        path.basename((await host(`fp-${i}`, opt as CjsResolutionOption).resolve("cjs-host")).file)
+      [true, false, ["dual-conditions"], ["dual-untouched"]].map(
+        async (opt, i) => (await host(`fp-${i}`, opt as CjsResolutionOption).resolve("cjs-host")).file
       )
     );
     expect(new Set(names).size).toBe(names.length);
