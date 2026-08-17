@@ -918,6 +918,9 @@ export function definePrecookedBundles(
     // Vitest is the case this exists for — N workers loading the same artifact. `vite dev`/`vite build`
     // has one process, where the hook would cost a native load to save nothing.
     registerHooks: options.registerHooks ?? process.env.VITEST === "true",
+    // No default from the environment, unlike `registerHooks`: this one reaches every dependency in
+    // the project, so it is the consumer's to turn on.
+    preferEsm: options.preferEsm ?? false,
     _names: names,
     _declaredKeys: declaredKeys,
     _setupStubs: new Map(),

@@ -3,6 +3,8 @@ import { basename as pathBasename, dirname as pathDirname, resolve as pathResolv
 import type { ImportKind } from "./conditions.ts";
 import { resolveConditionOverride } from "./conditions.ts";
 import type {
+  CjsResolutionOption,
+  CjsResolutionResolver,
   PrecookedAlias,
   PrecookedTarget,
   ResolvedConditions,
@@ -144,11 +146,42 @@ function applyAlias(source: string, find: string | RegExp, replacement: string):
 
 const SLASH_CODE = 47;
 
+/**
+ * A `cjsResolution` option as one predicate, or `undefined` when it selects nothing — which is what
+ * lets the caller skip installing the plugin at all.
+ */
+export function cjsResolutionPredicate(opt: CjsResolutionOption | undefined): CjsResolutionResolver | undefined {
+  if (opt === undefined || opt === false) {
+    return undefined;
+  }
+  if (opt === true) {
+    return () => true;
+  }
+  if (typeof opt === "function") {
+    return opt;
+  }
+  const set = opt instanceof Set ? opt : new Set(opt);
+  // A package name covers its subpaths: `react-dom` and `react-dom/client` are one install, and naming
+  // only the barrel would leave the deep import on the other half of a dual package.
+  return (id: string) => set.has(packageNameOf(id)) || undefined;
+}
+
+/** The package a bare specifier belongs to: two segments when scoped, one otherwise. */
+function packageNameOf(id: string): string {
+  let i = id.indexOf("/");
+  if (i !== -1 && id.charCodeAt(0) === AT_CODE) {
+    i = id.indexOf("/", i + 1);
+  }
+  return i === -1 ? id : id.slice(0, i);
+}
+
+const AT_CODE = 64;
+
 export interface BuildConditionsPluginOptions {
   target: PrecookedTarget;
   conditions: ResolvedConditions;
   /** Forces `require` semantics, so the two options compose instead of one silently undoing the other. */
-  cjsResolution: boolean | undefined;
+  cjsResolution: CjsResolutionResolver | undefined;
 }
 
 /**
@@ -157,8 +190,7 @@ export interface BuildConditionsPluginOptions {
  * conditions its runtime will actually use, and `source` is a lie there.
  */
 export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
-  const { target, conditions } = opts;
-  const forcedKind: ImportKind | undefined = opts.cjsResolution ? "require-call" : undefined;
+  const { target, conditions, cjsResolution } = opts;
   return {
     name: "vite-plugin-precooked:conditions",
     resolveId: {
@@ -173,7 +205,7 @@ export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
         if (importer === undefined) {
           return null;
         }
-        const kind = forcedKind ?? extra?.kind;
+        const kind = (await cjsResolution?.(source, importer)) ? "require-call" : extra?.kind;
         return (await resolveConditionOverride(pathDirname(importer), source, target, kind, conditions)) ?? null;
       },
     },
@@ -181,19 +213,20 @@ export function buildConditionsPlugin(opts: BuildConditionsPluginOptions) {
 }
 
 /**
- * Node's `require` resolution for bare specifiers — see {@link PrecookedBundleConfig.cjsResolution}.
- * Runs after the externals plugin so declared entries and externalization still decide first; this
- * only picks the file for something already destined to be bundled.
+ * Node's `require` resolution for the bare specifiers `selects` accepts — see
+ * {@link PrecookedBundleConfig.cjsResolution}. Runs after the externals plugin so declared entries and
+ * externalization still decide first; this only picks the file for something already destined to be
+ * bundled.
  */
-export function buildCjsResolutionPlugin() {
+export function buildCjsResolutionPlugin(selects: CjsResolutionResolver) {
   // One `require` per importer, not per resolve: every module in a package asks from the same path.
   const requires = new Map<string, ReturnType<typeof createRequire>>();
   return {
     name: "vite-plugin-precooked:cjs-resolution",
     resolveId: {
       filter: { id: { exclude: /^[./\0]/ } },
-      handler(source: string, importer: string | undefined): string | null {
-        if (importer === undefined) {
+      async handler(source: string, importer: string | undefined): Promise<string | null> {
+        if (importer === undefined || !(await selects(source, importer))) {
           return null;
         }
         try {

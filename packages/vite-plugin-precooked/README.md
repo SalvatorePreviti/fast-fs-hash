@@ -381,13 +381,16 @@ export interface PrecookedBundleConfig {
   /** Extra export conditions for this bundle. See {@link ConditionsOption}. Composes after handle-level. */
   conditions?: ConditionsOption;
   /**
-   * Resolve bare specifiers with Node's `require` algorithm, for a bundle whose graph is CJS
-   * throughout. A dual package otherwise yields its ESM half, whose default export is often the class
-   * itself — which is how a bundled `decimal.js` or `ws` turns `new Decimal()` into "is not a
-   * constructor". Only takes effect where the dep is bundled, so pair it with
-   * `transitivePackages: "bundle"`.
+   * Resolve bare specifiers with Node's `require` algorithm. A dual package otherwise yields its ESM
+   * half, whose default export is often the class itself — which is how a bundled `decimal.js` or `ws`
+   * turns `new Decimal()` into "is not a constructor". Only takes effect where the dep is bundled, so
+   * pair it with `transitivePackages: "bundle"`.
+   *
+   * Name the packages that need it rather than passing `true`, unless the graph really is CJS
+   * throughout: a bundle mixing an ESM-only package with a dual one has no correct answer under a
+   * single flag. See {@link CjsResolutionOption}.
    */
-  cjsResolution?: boolean;
+  cjsResolution?: CjsResolutionOption;
   /**
    * Preserve per-file path intrinsics (`__dirname`, `__filename`,
    * `import.meta.*`, bare `require`) so each source file sees its
@@ -1109,6 +1112,36 @@ Without this rolldown reads the binary as text and fails with "stream
 did not contain valid UTF-8", naming the addon rather than the package
 that asked to be bundled.
 
+### Two instances of a precooked package
+
+Precooking a package splits it in two whenever something reaches it from
+**outside vite's graph**. A `require()` inside a module vite externalised
+never enters vite's resolution at all — Node resolves it — so no plugin
+hook can redirect it. Both copies work; only their module-level state
+diverges, silently and far from the cause.
+
+Under `registerHooks` the plugin warns once per package when this
+happens, naming the file and the importer. It only warns: which build to
+load is a resolution policy, and sometimes two instances are intended.
+
+`preferEsm` is the prevention. It contributes
+`resolve.mainFields: ["module", "jsnext:main", "jsnext", "main"]`, so a
+dependency's ESM half is loaded and vite stays in charge of it:
+
+```ts
+definePrecookedBundles([...], { preferEsm: true })
+```
+
+Narrower than it reads — `exports` outranks `mainFields`, so it only
+moves packages predating it, which are exactly the ones with a CJS
+`main` vite would otherwise pick. `main` stays last, so a package with
+no ESM build resolves as before.
+
+Off by default: it changes resolution for every dependency in the
+project, and it exposes code relying on CJS default-interop
+(`import X from "pkg"` where the ESM half exports no default). That is a
+real bug, but one this surfaces.
+
 ### CJS-only dependency graphs
 
 ```ts
@@ -1123,6 +1156,20 @@ bare specifiers with Node's `require` algorithm instead, which is the
 half that graph can actually use. It only decides between files that
 were going to be bundled anyway; declared entries and externalization
 still win.
+
+`true` is right only when the graph is CJS throughout. A bundle that
+mixes an ESM-only package with a dual one has no correct answer under a
+single flag, so name the packages that need it instead — a name covers
+its subpaths, and everything else keeps the default:
+
+```ts
+{ name: "test-lib", entries: { ... }, transitivePackages: "bundle", cjsResolution: ["react-dom"] }
+```
+
+A callback (`(id, importer) => boolean | undefined`) covers what a list
+cannot, at the cost the [`transitivePackages`](#transitive-npm-deps)
+callback has: it is fingerprinted by its source text, so state it closes
+over is invisible to the cache.
 
 ### Vendor bundles
 

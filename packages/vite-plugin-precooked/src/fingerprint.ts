@@ -1,5 +1,6 @@
 import { digestString, toRelativePath } from "fast-fs-hash";
 import type {
+  CjsResolutionOption,
   ExtraFingerprint,
   PrecookedAlias,
   PrecookedBundleConfig,
@@ -31,6 +32,21 @@ function appendTransitive(s: string, v: TransitivePackagesOption | undefined): s
     return s + "s" + v;
   }
   // Sorted so a set's iteration order — insertion order, in JS — cannot change the hash.
+  const names = [...v].sort();
+  return s + "l" + names.length + ":" + names.join("\0");
+}
+
+/** Same discriminated encoding as {@link appendTransitive}, and the same blind spot for closures. */
+function appendCjsResolution(s: string, v: CjsResolutionOption | undefined): string {
+  if (v === undefined) {
+    return s + "u";
+  }
+  if (typeof v === "boolean") {
+    return s + (v ? "1" : "0");
+  }
+  if (typeof v === "function") {
+    return s + "f" + v.toString();
+  }
   const names = [...v].sort();
   return s + "l" + names.length + ":" + names.join("\0");
 }
@@ -218,7 +234,7 @@ export async function computeBundleFingerprint(
   s += "\0";
   s += config.css ?? "";
   s += "\0";
-  s += config.cjsResolution ? "1" : "0";
+  s = appendCjsResolution(s, config.cjsResolution);
   s += "\0";
   s = appendAliases(s, config.aliases);
   s += "\0";

@@ -4,10 +4,51 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digestString, hashToHex } from "fast-fs-hash";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
+import { createPackageJsonReader } from "./package-json.ts";
 
 /** Only the handle fields a stub needs, so a caller can pass a minimal object. */
 export type StubHost = Pick<PrecookedBundlesHandle, "cacheDir" | "_setupStubs"> &
   Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
+
+/** Only the handle fields {@link publishPackageRoots} reads. */
+export type RootsHost = Pick<PrecookedBundlesHandle, "bundles" | "projectRoot"> &
+  Partial<Pick<PrecookedBundlesHandle, "registerHooks">>;
+
+/** Environment key the source hook reads its package roots from. @internal */
+export const PACKAGE_ROOTS_ENV = "PRECOOKED_PACKAGE_ROOTS";
+
+/**
+ * @internal Publish the package roots the bundles claim, so the source hook can warn when node
+ * resolves a module *inside* one — a second instance of a precooked package, which nothing else
+ * reports because both copies work and only their module state diverges.
+ *
+ * Environment rather than a generated module: it has to reach a worker that imports the hook directly
+ * (a custom DOM environment does), and be readable before the first resolution. Workers inherit it
+ * either way, threads and forks alike, because this runs while the config is resolving.
+ *
+ * Claims a root only where the entry *is* the package its specifier names. A local-file entry —
+ * a setup file, a wrapper around a dependency — has the project's own `package.json` as its nearest,
+ * and claiming that would flag every module under the project.
+ */
+export function publishPackageRoots(handle: RootsHost): void {
+  if (!handle.registerHooks) {
+    return;
+  }
+  const read = createPackageJsonReader();
+  const roots = new Map<string, string>();
+  for (const bundle of handle.bundles) {
+    for (const [specifier, entry] of Object.entries(bundle.entries)) {
+      const pkg = read(path.resolve(handle.projectRoot, entry));
+      const name = pkg !== undefined && typeof pkg.json.name === "string" ? pkg.json.name : undefined;
+      if (pkg === undefined || name === undefined || (specifier !== name && !specifier.startsWith(`${name}/`))) {
+        continue;
+      }
+      const href = pathToFileURL(pkg.dir).href;
+      roots.set(href.endsWith("/") ? href : `${href}/`, name);
+    }
+  }
+  process.env[PACKAGE_ROOTS_ENV] = roots.size === 0 ? "" : JSON.stringify([...roots]);
+}
 
 /**
  * Registers the shared-source loader ahead of the stub's real import.

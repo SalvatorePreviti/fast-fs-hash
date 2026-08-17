@@ -88,6 +88,32 @@ export type TransitivePackagesOption =
   | TransitivePackagesResolver;
 
 /**
+ * Per-id decision callback. `id` is the unresolved specifier as it appears in source; `importer` is the
+ * absolute path requesting it. Return `undefined` to leave the specifier on the default resolution.
+ * Sync or async.
+ */
+export type CjsResolutionResolver = (
+  id: string,
+  importer: string
+) => boolean | undefined | Promise<boolean | undefined>;
+
+/**
+ * Which bare specifiers resolve with Node's `require` algorithm — see
+ * {@link PrecookedBundleConfig.cjsResolution}.
+ * - `true` / `false`: the whole bundle, or none of it.
+ * - a list or `Set` of package names: those and their subpaths, nothing else.
+ * - callback: per-id decision (`undefined` leaves the default).
+ *
+ * A list is what a mixed graph wants. `true` is only right when the graph is CJS throughout: it picks
+ * the `require` half of *every* dual dep, including the ones that wanted their ESM half.
+ *
+ * Prefer the list over the equivalent callback, for the reason
+ * {@link TransitivePackagesOption} gives: a callback is fingerprinted by its source text, which cannot
+ * see what it closes over.
+ */
+export type CjsResolutionOption = boolean | readonly string[] | ReadonlySet<string> | CjsResolutionResolver;
+
+/**
  * Export conditions added *in front of* the ones the call site would use anyway — rolldown's
  * `["import", "node", "default"]` and friends, picked per platform and per import kind. Additive, so
  * a `require()` inside the bundle keeps resolving as a `require()`. (`rolldown.resolve.conditionNames`
@@ -218,13 +244,16 @@ export interface PrecookedBundleConfig {
   /** Extra export conditions for this bundle. See {@link ConditionsOption}. Composes after handle-level. */
   conditions?: ConditionsOption | undefined;
   /**
-   * Resolve bare specifiers with Node's `require` algorithm, for a bundle whose graph is CJS
-   * throughout. A dual package otherwise yields its ESM half, whose default export is often the class
-   * itself — which is how a bundled `decimal.js` or `ws` turns `new Decimal()` into "is not a
-   * constructor". Only takes effect where the dep is bundled, so pair it with
-   * `transitivePackages: "bundle"`.
+   * Resolve bare specifiers with Node's `require` algorithm. A dual package otherwise yields its ESM
+   * half, whose default export is often the class itself — which is how a bundled `decimal.js` or `ws`
+   * turns `new Decimal()` into "is not a constructor". Only takes effect where the dep is bundled, so
+   * pair it with `transitivePackages: "bundle"`.
+   *
+   * Name the packages that need it rather than passing `true`, unless the graph really is CJS
+   * throughout: a bundle mixing an ESM-only package with a dual one has no correct answer under a
+   * single flag. See {@link CjsResolutionOption}.
    */
-  cjsResolution?: boolean | undefined;
+  cjsResolution?: CjsResolutionOption | undefined;
   /**
    * Preserve per-file path intrinsics (`__dirname`, `__filename`,
    * `import.meta.*`, bare `require`) so each source file sees its
@@ -386,10 +415,35 @@ export interface DefinePrecookedBundlesOptions {
    * imports an artifact. A `.precook.mjs` is read once per worker at import, so there is no later point
    * to install from — the artifact's own prologue, where the stack remap lives, already has its text.
    *
+   * Also warns, once per package, when node resolves a module *inside* a precooked package — a second
+   * instance of it, which nothing else reports because both copies work and only their module-level
+   * state diverges. It is a warning rather than a fix: a `require` inside an externalised CJS module
+   * never enters vite's resolution, so the plugin cannot redirect it, and which build to load instead
+   * is the consumer's call.
+   *
    * Requires node 22.15+ for `registerHooks`; below that it silently does nothing rather than asking
    * the consumer to pass an experimental flag.
    */
   registerHooks?: boolean | undefined;
+  /**
+   * Prefer a dependency's `module` (ESM) build over its `main` (CJS) one, project-wide, by
+   * contributing `resolve.mainFields` to the consumer's config.
+   *
+   * The point is instance identity, not modernity. A CJS dependency reaches its own deps with
+   * `require`, and a `require` inside a module vite externalised never enters vite's resolution at
+   * all — so it gets its own copy of a package this plugin precooked, and any module-level state in
+   * that package silently exists twice. Loading its ESM half instead keeps vite in charge.
+   * {@link registerHooks} warns when this has already happened; this is what prevents it.
+   *
+   * Narrower than it reads: `exports` outranks `mainFields`, so this only moves packages that
+   * predate it — and it is exactly those that have a CJS `main` vite would otherwise pick. `main`
+   * stays last, so a package with no ESM build resolves as before.
+   *
+   * Off by default. It changes resolution for every dependency in the project, not just precooked
+   * ones, and it exposes any code that relied on CJS default-interop (`import X from "pkg"` against
+   * a package whose ESM half has no default export) — a real bug, but one that surfaces here.
+   */
+  preferEsm?: boolean | undefined;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean | undefined;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -523,6 +577,8 @@ export interface PrecookedBundlesHandle {
   readonly sourceMapsMode: ResolvedSourceMaps["mode"];
   /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
   readonly registerHooks: boolean;
+  /** Resolved {@link DefinePrecookedBundlesOptions.preferEsm}; read by the plugin's `config` hook. */
+  readonly preferEsm: boolean;
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;

@@ -15,7 +15,7 @@ import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
 import type { PrecookedOptions, PrecookedPluginContext, VitePluginPrecooked } from "./precooked-plugin-types.ts";
-import { writeSetupStubs } from "./precooked-setup.ts";
+import { publishPackageRoots, writeSetupStubs } from "./precooked-setup.ts";
 
 /**
  * A registered proxy id, resolved to source only when something loads it. The export shape is held
@@ -76,6 +76,12 @@ interface TargetState {
  *  the sibling `.map` cannot resolve — so a `cacheDir` elsewhere would silently
  *  lose stack remapping, and pay a transform of a multi-MB bundle for it. */
 const ARTIFACT_RE = new RegExp(`\\.${PRECOOK_INFIX}\\.mjs$`);
+
+/**
+ * {@link DefinePrecookedBundlesOptions.preferEsm}. `main` stays, last: a package with neither
+ * `exports` nor `module` still has to resolve, and dropping it breaks every CJS-only dependency.
+ */
+const ESM_MAIN_FIELDS = ["module", "jsnext:main", "jsnext", "main"];
 
 /**
  * Vite's dev-server path for an on-disk file. Used for every mode but `client-build`:
@@ -670,12 +676,17 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       if (handle._declaredKeys.length > 0) {
         config.optimizeDeps = { exclude: [...new Set(handle._declaredKeys)] };
       }
+      if (handle.preferEsm) {
+        config.resolve = { mainFields: ESM_MAIN_FIELDS };
+      }
       return config;
     },
 
     async configResolved() {
       // Before anything can import one: vitest loads setup files per test file, long after this.
       await writeSetupStubs(handle);
+      // Before workers exist, so they inherit it.
+      publishPackageRoots(handle);
       // Only prebuild opt-ins; the rest build lazily on first matching resolveId.
       if (prebuildNames.length === 0) {
         return;

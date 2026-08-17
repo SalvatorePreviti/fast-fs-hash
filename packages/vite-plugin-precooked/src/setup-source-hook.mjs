@@ -44,6 +44,49 @@ const _load = (url, context, nextLoad) => {
 };
 
 /**
+ * Package roots a bundle claims, as `[directory URL, specifier]` — published by the plugin in
+ * `PRECOOKED_PACKAGE_ROOTS`. URLs, so the check below is a plain prefix test on what node already
+ * hands us. Via the environment rather than a generated module so it also reaches a worker that
+ * imports this file directly, and is known before the first resolution rather than whenever the first
+ * artifact happens to load.
+ */
+function readRoots() {
+  try {
+    const raw = process.env.PRECOOKED_PACKAGE_ROOTS;
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Warn once per package when node resolves a module to a file *inside* a precooked package. That is a
+ * second instance of it — the artifact is the first — and nothing else reports it: both copies work,
+ * so only their module-level state diverges, silently and far from here.
+ *
+ * Node is reached this way by anything vite externalised, and a `require` inside an externalised CJS
+ * module never enters vite's resolution at all, so no plugin can redirect it. Hence a warning rather
+ * than a fix: which build to load, and whether to inline it, is the consumer's call.
+ */
+function checkSecondInstance(roots, url, parentURL) {
+  for (let i = 0; i < roots.length; i++) {
+    const [dir, specifier] = roots[i];
+    if (!url.startsWith(dir)) {
+      continue;
+    }
+    // Dropped, not just reported: one warning names the problem, and an emptied list costs nothing.
+    roots.splice(i, 1);
+    process.emitWarning(
+      `node loaded ${url} directly, but ${specifier} is precooked — this graph has two instances of it,` +
+        ` and any module-level state in it is now split.${parentURL ? `\n  Reached from: ${parentURL}` : ""}` +
+        `\n  Fix it where the importer resolves: point it at an ESM build so vite owns it, or precook it too.`,
+      "PrecookedTwoInstances"
+    );
+    return;
+  }
+}
+
+/**
  * Install the shared-source loader for this thread. A no-op before node 22.15, which is where
  * `registerHooks` landed: the alternative is `--experimental-loader`, and a plugin has no business
  * forcing a flag onto its consumer's node.
@@ -53,7 +96,23 @@ export function installPrecookedSourceHook() {
     return;
   }
   _installed = true;
-  module.registerHooks({ load: _load });
+  const roots = readRoots();
+  if (roots.length === 0) {
+    module.registerHooks({ load: _load });
+    return;
+  }
+  // `resolve`, not `load`, only because it is the hook that carries the importer — which is the one
+  // thing that makes the warning actionable.
+  module.registerHooks({
+    load: _load,
+    resolve: (specifier, context, nextResolve) => {
+      const resolved = nextResolve(specifier, context);
+      if (roots.length > 0) {
+        checkSecondInstance(roots, resolved.url, context?.parentURL);
+      }
+      return resolved;
+    },
+  });
 }
 
 // On import, not from a call in the stub: vite's SSR transform hoists a stub's imports above its

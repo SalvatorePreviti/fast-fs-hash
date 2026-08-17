@@ -28,6 +28,7 @@ import {
   buildExternalsPlugin,
   buildIntrinsicsPlugin,
   buildNativeAddonPlugin,
+  cjsResolutionPredicate,
 } from "./plugins.ts";
 
 // Char codes for the "./" subpath prefix check (avoids substring alloc).
@@ -219,11 +220,12 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     // Ahead of the merge plugin, as vite's alias plugin runs ahead of resolution.
     plugins.unshift(buildAliasPlugin(aliases));
   }
+  const cjsResolution = cjsResolutionPredicate(config.cjsResolution);
   if (conditions.names.length > 0) {
-    plugins.push(buildConditionsPlugin({ target, conditions, cjsResolution: config.cjsResolution }));
+    plugins.push(buildConditionsPlugin({ target, conditions, cjsResolution }));
   }
-  if (config.cjsResolution) {
-    plugins.push(buildCjsResolutionPlugin());
+  if (cjsResolution) {
+    plugins.push(buildCjsResolutionPlugin(cjsResolution));
   }
   if (config.css) {
     plugins.push(buildCssPlugin(config.css, (f) => readFile(f, "utf8")));

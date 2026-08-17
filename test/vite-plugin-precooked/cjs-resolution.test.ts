@@ -6,6 +6,7 @@
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { CjsResolutionOption } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
@@ -13,7 +14,7 @@ import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 const cjsEntry = path.resolve(import.meta.dirname, "fixtures/cjs-graph/entry.mjs");
 
 /** `transitivePackages: "bundle"` because the option only picks the file for a bundled dep. */
-function host(slot: string, cjsResolution: boolean) {
+function host(slot: string, cjsResolution: CjsResolutionOption) {
   return definePrecookedBundles(
     [
       {
@@ -28,9 +29,19 @@ function host(slot: string, cjsResolution: boolean) {
   );
 }
 
-async function half(slot: string, cjsResolution: boolean): Promise<string | undefined> {
+interface Halves {
+  half?: string;
+  untouched?: string;
+  untouchedSub?: string;
+}
+
+async function halves(slot: string, cjsResolution: CjsResolutionOption): Promise<Halves> {
   const file = await precookedNodeEntry(host(slot, cjsResolution), "@precooked-fixtures/cjs-graph");
-  return ((await import(pathToFileURL(file).href)) as { half?: string }).half;
+  return (await import(pathToFileURL(file).href)) as Halves;
+}
+
+async function half(slot: string, cjsResolution: CjsResolutionOption): Promise<string | undefined> {
+  return (await halves(slot, cjsResolution)).half;
 }
 
 describe("vite-plugin-precooked: cjsResolution", () => {
@@ -43,9 +54,35 @@ describe("vite-plugin-precooked: cjsResolution", () => {
   // jsdom without the option yields `decimal.js/decimal.mjs` and 20 "is not a constructor" failures.
   // Asserting the default's current choice would pin rolldown's behaviour, not this option's.
 
-  test("toggling it is a different cache entry", async () => {
-    const on = await host("fp-on", true).resolve("cjs-host");
-    const off = await host("fp-off", false).resolve("cjs-host");
-    expect(path.basename(on.file)).not.toBe(path.basename(off.file));
+  test("`true` reaches every dual dep, including the ones that wanted their ESM half", async () => {
+    const all = await halves("all", true);
+    expect(all.untouched).toBe("require");
+  });
+
+  test("a name list reaches that package and its subpaths, and nothing else", async () => {
+    const listed = await halves("listed", ["dual-conditions"]);
+    expect(listed.half).toBe("require");
+    expect(listed.untouched).toBe("import");
+
+    const both = await halves("listed-both", ["dual-conditions", "dual-untouched"]);
+    // The subpath too: a package name is one install, and leaving `pkg/sub` on the other half is the
+    // same split-package bug the option exists to avoid.
+    expect(both.untouched).toBe("require");
+    expect(both.untouchedSub).toBe("require");
+  });
+
+  test("a callback decides per id, and `undefined` leaves the default", async () => {
+    const picked = await halves("cb", (id) => (id === "dual-conditions" ? true : undefined));
+    expect(picked.half).toBe("require");
+    expect(picked.untouched).toBe("import");
+  });
+
+  test("each form is its own cache entry", async () => {
+    const names = await Promise.all(
+      [true, false, ["dual-conditions"], ["dual-untouched"]].map(async (opt, i) =>
+        path.basename((await host(`fp-${i}`, opt as CjsResolutionOption).resolve("cjs-host")).file)
+      )
+    );
+    expect(new Set(names).size).toBe(names.length);
   });
 });

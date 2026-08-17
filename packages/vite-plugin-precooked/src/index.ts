@@ -8,6 +8,8 @@ export { pruneNodeCompileCache, pruneNodeCompileCacheSync } from "fast-fs-hash";
 export { definePrecookedBundles } from "./define-bundles.ts";
 export type {
   BuiltBundle,
+  CjsResolutionOption,
+  CjsResolutionResolver,
   ConditionsObject,
   ConditionsOption,
   DefinePrecookedBundlesOptions,
