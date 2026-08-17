@@ -10,8 +10,15 @@ const rootEntry = path.resolve(dir, "fixtures/dyn-pkg/index.mjs");
 const subEntry = path.resolve(dir, "fixtures/dyn-pkg/sub.mjs");
 
 /** Chunk artifacts (`.mjs`/`.js`, excluding source maps) in the cache dir. */
+/**
+ * What rolldown emitted, which is what a split chunk would show up in. Not filtered to `.precook.mjs`
+ * — a split chunk gets a name of rolldown's choosing, and hiding it is the whole point of the count.
+ * The node-entry proxies are ours, one per exposed specifier, and are not chunks.
+ */
 const chunkFiles = (cacheDir: string): string[] =>
-  readdirSync(cacheDir).filter((f) => (f.endsWith(".mjs") || f.endsWith(".js")) && !f.endsWith(".map"));
+  readdirSync(cacheDir).filter(
+    (f) => (f.endsWith(".mjs") || f.endsWith(".js")) && !f.endsWith(".map") && !f.startsWith("node-entry.")
+  );
 
 let cacheDir: string;
 beforeEach(() => {

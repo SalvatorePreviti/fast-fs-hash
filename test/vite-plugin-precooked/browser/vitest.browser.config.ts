@@ -31,7 +31,6 @@ export default defineConfig({
         {
           name: "xb-b",
           entries: { "pkg-b": path.join(crossBundle, "pkg-b/entry.mjs") },
-          dependsOn: ["xb-vendor"],
           cache: false,
           watch: false,
         },

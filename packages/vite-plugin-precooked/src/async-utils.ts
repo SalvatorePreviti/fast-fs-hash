@@ -1,4 +1,30 @@
 /**
+ * Fire-and-forget housekeeping still in flight: cache sweeps and proxy pruning, which nothing waits on
+ * during a build and which must never break one.
+ *
+ * Registered rather than truly forgotten so `await using` can mean what it says — a handle's async
+ * dispose drains this, and only then is the process free of writes into its cache dir. Without it, a
+ * caller that deletes the directory it just used races an unlink still walking it.
+ */
+const background = new Set<Promise<unknown>>();
+
+/** Run `task` in the background, keeping it awaitable. Failures are the task's own to handle. */
+export function trackBackground(task: Promise<unknown>): void {
+  background.add(task);
+  const drop = (): void => {
+    background.delete(task);
+  };
+  task.then(drop, drop);
+}
+
+/** Settle everything {@link trackBackground} is holding, including work those tasks start in turn. */
+export async function drainBackground(): Promise<void> {
+  while (background.size > 0) {
+    await Promise.allSettled([...background]);
+  }
+}
+
+/**
  * Memoize a single async factory. Concurrent callers share the in-flight
  * Promise. On rejection the slot is cleared so the next caller retries.
  */

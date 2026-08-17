@@ -20,7 +20,6 @@ import type { SubpathInfo } from "./merge-plugin.ts";
 import { buildMergePlugin, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import { relativeUnder } from "./path-utils.ts";
-import type { DependencyExternals } from "./plugins.ts";
 import {
   buildAliasPlugin,
   buildCssPlugin,
@@ -139,8 +138,6 @@ export interface BuildBundleOptions {
   file: string;
   /** Portability boundary: an external under it is emitted relative to `file`, not absolutely. */
   projectRoot: string;
-  /** Specifiers this bundle's `dependsOn` siblings expose, already built. */
-  dependencies: DependencyExternals | undefined;
   /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
   siblingSpecifiers: ReadonlyMap<string, string> | undefined;
   /** Makes an undeclared cross-bundle import an edge rather than an error. See the externals plugin. */
@@ -215,7 +212,6 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       target,
       outDir: dirname(file),
       projectRoot: opts.projectRoot,
-      dependencies: opts.dependencies,
       siblingSpecifiers: opts.siblingSpecifiers,
       siblingEntry: opts.siblingEntry,
       perBundle: perBundleTransitive,

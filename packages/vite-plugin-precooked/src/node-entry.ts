@@ -2,6 +2,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { digestString, hashToHex, pruneFiles, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+import { trackBackground } from "./async-utils.ts";
 import type { BuiltBundle, PrecookedBundlesHandle, PrecookedTarget } from "./define-bundles-types.ts";
 import { generateProxyCode } from "./merge-plugin.ts";
 
@@ -145,7 +146,7 @@ async function writeNodeEntryNow(
   if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
     throw new Error(`precooked: could not write ${JSON.stringify(file)}`);
   }
-  void sweepOldEntries(cacheDir, keep);
+  trackBackground(sweepOldEntries(cacheDir, keep));
   return file;
 }
 
@@ -301,7 +302,7 @@ async function refreshWorkerManifestNow(cacheDir: string): Promise<void> {
   await writeFileAtomicIfChanged(file, code);
   // Swept here too, not only after a proxy write: a run that publishes roots but builds no node bundle
   // leaves a manifest and nothing else, and one per pid would accumulate with nothing to collect it.
-  void sweepOldEntries(cacheDir, [...allLiveEntries(cacheDir), file]);
+  trackBackground(sweepOldEntries(cacheDir, [...allLiveEntries(cacheDir), file]));
 }
 
 /**

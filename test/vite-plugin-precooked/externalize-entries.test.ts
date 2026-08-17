@@ -30,18 +30,24 @@ const SPECIFIER = "@precooked-fixtures/ext-pkg";
 
 let dir: string;
 
-/** A package whose barrel re-exports a deep module, so both spellings reach one bundle. */
+/**
+ * A package with both shapes: `./deep` is in `exports`, so the bundle exposes it by name; `internal`
+ * is reachable only through the barrel, so it has no name outside the bundle.
+ */
 function writeFixture(): string {
   const pkgRoot = path.join(dir, "pkg");
   mkdirSync(pkgRoot, { recursive: true });
-  writeFileSync(path.join(pkgRoot, "deep.mjs"), "export const marker = 'deep';\n");
+  writeFileSync(path.join(pkgRoot, "internal.mjs"), "export const marker = 'deep';\n");
+  writeFileSync(path.join(pkgRoot, "deep.mjs"), "export * from './internal.mjs';\n");
   writeFileSync(path.join(pkgRoot, "index.mjs"), "export * from './deep.mjs';\n");
   writeFileSync(
     path.join(pkgRoot, "package.json"),
     JSON.stringify({
       name: SPECIFIER,
       type: "module",
-      exports: { ".": "./index.mjs", "./deep": "./deep.mjs" },
+      // The `*` pattern is deliberately not a named subpath: node can resolve through it, but
+      // `expandSubpaths` skips it, so `internal.mjs` is reachable without the bundle exposing it.
+      exports: { ".": "./index.mjs", "./deep": "./deep.mjs", "./*": "./*" },
     })
   );
   return path.join(pkgRoot, "index.mjs");
@@ -81,19 +87,39 @@ describe("vite-plugin-precooked: externalizing declared entries to their on-disk
     expect(readFileSync(artifact, "utf8")).toMatch(/marker/);
   });
 
-  test("a declared entry and a cherry-picked subpath reach the SAME artifact", async () => {
+  test("an exports subpath is externalized too, and lands on the same artifact as the barrel", async () => {
     const entry = writeFixture();
     await using handle = makeHandle(entry, true);
     const plugin = precooked({ handle });
     await plugin.configResolved?.(NOT_WATCHING);
 
-    const declared = (await plugin.resolveId?.handler(SPECIFIER)) as { id: string; external: true };
-    const cherry = (await plugin.resolveId?.handler(`${SPECIFIER}/deep`)) as string;
-    // Only declared entries have a proxy written for them, so the subpath stays inside vite.
+    // The bundle exposes everything the package's `exports` names, so `./deep` has a proxy of its own
+    // — no vite round-trip for it either, and a runtime `import(computed)` can resolve it by name.
+    const barrel = (await plugin.resolveId?.handler(SPECIFIER)) as { id: string; external: true };
+    const subpath = (await plugin.resolveId?.handler(`${SPECIFIER}/deep`)) as { id: string; external: true };
+    expect(subpath).toMatchObject({ external: true });
+    expect(subpath.id).not.toBe(barrel.id);
+
+    // Different proxies, one artifact — which is what keeps the package a single instance.
+    expect(artifactOf(readFileSync(subpath.id, "utf8"), subpath.id)).toBe(
+      artifactOf(readFileSync(barrel.id, "utf8"), barrel.id)
+    );
+  });
+
+  test("a module the package does not export stays a virtual proxy", async () => {
+    const entry = writeFixture();
+    await using handle = makeHandle(entry, true);
+    const plugin = precooked({ handle });
+    await plugin.configResolved?.(NOT_WATCHING);
+
+    const barrel = (await plugin.resolveId?.handler(SPECIFIER)) as { id: string; external: true };
+    // Reachable only by cherry-pick: it has no name outside the bundle, so nothing could resolve a
+    // proxy for it by name and there is nothing to externalize to.
+    const cherry = (await plugin.resolveId?.handler(`${SPECIFIER}/internal.mjs`)) as string;
     expect(typeof cherry).toBe("string");
     expect(cherry).toMatch(/^virtual:precook:/);
 
-    const viaExternal = artifactOf(readFileSync(declared.id, "utf8"), declared.id);
+    const viaExternal = artifactOf(readFileSync(barrel.id, "utf8"), barrel.id);
     const viaVirtual = artifactOf((await plugin.load?.handler(cherry)) as string, dir);
     expect(viaExternal).toBe(viaVirtual);
     expect(existsSync(viaExternal)).toBe(true);

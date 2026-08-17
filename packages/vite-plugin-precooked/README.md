@@ -31,18 +31,18 @@ Results from Node.js v24.19.0.
 
 | Scenario              | Mean (ms) | Throughput (hz) | Relative         |
 | --------------------- | --------- | --------------- | ---------------- |
-| raw (no plugin)       | 1 442     | 0.69            | baseline         |
-| precooked, cold cache | 398       | 2.52            | **3.63× faster** |
-| precooked, warm cache | 385       | 2.60            | **3.74× faster** |
+| raw (no plugin)       | 1 618     | 0.62            | baseline         |
+| precooked, cold cache | 417       | 2.40            | **3.88× faster** |
+| precooked, warm cache | 401       | 2.49            | **4.03× faster** |
 
 ### vitest run — date-fns + jsdom, 20 isolated workers
 
 | Scenario                                    | Mean (ms) | Throughput (hz) | Relative         |
 | ------------------------------------------- | --------- | --------------- | ---------------- |
-| raw (no plugin)                             | 2 150     | 0.47            | baseline         |
-| precooked, bundled transitives, cold cache  | 1 014     | 0.99            | **2.12× faster** |
-| precooked, bundled transitives, warm cache  | 715       | 1.40            | **3.01× faster** |
-| precooked, external transitives, cold cache | 1 021     | 0.98            | **2.11× faster** |
+| raw (no plugin)                             | 2 367     | 0.42            | baseline         |
+| precooked, bundled transitives, cold cache  | 1 110     | 0.90            | **2.13× faster** |
+| precooked, bundled transitives, warm cache  | 784       | 1.28            | **3.02× faster** |
+| precooked, external transitives, cold cache | 1 157     | 0.86            | **2.05× faster** |
 
 <!-- BENCHMARKS:END -->
 
@@ -307,11 +307,22 @@ export interface VitePluginPrecooked {
     userConfig: { test?: { browser?: { enabled?: boolean } } },
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
   ) => Record<string, unknown>;
-  /** Builds the bundles opted into `prebuild`; the rest stay lazy. */
-  configResolved?: () => void | Promise<void>;
-  /** Maps a precooked specifier to its virtual proxy id. */
+  /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
+  configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
+  /**
+   * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
+   * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it.
+   */
   resolveId?: VitePluginPrecookedHook<
-    (source: string, importer?: string) => string | null | undefined | Promise<string | null | undefined>
+    (
+      source: string,
+      importer?: string
+    ) =>
+      | string
+      | VitePluginPrecookedResolveResult
+      | null
+      | undefined
+      | Promise<string | VitePluginPrecookedResolveResult | null | undefined>
   >;
   /** Emits the proxy module that re-exports from the on-disk artifact. */
   /** Async on one path only: a proxy whose bundle rebuilt between resolve and load is rebuilt here. */
@@ -343,27 +354,6 @@ export interface PrecookedBundleConfig {
    * Multiple specifiers can point to the same entry (alias).
    */
   entries: Record<string, string>;
-  /**
-   * Optional. Importing a sibling bundle's specifier already externalizes to that sibling's artifact
-   * on its own — its `entries` is the declaration — so the graph keeps exactly one copy of the shared
-   * code without this, which is what `ModuleRegistry`-style singletons need.
-   *
-   * What naming a sibling here adds is *eagerness*: it is resolved alongside this bundle whether or
-   * not anything imports it, and its artifact name joins this one's fingerprint, so changing its
-   * configuration rebuilds this bundle even on a run that never reaches the import. An auto-wired edge
-   * gets the same guarantee a step later, by tracking the proxy it resolved to as a build input.
-   *
-   * Either way a dependency's *content* never rebuilds its dependents: the proxy path outlives every
-   * edit to it, so in watch mode a dependent is told to reload instead.
-   *
-   * To keep a second copy on purpose, declare that specifier in this bundle's own {@link entries} —
-   * which outranks everything else.
-   *
-   * Cycles and unknown names among *declared* edges are rejected by {@link definePrecookedBundles}.
-   * Two bundles that import each other's entries without declaring it deadlock instead; a loop between
-   * packages is a design problem in its own right, so it is not worth a check on every build.
-   */
-  dependsOn?: readonly string[];
   /**
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
@@ -484,6 +474,93 @@ export interface DefinePrecookedBundlesOptions {
   conditions?: ConditionsOption;
   /** Handle-level default; per-bundle wins. */
   sourceMaps?: SourceMapsOption;
+  /**
+   * Serve artifact source text from one process-wide buffer via `module.registerHooks`, instead of
+   * every worker reading and holding its own copy. Measured at 5.76 MB of isolate heap per worker for
+   * a 2.9 MB artifact, against 0.02 MB — so it is worth roughly a worker's whole heap budget at
+   * fourteen of them, and nothing at one.
+   *
+   * Default `true`. The sharing is worth nothing in a single-process `vite dev`, but it costs nothing
+   * there either — that process has already opened the addon for its own cache — and the resolution
+   * fix below is worth having wherever node resolves a precooked specifier.
+   *
+   * Reaches workers two ways, and wants both. The plugin adds an `--import` preload to `test.execArgv`,
+   * which is the only seam ahead of vitest's own boot — measured there, the runtime otherwise arrives at
+   * module load 110 of 113, after 22.3ms of resolution and 5.2ms of reads it can no longer affect.
+   * {@link precookedSetup}'s stub installs it too, for a project that reaches an artifact without going
+   * through the plugin's config. Both are idempotent; whichever runs first wins.
+   *
+   * Also points node's OWN resolution of a precooked specifier at that bundle's artifact, so a
+   * `require` from a module vite externalised gets the instance vite serves everything else rather
+   * than its own copy — one instance, guaranteed by node's module cache instead of by matching two
+   * resolvers. Only specifiers this handle declares are affected, unlike a project-wide
+   * `resolve.mainFields`, which also moves packages nothing here touches.
+   *
+   * A specifier is redirectable once its bundle has been built, since the manifest names an entry only
+   * when the file exists. The residual case — something outside vite's graph requiring a package before
+   * its first build finishes — falls through to a `PrecookedTwoInstances` warning naming the specifier
+   * and the importer; `prebuild` closes it. Nothing else reports that split, because both copies work
+   * and only their module-level state diverges.
+   */
+  registerHooks?: boolean;
+  /**
+   * Serve every worker's `node_modules` text from the same process-wide buffer the artifacts already
+   * come from, instead of each one reading and holding its own copy. Default `true`.
+   *
+   * A `threads` worker natively loads ~70 files and 1 MB of `node_modules` before it runs a line of
+   * test — vitest's own chunks, chai, the expect/runner packages — and under isolation it does that once
+   * per TEST FILE. Measured at ~1 ms and ~1.3 MB of isolate heap each time, against ~0.05 ms and nothing
+   * through the shared buffer.
+   *
+   * An array adds paths OUTSIDE `node_modules` — a directory or a file, absolute or relative to
+   * `projectRoot`. Worth it for a linked package a monorepo externalizes, whose realpath is not under a
+   * `node_modules` at all. `false` turns everything but the artifacts off.
+   *
+   * Only files node loads itself are affected, which is the whole set this can reach: anything vite
+   * transforms is fetched over vitest's own RPC and never meets a loader hook. Files below 4 KB are left
+   * alone (V8 copies a string that short rather than sharing it) as are ones written in the last couple
+   * of seconds, `.node` addons, and anything whose format node has not already decided.
+   *
+   * Needs {@link registerHooks}, which installs the hook, and a pool that shares one process — `threads`,
+   * not `forks`.
+   */
+  shareSourceText?: boolean | readonly string[];
+  /**
+   * Memoize node's own module resolutions process-wide, so a worker skips the `node_modules` walk every
+   * other worker already did. Default `true`.
+   *
+   * Node resolves a bare specifier by walking upwards, reading a `package.json` at each level and
+   * matching `exports`, and caches that per ISOLATE — so a run that starts a worker per test file pays
+   * the whole thing again in each. Measured at 56µs per bare specifier, 8.7ms in a vitest worker before
+   * it runs a line of test, for an answer identical in every one of them.
+   *
+   * Bare specifiers only: a relative one is cheap, and it is the kind that moves when you edit a file.
+   * Every hit is checked with a `stat` first, so a dependency that was deleted or moved is never handed
+   * back.
+   *
+   * The one thing that check cannot see is a package appearing NEARER on the walk than the one cached,
+   * which takes an `npm install` while the process is running — the same contract vite's own resolver
+   * cache has, and the reason it asks you to restart the server after installing. Set `false` if that
+   * matters more than the time.
+   *
+   * Needs {@link registerHooks}, and a pool that shares one process — `threads`, not `forks`.
+   */
+  shareResolutions?: boolean;
+  /**
+   * Resolve a declared specifier to its on-disk node-entry proxy and mark it EXTERNAL, instead of
+   * serving a virtual proxy inside vite's graph. Default `true`.
+   *
+   * A virtual proxy costs a fetch round-trip to the config thread and an `AsyncFunction` compile in
+   * every isolate, neither of which node's bytecode cache can see — measured at ~2ms per test file,
+   * and 25 fewer modules across 11. It also removes a way for the artifact to be reached under a
+   * second URL: a `require` from an externalized package already took the node-entry, so this makes
+   * both callers agree.
+   *
+   * Node targets only, and never while watching: an external module is out of vite's graph, so vite
+   * stops invalidating its importers when the artifact rebuilds. Cherry-picked subpaths keep the
+   * virtual proxy either way — only declared entries have a node-entry written for them.
+   */
+  externalizeEntries?: boolean;
   /** Handle-level default for {@link PrecookedBundleConfig.prebuild}; per-bundle wins. Default `false` (lazy). */
   prebuild?: boolean;
   /** Watch-mode debounce window (ms). Default `30`. */
@@ -625,6 +702,17 @@ export interface PrecookedBundlesHandle {
    * has to key off the whole handle.
    */
   readonly sourceMapsMode: ResolvedSourceMaps["mode"];
+  /** Resolved {@link DefinePrecookedBundlesOptions.registerHooks}; read by `precookedSetup`. */
+  readonly registerHooks: boolean;
+  /**
+   * Resolved {@link DefinePrecookedBundlesOptions.shareSourceText}: whether `node_modules` is shared,
+   * and the extra paths, absolute. Published to the workers in the manifest.
+   */
+  readonly shareSourceText: { readonly nodeModules: boolean; readonly paths: readonly string[] };
+  /** Resolved {@link DefinePrecookedBundlesOptions.shareResolutions}. Published in the manifest. */
+  readonly shareResolutions: boolean;
+  /** Resolved {@link DefinePrecookedBundlesOptions.externalizeEntries}. */
+  readonly externalizeEntries: boolean;
 
   /**
    * Drop in-memory bundle state. `invalidate()` drops everything;
@@ -1228,6 +1316,27 @@ config hook, not a hot path. The file is named after the artifact, so
 its path survives every content and export change of the bundle it
 fronts; entries left by configurations nothing resolves age out.
 
+### Letting Node load the entries itself
+
+Those same files are what a declared specifier resolves to by default,
+marked **external** — so the module leaves vite's graph entirely
+instead of being served as a virtual proxy inside it. That saves a
+fetch round-trip and a `new AsyncFunction` compile per isolate, and it
+puts the module back under Node's own bytecode cache. Measured across
+11 behavioural test files: 140 → 115 vite modules, 192 → 166 ms of
+load per file.
+
+```ts
+definePrecookedBundles([...], { externalizeEntries: false }) // opt out
+```
+
+It applies to node targets only, and never while watching: an external
+module is out of vite's graph, so vite stops invalidating its importers
+when the artifact rebuilds. A cherry-picked subpath keeps the virtual
+proxy either way — only declared entries have a file written for them —
+and both spellings still reach the same artifact, so the package keeps
+one instance.
+
 ### One bundle importing another
 
 Two bundles that share a package must not each inline their own copy —
@@ -1276,24 +1385,13 @@ declare that specifier in your own `entries`:
 }
 ```
 
-#### When to still declare `dependsOn`
-
-Naming a sibling in `dependsOn` adds eagerness: it is resolved alongside
-this bundle whether or not anything imports it, and its artifact name
-joins this bundle's fingerprint, so a change to its configuration
-rebuilds this one even on a run that never reaches the import. Reach for
-it when a bundle must exist before the first import of it can happen —
-otherwise leave it out.
-
 #### Cycles
 
-Declared cycles are rejected up front by `definePrecookedBundles`. Two
-bundles that import *each other's* entries without declaring it deadlock
-instead, since each waits on the other's proxies. Packages that import
-each other in a loop are a design problem on their own, so this is left
-as a hang rather than paid for with a wait-for check on every build — if
-a build stops making progress with two bundles outstanding, that is what
-happened.
+Two bundles that import *each other's* entries deadlock, since each
+waits on the other to build. Packages that import each other in a loop
+are a design problem on their own, so this is left as a hang rather than
+paid for with a wait-for check on every build — if a build stops making
+progress with two bundles outstanding, that is what happened.
 
 ### Monorepos with multiple versions of the same dep
 
@@ -1353,6 +1451,35 @@ to change mid-session: it starts only if some entry lives outside
 Set `watch: true` explicitly when precooking an in-repo source tree
 you want to edit-and-rerun against, or `false` to skip watching a
 generated source tree you never edit by hand.
+
+#### Memory in a long watch session
+
+Every rolldown build leaves native memory behind that neither
+`bundle.close()` nor GC returns — about 13 MB per build on an
+800-module bundle, and ~150 MB on one the size of the AG Grid source
+tree. So a watch session's resident size climbs with the number of
+rebuilds: measured over 10 edits to one file of a large bundle, 94 MB
+→ 1141 MB.
+
+This is upstream, in rolldown 1.2.4 (the current release), not in this
+plugin: a script with no plugin code, one stable input and identical
+options every round reproduces it, and nothing at the API level avoids
+it — `write()` behaves like `generate()`, reusing one bundler behaves
+like creating a fresh one, and turning sourcemaps off saves ~20%.
+
+It costs nothing on the common path. A cache hit never loads rolldown
+at all, so a normal `vitest run` sits at ~95 MB however many bundles
+are declared; only an actual rebuild pays.
+
+To retest after a rolldown upgrade:
+
+```bash
+npm run probe:rolldown-memory
+```
+
+A flat `close() only` column beside a climbing `+ generate()` one is
+the signature. Two flat columns mean it's fixed and this section can
+go.
 
 ### Cache control
 

@@ -27,8 +27,8 @@ const readCode = (built: BuiltBundle): string => readFileSync(built.file, "utf8"
  */
 const GRAPH: readonly PrecookedBundleConfig[] = [
   { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
-  { name: "b", entries: { "pkg-b": pkgBEntry }, dependsOn: ["vendor"], cache: false, watch: false },
-  { name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["b", "vendor"], cache: false, watch: false },
+  { name: "b", entries: { "pkg-b": pkgBEntry }, cache: false, watch: false },
+  { name: "a", entries: { "pkg-a": pkgAEntry }, cache: false, watch: false },
 ];
 
 const tempDirs: string[] = [];
@@ -57,7 +57,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
 
     const [vendor, b, a] = await Promise.all([handle.resolve("vendor"), handle.resolve("b"), handle.resolve("a")]);
 
-    // Each bundle holds its own source and nothing below it. Before `dependsOn`, `a` and `b` each
+    // Each bundle holds its own source and nothing below it. Before cross-bundle edges, `a` and `b` each
     // resolved `vendor-lib` through node and inlined (or externalized to) a copy of their own.
     expect(readCode(vendor)).toContain(VENDOR_SOURCE);
     expect(readCode(b)).toContain(B_SOURCE);
@@ -83,10 +83,10 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     });
   });
 
-  test("importing a sibling's specifier wires the edge without declaring dependsOn", async () => {
+  test("importing a sibling's specifier wires the edge", async () => {
     await using handle = definePrecookedBundles([
       { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
-      // No `dependsOn`: `vendor` declaring "vendor-lib" as an entry is the whole declaration needed.
+      // `vendor` declaring "vendor-lib" as an entry is the whole declaration needed.
       { name: "b", entries: { "pkg-b": pkgBEntry }, cache: false, watch: false },
     ]);
 
@@ -155,7 +155,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     await using handle = definePrecookedBundles(
       [
         { name: "vendor", entries: { "vendor-lib": entry }, watch: false },
-        { name: "b", entries: { "pkg-b": localB }, dependsOn: ["vendor"], watch: false },
+        { name: "b", entries: { "pkg-b": localB }, watch: false },
       ],
       { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
     );
@@ -189,7 +189,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     await using handle = definePrecookedBundles(
       [
         { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: false },
-        { name: "b", entries: { "pkg-b": localB }, dependsOn: ["vendor"], cache: false, watch: false },
+        { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
       ],
       { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
     );
@@ -213,7 +213,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
     await using handle = definePrecookedBundles(
       [
         { name: "vend", entries: { "vendor-lib": entry }, ...portable },
-        { name: "bb", entries: { "pkg-b": localB }, dependsOn: ["vend"], ...portable },
+        { name: "bb", entries: { "pkg-b": localB }, ...portable },
       ],
       { projectRoot: dir, cacheDir }
     );
@@ -243,7 +243,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
       [
         // Under node_modules, so `watch` has to be explicit — the path heuristic says vendor.
         { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: true },
-        { name: "b", entries: { "pkg-b": localB }, dependsOn: ["vendor"], cache: false, watch: false },
+        { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
       ],
       { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
     );
@@ -281,9 +281,8 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
   });
 
   test("watch: an auto-wired edge reloads its dependent too, the same as a declared one", async () => {
-    // The declared case above proves the reload. This is the same graph with `dependsOn` left off, so
-    // the edge is discovered mid-build instead — and a dependent whose workers hold a stale copy of a
-    // rebuilt dependency is the failure it is there to prevent, however the edge got wired.
+    // A dependent whose workers hold a stale copy of a rebuilt dependency is the failure this
+    // prevents. The edge is discovered while building `b`, so `b` has to be resolved first.
     const { dir, entry } = makeVendorCopy("v1");
     const localB = path.join(dir, "b.mjs");
     writeFileSync(localB, `export { shared } from "vendor-lib";\n`);
@@ -319,26 +318,5 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
 
     expect(dependentNotified).toEqual([bFirst.file]);
     expect(await handle.resolve("b")).toBe(bFirst);
-  });
-
-  test("a dependsOn cycle is rejected at declaration time", () => {
-    expect(() =>
-      definePrecookedBundles([
-        { name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["b"] },
-        { name: "b", entries: { "pkg-b": pkgBEntry }, dependsOn: ["a"] },
-      ])
-    ).toThrow(/dependsOn cycle "a" -> "b" -> "a"/);
-  });
-
-  test("a bundle depending on itself is rejected", () => {
-    expect(() => definePrecookedBundles([{ name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["a"] }])).toThrow(
-      /dependsOn cycle "a" -> "a"/
-    );
-  });
-
-  test("dependsOn an unknown bundle is rejected at declaration time", () => {
-    expect(() => definePrecookedBundles([{ name: "a", entries: { "pkg-a": pkgAEntry }, dependsOn: ["nope"] }])).toThrow(
-      /bundle "a" dependsOn unknown bundle "nope"/
-    );
   });
 });

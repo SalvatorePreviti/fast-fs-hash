@@ -76,11 +76,13 @@ interface TargetState {
   /** Shares an in-flight build+populate across concurrent resolveId calls. */
   populateInFlight: Map<string, Promise<void>>;
   /**
-   * Declared specifier -> its node-entry proxy on disk, for the specifiers `publishRedirects` wrote.
-   * Externalizing to this instead of serving a virtual proxy takes the module out of vite's graph
-   * entirely — no fetch round-trip, no `AsyncFunction`, and node's bytecode cache applies.
+   * Specifier -> its node-entry proxy on disk, for everything `publishRedirects` wrote. Externalizing
+   * to this instead of serving a virtual proxy takes the module out of vite's graph entirely — no
+   * fetch round-trip, no `AsyncFunction`, and node's bytecode cache applies.
    */
   specifierToNodeEntry: Map<string, string>;
+  /** What each bundle published last time, so a rebuild can retract what it no longer serves. */
+  publishedByBundle: Map<string, Set<string>>;
 }
 
 /** Our artifacts, for vitest's externalization list. Vitest inlines anything
@@ -226,6 +228,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       unresolved: new Set(),
       populateInFlight: new Map(),
       specifierToNodeEntry: new Map(),
+      publishedByBundle: new Map(),
     };
   };
 
@@ -587,40 +590,41 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
-   * Name this bundle's declared specifiers in the manifest the worker hook redirects with, so a
-   * `require` from a module vite externalised reaches the artifact rather than its own copy.
+   * Name every specifier this bundle exposes in the manifest the worker hook redirects with, so
+   * anything outside vite's graph — a `require` from an externalised module, a runtime
+   * `import(computed)` — reaches the artifact rather than loading its own copy.
    *
-   * Declared entries only, not every subpath: a package name is what something outside vite's graph
-   * writes, while a subpath under cherry-pick is an internal of the bundle. Node target only — a
-   * browser artifact is nothing node's loader could use.
+   * The bundle's whole `exports` surface, not only its declared entries: a specifier with no proxy is
+   * one nothing can resolve by name, which costs a vite round-trip where it could have been external
+   * and hands a dynamic import a second instance. Internals reached by cherry-pick are the line — they
+   * have no name outside the bundle, so they stay virtual.
    *
-   * The files have two readers, so either option alone is reason to write them: the worker hook, and
-   * `externalizeEntries` resolving to them. Only the manifest is the hook's alone.
+   * Node target only; a browser artifact is nothing node's loader could use.
    */
   const publishRedirects = async (ts: TargetState, name: string, built: BuiltBundle): Promise<void> => {
     if (ts.target !== "node" || (!handle.registerHooks && !handle.externalizeEntries)) {
       return;
     }
-    const bundle = bundlesByName.get(name);
-    if (!bundle) {
-      return;
-    }
-    const declared = Object.keys(bundle.entries);
     const written = await Promise.all(
-      declared
-        .filter((specifier) => built.subpaths.has(specifier))
-        .map(
-          async (specifier) => [specifier, await writeNodeEntry(handle.cacheDir, handle.id, built, specifier)] as const
-        )
+      [...built.subpaths.keys()].map(
+        async (specifier) => [specifier, await writeNodeEntry(handle.cacheDir, handle.id, built, specifier)] as const
+      )
     );
-    // Cleared by declared key, not by what was written: a rebuild that stops exposing an entry must
-    // stop externalizing to the proxy that fronted it, or the import resolves to a swept file.
-    for (const specifier of declared) {
-      ts.specifierToNodeEntry.delete(specifier);
+    // Cleared by what this bundle used to serve, not by what it just wrote: a rebuild that stops
+    // exposing an entry must stop externalizing to the proxy that fronted it, or the import resolves
+    // to a file the sweep is free to delete.
+    const previous = ts.publishedByBundle.get(name);
+    if (previous) {
+      for (const specifier of previous) {
+        ts.specifierToNodeEntry.delete(specifier);
+      }
     }
+    const now = new Set<string>();
     for (const [specifier, file] of written) {
       ts.specifierToNodeEntry.set(specifier, file);
+      now.add(specifier);
     }
+    ts.publishedByBundle.set(name, now);
     if (handle.registerHooks) {
       await refreshWorkerManifest(handle.cacheDir);
     }

@@ -1,5 +1,5 @@
 /**
- * Browser-mode E2E for `dependsOn`: a bundle's artifact imports its dependency's proxy by absolute
+ * Browser-mode E2E for cross-bundle edges: a bundle's artifact imports its dependency's proxy by absolute
  * filesystem path, which no browser can fetch. It works only because vite's import-analysis rewrites
  * an absolute import to `/@fs/` — the same treatment every other external in an artifact gets. This
  * proves it end to end rather than by reading the plugin.

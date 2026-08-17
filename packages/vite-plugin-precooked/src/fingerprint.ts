@@ -148,16 +148,6 @@ export interface BundleFingerprintInput {
   conditions: ResolvedConditions;
   /** Target runtime — targets resolve differently, so they must not share a cache entry. */
   target: PrecookedTarget;
-  /**
-   * Each `dependsOn` sibling's artifact filename and export surface, sorted. Its *implementation*
-   * deliberately does not appear: the artifact is external and its path is config-derived, so a source
-   * edit there needs a reload, not a rebuild here. Its *interface* does, because this bundle's artifact
-   * bakes a proxy re-exporting those names — a stale one throws at load rather than serving old code.
-   *
-   * Filenames, not full paths: `cacheDir` is already in the context digest, and relocating a cache
-   * must not invalidate anything.
-   */
-  dependencyArtifacts: readonly string[];
 }
 
 /**
@@ -254,10 +244,6 @@ export async function computeBundleFingerprint(
   s = appendConditions(s, input.conditions);
   s += "\0";
   s += input.target;
-  s += "\0";
-  // `join` rather than the manual loop the rest of this function uses: almost every bundle has no
-  // dependencies, so the empty-array case must cost nothing, and the branchless form is that case.
-  s += input.dependencyArtifacts.join("\0");
 
   return digestString(s);
 }

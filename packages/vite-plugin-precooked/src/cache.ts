@@ -19,7 +19,6 @@ import type { SubpathExport, SubpathInfo, SubpathMap } from "./merge-plugin.ts";
 import { buildSubpathExports } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import { safeRealpath } from "./path-utils.ts";
-import type { DependencyExternals } from "./plugins.ts";
 import type { ProjectMarkers } from "./project-markers.ts";
 
 /** Bumped when any on-disk cache shape changes. */
@@ -308,8 +307,6 @@ export interface ResolveWithCacheCtx {
   target: PrecookedTarget;
   /** Per-bundle extraInputFiles, already realpath-resolved. */
   extraInputs: readonly string[];
-  /** Specifiers this bundle's `dependsOn` siblings expose, already built. */
-  dependencies: DependencyExternals | undefined;
   /** Specifier -> owning bundle for every sibling NOT depended on; importing one throws. */
   siblingSpecifiers: ReadonlyMap<string, string> | undefined;
   /** Resolves an undeclared cross-bundle import to a proxy path. See the externals plugin. */
@@ -322,8 +319,6 @@ export interface ResolveWithCacheCtx {
    * the fingerprint already, and tracking its proxy would rebuild on every export it gains.
    */
   autoDependencyProxies: Set<string> | undefined;
-  /** Each dependency's artifact name and export surface, sorted. See {@link BundleFingerprintInput}. */
-  dependencyArtifacts: readonly string[];
   projectMarkers: ProjectMarkers;
   /** Precomputed handle-level fingerprint prefix (see fingerprint.ts). */
   contextDigest: string;
@@ -674,7 +669,6 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       sourceMaps,
       conditions: ctx.conditions,
       target: ctx.target,
-      dependencies: ctx.dependencies,
       siblingSpecifiers: ctx.siblingSpecifiers,
       siblingEntry: ctx.siblingEntry,
       readNearestPackageJson,

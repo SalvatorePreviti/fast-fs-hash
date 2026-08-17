@@ -25,6 +25,7 @@
     "update-benchmarks:ffh:check": "node scripts/update-benchmarks.js --check",
     "update-benchmarks:precooked": "node scripts/precooked/update-benchmarks.js",
     "update-readme-types": "node scripts/precooked/update-readme-types.js",
+    "probe:rolldown-memory": "node --expose-gc scripts/precooked/rolldown-memory-probe.js",
     "typecheck": "node scripts/typecheck.js",
     "typecheck:dist": "node scripts/typecheck.js --dist",
     "lint": "node scripts/lint.js",

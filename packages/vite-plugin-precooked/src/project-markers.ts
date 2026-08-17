@@ -1,6 +1,13 @@
 import { join, resolve as resolvePath } from "node:path";
 import type { ProjectRoot } from "fast-fs-hash";
-import { FileHashCache, findCommonRootPath, hashToHex, toRelativePath, XxHash128Stream } from "fast-fs-hash";
+import {
+  digestString,
+  FileHashCache,
+  findCommonRootPath,
+  hashToHex,
+  toRelativePath,
+  XxHash128Stream,
+} from "fast-fs-hash";
 import { CACHE_VERSION } from "./cache.ts";
 import { safeRealpath } from "./path-utils.ts";
 
@@ -68,12 +75,22 @@ export async function resolveProjectMarkers(
       files.push(f);
     }
   }
+  // The SET is what decides the build, so it is what both the digest and the cache filename below have
+  // to key on: unsorted, reordering `extraConfigFiles` rebuilt every bundle and named a second cache
+  // file, for a list that had not changed.
+  files.sort();
   if (files.length === 0) {
     return { projectRoot, files, digest: "" };
   }
 
+  // Named after what it tracks, like every artifact beside it: a `cacheDir` can be given explicitly and
+  // shared by handles with different roots or different `extraConfigFiles`, and one fixed name would
+  // have them overwrite each other's file on every run. Each still resolves its own list correctly —
+  // this stops the thrash, and makes the file say which list it is.
+  const cachePath = join(cacheDir, `__project_markers__.${hashToHex(digestString(files.join("\0"))).slice(0, 8)}.fsh`);
+
   const cache = new FileHashCache({
-    cachePath: join(cacheDir, "__project_markers__.fsh"),
+    cachePath,
     rootPath: findCommonRootPath(files) || projectRoot,
     version: CACHE_VERSION,
     files,

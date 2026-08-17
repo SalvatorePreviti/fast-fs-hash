@@ -296,23 +296,6 @@ interface ResolveIdCtx {
   ): Promise<{ id: string } | null>;
 }
 
-/**
- * What a bundle's `dependsOn` siblings expose, resolved for this build. A dependency's specifier
- * externalizes to a real proxy file re-exporting it from that sibling's artifact — the artifact itself
- * is not importable for a declared name, since a merged bundle keeps its entries in `__precooked_*`
- * slots.
- */
-export interface DependencyExternals {
-  /** Whether some dependency exposes `specifier`. */
-  has(specifier: string): boolean;
-  /**
-   * Absolute path of the node-loadable proxy for `specifier`. Only valid where {@link has} is true.
-   * Derived, not written here — the dependency's own resolve puts the file on disk, and the path
-   * survives its every rebuild, so nothing baked into this artifact goes stale.
-   */
-  entry(specifier: string): string;
-}
-
 export interface BuildExternalsPluginOptions {
   /** This bundle's name. */
   name: string;
@@ -327,16 +310,14 @@ export interface BuildExternalsPluginOptions {
    * npm shim a browser build is meant to bundle, so only the unambiguous `node:` prefix qualifies.
    */
   target: PrecookedTarget;
-  /** Specifiers reachable through `dependsOn`. See {@link DependencyExternals}. */
-  dependencies?: DependencyExternals | undefined;
   /**
-   * Specifier -> owning bundle, for every specifier a sibling declares that this bundle neither
-   * depends on nor declares itself. Importing one is an error rather than a silent fall-through to
-   * node resolution, which lands on the package's real (usually unbuilt) `dist/` and yields a second
-   * copy nothing reports.
+   * Specifier -> owning bundle, for every specifier a sibling declares that this bundle does not
+   * declare itself. Importing one externalizes to that sibling rather than falling through to node
+   * resolution, which lands on the package's real (usually unbuilt) `dist/` and yields a second copy
+   * nothing reports.
    *
    * Declared `entries` keys only — a sibling's *expanded* subpaths would need that sibling built to
-   * enumerate, which is exactly the ordering `dependsOn` exists to declare.
+   * enumerate, and nothing here may require another bundle to have been built first.
    */
   siblingSpecifiers?: ReadonlyMap<string, string> | undefined;
   /**
@@ -364,23 +345,22 @@ export interface BuildExternalsPluginOptions {
 /**
  * Externals plugin. Decision precedence (high → low):
  * 1. Internal: declared bundle entries.
- * 2. External: a `dependsOn` sibling's specifier, to that sibling's node entry.
- * 3. External: `node:*` built-ins. Above the next rule because a built-in is one instance the runtime
- *    hands out, so a sibling declaring one cannot produce the second copy rule 4 exists to catch.
- * 4. External: any other sibling's specifier, to that sibling's node entry — the same edge rule 2
- *    makes, without anyone having declared it. See {@link BuildExternalsPluginOptions.siblingEntry}.
- * 5. Per-bundle `transitivePackages` callback (if function).
- * 6. Handle-level `transitivePackages` callback (if function).
- * 7. Static fallback (per-bundle ?? handle-level ?? "external").
+ * 2. External: `node:*` built-ins. Above the next rule because a built-in is one instance the runtime
+ *    hands out, so a sibling declaring one cannot produce the second copy rule 3 exists to catch.
+ * 3. External: a sibling bundle's specifier, to that sibling's node entry. See
+ *    {@link BuildExternalsPluginOptions.siblingEntry}.
+ * 4. Per-bundle `transitivePackages` callback (if function).
+ * 5. Handle-level `transitivePackages` callback (if function).
+ * 6. Static fallback (per-bundle ?? handle-level ?? "external").
  *
- * `entries` — anyone's — outranks `transitivePackages`, which is why rules 2 and 4 sit above the
- * callbacks: a declared entry is not a transitive package, it is a stated override of what that
- * specifier means. A blanket `transitivePackages: "bundle"` is a policy for the packages nobody named,
- * and letting it answer for a named one is how a second copy gets inlined with nothing to report it.
- * To keep your own copy anyway, declare the specifier in this bundle's `entries` and rule 1 takes it.
+ * `entries` — anyone's — outranks `transitivePackages`, which is why rule 3 sits above the callbacks:
+ * a declared entry is not a transitive package, it is a stated override of what that specifier means.
+ * A blanket `transitivePackages: "bundle"` is a policy for the packages nobody named, and letting it
+ * answer for a named one is how a second copy gets inlined with nothing to report it. To keep your own
+ * copy anyway, declare the specifier in this bundle's `entries` and rule 1 takes it.
  */
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
-  const { perBundle, handleLevel, externalIds, dependencies, siblingSpecifiers, siblingEntry, aliases } = opts;
+  const { perBundle, handleLevel, externalIds, siblingSpecifiers, siblingEntry, aliases } = opts;
   const { outDir, projectRoot } = opts;
   /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
   const crossBundleExternal = (file: string): { id: string; external: true } => {
@@ -506,17 +486,12 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           // (the only way to give a CJS-only package named ESM exports) would otherwise import itself.
           return entry === importer ? null : entry;
         }
-        if (dependencies?.has(source)) {
-          return crossBundleExternal(dependencies.entry(source));
-        }
         if (isBuiltinFor(source)) {
           externalIds?.add(source);
           return { id: source, external: true };
         }
         const owner = siblingSpecifiers?.get(source);
         if (owner !== undefined && siblingEntry) {
-          // Same treatment a declared `dependsOn` gets — the declaration only ever restated what the
-          // sibling's own `entries` already said.
           return crossBundleExternal(await siblingEntry(source, owner));
         }
         return decide(this, source, source, importer, kind);

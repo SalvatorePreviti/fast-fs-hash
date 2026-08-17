@@ -207,27 +207,6 @@ export interface PrecookedBundleConfig {
    */
   entries: Record<string, string>;
   /**
-   * Optional. Importing a sibling bundle's specifier already externalizes to that sibling's artifact
-   * on its own — its `entries` is the declaration — so the graph keeps exactly one copy of the shared
-   * code without this, which is what `ModuleRegistry`-style singletons need.
-   *
-   * What naming a sibling here adds is *eagerness*: it is resolved alongside this bundle whether or
-   * not anything imports it, and its artifact name joins this one's fingerprint, so changing its
-   * configuration rebuilds this bundle even on a run that never reaches the import. An auto-wired edge
-   * gets the same guarantee a step later, by tracking the proxy it resolved to as a build input.
-   *
-   * Either way a dependency's *content* never rebuilds its dependents: the proxy path outlives every
-   * edit to it, so in watch mode a dependent is told to reload instead.
-   *
-   * To keep a second copy on purpose, declare that specifier in this bundle's own {@link entries} —
-   * which outranks everything else.
-   *
-   * Cycles and unknown names among *declared* edges are rejected by {@link definePrecookedBundles}.
-   * Two bundles that import each other's entries without declaring it deadlock instead; a loop between
-   * packages is a design problem in its own right, so it is not worth a check on every build.
-   */
-  dependsOn?: readonly string[] | undefined;
-  /**
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
   subpaths?: SubpathsOption | undefined;
