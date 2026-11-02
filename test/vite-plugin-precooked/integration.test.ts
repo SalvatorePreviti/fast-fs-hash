@@ -5,6 +5,7 @@ import { describe, test } from "vitest";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const CHILD_CONFIG = "test/vite-plugin-precooked/integration/vitest.config.ts";
 const FORKS_CONFIG = "test/vite-plugin-precooked/integration/forks/vitest.config.ts";
+const CHAIN_CONFIG = "test/vite-plugin-precooked/integration/cross-bundle/vitest.config.ts";
 
 describe("vite-plugin-precooked: integration (child vitest with the plugin loaded)", () => {
   test("stack-trace correctness — the precooked merged module's source map is honored by V8", () => {
@@ -33,4 +34,19 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
       env: { ...process.env, FORCE_COLOR: "0" },
     });
   }, 60_000);
+
+  test.each(["threads", "forks"])(
+    "cross-bundle identity holds through a two-hop chain (%s)",
+    (pool) => {
+      // A real vitest process, not `runnerImport`: the question is which module REGISTRY each route
+      // lands in, and only the runner a test file actually runs on answers it the way a user sees it.
+      execSync(`node_modules/.bin/vitest run --config ${CHAIN_CONFIG}`, {
+        cwd: REPO_ROOT,
+        stdio: "pipe",
+        timeout: 60_000,
+        env: { ...process.env, FORCE_COLOR: "0", PRECOOKED_POOL: pool },
+      });
+    },
+    60_000
+  );
 });

@@ -2,9 +2,9 @@ import { digestString, toRelativePath } from "fast-fs-hash";
 import type {
   CjsResolutionOption,
   ExtraFingerprint,
-  ForbiddenImportChecker,
   PrecookedAlias,
   PrecookedBundleConfig,
+  PrecookedImportHook,
   PrecookedTarget,
   ResolvedConditions,
   ResolvedSourceMaps,
@@ -53,13 +53,13 @@ function appendCjsResolution(s: string, v: CjsResolutionOption | undefined): str
 }
 
 /**
- * Append `forbid`. In the fingerprint although it cannot change a byte of output: a cache hit skips the
- * build, and with it every check the build would have run — so a rule tightened after the artifact was
- * written would never fire, and the boundary would read as held when nothing had tested it.
+ * Append `onImport`. In the fingerprint although a check-only hook cannot change a byte of output: a
+ * cache hit skips the build, and with it every check the build would have run — so a rule tightened
+ * after the artifact was written would never fire, and the boundary would read as held untested.
  *
  * Order is semantic here only in that it decides which rule reports first, so it is NOT sorted.
  */
-function appendForbid(s: string, v: ForbiddenImportChecker | undefined): string {
+function appendOnImport(s: string, v: PrecookedImportHook | undefined): string {
   return v === undefined ? s + "u" : s + "f" + v.toString();
 }
 
@@ -248,7 +248,7 @@ export async function computeBundleFingerprint(
   s += "\0";
   s = appendTransitive(s, transitivePackages);
   s += "\0";
-  s = appendForbid(s, config.forbid);
+  s = appendOnImport(s, config.onImport);
   s += "\0";
   s = appendExtra(s, extraFingerprint);
   s += "\0";

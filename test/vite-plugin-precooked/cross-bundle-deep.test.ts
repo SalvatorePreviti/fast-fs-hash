@@ -9,6 +9,7 @@ import { definePrecookedBundles } from "./_precooked.ts";
 const fixturesDir = path.resolve(import.meta.dirname, "fixtures/cross-bundle-deep");
 const libEntry = path.join(fixturesDir, "node_modules/deep-lib/index.mjs");
 const appEntry = path.join(fixturesDir, "app/entry.mjs");
+const midEntry = path.join(fixturesDir, "node_modules/mid-lib/index.mjs");
 
 /** Present in an artifact only if that bundle inlined the module instead of importing it. */
 const DEEP_SOURCE = "deep-lib-inlined-source";
@@ -90,5 +91,39 @@ describe("vite-plugin-precooked: deep imports of a sibling's package", () => {
 
     expect(readCode(await handle.resolve("app"))).toContain(DEEP_SOURCE);
     expect(warnings).toEqual([]);
+  });
+
+  /**
+   * Two hops at the ARTIFACT level: `mid-lib` names a module inside `deep-lib`, never the package, and
+   * the objects have to be identical once node has loaded both. The same chain through a real vitest
+   * runner — where the registry, not the artifact, is what can split — is in `integration.test.ts`.
+   */
+  test("a subpath of B that imports a subpath of A is one instance", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "lib", entries: { "deep-lib": libEntry }, subpaths: true, cache: false, watch: false },
+      { name: "mid", entries: { "mid-lib": midEntry }, subpaths: true, cache: false, watch: false },
+    ]);
+
+    const [libFile, midFile] = await Promise.all([
+      precookedNodeEntry(handle, "deep-lib"),
+      precookedNodeEntry(handle, "mid-lib"),
+    ]);
+    const [fromLib, fromMid] = await Promise.all([
+      import(pathToFileURL(libFile).href),
+      import(pathToFileURL(midFile).href),
+    ]);
+
+    expect(fromMid.midState).toBe(fromLib.state);
+  });
+
+  test("B holds no copy of the module it reached inside A", async () => {
+    await using handle = definePrecookedBundles([
+      { name: "lib", entries: { "deep-lib": libEntry }, subpaths: true, cache: false, watch: false },
+      { name: "mid", entries: { "mid-lib": midEntry }, subpaths: true, cache: false, watch: false },
+    ]);
+
+    const mid = readCode(await handle.resolve("mid"));
+    expect(mid).not.toContain(DEEP_SOURCE);
+    expect(mid).toMatch(/from"\.\.\/\.\.\/lib\/node\/entry\./);
   });
 });

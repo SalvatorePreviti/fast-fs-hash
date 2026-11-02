@@ -379,7 +379,7 @@ export interface VitePluginPrecooked {
   enforce?: "pre" | "post";
   /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
-    userConfig: { test?: { browser?: { enabled?: boolean } } },
+    userConfig: VitePluginPrecookedUserConfig,
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
   ) => Record<string, unknown>;
   /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
@@ -433,6 +433,29 @@ export interface PrecookedBundleConfig {
    * Subpath resolution. See {@link SubpathsOption}. Default `false`.
    */
   subpaths?: SubpathsOption;
+  /**
+   * See every import this bundle resolves and where it is going; throw to reject one, or return a
+   * {@link PrecookedImportOverride} to put it somewhere else. See {@link PrecookedImportHook}.
+   *
+   * The placement is the useful half. Whether a dependency is copied into this chunk or shared with
+   * the bundle that owns it is normally decided for you, correctly and silently — and silence is the
+   * problem when the answer changes. Split a bundle to keep something out of it and nothing warns when
+   * it creeps back, because importing it *works*: it just lands in the merged chunk, and a merged chunk
+   * evaluates whole, so every consumer starts paying for it again with only a timing number to show it.
+   *
+   * ```ts
+   * onImport({ specifier, importer, placement }) {
+   *   if (placement !== "sibling" && specifier === "ag-grid-enterprise") {
+   *     throw new Error(`${importer} pulls enterprise into the community chunk — every file that
+   *       imports the harness would then evaluate it. Import it from the test file instead.`);
+   *   }
+   * }
+   * ```
+   *
+   * Part of the fingerprint, so tightening the rule rebuilds rather than serving the artifact the old
+   * one allowed — a check that a cache hit skips is a check you cannot trust.
+   */
+  onImport?: PrecookedImportHook;
   /**
    * How `.css` imports inside the bundle are answered. Rolldown has no CSS pipeline, so by default
    * (`undefined`) one is a build error.
@@ -1008,6 +1031,68 @@ export type TransitivePackagesResolver = (
   id: string,
   importer: string | undefined
 ) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
+```
+
+```ts
+/**
+ * Which artifact will own an imported module at runtime — the one question this plugin answers about
+ * every bare specifier, and the reason two bundles can share a dependency instead of copying it.
+ *
+ * - `"entry"` — this bundle declares the specifier, so it is pinned to the declared file and inlined.
+ * - `"builtin"` — a `node:*` module; the runtime's own instance, never copied.
+ * - `"sibling"` — another bundle declares it (or the package it lives in). This bundle imports that
+ *   bundle's proxy, so the two share one instance. {@link PrecookedImport.owner} names it.
+ * - `"inline"` — nobody owns it, and `transitivePackages` said to copy it into this chunk.
+ * - `"external"` — nobody owns it, and it stays a runtime import of its own file on disk.
+ */
+export type PrecookedImportPlacement = "entry" | "builtin" | "sibling" | "inline" | "external";
+```
+
+```ts
+/** One import, and where the build decided to put it. */
+export interface PrecookedImport {
+  /**
+   * The specifier as WRITTEN — never an alias's rewrite of it, and never a resolved path. It is the
+   * only spelling a config author can predict, and the only one worth matching a rule against.
+   */
+  readonly specifier: string;
+  /** The file that wrote it; `undefined` for a bundle entry, which nothing imported. */
+  readonly importer: string | undefined;
+  /** The bundle being built — one callback can serve several. */
+  readonly bundle: string;
+  readonly placement: PrecookedImportPlacement;
+  /** The bundle that owns it. Only for `"sibling"`; `undefined` otherwise. */
+  readonly owner: string | undefined;
+}
+```
+
+```ts
+/**
+ * What {@link PrecookedImportHook} may return to move an import somewhere else.
+ *
+ * Only these two, because only these two are a *choice*. `"builtin"` and `"sibling"` are facts —
+ * nothing can make a package a node builtin, and ownership follows another bundle's `entries`, which
+ * is where it belongs. `"entry"` is this bundle's own declaration. Those three can still be overridden
+ * TO `"inline"` or `"external"`, which is how you opt one import out of a link you otherwise want.
+ */
+export type PrecookedImportOverride = "inline" | "external";
+```
+
+```ts
+/**
+ * Called once per bare specifier this bundle resolves, with the placement the build chose.
+ *
+ * Three things it can do, in the order you will reach for them:
+ * - **Throw** to reject the import. Your error is the one the build reports, so the message is yours
+ *   to write — precooked knows the specifier, you know why this bundle exists.
+ * - **Return** an override to place it somewhere else.
+ * - **Return `undefined`** — the answer stands. This is also what an observer that only logs returns.
+ *
+ * Sync: it sits on the resolve path of every module in the graph, and a boundary violation should fail
+ * before anything waits on it.
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: a check-only hook ends in `if (bad) throw`, which infers `void`; without it every one needs a `return undefined` that says nothing.
+export type PrecookedImportHook = (info: PrecookedImport) => PrecookedImportOverride | undefined | void;
 ```
 
 ```ts

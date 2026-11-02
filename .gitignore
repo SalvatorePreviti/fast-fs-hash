@@ -2,6 +2,8 @@ node_modules/
 # Checked in on purpose: these fixtures model a real nested node_modules layout,
 # and the tests that resolve through them fail on a fresh clone without it.
 !test/vite-plugin-precooked/fixtures/**/node_modules/
+# Vitest's cache, written into a fixture when a child vitest runs with it as root.
+test/vite-plugin-precooked/fixtures/**/node_modules/.vite/
 .DS_Store
 _tmp_*
 tmp

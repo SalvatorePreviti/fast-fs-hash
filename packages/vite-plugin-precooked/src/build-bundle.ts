@@ -224,7 +224,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       projectRoot: opts.projectRoot,
       siblingSpecifiers: opts.siblingSpecifiers,
       siblingEntry: opts.siblingEntry,
-      forbid: config.forbid,
+      onImport: config.onImport,
       siblingPackages: opts.siblingPackages,
       siblingModule: opts.siblingModule,
       onUndeclaredSubpath: opts.onUndeclaredSubpath,

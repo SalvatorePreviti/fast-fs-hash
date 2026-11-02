@@ -5,8 +5,9 @@ import { resolveConditionOverride } from "./conditions.ts";
 import type {
   CjsResolutionOption,
   CjsResolutionResolver,
-  ForbiddenImportChecker,
   PrecookedAlias,
+  PrecookedImportHook,
+  PrecookedImportPlacement,
   PrecookedTarget,
   ResolvedConditions,
   TransitivePackagesDecision,
@@ -338,8 +339,8 @@ export interface BuildExternalsPluginOptions {
    * anyone declaring it. Absent leaves those specifiers to the rules below.
    */
   siblingEntry?: ((specifier: string, owner: string) => Promise<string>) | undefined;
-  /** Rejects a specifier by throwing — see {@link PrecookedBundleConfig.forbid}. */
-  forbid?: ForbiddenImportChecker | undefined;
+  /** Sees each placement, and may reject or move it — see {@link PrecookedBundleConfig.onImport}. */
+  onImport?: PrecookedImportHook | undefined;
   /**
    * Package name -> the sibling owning it, for specifiers reaching INSIDE one. See
    * `siblingPackagesFor`.
@@ -388,6 +389,10 @@ export interface BuildExternalsPluginOptions {
  * 6. Handle-level `transitivePackages` callback (if function).
  * 7. Static fallback (per-bundle ?? handle-level ?? "external").
  *
+ * Every rule reports its answer to `onImport` before returning it, and takes that hook's override in
+ * place of its own — see {@link BuildExternalsPluginOptions.onImport}. It is last because it is the
+ * only rule that knows what the others decided; putting it first would make it guess.
+ *
  * `entries` — anyone's — outranks `transitivePackages`, which is why rule 3 sits above the callbacks:
  * a declared entry is not a transitive package, it is a stated override of what that specifier means.
  * A blanket `transitivePackages: "bundle"` is a policy for the packages nobody named, and letting it
@@ -397,7 +402,23 @@ export interface BuildExternalsPluginOptions {
 export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
   const { perBundle, handleLevel, externalIds, siblingSpecifiers, siblingEntry, aliases } = opts;
   const { outDir, projectRoot, siblingPackages, siblingModule, onUndeclaredSubpath } = opts;
-  const forbid = opts.forbid;
+  const onImport = opts.onImport;
+  /**
+   * Report a placement and return what the hook wants done with it, or `undefined` for "as decided".
+   *
+   * `undefined` when there is no hook, so the whole mechanism costs one null check per resolve: this
+   * sits on the resolve path of every module in the graph, and the info object exists only if someone
+   * is going to read it.
+   */
+  const report =
+    onImport === undefined
+      ? undefined
+      : (
+          placement: PrecookedImportPlacement,
+          specifier: string,
+          importer: string | undefined,
+          owner: string | undefined
+        ) => onImport({ specifier, importer, bundle: opts.name, placement, owner }) ?? undefined;
   /** Deep imports already answered for, so one specifier costs one resolve and warns at most once. */
   const deepSiblings = siblingPackages === undefined ? undefined : new Map<string, Promise<string | undefined>>();
   /** One place for both cross-bundle rules, so the relative-id reasoning cannot drift between them. */
@@ -527,6 +548,27 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     target === source ? null : ((await ctx.resolve(target, importer, { skipSelf: true }))?.id ?? target);
 
   /**
+   * Report a placement one of the ownership rules already settled, and return the hook's replacement
+   * for it — or `undefined` to let that rule's own answer stand, which is the answer with no hook.
+   */
+  const hooked = (
+    ctx: ResolveIdCtx,
+    placement: PrecookedImportPlacement,
+    source: string,
+    importer: string | undefined,
+    kind: ImportKind | undefined,
+    owner: string | undefined
+  ): Promise<{ id: string; external: true } | string | null> | undefined => {
+    const override = report?.(placement, source, importer, owner);
+    if (override === undefined) {
+      return undefined;
+    }
+    return override === "external"
+      ? externalTarget(ctx, source, importer, kind)
+      : bundleTarget(ctx, source, source, importer);
+  };
+
+  /**
    * Inline `target`, or leave it a runtime import of it. `target` is the aliased path when an alias
    * matched and the original bare specifier otherwise, so the two share one decision.
    */
@@ -537,18 +579,23 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     importer: string | undefined,
     kind: ImportKind | undefined
   ): Promise<{ id: string; external: true } | string | null> => {
+    let external = staticIsExternal;
     // `callbacks` is hoisted and usually empty — the loop over a fresh `[cb1, cb2]` allocated an
     // array on every resolve of every module in the graph, to iterate two `undefined`s.
     for (let i = 0; i < callbacks.length; ++i) {
       const decision = await (callbacks[i] as TransitivePackagesResolver)(source, importer);
-      if (decision === "external") {
-        return externalTarget(ctx, target, importer, kind);
-      }
-      if (decision === "bundle") {
-        return bundleTarget(ctx, target, source, importer);
+      if (decision === "external" || decision === "bundle") {
+        external = decision === "external";
+        break;
       }
     }
-    return staticIsExternal ? externalTarget(ctx, target, importer, kind) : bundleTarget(ctx, target, source, importer);
+    if (report !== undefined) {
+      const override = report(external ? "external" : "inline", source, importer, undefined);
+      if (override !== undefined) {
+        external = override === "external";
+      }
+    }
+    return external ? externalTarget(ctx, target, importer, kind) : bundleTarget(ctx, target, source, importer);
   };
 
   return {
@@ -559,11 +606,6 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
       filter: { id: { exclude: /^[./\0]/ } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         const kind = extra?.kind;
-        // Ahead of the alias rule and every ownership rule below: whether this specifier is allowed
-        // here at all is not a resolution question, and answering it after an alias rewrote the
-        // specifier would test something the author never wrote. Its error propagates untouched —
-        // nothing here wraps or reformats what a consumer chose to say.
-        forbid?.(source, importer);
         // Ahead of every ownership rule below, because an alias says this specifier is not that package
         // any more — the same precedence vite's alias plugin has. Handled here rather than there because
         // rewriting a bare id to a path would hide it from this plugin's rust filter, and an aliased
@@ -576,22 +618,33 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         if (entry !== undefined) {
           // Unless the entry IS the importer: a wrapper entry re-exporting the package it declares
           // (the only way to give a CJS-only package named ESM exports) would otherwise import itself.
-          return entry === importer ? null : entry;
+          if (entry === importer) {
+            return null;
+          }
+          return hooked(this, "entry", source, importer, kind, undefined) ?? entry;
         }
         if (isBuiltinFor(source)) {
+          const moved = hooked(this, "builtin", source, importer, kind, undefined);
+          if (moved !== undefined) {
+            return moved;
+          }
           externalIds?.add(source);
           return { id: source, external: true };
         }
         const owner = siblingSpecifiers?.get(source);
         if (owner !== undefined && siblingEntry) {
-          return crossBundleExternal(await siblingEntry(source, owner));
+          return (
+            hooked(this, "sibling", source, importer, kind, owner) ??
+            crossBundleExternal(await siblingEntry(source, owner))
+          );
         }
         // Only a specifier with a subpath can be reaching inside someone else's package; the bare
         // name is rule 3's, and it already answered.
         if (deepSiblings !== undefined && source.indexOf("/", 1) !== -1) {
           const deep = await deepSibling(this, source, importer, kind);
           if (deep !== undefined) {
-            return crossBundleExternal(deep);
+            const deepOwner = siblingPackages?.get(packageNameOf(source))?.owner;
+            return hooked(this, "sibling", source, importer, kind, deepOwner) ?? crossBundleExternal(deep);
           }
         }
         return decide(this, source, source, importer, kind);

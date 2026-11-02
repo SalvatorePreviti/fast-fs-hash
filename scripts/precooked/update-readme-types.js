@@ -60,6 +60,10 @@ const EMIT_ORDER = [
   "TransitivePackagesOption",
   "TransitivePackagesDecision",
   "TransitivePackagesResolver",
+  "PrecookedImportPlacement",
+  "PrecookedImport",
+  "PrecookedImportOverride",
+  "PrecookedImportHook",
   "ExtraFingerprint",
   "RolldownConfigure",
   // Callbacks + context.
