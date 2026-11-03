@@ -6,7 +6,6 @@
 #include "CacheWriter.h"
 #include "CacheWriteNew.h"
 #include "CacheWaitUnlocked.h"
-#include "../napi-helpers.h"
 
 namespace fast_fs_hash {
 

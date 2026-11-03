@@ -20,11 +20,18 @@
 
 #ifdef __APPLE__
 
-#  include <CoreServices/CoreServices.h>
+#  include <CoreServices/CoreServices.h>  // IWYU pragma: keep (the framework umbrella)
+#  include <dirent.h>
 #  include <dispatch/dispatch.h>
+#  include <fcntl.h>
+#  include <signal.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
 
 #  include <algorithm>
-#  include <climits>
+#  include <atomic>
+#  include <cerrno>
+#  include <climits>  // IWYU pragma: keep (PATH_MAX)
 #  include <cstdlib>
 #  include <cstring>
 #  include <string>
@@ -41,6 +48,9 @@ namespace fast_fs_hash {
 
     ~FSEventsBackend() override {
       this->teardownStream_();
+      if (!this->cookieDir_.empty()) {
+        fsevents_remove_dir_(this->cookieDir_);
+      }
       if (this->queue_) {
         dispatch_release(this->queue_);
         this->queue_ = nullptr;
@@ -48,13 +58,43 @@ namespace fast_fs_hash {
     }
 
     bool start() override {
+      this->makeCookieDir_();
+      this->refreshTargets_();
+      this->baselineKnown_();
       this->buildStream_();
       return true;
     }
 
+    /** The new stream starts after the baseline; what changed before it, unread by the
+     *  old stream, comes from the diff; an outstanding barrier re-issues its cookie. */
     void onTargetsChanged() override {
       this->teardownStream_();
+      WatchBaseline old = this->takeBaseline();
+      this->refreshTargets_();
+      this->baselineKnown_();
+      std::vector<RawEvent> out;
+      this->diffKept_(old, out);
+      if (!out.empty()) {
+        this->w_->pushEventsFromBackendThread(std::move(out));  // before the new stream's events
+      }
       this->buildStream_();
+      if (const uint64_t seq = this->w_->barrierOutstanding()) {
+        this->requestBarrier(seq);
+      }
+    }
+
+    /** Run on the stream's queue: the callback reads `known_` and the members. */
+    void onMembersChanged() override { dispatch_sync_f(this->queue_, this, &members_changed_cb_); }
+
+    /** A cookie file in the directory only this stream watches: one stream's events
+     *  arrive in order, so its event follows every change made before it. A root on
+     *  another volume has no proven order against it: a rescan answers instead. */
+    void requestBarrier(uint64_t seq) override {
+      if (!this->stream_) {
+        this->w_->barrierMet(seq);  // nothing is watched
+      } else if (this->crossVolume_ || !this->writeCookie_(seq)) {
+        dispatch_async_f(this->queue_, this, &rescan_and_meet_cb_);
+      }
     }
 
     bool beginStop() override {
@@ -82,22 +122,35 @@ namespace fast_fs_hash {
     ) {
       auto * self = static_cast<FSEventsBackend *>(info);
       auto ** paths = static_cast<char **>(eventPaths);
-      std::vector<RawEvent> out;
-      for (size_t i = 0; i < numEvents; ++i) {
-        if (flags[i] & DROP_FLAGS) {
-          // The kernel/user buffer dropped events: full rescan + diff, flagged overflow.
-          self->rescanAllAndDiff_(out);
-          self->w_->pushEventsFromBackendThread(std::move(out), /*overflow*/ true);
-          return;
-        }
+      bool dropped = false;
+      for (size_t i = 0; i < numEvents && !dropped; ++i) {
+        dropped = (flags[i] & DROP_FLAGS) != 0;
       }
-      out.reserve(numEvents);
+      std::vector<RawEvent> out;
+      out.reserve(dropped ? 0 : numEvents);
       std::vector<std::string> reconcileDirs;
       std::string scratch;  // one warm path buffer for the whole batch
+      const std::string & cookieDir = self->cookieDir_;
+      const size_t cookieLen = cookieDir.size();
+      uint64_t met = 0;
       for (size_t i = 0; i < numEvents; ++i) {
-        self->handleOne_(paths[i], flags[i], out, reconcileDirs, scratch);
+        const char * p = paths[i];
+        if (
+          cookieLen != 0 && ::strncmp(p, cookieDir.c_str(), cookieLen) == 0 && (p[cookieLen] == '/' || p[cookieLen] == '\0')
+        ) {
+          if (p[cookieLen] == '/' && p[cookieLen + 1] != '\0') {
+            const uint64_t seq = std::strtoull(p + cookieLen + 1, nullptr, 10);
+            met = seq > met ? seq : met;
+            ::unlink(p);
+          }
+        } else if (!dropped) {
+          self->handleOne_(p, flags[i], out, reconcileDirs, scratch);
+        }
       }
-      if (!reconcileDirs.empty()) {
+      if (dropped) {
+        // The OS lost events, and a drop names every path of the stream: rescan them all.
+        self->rescanAndMeet_();
+      } else if (!reconcileDirs.empty()) {
         // A structural dir change (create/remove/rename) can move a subtree with no
         // per-descendant file events. Rescan+diff just the changed directories to
         // recover the nested create/delete (and any directories: true dir events)
@@ -113,6 +166,158 @@ namespace fast_fs_hash {
       }
       if (!out.empty()) {
         self->w_->pushEventsFromBackendThread(std::move(out));
+      }
+      if (met != 0) {
+        self->w_->barrierMet(met);
+      }
+    }
+
+    /** Rescan every root on the stream's queue (serialised with the callback) and meet
+     *  every barrier asked before it started: their changes are on disk by then. */
+    void rescanAndMeet_() {
+      const uint64_t asked = this->w_->barrierAsked();
+      std::vector<RawEvent> out;
+      this->rescanAllAndDiff_(out);
+      if (!out.empty()) {
+        this->w_->pushEventsFromBackendThread(std::move(out));
+      }
+      if (asked != 0) {
+        this->w_->barrierMet(asked);
+      }
+    }
+
+    static void rescan_and_meet_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->rescanAndMeet_(); }
+
+    static void members_changed_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      WatchBaseline old = self->takeBaseline();
+      self->refreshConfig_();
+      self->excludeCookieBase_();
+      self->baselineKnown_();
+      std::vector<RawEvent> out;
+      self->diffKept_(old, out);
+      if (!out.empty()) {
+        self->w_->pushEventsFromBackendThread(std::move(out));
+      }
+    }
+
+    /** Create cookie `<seq>-<n>` (a fresh name: an existing file raises no event),
+     *  recreating the directory once if it is gone. */
+    bool writeCookie_(uint64_t seq) {
+      if (this->cookieDir_.empty()) {
+        return false;
+      }
+      const std::string cookie = this->cookieDir_ + "/" + std::to_string(seq) + "-" + std::to_string(this->cookieNames_++);
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        const int fd = ::open(cookie.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+          ::close(fd);
+          return true;
+        }
+        if (errno != ENOENT || ::mkdir(this->cookieDir_.c_str(), 0700) != 0) {
+          return false;
+        }
+      }
+      return false;
+    }
+
+    /** `$TMPDIR/fast-fs-hash-barrier/<pid>-XXXXXX`, physical (as FSEvents reports it).
+     *  The first per process removes the directories of processes no longer alive. */
+    void makeCookieDir_() {
+      const char * t = ::getenv("TMPDIR");
+      std::string base = (t && *t) ? t : "/tmp";
+      while (base.size() > 1 && base.back() == '/') {
+        base.pop_back();
+      }
+      base += "/fast-fs-hash-barrier";
+      ::mkdir(base.c_str(), 0700);
+      struct stat st;
+      char resolved[PATH_MAX];
+      if (
+        ::lstat(base.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() ||
+        ::realpath(base.c_str(), resolved) == nullptr
+      ) {
+        return;  // not ours: barriers fall back to a rescan
+      }
+      this->cookieBase_ = base;
+      this->cookieBasePhys_ = resolved;
+      static std::atomic<bool> swept{false};
+      if (!swept.exchange(true, std::memory_order_relaxed)) {
+        fsevents_sweep_dead_(this->cookieBasePhys_);
+      }
+      std::string dir = this->cookieBasePhys_ + "/" + std::to_string(::getpid()) + "-XXXXXX";
+      if (::mkdtemp(dir.data()) != nullptr) {
+        this->cookieDir_ = std::move(dir);
+        struct stat cst;
+        this->cookieDev_ = ::stat(this->cookieDir_.c_str(), &cst) == 0 ? cst.st_dev : 0;
+      }
+    }
+
+    static void fsevents_remove_dir_(const std::string & dir) {
+      if (DIR * d = ::opendir(dir.c_str())) {
+        while (const struct dirent * e = ::readdir(d)) {
+          if (e->d_name[0] != '.') {
+            ::unlink((dir + "/" + e->d_name).c_str());
+          }
+        }
+        ::closedir(d);
+      }
+      ::rmdir(dir.c_str());
+    }
+
+    static void fsevents_sweep_dead_(const std::string & base) {
+      DIR * d = ::opendir(base.c_str());
+      if (!d) {
+        return;
+      }
+      std::vector<std::string> dead;
+      while (const struct dirent * e = ::readdir(d)) {
+        const long pid = std::strtol(e->d_name, nullptr, 10);
+        if (pid > 0 && pid != ::getpid() && ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH) {
+          dead.push_back(base + "/" + e->d_name);
+        }
+      }
+      ::closedir(d);
+      for (const auto & dir : dead) {
+        fsevents_remove_dir_(dir);
+      }
+    }
+
+    /** Roots containing `$TMPDIR` must not report any watcher's cookies: the cookie
+     *  base joins the ignore prefixes, in both spellings, only then. */
+    void excludeCookieBase_() {
+      if (this->cookieBase_.empty() || !this->roots_) {
+        return;
+      }
+      if (
+        !watch_targets_cover(this->roots_, nullptr, this->cookieBase_) &&
+        !watch_targets_cover(this->roots_, nullptr, this->cookieBasePhys_)
+      ) {
+        return;
+      }
+      auto ign = std::make_shared<IgnoreSet>();
+      if (this->ignore_) {
+        ign->prefixes = this->ignore_->prefixes;
+        ign->globs = this->ignore_->globs;
+      }
+      ign->prefixes.push_back(this->cookieBase_);
+      ign->prefixes.push_back(this->cookieBasePhys_);
+      this->ignore_ = std::move(ign);
+    }
+
+    void refreshTargets_() {
+      this->refreshConfig_();
+      this->buildRemap_();
+      this->excludeCookieBase_();
+      this->crossVolume_ = false;
+      if (this->roots_) {
+        struct stat rst;
+        for (const auto & root : *this->roots_) {
+          if (::stat(root.c_str(), &rst) == 0 && rst.st_dev != this->cookieDev_) {
+            this->crossVolume_ = true;
+            break;
+          }
+        }
       }
     }
 
@@ -226,16 +431,20 @@ namespace fast_fs_hash {
       this->pathRemap_.erase(std::unique(this->pathRemap_.begin(), this->pathRemap_.end()), this->pathRemap_.end());
     }
 
+    /** Stream the roots and the cookie directory; `known_` is the baseline already. */
     void buildStream_() {
-      this->refreshConfig_();
-      this->buildRemap_();
-      // Baseline existence set so create/update are classified accurately.
-      this->baselineKnown_();
       if (!this->roots_ || this->roots_->empty()) {
         return;  // nothing to stream
       }
 
       CFMutableArrayRef cfPaths = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
+      if (!this->cookieDir_.empty()) {
+        CFStringRef s = CFStringCreateWithCString(nullptr, this->cookieDir_.c_str(), kCFStringEncodingUTF8);
+        if (s) {
+          CFArrayAppendValue(cfPaths, s);
+          CFRelease(s);
+        }
+      }
       for (const auto & root : *this->roots_) {
         CFStringRef s = CFStringCreateWithCString(nullptr, root.c_str(), kCFStringEncodingUTF8);
         if (s) {
@@ -259,11 +468,16 @@ namespace fast_fs_hash {
 
       if (!this->stream_) {
         this->w_->reportError("fast-fs-hash: FSEventStreamCreate failed");
+        this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
         return;
       }
       FSEventStreamSetDispatchQueue(this->stream_, this->queue_);
       if (!FSEventStreamStart(this->stream_)) {
         this->w_->reportError("fast-fs-hash: FSEventStreamStart failed");
+        this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
+        FSEventStreamInvalidate(this->stream_);
+        FSEventStreamRelease(this->stream_);
+        this->stream_ = nullptr;  // a barrier then meets at once: nothing is watched
       }
     }
 
@@ -283,9 +497,14 @@ namespace fast_fs_hash {
     dispatch_queue_t queue_ = nullptr;
     FSEventStreamRef stream_ = nullptr;
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
-    // `known_` (from SnapshotBackendBase) is set on the loop thread while the stream
-    // is stopped and read on the GCD thread while running; the stop→barrier discipline
-    // makes that safe without a lock (as does the base config trio, refreshed only while stopped).
+    std::string cookieDir_;  // this backend's barrier directory, physical; empty when none
+    std::string cookieBase_;  // its parent as $TMPDIR spells it, and physical
+    std::string cookieBasePhys_;
+    dev_t cookieDev_ = 0;  // the cookie directory's volume
+    bool crossVolume_ = false;  // a root lies on another volume than the cookie directory
+    uint64_t cookieNames_ = 0;  // the `-<n>` suffix of a cookie name (loop thread)
+    // `known_` (from SnapshotBackendBase) is written on the stream's queue, or on the loop
+    // thread while the stream is stopped: never beside a running callback, so no lock.
   };
 
 }  // namespace fast_fs_hash

@@ -18,9 +18,9 @@
  * be delivered after stop.
  */
 
-#include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_scan_roots via PollBackend
-
 #ifdef _WIN32
+
+#  include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_scan_roots via PollBackend
 
 #  include <process.h>
 
@@ -37,11 +37,28 @@ namespace fast_fs_hash {
 
     ~Win32Backend() override { this->stopInternal_(); }
 
-    bool start() override { return this->launch_(); }
+    bool start() override {
+      this->refreshConfig_();
+      this->baselineKnown_();
+      return this->launch_();
+    }
 
+    /** The new handles open after the baseline; what changed before it, unread by the
+     *  old handles, comes from the diff over the paths both sets watch. */
     void onTargetsChanged() override {
       this->stopInternal_();
-      this->launch_();  // rebuild handles + baseline from the new config
+      WatchBaseline old = this->takeBaseline();
+      this->refreshConfig_();
+      this->baselineKnown_();
+      std::vector<RawEvent> out;
+      this->diffKept_(old, out);
+      if (!out.empty()) {
+        this->w_->pushEventsFromBackendThread(std::move(out));  // before the new handles' events
+      }
+      this->launch_();
+      if (const uint64_t seq = this->w_->barrierOutstanding()) {
+        this->requestBarrier(seq);  // its packet went with the old port
+      }
     }
 
     bool beginStop() override {
@@ -52,6 +69,45 @@ namespace fast_fs_hash {
     int handleCount() const override { return 0; }  // delivery uses the core's uv_async
     void closeHandles() override {}
 
+    /** Run on the watcher thread, which reads `known_` and the members; the loop waits. */
+    void onMembersChanged() override {
+      if (this->thread_ == 0) {
+        SnapshotBackendBase::onMembersChanged();  // no watcher thread to race
+        return;
+      }
+      HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+      if (done && PostQueuedCompletionStatus(this->iocp_, 0, MEMBERS_KEY, reinterpret_cast<LPOVERLAPPED>(done))) {
+        WaitForSingleObject(done, INFINITE);
+      } else {
+        this->stopInternal_();
+        SnapshotBackendBase::onMembersChanged();
+        this->launch_();
+        if (const uint64_t seq = this->w_->barrierOutstanding()) {
+          this->requestBarrier(seq);  // its packet went with the old port
+        }
+      }
+      if (done) {
+        CloseHandle(done);
+      }
+    }
+
+    /** A packet on the completion port, answered on the watcher thread by a rescan
+     *  of the roots: exact, as no ordering of completions against it is proven. */
+    void requestBarrier(uint64_t seq) override {
+      if (this->thread_ == 0) {
+        this->w_->barrierMet(seq);  // no watcher thread: nothing is watched
+      } else if (!PostQueuedCompletionStatus(this->iocp_, 0, BARRIER_KEY, nullptr)) {
+        this->stopInternal_();
+        std::vector<RawEvent> out;
+        this->rescanAllAndDiff_(out);
+        if (!out.empty()) {
+          this->w_->pushEventsFromBackendThread(std::move(out));
+        }
+        this->launch_();
+        this->w_->barrierMet(seq);
+      }
+    }
+
    private:
     struct WatchDir {
       HANDLE dir = INVALID_HANDLE_VALUE;
@@ -61,18 +117,20 @@ namespace fast_fs_hash {
       alignas(DWORD) char buf[64 * 1024];
     };
 
+    static constexpr ULONG_PTR BARRIER_KEY = 1;  // never a WatchDir address
+    static constexpr ULONG_PTR MEMBERS_KEY = 2;
+
     static constexpr DWORD NOTIFY_FILTER = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
       FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_ATTRIBUTES;
 
+    /** Open the handles and the watcher thread for the targets and baseline in place. */
     bool launch_() {
-      this->refreshConfig_();
       this->stop_.store(false, std::memory_order_relaxed);
-
-      this->baselineKnown_();
 
       this->iocp_ = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0);
       if (!this->iocp_) {
         this->w_->reportError("fast-fs-hash: CreateIoCompletionPort failed");
+        this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
         return false;
       }
 
@@ -130,6 +188,7 @@ namespace fast_fs_hash {
         // No servicing thread → armed reads would never drain. Surface it instead
         // of silently delivering nothing; stopInternal_ cleans up the handles.
         this->w_->reportError("fast-fs-hash: failed to start the Win32 watcher thread");
+        this->w_->requestFallback();
         return false;
       }
       return true;
@@ -192,20 +251,35 @@ namespace fast_fs_hash {
         if (key == 0) {
           continue;  // stop wake packet → re-evaluate the loop condition
         }
+        if (key == BARRIER_KEY) {
+          // Meets every barrier asked before the rescan started: their changes are on disk by then.
+          const uint64_t asked = this->w_->barrierAsked();
+          std::vector<RawEvent> out;
+          this->rescanAllAndDiff_(out);
+          if (!out.empty()) {
+            this->w_->pushEventsFromBackendThread(std::move(out));
+          }
+          this->w_->barrierMet(asked);
+          continue;
+        }
+        if (key == MEMBERS_KEY) {
+          SnapshotBackendBase::onMembersChanged();
+          SetEvent(reinterpret_cast<HANDLE>(ov));
+          continue;
+        }
         auto * wd = reinterpret_cast<WatchDir *>(key);
         if (!ok) {
           --this->outstanding_;  // read cancelled/failed → this posted read is done
           continue;
         }
         std::vector<RawEvent> out;
-        const bool overflow = (bytes == 0);  // zero-byte completion = kernel dropped notifications
-        if (overflow) {
-          this->rescanRoot_(wd, out);  // notification overflow → rescan
+        if (bytes == 0) {
+          this->rescanRoot_(wd, out);  // a zero-byte completion: the kernel dropped notifications
         } else {
           this->parseNotifications_(wd, out);
         }
-        if (!out.empty() || overflow) {
-          this->w_->pushEventsFromBackendThread(std::move(out), overflow);  // signal drops too
+        if (!out.empty()) {
+          this->w_->pushEventsFromBackendThread(std::move(out));
         }
         // Re-arm under the lock so a concurrent stopInternal_ either cancels the
         // read we post here, or forbids it outright (stop_ already set).
@@ -275,8 +349,11 @@ namespace fast_fs_hash {
      *  delete; gone → use the known_ record's type for the correct isDir on delete. */
     void classify_(const std::string & path, std::vector<RawEvent> & out) {
       if (!this->directories_) {
-        watch_classify(this->known_, path, this->follow_, out);  // files only (default)
+        this->classifyFile_(path, out);  // files only (default)
         return;
+      }
+      if (this->members_ && !this->members_->count(path)) {
+        return;  // as classifyFile_: only members in files mode
       }
       FileMeta fm;
       if (poll_stat_dir(path.c_str(), fm, this->follow_)) {

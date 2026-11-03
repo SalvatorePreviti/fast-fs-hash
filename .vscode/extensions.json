@@ -1,7 +1,7 @@
 {
   "recommendations": [
     "biomejs.biome",
-    "xaver.clang-format",
+    "llvm-vs-code-extensions.vscode-clangd",
     "pflannery.vscode-versionlens",
     "donjayamanne.githistory",
     "eamodio.gitlens"

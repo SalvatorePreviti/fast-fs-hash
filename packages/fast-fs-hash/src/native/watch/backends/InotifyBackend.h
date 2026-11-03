@@ -19,9 +19,9 @@
  * (the fd stays valid until then), so no callback can run after stop.
  */
 
-#include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_classify / watch_diff via PollBackend
-
 #ifdef __linux__
+
+#  include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_classify / watch_diff via PollBackend
 
 #  include <sys/inotify.h>
 #  include <unistd.h>
@@ -29,6 +29,7 @@
 #  include <dirent.h>
 #  include <sys/stat.h>
 
+#  include <set>
 #  include <unordered_map>
 
 namespace fast_fs_hash {
@@ -47,8 +48,13 @@ namespace fast_fs_hash {
     bool start() override {
       this->fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
       if (this->fd_ < 0) {
-        this->w_->reportError("fast-fs-hash: inotify_init1 failed");
-        return false;
+        if (!this->reportWatchFailure_(errno, "inotify_init1", {})) {  // EMFILE: fs.inotify.max_user_instances
+          return false;
+        }
+        this->refreshConfig_();
+        this->baselineKnown_();  // the poll taking over starts from it
+        this->w_->requestFallback();
+        return true;
       }
       this->reArm_(nullptr);  // silent baseline
       uv_poll_init(this->w_->loop(), &this->poll_, this->fd_);
@@ -59,10 +65,36 @@ namespace fast_fs_hash {
       return true;
     }
 
-    void onTargetsChanged() override {
-      if (this->fd_ >= 0) {
-        this->reArm_(nullptr);  // silently re-baseline to the new set (no spurious events)
+    /** Events queued for the old watches, read while the old targets still judge them (an
+     *  overflow among them re-arms against those). */
+    void drainForTargetChange() override {
+      if (this->polling_) {
+        std::vector<RawEvent> out;
+        this->drain_(out);
+        this->w_->ingestSoon(out);
       }
+    }
+
+    /** What changed after the drain, under paths both sets watch, comes from the diff; the rest is silent. */
+    void onTargetsChanged() override {
+      if (this->fd_ < 0) {
+        return;
+      }
+      std::vector<RawEvent> out;
+      WatchBaseline old = this->takeBaseline();
+      this->reArm_(nullptr);
+      this->diffKept_(old, out);
+      this->w_->ingestSoon(out);
+    }
+
+    /** As onTargetsChanged: the diff after the drain, merged in that order. */
+    void onMembersChanged() override {
+      if (this->fd_ < 0) {
+        return;
+      }
+      std::vector<RawEvent> out;
+      this->rebaselineMembers_(out);
+      this->w_->ingestSoon(out);
     }
 
     bool beginStop() override {
@@ -82,7 +114,21 @@ namespace fast_fs_hash {
     }
 
     /** Close cb for `poll_` (`.data` == this backend); recovers the Watcher. */
-    static void handle_closed_(uv_handle_t * h) { static_cast<InotifyBackend *>(h->data)->w_->onHandleClosed(); }
+    static void handle_closed_(uv_handle_t * h) {
+      auto * b = static_cast<InotifyBackend *>(h->data);
+      b->w_->onHandleClosed(b);
+    }
+
+    /** The kernel queues an event before the syscall that caused it returns: reading
+     *  the fd to EAGAIN now takes every change made before the call. */
+    void requestBarrier(uint64_t seq) override {
+      if (this->polling_) {
+        std::vector<RawEvent> out;
+        this->drain_(out);
+        this->w_->ingestSoon(out);
+      }
+      this->w_->barrierMet(seq);
+    }
 
    private:
     static constexpr uint32_t WATCH_MASK = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO |
@@ -91,13 +137,14 @@ namespace fast_fs_hash {
     static void poll_cb_(uv_poll_t * h, int status, int) {
       auto * self = static_cast<InotifyBackend *>(h->data);
       if (status < 0) {
+        self->reportWatchFailure_(-status, "uv_poll", {});  // the fd can no longer be read: polling takes over
+        self->w_->requestFallback();
         return;
       }
-      self->overflow_ = false;
       std::vector<RawEvent> out;
       self->drain_(out);
-      if (!out.empty() || self->overflow_) {
-        self->w_->ingest(out, self->overflow_);  // still signal a drop that netted no diff
+      if (!out.empty()) {
+        self->w_->ingest(out);
       }
     }
 
@@ -119,8 +166,7 @@ namespace fast_fs_hash {
 
     void handleEvent_(const struct inotify_event * e, std::vector<RawEvent> & out) {
       if (e->mask & IN_Q_OVERFLOW) {
-        this->overflow_ = true;
-        this->reArm_(&out);  // dropped events → re-baseline + diff
+        this->reArm_(&out);  // dropped events: the re-baseline's diff recovers them
         return;
       }
       auto it = this->wdToDir_.find(e->wd);
@@ -138,7 +184,11 @@ namespace fast_fs_hash {
       // The watched node itself vanished (e.g. the root was deleted/renamed):
       // emit deletes for everything under it and drop its watches.
       if (e->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
-        this->removeSubtree_(base, out);
+        const std::string gone = base;  // removeSubtree_ erases the map entry `base` refers to
+        this->removeSubtree_(gone, out);
+        if (this->w_->rootLost(gone)) {
+          out.push_back(RawEvent{gone, WatchEventType::Delete, true});
+        }
         return;
       }
 
@@ -161,14 +211,14 @@ namespace fast_fs_hash {
 
     /** inotify_add_watch on `path`; record the wd↔path mapping. */
     void watchPath_(const std::string & path) {
-      if (this->dirToWd_.count(path)) {
-        return;
+      if (this->atLimit_ || this->dirToWd_.count(path)) {
+        return;  // past the limit the walk goes on unwatched: the poll taking over starts from its baseline
       }
       const int wd = ::inotify_add_watch(this->fd_, path.c_str(), WATCH_MASK);
       if (wd < 0) {
-        if (!this->limitReported_) {
-          this->limitReported_ = true;  // report once; a large tree can hit many failures
-          this->w_->reportError("fast-fs-hash: inotify_add_watch failed (watch limit reached?)", "ELIMIT");
+        if (this->reportWatchFailure_(errno, "inotify_add_watch", path)) {  // ENOSPC: fs.inotify.max_user_watches
+          this->atLimit_ = true;
+          this->w_->requestFallback();
         }
         return;
       }
@@ -196,6 +246,13 @@ namespace fast_fs_hash {
       }
       std::vector<std::string> stack;
       stack.push_back(path);
+      std::set<std::pair<uint64_t, uint64_t>> visitedDirs;  // followSymlinks: (dev, ino) entered, as poll_scan_tree
+      if (this->follow_) {
+        struct stat rst;
+        if (::stat(path.c_str(), &rst) == 0) {
+          visitedDirs.insert({static_cast<uint64_t>(rst.st_dev), static_cast<uint64_t>(rst.st_ino)});
+        }
+      }
       while (!stack.empty()) {
         const std::string dir = std::move(stack.back());
         stack.pop_back();
@@ -221,6 +278,12 @@ namespace fast_fs_hash {
             continue;
           }
           if (S_ISDIR(st.st_mode)) {
+            if (
+              this->follow_ &&
+              !visitedDirs.insert({static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)}).second
+            ) {
+              continue;  // a symlink back to a folder this walk entered: a cycle
+            }
             if (!this->shallow_) {
               stack.push_back(child);
             }
@@ -237,7 +300,7 @@ namespace fast_fs_hash {
       this->walkSubtree_(
         path,
         [&](const std::string & dir) {
-          if (this->directories_) {
+          if (this->directories_ && this->isMember_(dir)) {
             watch_classify_dir(this->known_, dir, this->follow_, out);  // emit create for the new dir
           }
         },
@@ -281,7 +344,14 @@ namespace fast_fs_hash {
       this->dirToWd_.clear();
 
       std::unordered_map<std::string, FileMeta> fresh;
-      if (this->roots_) {
+      if (this->members_) {
+        if (this->roots_) {
+          for (const auto & root : *this->roots_) {
+            this->watchPath_(root);  // files mode: the derived roots' own watch reports their members
+          }
+        }
+        this->scanMembers_(fresh);  // the baseline every backend keeps in files mode
+      } else if (this->roots_) {
         for (const auto & root : *this->roots_) {
           this->silentWalk_(root, fresh);
         }
@@ -314,8 +384,7 @@ namespace fast_fs_hash {
     int fd_ = -1;
     uv_poll_t poll_;
     bool polling_ = false;
-    bool overflow_ = false;  // set when the current drain hit IN_Q_OVERFLOW
-    bool limitReported_ = false;  // reported the watch-limit error once
+    bool atLimit_ = false;  // a limit was hit: no more watch calls, the core swaps to polling
 
     std::unordered_map<int, std::string> wdToDir_;  // watch descriptor → dir/file path
     std::unordered_map<std::string, int> dirToWd_;  // reverse, for dedup/removal

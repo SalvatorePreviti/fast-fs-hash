@@ -59,5 +59,29 @@ if (!isMainThread && parentPort && workerData) {
     const files = Array.from({ length: workerData.fileCount }, () => filePath);
     const aggregate = await digestFilesParallel(files);
     parentPort.postMessage({ hex: aggregate.toString("hex") });
+  } else if (workerData.mode === "watch-teardown") {
+    // A flush() still pending when the parent terminates us: the env tears down with the barrier open.
+    // The first listener call never settles, and the flush asked after it waits on it, whatever the backend's speed.
+    const { Watcher } = await import("fast-fs-hash");
+    const { writeFileSync } = await import("node:fs");
+    let called;
+    const busy = new Promise((r) => (called = r));
+    const w = new Watcher({
+      paths: workerData.dir,
+      backend: workerData.backend,
+      debounceMs: 1,
+      maxDebounceMs: 1,
+      ref: true, // alive until terminated, whether or not the barrier is still open
+      onChange: () => {
+        called();
+        return new Promise(() => {});
+      },
+    });
+    await w.start();
+    writeFileSync(path.join(workerData.dir, "a.txt"), "1");
+    await busy;
+    writeFileSync(path.join(workerData.dir, "b.txt"), "1");
+    void w.flush();
+    parentPort.postMessage({ asked: true });
   }
 }

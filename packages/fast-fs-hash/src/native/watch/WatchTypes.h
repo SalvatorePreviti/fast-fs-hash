@@ -2,8 +2,10 @@
 #define _FAST_FS_HASH_WATCH_TYPES_H
 
 #include "../includes.h"
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fast_fs_hash {
@@ -61,15 +63,18 @@ namespace fast_fs_hash {
 
   /** Build the columnar JS batch shared by the live watcher and the snapshot path:
    *  `{ paths: string[], types: Uint8Array (WatchEventType codes), dirs: Uint8Array
-   *  (0/1), overflow }`. The per-event `WatchEvent[]` objects are materialized lazily
+   *  (0/1) }`. The per-event `WatchEvent[]` objects are materialized lazily
    *  on the JS side — the paths-only hot path never pays for them, and this keeps the
    *  N-API crossing to one string array + two bulk byte buffers instead of N objects
    *  with 3 named-property sets each. */
-  inline Napi::Object watch_build_batch(Napi::Env env, const std::vector<RawEvent> & evs, bool overflow = false) {
+  inline Napi::Object watch_build_batch(Napi::Env env, const std::vector<RawEvent> & evs) {
     const size_t n = evs.size();
     auto paths = Napi::Array::New(env, n);
     auto types = Napi::Uint8Array::New(env, n, napi_uint8_array);
     auto dirs = Napi::Uint8Array::New(env, n, napi_uint8_array);
+    if (types.IsEmpty() || dirs.IsEmpty()) [[unlikely]] {
+      return Napi::Object();  // the env refuses JS (a worker terminating): no buffers to fill
+    }
     uint8_t * typeData = types.Data();
     uint8_t * dirData = dirs.Data();
     for (size_t i = 0; i < n; ++i) {
@@ -81,17 +86,40 @@ namespace fast_fs_hash {
     batch.Set("paths", paths);
     batch.Set("types", types);
     batch.Set("dirs", dirs);
-    batch.Set("overflow", Napi::Boolean::New(env, overflow));
     return batch;
   }
 
   /** Poll-backend defaults (fallback backend). */
   static constexpr uint32_t WATCH_DEFAULT_POLL_INTERVAL_MS = 50;
+  /** How often the core stats each root for a root removed or created (flush() checks at once too). */
+  static constexpr uint32_t WATCH_PRESENCE_INTERVAL_MS = 500;
   static constexpr uint32_t WATCH_DEFAULT_DEBOUNCE_MS = 30;
   static constexpr uint32_t WATCH_DEFAULT_MAX_DEBOUNCE_MS = 300;
 
   /** Invalid watcher handle sentinel (mirrors FFSH_FILE_HANDLE_INVALID). */
   static constexpr int32_t WATCH_HANDLE_INVALID = -1;
+
+  /** Whether targets watch `path`: a member in files mode, at or under a root otherwise. */
+  inline bool watch_targets_cover(
+    const std::shared_ptr<const std::vector<std::string>> & roots,
+    const std::shared_ptr<const std::unordered_set<std::string>> & members,
+    const std::string & path
+  ) {
+    if (members) {
+      return members->count(path) != 0;
+    }
+    if (roots) {
+      for (const auto & r : *roots) {
+        if (
+          path.size() >= r.size() && path.compare(0, r.size(), r) == 0 &&
+          (path.size() == r.size() || path[r.size()] == '/' || r.back() == '/')
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
 }  // namespace fast_fs_hash
 

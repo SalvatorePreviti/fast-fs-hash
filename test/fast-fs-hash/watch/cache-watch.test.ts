@@ -251,10 +251,29 @@ describe("FileHashCache.watch()", () => {
     await sleep(60); // the watcher observes it (buffered, not delivered)
 
     await session.write(); // persists + resets dirty, then releases the lock
-    // On release the watcher resumes and flushes → the buffered change re-invalidates.
-    await waitFor(() => cache.needsOpen);
+    // Releasing resumes the watcher, which delivers the held change at once: the next open() sees it.
     expect(cache.needsOpen).toBe(true);
     expect(cache.watcher?.paused).toBe(false);
+  });
+
+  it("a change flushed out while the cache is locked survives the write in flight", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c10.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+    // No debounce fires within the test: the change arrives only through flush().
+    cache.watch({ pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000 });
+    const watcher = cache.watcher as Watcher;
+    watchers.push(watcher);
+
+    const session = await cache.open();
+    const writing = session.write();
+    write(a, "a-changed-while-locked");
+    await watcher.flush();
+    await writing;
+
+    expect(cache.needsOpen).toBe(true);
   });
 
   it("preserves a manual invalidate() that lands during an in-flight write()", async () => {

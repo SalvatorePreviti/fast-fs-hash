@@ -12,11 +12,11 @@
 #include "source-map-binding.h"
 #include "resolution-cache-binding.h"
 #include "source-text-binding.h"
-#include "InstanceHashWorker_impl.h"
+#include "InstanceHashWorker_impl.h"  // IWYU pragma: keep
 #include "file-cache-binding.h"
 #include "watch-binding.h"
 #include "lease-binding.h"
-#include "AddonData_impl.h"
+#include "AddonData_impl.h"  // IWYU pragma: keep
 
 static Napi::Value poolTrim(const Napi::CallbackInfo & info) {
   auto * addon = fast_fs_hash::AddonData::get(info.Env());
@@ -155,10 +155,13 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
   // File watcher
   exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));
-  exports.Set("watchHasNativeBackend", Napi::Function::New(env, fast_fs_hash::bindWatchHasNativeBackend));
+  exports.Set("watchBackends", Napi::Function::New(env, fast_fs_hash::bindWatchBackends));
   exports.Set("watchClose", Napi::Function::New(env, fast_fs_hash::bindWatchClose));
   exports.Set("watchSetTargets", Napi::Function::New(env, fast_fs_hash::bindWatchSetTargets));
   exports.Set("watchSetRef", Napi::Function::New(env, fast_fs_hash::bindWatchSetRef));
+  exports.Set("watchSetHold", Napi::Function::New(env, fast_fs_hash::bindWatchSetHold));
+  exports.Set("watchBackend", Napi::Function::New(env, fast_fs_hash::bindWatchBackend));
+  exports.Set("watchFlush", Napi::Function::New(env, fast_fs_hash::bindWatchFlush));
   exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
   exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
 

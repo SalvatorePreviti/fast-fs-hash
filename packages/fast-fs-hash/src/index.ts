@@ -95,6 +95,8 @@ export { SourceMap } from "./SourceMap";
 export type { WatchSnapshotOptions } from "./Watcher";
 export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
 export type {
+  WatchBackend,
+  WatchBackendName,
   WatchBatch,
   WatchChangeListener,
   WatchErrorCode,

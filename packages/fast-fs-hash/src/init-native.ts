@@ -17,6 +17,7 @@ import type {
   WriteFileAtomicResult,
 } from "./public-types";
 import { DIST_DIR } from "./utils";
+import type { WatchBackendName } from "./watcher-types";
 
 /** Native watcher config passed to `watchStart`. All paths absolute, forward-slash. */
 export interface WatchNativeConfig {
@@ -34,7 +35,8 @@ export interface WatchNativeConfig {
   maxDebounceMs: number;
   leading: boolean;
   ref: boolean;
-  polling: boolean;
+  /** A name from {@link BindingExportNative.watchBackends}. */
+  backend: WatchBackendName;
 }
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
@@ -44,7 +46,6 @@ export interface WatchNativeBatch {
   paths: string[];
   types: Uint8Array;
   dirs: Uint8Array;
-  overflow: boolean;
 }
 
 /**
@@ -257,11 +258,16 @@ export interface BindingExportNative {
     onChange: (batch: WatchNativeBatch) => void,
     onError?: (error: Error) => void
   ): number;
-  /** Whether this platform runs an OS-event backend (else poll is the only option). */
-  watchHasNativeBackend(): boolean;
+  /** The backends this build runs on this OS, the platform's default first. */
+  watchBackends(): WatchBackendName[];
   watchClose(handle: number): void;
   watchSetTargets(handle: number, roots: readonly string[], files: readonly string[] | null): void;
   watchSetRef(handle: number, keepAlive: boolean): void;
+  /** Hold delivery: `paused` lets only a flush() deliver; `busy` (an async listener settling) holds all. */
+  watchSetHold(handle: number, paused: boolean, busy: boolean): void;
+  /** The backend running now, or undefined for a closed handle. */
+  watchBackend(handle: number): WatchBackendName | undefined;
+  watchFlush(handle: number): Promise<void>;
   watchWriteSnapshot(
     root: string,
     snapshotPath: string,

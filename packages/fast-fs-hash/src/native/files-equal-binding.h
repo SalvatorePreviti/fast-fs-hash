@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_FILES_EQUAL_BINDING_H
 
 #include "FilesEqualWorker.h"
+#include "napi-helpers.h"
 
 namespace fast_fs_hash {
 

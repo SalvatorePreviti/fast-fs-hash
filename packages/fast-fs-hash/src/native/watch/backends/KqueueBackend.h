@@ -2,7 +2,8 @@
 #define _FAST_FS_HASH_WATCH_KQUEUE_BACKEND_H
 
 /**
- * BSD kqueue backend (FreeBSD and friends; macOS uses FSEvents instead).
+ * kqueue backend: the default on FreeBSD, OpenBSD and DragonFly; an opt-in on macOS
+ * (`backend: "kqueue"`), where FSEvents is the default.
  *
  * kqueue's EVFILT_VNODE needs an open fd per watched node, so we open one for
  * every directory *and* every file under the roots — a directory's NOTE_WRITE
@@ -16,12 +17,11 @@
  * emits a delete (recursively for directories).
  */
 
-#include "PollBackend.h"  // poll_stat_file / poll_meta_from_stat_
-#include "WatchBackendBase.h"
-
 // NetBSD is intentionally excluded: its `struct kevent::udata` is `intptr_t`
 // (not `void *`), which the EV_SET below would not accept — it routes to poll.
-#if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+
+#  include "SnapshotBackendBase.h"  // known_, diffKept_; poll_stat_file / poll_meta_from_stat_ via PollBackend
 
 #  include <sys/event.h>
 #  include <sys/stat.h>
@@ -32,15 +32,24 @@
 #  include <fcntl.h>
 #  include <unistd.h>
 
+#  include <algorithm>
+#  include <atomic>
+#  include <set>
 #  include <unordered_map>
 #  include <unordered_set>
 #  include <vector>
 
 namespace fast_fs_hash {
 
-  class KqueueBackend final : public WatchBackendBase {
+#  ifdef O_EVTONLY
+  static constexpr int KQUEUE_OPEN_FLAGS = O_EVTONLY | O_CLOEXEC;  // macOS: a watch never blocks unmounting its volume
+#  else
+  static constexpr int KQUEUE_OPEN_FLAGS = O_RDONLY | O_CLOEXEC;
+#  endif
+
+  class KqueueBackend final : public SnapshotBackendBase {
    public:
-    explicit KqueueBackend(Watcher * w) noexcept : WatchBackendBase(w) {}
+    explicit KqueueBackend(Watcher * w) noexcept : SnapshotBackendBase(w) {}
 
     ~KqueueBackend() override {
       this->removeAll_();
@@ -53,8 +62,13 @@ namespace fast_fs_hash {
     bool start() override {
       this->kq_ = ::kqueue();
       if (this->kq_ < 0) {
-        this->w_->reportError("fast-fs-hash: kqueue() failed");
-        return false;
+        if (!this->reportWatchFailure_(errno, "kqueue", {})) {
+          return false;
+        }
+        this->refreshConfig_();
+        this->baselineKnown_();  // the poll taking over starts from it
+        this->w_->requestFallback();
+        return true;
       }
       this->arm_(nullptr);  // silent baseline
       uv_poll_init(this->w_->loop(), &this->poll_, this->kq_);
@@ -65,11 +79,29 @@ namespace fast_fs_hash {
       return true;
     }
 
-    void onTargetsChanged() override {
-      if (this->kq_ >= 0) {
-        this->arm_(nullptr);  // rebuild watches, silent re-baseline
+    /** Events for the old watches, read before they close, judged by the old targets. */
+    void drainForTargetChange() override {
+      if (this->polling_) {
+        std::vector<RawEvent> out;
+        this->drain_(out);
+        this->w_->ingestSoon(out);
       }
     }
+
+    /** Re-opens every node; what changed while it ran, under paths both sets watch, comes from the
+     *  diff (a node closed and not yet re-opened sees no event); the rest is silent. */
+    void onTargetsChanged() override {
+      if (this->kq_ >= 0) {
+        WatchBaseline old = this->takeBaseline();
+        this->arm_(nullptr);
+        std::vector<RawEvent> out;
+        this->diffKept_(old, out);
+        this->w_->ingestSoon(out);
+      }
+    }
+
+    /** Files mode holds an fd per member: a member change re-opens, as a targets change does. */
+    void onMembersChanged() override { this->onTargetsChanged(); }
 
     bool beginStop() override {
       if (this->polling_) {
@@ -88,15 +120,30 @@ namespace fast_fs_hash {
     }
 
     /** Close cb for `poll_` (`.data` == this backend); recovers the Watcher. */
-    static void handle_closed_(uv_handle_t * h) { static_cast<KqueueBackend *>(h->data)->w_->onHandleClosed(); }
+    static void handle_closed_(uv_handle_t * h) {
+      auto * b = static_cast<KqueueBackend *>(h->data);
+      b->w_->onHandleClosed(b);
+    }
+
+    /** kevent reports a vnode change before the syscall that caused it returns: a
+     *  zero-timeout drain now takes every change made before the call. */
+    void requestBarrier(uint64_t seq) override {
+      if (this->polling_) {
+        std::vector<RawEvent> out;
+        this->drain_(out);
+        this->w_->ingestSoon(out);
+      }
+      this->w_->barrierMet(seq);
+    }
 
    private:
     struct KNode {
       std::string path;
       int fd;
       bool isDir;
-      FileMeta meta;  // files only
       std::unordered_set<std::string> children;  // dirs only: direct child paths, for O(children) rescan
+      std::pair<uint64_t, uint64_t> dirId;  // dirs: (dev, ino), its entry in walkedDirs_
+      uintptr_t gen;  // its kevent's udata: tells its events from a closed node's with the same fd
     };
 
     static constexpr uint32_t VNODE_FFLAGS =
@@ -105,6 +152,8 @@ namespace fast_fs_hash {
     static void poll_cb_(uv_poll_t * h, int status, int) {
       auto * self = static_cast<KqueueBackend *>(h->data);
       if (status < 0) {
+        self->reportWatchFailure_(-status, "uv_poll", {});  // the fd can no longer be read: polling takes over
+        self->w_->requestFallback();
         return;
       }
       std::vector<RawEvent> out;
@@ -132,20 +181,26 @@ namespace fast_fs_hash {
     }
 
     void handleEvent_(const struct kevent & ev, std::vector<RawEvent> & out) {
-      // Dispatch by fd, never by ev.udata: a single kevent() batch can carry a
-      // dir's NOTE_WRITE (which frees children via rescan) *and* a now-freed
-      // child's event — dereferencing udata there would be a use-after-free.
+      // Dispatch by fd: one kevent() batch can carry a dir's NOTE_WRITE (whose rescan frees and
+      // opens nodes) and a freed node's event; udata is a generation, never a pointer.
       auto it = this->byFd_.find(static_cast<int>(ev.ident));
       if (it == this->byFd_.end()) {
         return;  // fd already closed/removed earlier in this same drain
       }
       KNode * node = it->second;
+      if (reinterpret_cast<uintptr_t>(ev.udata) != node->gen) {
+        return;  // queued for a node closed earlier in this drain, whose fd number a new node reuses
+      }
       const uint32_t ff = ev.fflags;
       if (ff & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE)) {
+        const std::string gone = node->path;  // the node is freed below
         if (node->isDir) {
-          this->removeSubtree_(node->path, out);
+          this->removeSubtree_(gone, out);
         } else {
           this->remove_(node, out, true);
+        }
+        if (this->w_->rootLost(gone)) {
+          out.push_back(RawEvent{gone, WatchEventType::Delete, true});
         }
         return;
       }
@@ -158,15 +213,16 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Re-stat a watched file node; emit update (meta-gated) or delete. */
+    /** Re-stat a watched file node; emit update (meta-gated against known_) or delete. */
     void classifyFileNode_(KNode * node, std::vector<RawEvent> & out) {
       FileMeta meta;
       if (!poll_stat_file(node->path.c_str(), meta, this->follow_)) {
         this->remove_(node, out, true);
         return;
       }
-      if (node->meta.differs(meta)) {
-        node->meta = meta;
+      FileMeta & known = this->known_[node->path];
+      if (known.differs(meta)) {
+        known = meta;
         out.push_back(RawEvent{node->path, WatchEventType::Update});
       }
     }
@@ -175,6 +231,7 @@ namespace fast_fs_hash {
     void rescanDir_(KNode * dirNode, std::vector<RawEvent> & out) {
       const std::string & dir = dirNode->path;  // dirNode is a stable heap node, not removed by this rescan
       std::unordered_set<std::string> cur;
+      std::vector<std::string> added;  // added after the removals: a folder renamed here keeps its inode (walkedDirs_)
       DIR * d = ::opendir(dir.c_str());
       if (d) {
         struct dirent * de;
@@ -184,8 +241,8 @@ namespace fast_fs_hash {
             continue;
           }
           const std::string child = dir + "/" + name;
-          if (this->ignored_(child)) {
-            continue;
+          if (this->ignored_(child) || (this->shallow_ && !this->isMember_(child))) {
+            continue;  // files mode: only members get a node, as add_ enumerates
           }
           struct stat st;
           const int rc = this->follow_ ? ::stat(child.c_str(), &st) : ::lstat(child.c_str(), &st);
@@ -195,14 +252,14 @@ namespace fast_fs_hash {
           cur.insert(child);
           auto existing = this->byPath_.find(child);
           if (existing == this->byPath_.end()) {
-            this->add_(child, &out);  // new entry
+            added.push_back(child);
           } else if (!existing->second->isDir && S_ISREG(st.st_mode)) {
             // Atomic save (rename over the file) swaps the inode, leaving us
             // watching the old, now-unlinked one. Detect the swap, drop the stale
             // fd silently, re-watch the new inode, and surface a single update
             // (not the spurious lone delete the old node's NOTE_DELETE would emit).
-            const FileMeta fm = poll_meta_from_stat_(st);
-            if (existing->second->meta.ino != fm.ino) {
+            const auto kn = this->known_.find(child);
+            if (kn != this->known_.end() && kn->second.ino != static_cast<uint64_t>(st.st_ino)) {
               this->remove_(existing->second, out, false);
               this->add_(child, nullptr);
               out.push_back(RawEvent{child, WatchEventType::Update});
@@ -229,6 +286,9 @@ namespace fast_fs_hash {
         } else {
           this->remove_(it->second, out, true);
         }
+      }
+      for (const auto & p : added) {
+        this->add_(p, &out);
       }
     }
 
@@ -277,31 +337,33 @@ namespace fast_fs_hash {
           continue;
         }
         struct stat st;
-        const int rc = this->follow_ ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st);
+        // A root linking to a directory is followed (as every backend does); one linking to a file stays a link,
+        // as the re-stat of a file node never follows it. `followSymlinks` governs the rest.
+        const bool follow = this->follow_ || path == root;
+        int rc = follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st);
+        if (rc == 0 && !this->follow_ && path == root && !S_ISDIR(st.st_mode)) {
+          rc = ::lstat(path.c_str(), &st);
+        }
         if (rc != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
           continue;
         }
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-          if (!this->limitReported_) {
-            this->limitReported_ = true;  // report once; fd exhaustion can fail on many nodes
-            this->w_->reportError("fast-fs-hash: open() for kqueue watch failed (fd limit reached?)", "ELIMIT");
-          }
-          continue;
-        }
         const bool isDir = S_ISDIR(st.st_mode) != 0;
-        auto * node = new KNode{path, fd, isDir, FileMeta{}, {}};
-        this->byPath_.emplace(path, node);
-        this->byFd_.emplace(fd, node);
-        this->linkToParent_(path);  // parent dir is always added before its children
-
-        struct kevent kev;
-        EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, VNODE_FFLAGS, 0, node);
-        ::kevent(this->kq_, &kev, 1, nullptr, 0, nullptr);
+        const std::pair<uint64_t, uint64_t> dirId{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
+        if (isDir && this->follow_ && !this->walkedDirs_.insert(dirId).second) {
+          continue;  // a symlink to a folder already watched: a cycle, or a second path to it
+        }
+        if (!this->atLimit_ && !this->watchNode_(path, isDir, dirId) && !this->atLimit_) {
+          continue;  // a node it may not open: skipped
+        }  // past the limit the walk goes on unwatched, so the poll taking over starts from the whole baseline
 
         if (isDir) {
-          if (out && this->directories_) {
-            out->push_back(RawEvent{path, WatchEventType::Create, true});  // dir create (opt-in)
+          if (this->directories_ && this->isMember_(path)) {  // files mode: a folder only as a member
+            FileMeta dm = poll_meta_from_stat_(st);
+            dm.isDir = true;
+            this->known_[path] = dm;  // the baseline a rebuild's diff reads
+            if (out) {
+              out->push_back(RawEvent{path, WatchEventType::Create, true});  // dir create (opt-in)
+            }
           }
           DIR * d = enumerate ? ::opendir(path.c_str()) : nullptr;
           if (d) {
@@ -327,7 +389,7 @@ namespace fast_fs_hash {
             ::closedir(d);
           }
         } else {
-          node->meta = poll_meta_from_stat_(st);
+          this->known_[path] = poll_meta_from_stat_(st);
           if (out) {
             out->push_back(RawEvent{path, WatchEventType::Create});
           }
@@ -335,14 +397,50 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Open `path` and register its kevent. False when it cannot; at the limit (the process's or the
+     *  budget) the backend asks the core to swap it for polling and makes no more watch calls. */
+    bool watchNode_(const std::string & path, bool isDir, std::pair<uint64_t, uint64_t> dirId) {
+      int fd = -1;
+      if (fdsHeld_.fetch_add(1, std::memory_order_relaxed) < this->fdBudget_) {  // reserved first: watchers on other threads
+        fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS);
+      } else {
+        errno = EMFILE;
+      }
+      if (fd < 0) {
+        fdsHeld_.fetch_sub(1, std::memory_order_relaxed);
+        if (this->reportWatchFailure_(errno, "open", path)) {
+          this->atLimit_ = true;
+          this->w_->requestFallback();
+        }
+        return false;
+      }
+      auto * node = new KNode{path, fd, isDir, {}, dirId, ++this->nodeGen_};
+      this->byPath_.emplace(path, node);
+      this->byFd_.emplace(fd, node);
+      this->linkToParent_(path);  // parent dir is always added before its children
+      struct kevent kev;
+      EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, VNODE_FFLAGS, 0, reinterpret_cast<void *>(node->gen));
+      ::kevent(this->kq_, &kev, 1, nullptr, 0, nullptr);
+      return true;
+    }
+
+    void closeNodeFd_(int fd) {
+      ::close(fd);  // auto-removes the kevent
+      fdsHeld_.fetch_sub(1, std::memory_order_relaxed);
+    }
+
     /** Close + forget a single node; emit a delete for files when asked. */
     void remove_(KNode * node, std::vector<RawEvent> & out, bool emitDelete) {
-      if (emitDelete && (!node->isDir || this->directories_)) {
+      if (emitDelete && (!node->isDir || (this->directories_ && this->isMember_(node->path)))) {
         out.push_back(RawEvent{node->path, WatchEventType::Delete, node->isDir});
       }
+      if (node->isDir) {
+        this->walkedDirs_.erase(node->dirId);  // empty unless followSymlinks
+      }
       this->unlinkFromParent_(node->path);
+      this->known_.erase(node->path);
       this->byFd_.erase(node->fd);
-      ::close(node->fd);  // auto-removes the kevent
+      this->closeNodeFd_(node->fd);
       this->byPath_.erase(node->path);
       delete node;
     }
@@ -366,20 +464,33 @@ namespace fast_fs_hash {
 
     void removeAll_() {
       for (auto & kv : this->byPath_) {
-        ::close(kv.second->fd);
+        this->closeNodeFd_(kv.second->fd);
         delete kv.second;
       }
       this->byPath_.clear();
       this->byFd_.clear();
+      this->walkedDirs_.clear();
     }
 
     /** Rebuild all watches from the current config (silent unless `out` given). */
     void arm_(std::vector<RawEvent> * out) {
       this->refreshConfig_();
       this->removeAll_();
+      this->fdBudget_ = ::getdtablesize() / 2;  // the rest stays the process's own
+      this->known_.clear();  // rebuilt by add_; a rebuild took the old one first
       if (this->roots_) {
+        // Deepest first: a derived root that is also a member folder of a shallower root is reached
+        // there as a child, never enumerated; added first as a root, it lists its own members.
+        std::vector<const std::string *> order;
+        order.reserve(this->roots_->size());
         for (const auto & root : *this->roots_) {
-          this->add_(root, out);
+          order.push_back(&root);
+        }
+        std::sort(order.begin(), order.end(), [](const std::string * a, const std::string * b) {
+          return a->size() > b->size();
+        });
+        for (const std::string * root : order) {
+          this->add_(*root, out);
         }
       }
     }
@@ -387,14 +498,20 @@ namespace fast_fs_hash {
     int kq_ = -1;
     uv_poll_t poll_;
     bool polling_ = false;
-    bool limitReported_ = false;  // reported the fd-limit error once
+    bool atLimit_ = false;  // a limit was hit: no more watch calls, the core swaps to polling
+    int fdBudget_ = 0;  // node fds all kqueue watchers may hold together: half the process's limit
+    static inline std::atomic<int> fdsHeld_{0};  // node fds held by every kqueue watcher in the process
 
     std::unordered_map<std::string, KNode *> byPath_;  // owns the nodes
     std::unordered_map<int, KNode *> byFd_;  // fd → node, for event dispatch
+    // followSymlinks: the folders walked, by (dev, ino), so a link back to one (a cycle) is skipped,
+    // at start and at every rescan; past the limit it also holds the folders walked unwatched.
+    std::set<std::pair<uint64_t, uint64_t>> walkedDirs_;
+    uintptr_t nodeGen_ = 0;  // the last KNode::gen given
   };
 
 }  // namespace fast_fs_hash
 
-#endif  // BSD
+#endif  // __APPLE__ || BSD
 
 #endif

@@ -432,8 +432,8 @@ build tools. It watches recursive directory roots (or a known **set of files**) 
 - **Built-in debounce + coalescing** — `debounceMs` / `maxDebounceMs` / `leading`, per-path merge
   (create+delete cancels, delete+create → update).
 - **Normalized paths** — forward-slash, absolute, comparable by identity to bundler ids.
-- **Lifecycle for dev servers** — `unref` by default (never holds the process open), idempotent
-  `close()`, `Symbol.dispose` / `Symbol.asyncDispose`, `AbortSignal`.
+- **Lifecycle for dev servers** — `unref` by default (holds the process open only while a `flush()`
+  is pending), idempotent `close()`, `Symbol.dispose` / `Symbol.asyncDispose`, `AbortSignal`.
 
 ### Basic usage
 
@@ -576,7 +576,7 @@ cache.closeWatcher(); // when done
 | `normalizePaths` | `boolean`                    | `true`  | Emit forward-slash, absolute paths.                                          |
 | `followSymlinks` | `boolean`                    | `false` | Follow symlinked directories (cycle-guarded).                                |
 | `directories`    | `boolean`                    | `false` | Also emit directory create/delete (`isDir`). Supported on all backends.      |
-| `polling`        | `boolean`                    | `false` | Force the portable poll fallback instead of the OS-event backend.            |
+| `backend`        | `WatchBackend`               | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).             |
 | `pollIntervalMs` | `number`                     | `50`    | Poll interval for the poll/fallback backend.                                 |
 | `maxQueue`       | `number`                     | `4096`  | Max batches buffered for a `for await` consumer before oldest drop→overflow. |
 | `ref`            | `boolean`                    | `false` | Keep the process alive while watching.                                       |
@@ -588,7 +588,35 @@ Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], pat
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
 paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped synchronously (`w.start()` / `w.close()`).
-While paused, events keep coalescing; `w.flush()` force-delivers what's buffered so far without lifting the pause.
+While paused, events keep coalescing. `await w.flush()` resolves once every change made before the call has reached the
+listeners, without waiting for the debounce: it delivers through a pause (which stays) and waits for an async `onChange` in
+flight. Each `flush()` rescans the roots with the `"windows"` and `"poll"` backends (poll re-stats only the files in
+files-set mode), and with `"fsevents"` for a root on another volume than the temp folder or when no private temp
+directory can be made.
+
+A root may come and go. One removed (deleted, moved away, or removed with its parent folder) is reported as a
+`delete` of each file under it and of the root folder itself, whatever `directories` says; one missing at start, or
+created again later, is reported as a `create` of the root and of its files, and is watched from then on. Every
+backend checks each root twice a second and at each `flush()`. In files-set mode only the members are reported.
+
+### Watcher backends
+
+`backend` picks the OS mechanism; `w.backend` reports the one in use. `"default"` (the default) is the platform's own:
+FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows, kqueue on FreeBSD, OpenBSD and DragonFly. A name
+the OS cannot run falls back to `"default"`.
+
+| `backend`    | Where                         | Notes                                                                                |
+| ------------ | ----------------------------- | ------------------------------------------------------------------------------------ |
+| `"default"`  | everywhere                    | The platform's own; recommended.                                                     |
+| `"fsevents"` | macOS                         | The macOS default.                                                                   |
+| `"inotify"`  | Linux                         | The Linux default.                                                                   |
+| `"windows"`  | Windows                       | ReadDirectoryChangesW; the Windows default.                                          |
+| `"kqueue"`   | FreeBSD, OpenBSD, DragonFly, macOS | The BSD default. On macOS an opt-in, **not recommended**: see below.            |
+| `"poll"`     | everywhere                    | Periodic stat scans (`pollIntervalMs`): for network mounts with unreliable events.  |
+
+> **kqueue on macOS is not recommended.** kqueue watches a tree by opening every file and directory in it. Its
+> watchers together hold at most half the process's descriptor limit; a tree needing more reports `ELIMIT` and is
+> polled from then on. Use `"default"` (FSEvents) unless you have a specific reason.
 
 ### Watcher errors
 
@@ -596,10 +624,11 @@ While paused, events keep coalescing; `w.flush()` force-delivers what's buffered
 
 | `code`     | Meaning                                                                                                |
 | ---------- | ------------------------------------------------------------------------------------------------------ |
-| `EBACKEND` | Generic backend failure (permissions, unmounted root, subscription failed).                            |
-| `ELIMIT`   | The OS watch/descriptor limit was hit — e.g. `inotify` max watches, or the kqueue file-descriptor cap. |
+| `EBACKEND` | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`. |
+| `ELIMIT`   | The OS watch or descriptor limit was hit (inotify's `fs.inotify.max_user_watches`, kqueue's descriptors): the watcher gives back every watch it held and polls the whole tree from then on; `watcher.backend` reads `"poll"`. |
 
-Codes are forward-compatible: treat an unknown code as `EBACKEND`.
+Each code is reported once per backend. A file or folder removed while it is being watched, or a root that does not
+exist, is no error. Codes are forward-compatible: treat an unknown code as `EBACKEND`.
 
 ```ts
 import { watch, WatchError } from "fast-fs-hash";
@@ -609,9 +638,9 @@ watch({
   onChange: (b) => rebuild(b.paths),
   onError: (err) => {
     if (err instanceof WatchError && err.code === "ELIMIT") {
-      // Out of OS watch slots — raise fs.inotify.max_user_watches, or fall back
-      // to polling: watch({ paths: "src", polling: true, ... })
-      console.error("watch limit reached:", err.message);
+      // Out of OS watch slots: the watcher now polls. Raising fs.inotify.max_user_watches
+      // or ignoring large folders (node_modules) brings OS events back at the next start.
+      console.error("watch limit reached, polling:", err.message);
     } else {
       console.error(err);
     }
@@ -623,8 +652,9 @@ A change listener that throws is forwarded to `onError` as its **original** erro
 `WatchError` — so `instanceof WatchError` distinguishes "the watcher failed" from "your handler threw".
 An `onError` that itself rejects is swallowed, so error handling can never re-enter itself.
 
-Dropped events are a separate concern from errors: when the OS event queue overflows, the next batch
-arrives with `overflow: true` rather than an `onError` call. See
+Events the OS drops (its event queue overflowing under load) are neither errors nor lost: the watcher
+rescans and delivers what changed as ordinary events. `overflow: true` marks only a `for await` consumer
+that fell more than `maxQueue` batches behind; see
 [Snapshot / since](#snapshot--since-offline-change-detection) for resynchronizing after one.
 
 ---

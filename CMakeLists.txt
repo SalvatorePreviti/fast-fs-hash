@@ -23,6 +23,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# build/compile_commands.json is the database clangd reads (.clangd at the repo root).
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Native C++ source directory
 set(NATIVE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/fast-fs-hash/src/native)
@@ -120,6 +122,9 @@ function(fsh_add_addon SUFFIX ARCH_FLAGS)
 
     target_compile_definitions(${TARGET_NAME} PRIVATE
         NAPI_DISABLE_CPP_EXCEPTIONS
+        # A worker terminating refuses JS while its loop still runs our callbacks: a throw that
+        # cannot be thrown then is dropped instead of aborting the process.
+        NODE_API_SWALLOW_UNTHROWABLE_EXCEPTIONS
         # External strings (node_api_create_external_string_*) are N-API 10, and node refuses to load
         # an addon asking for more than it implements — so this IS the package's node floor, 22.14+.
         NAPI_VERSION=10

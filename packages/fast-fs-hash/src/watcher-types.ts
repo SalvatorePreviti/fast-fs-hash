@@ -17,14 +17,33 @@ export interface WatchEvent {
   readonly isDir: boolean;
 }
 
+/**
+ * Which OS mechanism a watcher uses. `"default"` is the platform's own: FSEvents on
+ * macOS, inotify on Linux, ReadDirectoryChangesW on Windows, kqueue on FreeBSD,
+ * OpenBSD and DragonFly, and `"poll"` anywhere else. A name this OS cannot run
+ * resolves to `"default"`; {@link Watcher.backend} reports the one in use.
+ *
+ * - `"poll"`: periodic stat scans. Correct everywhere, including network mounts where
+ *   OS events are unreliable, at the cost of latency and CPU.
+ * - `"kqueue"` on macOS: an opt-in, not recommended. kqueue watches a tree by opening
+ *   every file and directory in it. Its watchers together hold at most half the process's
+ *   descriptor limit; a tree needing more reports `ELIMIT` and is polled from then on.
+ *   Prefer `"default"`.
+ */
+export type WatchBackend = "default" | WatchBackendName;
+
+/** A backend {@link Watcher.backend} can report: {@link WatchBackend} without `"default"`. */
+export type WatchBackendName = "fsevents" | "inotify" | "kqueue" | "windows" | "poll";
+
 /** A debounced, coalesced batch delivered to `onChange`. */
 export interface WatchBatch {
   /** Per-path merged events in this batch. In `files`-set mode, only members are present. */
   readonly events: readonly WatchEvent[];
   /** Distinct changed paths (convenience; 1:1 with `events` by path). */
   readonly paths: readonly string[];
-  /** True when events were dropped — either the OS dropped them (recovery rescan)
-   *  or a bounded async-iterator queue overflowed. Consumers should full-rescan. */
+  /** True when a bounded async-iterator queue dropped batches (see `maxQueue`):
+   *  consumers should full-rescan. Events the OS dropped are recovered by a rescan
+   *  and arrive as ordinary events. */
   readonly overflow: boolean;
 }
 
@@ -38,9 +57,13 @@ export type WatchIgnorePredicate = (path: string, isDir: boolean) => boolean;
 /** A single ignore rule: a bare name, glob, path prefix, `RegExp`, or predicate. */
 export type WatchIgnoreRule = string | RegExp | WatchIgnorePredicate;
 
-/** Code on a `WatchError`. `EBACKEND` = generic backend failure; `ELIMIT` = the OS
- *  watch/descriptor limit was hit. Forward-compatible — treat unknown codes as
- *  `EBACKEND`. A change listener that throws is forwarded as-is (not a WatchError). */
+/** Code on a `WatchError`. `ELIMIT` = the OS watch or descriptor limit was hit: the
+ *  watcher gives back what it held and polls the whole tree from then on;
+ *  `EBACKEND` = any other backend failure, such as a folder the process may not read
+ *  (its message names the path). Each is reported once per backend; a file or folder
+ *  removed while it is being watched, or a root that does not exist, is no error.
+ *  Forward-compatible — treat unknown codes as `EBACKEND`. A change listener that
+ *  throws is forwarded as-is (not a WatchError). */
 export type WatchErrorCode = "EBACKEND" | "ELIMIT";
 
 /** Change listener. May be async: if it returns a promise the watcher awaits it
@@ -55,7 +78,10 @@ export type WatchErrorListener = (error: Error) => unknown;
 
 /** Everything {@link watch} accepts: what to watch, what to ignore, and how events are batched. */
 export interface WatchOptions {
-  /** Directories (watched recursively) and/or individual files to watch. */
+  /** Directories (watched recursively) and/or individual files to watch. A root may not
+   *  exist yet, or be removed and created again: each such change is reported as a
+   *  `delete` or `create` of the root (a folder root's own event, `directories` or not)
+   *  and of its files, and the root is watched again once it exists. */
   paths?: string | readonly string[];
 
   /**
@@ -98,10 +124,9 @@ export interface WatchOptions {
    * emit `update`. Default false (file events only). Supported by all backends.
    */
   directories?: boolean;
-  /** Force the portable poll fallback instead of the platform's OS-event backend.
-   *  Useful on filesystems where OS events are unreliable (some network mounts).
-   *  Poll is correct but higher-latency/CPU. Default false. See {@link Watcher.polling}. */
-  polling?: boolean;
+  /** The OS mechanism to watch with; see {@link WatchBackend}. Default `"default"`,
+   *  the platform's own. A name this OS cannot run falls back to `"default"`. */
+  backend?: WatchBackend;
 
   /**
    * Max batches buffered for a pull-based `for await` consumer before the oldest

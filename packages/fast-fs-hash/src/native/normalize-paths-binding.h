@@ -17,7 +17,7 @@
 #ifndef _FAST_FS_HASH_NORMALIZE_PATHS_BINDING_H
 #define _FAST_FS_HASH_NORMALIZE_PATHS_BINDING_H
 
-#include "napi-helpers.h"
+#include "includes.h"
 
 #include <algorithm>
 #include <memory>

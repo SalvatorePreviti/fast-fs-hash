@@ -1,7 +1,7 @@
 #ifndef _FAST_FS_HASH_WATCH_GLOB_H
 #define _FAST_FS_HASH_WATCH_GLOB_H
 
-#include "WatchTypes.h"
+#include "../includes.h"
 #include <string>
 #include <vector>
 

@@ -5,6 +5,7 @@
 #include "OwnedBuf.h"
 #include "ParsedPayloads.h"
 #include "cache-constants.h"
+#include "FfshFile.h"
 
 #include <algorithm>
 #include <lz4.h>

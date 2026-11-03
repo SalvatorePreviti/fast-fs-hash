@@ -2,24 +2,21 @@
 #define _FAST_FS_HASH_WATCH_SNAPSHOT_BACKEND_BASE_H
 
 /**
- * Shared base for the snapshot-style OS backends (FSEvents / inotify / Win32).
+ * Shared base for the snapshot-style OS backends (FSEvents / inotify / kqueue / Win32).
  *
  * Each of these keeps an abs-path → FileMeta "known" set as the baseline that
- * per-event classification meta-gates against, and recovers dropped events by
- * re-scanning + diffing that set. This base owns `known_` plus the three shared
- * primitives (per-path classify, full baseline, full rescan+diff) so the
- * backends don't each re-declare and re-implement them.
- *
- * The kqueue backend deliberately opts out: it uses an fd-per-node model with
- * the meta stored on each KNode (no `known_` map), so it stays on
- * WatchBackendBase directly.
+ * per-event classification meta-gates against, diffs it across a target change,
+ * and recovers dropped events by re-scanning + diffing it. In files mode it holds
+ * only members. kqueue fills it from its fd-per-node walk instead of `baselineKnown_`.
  */
 
 #include "PollBackend.h"  // watch_scan_roots / watch_classify / watch_diff
 #include "WatchBackendBase.h"
 
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fast_fs_hash {
@@ -28,23 +25,64 @@ namespace fast_fs_hash {
     explicit SnapshotBackendBase(Watcher * w) noexcept : WatchBackendBase(w) {}
 
     /** Roots are unchanged, so the OS subscription still stands — only the
-     *  baseline needs to describe the new member set. Re-baselining is silent,
-     *  so swapping the set never fabricates create/delete events. */
+     *  baseline needs to describe the new member set. The diff goes through the inbox,
+     *  the route a backend-thread backend's own events take. */
     void onMembersChanged() override {
-      this->refreshConfig_();
-      this->baselineKnown_();
+      std::vector<RawEvent> out;
+      this->rebaselineMembers_(out);
+      if (!out.empty()) {
+        this->w_->pushEventsFromBackendThread(std::move(out));
+      }
     }
 
-    /** Re-stat `path` and emit create/update/delete against `known_` (meta-gated). */
+    /** Re-baseline for the new member set; what changed under paths both sets watch goes to `out`. */
+    void rebaselineMembers_(std::vector<RawEvent> & out) {
+      WatchBaseline old = this->takeBaseline();
+      this->refreshConfig_();
+      this->baselineKnown_();
+      this->diffKept_(old, out);
+    }
+
+    WatchBaseline takeBaseline() override { return {std::move(this->known_), this->roots_, this->members_}; }
+
+    /** Diff the new baseline against `old` over the paths both watch: a change whose
+     *  event was unread at the rebuild is delivered, not absorbed; the rest is silent. */
+    void diffKept_(const WatchBaseline & old, std::vector<RawEvent> & out) const {
+      for (const auto & kv : this->known_) {
+        if (!watch_targets_cover(old.roots, old.members, kv.first)) {
+          continue;
+        }
+        auto it = old.known.find(kv.first);
+        if (it == old.known.end()) {
+          out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+        } else if (!kv.second.isDir && it->second.differs(kv.second)) {
+          out.push_back(RawEvent{kv.first, WatchEventType::Update});
+        }
+      }
+      for (const auto & kv : old.known) {
+        if (
+          !this->known_.count(kv.first) && watch_targets_cover(this->roots_, this->members_, kv.first) &&
+          watch_targets_cover(old.roots, old.members, kv.first)
+        ) {
+          out.push_back(RawEvent{kv.first, WatchEventType::Delete, kv.second.isDir});
+        }
+      }
+    }
+
+    /** Re-stat `path` and emit create/update/delete against `known_` (meta-gated). In files mode only
+     *  a member is classified: a non-member's entry would read as a create once setFiles() adds it. */
     void classifyFile_(const std::string & path, std::vector<RawEvent> & out) {
+      if (this->members_ && !this->members_->count(path)) {
+        return;
+      }
       watch_classify(this->known_, path, this->follow_, out);
     }
 
     /** Stat the watched set directly into `out` — the files-mode baseline.
      *  Enumerating the roots instead would be O(entries in the members' dirs),
      *  which is unbounded when a member happens to live in a directory holding
-     *  thousands of files. Non-members are dropped by the membership filter at
-     *  delivery anyway, so putting them in `known_` is pure waste. */
+     *  thousands of files. `known_` holds only members in files mode: every classify
+     *  and rescan skips non-members, so nothing else reaches delivery. */
     void scanMembers_(std::unordered_map<std::string, FileMeta> & out) const {
       for (const auto & m : *this->members_) {
         FileMeta meta;
@@ -110,6 +148,9 @@ namespace fast_fs_hash {
         dir, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, this->relBaseOf_(dir), this->shallow_
       );
       for (const auto & kv : fresh) {
+        if (this->members_ && !this->members_->count(kv.first)) {
+          continue;  // as classifyFile_: known_ holds only members in files mode
+        }
         auto it = this->known_.find(kv.first);
         if (it == this->known_.end()) {
           out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
@@ -121,7 +162,10 @@ namespace fast_fs_hash {
       const std::string prefix = dir + "/";
       for (auto it = this->known_.begin(); it != this->known_.end();) {
         const std::string & p = it->first;
-        if ((p == dir || p.compare(0, prefix.size(), prefix) == 0) && !fresh.count(p)) {
+        // A shallow scan lists only dir's direct entries: one deeper (a nested root's) it never saw.
+        const bool scanned = p == dir ||
+          (p.compare(0, prefix.size(), prefix) == 0 && (!this->shallow_ || p.find('/', prefix.size()) == std::string::npos));
+        if (scanned && !fresh.count(p)) {
           out.push_back(RawEvent{p, WatchEventType::Delete, it->second.isDir});
           it = this->known_.erase(it);
         } else {

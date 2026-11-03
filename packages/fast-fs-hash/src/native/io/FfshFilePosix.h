@@ -5,8 +5,9 @@
 
 #  include "../includes.h"
 #  include "../file-hash-cache/file-hash-cache-format.h"
+#  include "hash-file-helpers.h"
 
-#  include <sys/file.h>
+#  include <sys/file.h>  // IWYU pragma: keep (flock: macOS declares it in fcntl.h, Linux only here)
 #  include <sys/uio.h>
 #  include <time.h>
 
@@ -998,8 +999,6 @@ namespace fast_fs_hash {
       return *this;
     }
   };
-
-#  include "hash-file-helpers.h"
 
   /**
    * Per-thread path resolver for cache stat/hash workers.

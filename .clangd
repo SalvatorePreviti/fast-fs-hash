@@ -1,0 +1,3 @@
+# clangd reads the compile database cmake-js writes (npm run build:native).
+CompileFlags:
+  CompilationDatabase: packages/fast-fs-hash/build

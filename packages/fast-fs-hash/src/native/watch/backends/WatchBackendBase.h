@@ -6,15 +6,16 @@
  * / ignore / followSymlinks) each backend re-reads at arm/rebuild time, and the
  * ignore filter that every backend applies per event.
  *
- * The snapshot-style backends (FSEvents / inotify / Win32) derive from
- * SnapshotBackendBase, which extends this with the shared `known_` set; kqueue
- * derives from this directly (fd-per-node model, no `known_`). The poll backend
- * does not derive from this at all — it reads the config snapshot directly.
+ * The OS-event backends (FSEvents / inotify / kqueue / Win32) derive from
+ * SnapshotBackendBase, which extends this with the shared `known_` set. The poll
+ * backend does not derive from this at all — it reads the config snapshot directly.
  */
 
 #include "../Watcher.h"
 #include "../WatchGlob.h"
 
+#include <cerrno>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -66,6 +67,24 @@ namespace fast_fs_hash {
       return this->ignore_ ? *this->ignore_ : empty;
     }
 
+    /** Report a failed watch by its errno, each code once per backend: a limit (ENOSPC, ENOMEM,
+     *  EMFILE, ENFILE) as `ELIMIT`, any other cause as `EBACKEND`, and a node gone between the scan
+     *  and the watch (ENOENT, ENOTDIR) not at all. Returns whether the failure was a limit. */
+    bool reportWatchFailure_(int err, const char * call, const std::string & path) {
+      if (err == ENOENT || err == ENOTDIR) {
+        return false;
+      }
+      const bool limit = err == ENOSPC || err == ENOMEM || err == EMFILE || err == ENFILE;
+      bool & reported = limit ? this->limitReported_ : this->failureReported_;
+      if (!reported) {
+        reported = true;
+        std::string msg =
+          std::string("fast-fs-hash: ") + call + (path.empty() ? "" : " ") + path + ": " + std::strerror(err);
+        this->w_->reportError(std::move(msg), limit ? "ELIMIT" : "EBACKEND");
+      }
+      return limit;
+    }
+
     Watcher * w_;
     std::shared_ptr<const std::vector<std::string>> roots_;
     std::shared_ptr<const IgnoreSet> ignore_;
@@ -73,6 +92,8 @@ namespace fast_fs_hash {
     bool follow_ = false;
     bool directories_ = false;
     bool shallow_ = false;  // files-set mode: direct entries of each root only
+    bool limitReported_ = false;  // reportWatchFailure_'s latch for ELIMIT
+    bool failureReported_ = false;  // and for EBACKEND
   };
 
 }  // namespace fast_fs_hash

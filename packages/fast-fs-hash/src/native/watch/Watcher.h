@@ -5,26 +5,27 @@
  * Per-instance watcher core (backend-agnostic).
  *
  * Owns the per-path coalescing map, the debounce timer, the persistent JS
- * delivery path (Napi::FunctionReference under the addon's async context), an
- * optional "watched set" membership filter, and lifecycle/teardown. The actual
+ * delivery path (Napi::FunctionReference under the addon's async context), the
+ * hold JS reports (a pause, a settling async listener), and lifecycle/teardown. The actual
  * OS/poll backend is an `IWatchBackend` plugged in via `attachBackend()`:
  *
  *   - loop-thread backends (poll timer, inotify/kqueue uv_poll) hand raw events
- *     straight to `ingest()`;
+ *     straight to `ingest()`, or to `ingestSoon()` when read inside a JS call
+ *     (a barrier's, a rebuild's or a member change's drain);
  *   - off-loop backends (FSEvents GCD queue, Windows IOCP) call
  *     `pushEventsFromBackendThread()` which enqueues on a lock-guarded inbox and
  *     wakes the loop via the core's uv_async.
  *
- * Both paths funnel into the same coalesce → debounce → membership-filter →
- * batch-deliver pipeline. All core uv handles are unref'd by default so a
- * watcher never holds the process open.
+ * Both paths funnel into the same coalesce → debounce → hold → batch-deliver
+ * pipeline; a target change prunes what it stops watching. The core's uv handles
+ * are unref'd unless the caller asked `ref()` or a `flush()` is pending.
  */
 
 #include "../core/AddonData.h"
-#include "../core/AddonTask.h"
 #include "WatchGlob.h"
 #include "WatchTypes.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,6 +51,16 @@ namespace fast_fs_hash {
     bool shallowRoots = false;
   };
 
+  /** What is at a root's path (Watcher::checkPresence_). */
+  enum class WatchRootPresence : uint8_t { Absent, File, Dir };
+
+  /** A backend's baseline and the targets it was taken for: what a rebuild or a swap hands over. */
+  struct WatchBaseline {
+    std::unordered_map<std::string, FileMeta> known;
+    std::shared_ptr<const std::vector<std::string>> roots;
+    std::shared_ptr<const std::unordered_set<std::string>> members;
+  };
+
   /**
    * Backend interface. One concrete backend per watcher, chosen by platform /
    * the `backend` option. Lives and is driven entirely on the loop thread
@@ -60,6 +71,10 @@ namespace fast_fs_hash {
 
     /** Arm the backend (initial baseline + subscribe). Runs on the loop thread. */
     virtual bool start() = 0;
+
+    /** Before the targets change, still under the old ones: read what the OS already holds for the old
+     *  watches into the core (a loop-thread backend drains; the others hold nothing to read on this thread). */
+    virtual void drainForTargetChange() {}
 
     /** Re-read roots/members from the watcher after a dynamic set change. */
     virtual void onTargetsChanged() = 0;
@@ -78,10 +93,22 @@ namespace fast_fs_hash {
     virtual int handleCount() const = 0;
 
     /** uv_close all backend-owned handles. Each MUST use a close callback that
-     *  recovers the owning Watcher and calls `Watcher::onHandleClosed()` (the
+     *  recovers the owning Watcher and calls `Watcher::onHandleClosed(this)` (the
      *  handles' `.data` points to the backend, not the Watcher — so the generic
      *  Watcher close callback cannot be reused here). */
     virtual void closeHandles() = 0;
+
+    /** A root was removed or created (Watcher::checkPresence_): rebuild under the same targets, so the
+     *  diff reports the files it took or brought and a recreated root is watched again. */
+    virtual void onPresenceChanged() { this->onTargetsChanged(); }
+
+    /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
+    virtual WatchBaseline takeBaseline() { return {}; }
+
+    /** Make every OS event before this call reach the core, then report `seq` met
+     *  through `Watcher::barrierMet`, after the events it pushed or ingested. A rescan
+     *  (a drop's, or a fallback's) meets every barrier asked before it started. */
+    virtual void requestBarrier(uint64_t seq) = 0;
   };
 
   class Watcher : NonCopyable {
@@ -92,6 +119,10 @@ namespace fast_fs_hash {
       uv_timer_init(this->loop_, &this->debounceTimer_);
       this->debounceTimer_.data = this;
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->debounceTimer_));
+
+      uv_timer_init(this->loop_, &this->presenceTimer_);
+      this->presenceTimer_.data = this;
+      uv_unref(reinterpret_cast<uv_handle_t *>(&this->presenceTimer_));
 
       uv_async_init(this->loop_, &this->deliverAsync_, deliver_async_cb_);
       this->deliverAsync_.data = this;
@@ -125,7 +156,21 @@ namespace fast_fs_hash {
       this->leading_ = leading;
     }
 
-    void attachBackend(std::unique_ptr<IWatchBackend> backend) noexcept { this->backend_ = std::move(backend); }
+    void attachBackend(std::unique_ptr<IWatchBackend> backend, std::string name) noexcept {
+      this->backend_ = std::move(backend);
+      this->backendName_ = std::move(name);
+    }
+
+    /** The backend running now: the one attached, or "poll" once a limit swapped it. */
+    const std::string & backendName() const noexcept { return this->backendName_; }
+
+    /** A backend at an OS limit, or one that can watch nothing more (a failed subscription, an
+     *  unreadable fd), asks to be replaced by polling (any thread). The core swaps at the next
+     *  loop turn, outside the backend's own frames; a barrier it meets until then is not kept. */
+    void requestFallback() {
+      this->fallbackWanted_.store(true, std::memory_order_release);
+      uv_async_send(&this->deliverAsync_);
+    }
 
     /** Record this watcher's key in AddonData::heldWatchers so it can self-unregister. */
     void setHandleKey(int32_t key) noexcept { this->handleKey_ = key; }
@@ -136,39 +181,104 @@ namespace fast_fs_hash {
      *  neither can be left describing the previous set. */
     void updateTargets(std::vector<std::string> roots, std::shared_ptr<const std::unordered_set<std::string>> members) {
       bool rootsChanged;
+      bool modeChanged;  // files <-> tree flips shallow watching, so the subscription changes too
       bool membersChanged;
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
         rootsChanged = !this->roots_ || *this->roots_ != roots;
+        modeChanged = static_cast<bool>(this->members_) != static_cast<bool>(members);
+        membersChanged = members && this->members_ && *this->members_ != *members;
+      }
+      if (!rootsChanged && !modeChanged && !membersChanged) {
+        return;
+      }
+      if (this->backend_) {
+        this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
+      }
+      std::shared_ptr<const std::vector<std::string>> newRoots;
+      std::shared_ptr<const std::unordered_set<std::string>> newMembers;
+      {
+        std::lock_guard<std::mutex> lk(this->cfgMu_);
         if (rootsChanged) {
           this->roots_ = std::make_shared<const std::vector<std::string>>(std::move(roots));
         }
-        membersChanged = static_cast<bool>(this->members_) != static_cast<bool>(members) ||
-          (members && this->members_ && *this->members_ != *members);
         this->members_ = std::move(members);
+        newRoots = this->roots_;
+        newMembers = this->members_;
       }
+      this->refreshPresence_();
       if (!this->backend_) {
+        this->pruneUndelivered_(newRoots, newMembers);
         return;
       }
-      if (rootsChanged) {
+      if (rootsChanged || modeChanged) {
         this->backend_->onTargetsChanged();  // subsumes the membership change
       } else if (membersChanged) {
         this->backend_->onMembersChanged();
       }
+      this->pruneUndelivered_(newRoots, newMembers);
     }
 
-    bool start() { return this->backend_ ? this->backend_->start() : false; }
+    /** After a target change has returned from the backend, every event judged by the old targets is in
+     *  pending_ or the inbox (the old stream or thread is done; what follows is judged by the new targets):
+     *  what the new targets do not cover is never delivered. */
+    void pruneUndelivered_(
+      const std::shared_ptr<const std::vector<std::string>> & roots,
+      const std::shared_ptr<const std::unordered_set<std::string>> & members
+    ) {
+      std::vector<RawEvent> inboxed;
+      {
+        std::lock_guard<std::mutex> lk(this->inboxMu_);
+        inboxed.swap(this->inbox_);
+      }
+      for (const auto & e : inboxed) {
+        this->merge_(e.path, e.type, e.isDir);
+      }
+      for (auto it = this->pending_.begin(); it != this->pending_.end();) {
+        it = watch_targets_cover(roots, members, it->first) ? std::next(it) : this->pending_.erase(it);
+      }
+      if (!inboxed.empty()) {
+        uv_async_send(&this->deliverAsync_);  // what was inboxed is armed at the next turn, as drainInbox_ would
+      }
+    }
+
+    bool start() {
+      this->refreshPresence_();
+      uv_timer_start(&this->presenceTimer_, presence_timer_cb_, WATCH_PRESENCE_INTERVAL_MS, WATCH_PRESENCE_INTERVAL_MS);
+      return this->backend_ ? this->backend_->start() : false;
+    }
+
+    /** A loop-thread backend saw a root's own watch end (removed, moved away): it is absent from now
+     *  on, so a recreation even before the next check is a transition. Returns whether the caller
+     *  reports `delete <root>` (a folder root in tree mode). */
+    bool rootLost(const std::string & path) {
+      auto it = this->presence_.find(path);
+      if (it == this->presence_.end() || it->second == WatchRootPresence::Absent) {
+        return false;
+      }
+      const bool wasDir = it->second == WatchRootPresence::Dir;
+      it->second = WatchRootPresence::Absent;
+      return wasDir && !this->members_;
+    }
 
     /** Keepalive rides on `deliverAsync_`: it is the one handle every backend owns
      *  and it is active for the watcher's whole life, so `ref` behaves identically
      *  on FSEvents/Win32 (which hold no uv handle of their own) as on the others. */
     void setRef(bool keepAlive) noexcept {
-      auto h = reinterpret_cast<uv_handle_t *>(&this->deliverAsync_);
-      if (keepAlive) {
-        uv_ref(h);
-      } else {
-        uv_unref(h);
+      this->refRequested_ = keepAlive;
+      this->updateRef_();
+    }
+
+    /** JS reports its hold: `paused` by pause(), `busy` while an async onChange settles. Nothing
+     *  is delivered while busy; while paused only a flush() delivers. Lifting it delivers inside
+     *  this call what came due while held; a change still inside its debounce stays debounced. */
+    void setHold(bool paused, bool busy) {
+      if (this->closing_) {
+        return;  // the async handle may be closing: nothing is delivered after close() anyway
       }
+      this->paused_ = paused;
+      this->busy_ = busy;
+      this->deliverDue_();
     }
 
     void detachRefs() noexcept {
@@ -176,12 +286,58 @@ namespace fast_fs_hash {
       this->onError_.Reset();
     }
 
+    /** Resolve `d` once every change on disk before this call has been delivered
+     *  (the debounce bypassed). Resolved at once when closing; resolved by close(). */
+    void barrier(Napi::Promise::Deferred d) {
+      if (this->closing_) {
+        d.Resolve(Napi::Env(this->env_).Undefined());
+        return;
+      }
+      const uint64_t seq = this->barrierAsked_.load(std::memory_order_relaxed) + 1;
+      this->barrierAsked_.store(seq, std::memory_order_release);
+      this->barriers_.emplace_back(seq, std::move(d));
+      this->updateRef_();  // a pending barrier keeps the process alive until it resolves
+      if (this->backend_) {
+        this->backend_->drainForTargetChange();  // a root's queued watch end first, then the presence check
+        this->checkPresence_();
+        this->backend_->requestBarrier(seq);
+      } else {
+        this->barrierMet(seq);
+      }
+    }
+
+    /** The highest barrier asked; read by backends on any thread. */
+    uint64_t barrierAsked() const noexcept { return this->barrierAsked_.load(std::memory_order_acquire); }
+
+    /** The highest barrier asked and not yet met, or 0 (loop thread). */
+    uint64_t barrierOutstanding() const noexcept {
+      const uint64_t asked = this->barrierAsked_.load(std::memory_order_relaxed);
+      return asked > this->barrierMet_ ? asked : 0;
+    }
+
+    /** A backend met barrier `seq`, after ingesting or pushing every earlier event.
+     *  Any thread; it is delivered at the next loop turn, never inside a JS call. */
+    void barrierMet(uint64_t seq) {
+      if (this->fallbackWanted_.load(std::memory_order_acquire)) {
+        return;  // met by a backend missing what is past its limit: the poll's first scan meets it
+      }
+      {
+        std::lock_guard<std::mutex> lk(this->inboxMu_);
+        if (seq > this->inboxBarrierMet_) {
+          this->inboxBarrierMet_ = seq;
+        }
+      }
+      uv_async_send(&this->deliverAsync_);
+    }
+
     void close() {
       if (this->closing_) {
         return;
       }
       this->closing_ = true;
+      this->resolveBarriers_(UINT64_MAX);
       uv_timer_stop(&this->debounceTimer_);
+      uv_timer_stop(&this->presenceTimer_);
       this->pending_.clear();
       this->detachRefs();
       const bool stopped = this->backend_ ? this->backend_->beginStop() : true;
@@ -197,7 +353,9 @@ namespace fast_fs_hash {
     void forceCloseAtTeardown() {
       this->closing_ = true;
       this->teardownClosing_ = true;  // onHandleClosed notifies AddonData when this one is gone
+      this->barriers_.clear();  // no JS may run at teardown: their promises go with the env
       uv_timer_stop(&this->debounceTimer_);
+      uv_timer_stop(&this->presenceTimer_);
       if (this->backend_) {
         this->backend_->beginStop();  // best-effort; pool already down so no scan runs
       }
@@ -223,21 +381,33 @@ namespace fast_fs_hash {
       };
     }
 
-    /** Ingest raw events on the loop thread (loop-thread backends call directly).
-     *  `overflow` marks a batch produced by a dropped-event recovery rescan. */
-    void ingest(const std::vector<RawEvent> & evs, bool overflow = false) {
+    /** Ingest raw events on the loop thread (loop-thread backends call directly). */
+    void ingest(const std::vector<RawEvent> & evs) {
       if (this->closing_) {
         return;
       }
-      this->overflowPending_ |= overflow;
       for (const auto & e : evs) {
         this->merge_(e.path, e.type, e.isDir);
       }
       this->armDebounce_();
     }
 
-    /** Enqueue raw events from a backend thread; wakes the loop (off-loop backends). */
-    void pushEventsFromBackendThread(std::vector<RawEvent> evs, bool overflow = false) {
+    /** Merge events a loop-thread backend read outside its own callback (a barrier's or a rebuild's
+     *  drain) in the order read, as `ingest` does, but arm their delivery at the next loop turn:
+     *  no onChange runs inside the JS call that asked. */
+    void ingestSoon(const std::vector<RawEvent> & evs) {
+      if (this->closing_ || evs.empty()) {
+        return;
+      }
+      for (const auto & e : evs) {
+        this->merge_(e.path, e.type, e.isDir);
+      }
+      uv_async_send(&this->deliverAsync_);  // drainInbox_ ingests nothing more, then arms the debounce
+    }
+
+    /** Enqueue raw events from an off-loop backend's thread; wakes the loop, which ingests
+     *  them at its next turn, after what the inbox already holds. */
+    void pushEventsFromBackendThread(std::vector<RawEvent> evs) {
       {
         std::lock_guard<std::mutex> lk(this->inboxMu_);
         if (this->inbox_.empty()) {
@@ -245,7 +415,6 @@ namespace fast_fs_hash {
         } else {
           this->inbox_.insert(this->inbox_.end(), std::make_move_iterator(evs.begin()), std::make_move_iterator(evs.end()));
         }
-        this->inboxOverflow_ |= overflow;
       }
       uv_async_send(&this->deliverAsync_);
     }
@@ -271,28 +440,103 @@ namespace fast_fs_hash {
    private:
     friend struct AddonData;
 
-    static void deliver_async_cb_(uv_async_t * h) {
-      auto * w = static_cast<Watcher *>(h->data);
+    static void deliver_async_cb_(uv_async_t * h) { static_cast<Watcher *>(h->data)->drainInbox_(); }
+
+    /** Replace the backend by a PollBackend seeded with its baseline (defined in PollBackend.h). */
+    void swapToPoll_();
+
+    /** At the async turn: swap a failed backend, deliver errors and ingest the inbox, deliver what
+     *  is due (deliverDue_), then resolve the barriers whose batch went. */
+    void drainInbox_() {
+      if (this->fallbackWanted_.load(std::memory_order_acquire) && !this->closing_) {
+        this->swapToPoll_();
+      }
       std::vector<RawEvent> evs;
       std::vector<std::pair<std::string, std::string>> errs;
-      bool overflow;
+      uint64_t met;
       {
-        std::lock_guard<std::mutex> lk(w->inboxMu_);
-        evs.swap(w->inbox_);
-        errs.swap(w->errorInbox_);
-        overflow = w->inboxOverflow_;
-        w->inboxOverflow_ = false;
+        std::lock_guard<std::mutex> lk(this->inboxMu_);
+        evs.swap(this->inbox_);
+        errs.swap(this->errorInbox_);
+        met = this->inboxBarrierMet_;
       }
       for (auto & e : errs) {
-        w->deliverError_(e.first, e.second);
+        this->deliverError_(e.first, e.second);
       }
-      w->ingest(evs, overflow);
+      this->ingest(evs);
+      if (this->closing_) {
+        return;  // closing resolved every barrier already
+      }
+      if (met > this->barrierMet_) {
+        this->barrierMet_ = met;
+      }
+      this->deliverDue_();  // a JS onChange may close() us here
+      if (!this->closing_ && this->barrierDelivered_ > this->barrierResolved_) {
+        this->barrierResolved_ = this->barrierDelivered_;
+        this->resolveBarriers_(this->barrierResolved_);
+      }
     }
+
+    void resolveBarriers_(uint64_t upTo) {
+      if (this->barriers_.empty()) {
+        return;
+      }
+      Napi::Env env(this->env_);
+      Napi::HandleScope scope(env);
+      // A uv callback has no microtask checkpoint: the scope runs the reactions when it closes.
+      // A terminating env (a worker exiting) refuses it: its promises go with it.
+      napi_value resource;
+      napi_callback_scope cbScope;
+      if (
+        napi_get_reference_value(env, this->addon_->async_resource_ref_, &resource) != napi_ok ||
+        napi_open_callback_scope(env, resource, this->addon_->async_context_, &cbScope) != napi_ok
+      ) {
+        this->barriers_.clear();
+        this->updateRef_();
+        return;
+      }
+      size_t kept = 0;
+      for (auto & b : this->barriers_) {
+        if (b.first <= upTo) {
+          b.second.Resolve(env.Undefined());
+        } else {
+          this->barriers_[kept++] = std::move(b);
+        }
+      }
+      this->barriers_.erase(this->barriers_.begin() + static_cast<ptrdiff_t>(kept), this->barriers_.end());
+      this->updateRef_();
+      napi_close_callback_scope(env, cbScope);
+    }
+
+    void updateRef_() noexcept {
+      auto h = reinterpret_cast<uv_handle_t *>(&this->deliverAsync_);
+      if (this->refRequested_ || !this->barriers_.empty()) {
+        uv_ref(h);
+      } else {
+        uv_unref(h);
+      }
+    }
+
+    static void presence_timer_cb_(uv_timer_t * h) {
+      auto * w = static_cast<Watcher *>(h->data);
+      if (w->backend_) {
+        w->backend_->drainForTargetChange();
+      }
+      w->checkPresence_();
+    }
+
+    /** Stat every root and record what is there, emitting nothing (start, a target change). */
+    void refreshPresence_();
+
+    /** Stat every root; at a transition, report `delete`/`create <root>` for a folder root in tree
+     *  mode and rebuild the backend (onPresenceChanged). Defined in PollBackend.h. */
+    void checkPresence_();
 
     static void debounce_timer_cb_(uv_timer_t * h) {
       auto * w = static_cast<Watcher *>(h->data);
       w->debounceActive_ = false;
-      w->flush_();
+      w->debounceExpired_ = true;
+      w->deliverDue_();
     }
 
     /** One of this watcher's uv handles finished closing. When the last closes,
@@ -300,8 +544,20 @@ namespace fast_fs_hash {
      *  from their own close callbacks; the two core handles use core_handle_closed_.
      *  Public because backend close callbacks (in other classes) invoke it. */
    public:
-    void onHandleClosed() noexcept {
-      if (++this->closedHandles_ == this->totalHandles_) {
+    void onHandleClosed(IWatchBackend * from = nullptr) noexcept {
+      if (from && from != this->backend_.get()) {
+        for (auto it = this->retired_.begin(); it != this->retired_.end(); ++it) {
+          if (it->first.get() == from) {
+            if (--it->second == 0) {
+              this->retired_.erase(it);  // its destructor closes the fds, giving back the watches
+            }
+            break;
+          }
+        }
+      } else {
+        ++this->closedHandles_;
+      }
+      if (this->handlesClosing_ && this->closedHandles_ == this->totalHandles_ && this->retired_.empty()) {
         AddonData * addon = this->addon_;
         const bool teardown = this->teardownClosing_;
         const int32_t key = this->handleKey_;
@@ -325,9 +581,10 @@ namespace fast_fs_hash {
       }
       this->handlesClosing_ = true;
       this->wantClose_ = false;
-      this->totalHandles_ = 2 + (this->backend_ ? this->backend_->handleCount() : 0);
+      this->totalHandles_ = 3 + (this->backend_ ? this->backend_->handleCount() : 0);
       uv_close(reinterpret_cast<uv_handle_t *>(&this->debounceTimer_), core_handle_closed_);
       uv_close(reinterpret_cast<uv_handle_t *>(&this->deliverAsync_), core_handle_closed_);
+      uv_close(reinterpret_cast<uv_handle_t *>(&this->presenceTimer_), core_handle_closed_);
       if (this->backend_) {
         this->backend_->closeHandles();  // each backend uses a close cb that recovers its Watcher
       }
@@ -338,6 +595,9 @@ namespace fast_fs_hash {
     void merge_(const std::string & path, WatchEventType type, bool isDir) {
       auto it = this->pending_.find(path);
       if (it == this->pending_.end()) {
+        if (this->pending_.empty()) {
+          this->debounceExpired_ = false;  // a new burst: what came due before it is gone (delivered or undone)
+        }
         this->pending_.emplace(path, PendingEvent{type, isDir});
         return;
       }
@@ -359,15 +619,16 @@ namespace fast_fs_hash {
     }
 
     void armDebounce_() {
-      if (this->pending_.empty() && !this->overflowPending_) {
-        return;  // an overflow with no diff still needs to be delivered as a signal
+      if (this->pending_.empty()) {
+        return;
       }
       const uint64_t now = uv_now(this->loop_);
       if (!this->debounceActive_) {
         this->debounceActive_ = true;
         this->burstStart_ = now;
         if (this->leading_) {
-          this->flush_();  // delivers synchronously; a JS onChange may close() us here
+          this->debounceExpired_ = true;  // the burst's first change goes at once
+          this->deliverDue_();  // delivers synchronously; a JS onChange may close() us here
           if (this->closing_) {
             return;  // the timer is already uv_close'd — never uv_timer_start it
           }
@@ -382,38 +643,44 @@ namespace fast_fs_hash {
       uv_timer_start(&this->debounceTimer_, debounce_timer_cb_, delay, 0);
     }
 
-    void flush_() {
-      if (this->pending_.empty() && !this->overflowPending_) {
+    /** The one place delivery is decided: all of pending_ as one batch once a met barrier wants it
+     *  (through a pause) or the debounce expired (not while paused), never while a listener is busy.
+     *  A barrier counts as delivered with its batch (empty or not); drainInbox_ resolves it. */
+    void deliverDue_() {
+      if (this->closing_) {
         return;
       }
-      std::shared_ptr<const std::unordered_set<std::string>> members;
-      {
-        std::lock_guard<std::mutex> lk(this->cfgMu_);
-        members = this->members_;
+      const uint64_t met = this->barrierMet_;
+      const bool barrierDue = met > this->barrierDelivered_;
+      if (this->busy_ || !(barrierDue || (this->debounceExpired_ && !this->paused_))) {
+        return;  // held: the settle (setHold), the barrier or the timer comes back
+      }
+      uv_timer_stop(&this->debounceTimer_);
+      this->debounceActive_ = false;
+      this->debounceExpired_ = false;
+      if (barrierDue) {
+        this->barrierDelivered_ = met;  // before the batch: a flush() its listener asks is a later barrier
+        uv_async_send(&this->deliverAsync_);  // resolved by drainInbox_, never inside a JS call
       }
       std::vector<RawEvent> out;
       out.reserve(this->pending_.size());
       for (auto & kv : this->pending_) {
-        if (members && !members->count(kv.first)) {
-          continue;  // watched-set filter: only members wake onChange
-        }
         out.push_back(RawEvent{kv.first, kv.second.type, kv.second.isDir});
       }
-      const bool overflow = this->overflowPending_;
-      this->overflowPending_ = false;
       this->pending_.clear();
-      // Deliver when there are events, or on an overflow-only batch (a drop the
-      // consumer may act on even if the recovery diff netted no change).
-      if (this->onChange_.IsEmpty() || (out.empty() && !overflow)) {
+      if (this->onChange_.IsEmpty() || out.empty()) {
         return;
       }
-      this->deliver_(out, overflow);
+      this->deliver_(out);
     }
 
-    void deliver_(const std::vector<RawEvent> & evs, bool overflow) {
+    void deliver_(const std::vector<RawEvent> & evs) {
       Napi::Env env(this->env_);
       Napi::HandleScope scope(env);
-      auto batch = watch_build_batch(env, evs, overflow);
+      auto batch = watch_build_batch(env, evs);
+      if (batch.IsEmpty()) [[unlikely]] {
+        return;
+      }
 
       this->onChange_.MakeCallback(env.Global(), {batch}, this->addon_->async_context_);
 
@@ -446,8 +713,13 @@ namespace fast_fs_hash {
     uv_loop_t * loop_ = nullptr;
 
     uv_timer_t debounceTimer_;
+    uv_timer_t presenceTimer_;  // checkPresence_ every WATCH_PRESENCE_INTERVAL_MS
+    std::unordered_map<std::string, WatchRootPresence> presence_;  // each root: what is at its path (loop thread)
     uv_async_t deliverAsync_;
     std::unique_ptr<IWatchBackend> backend_;
+    std::string backendName_;
+    std::atomic<bool> fallbackWanted_{false};  // requestFallback(): swap to polling at the next loop turn
+    std::vector<std::pair<std::unique_ptr<IWatchBackend>, int>> retired_;  // swapped out, with its handles still open
 
     Napi::FunctionReference onChange_;
     Napi::FunctionReference onError_;
@@ -474,7 +746,18 @@ namespace fast_fs_hash {
     std::mutex inboxMu_;
     std::vector<RawEvent> inbox_;
     std::vector<std::pair<std::string, std::string>> errorInbox_;  // (message, code)
-    bool inboxOverflow_ = false;
+    uint64_t inboxBarrierMet_ = 0;  // highest barrier a backend met
+
+    // Barriers: asked is written on the loop thread and read by backends anywhere.
+    std::atomic<uint64_t> barrierAsked_{0};
+    uint64_t barrierMet_ = 0;  // loop thread
+    uint64_t barrierDelivered_ = 0;  // highest met barrier whose batch went (deliverDue_)
+    uint64_t barrierResolved_ = 0;  // loop thread: the highest met barrier delivered and resolved
+    bool paused_ = false;  // JS pause(): only a flush() delivers
+    bool busy_ = false;  // an async onChange is settling: nothing is delivered
+    bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
+    std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
+    bool refRequested_ = false;  // the caller's ref(); a pending barrier refs as well
 
     // Coalescing + debounce (loop-thread-only).
     struct PendingEvent {
@@ -483,7 +766,6 @@ namespace fast_fs_hash {
     };
     std::unordered_map<std::string, PendingEvent> pending_;
     bool debounceActive_ = false;
-    bool overflowPending_ = false;  // next flushed batch came from a drop-recovery rescan
     uint64_t burstStart_ = 0;
 
     // Lifecycle (loop-thread-only).

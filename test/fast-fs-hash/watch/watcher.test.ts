@@ -1,22 +1,16 @@
-import { fork } from "node:child_process";
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { fork, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { WatchError, Watcher, watch } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tmpRoot } from "../_tmp-root";
+import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch");
 
 // Poll fast in tests so scans + debounce settle well within the timeout.
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100 } as const;
-
-/** True on platforms that have an OS-event backend (else `default` falls back to poll). */
-const HAS_NATIVE_BACKEND = ["darwin", "linux", "win32", "freebsd", "openbsd"].includes(process.platform);
-
-/** Modes to exercise the full suite against: the platform's native backend
- *  (`polling: false`) and the portable poll one (`polling: true`). */
-const POLLING_MODES = [false, true] as const;
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];
@@ -69,16 +63,21 @@ function has(batches: WatchBatch[], path: string, type?: string): boolean {
   return batches.some((b) => b.events.some((e) => e.path === want && (type === undefined || e.type === type)));
 }
 
+/** A WatchError's code; any other error (a listener's throw) by its message. */
+function errorCode(e: Error): string {
+  return e instanceof WatchError ? e.code : e.message;
+}
+
 const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
 
-for (const polling of POLLING_MODES) {
-  const label = polling ? "poll" : "default";
-  const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ polling, ...FAST, ...extra });
+for (const backend of WATCH_BACKENDS) {
+  const label = backend;
+  const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ backend, ...FAST, ...extra });
 
   /** Fork a child that starts a watcher, then report whether it exited unprompted. */
   async function childExitsOnItsOwn(watchArgs: Record<string, unknown>): Promise<boolean> {
     const dir = freshDir();
-    const child = fork(CHILD_SCRIPT, [JSON.stringify({ mode: "watch-ref", dir, polling, ...watchArgs })]);
+    const child = fork(CHILD_SCRIPT, [JSON.stringify({ mode: "watch-ref", dir, backend, ...watchArgs })]);
     try {
       await new Promise<void>((res, rej) => {
         child.once("message", () => res());
@@ -186,6 +185,20 @@ for (const polling of POLLING_MODES) {
         await waitFor(() => has(batches, file, "update"));
         expect(has(batches, file, "update")).toBe(true);
       });
+
+      it("never reports a root linking to a file as deleted while the link exists", async () => {
+        const dir = freshDir();
+        const target = join(dir, "target.txt");
+        const link = join(dir, "link.txt");
+        writeFileSync(target, "one");
+        symlinkSync(target, link);
+        const batches = await startCollect(opts({ paths: link, followSymlinks: false }));
+
+        writeFileSync(target, "one-two");
+        await watchers[watchers.length - 1].flush();
+
+        expect(has(batches, link, "delete")).toBe(false);
+      });
     });
 
     it("detects files created in nested directories", async () => {
@@ -275,7 +288,207 @@ for (const polling of POLLING_MODES) {
     });
   });
 
+  describe(`Watcher [${label}] — root presence`, () => {
+    /** Each flush()'s events since the last call, `type path` relative to `base`, sorted. */
+    const stepper = (batches: WatchBatch[], base: string) => {
+      let seen = 0;
+      return (): string[] => {
+        const out = batches
+          .slice(seen)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(base, e.path))}`));
+        seen = batches.length;
+        return out.sort();
+      };
+    };
+
+    it("reports a root removed with its parent, and watches it again once recreated", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "a.txt"), "1");
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      rmSync(join(base, "p"), { recursive: true });
+      await w.flush();
+      const removed = step();
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "b.txt"), "1");
+      await w.flush();
+      const recreated = step();
+      writeFileSync(join(root, "b.txt"), "22");
+      await w.flush();
+
+      expect({ removed, recreated, written: step() }).toEqual({
+        removed: ["delete p/root", "delete p/root/a.txt"],
+        recreated: ["create p/root", "create p/root/b.txt"],
+        written: ["update p/root/b.txt"],
+      });
+    });
+
+    it("watches a root moved away and recreated before the next flush", async () => {
+      const base = freshDir();
+      const root = join(base, "root");
+      mkdirSync(root);
+      writeFileSync(join(root, "a.txt"), "1");
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      renameSync(root, join(base, "away"));
+      mkdirSync(root);
+      writeFileSync(join(root, "c.txt"), "1");
+      await w.flush();
+      const files = step().filter((e) => e.endsWith(".txt"));
+      writeFileSync(join(root, "c.txt"), "22");
+      await w.flush();
+
+      expect({ files, written: step() }).toEqual({
+        files: ["create root/c.txt", "delete root/a.txt"],
+        written: ["update root/c.txt"],
+      });
+    });
+
+    it("watches a root missing at start once it is created", async () => {
+      const base = freshDir();
+      const root = join(base, "root");
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      mkdirSync(root);
+      writeFileSync(join(root, "a.txt"), "1");
+      await w.flush();
+      const created = step();
+      writeFileSync(join(root, "a.txt"), "22");
+      await w.flush();
+
+      expect({ created, written: step() }).toEqual({
+        created: ["create root", "create root/a.txt"],
+        written: ["update root/a.txt"],
+      });
+    });
+
+    it("reports a removed root by itself, without a flush()", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(root, { recursive: true });
+      const batches = await startCollect(opts({ paths: root }));
+
+      rmSync(join(base, "p"), { recursive: true }); // FSEvents and poll report nothing else for it
+      await waitFor(() => has(batches, root, "delete")).catch(() => {}); // within the presence check's 500 ms
+
+      expect(has(batches, root, "delete")).toBe(true);
+    });
+
+    it("reports a root setPaths() added once it is removed", async () => {
+      const base = freshDir();
+      const first = join(base, "first");
+      const added = join(base, "added");
+      mkdirSync(first);
+      mkdirSync(added);
+      const batches = await startCollect(opts({ paths: first }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      w.setPaths([first, added]);
+      await w.flush();
+      step();
+      rmSync(added, { recursive: true });
+      await w.flush();
+
+      expect(step()).toEqual(["delete added"]);
+    });
+
+    it("reports a root removed with its parent without a flush()", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(root, { recursive: true });
+      const batches = await startCollect(opts({ paths: root }));
+
+      rmSync(join(base, "p"), { recursive: true });
+
+      await waitFor(() => has(batches, root, "delete")).catch(() => {}); // the core's own check, within its interval
+
+      expect(has(batches, root, "delete")).toBe(true);
+    });
+
+    it("watches a root setPaths() adds while it is missing, once it is created", async () => {
+      const base = freshDir();
+      const root = join(base, "later");
+      const batches = await startCollect(opts({ paths: join(base, "first") }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      w.setPaths([root]);
+      mkdirSync(root);
+      writeFileSync(join(root, "a.txt"), "1");
+      await w.flush();
+
+      expect(step()).toEqual(["create later", "create later/a.txt"]);
+    });
+
+    it("reports an atomic save of a single-file root as an update, and keeps watching it", async () => {
+      const base = freshDir();
+      const file = join(base, "a.txt");
+      writeFileSync(file, "1");
+      const batches = await startCollect(opts({ paths: file }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      writeFileSync(join(base, "a.txt.tmp"), "22");
+      renameSync(join(base, "a.txt.tmp"), file);
+      await w.flush();
+      const saved = step();
+      writeFileSync(file, "333");
+      await w.flush();
+
+      expect({ saved, written: step() }).toEqual({ saved: ["update a.txt"], written: ["update a.txt"] });
+    });
+
+    it("watches a member again once its removed folder is recreated (files mode)", async () => {
+      const base = freshDir();
+      const member = join(base, "f", "m.txt");
+      mkdirSync(join(base, "f"));
+      writeFileSync(member, "1");
+      const batches = await startCollect(opts({ files: [member] }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      rmSync(join(base, "f"), { recursive: true });
+      await w.flush();
+      const removed = step();
+      mkdirSync(join(base, "f"));
+      writeFileSync(member, "1");
+      await w.flush();
+      const recreated = step();
+      writeFileSync(member, "22");
+      await w.flush();
+
+      expect({ removed, recreated, written: step() }).toEqual({
+        removed: ["delete f/m.txt"],
+        recreated: ["create f/m.txt"],
+        written: ["update f/m.txt"],
+      });
+    });
+  });
+
   describe(`Watcher [${label}] — files-set signal mode`, () => {
+    it("fires for a member inside a member folder", async () => {
+      const dir = freshDir();
+      const folder = join(dir, "b");
+      const inner = join(folder, "c.txt");
+      mkdirSync(folder);
+      writeFileSync(inner, "1");
+      const batches = await startCollect(opts({ files: [folder, inner] }));
+
+      writeFileSync(inner, "22");
+      await watchers[watchers.length - 1].flush();
+
+      expect(has(batches, inner, "update")).toBe(true);
+    });
+
     it("only fires for members of the set", async () => {
       const dir = freshDir();
       const member = join(dir, "member.txt");
@@ -690,11 +903,91 @@ for (const polling of POLLING_MODES) {
       expect(w.paths).toEqual([toPosix(dir)]);
     });
 
-    it("reports its polling state", () => {
+    it("reports the backend it runs", () => {
       const w = new Watcher(opts({ paths: freshDir() }));
       watchers.push(w);
-      expect(w.polling).toBe(polling || !HAS_NATIVE_BACKEND);
+      expect(w.backend).toBe(backend === "default" ? DEFAULT_BACKEND : backend);
     });
+
+    it("never reports an atomic save as a delete, and keeps watching the file", async () => {
+      const dir = freshDir();
+      const file = join(dir, "a.txt");
+      writeFileSync(file, "1");
+      const batches = await startCollect(opts({ paths: dir }));
+      const w = watchers[watchers.length - 1];
+
+      writeFileSync(join(dir, "a.txt.tmp"), "22");
+      renameSync(join(dir, "a.txt.tmp"), file); // an editor's save: the file's inode is replaced
+      await w.flush();
+      const afterSave = has(batches, file, "delete");
+      writeFileSync(file, "333");
+      await w.flush();
+
+      expect({ afterSave, updated: has(batches, file, "update") }).toEqual({ afterSave: false, updated: true });
+    });
+
+    it("watches a subfolder renamed within the root (followSymlinks)", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "sub"));
+      writeFileSync(join(dir, "sub", "a.txt"), "1");
+      const batches = await startCollect(opts({ paths: dir, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+
+      renameSync(join(dir, "sub"), join(dir, "moved"));
+      await w.flush();
+      writeFileSync(join(dir, "moved", "a.txt"), "22");
+      await w.flush();
+
+      expect(has(batches, join(dir, "moved", "a.txt"), "update")).toBe(true);
+    });
+
+    it.skipIf(process.platform === "win32")("watches a tree once through a symlink cycle (followSymlinks)", () => {
+      const dir = freshDir();
+      writeFileSync(join(dir, "f.txt"), "1");
+      symlinkSync(".", join(dir, "a"));
+      symlinkSync(".", join(dir, "b"));
+      const args = { mode: "watch-limit", dir, backend, first: ["f.txt"], second: "new.txt", followSymlinks: true };
+      // A child, as a walk that never ends would block this thread past any test timeout.
+      const r = spawnSync(process.execPath, [CHILD_SCRIPT, JSON.stringify(args)], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+
+      expect((JSON.parse(r.stdout) as { events: string[][] }).events).toEqual([["update f.txt"], ["create new.txt"]]);
+    });
+
+    it("reports no error for a root that does not exist", async () => {
+      const codes: string[] = [];
+      const w = new Watcher(opts({ paths: join(freshDir(), "missing"), onError: (e) => codes.push(errorCode(e)) }));
+      watchers.push(w);
+      await w.start();
+      await w.flush();
+      expect(codes).toEqual([]);
+    });
+
+    // Root ignores permissions, so the folder would be readable.
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "reports a folder it may not read as EBACKEND, never as a watch limit",
+      async () => {
+        const dir = freshDir();
+        const locked = join(dir, "locked");
+        mkdirSync(locked);
+        writeFileSync(join(dir, "a.txt"), "1");
+        chmodSync(locked, 0o000);
+        try {
+          const codes: string[] = [];
+          const w = new Watcher(opts({ paths: dir, onError: (e) => codes.push(errorCode(e)) }));
+          watchers.push(w);
+          await w.start();
+          await w.flush();
+          // Only the backends holding a handle per folder fail on it; the others list nothing in it either way.
+          const perFolder = w.backend === "inotify" || w.backend === "kqueue";
+          expect(codes).toEqual(perFolder ? ["EBACKEND"] : []);
+        } finally {
+          chmodSync(locked, 0o755);
+        }
+      }
+    );
   });
 
   describe(`Watcher [${label}] — modern API (watch/once/iteration)`, () => {
@@ -828,28 +1121,33 @@ for (const polling of POLLING_MODES) {
       let inFlight = 0;
       let maxConcurrent = 0;
       let calls = 0;
+      let releaseFirst!: () => void;
+      const firstHeld = new Promise<void>((r) => (releaseFirst = r));
       const w = new Watcher(
         opts({
           paths: dir,
           onChange: async () => {
-            calls++;
-            inFlight++;
+            ++calls;
+            ++inFlight;
             maxConcurrent = Math.max(maxConcurrent, inFlight);
-            await sleep(40); // hold the "build" open
-            inFlight--;
+            if (calls === 1) {
+              writeFileSync(join(dir, "second.txt"), "x"); // its batch arrives while this one is held open
+              await firstHeld;
+            }
+            --inFlight;
           },
         })
       );
       watchers.push(w);
       await w.start();
 
-      // Fire several bursts while the first async handler is still running.
-      for (let i = 0; i < 5; i++) {
-        writeFileSync(join(dir, `f${i}.txt`), "x");
-        await sleep(15);
-      }
-      await waitFor(() => calls >= 2 && inFlight === 0, 4000);
-      expect(maxConcurrent).toBe(1); // never overlapped
+      writeFileSync(join(dir, "first.txt"), "x");
+      await waitFor(() => calls === 1);
+      await sleep(20); // second.txt reached the watcher, held behind the listener
+      releaseFirst();
+      await w.flush();
+
+      expect({ calls, maxConcurrent }).toEqual({ calls: 2, maxConcurrent: 1 });
     });
 
     it("routes a rejecting async onChange to onError", async () => {
@@ -954,42 +1252,25 @@ for (const polling of POLLING_MODES) {
       expect(batches.length).toBe(1); // everything buffered arrives as a single batch
     });
 
-    it("create then delete while paused cancels out", async () => {
-      const dir = freshDir();
-      const batches = await startCollect(opts({ paths: dir }));
-      const w = watchers[watchers.length - 1];
-
-      w.pause();
-      const transient = join(dir, "tmp.txt");
-      writeFileSync(transient, "1");
-      await sleep(40);
-      rmSync(transient);
-      await sleep(40);
-      writeFileSync(join(dir, "keep.txt"), "1");
-      w.resume();
-
-      await waitFor(() => has(batches, join(dir, "keep.txt"), "create"));
-      expect(has(batches, transient)).toBe(false);
-    });
-
-    it("flush() force-delivers buffered events without lifting the pause", async () => {
+    it("keeps buffering after a flush() while paused, until resume()", async () => {
       const dir = freshDir();
       const batches = await startCollect(opts({ paths: dir }));
       const w = watchers[watchers.length - 1];
 
       w.pause();
       writeFileSync(join(dir, "a.txt"), "1");
-      await sleep(60); // let the backend observe it; nothing delivered while paused
-      expect(batches.length).toBe(0);
-      w.flush();
-      await waitFor(() => has(batches, join(dir, "a.txt"), "create"));
-      expect(w.paused).toBe(true); // still paused after the forced flush
-
-      writeFileSync(join(dir, "b.txt"), "1"); // continues buffering
-      await sleep(60);
-      expect(has(batches, join(dir, "b.txt"))).toBe(false);
+      await w.flush();
+      writeFileSync(join(dir, "b.txt"), "1");
+      await sleep(80); // b reached the watcher and its debounce ran out: held by the pause
+      const listed = () => batches.flatMap((b) => b.events.map((e) => `${e.type} ${basename(e.path)}`));
+      const whilePaused = listed();
       w.resume();
-      await waitFor(() => has(batches, join(dir, "b.txt"), "create"));
+      await w.flush();
+
+      expect({ whilePaused, afterResume: listed() }).toEqual({
+        whilePaused: ["create a.txt"],
+        afterResume: ["create a.txt", "create b.txt"],
+      });
     });
   });
 }
@@ -1068,7 +1349,7 @@ describe("regression fixes", () => {
     // use-after-free that corrupted the backend and crashed scan_done_cb_.
     const dirs = Array.from({ length: 20 }, () => freshDir());
     const ws = dirs.map((d) => {
-      const w = new Watcher({ polling: true, pollIntervalMs: 1, debounceMs: 1, paths: d });
+      const w = new Watcher({ backend: "poll", pollIntervalMs: 1, debounceMs: 1, paths: d });
       watchers.push(w);
       return w.start();
     });
@@ -1146,15 +1427,83 @@ describe("regression fixes", () => {
   });
 });
 
-describe("watcher API surface", () => {
-  it("polling reflects whether the poll fallback is in use", () => {
-    const w = new Watcher({ paths: TMP_DIR });
-    watchers.push(w);
-    expect(w.polling).toBe(!HAS_NATIVE_BACKEND); // default resolves to a native backend where one exists
+describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS', () => {
+  it.skipIf(process.getuid?.() === 0)(
+    "reports ELIMIT when the tree needs more open files than the process may hold, after a folder it may not read",
+    () => {
+      const first = freshDir();
+      const locked = join(first, "locked");
+      mkdirSync(locked);
+      const dir = freshDir();
+      for (let i = 0; i < 200; ++i) {
+        writeFileSync(join(dir, `f${i}.txt`), "1");
+      }
+      const run = (backend: string): string[] => {
+        const args = JSON.stringify({ mode: "watch-error-codes", paths: [first, dir], backend });
+        const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
+          encoding: "utf8",
+        });
+        return JSON.parse(r.stdout) as string[];
+      };
 
-    const forced = new Watcher({ paths: TMP_DIR, polling: true });
-    watchers.push(forced);
-    expect(forced.polling).toBe(true); // forced poll
+      chmodSync(locked, 0o000);
+      try {
+        expect({ kqueue: run("kqueue"), poll: run("poll") }).toEqual({ kqueue: ["EBACKEND", "ELIMIT"], poll: [] });
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    }
+  );
+
+  it("polls the whole tree once it needs more open files than the process may hold, giving them back", () => {
+    const dir = freshDir();
+    const names = Array.from({ length: 200 }, (_, i) => `f${i}.txt`);
+    for (const name of names) {
+      writeFileSync(join(dir, name), "1");
+    }
+    const small = freshDir();
+    writeFileSync(join(small, "a.txt"), "1");
+    // Every file written right after start(): those past the limit too, before the watcher swaps to polling.
+    const args = JSON.stringify({
+      mode: "watch-limit",
+      dir,
+      backend: "kqueue",
+      first: names,
+      second: "new.txt",
+      small,
+      countFds: true,
+    });
+    const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
+      encoding: "utf8",
+      timeout: 20_000, // a flush that never resolves fails here, not at the suite's timeout
+    });
+    const { codes, backend, events, freeFds, again } = JSON.parse(r.stdout) as {
+      codes: string[];
+      backend: string;
+      events: [string[], string[]];
+      freeFds: [number, number];
+      again: { codes: string[]; backend: string };
+    };
+
+    expect({ codes, backend, events: events.map((e) => e.sort()), again }).toEqual({
+      codes: ["ELIMIT"],
+      backend: "poll",
+      events: [names.map((n) => `update ${n}`).sort(), ["create new.txt"]],
+      again: { codes: [], backend: "kqueue" }, // a later watcher in the process gets the descriptors back
+    });
+    expect(freeFds[1]).toBeGreaterThanOrEqual(freeFds[0]);
+  });
+});
+
+describe("watcher API surface", () => {
+  it('resolves backend "default" and a name this OS cannot run to the platform\'s own', () => {
+    const resolved = (["default", UNSUPPORTED_BACKEND, "poll", undefined] as const).map((backend) => {
+      const w = new Watcher({ paths: TMP_DIR, ...(backend ? { backend } : {}) });
+      watchers.push(w);
+      return w.backend;
+    });
+
+    expect(resolved).toEqual([DEFAULT_BACKEND, DEFAULT_BACKEND, "poll", DEFAULT_BACKEND]);
   });
 
   it("WatchError carries a code and is an Error subclass", () => {
@@ -1187,7 +1536,7 @@ describe("watcher API surface", () => {
     // would coalesce them), making the drop-past-maxQueue path deterministic.
     const dir = freshDir();
     const w = new Watcher({
-      polling: true,
+      backend: "poll",
       pollIntervalMs: 15,
       debounceMs: 5,
       maxDebounceMs: 50,

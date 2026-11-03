@@ -11,6 +11,8 @@ import type { WatchNativeBatch, WatchNativeConfig } from "./init-native";
 import { binding } from "./init-native";
 import { toComparablePath } from "./utils";
 import type {
+  WatchBackend,
+  WatchBackendName,
   WatchBatch,
   WatchChangeListener,
   WatchErrorCode,
@@ -37,13 +39,30 @@ export class WatchError extends Error {
 
 const {
   watchStart,
-  watchHasNativeBackend,
+  watchBackends,
   watchClose,
   watchSetTargets,
   watchSetRef,
+  watchSetHold,
+  watchBackend,
+  watchFlush,
   watchWriteSnapshot,
   watchEventsSince,
 } = binding;
+
+/** This build's backends on this OS, the platform's default first; read at the first watcher, never at import. */
+let availableBackends: readonly WatchBackendName[] | undefined;
+
+/** `requested` when this OS runs it, else the platform's default (`"default"` and `undefined` included). */
+function resolveBackend(requested: WatchBackend | undefined): WatchBackendName {
+  const available = (availableBackends ??= watchBackends());
+  for (let i = 0; i < available.length; ++i) {
+    if (available[i] === requested) {
+      return available[i];
+    }
+  }
+  return available[0];
+}
 
 const isWindows = sep === "\\";
 
@@ -169,11 +188,11 @@ function buildWatchEvents(paths: readonly string[], types: Uint8Array, dirs: Uin
 
 /** Wrap columnar batch data with a lazy `events` getter so a paths-only consumer
  *  never pays to build the `WatchEvent[]`. */
-function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array, overflow: boolean): WatchBatch {
+function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array): WatchBatch {
   let events: readonly WatchEvent[] | undefined;
   return {
     paths,
-    overflow,
+    overflow: false,
     get events(): readonly WatchEvent[] {
       return (events ??= buildWatchEvents(paths, types, dirs));
     },
@@ -185,10 +204,7 @@ function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array, ov
 // `batch.events` two shapes (data property vs accessor) at the same call site.
 
 /** Shared no-change result. */
-const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8, false);
-
-/** Shared overflow-only signal (a drop whose recovery diff netted no surviving events). */
-const EMPTY_OVERFLOW_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8, true);
+const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8);
 
 /** Apply JS-side predicate filtering + path de-normalization to a native columnar batch. */
 function postProcessBatch(
@@ -197,7 +213,6 @@ function postProcessBatch(
   normalizePaths: boolean
 ): WatchBatch | null {
   let { paths, types, dirs } = native;
-  const overflow = native.overflow;
   const n = paths.length;
   if (predicates.length !== 0 && n !== 0) {
     const keptPaths: string[] = [];
@@ -219,14 +234,12 @@ function postProcessBatch(
     }
   }
   if (paths.length === 0) {
-    // Preserve an overflow-only batch (a drop that netted no surviving events)
-    // as a zero-event signal; otherwise there is nothing to deliver.
-    return overflow ? EMPTY_OVERFLOW_BATCH : null;
+    return null;
   }
   if (!normalizePaths && isWindows) {
     paths = paths.map(fromPosix);
   }
-  return makeWatchBatch(paths, types, dirs, overflow);
+  return makeWatchBatch(paths, types, dirs);
 }
 
 /**
@@ -257,8 +270,7 @@ export class Watcher {
   #leading: boolean;
   #ref: boolean;
   #maxQueue: number;
-  #poll: boolean; // requested: force the poll fallback
-  #polling?: boolean; // effective poll state (forced, or no native backend), memoized
+  #backend: WatchBackendName;
   #signal?: AbortSignal | undefined;
 
   #changeListeners = new Set<WatchChangeListener>();
@@ -267,9 +279,7 @@ export class Watcher {
   #closeWaiters = new Set<() => void>(); // woken by close() to release `once()` / async iteration
 
   #pauseDepth = 0; // re-entrant: every pause() must be matched by a resume() (or resume(true))
-  #pausedEvents = new Map<string, WatchEvent>(); // coalesced by path while paused/delivering, flushed later
-  #pausedOverflow = false;
-  #delivering = false; // an async onChange is in flight — buffer + coalesce until it settles
+  #inFlight: Promise<void> | null = null; // an async onChange's settling: the core holds what follows until it ends
 
   public constructor(options: WatchOptions = {}) {
     this.#filesMode = options.files != null;
@@ -290,7 +300,7 @@ export class Watcher {
     this.#leading = options.leading ?? false;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
-    this.#poll = options.polling ?? false;
+    this.#backend = resolveBackend(options.backend);
     this.#signal = options.signal;
 
     if (options.onChange) {
@@ -331,10 +341,13 @@ export class Watcher {
       maxDebounceMs: this.#maxDebounceMs,
       leading: this.#leading,
       ref: this.#ref,
-      polling: this.#poll,
+      backend: this.#backend,
     };
     this.#handle = watchStart(config, this.#onNativeChange, this.#onNativeError);
     this.#started = true;
+    if (this.#pauseDepth !== 0) {
+      this.#pushHold(); // paused before start
+    }
 
     if (this.#signal) {
       this.#onAbort = () => this.close();
@@ -353,15 +366,12 @@ export class Watcher {
       return;
     }
     this.#closed = true;
-    // Drop anything buffered so a still-settling async onChange can't flush a
-    // batch to listeners after close() (see the #delivering guard in #deliver).
-    this.#pausedEvents.clear();
-    this.#pausedOverflow = false;
     if (this.#signal && this.#onAbort) {
       this.#signal.removeEventListener("abort", this.#onAbort);
       this.#onAbort = undefined;
     }
     if (this.#handle >= 0) {
+      this.#backend = watchBackend(this.#handle) ?? this.#backend; // a limit may have swapped it to "poll"
       watchClose(this.#handle);
       this.#handle = -1;
     }
@@ -552,19 +562,24 @@ export class Watcher {
 
   /**
    * Suspend delivery to listeners. The OS keeps watching and changes keep being
-   * collected + coalesced; {@link resume} flushes everything buffered since as a
-   * single batch. Handy for muting a build tool's own output writes.
+   * collected + coalesced; {@link resume} delivers what came due meanwhile as one
+   * batch, inside the call (a change still inside its debounce follows when it
+   * expires); {@link flush} delivers through a pause. Handy for muting a build tool's own
+   * output writes. A target change while paused drops what it stops watching.
    *
    * Re-entrant: nested `pause()` calls stack — each needs a matching `resume()`.
    */
   public pause(): this {
-    this.#pauseDepth++;
+    if (++this.#pauseDepth === 1) {
+      this.#pushHold();
+    }
     return this;
   }
 
   /**
-   * Undo one {@link pause}. Delivery resumes (flushing everything buffered as one
-   * coalesced batch) only when the last outstanding pause is lifted. Pass
+   * Undo one {@link pause}. Delivery resumes only when the last outstanding pause is
+   * lifted: what came due meanwhile is delivered as one coalesced batch inside this
+   * call, unless an async listener is still running (then when it settles). Pass
    * `force: true` to drop all outstanding pauses at once.
    */
   public resume(force = false): this {
@@ -573,7 +588,7 @@ export class Watcher {
     }
     this.#pauseDepth = force ? 0 : this.#pauseDepth - 1;
     if (this.#pauseDepth === 0) {
-      this.#flushBuffered();
+      this.#pushHold();
     }
     return this;
   }
@@ -584,16 +599,37 @@ export class Watcher {
   }
 
   /**
-   * Force-deliver everything buffered by {@link pause} (or a still-running async
-   * `onChange`) right now, as one coalesced batch, without lifting any pause.
-   * No-op while a delivery is in flight (flushing then would let async handlers
-   * overlap) or when nothing is buffered.
+   * Resolve once every change made on disk before the call has reached the change
+   * listeners, without waiting for the debounce: the OS is asked for every event up
+   * to now, and what it reports is delivered at once, as one batch. A change the
+   * watcher holds back is delivered too: one buffered by {@link pause} (the pause
+   * stays), or one queued behind an async `onChange`, whose promise is awaited.
+   * Changes made after the call may ride along in the same batch; none is waited for.
+   *
+   * Resolves at once before {@link start} and after {@link close}; closing while it
+   * waits resolves it. Never rejects: a listener's throw goes to `onError`.
+   * The async iterator and {@link once} count as reached once the batch is queued
+   * for them. An async `onChange` that awaits `flush()` waits on itself: it never
+   * resolves. The wait has no timeout: under heavy OS load events can take seconds;
+   * race it with your own timer if you need a bound. With the `"windows"` and `"poll"`
+   * backends, and `"fsevents"` with a root on another volume than the temp folder or no
+   * private temp directory, each call rescans the roots (poll in files-set mode re-stats
+   * only the files).
    */
-  public flush(): this {
-    if (!this.#delivering && (this.#pausedEvents.size !== 0 || this.#pausedOverflow)) {
-      this.#emitBuffered();
+  public async flush(): Promise<void> {
+    await watchFlush(this.#handle); // not started or closed: an unknown handle, resolved at once
+    // Every change before the call is now delivered: the core waited out a busy listener and
+    // delivered through a pause. An async listener may still be settling on that batch.
+    const inFlight = this.#inFlight;
+    if (inFlight !== null && !this.#closed) {
+      await new Promise<void>((resolve) => {
+        this.#closeWaiters.add(resolve);
+        void inFlight.then(() => {
+          this.#closeWaiters.delete(resolve);
+          resolve();
+        });
+      });
     }
-    return this;
   }
 
   // --- State (read-only) ---
@@ -618,11 +654,12 @@ export class Watcher {
     return this.#filesMode ? this.#members.slice() : null;
   }
 
-  /** Whether the portable poll fallback is in use — either forced (`polling: true`)
-   *  or because no OS-event backend exists on this platform. Poll is correct but
-   *  higher-latency/CPU, so consumers may warn or adjust. */
-  public get polling(): boolean {
-    return (this.#polling ??= this.#poll || !watchHasNativeBackend());
+  /** The backend in use: {@link WatchOptions.backend} as resolved on this OS (`"default"`
+   *  and a name this OS cannot run both resolve to the platform's own), or `"poll"` once
+   *  the watcher swapped to polling the whole tree: at the OS watch or descriptor limit
+   *  (`ELIMIT`), or when its subscription failed (`EBACKEND`, at start too). */
+  public get backend(): WatchBackendName {
+    return this.#handle >= 0 ? (watchBackend(this.#handle) ?? this.#backend) : this.#backend;
   }
 
   // --- Disposal ---
@@ -645,6 +682,13 @@ export class Watcher {
       return this.#roots.slice();
     }
     return (this.#derivedRoots ??= deriveRoots(this.#members));
+  }
+
+  /** Tell the core what holds delivery: a pause, or an async listener still settling. */
+  #pushHold(): void {
+    if (this.#handle >= 0) {
+      watchSetHold(this.#handle, this.#pauseDepth !== 0, this.#inFlight !== null);
+    }
   }
 
   #pushTargets(): this {
@@ -682,25 +726,16 @@ export class Watcher {
     if (!batch) {
       return;
     }
-    // Buffer + coalesce while paused, or while a prior async onChange is still
-    // running — so async listeners never overlap (a locking onChange can't
-    // re-enter) and bursts collapse into the next delivery.
-    if (this.#pauseDepth > 0 || this.#delivering) {
-      const events = batch.events;
-      for (let i = 0; i < events.length; i++) {
-        this.#mergePaused(events[i]);
-      }
-      this.#pausedOverflow ||= batch.overflow;
-      return;
-    }
+    // The core holds delivery while paused or while an async onChange settles (#pushHold), so a
+    // batch reaching here is due now; async listeners never overlap.
     this.#deliver(batch);
   };
 
   /**
    * Deliver a batch to every change listener. Sync listeners run inline;
    * listeners returning a promise are awaited (serialized) — until they all
-   * settle, further batches buffer and coalesce. Any throw/rejection is routed
-   * to the error listeners.
+   * settle, the core holds and coalesces further changes. Any throw/rejection is
+   * routed to the error listeners.
    */
   #deliver(batch: WatchBatch): void {
     if (this.#closed) {
@@ -720,55 +755,19 @@ export class Watcher {
     if (pending === null) {
       return; // fully synchronous delivery
     }
-    this.#delivering = true;
-    void Promise.allSettled(pending).then((results) => {
-      this.#delivering = false;
+    this.#inFlight = Promise.allSettled(pending).then((results) => {
+      this.#inFlight = null;
       if (this.#closed) {
-        return; // closed while an async onChange was settling: don't route errors or flush post-close
+        return; // closed while an async onChange was settling: don't route errors post-close
       }
       for (const r of results) {
         if (r.status === "rejected") {
           this.#emitError(r.reason);
         }
       }
-      this.#flushBuffered();
+      this.#pushHold(); // what the core held meanwhile and is due is delivered inside this call
     });
-  }
-
-  /** Deliver the buffer as one coalesced batch, but only when unpaused and idle. */
-  #flushBuffered(): void {
-    if (this.#pauseDepth === 0) {
-      this.flush();
-    }
-  }
-
-  /** Drain the paused/coalesced buffer into a single delivered batch (unconditional). */
-  #emitBuffered(): void {
-    const pending = this.#pausedEvents;
-    const events = [...pending.values()];
-    pending.clear();
-    const overflow = this.#pausedOverflow;
-    this.#pausedOverflow = false;
-    this.#deliver({ events, paths: events.map((e) => e.path), overflow });
-  }
-
-  /** Coalesce an event into the paused buffer (mirrors the native merge rules). */
-  #mergePaused(e: WatchEvent): void {
-    const pending = this.#pausedEvents;
-    const path = e.path;
-    const prev = pending.get(path);
-    if (prev === undefined) {
-      pending.set(path, e);
-    } else if (e.type === "create") {
-      pending.set(path, { path, type: prev.type === "delete" ? "update" : "create", isDir: e.isDir });
-    } else if (e.type === "delete") {
-      if (prev.type === "create") {
-        pending.delete(path); // create then delete cancels out
-      } else {
-        pending.set(path, e);
-      }
-    }
-    // "update" never overrides a pending create/delete
+    this.#pushHold();
   }
 
   #onNativeError = (err: Error): void => {
@@ -843,7 +842,6 @@ export async function getWatchEventsSince(
     ig.globs,
     options?.followSymlinks ?? false
   );
-  // postProcessBatch returns null only when every event was filtered out (and no
-  // overflow) — that means an empty result, NOT the unfiltered native batch.
+  // postProcessBatch returns null when nothing survived the filters: an empty result.
   return postProcessBatch(native, ig.predicates, options?.normalizePaths ?? true) ?? EMPTY_BATCH;
 }

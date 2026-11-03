@@ -5,6 +5,7 @@
 
 #  include "../includes.h"
 #  include "../file-hash-cache/file-hash-cache-format.h"
+#  include "hash-file-helpers.h"
 
 #  include <fcntl.h>
 #  include <io.h>
@@ -950,8 +951,6 @@ namespace fast_fs_hash {
     DirFd(DirFd &&) noexcept = default;
     DirFd & operator=(DirFd &&) noexcept = default;
   };
-
-#  include "hash-file-helpers.h"
 
   /**
    * Per-thread path resolver for cache stat/hash workers (Windows).

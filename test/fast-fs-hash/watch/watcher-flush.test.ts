@@ -1,0 +1,1096 @@
+import { fork } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { WatchBatch, WatchOptions } from "fast-fs-hash";
+import { Watcher } from "fast-fs-hash";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { tmpRoot } from "../_tmp-root";
+import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-flush");
+// A debounce no test outlives: whatever these tests see came through flush(), not the timer.
+const HELD = { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000 } as const;
+const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
+const WORKER_SCRIPT = join(__dirname, "..", "_worker-thread-helper.mjs");
+const FSEVENTS = process.platform === "darwin";
+
+let dirSeq = 0;
+const watchers: Watcher[] = [];
+
+beforeEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterEach(async () => {
+  await Promise.all(watchers.splice(0).map((w) => w.close()));
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+function freshDir(): string {
+  const d = join(TMP_DIR, `d${dirSeq++}`);
+  mkdirSync(d, { recursive: true });
+  return d;
+}
+
+async function started(options: WatchOptions): Promise<{ w: Watcher; batches: WatchBatch[] }> {
+  const batches: WatchBatch[] = [];
+  const w = new Watcher({ onChange: (b) => batches.push(b), ...options });
+  watchers.push(w);
+  await w.start();
+  return { w, batches };
+}
+
+const names = (batches: readonly WatchBatch[]): string[] =>
+  batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(e.path.lastIndexOf("/") + 1)}`));
+
+const COOKIE_BASE = join(tmpdir(), "fast-fs-hash-barrier");
+
+/** This process's barrier directories (FSEvents), `<pid>-<suffix>`. */
+const ownCookieDirs = (): string[] => readdirSync(COOKIE_BASE).filter((n) => n.startsWith(`${process.pid}-`));
+
+/** The barrier directory of the watcher this process started last. */
+function newestCookieDir(): string {
+  const dirs = ownCookieDirs().map((n) => join(COOKIE_BASE, n));
+  return dirs.reduce((a, b) => (statSync(b).birthtimeMs > statSync(a).birthtimeMs ? b : a));
+}
+
+for (const backend of WATCH_BACKENDS) {
+  const label = backend;
+  const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ backend, ...HELD, ...extra });
+
+  describe(`Watcher.flush() [${label}]`, () => {
+    it("delivers a change written just before it, in one batch, before resolving", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      writeFileSync(join(dir, "b.txt"), "1");
+      await w.flush();
+
+      expect(batches.length).toBe(1);
+      expect(names(batches).sort()).toEqual(["create a.txt", "create b.txt"]);
+    });
+
+    it("resolves without calling the listener when nothing changed", async () => {
+      const { w, batches } = await started(opts({ paths: freshDir() }));
+
+      await w.flush();
+
+      expect(batches).toEqual([]);
+    });
+
+    it("delivers through a pause and leaves the watcher paused", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      w.pause();
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+      expect(batches[0].overflow).toBe(false);
+      expect(w.paused).toBe(true);
+    });
+
+    it("never reports a file created and deleted while paused", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      w.pause();
+      writeFileSync(join(dir, "tmp.txt"), "1");
+      rmSync(join(dir, "tmp.txt"));
+      writeFileSync(join(dir, "keep.txt"), "1");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create keep.txt"]);
+    });
+
+    it("waits for an async listener in flight and for the batch queued behind it", async () => {
+      const dir = freshDir();
+      const log: string[] = [];
+      let releaseFirst!: () => void;
+      const w = (
+        await started(
+          opts({
+            paths: dir,
+            onChange: async (b) => {
+              const name = names([b]).join();
+              log.push(`start ${name}`);
+              if (name === "create a.txt") {
+                await new Promise<void>((r) => (releaseFirst = r));
+              }
+              await new Promise((r) => setImmediate(r));
+              log.push(`end ${name}`);
+            },
+          })
+        )
+      ).w;
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const first = w.flush();
+      await waitUntil(() => log.length === 1);
+      writeFileSync(join(dir, "b.txt"), "1");
+      const second = w.flush().then(() => log.push("flushed"));
+      await idle(); // b reached the watcher, held behind the listener
+      releaseFirst();
+      await Promise.all([first, second]);
+
+      expect(log).toEqual([
+        "start create a.txt",
+        "end create a.txt",
+        "start create b.txt",
+        "end create b.txt",
+        "flushed",
+      ]);
+    });
+
+    it("each of several concurrent calls resolves with the changes before it delivered", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const first = w.flush().then(() => names(batches));
+      writeFileSync(join(dir, "b.txt"), "1");
+      const second = w.flush().then(() => names(batches));
+
+      expect(await first).toContain("create a.txt");
+      // A scan may catch b between its create and its write: an update then follows.
+      expect(await second).toEqual(expect.arrayContaining(["create a.txt", "create b.txt"]));
+    });
+
+    it("resolves at once on a watcher not started, and after close()", async () => {
+      const w = new Watcher(opts({ paths: freshDir() }));
+      watchers.push(w);
+
+      await w.flush();
+      w.close();
+      await w.flush();
+
+      expect(w.watching).toBe(false);
+    });
+
+    it("resolves when the watcher closes while it waits, delivering nothing after", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const flushed = w.flush();
+      w.close();
+      await flushed;
+
+      expect(batches).toEqual([]);
+    });
+
+    it("resolves when a listener throws, the error going to onError", async () => {
+      const dir = freshDir();
+      const errors: unknown[] = [];
+      const w = (
+        await started(
+          opts({
+            paths: dir,
+            onChange: () => {
+              throw new Error("boom");
+            },
+            onError: (e) => errors.push(e),
+          })
+        )
+      ).w;
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+
+      expect(errors.map((e) => (e as Error).message)).toEqual(["boom"]);
+    });
+
+    it("is not held by a leading-edge debounce window", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir, leading: true }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+      writeFileSync(join(dir, "b.txt"), "1");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create a.txt", "create b.txt"]);
+    });
+
+    it("delivers a write made before setPaths() widened the roots", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      w.setPaths([dir, freshDir()]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+    });
+
+    it("delivers a member's write made before add() of another member", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      const b = join(dir, "b.txt");
+      writeFileSync(a, "1");
+      writeFileSync(b, "1");
+      const { w, batches } = await started(opts({ files: [a] }));
+
+      writeFileSync(a, "22");
+      w.add(b);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["update a.txt"]);
+    });
+
+    it.each([
+      ["a root to its parent", { files: false }, (w: Watcher, dir: string) => w.setPaths([dir])],
+      [
+        "a root to its parent beside it",
+        { files: false },
+        (w: Watcher, dir: string, sub: string) => w.setPaths([dir, sub]),
+      ],
+      ["tree to files", { files: false }, (w: Watcher, _dir: string, _sub: string, x: string) => w.setFiles([x])],
+      ["files to tree", { files: true }, (w: Watcher) => w.setFiles(null)],
+    ])("delivers a write still watched after the targets move from %s", async (_name, start, move) => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      const x = join(sub, "x.txt");
+      mkdirSync(sub);
+      writeFileSync(x, "1");
+      const { w, batches } = await started(opts({ paths: sub, ...(start.files ? { files: [x] } : {}) }));
+
+      writeFileSync(x, "22");
+      move(w, dir, sub, x);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["update x.txt"]);
+    });
+
+    it("watches subdirectories after setFiles(null) returns to the same root", async () => {
+      const dir = freshDir();
+      const x = join(dir, "x.txt");
+      const y = join(dir, "sub", "y.txt");
+      mkdirSync(join(dir, "sub"));
+      writeFileSync(x, "1");
+      writeFileSync(y, "1");
+      const { w, batches } = await started(opts({ paths: dir, files: [x] }));
+
+      w.setFiles(null);
+      await w.flush();
+      writeFileSync(y, "22");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["update y.txt"]);
+    });
+
+    it("never runs a leading-edge onChange inside the flush() or setPaths() call", async () => {
+      const dir = freshDir();
+      let inCall = false;
+      const calledInside: string[] = [];
+      const { w } = await started(
+        opts({
+          paths: dir,
+          leading: true,
+          onChange: (b) => {
+            if (inCall) {
+              calledInside.push(...names([b]));
+            }
+          },
+        })
+      );
+      await idle();
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      inCall = true;
+      const flushed = w.flush();
+      inCall = false;
+      await flushed;
+      writeFileSync(join(dir, "b.txt"), "1");
+      inCall = true;
+      w.setPaths([dir, freshDir()]);
+      inCall = false;
+      await w.flush();
+
+      expect(calledInside).toEqual([]);
+    });
+
+    it("delivers a write made just before setPaths() without a flush()", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir, debounceMs: 1, maxDebounceMs: 5 }));
+      await idle();
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      w.setPaths([dir, freshDir()]);
+      await waitUntil(() => names(batches).includes("create a.txt"));
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+    });
+
+    it("delivers a write made right after setPaths() added its root", async () => {
+      const dir = freshDir();
+      const added = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      w.setPaths([dir, added]);
+      writeFileSync(join(added, "new.txt"), "1");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create new.txt"]);
+    });
+
+    it("delivers a write made right after add() of its file", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      const m = join(dir, "m.txt");
+      writeFileSync(a, "1");
+      writeFileSync(m, "1");
+      const { w, batches } = await started(opts({ files: [a] }));
+
+      w.add(m);
+      writeFileSync(m, "22");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["update m.txt"]);
+    });
+
+    it("never reports a file as existing when it was removed right after flush() was called", async () => {
+      const dir = freshDir();
+      const x = join(dir, "x.txt");
+      const { w, batches } = await started(opts({ paths: dir }));
+      await idle(); // the OS queue read empty first, as between a user's edits
+
+      writeFileSync(x, "1");
+      const flushed = w.flush();
+      rmSync(x);
+      await flushed;
+      await w.flush();
+
+      expect([undefined, "delete x.txt"]).toContain(lastEventOf(batches, "x.txt"));
+    });
+
+    it("reports a file as existing when it was rewritten right after flush() was called", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      writeFileSync(a, "old");
+      const { w, batches } = await started(opts({ paths: dir }));
+      await idle();
+
+      rmSync(a);
+      const flushed = w.flush();
+      writeFileSync(a, "new content");
+      await flushed;
+      await w.flush();
+
+      expect(["create a.txt", "update a.txt"]).toContain(lastEventOf(batches, "a.txt"));
+    });
+
+    it("reports a member as existing when it was removed before setFiles() and rewritten right after", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      const m = join(dir, "m.txt");
+      const b = join(dir, "b.txt");
+      writeFileSync(a, "1");
+      writeFileSync(m, "old");
+      writeFileSync(b, "1");
+      const { w, batches } = await started(opts({ files: [a, m] }));
+      await idle();
+
+      rmSync(m);
+      w.setFiles([a, m, b]);
+      writeFileSync(m, "new content");
+      await w.flush();
+      await w.flush();
+
+      expect(["create m.txt", "update m.txt"]).toContain(lastEventOf(batches, "m.txt"));
+    });
+
+    it("never reports a file as existing when it was removed right after setPaths()", async () => {
+      const dir = freshDir();
+      const x = join(dir, "x.txt");
+      const { w, batches } = await started(opts({ paths: dir }));
+      await idle();
+
+      writeFileSync(x, "1");
+      w.setPaths([dir, freshDir()]);
+      rmSync(x);
+      await w.flush();
+      await w.flush();
+
+      expect([undefined, "delete x.txt"]).toContain(lastEventOf(batches, "x.txt"));
+    });
+
+    it("reports a member deleted before it", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      writeFileSync(a, "1");
+      const { w, batches } = await started(opts({ files: [a] }));
+
+      rmSync(a);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete a.txt"]);
+    });
+
+    it("reports nothing for files setPaths() stops watching", async () => {
+      const kept = freshDir();
+      const dropped = freshDir();
+      writeFileSync(join(dropped, "b.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [kept, dropped] }));
+
+      writeFileSync(join(kept, "a.txt"), "1");
+      w.setPaths([kept]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+    });
+
+    it("reports nothing for a write under a root setPaths() drops", async () => {
+      const kept = freshDir();
+      const dropped = freshDir();
+      const { w, batches } = await started(opts({ paths: [kept, dropped] }));
+      await idle();
+
+      writeFileSync(join(dropped, "x.txt"), "1");
+      writeFileSync(join(kept, "y.txt"), "1");
+      w.setPaths([kept]);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create y.txt"]);
+    });
+
+    it("reports nothing for a file created just before setFiles() makes it a member", async () => {
+      const dir = freshDir();
+      const m1 = join(dir, "m1.txt");
+      const m2 = join(dir, "m2.txt");
+      writeFileSync(m1, "1");
+      const { w, batches } = await started(opts({ files: [m1] }));
+      await idle();
+
+      writeFileSync(m2, "1");
+      w.setFiles([m1, m2]);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("reports a deleted file once when setPaths() follows", async () => {
+      const dir = freshDir();
+      const f = join(dir, "f.txt");
+      writeFileSync(f, "1");
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      rmSync(f);
+      await w.flush();
+      w.setPaths([dir, freshDir()]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete f.txt"]);
+    });
+
+    it("reports nothing for a folder created just before setFiles() makes it a member (directories: true)", async () => {
+      const dir = freshDir();
+      const m1 = join(dir, "m1.txt");
+      const sub = join(dir, "sub");
+      writeFileSync(m1, "1");
+      const { w, batches } = await started(opts({ files: [m1], directories: true }));
+      await idle();
+
+      mkdirSync(sub);
+      w.setFiles([m1, sub]);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("reports nothing for a file in a new folder just before setFiles() makes it a member", async () => {
+      const dir = freshDir();
+      const m1 = join(dir, "m1.txt");
+      const sub = join(dir, "sub");
+      const x = join(sub, "x.txt");
+      writeFileSync(m1, "1");
+      const { w, batches } = await started(opts({ files: [m1] }));
+      await idle();
+
+      mkdirSync(sub);
+      writeFileSync(x, "1");
+      await idle(); // the OS reported the new folder before the call
+      w.setFiles([m1, x]);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("reports nothing for unchanged folder and file members when add() extends the set (directories: true)", async () => {
+      const p = freshDir();
+      const q = freshDir();
+      const d1 = join(p, "d1");
+      mkdirSync(d1);
+      const [f, g, h] = [join(p, "f.txt"), join(p, "g.txt"), join(q, "h.txt")];
+      for (const x of [f, g, h]) {
+        writeFileSync(x, "1");
+      }
+      const { w, batches } = await started(opts({ files: [d1, f], directories: true }));
+
+      w.add(g);
+      await w.flush();
+      w.add(h);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it.each([false, true])(
+      "reports nothing when a folder member goes back to being a watched tree (directories: %s)",
+      async (directories) => {
+        const d = freshDir();
+        for (let i = 0; i < 5; ++i) {
+          writeFileSync(join(d, `f${i}.txt`), "1");
+        }
+        const { w, batches } = await started(opts({ paths: d, directories }));
+
+        w.setFiles([d]);
+        await w.flush();
+        w.setFiles(null);
+        await w.flush();
+        await w.flush();
+
+        expect(names(batches)).toEqual([]);
+      }
+    );
+
+    // inotify and kqueue lose a root moved away and back (T16).
+    it.skipIf(["inotify", "kqueue"].includes(backend === "default" ? DEFAULT_BACKEND : backend))(
+      "never reports a member of a nested folder deleted when its parent folder is moved away and back",
+      async () => {
+        const a = freshDir();
+        const sub = join(a, "sub");
+        mkdirSync(sub);
+        const x = join(a, "x.txt");
+        const y = join(sub, "y.txt");
+        writeFileSync(x, "1");
+        writeFileSync(y, "1");
+        const { w, batches } = await started(opts({ files: [x, y] }));
+
+        renameSync(a, `${a}-moved`);
+        renameSync(`${a}-moved`, a);
+        await w.flush();
+        await w.flush();
+
+        const last = [lastEventOf(batches, "x.txt"), lastEventOf(batches, "y.txt")];
+        expect(last.filter((e) => e?.startsWith("delete"))).toEqual([]);
+      }
+    );
+
+    it("delivers each flushed change in its own batch to a sync listener", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+      writeFileSync(join(dir, "b.txt"), "1");
+      await w.flush();
+
+      expect(batches.map((b) => names([b]))).toEqual([["create a.txt"], ["create b.txt"]]);
+    });
+
+    it("reports nothing for a change under a root setPaths() drops while a flush() is scanning", async () => {
+      const a = freshDir();
+      const b = freshDir();
+      const { w, batches } = await started(opts({ paths: [a, b] }));
+      await idle();
+
+      writeFileSync(join(b, "x.txt"), "1");
+      const flushed = w.flush();
+      w.setPaths([a]);
+      await flushed;
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("delivers within resume() what the pause held past its debounce", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5 }));
+      const seen = (await started(opts({ paths: dir, debounceMs: 0, maxDebounceMs: 0 }))).batches;
+      w.pause();
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await waitUntil(() => seen.length !== 0); // an unpaused watcher saw it: so did this one, about then
+      await idle(); // past its debounce: held by the pause
+      w.resume();
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+    });
+
+    it("leaves a change inside its debounce when a pause is lifted", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await idle(); // seen, its (long) debounce running
+      w.pause();
+      w.resume();
+      await idle();
+      const afterResume = names(batches);
+      await w.flush();
+
+      expect({ afterResume, afterFlush: names(batches) }).toEqual({ afterResume: [], afterFlush: ["create a.txt"] });
+    });
+
+    it("reports only the member when a member's folder is removed (directories: true)", async () => {
+      const d = freshDir();
+      const m = join(d, "m.txt");
+      writeFileSync(m, "1");
+      const { w, batches } = await started(opts({ files: [m], directories: true }));
+
+      rmSync(d, { recursive: true });
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete m.txt"]);
+    });
+
+    it("leaves a change inside its debounce when a pause is lifted, after the held change was undone", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir, debounceMs: 80, maxDebounceMs: 80 }));
+      w.pause();
+
+      writeFileSync(join(dir, "tmp.txt"), "1");
+      // Past its native debounce, held by the pause: no fake timer reaches libuv's, and a pause shows nothing.
+      await new Promise((r) => setTimeout(r, 160));
+      rmSync(join(dir, "tmp.txt"));
+      await idle(); // its create undone: nothing held any more
+      writeFileSync(join(dir, "a.txt"), "1");
+      await idle(); // seen, inside its debounce
+      w.resume();
+      const afterResume = names(batches);
+      await w.flush();
+
+      expect({ afterResume, afterFlush: names(batches) }).toEqual({ afterResume: [], afterFlush: ["create a.txt"] });
+    });
+
+    it("holds changes when paused before start(), delivering them on resume()", async () => {
+      const dir = freshDir();
+      const batches: WatchBatch[] = [];
+      const w = new Watcher(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5, onChange: (b) => batches.push(b) }));
+      watchers.push(w);
+      w.pause();
+      await w.start();
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await idle();
+      await idle();
+      const whilePaused = names(batches);
+      w.resume();
+      await w.flush();
+
+      expect({ whilePaused, afterResume: names(batches) }).toEqual({ whilePaused: [], afterResume: ["create a.txt"] });
+    });
+
+    it("reports nothing for a root dropped and added back while its change waited", async () => {
+      const a = freshDir();
+      const b = freshDir();
+      const x = join(b, "x.txt");
+      writeFileSync(x, "1");
+      const { w, batches } = await started(opts({ paths: [a, b] }));
+      await idle();
+
+      rmSync(x);
+      await idle(); // the delete reached the watcher, not yet delivered
+      w.setPaths([a]);
+      writeFileSync(x, "2");
+      w.setPaths([a, b]);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it.each(["paused", "behind an async listener"])(
+      "never delivers a change under a root setPaths() dropped while %s",
+      async (held) => {
+        const a = freshDir();
+        const b = freshDir();
+        const delivered: string[] = [];
+        let release!: () => void;
+        const { w } = await started(
+          opts({
+            paths: [a, b],
+            debounceMs: 2,
+            maxDebounceMs: 5,
+            onChange: async (batch) => {
+              delivered.push(...names([batch]));
+              if (held !== "paused" && delivered.length === 1) {
+                await new Promise<void>((r) => (release = r));
+              }
+            },
+          })
+        );
+        if (held === "paused") {
+          w.pause();
+        } else {
+          writeFileSync(join(a, "first.txt"), "1");
+          await waitUntil(() => delivered.length === 1);
+        }
+
+        writeFileSync(join(b, "x.txt"), "1");
+        await idle();
+        await idle(); // delivered by the debounce to wherever the hold keeps it
+        w.setPaths([a]);
+        if (held === "paused") {
+          w.resume();
+        } else {
+          release();
+        }
+        await w.flush();
+
+        expect(delivered).toEqual(held === "paused" ? [] : ["create first.txt"]);
+      }
+    );
+
+    it("delivers a change another thread makes while setPaths() rebuilds", async () => {
+      // Outside the workspace: a 1000-file root (500 ends too soon), so the rebuild lasts long enough for the write to land inside it.
+      const big = mkdtempSync(join(tmpdir(), "ffh-watch-rebuild-"));
+      try {
+        for (let i = 0; i < 1000; ++i) {
+          writeFileSync(join(big, `f${i}.txt`), "1");
+        }
+        const kept = freshDir();
+        const file = join(kept, "f.txt");
+        writeFileSync(file, "old");
+        const { w, batches } = await started(opts({ paths: [kept], directories: true }));
+        await idle();
+        const writer = new Worker(
+          `const { parentPort, workerData } = require("node:worker_threads");
+           const { mkdirSync, writeFileSync } = require("node:fs");
+           parentPort.once("message", () => setTimeout(() => {
+             writeFileSync(workerData + "/f.txt", "new content");
+             mkdirSync(workerData + "/sub");
+             parentPort.postMessage(0);
+           }, 10));`,
+          { eval: true, workerData: kept }
+        );
+        const written = new Promise((r) => writer.once("message", r));
+        writer.postMessage(0);
+        w.setPaths([big, kept]);
+        await written;
+        await writer.terminate();
+        await w.flush();
+
+        expect(names(batches).sort()).toEqual(["create sub", "update f.txt"]);
+      } finally {
+        rmSync(big, { recursive: true, force: true });
+      }
+    });
+
+    it("stops at the batch holding the changes before the call while a writer keeps writing", async () => {
+      const dir = freshDir();
+      let settled = 0;
+      const { w, batches } = await started(
+        opts({
+          paths: dir,
+          debounceMs: 2,
+          maxDebounceMs: 5,
+          onChange: async (b) => {
+            batches.push(b);
+            await new Promise((r) => setTimeout(r, 10));
+            ++settled;
+          },
+        })
+      );
+      let writing = true;
+      let n = 0;
+      const writer = (async () => {
+        while (writing) {
+          writeFileSync(join(dir, `w${n++}.txt`), "1");
+          await new Promise((r) => setImmediate(r));
+        }
+      })();
+
+      writeFileSync(join(dir, "before.txt"), "1");
+      await w.flush();
+      const settledAtFlush = settled;
+      writing = false;
+      await writer;
+
+      // Resolved once the batch holding before.txt settled, while the writer still wrote (waiting
+      // for quiet would never resolve); a later batch may settle before the resolution runs.
+      const holding = batches.findIndex((b) => names([b]).includes("create before.txt"));
+      expect(holding).toBeGreaterThanOrEqual(0);
+      expect(settledAtFlush).toBeGreaterThanOrEqual(holding + 1);
+    });
+
+    it("resolves while a busy async listener keeps being handed new changes", async () => {
+      const dir = freshDir();
+      let calls = 0;
+      let starved!: (v: string) => void;
+      const sixthCall = new Promise<string>((r) => (starved = r));
+      const { w } = await started(
+        opts({
+          paths: dir,
+          debounceMs: 2,
+          maxDebounceMs: 5,
+          onChange: async () => {
+            writeFileSync(join(dir, `f${++calls}.txt`), "1"); // a new change behind every delivery
+            if (calls === 6) {
+              starved("starved");
+            }
+            await idle(); // that change reaches the watcher while this listener is still busy
+          },
+        })
+      );
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await waitUntil(() => calls === 1);
+      const flushed = w.flush().then(() => "resolved");
+
+      expect(await Promise.race([flushed, sixthCall])).toBe("resolved");
+      w.close(); // the listener would write forever
+    });
+
+    it("resolves when the watcher closes while it waits on an async listener", async () => {
+      const dir = freshDir();
+      let called!: () => void;
+      const listenerCalled = new Promise<void>((r) => (called = r));
+      const { w } = await started(
+        opts({
+          paths: dir,
+          onChange: () => {
+            called();
+            return new Promise<void>(() => {}); // never settles
+          },
+        })
+      );
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const flushed = w.flush();
+      await listenerCalled;
+      w.close();
+
+      await flushed;
+    });
+
+    it("holds a change behind an async listener while paused, delivering it on resume()", async () => {
+      const dir = freshDir();
+      const delivered: string[] = [];
+      let releaseFirst!: () => void;
+      const { w } = await started(
+        opts({
+          paths: dir,
+          debounceMs: 2,
+          maxDebounceMs: 5,
+          onChange: async (b) => {
+            delivered.push(...names([b]));
+            if (delivered.length === 1) {
+              await new Promise<void>((r) => (releaseFirst = r));
+            }
+          },
+        })
+      );
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await waitUntil(() => delivered.length === 1);
+      w.pause();
+      writeFileSync(join(dir, "b.txt"), "1");
+      await idle(); // b reached the watcher, held behind the listener
+      releaseFirst();
+      await idle();
+      await idle();
+      const whilePaused = [...delivered];
+      w.resume();
+      await w.flush();
+
+      expect({ whilePaused, afterResume: delivered }).toEqual({
+        whilePaused: ["create a.txt"],
+        afterResume: ["create a.txt", "create b.txt"],
+      });
+    });
+
+    it("never starts a batch while an async listener runs, resume() included", async () => {
+      const dir = freshDir();
+      const delivered: string[] = [];
+      let releaseFirst!: () => void;
+      const { w } = await started(
+        opts({
+          paths: dir,
+          debounceMs: 2,
+          maxDebounceMs: 5,
+          onChange: async (b) => {
+            delivered.push(...names([b]));
+            if (delivered.length === 1) {
+              await new Promise<void>((r) => (releaseFirst = r));
+            }
+          },
+        })
+      );
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const first = w.flush();
+      await waitUntil(() => delivered.length === 1);
+      w.pause();
+      writeFileSync(join(dir, "b.txt"), "1");
+      await idle(); // b reached the watcher, held behind the listener
+      w.resume();
+      await idle(); // resume() delivers at a later turn: still held by the running listener
+      const whileRunning = [...delivered];
+      releaseFirst();
+      await first;
+      await w.flush();
+
+      expect({ whileRunning, after: delivered }).toEqual({
+        whileRunning: ["create a.txt"],
+        after: ["create a.txt", "create b.txt"],
+      });
+    });
+
+    it("resolves once() with the flushed batch", async () => {
+      const dir = freshDir();
+      const w = (await started(opts({ paths: dir, onChange: undefined }))).w;
+      const next = w.once("change");
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+
+      expect(names([await next])).toEqual(["create a.txt"]);
+    });
+
+    it("queues the flushed batch for an async iterator", async () => {
+      const dir = freshDir();
+      const w = (await started(opts({ paths: dir, onChange: undefined }))).w;
+      const it = w[Symbol.asyncIterator]();
+      const next = it.next();
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+
+      expect(names([(await next).value as WatchBatch])).toEqual(["create a.txt"]);
+    });
+
+    it("keeps an unref'd process alive until it resolves", async () => {
+      const dir = freshDir();
+      const child = fork(CHILD_SCRIPT, [JSON.stringify({ mode: "watch-flush", dir, backend })]);
+      try {
+        const reply = await new Promise<{ events: string[] }>((res, rej) => {
+          child.once("message", (m) => res(m as { events: string[] }));
+          child.once("exit", () => rej(new Error("child exited before flush() resolved")));
+        });
+        expect(reply.events.map((p) => p.slice(p.lastIndexOf("/") + 1))).toEqual(["a.txt"]);
+      } finally {
+        child.kill();
+      }
+    });
+
+    it("lets a worker exit with a flush() pending", async () => {
+      const dir = freshDir();
+      const worker = new Worker(WORKER_SCRIPT, { workerData: { mode: "watch-teardown", dir, backend } });
+      const errors: unknown[] = [];
+      worker.on("error", (e) => errors.push(e));
+      await new Promise<void>((r) => worker.once("message", () => r()));
+
+      const code = await worker.terminate();
+
+      expect({ code, errors }).toEqual({ code: 1, errors: [] });
+    });
+  });
+}
+
+describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", () => {
+  it("still delivers after the barrier directory was removed", async () => {
+    const dir = freshDir();
+    const { w, batches } = await started({ ...HELD, paths: dir });
+
+    rmSync(newestCookieDir(), { recursive: true });
+    writeFileSync(join(dir, "a.txt"), "1");
+    await w.flush();
+
+    expect(names(batches)).toEqual(["create a.txt"]);
+  });
+
+  it("still delivers when the barrier directory is not writable", async () => {
+    const dir = freshDir();
+    const { w, batches } = await started({ ...HELD, paths: dir });
+    const cookies = newestCookieDir();
+
+    chmodSync(cookies, 0o500);
+    try {
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+    } finally {
+      chmodSync(cookies, 0o700);
+    }
+
+    expect(names(batches)).toEqual(["create a.txt"]);
+  });
+
+  it("makes its own barrier directory beside leftovers named for this process id", async () => {
+    mkdirSync(COOKIE_BASE, { recursive: true });
+    const leftovers: string[] = [];
+    for (let n = 0; n < 200; ++n) {
+      const d = join(COOKIE_BASE, `${process.pid}-${n}`);
+      if (!ownCookieDirs().includes(`${process.pid}-${n}`)) {
+        mkdirSync(d);
+        leftovers.push(d);
+      }
+    }
+    try {
+      const before = new Set(ownCookieDirs());
+      const dir = freshDir();
+      const { w, batches } = await started({ ...HELD, paths: dir });
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+
+      expect(ownCookieDirs().filter((n) => !before.has(n)).length).toBe(1);
+      expect(names(batches)).toEqual(["create a.txt"]);
+    } finally {
+      for (const d of leftovers) {
+        rmSync(d, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("never reports barrier files under a root holding the temp folder", async () => {
+    const root = freshDir();
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = join(root, "tmp");
+    mkdirSync(process.env.TMPDIR);
+    try {
+      const { w, batches } = await started({ ...HELD, paths: root, ignore: [] });
+      writeFileSync(join(root, "a.txt"), "1");
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+    } finally {
+      if (before === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = before;
+      }
+    }
+  });
+});
+
+/** The last event reported for `name`, as `"<type> <name>"`, or undefined. */
+function lastEventOf(batches: readonly WatchBatch[], name: string): string | undefined {
+  return names(batches)
+    .filter((n) => n.endsWith(` ${name}`))
+    .at(-1);
+}
+
+/** Let the watcher read its OS queue empty: the reorder windows open only from an idle queue. */
+function idle(): Promise<void> {
+  return new Promise((r) => setTimeout(r, 20));
+}
+
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  while (!predicate()) {
+    await new Promise((r) => setImmediate(r));
+  }
+}

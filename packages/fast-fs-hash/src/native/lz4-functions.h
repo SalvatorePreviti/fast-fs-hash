@@ -5,6 +5,7 @@
 #include "AddonWorker.h"
 #include "Lz4CompressFileWorker.h"
 #include "Lz4DecompressAndWriteWorker.h"
+#include "napi-helpers.h"
 #include <lz4.h>
 
 /**

@@ -4,6 +4,8 @@
 #include "includes.h"
 #include "AlignedPtr.h"
 #include "AddonWorker.h"
+#include "HashFilesWorker.h"
+#include "PathIndex.h"
 
 class InstanceHashWorker final : public fast_fs_hash::AddonWorker {
  public:

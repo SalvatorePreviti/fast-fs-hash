@@ -357,13 +357,7 @@ export class FileHashCache {
       ...watchOptions,
       files: watchedFiles(),
       onChange: (batch) => {
-        if (batch.overflow) {
-          // Events were dropped, so `paths` no longer lists everything that
-          // changed — nothing can be assumed clean. Re-validate the whole set.
-          this.invalidateAll();
-        } else {
-          this.invalidate(batch.paths);
-        }
+        this.invalidate(batch.paths);
         // Returned, not dropped: Watcher decides whether to serialize batches and
         // where to route a rejection by inspecting this value.
         return onChange?.(batch);

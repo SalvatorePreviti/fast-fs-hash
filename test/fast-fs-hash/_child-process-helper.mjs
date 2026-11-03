@@ -9,6 +9,13 @@
  *                  then waits for a "release" message from the parent to close/dispose
  *                  the cache and send { released: true }. If no release message arrives,
  *                  the process hangs until killed — the OS releases the lock on exit.
+ *   watch-flush: an unref'd watcher with a flush() pending; sends { events } once it resolves.
+ *   watch-error-codes: a watcher started and flushed once; prints its error codes as JSON.
+ *   watch-limit: a watcher past its OS limit; writes files at once and another after a flush(), prints
+ *                { codes, backend, events: [by the first flush, by the second], freeFds: [before, after] } as JSON
+ *                (freeFds counted with `countFds`);
+ *                with `small`, then a second watcher on it: { again: { codes, backend } }.
+ *   watch-drop: a watcher reporting ready; on a message, flush() and send { paths, overflow }.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
@@ -46,12 +53,115 @@ if (args.mode === "lock-and-hang") {
 }
 
 if (args.mode === "watch-ref") {
-  const w = watch({ paths: args.dir, polling: args.polling, ref: args.ref, onChange: () => {} });
+  const w = watch({ paths: args.dir, backend: args.backend, ref: args.ref, onChange: () => {} });
   if (args.unrefAfterStart) {
     w.unref();
   }
   process.send({ ready: true });
   process.channel.unref(); // the IPC channel would otherwise hold us open and mask the watcher's ref state
+}
+
+if (args.mode === "watch-flush") {
+  // An unref'd watcher whose only pending work is a flush(): the barrier alone must keep us alive.
+  const events = [];
+  const w = watch({
+    paths: args.dir,
+    backend: args.backend,
+    debounceMs: 60_000,
+    maxDebounceMs: 60_000,
+    onChange: (b) => events.push(...b.events.map((e) => e.path)),
+  });
+  process.channel.unref();
+  const { writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  writeFileSync(join(args.dir, "a.txt"), "1");
+  void w.flush().then(() => process.send({ events }, () => w.close()));
+}
+
+if (args.mode === "watch-error-codes") {
+  // Starts a watcher, flushes once, prints the error codes it reported as JSON and exits.
+  const codes = [];
+  const w = watch({ paths: args.paths ?? args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
+  await w.flush();
+  w.close();
+  const { writeSync } = await import("node:fs");
+  writeSync(1, `${JSON.stringify(codes)}\n`); // fd 1 is open; console.log would need a new fd, and none may be left
+}
+
+if (args.mode === "watch-limit") {
+  const { closeSync, openSync, writeFileSync, writeSync } = await import("node:fs");
+  const { join, relative } = await import("node:path");
+  const freeFds = () => {
+    if (!args.countFds) {
+      return -1; // opening every descriptor the process may hold takes seconds at a high limit
+    }
+    const fds = [];
+    try {
+      for (;;) {
+        fds.push(openSync("/dev/null", "r"));
+      }
+    } catch {
+      // EMFILE: every descriptor taken
+    }
+    for (const fd of fds) {
+      closeSync(fd);
+    }
+    return fds.length;
+  };
+  const before = freeFds();
+  const codes = [];
+  const events = [];
+  const w = watch({
+    paths: args.dir,
+    backend: args.backend,
+    followSymlinks: args.followSymlinks,
+    debounceMs: 0,
+    onError: (e) => codes.push(e.code),
+    onChange: (b) => {
+      for (const e of b.events) {
+        events.push(`${e.type} ${relative(args.dir, e.path)}`);
+      }
+    },
+  });
+  for (const name of args.first) {
+    writeFileSync(join(args.dir, name), "22"); // before the watcher reacts to its limit
+  }
+  await w.flush();
+  const first = events.splice(0);
+  writeFileSync(join(args.dir, args.second), "333");
+  await w.flush();
+  const result = { codes, backend: w.backend, events: [first, events], freeFds: [before, freeFds()] };
+  w.close();
+  if (args.small) {
+    const again = [];
+    const w2 = watch({ paths: args.small, backend: args.backend, onError: (e) => again.push(e.code) });
+    await w2.flush();
+    result.again = { codes: again, backend: w2.backend };
+    w2.close();
+  }
+  writeSync(1, `${JSON.stringify(result)}\n`);
+}
+
+if (args.mode === "watch-drop") {
+  // Reports ready; on "flush" awaits flush() and replies with the distinct paths delivered and any overflow.
+  const paths = new Set();
+  let overflow = false;
+  const w = watch({
+    paths: args.dir,
+    debounceMs: 60_000,
+    maxDebounceMs: 60_000,
+    onChange: (b) => {
+      overflow ||= b.overflow;
+      for (const e of b.events) {
+        paths.add(e.path);
+      }
+    },
+  });
+  process.on("message", async () => {
+    await w.flush();
+    process.send({ paths: paths.size, overflow }, () => w.close());
+  });
+  process.send("ready");
 }
 
 if (args.mode === "trim-race") {

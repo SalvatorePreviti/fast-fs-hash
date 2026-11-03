@@ -21,6 +21,8 @@
 #include "../WatchTypes.h"
 #include "../Watcher.h"
 
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -546,8 +548,13 @@ namespace fast_fs_hash {
     watch_classify_dir_meta(known, path, exists, meta, out);
   }
 
+  /** Stat a files-mode member: a file, or a folder when `directories`, as the snapshot backends' baseline. */
+  inline bool poll_stat_member(const std::string & m, bool follow, bool directories, FileMeta & meta) noexcept {
+    return poll_stat_file(m.c_str(), meta, follow) || (directories && poll_stat_dir(m.c_str(), meta, follow));
+  }
+
   /**
-   * Portable poll/brute-force backend (fallback + forced `backend: "poll"`).
+   * Portable poll/brute-force backend (fallback + `backend: "poll"`).
    *
    * A repeating uv_timer schedules bounded scan bursts on the ThreadPool (never
    * parked — the scan returns promptly). Each scan diffs against the previous
@@ -571,17 +578,72 @@ namespace fast_fs_hash {
     }
 
     bool start() override {
-      this->rebaselineAll_.store(true, std::memory_order_relaxed);
-      this->scan_();  // synchronous baseline (no events)
+      this->scan_();  // synchronous baseline (no events: no root was scanned before)
       this->scanEvents_.clear();
       const uint32_t iv = this->w_->pollIntervalMs();
       uv_timer_start(&this->pollTimer_, poll_timer_cb_, iv, iv);
       return true;
     }
 
+    /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
+     *  pool, diffs against it, so a change since that baseline is delivered. */
+    void startFrom(WatchBaseline from) {
+      this->snapshot_ = std::move(from.known);  // gen 0, older than every scan's: the first sweep sees each entry
+      this->scannedRoots_ = std::move(from.roots);  // targets changed since are diffed as onTargetsChanged would
+      this->scannedMembers_ = std::move(from.members);
+      this->kickScan_();
+      const uint32_t iv = this->w_->pollIntervalMs();
+      uv_timer_start(&this->pollTimer_, poll_timer_cb_, iv, iv);
+    }
+
+    /** Baseline what the new targets add before the call returns, as every backend does,
+     *  so a change made right after is diffed by the next scan; forget what they drop. */
     void onTargetsChanged() override {
-      // Tree mode re-baselines the next scan; files mode diffs by member set.
-      this->rebaselineAll_.store(true, std::memory_order_relaxed);
+      std::lock_guard<std::mutex> lk(this->scanMu_);  // waits out a scan in flight on the pool
+      // A finished scan's results, which may be judged by the old targets, join pending_ before the core prunes it.
+      std::vector<RawEvent> handed;
+      handed.swap(this->scanEvents_);
+      this->w_->ingestSoon(handed);
+      const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
+      const auto oldRoots = this->scannedRoots_;
+      const auto oldMembers = this->scannedMembers_;
+      auto baseline = [&](const std::string & abs, const FileMeta & m) {
+        if (!watch_targets_cover(oldRoots, oldMembers, abs)) {
+          FileMeta nm = m;
+          nm.gen = this->scanGen_;
+          this->snapshot_.emplace(abs, nm);  // absent only: a path the old targets watched keeps its meta
+        }
+      };
+      if (cfg.members) {
+        for (const auto & m : *cfg.members) {
+          FileMeta meta;
+          if (
+            !watch_targets_cover(oldRoots, oldMembers, m) && poll_stat_member(m, cfg.followSymlinks, cfg.directories, meta)
+          ) {
+            baseline(m, meta);
+          }
+        }
+      } else if (cfg.roots) {
+        static const IgnoreSet emptyIgnore;
+        const IgnoreSet & ignore = cfg.ignore ? *cfg.ignore : emptyIgnore;
+        for (const auto & root : *cfg.roots) {
+          if (oldMembers || !watch_targets_cover(oldRoots, nullptr, root)) {  // an old tree root's subtree has its baseline
+            watch_scan_root_each(root, ignore, cfg.followSymlinks, baseline, cfg.directories);
+          }
+        }
+      }
+      for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
+        it = watch_targets_cover(cfg.roots, cfg.members, it->first) ? std::next(it) : this->snapshot_.erase(it);
+      }
+      this->scannedRoots_ = cfg.roots;
+      this->scannedMembers_ = cfg.members;
+    }
+
+    /** A scan started after the request covers every change before it. */
+    void requestBarrier(uint64_t) override {
+      if (!this->scanBusy_ && !this->stopRequested_) {
+        this->kickScan_();
+      }  // else the running scan, done, starts the one covering it
     }
 
     bool beginStop() override {
@@ -600,7 +662,10 @@ namespace fast_fs_hash {
     /** Close callback for the poll backend's own handles (`.data` == this backend);
      *  recovers the Watcher and notifies it (the generic Watcher close cb can't be
      *  used — it would misread `.data` as a Watcher*). */
-    static void handle_closed_(uv_handle_t * h) { static_cast<PollBackend *>(h->data)->w_->onHandleClosed(); }
+    static void handle_closed_(uv_handle_t * h) {
+      auto * b = static_cast<PollBackend *>(h->data);
+      b->w_->onHandleClosed(b);
+    }
 
    private:
     struct ScanTask : AddonTask {
@@ -616,8 +681,13 @@ namespace fast_fs_hash {
       if (b->stopRequested_ || b->scanBusy_) {
         return;
       }
-      b->scanBusy_ = true;
-      b->w_->addon()->pool.enqueue(b->scanTask_);
+      b->kickScan_();
+    }
+
+    void kickScan_() {
+      this->scanBusy_ = true;
+      this->scanCovers_ = this->w_->barrierAsked();
+      this->w_->addon()->pool.enqueue(this->scanTask_);
     }
 
     static void scan_done_cb_(uv_async_t * h) {
@@ -627,97 +697,104 @@ namespace fast_fs_hash {
       b->scanEvents_.clear();
       if (b->stopRequested_) {
         b->w_->onBackendStopped();  // deferred close now that the scan settled
-      } else {
-        b->w_->ingest(evs);
+        return;
+      }
+      const uint64_t covers = b->scanCovers_;  // before ingest: its JS may start another scan
+      if (!evs.empty()) {
+        b->w_->ingest(evs);  // a leading-edge onChange may close us, or ask another barrier, here; an empty scan
+                             // never restarts the debounce of what is pending
+      }
+      if (covers != 0 && b->w_->barrierOutstanding() != 0) {
+        b->w_->barrierMet(covers);
+      }
+      if (!b->stopRequested_ && !b->scanBusy_ && b->w_->barrierOutstanding() > covers) {
+        b->kickScan_();  // asked while this scan ran
       }
     }
 
     void scan_() {
+      std::lock_guard<std::mutex> lk(this->scanMu_);
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       this->scanEvents_.clear();
+      const bool sameTargets = cfg.members == this->scannedMembers_ && cfg.roots == this->scannedRoots_;
+      const uint32_t gen = ++this->scanGen_;
       if (cfg.members) {
-        this->scanFiles_(cfg.members, cfg.followSymlinks);
+        this->scanFiles_(*cfg.members, cfg.followSymlinks, cfg.directories, sameTargets, gen);
       } else if (cfg.roots) {
         static const IgnoreSet emptyIgnore;
-        this->scanTree_(*cfg.roots, cfg.ignore ? *cfg.ignore : emptyIgnore, cfg.followSymlinks, cfg.directories);
+        this->scanTree_(
+          *cfg.roots, cfg.ignore ? *cfg.ignore : emptyIgnore, cfg.followSymlinks, cfg.directories, sameTargets, gen
+        );
       }
+      if (!sameTargets || !cfg.members) {
+        // Mark-and-sweep: an entry no scan stamped is deleted where both target sets watch it, else forgotten.
+        for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
+          if (it->second.gen != gen) {
+            if (sameTargets || watch_targets_cover(cfg.roots, cfg.members, it->first)) {
+              this->scanEvents_.push_back(RawEvent{it->first, WatchEventType::Delete, it->second.isDir});
+            }
+            it = this->snapshot_.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      this->scannedRoots_ = cfg.roots;
+      this->scannedMembers_ = cfg.members;
     }
 
-    void scanFiles_(const std::shared_ptr<const std::unordered_set<std::string>> & membersPtr, bool follow) {
-      const std::unordered_set<std::string> & members = *membersPtr;
-      // Fast path: the membership set is the same object as last tick, so nothing
-      // was added/removed — skip the prev-set diff and the O(n) copy entirely.
-      const bool sameSet = this->prevMembersPtr_ == membersPtr;
+    /** Stamp `abs` live with `gen`, emitting create/update against the snapshot: a path new to
+     *  it is a create only where the last scan's targets watched it, else a silent baseline. */
+    void visit_(const std::string & abs, const FileMeta & m, bool sameTargets, uint32_t gen) {
+      auto it = this->snapshot_.find(abs);
+      if (it == this->snapshot_.end()) {
+        FileMeta nm = m;
+        nm.gen = gen;
+        this->snapshot_.emplace(abs, nm);
+        if (sameTargets || watch_targets_cover(this->scannedRoots_, this->scannedMembers_, abs)) {
+          this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Create, m.isDir});
+        }
+        return;
+      }
+      if (!it->second.isDir && it->second.differs(m)) {
+        this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Update});  // dirs never emit update
+      }
+      it->second = m;
+      it->second.gen = gen;
+    }
+
+    /** Stat only the members: a missing one is deleted here, so an unchanged set needs no sweep. */
+    void scanFiles_(
+      const std::unordered_set<std::string> & members, bool follow, bool directories, bool sameTargets, uint32_t gen
+    ) {
       for (const auto & m : members) {
         FileMeta meta;
-        const bool exists = poll_stat_file(m.c_str(), meta, follow);
-        const bool wasMember = sameSet || this->prevMembers_.count(m) != 0;
-        auto it = this->snapshot_.find(m);
-        const bool hadMeta = it != this->snapshot_.end();
-        if (!wasMember) {
-          if (exists) {
-            this->snapshot_[m] = meta;  // baseline a newly-added member silently
-          }
-          continue;
-        }
-        if (!hadMeta && exists) {
-          this->emit_(m, WatchEventType::Create);
-          this->snapshot_[m] = meta;
-        } else if (hadMeta && !exists) {
-          this->emit_(m, WatchEventType::Delete);
-          this->snapshot_.erase(it);
-        } else if (hadMeta && exists && it->second.differs(meta)) {
-          this->emit_(m, WatchEventType::Update);
-          it->second = meta;
-        }
-      }
-      if (!sameSet) {
-        for (const auto & m : this->prevMembers_) {
-          if (!members.count(m)) {
-            this->snapshot_.erase(m);  // dropped from the set → forget silently
+        if (poll_stat_member(m, follow, directories, meta)) {
+          this->visit_(m, meta, sameTargets, gen);
+        } else if (sameTargets) {
+          auto it = this->snapshot_.find(m);
+          if (it != this->snapshot_.end()) {
+            this->emit_(m, WatchEventType::Delete);
+            this->snapshot_.erase(it);
           }
         }
-        this->prevMembers_ = members;  // copy only when the set actually changed
-        this->prevMembersPtr_ = membersPtr;
       }
     }
 
-    /** Mark-and-sweep the persistent snapshot in place: bump a generation, stamp
-     *  every scanned entry with it (emitting create/update on the way), then drop
-     *  (delete) any entry left with a stale generation. Reuses the map's key
-     *  strings across ticks instead of reallocating the whole snapshot each scan. */
-    void scanTree_(const std::vector<std::string> & roots, const IgnoreSet & ignore, bool follow, bool directories) {
-      const bool rebaseline = this->rebaselineAll_.exchange(false, std::memory_order_relaxed);
-      const uint32_t gen = ++this->scanGen_;
+    /** Walk the roots, reusing the snapshot's key strings across ticks. */
+    void scanTree_(
+      const std::vector<std::string> & roots,
+      const IgnoreSet & ignore,
+      bool follow,
+      bool directories,
+      bool sameTargets,
+      uint32_t gen
+    ) {
       auto visit = [&](const std::string & abs, const FileMeta & m) {
-        auto it = this->snapshot_.find(abs);
-        if (it == this->snapshot_.end()) {
-          FileMeta nm = m;
-          nm.gen = gen;
-          this->snapshot_.emplace(abs, nm);
-          if (!rebaseline) {
-            this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Create, m.isDir});
-          }
-          return;
-        }
-        if (!rebaseline && !it->second.isDir && it->second.differs(m)) {
-          this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Update});  // dirs never emit update
-        }
-        it->second = m;
-        it->second.gen = gen;
+        this->visit_(abs, m, sameTargets, gen);
       };
       for (const auto & root : roots) {
         watch_scan_root_each(root, ignore, follow, visit, directories);
-      }
-      for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
-        if (it->second.gen != gen) {
-          if (!rebaseline) {
-            this->scanEvents_.push_back(RawEvent{it->first, WatchEventType::Delete, it->second.isDir});
-          }
-          it = this->snapshot_.erase(it);
-        } else {
-          ++it;
-        }
       }
     }
 
@@ -732,13 +809,81 @@ namespace fast_fs_hash {
 
     std::unordered_map<std::string, FileMeta> snapshot_;
     uint32_t scanGen_ = 0;  // bumped each tree scan; stamps live entries for mark-and-sweep
-    std::unordered_set<std::string> prevMembers_;
-    std::shared_ptr<const std::unordered_set<std::string>> prevMembersPtr_;  // identity of prevMembers_
-    std::atomic<bool> rebaselineAll_{true};
+    std::mutex scanMu_;  // held by scan_ (pool or loop) and onTargetsChanged: one writer of the snapshot at a time
+    // The targets the snapshot was last taken for: config snapshots are immutable, so identity means unchanged.
+    std::shared_ptr<const std::vector<std::string>> scannedRoots_;
+    std::shared_ptr<const std::unordered_set<std::string>> scannedMembers_;
+    uint64_t scanCovers_ = 0;  // the barrier asked when the running scan started
     std::vector<RawEvent> scanEvents_;
     bool scanBusy_ = false;
     bool stopRequested_ = false;
   };
+
+  /** What is at `path` now: roots are followed, as every backend follows them. */
+  inline WatchRootPresence watch_root_presence_(const std::string & path) {
+    FileMeta m;
+    if (poll_stat_dir(path.c_str(), m, true)) {
+      return WatchRootPresence::Dir;
+    }
+    return poll_stat_file(path.c_str(), m, true) ? WatchRootPresence::File : WatchRootPresence::Absent;
+  }
+
+  inline void Watcher::refreshPresence_() {
+    const WatchConfigSnapshot cfg = this->snapshotConfig();
+    this->presence_.clear();
+    if (cfg.roots) {
+      for (const auto & root : *cfg.roots) {
+        this->presence_[root] = watch_root_presence_(root);
+      }
+    }
+  }
+
+  inline void Watcher::checkPresence_() {
+    if (this->closing_) {
+      return;
+    }
+    const bool treeMode = !this->snapshotConfig().members;
+    std::vector<RawEvent> rootEvents;
+    bool changed = false;
+    for (auto & kv : this->presence_) {
+      const WatchRootPresence now = watch_root_presence_(kv.first);
+      if (now == kv.second) {
+        continue;
+      }
+      changed = true;
+      if (treeMode && kv.second == WatchRootPresence::Dir) {
+        rootEvents.push_back(RawEvent{kv.first, WatchEventType::Delete, true});
+      }
+      if (treeMode && now == WatchRootPresence::Dir) {
+        rootEvents.push_back(RawEvent{kv.first, WatchEventType::Create, true});
+      }
+      kv.second = now;
+    }
+    if (!changed) {
+      return;
+    }
+    this->ingestSoon(rootEvents);
+    if (this->backend_) {
+      this->backend_->onPresenceChanged();  // the files the root took or brought, by the rebuild's diff
+    }
+  }
+
+  inline void Watcher::swapToPoll_() {
+    std::unique_ptr<IWatchBackend> old = std::move(this->backend_);
+    WatchBaseline baseline = old->takeBaseline();  // what its unread events changed, the first scan's diff reports
+    old->beginStop();  // every native backend stops synchronously
+    this->fallbackWanted_.store(false, std::memory_order_release);
+    auto poll = std::make_unique<PollBackend>(this);
+    PollBackend * p = poll.get();
+    this->backend_ = std::move(poll);
+    this->backendName_ = "poll";
+    const int handles = old->handleCount();
+    if (handles != 0) {
+      old->closeHandles();  // onHandleClosed(old) frees it once they close
+      this->retired_.emplace_back(std::move(old), handles);
+    }
+    p->startFrom(std::move(baseline));
+  }
 
 }  // namespace fast_fs_hash
 

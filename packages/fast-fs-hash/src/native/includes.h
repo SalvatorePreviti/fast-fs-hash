@@ -1,6 +1,9 @@
 #ifndef _FAST_FS_HASH_INCLUDES_H
 #define _FAST_FS_HASH_INCLUDES_H
 
+// The prelude every native header includes first, its includes exported: its defines precede any system header.
+// IWYU pragma: always_keep
+// IWYU pragma: begin_exports
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +39,7 @@
 // using the target's SIMD instructions. No runtime dispatch needed.
 #define XXH_INLINE_ALL
 #include "xxhash.h"
+// IWYU pragma: end_exports
 
 #if defined(__GNUC__) || defined(__clang__)
 #  define FSH_PREFETCH(ptr) __builtin_prefetch(ptr, 0, 3)
@@ -125,7 +129,7 @@ FSH_FORCE_INLINE void aligned_free(void * ptr) noexcept {
 #endif
 }
 
-#include "NonCopyable.h"
+#include "NonCopyable.h"  // IWYU pragma: export
 
 /** Maximum file path length.  Uses the OS-defined PATH_MAX when available,
  *  otherwise falls back to a safe 4096-byte default (covers all major platforms). */

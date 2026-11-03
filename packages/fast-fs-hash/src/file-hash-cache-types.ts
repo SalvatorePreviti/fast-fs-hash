@@ -15,7 +15,7 @@ export type WatchCacheOptions = Pick<
   | "debounceMs"
   | "leading"
   | "maxDebounceMs"
-  | "polling"
+  | "backend"
   | "ref"
   | "pollIntervalMs"
   | "followSymlinks"

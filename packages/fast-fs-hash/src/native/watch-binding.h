@@ -5,9 +5,9 @@
 #include "watch/WatchSnapshot.h"
 #include "watch/backends/PollBackend.h"
 #include "watch/backends/FSEventsBackend.h"
-#include "watch/backends/InotifyBackend.h"
-#include "watch/backends/KqueueBackend.h"
-#include "watch/backends/Win32Backend.h"
+#include "watch/backends/InotifyBackend.h"  // IWYU pragma: keep
+#include "watch/backends/KqueueBackend.h"  // IWYU pragma: keep
+#include "watch/backends/Win32Backend.h"  // IWYU pragma: keep
 
 namespace fast_fs_hash {
 
@@ -51,38 +51,55 @@ namespace fast_fs_hash {
     return ignore;
   }
 
-  /** Whether this platform has an OS-event backend compiled in (else the poll
-   *  fallback is the only option, so `default` == poll). Compile-time constant —
-   *  the single source of truth JS reads via `watchHasNativeBackend`. */
-  static constexpr bool watch_has_native_backend_() {
-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
-  defined(__DragonFly__)
-    return true;
-#else
-    return false;
-#endif
-  }
-
-  /** Construct the backend: the portable poll fallback when forced (`polling`) or
-   *  when the platform has no OS-event backend; otherwise the platform's native one. */
-  static std::unique_ptr<IWatchBackend> watch_make_backend_(bool polling, Watcher * w) {
-    if (!polling) {
+  /** The backends this build runs on this OS, the platform's default first; poll runs everywhere. */
+  static constexpr const char * WATCH_BACKENDS[] = {
 #if defined(__APPLE__)
-      return std::make_unique<FSEventsBackend>(w);
+    "fsevents",
+    "kqueue",
 #elif defined(__linux__)
-      return std::make_unique<InotifyBackend>(w);
+    "inotify",
 #elif defined(_WIN32)
-      return std::make_unique<Win32Backend>(w);
+    "windows",
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
-      return std::make_unique<KqueueBackend>(w);
+    "kqueue",
 #endif
+    "poll",
+  };
+
+  /** Construct the backend `name` (one of WATCH_BACKENDS, resolved by the caller); poll otherwise. */
+  static std::unique_ptr<IWatchBackend> watch_make_backend_(const std::string & name, Watcher * w) {
+#if defined(__APPLE__)
+    if (name == "fsevents") {
+      return std::make_unique<FSEventsBackend>(w);
     }
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    if (name == "kqueue") {
+      return std::make_unique<KqueueBackend>(w);
+    }
+#endif
+#if defined(__linux__)
+    if (name == "inotify") {
+      return std::make_unique<InotifyBackend>(w);
+    }
+#endif
+#if defined(_WIN32)
+    if (name == "windows") {
+      return std::make_unique<Win32Backend>(w);
+    }
+#endif
     return std::make_unique<PollBackend>(w);
   }
 
-  /** watchHasNativeBackend() → true when this platform runs OS events (not just poll). */
-  static Napi::Value bindWatchHasNativeBackend(const Napi::CallbackInfo & info) {
-    return Napi::Boolean::New(info.Env(), watch_has_native_backend_());
+  /** watchBackends() → string[]: WATCH_BACKENDS, the platform's default first. */
+  static Napi::Value bindWatchBackends(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    constexpr size_t n = sizeof(WATCH_BACKENDS) / sizeof(WATCH_BACKENDS[0]);
+    auto arr = Napi::Array::New(env, n);
+    for (size_t i = 0; i < n; ++i) {
+      arr.Set(static_cast<uint32_t>(i), Napi::String::New(env, WATCH_BACKENDS[i]));
+    }
+    return arr;
   }
 
   /**
@@ -90,7 +107,7 @@ namespace fast_fs_hash {
    *
    * config = { filesMode, roots[], files[], ignorePaths[], ignoreGlobs[],
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            directories, leading, ref, polling }
+   *            directories, leading, ref, backend }
    * Paths are absolute, forward-slash normalized. `roots` are the dirs/files to
    * watch (always present); `files` (when filesMode) is the membership filter.
    */
@@ -126,7 +143,8 @@ namespace fast_fs_hash {
     );
     w->setRef(cfg.Get("ref").ToBoolean().Value());
 
-    w->attachBackend(watch_make_backend_(cfg.Get("polling").ToBoolean().Value(), w));
+    std::string backend = cfg.Get("backend").ToString().Utf8Value();
+    w->attachBackend(watch_make_backend_(backend, w), std::move(backend));
     w->start();
 
     const int32_t handle = addon->nextWatchHandle_++;
@@ -198,6 +216,23 @@ namespace fast_fs_hash {
     return deferred.Promise();
   }
 
+  /** watchFlush(handle) → Promise<void>, resolved once every change on disk before the call is delivered. */
+  static Napi::Value bindWatchFlush(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    auto deferred = Napi::Promise::Deferred::New(env);
+    auto promise = deferred.Promise();
+    auto * addon = AddonData::get(env);
+    if (addon) [[likely]] {
+      auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) {
+        it->second->barrier(std::move(deferred));
+        return promise;
+      }
+    }
+    deferred.Resolve(env.Undefined());
+    return promise;
+  }
+
   /** watchSetRef(handle, keepAlive) */
   static Napi::Value bindWatchSetRef(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -207,6 +242,33 @@ namespace fast_fs_hash {
       auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
         it->second->setRef(info[1].ToBoolean().Value());
+      }
+    }
+    return env.Undefined();
+  }
+
+  /** `watchSetHold(handle, paused, busy)`: the JS pause and a settling async listener. */
+  static Napi::Value bindWatchSetHold(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    auto * addon = AddonData::get(env);
+    if (addon) [[likely]] {
+      const int32_t handle = info[0].As<Napi::Number>().Int32Value();
+      auto it = addon->heldWatchers.find(handle);
+      if (it != addon->heldWatchers.end()) {
+        it->second->setHold(info[1].ToBoolean().Value(), info[2].ToBoolean().Value());
+      }
+    }
+    return env.Undefined();
+  }
+
+  /** `watchBackend(handle)` → the backend running now ("poll" once a limit swapped it), or undefined once closed. */
+  static Napi::Value bindWatchBackend(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    auto * addon = AddonData::get(env);
+    if (addon) [[likely]] {
+      auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) {
+        return Napi::String::New(env, it->second->backendName());
       }
     }
     return env.Undefined();
