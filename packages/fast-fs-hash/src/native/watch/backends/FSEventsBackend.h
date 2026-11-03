@@ -4,7 +4,7 @@
 /**
  * macOS FSEvents backend.
  *
- * Schedules one FSEventStream (file-level events) on a serial GCD dispatch
+ * Schedules an FSEventStream (file-level events) on a serial GCD dispatch
  * queue — GCD owns the thread, not us (no hand-run CFRunLoop, no pool thread
  * parked). The stream callback runs on the GCD queue, classifies each changed
  * file (create/update/delete) against a lightweight existence set, applies the
@@ -12,8 +12,10 @@
  * `pushEventsFromBackendThread()` (lock-guarded inbox + uv_async). The core's
  * membership filter + debounce do the rest.
  *
- * Teardown is stop → invalidate → release → `dispatch_sync` barrier, so no
- * callback can be in flight before we mutate/rebuild — no mutex needed.
+ * A target change starts a new stream beside the running one, which retires once
+ * it reports a cookie written after the new one started. Streams are stopped,
+ * invalidated and released only inside a block or callback on the queue, so no
+ * callback runs beside a rebuild or after teardown — no mutex needed.
  */
 
 #include "SnapshotBackendBase.h"  // known_ + classifyFile_ / baselineKnown_ / rescanAllAndDiff_
@@ -59,36 +61,30 @@ namespace fast_fs_hash {
 
     bool start() override {
       this->makeCookieDir_();
-      this->refreshTargets_();
-      this->baselineKnown_();
-      this->buildStream_();
+      this->switchStream_();
       return true;
     }
 
-    /** The new stream starts after the baseline; what changed before it, unread by the
-     *  old stream, comes from the diff; an outstanding barrier re-issues its cookie. */
+    /** Tree mode on the cookie folder's volume: a new stream starts before the added roots' scan and the old
+     *  one runs until it reports a later cookie, kept roots unwalked (unless a root added on another volume
+     *  makes the barrier a rescan). Otherwise every root is re-walked and diffed. */
     void onTargetsChanged() override {
-      this->teardownStream_();
-      WatchBaseline old = this->takeBaseline();
-      this->refreshTargets_();
-      this->baselineKnown_();
-      std::vector<RawEvent> out;
-      this->diffKept_(old, out);
-      if (!out.empty()) {
-        this->w_->pushEventsFromBackendThread(std::move(out));  // before the new stream's events
-      }
-      this->buildStream_();
-      if (const uint64_t seq = this->w_->barrierOutstanding()) {
-        this->requestBarrier(seq);
+      if (!this->members_ && !this->w_->snapshotConfig().members && !this->cookieDir_.empty() && !this->crossVolume_) {
+        this->switchStream_();
+      } else {
+        this->rebuildAll_();
       }
     }
+
+    /** A recreated root may be streamed under its physical path only by a new stream. */
+    void onPresenceChanged() override { this->rebuildAll_(); }
 
     /** Run on the stream's queue: the callback reads `known_` and the members. */
     void onMembersChanged() override { dispatch_sync_f(this->queue_, this, &members_changed_cb_); }
 
-    /** A cookie file in the directory only this stream watches: one stream's events
-     *  arrive in order, so its event follows every change made before it. A root on
-     *  another volume has no proven order against it: a rescan answers instead. */
+    /** A cookie file in the folder only this backend's streams watch: one stream's events arrive in order,
+     *  so its event follows every change made before it; met once every running stream passed it. A root
+     *  on another volume has no proven order against it: a rescan answers instead. */
     void requestBarrier(uint64_t seq) override {
       if (!this->stream_) {
         this->w_->barrierMet(seq);  // nothing is watched
@@ -106,14 +102,11 @@ namespace fast_fs_hash {
     void closeHandles() override {}  // delivery uses the core's uv_async; no own handles
 
    private:
-    /** Empty barrier body for the teardown dispatch_sync_f (avoids the ^{} blocks extension). */
-    static void barrier_noop_(void *) {}
-
     static constexpr FSEventStreamEventFlags DROP_FLAGS =
       kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped;
 
     static void callback_(
-      ConstFSEventStreamRef,
+      ConstFSEventStreamRef stream,
       void * info,
       size_t numEvents,
       void * eventPaths,
@@ -122,6 +115,17 @@ namespace fast_fs_hash {
     ) {
       auto * self = static_cast<FSEventsBackend *>(info);
       auto ** paths = static_cast<char **>(eventPaths);
+      const bool current = stream == self->stream_;
+      uint64_t retireAt = 0;  // a retiring stream's: the first cookie number that retires it
+      if (!current) {
+        const auto r = std::find_if(self->retiring_.begin(), self->retiring_.end(), [&](const RetiringStream & s) {
+          return s.stream == stream;
+        });
+        if (r == self->retiring_.end()) {
+          return;  // stopped earlier in this queue's run
+        }
+        retireAt = r->retireAt;
+      }
       bool dropped = false;
       for (size_t i = 0; i < numEvents && !dropped; ++i) {
         dropped = (flags[i] & DROP_FLAGS) != 0;
@@ -133,24 +137,31 @@ namespace fast_fs_hash {
       const std::string & cookieDir = self->cookieDir_;
       const size_t cookieLen = cookieDir.size();
       uint64_t met = 0;
-      for (size_t i = 0; i < numEvents; ++i) {
+      bool retired = false;
+      for (size_t i = 0; i < numEvents && !retired; ++i) {
         const char * p = paths[i];
         if (
           cookieLen != 0 && ::strncmp(p, cookieDir.c_str(), cookieLen) == 0 && (p[cookieLen] == '/' || p[cookieLen] == '\0')
         ) {
-          if (p[cookieLen] == '/' && p[cookieLen + 1] != '\0') {
-            const uint64_t seq = std::strtoull(p + cookieLen + 1, nullptr, 10);
-            met = seq > met ? seq : met;
+          char * end = nullptr;
+          const uint64_t seq = p[cookieLen] == '/' ? std::strtoull(p + cookieLen + 1, &end, 10) : 0;
+          if (end && *end == '-') {  // `<seq>-<n>`: anything else in the folder is not a cookie
             ::unlink(p);
+            met = seq > met ? seq : met;
+            // What follows the cookie, the newer stream holds: a retiring stream stops at it.
+            retired = !current && std::strtoull(end + 1, nullptr, 10) >= retireAt;
           }
         } else if (!dropped) {
-          self->handleOne_(p, flags[i], out, reconcileDirs, scratch);
+          self->handleOne_(p, flags[i], !current, out, reconcileDirs, scratch);
         }
       }
       if (dropped) {
-        // The OS lost events, and a drop names every path of the stream: rescan them all.
+        // The OS lost events, and a drop names every path of the stream: rescan them all. The rescan
+        // stops every retiring stream (this one too) and meets every barrier asked.
         self->rescanAndMeet_();
-      } else if (!reconcileDirs.empty()) {
+        return;
+      }
+      if (!reconcileDirs.empty()) {
         // A structural dir change (create/remove/rename) can move a subtree with no
         // per-descendant file events. Rescan+diff just the changed directories to
         // recover the nested create/delete (and any directories: true dir events)
@@ -167,15 +178,44 @@ namespace fast_fs_hash {
       if (!out.empty()) {
         self->w_->pushEventsFromBackendThread(std::move(out));
       }
-      if (met != 0) {
-        self->w_->barrierMet(met);
+      if (retired) {
+        self->retire_(stream);
+      } else if (current && met != 0) {
+        self->seenSeq_ = met > self->seenSeq_ ? met : self->seenSeq_;
+        if (self->retiring_.empty()) {
+          self->w_->barrierMet(self->seenSeq_);
+        }
       }
+    }
+
+    /** A retiring stream reported its cookie: everything after it the newer stream holds. The
+     *  barriers the current stream saw meanwhile are met once no older stream is left. */
+    void retire_(ConstFSEventStreamRef stream) {
+      for (auto it = this->retiring_.begin(); it != this->retiring_.end(); ++it) {
+        if (it->stream == stream) {
+          fsevents_stop_(it->stream);
+          this->retiring_.erase(it);
+          break;
+        }
+      }
+      if (this->retiring_.empty() && this->seenSeq_ != 0) {
+        this->w_->barrierMet(this->seenSeq_);
+      }
+    }
+
+    /** Stop every retiring stream (on the queue): what they could still report is on disk now. */
+    void stopRetiring_() {
+      for (const auto & r : this->retiring_) {
+        fsevents_stop_(r.stream);
+      }
+      this->retiring_.clear();
     }
 
     /** Rescan every root on the stream's queue (serialised with the callback) and meet
      *  every barrier asked before it started: their changes are on disk by then. */
     void rescanAndMeet_() {
       const uint64_t asked = this->w_->barrierAsked();
+      this->stopRetiring_();
       std::vector<RawEvent> out;
       this->rescanAllAndDiff_(out);
       if (!out.empty()) {
@@ -321,10 +361,12 @@ namespace fast_fs_hash {
       }
     }
 
-    /** `scratch` is the batch-wide path buffer (see toLogical_). */
+    /** `scratch` is the batch-wide path buffer (see toLogical_). A retiring stream (`retiring`) still
+     *  streams the roots the targets dropped: its events there are skipped. */
     void handleOne_(
       const char * cpath,
       FSEventStreamEventFlags flags,
+      bool retiring,
       std::vector<RawEvent> & out,
       std::vector<std::string> & reconcileDirs,
       std::string & scratch
@@ -339,7 +381,7 @@ namespace fast_fs_hash {
           kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed;
         if (flags & STRUCTURAL) {
           this->toLogical_(cpath, scratch);
-          if (!this->ignored_(scratch)) {
+          if (!this->ignored_(scratch) && (!retiring || watch_targets_cover(this->roots_, nullptr, scratch))) {
             reconcileDirs.push_back(scratch);  // copy: scratch is reused by the next event
           }
         }
@@ -350,7 +392,7 @@ namespace fast_fs_hash {
         return;
       }
       this->toLogical_(cpath, scratch);
-      if (this->ignored_(scratch)) {
+      if (this->ignored_(scratch) || (retiring && !watch_targets_cover(this->roots_, nullptr, scratch))) {
         return;
       }
       // Meta-gate against known_: suppresses no-op modifies (FSEvents' in-flight
@@ -431,7 +473,7 @@ namespace fast_fs_hash {
       this->pathRemap_.erase(std::unique(this->pathRemap_.begin(), this->pathRemap_.end()), this->pathRemap_.end());
     }
 
-    /** Stream the roots and the cookie directory; `known_` is the baseline already. */
+    /** Stream the roots and the cookie directory, as `stream_`. A switch scans what it adds after this. */
     void buildStream_() {
       if (!this->roots_ || this->roots_->empty()) {
         return;  // nothing to stream
@@ -481,21 +523,100 @@ namespace fast_fs_hash {
       }
     }
 
-    void teardownStream_() {
-      if (!this->stream_) {
-        return;
-      }
-      FSEventStreamStop(this->stream_);
-      FSEventStreamInvalidate(this->stream_);
-      FSEventStreamRelease(this->stream_);
-      this->stream_ = nullptr;
-      // Barrier: wait for any in-flight callback to finish before we let the
-      // caller mutate known_/rebuild. No lock held here → no deadlock.
-      dispatch_sync_f(this->queue_, nullptr, &barrier_noop_);
+    static void fsevents_stop_(FSEventStreamRef stream) {
+      FSEventStreamStop(stream);
+      FSEventStreamInvalidate(stream);
+      FSEventStreamRelease(stream);
     }
 
+    /** Stop every stream on the queue, so no callback runs beside it or after. */
+    void teardownStream_() { dispatch_sync_f(this->queue_, this, &teardown_cb_); }
+
+    static void teardown_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      self->stopRetiring_();
+      if (self->stream_) {
+        fsevents_stop_(self->stream_);
+        self->stream_ = nullptr;
+      }
+    }
+
+    /** Every root re-walked and diffed against the old baseline, the new stream started after. */
+    void rebuildAll_() {
+      this->teardownStream_();
+      WatchBaseline old = this->takeBaseline();
+      this->refreshTargets_();
+      this->baselineKnown_();
+      std::vector<RawEvent> out;
+      this->diffKept_(old, out);
+      if (!out.empty()) {
+        this->w_->pushEventsFromBackendThread(std::move(out));  // before the new stream's events
+      }
+      this->buildStream_();
+      if (const uint64_t seq = this->w_->barrierOutstanding()) {
+        this->requestBarrier(seq);
+      }
+    }
+
+    /** The switch runs on the queue, so the streams' callbacks wait it out; its cookie, written after
+     *  the new stream started, retires the old ones and re-asks the outstanding barrier of it. */
+    void switchStream_() {
+      std::pair<FSEventsBackend *, bool> ctx{this, false};  // the backend, and whether a stream retires
+      dispatch_sync_f(this->queue_, &ctx, &switch_cb_);
+      if (ctx.second || this->w_->barrierOutstanding()) {
+        this->requestBarrier(this->w_->barrierAsked());
+      }
+    }
+
+    static void switch_cb_(void * ctx) {
+      auto * c = static_cast<std::pair<FSEventsBackend *, bool> *>(ctx);
+      FSEventsBackend * self = c->first;
+      const auto kept = self->roots_;  // what the running stream watches; none at start
+      self->refreshTargets_();
+      if (kept) {
+        for (auto it = self->known_.begin(); it != self->known_.end();) {
+          it = watch_targets_cover(self->roots_, nullptr, it->first) ? std::next(it) : self->known_.erase(it);
+        }
+      }
+      if (self->stream_) {
+        self->retiring_.push_back(RetiringStream{self->stream_, self->cookieNames_});
+        self->stream_ = nullptr;
+      }
+      self->buildStream_();
+      if (!self->stream_) {
+        self->stopRetiring_();  // nothing is watched now
+      }
+      // After the start: a write during the scan is in it, or an event classified after it.
+      if (!kept) {
+        self->baselineKnown_();
+      } else if (self->roots_) {
+        for (const auto & root : *self->roots_) {
+          if (!watch_targets_cover(kept, nullptr, root)) {
+            // emplace: a kept path's entry is the live one an unread event of the old stream is judged by
+            watch_scan_root_each(
+              root,
+              self->ignoreOrEmpty(),
+              self->follow_,
+              [self](const std::string & abs, const FileMeta & m) {
+                self->known_.emplace(abs, m);
+              },
+              self->directories_
+            );
+          }
+        }
+      }
+      c->second = !self->retiring_.empty();
+    }
+
+    struct RetiringStream {
+      FSEventStreamRef stream;
+      uint64_t retireAt;  // the cookie number from which a cookie it reports retires it
+    };
+
     dispatch_queue_t queue_ = nullptr;
-    FSEventStreamRef stream_ = nullptr;
+    FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue, or while none runs
+    std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
+    uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported, met once none retires (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
     std::string cookieDir_;  // this backend's barrier directory, physical; empty when none
     std::string cookieBase_;  // its parent as $TMPDIR spells it, and physical

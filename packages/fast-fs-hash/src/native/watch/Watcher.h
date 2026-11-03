@@ -220,8 +220,8 @@ namespace fast_fs_hash {
     }
 
     /** After a target change has returned from the backend, every event judged by the old targets is in
-     *  pending_ or the inbox (the old stream or thread is done; what follows is judged by the new targets):
-     *  what the new targets do not cover is never delivered. */
+     *  pending_ or the inbox (what follows is judged by the new targets, an FSEvents stream still retiring
+     *  included): what the new targets do not cover is never delivered. */
     void pruneUndelivered_(
       const std::shared_ptr<const std::vector<std::string>> & roots,
       const std::shared_ptr<const std::unordered_set<std::string>> & members

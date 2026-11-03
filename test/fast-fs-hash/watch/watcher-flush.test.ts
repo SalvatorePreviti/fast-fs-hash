@@ -460,6 +460,114 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual(["create y.txt"]);
     });
 
+    it("keeps watching a nested root when setPaths() drops the root above it", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      const x = join(sub, "x.txt");
+      const y = join(dir, "y.txt");
+      mkdirSync(sub);
+      writeFileSync(x, "1");
+      writeFileSync(y, "1");
+      const { w, batches } = await started(opts({ paths: [dir, sub] }));
+
+      w.setPaths([sub]);
+      writeFileSync(x, "22");
+      writeFileSync(y, "22");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["update x.txt"]);
+    });
+
+    it("delivers every kept root's writes across several setPaths() calls in one turn", async () => {
+      const a = freshDir();
+      const b = freshDir();
+      const c = freshDir();
+      const { w, batches } = await started(opts({ paths: a }));
+
+      writeFileSync(join(a, "0.txt"), "1");
+      w.setPaths([a, b]);
+      writeFileSync(join(b, "1.txt"), "1");
+      w.setPaths([a, b, c]);
+      w.setPaths([a, c]);
+      writeFileSync(join(a, "2.txt"), "1");
+      writeFileSync(join(b, "3.txt"), "1");
+      writeFileSync(join(c, "4.txt"), "1");
+      await w.flush();
+
+      expect(names(batches).sort()).toEqual(["create 0.txt", "create 2.txt", "create 4.txt"]);
+    });
+
+    it("resolves a flush() asked just before setPaths(), with the write before it", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const flushed = w.flush();
+      w.setPaths([dir, freshDir()]);
+      await flushed;
+
+      expect(names(batches)).toEqual(["create a.txt"]);
+    });
+
+    it("resolves a flush() asked just before setPaths() drops every root", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      const flushed = w.flush();
+      w.setPaths([]);
+      await flushed;
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("reports nothing for a folder created under a root setPaths() drops", async () => {
+      const kept = freshDir();
+      const dropped = freshDir();
+      const { w, batches } = await started(opts({ paths: [kept, dropped] }));
+      await idle();
+
+      mkdirSync(join(dropped, "sub"));
+      writeFileSync(join(dropped, "sub", "x.txt"), "1");
+      writeFileSync(join(kept, "y.txt"), "1");
+      w.setPaths([kept]);
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create y.txt"]);
+    });
+
+    it("reports a file removed while its root was dropped as created once the root is back", async () => {
+      const kept = freshDir();
+      const back = freshDir();
+      const f = join(back, "f.txt");
+      writeFileSync(f, "1");
+      const { w, batches } = await started(opts({ paths: [kept, back] }));
+
+      w.setPaths([kept]);
+      rmSync(f);
+      w.setPaths([kept, back]);
+      await w.flush();
+      writeFileSync(f, "22");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create f.txt"]);
+    });
+
+    it("delivers a burst written just before setPaths() adds a root", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      for (let i = 0; i < 200; ++i) {
+        writeFileSync(join(dir, `f${i}.txt`), "1");
+      }
+      w.setPaths([dir, freshDir()]);
+      await w.flush();
+
+      expect(new Set(names(batches)).size).toBe(200);
+      expect(names(batches).every((n) => n.startsWith("create f"))).toBe(true);
+    });
+
     it("reports nothing for a file created just before setFiles() makes it a member", async () => {
       const dir = freshDir();
       const m1 = join(dir, "m1.txt");
@@ -789,7 +897,7 @@ for (const backend of WATCH_BACKENDS) {
       }
     });
 
-    it("stops at the batch holding the changes before the call while a writer keeps writing", async () => {
+    it("resolves while a writer keeps writing, once the batch holding the earlier changes settled", async () => {
       const dir = freshDir();
       let settled = 0;
       const { w, batches } = await started(
