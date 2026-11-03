@@ -99,6 +99,12 @@ namespace fast_fs_hash {
   /** Invalid watcher handle sentinel (mirrors FFSH_FILE_HANDLE_INVALID). */
   static constexpr int32_t WATCH_HANDLE_INVALID = -1;
 
+  /** Whether `path` is the root `root` or under it. */
+  inline bool watch_root_covers(const std::string & root, const std::string & path) noexcept {
+    return path.size() >= root.size() && path.compare(0, root.size(), root) == 0 &&
+      (path.size() == root.size() || path[root.size()] == '/' || root.back() == '/');
+  }
+
   /** Whether targets watch `path`: a member in files mode, at or under a root otherwise. */
   inline bool watch_targets_cover(
     const std::shared_ptr<const std::vector<std::string>> & roots,
@@ -110,10 +116,7 @@ namespace fast_fs_hash {
     }
     if (roots) {
       for (const auto & r : *roots) {
-        if (
-          path.size() >= r.size() && path.compare(0, r.size(), r) == 0 &&
-          (path.size() == r.size() || path[r.size()] == '/' || r.back() == '/')
-        ) {
+        if (watch_root_covers(r, path)) {
           return true;
         }
       }

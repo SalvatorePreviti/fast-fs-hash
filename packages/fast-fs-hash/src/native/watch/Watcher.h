@@ -269,9 +269,9 @@ namespace fast_fs_hash {
       this->updateRef_();
     }
 
-    /** JS reports its hold: `paused` by pause(), `busy` while an async onChange settles. Nothing
-     *  is delivered while busy; while paused only a flush() delivers. Lifting it delivers inside
-     *  this call what came due while held; a change still inside its debounce stays debounced. */
+    /** JS reports its hold: `paused` by pause(), `busy` while an async onChange settles. Nothing is
+     *  delivered while busy, while paused only by a flush(). Lifting it delivers what came due while
+     *  held inside this call, with every change still debouncing; with nothing due, those wait. */
     void setHold(bool paused, bool busy) {
       if (this->closing_) {
         return;  // the async handle may be closing: nothing is delivered after close() anyway
@@ -529,7 +529,7 @@ namespace fast_fs_hash {
     void refreshPresence_();
 
     /** Stat every root; at a transition, report `delete`/`create <root>` for a folder root in tree
-     *  mode and rebuild the backend (onPresenceChanged). Defined in PollBackend.h. */
+     *  mode and let the backend rewatch (onPresenceChanged). Defined in PollBackend.h. */
     void checkPresence_();
 
     static void debounce_timer_cb_(uv_timer_t * h) {

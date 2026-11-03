@@ -563,8 +563,8 @@ export class Watcher {
   /**
    * Suspend delivery to listeners. The OS keeps watching and changes keep being
    * collected + coalesced; {@link resume} delivers what came due meanwhile as one
-   * batch, inside the call (a change still inside its debounce follows when it
-   * expires); {@link flush} delivers through a pause. Handy for muting a build tool's own
+   * batch, inside the call, with any change still inside its debounce (with nothing
+   * due, those follow when it expires); {@link flush} delivers through a pause. Handy for muting a build tool's own
    * output writes. A target change while paused drops what it stops watching.
    *
    * Re-entrant: nested `pause()` calls stack — each needs a matching `resume()`.
@@ -657,7 +657,9 @@ export class Watcher {
   /** The backend in use: {@link WatchOptions.backend} as resolved on this OS (`"default"`
    *  and a name this OS cannot run both resolve to the platform's own), or `"poll"` once
    *  the watcher swapped to polling the whole tree: at the OS watch or descriptor limit
-   *  (`ELIMIT`), or when its subscription failed (`EBACKEND`, at start too). */
+   *  (`ELIMIT`), or when the backend's own subscription cannot be created or read (at start
+   *  too). A watch that fails on one folder (`EBACKEND`, such as a permission error) keeps the
+   *  backend named here; the failure goes to `onError`. */
   public get backend(): WatchBackendName {
     return this.#handle >= 0 ? (watchBackend(this.#handle) ?? this.#backend) : this.#backend;
   }

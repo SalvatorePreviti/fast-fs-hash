@@ -1,5 +1,15 @@
 import { fork } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -537,12 +547,15 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual(["create y.txt"]);
     });
 
-    it("reports a file removed while its root was dropped as created once the root is back", async () => {
+    it.each([
+      ["beside a kept root", true],
+      ["as the only one", false],
+    ])("reports a file removed while its root was dropped %s as created once the root is back", async (_, beside) => {
       const kept = freshDir();
       const back = freshDir();
       const f = join(back, "f.txt");
       writeFileSync(f, "1");
-      const { w, batches } = await started(opts({ paths: [kept, back] }));
+      const { w, batches } = await started(opts({ paths: beside ? [kept, back] : [back] }));
 
       w.setPaths([kept]);
       rmSync(f);
@@ -552,6 +565,254 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(names(batches)).toEqual(["create f.txt"]);
+    });
+
+    it("reports a change behind a followed link in a kept root by the flush after setPaths()", async () => {
+      const root = freshDir();
+      const out = freshDir();
+      writeFileSync(join(out, "a.txt"), "1");
+      writeFileSync(join(root, "same.txt"), "1");
+      symlinkSync(out, join(root, "L"));
+      const { w, batches } = await started(opts({ paths: root, followSymlinks: true }));
+      await w.flush();
+
+      writeFileSync(join(out, "a.txt"), "22");
+      writeFileSync(join(out, "b.txt"), "1");
+      w.setPaths([root, freshDir()]);
+      await w.flush();
+
+      expect(names(batches).sort()).toEqual(["create b.txt", "update a.txt"]);
+    });
+
+    it("never reports a folder as updated when setPaths() re-walks a kept root", async () => {
+      const root = freshDir();
+      mkdirSync(join(root, "s"));
+      const { w, batches } = await started(opts({ paths: root, followSymlinks: true, directories: true }));
+      await w.flush();
+
+      writeFileSync(join(root, "s", "n.txt"), "1");
+      w.setPaths([root, freshDir()]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create n.txt"]);
+    });
+
+    it("reports nothing for a file removed while a root whose name extends a kept root's was dropped", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a");
+      const ab = join(dir, "ab");
+      mkdirSync(a);
+      mkdirSync(ab);
+      writeFileSync(join(ab, "x.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [a, ab] }));
+      await w.flush();
+
+      w.setPaths([a]);
+      rmSync(join(ab, "x.txt"));
+      w.setPaths([a, ab]);
+      writeFileSync(join(a, "y.txt"), "1");
+      await w.flush();
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create y.txt"]);
+    });
+
+    it("reports the files of a nested symlink root setPaths() drops as deleted", async () => {
+      const root = freshDir();
+      const out = freshDir();
+      writeFileSync(join(out, "f.txt"), "1");
+      symlinkSync(out, join(root, "L"));
+      const { w, batches } = await started(opts({ paths: [root, join(root, "L")] }));
+      await w.flush();
+      batches.length = 0;
+
+      w.setPaths([root]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete f.txt"]);
+    });
+
+    it("reports a nested root's files under the link setPaths() reaches it by instead", async () => {
+      const root = freshDir();
+      const out = freshDir();
+      writeFileSync(join(out, "f.txt"), "1");
+      symlinkSync(out, join(root, "a"));
+      symlinkSync(out, join(root, "b"));
+      const rel = (b: readonly WatchBatch[]) =>
+        b.flatMap((x) => x.events.map((e) => `${e.type} ${e.path.slice(root.length + 1)}`));
+      const { w, batches } = await started(opts({ paths: [root, join(root, "a")] }));
+      await w.flush();
+      batches.length = 0;
+
+      w.setPaths([root, join(root, "b")]);
+      await w.flush();
+      const atSetPaths = rel(batches.splice(0)).sort();
+      writeFileSync(join(out, "f.txt"), "22");
+      await w.flush();
+
+      expect({ atSetPaths, written: rel(batches) }).toEqual({
+        atSetPaths: ["create b/f.txt", "delete a/f.txt"],
+        written: ["update b/f.txt"],
+      });
+    });
+
+    it("delivers a write made just before setPaths() adds a link into the kept root", async () => {
+      const dir = freshDir();
+      const kept = join(dir, "k");
+      mkdirSync(join(kept, "sub"), { recursive: true });
+      writeFileSync(join(kept, "sub", "f.txt"), "1");
+      const alias = join(dir, "alias");
+      symlinkSync(join(kept, "sub"), alias);
+      const { w, batches } = await started(opts({ paths: [kept] }));
+      await w.flush();
+
+      writeFileSync(join(kept, "sub", "f.txt"), "22");
+      w.setPaths([kept, alias]);
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "update k/sub/f.txt",
+      ]);
+    });
+
+    it("reports a root removed right after setPaths(), beside the kept root's writes", async () => {
+      const kept = freshDir();
+      const gone = freshDir();
+      writeFileSync(join(gone, "f.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [kept, gone] }));
+      await w.flush();
+
+      w.setPaths([kept, gone, freshDir()]);
+      rmSync(gone, { recursive: true });
+      writeFileSync(join(kept, "x.txt"), "1");
+      await w.flush();
+
+      expect(names(batches).sort()).toEqual([
+        "create x.txt",
+        `delete ${gone.slice(gone.lastIndexOf("/") + 1)}`,
+        "delete f.txt",
+      ]);
+    });
+
+    it("reports what changed when a kept symlink root points elsewhere at setPaths()", async () => {
+      const dir = freshDir();
+      const t1 = join(dir, "t1");
+      const t2 = join(dir, "t2");
+      const link = join(dir, "link");
+      mkdirSync(t1);
+      mkdirSync(t2);
+      writeFileSync(join(t1, "a.txt"), "1");
+      writeFileSync(join(t1, "b.txt"), "1");
+      writeFileSync(join(t2, "b.txt"), "22");
+      writeFileSync(join(t2, "c.txt"), "1");
+      symlinkSync(t1, link);
+      const other = freshDir();
+      const { w, batches } = await started(opts({ paths: [link, other] }));
+      await w.flush();
+
+      rmSync(link);
+      symlinkSync(t2, link);
+      w.setPaths([link, other, freshDir()]);
+      await w.flush();
+
+      expect(names(batches).sort()).toEqual(["create c.txt", "delete a.txt", "update b.txt"]);
+    });
+
+    it("reports a file as created once setPaths() makes an ignore glob stop matching it", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      const x = join(sub, "x.ign");
+      mkdirSync(sub);
+      writeFileSync(x, "1");
+      const { w, batches } = await started(opts({ paths: dir, ignore: ["sub/*.ign"] }));
+      await w.flush();
+
+      w.setPaths([sub]);
+      await w.flush();
+      rmSync(x);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create x.ign", "delete x.ign"]);
+    });
+
+    it("reports a file as deleted once setPaths() makes an ignore glob match it", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      mkdirSync(sub);
+      writeFileSync(join(sub, "x.ign"), "1");
+      const { w, batches } = await started(opts({ paths: sub, ignore: ["sub/*.ign"] }));
+      await w.flush();
+
+      w.setPaths([dir]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete x.ign"]);
+    });
+
+    it("reports a file as deleted once setPaths() drops the root its ignore glob did not match under", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      mkdirSync(sub);
+      writeFileSync(join(sub, "x.ign"), "1");
+      const { w, batches } = await started(opts({ paths: [dir, sub], ignore: ["*.ign"] }));
+      await w.flush();
+
+      w.setPaths([sub]);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete x.ign"]);
+    });
+
+    it("reports nothing under a kept nested root when setPaths() adds another root, an ignore glob in force", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      mkdirSync(sub);
+      writeFileSync(join(sub, "x.ign"), "1");
+      writeFileSync(join(sub, "y.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [dir, sub], ignore: ["*.ign"] }));
+      await w.flush();
+
+      w.setPaths([dir, sub, freshDir()]);
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("reports nothing under a nested root listed before its parent when setPaths() adds another root, ignore globs in force", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      mkdirSync(join(sub, "a"), { recursive: true });
+      writeFileSync(join(sub, "x.ign"), "1");
+      writeFileSync(join(sub, "a", "z.ign"), "1");
+      writeFileSync(join(sub, "y.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [sub, dir], ignore: ["*.ign", "a/z.ign"] }));
+      await w.flush();
+      batches.length = 0;
+
+      w.setPaths([sub, dir, freshDir()]);
+      await w.flush();
+
+      expect(names(batches)).toEqual([]);
+    });
+
+    it("reports a kept root replaced by another folder just before setPaths() by its new contents", async () => {
+      const root = freshDir();
+      writeFileSync(join(root, "f.txt"), "1");
+      const other = freshDir();
+      const { w, batches } = await started(opts({ paths: [root, other] }));
+      await w.flush();
+
+      renameSync(root, `${root}-old`);
+      mkdirSync(root);
+      writeFileSync(join(root, "g.txt"), "1");
+      w.setPaths([root, other, freshDir()]);
+      await w.flush();
+
+      expect(
+        names(batches)
+          .filter((n) => n.endsWith(".txt"))
+          .sort()
+      ).toEqual(["create g.txt", "delete f.txt"]);
     });
 
     it("delivers a burst written just before setPaths() adds a root", async () => {
@@ -783,6 +1044,24 @@ for (const backend of WATCH_BACKENDS) {
       expect({ afterResume, afterFlush: names(batches) }).toEqual({ afterResume: [], afterFlush: ["create a.txt"] });
     });
 
+    it("delivers a change still inside its debounce with the held ones when a pause is lifted", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir, debounceMs: 80, maxDebounceMs: 80 }));
+      w.pause();
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      // Past its native debounce, held by the pause: no fake timer reaches libuv's, and a pause shows nothing.
+      await new Promise((r) => setTimeout(r, 160));
+      writeFileSync(join(dir, "b.txt"), "1");
+      await idle(); // seen, inside its debounce
+      w.resume();
+
+      expect({ batches: batches.length, events: names(batches).sort() }).toEqual({
+        batches: 1,
+        events: ["create a.txt", "create b.txt"],
+      });
+    });
+
     it("holds changes when paused before start(), delivering them on resume()", async () => {
       const dir = freshDir();
       const batches: WatchBatch[] = [];
@@ -1002,7 +1281,10 @@ for (const backend of WATCH_BACKENDS) {
         })
       );
 
-      writeFileSync(join(dir, "a.txt"), "1");
+      // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
+      const staged = join(freshDir(), "a.txt");
+      writeFileSync(staged, "1");
+      renameSync(staged, join(dir, "a.txt"));
       await waitUntil(() => delivered.length === 1);
       w.pause();
       writeFileSync(join(dir, "b.txt"), "1");
@@ -1134,6 +1416,26 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
     }
 
     expect(names(batches)).toEqual(["create a.txt"]);
+  });
+
+  it("delivers every root's writes when setPaths() runs with the barrier directory not writable", async () => {
+    const kept = freshDir();
+    const added = freshDir();
+    const { w, batches } = await started({ ...HELD, paths: kept });
+    const cookies = newestCookieDir();
+
+    chmodSync(cookies, 0o500);
+    try {
+      writeFileSync(join(kept, "a.txt"), "1");
+      w.setPaths([kept, added]);
+      writeFileSync(join(kept, "b.txt"), "1");
+      writeFileSync(join(added, "c.txt"), "1");
+      await w.flush();
+    } finally {
+      chmodSync(cookies, 0o700);
+    }
+
+    expect(names(batches).sort()).toEqual(["create a.txt", "create b.txt", "create c.txt"]);
   });
 
   it("makes its own barrier directory beside leftovers named for this process id", async () => {

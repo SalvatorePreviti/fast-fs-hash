@@ -13,9 +13,9 @@
  * membership filter + debounce do the rest.
  *
  * A target change starts a new stream beside the running one, which retires once
- * it reports a cookie written after the new one started. Streams are stopped,
- * invalidated and released only inside a block or callback on the queue, so no
- * callback runs beside a rebuild or after teardown — no mutex needed.
+ * it reports a cookie written after the new one started. A started stream is
+ * stopped, invalidated and released only inside a block or callback on the queue,
+ * so no callback runs beside a rebuild or after teardown — no mutex needed.
  */
 
 #include "SnapshotBackendBase.h"  // known_ + classifyFile_ / baselineKnown_ / rescanAllAndDiff_
@@ -65,9 +65,9 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Tree mode on the cookie folder's volume: a new stream starts before the added roots' scan and the old
-     *  one runs until it reports a later cookie, kept roots unwalked (unless a root added on another volume
-     *  makes the barrier a rescan). Otherwise every root is re-walked and diffed. */
+    /** Every root re-walked and diffed. Tree mode on the cookie folder's volume starts the new stream first,
+     *  beside the old one until a later cookie retires it (a root on another volume makes the barrier a
+     *  rescan); otherwise the stream is rebuilt after the walk. */
     void onTargetsChanged() override {
       if (!this->members_ && !this->w_->snapshotConfig().members && !this->cookieDir_.empty() && !this->crossVolume_) {
         this->switchStream_();
@@ -83,8 +83,8 @@ namespace fast_fs_hash {
     void onMembersChanged() override { dispatch_sync_f(this->queue_, this, &members_changed_cb_); }
 
     /** A cookie file in the folder only this backend's streams watch: one stream's events arrive in order,
-     *  so its event follows every change made before it; met once every running stream passed it. A root
-     *  on another volume has no proven order against it: a rescan answers instead. */
+     *  so its event follows every change made before it; met once the current stream passed it and every
+     *  older one retired. A root on another volume has no proven order against it: a rescan answers instead. */
     void requestBarrier(uint64_t seq) override {
       if (!this->stream_) {
         this->w_->barrierMet(seq);  // nothing is watched
@@ -473,7 +473,7 @@ namespace fast_fs_hash {
       this->pathRemap_.erase(std::unique(this->pathRemap_.begin(), this->pathRemap_.end()), this->pathRemap_.end());
     }
 
-    /** Stream the roots and the cookie directory, as `stream_`. A switch scans what it adds after this. */
+    /** Stream the roots and the cookie directory, as `stream_`. A switch takes its baseline after this. */
     void buildStream_() {
       if (!this->roots_ || this->roots_->empty()) {
         return;  // nothing to stream
@@ -571,13 +571,8 @@ namespace fast_fs_hash {
     static void switch_cb_(void * ctx) {
       auto * c = static_cast<std::pair<FSEventsBackend *, bool> *>(ctx);
       FSEventsBackend * self = c->first;
-      const auto kept = self->roots_;  // what the running stream watches; none at start
+      WatchBaseline old = self->takeBaseline();  // what the running stream watches; nothing at start
       self->refreshTargets_();
-      if (kept) {
-        for (auto it = self->known_.begin(); it != self->known_.end();) {
-          it = watch_targets_cover(self->roots_, nullptr, it->first) ? std::next(it) : self->known_.erase(it);
-        }
-      }
       if (self->stream_) {
         self->retiring_.push_back(RetiringStream{self->stream_, self->cookieNames_});
         self->stream_ = nullptr;
@@ -587,22 +582,12 @@ namespace fast_fs_hash {
         self->stopRetiring_();  // nothing is watched now
       }
       // After the start: a write during the scan is in it, or an event classified after it.
-      if (!kept) {
-        self->baselineKnown_();
-      } else if (self->roots_) {
-        for (const auto & root : *self->roots_) {
-          if (!watch_targets_cover(kept, nullptr, root)) {
-            // emplace: a kept path's entry is the live one an unread event of the old stream is judged by
-            watch_scan_root_each(
-              root,
-              self->ignoreOrEmpty(),
-              self->follow_,
-              [self](const std::string & abs, const FileMeta & m) {
-                self->known_.emplace(abs, m);
-              },
-              self->directories_
-            );
-          }
+      self->baselineKnown_();
+      if (old.roots) {
+        std::vector<RawEvent> out;
+        self->diffKept_(old, out);
+        if (!out.empty()) {
+          self->w_->pushEventsFromBackendThread(std::move(out));
         }
       }
       c->second = !self->retiring_.empty();

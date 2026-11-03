@@ -596,6 +596,9 @@ namespace fast_fs_hash {
       uv_timer_start(&this->pollTimer_, poll_timer_cb_, iv, iv);
     }
 
+    /** Nothing to rewatch: each scan reads every root by its path. */
+    void onPresenceChanged() override {}
+
     /** Baseline what the new targets add before the call returns, as every backend does,
      *  so a change made right after is diffed by the next scan; forget what they drop. */
     void onTargetsChanged() override {
@@ -864,14 +867,14 @@ namespace fast_fs_hash {
     }
     this->ingestSoon(rootEvents);
     if (this->backend_) {
-      this->backend_->onPresenceChanged();  // the files the root took or brought, by the rebuild's diff
+      this->backend_->onPresenceChanged();  // the files the root took or brought: a rebuild's diff, or poll's next scan
     }
   }
 
   inline void Watcher::swapToPoll_() {
     std::unique_ptr<IWatchBackend> old = std::move(this->backend_);
+    old->beginStop();  // synchronous on every native backend: nothing writes its baseline after this
     WatchBaseline baseline = old->takeBaseline();  // what its unread events changed, the first scan's diff reports
-    old->beginStop();  // every native backend stops synchronously
     this->fallbackWanted_.store(false, std::memory_order_release);
     auto poll = std::make_unique<PollBackend>(this);
     PollBackend * p = poll.get();
