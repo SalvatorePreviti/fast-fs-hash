@@ -443,22 +443,28 @@ namespace fast_fs_hash {
       } else {
         this->dangling_.clear();
       }
-      // One realpath per target folder: the links a walk met reach few targets by many paths.
+      // One realpath per target folder: the links a walk met reach few targets by many paths. A file is resolved
+      // per link: its inode may have several names (hard links).
       std::map<std::pair<uint64_t, uint64_t>, std::string> realOf;
       char resolved[PATH_MAX];
       for (const WalkLink & link : links) {
-        auto real = realOf.end();
-        if (link.ino != 0) {
-          real = realOf.find({link.dev, link.ino});
-          if (real == realOf.end() && ::realpath(link.path.c_str(), resolved) != nullptr) {
-            real = realOf.emplace(std::make_pair(link.dev, link.ino), resolved).first;
+        std::string real;
+        if (link.ino != 0 && link.isDir) {
+          auto known = realOf.find({link.dev, link.ino});
+          if (known == realOf.end() && ::realpath(link.path.c_str(), resolved) != nullptr) {
+            known = realOf.emplace(std::make_pair(link.dev, link.ino), resolved).first;
           }
+          if (known != realOf.end()) {
+            real = known->second;
+          }
+        } else if (link.ino != 0 && ::realpath(link.path.c_str(), resolved) != nullptr) {
+          real = resolved;
         }
-        if (real == realOf.end()) {
+        if (real.empty()) {
           this->dangling_.insert(link.path);  // checkDanglingLinks walks it once it resolves
           continue;
         }
-        std::pair<std::string, std::string> f{link.path, real->second};
+        std::pair<std::string, std::string> f{link.path, std::move(real)};
         if (!std::binary_search(this->followed_.begin(), this->followed_.end(), f)) {
           added.push_back(link.path);
         }

@@ -641,8 +641,9 @@ reported.
 
 With `followSymlinks`, a file is reported under every path that reaches it, as `find -L` lists it: two symlinks to one
 folder report its files under both. A symlink to a folder on its own path (a cycle) is not followed. Each path costs
-its own entries in the baseline and its own events, so symlinks nested inside symlinked folders multiply them; a scan
-still reads a folder behind symlinks once however many paths reach it, and kqueue opens each file once. On Windows a
+its own entries in the baseline and its own events, so symlinks nested inside symlinked folders multiply them; a walk
+of a root still reads a folder once however many symlinked paths reach it (once more when a path without a symlink
+reaches it too), and kqueue opens each file once. On Windows a
 cycle of symlinked folders is not detected.
 
 ### Watcher backends

@@ -221,11 +221,31 @@ namespace fast_fs_hash {
       // The watched node itself vanished (e.g. the root was deleted/renamed): drop its watches, deletes for
       // what was under it (removeSubtree_).
       if (e->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
+        if ((e->mask & IN_MOVE_SELF) && this->namesWatch_(base, e->wd)) {
+          return;  // a move from a name the inode had before this path joined its watch
+        }
         // Re-walked and diffed, not deleted: a followed link, and a watcher root (moved away and back, its files
         // unchanged: what is really gone is the diff's). `base` is the caller's copy.
         this->removeSubtree_(base, out, this->followedLink_(base) || this->isRoot_(base));
         this->w_->rootLost(base);
         return;
+      }
+
+      if (e->len == 0 && (e->mask & IN_ATTRIB)) {
+        // A watched file lost a name (its link count): when its path names another file now (a hard-linked file
+        // saved by a rename over this name, or removed), the path's watch moves there, as IN_DELETE_SELF would.
+        const auto known = this->known_.find(base);
+        if (known != this->known_.end() && !known->second.isDir && !this->namesWatch_(base, e->wd)) {
+          this->unwatchPath_(base);
+          struct stat st;
+          if (!this->isRoot_(base)) {
+            this->watchLink_(base);  // a followed link: its target now, or dangling
+          } else if (::stat(base.c_str(), &st) == 0) {
+            this->watchPath_(base);
+          } else {
+            this->w_->rootLost(base);
+          }
+        }
       }
 
       const std::string path = (e->len && e->name[0]) ? base + "/" + std::string(e->name) : base;
@@ -262,6 +282,16 @@ namespace fast_fs_hash {
         }
       }
       this->classifyFile_(path, out);  // file event: re-stat + create/update/delete
+    }
+
+    /** Whether `path` still names the inode `wd` watches, by the kernel's identity: adding a watch for an inode
+     *  already watched returns its wd (IN_MASK_ADD with the same mask changes nothing). */
+    bool namesWatch_(const std::string & path, int wd) {
+      const int now = ::inotify_add_watch(this->fd_, path.c_str(), WATCH_MASK | IN_MASK_ADD);
+      if (now >= 0 && now != wd && !this->wdToDirs_.count(now)) {
+        ::inotify_rm_watch(this->fd_, now);  // made by this check, on another inode
+      }
+      return now == wd;
     }
 
     /** Stop watching `path`; its wd stays while another path to the inode watches it. */

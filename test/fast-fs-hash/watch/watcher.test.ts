@@ -1,5 +1,5 @@
 import { fork, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { WatchError, Watcher, watch } from "fast-fs-hash";
@@ -150,6 +150,43 @@ for (const backend of WATCH_BACKENDS) {
       expect({ moved, after: seen().slice(moved.length) }).toEqual({
         moved: ["create sub/n.txt", "delete sub/f.txt"],
         after: ["update sub/n.txt"],
+      });
+    });
+
+    it("keeps watching a file and a folder moved into folders that changed just before", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "d1", "sub"), { recursive: true });
+      mkdirSync(join(dir, "d2"));
+      writeFileSync(join(dir, "d1", "a.txt"), "1");
+      writeFileSync(join(dir, "d1", "sub", "f.txt"), "1");
+      const batches = await startCollect(opts({ paths: dir }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`))
+          .sort();
+      };
+
+      // Each destination folder changes first, so its rescan meets the moved item before the item's own move event.
+      writeFileSync(join(dir, "d2", "x.txt"), "1");
+      renameSync(join(dir, "d1", "a.txt"), join(dir, "d2", "c.txt"));
+      mkdirSync(join(dir, "d2", "n"));
+      renameSync(join(dir, "d1", "sub"), join(dir, "d2", "n", "sub"));
+      const moved = await step();
+      writeFileSync(join(dir, "d2", "c.txt"), "22");
+      writeFileSync(join(dir, "d2", "n", "sub", "f.txt"), "22");
+
+      expect({ moved, written: await step() }).toEqual({
+        moved: [
+          "create d2/c.txt",
+          "create d2/n/sub/f.txt",
+          "create d2/x.txt",
+          "delete d1/a.txt",
+          "delete d1/sub/f.txt",
+        ],
+        written: ["update d2/c.txt", "update d2/n/sub/f.txt"],
       });
     });
 
@@ -448,7 +485,6 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    // inotify watches no file a followed link reaches outside the roots (plan #53 (e)).
     it("watches a followed symlink to a file through its target's save, removal and recreation", async () => {
       const dir = freshDir();
       const root = join(dir, "root");
@@ -478,6 +514,38 @@ for (const backend of WATCH_BACKENDS) {
         removed: ["delete L"],
         recreated: ["create L"],
         written: ["update L"],
+      });
+    });
+
+    it("watches each followed symlink to a hard-linked file through its own target", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      mkdirSync(join(dir, "e1"));
+      mkdirSync(join(dir, "e2"));
+      writeFileSync(join(dir, "e1", "a"), "1");
+      linkSync(join(dir, "e1", "a"), join(dir, "e2", "b"));
+      symlinkSync(join(dir, "e1", "a"), join(root, "L1"));
+      symlinkSync(join(dir, "e2", "b"), join(root, "L2"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
+      };
+      await step(); // FSEvents may report the setup's links late
+
+      writeFileSync(join(dir, "e2", "b.tmp"), "22");
+      renameSync(join(dir, "e2", "b.tmp"), join(dir, "e2", "b")); // b is its own file now, a keeps the old one
+      const saved = await step();
+      writeFileSync(join(dir, "e2", "b"), "333");
+      const writtenB = await step();
+      writeFileSync(join(dir, "e1", "a"), "4444");
+
+      expect({ saved, writtenB, writtenA: await step() }).toEqual({
+        saved: ["update L2"],
+        writtenB: ["update L2"],
+        writtenA: ["update L1"],
       });
     });
 

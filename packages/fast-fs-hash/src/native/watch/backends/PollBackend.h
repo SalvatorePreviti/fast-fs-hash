@@ -49,6 +49,7 @@ namespace fast_fs_hash {
     std::string path;
     uint64_t dev;
     uint64_t ino;
+    bool isDir;  // a folder target: one name per (dev, ino), where a file's may have several (hard links)
   };
   using WalkLinks = std::vector<WalkLink>;
 
@@ -272,7 +273,7 @@ namespace fast_fs_hash {
       const auto visit = [&](std::string && childRel, const std::string & childAbs, const PollListed & en) {
         if (en.kind == PollListed::NONE) {
           if (links && en.isLink) {
-            links->push_back(WalkLink{childAbs, 0, 0});  // dangling: followed once its target appears
+            links->push_back(WalkLink{childAbs, 0, 0, false});  // dangling: followed once its target appears
           }
         } else if (en.kind == PollListed::DIRECTORY) {
           const std::pair<uint64_t, uint64_t> id{en.dev, en.meta.ino};
@@ -280,7 +281,7 @@ namespace fast_fs_hash {
             return;  // a symlink back to a folder on its own path: a cycle
           }
           if (links && en.isLink) {
-            links->push_back(WalkLink{childAbs, id.first, id.second});
+            links->push_back(WalkLink{childAbs, id.first, id.second, true});
           }
           if (dirs) {
             cb(childAbs, childRel, en.meta);
@@ -293,7 +294,7 @@ namespace fast_fs_hash {
           }
         } else if (en.kind == PollListed::REGULAR) {
           if (links && en.isLink) {
-            links->push_back(WalkLink{childAbs, en.dev, en.meta.ino});
+            links->push_back(WalkLink{childAbs, en.dev, en.meta.ino, false});
           }
           cb(childAbs, childRel, en.meta);
         }
@@ -541,7 +542,12 @@ namespace fast_fs_hash {
     if (links && ::lstat(start.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
       const bool resolves = ::stat(start.c_str(), &st) == 0;
       links->push_back(
-        WalkLink{start, resolves ? static_cast<uint64_t>(st.st_dev) : 0, resolves ? static_cast<uint64_t>(st.st_ino) : 0}
+        WalkLink{
+          start,
+          resolves ? static_cast<uint64_t>(st.st_dev) : 0,
+          resolves ? static_cast<uint64_t>(st.st_ino) : 0,
+          resolves && S_ISDIR(st.st_mode)
+        }
       );
     }
   }

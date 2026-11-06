@@ -261,6 +261,9 @@ namespace fast_fs_hash {
     }
 
     void handleNodeEvent_(KNode * node, uint32_t ff, std::vector<RawEvent> & out) {
+      if ((ff & (NOTE_DELETE | NOTE_RENAME)) && !(ff & NOTE_REVOKE) && this->namesVnode_(node)) {
+        ff &= ~static_cast<uint32_t>(NOTE_DELETE | NOTE_RENAME);  // about a name the object had before this path joined it
+      }
       if (ff & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE)) {
         const std::string gone = node->path;  // the node is freed below
         // Re-added and diffed, not deleted: a followed link (a file node too: an atomic save of its target) and a
@@ -295,6 +298,21 @@ namespace fast_fs_hash {
         known = meta;
         out.push_back(RawEvent{node->path, WatchEventType::Update});
       }
+    }
+
+    /** Whether `node`'s path still names its vnode's object (stat'd as add_ stats it), which still exists: a
+     *  delete or rename queued before the path joined the vnode (a rescan drained first) is about another name. */
+    bool namesVnode_(const KNode * node) const {
+      const std::string & path = node->path;
+      const bool follow = this->follow_ || this->isRoot_(path) || this->isListedMember_(path);
+      struct stat st;
+      if (
+        (follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) != 0 ||
+        std::pair<uint64_t, uint64_t>{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)} != node->vn->id
+      ) {
+        return false;
+      }
+      return ::fstat(node->vn->fd, &st) == 0 && st.st_nlink > 0;
     }
 
     /** A watched directory changed: diff its entries against tracked children. */
@@ -772,8 +790,8 @@ namespace fast_fs_hash {
     static inline std::atomic<int> fdsHeld_{0};  // node fds held by every kqueue watcher in the process
 
     std::unordered_map<std::string, KNode *> byPath_;  // owns the nodes
-    std::map<std::pair<uint64_t, uint64_t>, KVnode *> byVnode_;  // owns the vnodes
-    std::unordered_map<int, KVnode *> byFd_;  // fd → vnode, for event dispatch
+    std::map<std::pair<uint64_t, uint64_t>, KVnode *> byVnode_;  // (dev, ino) → its live vnode, for sharing
+    std::unordered_map<int, KVnode *> byFd_;  // fd → vnode, every open one (owns them): event dispatch
     uintptr_t vnodeGen_ = 0;  // the last KVnode::gen given
   };
 
