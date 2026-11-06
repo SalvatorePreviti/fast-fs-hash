@@ -47,7 +47,16 @@
 #include <vector>
 
 #ifndef _WIN32
+#  include <cerrno>
+#  include <dirent.h>
+#  include <fcntl.h>
+#  include <sys/stat.h>
 #  include <sys/statvfs.h>
+#  include <unistd.h>
+#endif
+#if defined(__linux__)
+#  include <sys/syscall.h>
+#  include <sys/sysmacros.h>
 #endif
 
 namespace fast_fs_hash {
@@ -94,10 +103,6 @@ namespace fast_fs_hash {
     size_t nameOff;  // index in `path` where the basename begins (for suffix-strip grouping)
   };
 
-  /** Recursion cap for `dirUnits` removal. A cache directory is one or two levels deep;
-   *  anything past this is a loop or a mistake, and stopping leaves the tree in place. */
-  inline constexpr unsigned PRUNE_MAX_TREE_DEPTH = 32;
-
   /** Group key = the full path with the LONGEST matching `groupSuffixes` entry removed
    *  (so `.mjs.map` wins over `.map`); no match ⇒ the path is its own key. The directory
    *  is part of the key so equal basenames under different roots stay distinct units. */
@@ -115,9 +120,6 @@ namespace fast_fs_hash {
   }
 
 #ifndef _WIN32
-
-#  include <fcntl.h>
-#  include <unistd.h>
 
   inline uint64_t prune_mtime_ms_(const struct stat & st) noexcept {
 #  if defined(__APPLE__)
@@ -208,94 +210,244 @@ namespace fast_fs_hash {
 
   inline bool prune_unlink_(const std::string & p) noexcept { return ::unlink(p.c_str()) == 0; }
 
-  /**
-   * Walk `path`, summing regular-file bytes into `bytes` and, when `remove`, deleting
-   * children before the directory itself. Symlinks are unlinked, never followed — so a
-   * link out of the tree costs the link, not its target. False if anything survived
-   * (permission, in use, or the depth cap), which leaves the parent's rmdir failing too.
-   *
-   * The directory is read to the end before anything is deleted: POSIX leaves it
-   * unspecified whether readdir still reports an entry removed mid-iteration.
-   */
-  inline bool prune_walk_tree_(
-    const std::string & path, unsigned depth, bool remove, bool dryRun, uint64_t & bytes
-  ) noexcept {
-    if (depth > PRUNE_MAX_TREE_DEPTH) {
-      return false;
-    }
-    // Sizing a byte budget and a `dryRun` both walk without deleting — so neither needs
-    // the child paths, which is most of this function's allocation.
-    const bool willDelete = remove && !dryRun;
+  /** The file system a directory lives on: its device, and whether it is a mount root. */
+  struct PruneFsId {
+    uint64_t dev;
+    bool mountRoot;
+  };
 
-#  if defined(__APPLE__)
-    // Measuring only: bulk enumeration carries kind AND size, so the pass costs a handful
-    // of syscalls instead of a readdir plus one lstat per entry. Accumulated locally and
-    // committed only on success, since a volume without bulk support fails mid-scan.
-    if (!willDelete) {
-      uint64_t seen = 0;
-      std::vector<std::string> subdirs;
-      const bool bulk = fsh_bulk_scan_dir(path.c_str(), [&](const BulkDirEntry & e) {
-        if (e.kind == 1) {
-          subdirs.emplace_back(path + "/" + std::string(e.name, e.nameLen));
-        } else if (e.kind == 2) {
-          seen += e.size;
-        }
-      });
-      if (bulk) {
-        bytes += seen;
-        bool ok = true;
-        for (const std::string & sub : subdirs) {
-          ok = prune_walk_tree_(sub, depth + 1, remove, dryRun, bytes) && ok;
-        }
-        return ok;
-      }
-    }
+#  if defined(__linux__) && defined(SYS_statx) && defined(STATX_BASIC_STATS)
+#    ifndef STATX_ATTR_MOUNT_ROOT
+#      define STATX_ATTR_MOUNT_ROOT 0x00002000
+#    endif
 #  endif
 
-    DIR * d = ::opendir(path.c_str());
-    if (!d) {
+  /**
+   * {@link PruneFsId} of `name` under the directory fd `at`, or of `at` itself for "". Linux 5.8+ marks every mount
+   * root, a bind mount of the same file system included; elsewhere only a different device shows a mount.
+   */
+  inline bool prune_fs_id_(int at, const char * name, PruneFsId & out) noexcept {
+#  if defined(__linux__) && defined(SYS_statx) && defined(STATX_BASIC_STATS)
+    struct statx sx;
+    if (::syscall(SYS_statx, at, name, name[0] == '\0' ? AT_EMPTY_PATH : 0, STATX_TYPE, &sx) == 0) {
+      out.dev = makedev(sx.stx_dev_major, sx.stx_dev_minor);
+      out.mountRoot = (sx.stx_attributes_mask & sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0;
+      return true;
+    }
+    // No statx: an old kernel (ENOSYS), or a seccomp filter rejecting it (EPERM, EOPNOTSUPP), as libuv also allows.
+    if (errno != ENOSYS && errno != EPERM && errno != EOPNOTSUPP) {
       return false;
     }
-    bool ok = true;
-    std::vector<std::string> subdirs;
-    std::vector<std::string> leaves;  // files, symlinks, and anything else unlink handles
+#  endif
+    struct stat st;
+    if ((name[0] == '\0' ? ::fstat(at, &st) : ::fstatat(at, name, &st, 0)) != 0) {
+      return false;
+    }
+    out.dev = static_cast<uint64_t>(st.st_dev);
+    out.mountRoot = false;
+    return true;
+  }
+
+  /** 1 directory, 2 regular file, 3 anything else, 0 unknown (the file system gave no type). */
+  inline int prune_dirent_kind_(unsigned char type) noexcept {
+    return type == DT_DIR ? 1 : type == DT_REG ? 2 : type == DT_UNKNOWN ? 0 : 3;
+  }
+
+  /** A non-directory to delete, with the bytes its removal frees (0 unless a regular file). */
+  struct PruneLeaf {
+    std::string name;
+    uint64_t size;
+  };
+
+  /**
+   * Read all of directory `fd` (POSIX leaves a listing unspecified once entries go): subdirectories into `subdirs`,
+   * regular-file bytes into `bytes` when `measure`, else the rest into `leaves`. False if unreadable; `ok` turns
+   * false for an entry that vanished before it was typed, or a mount point; `vetted`: the listing showed mounts.
+   */
+  inline bool prune_list_dir_(
+    int fd,
+    bool measure,
+    std::vector<std::string> & subdirs,
+    std::vector<PruneLeaf> & leaves,
+    uint64_t & bytes,
+    bool & ok,
+    bool & vetted
+  ) noexcept {
+    vetted = false;
+    uint64_t seen = 0;
+    const auto add = [&](const char * name, size_t len, int kind, bool sized, uint64_t size) noexcept {
+      if (name[0] == '.' && (len == 1 || (len == 2 && name[1] == '.'))) {
+        return;
+      }
+      if (kind == 0 || (kind == 2 && !sized)) {
+        struct stat st;
+        if (::fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+          ok = false;
+          return;
+        }
+        kind = S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 3;
+        size = kind == 2 ? static_cast<uint64_t>(st.st_size) : 0;
+      }
+      if (kind == 1) {
+        subdirs.emplace_back(name, len);
+      } else if (!measure) {
+        leaves.push_back(PruneLeaf{std::string(name, len), kind == 2 ? size : 0});
+      } else if (kind == 2) {
+        seen += size;
+      }
+    };
+
+#  if defined(__APPLE__)
+    // Kind, size and mount status together, so no entry, nor any subdirectory opened later, needs a stat.
+    if (fsh_bulk_scan_fd(fd, [&](const BulkDirEntry & e) {
+          if (e.mountPoint) {
+            ok = false;
+          } else {
+            add(e.name, e.nameLen, e.kind, true, e.size);
+          }
+        })) {
+      bytes += seen;
+      vetted = true;
+      return true;
+    }
+    subdirs.clear();  // a volume without bulk support: start over through readdir
+    leaves.clear();
+    seen = 0;
+    ok = true;
+#  elif defined(__linux__) || defined(__FreeBSD__)
+    // Records read straight off the fd: a DIR stream over it would cost a dup, an fstat and an fcntl per directory.
+    alignas(8) char buf[32 * 1024];
+#    if defined(__FreeBSD__)
+    off_t base = 0;
+#    endif
+    for (;;) {
+#    if defined(__linux__)
+      const long n = ::syscall(SYS_getdents64, fd, buf, sizeof(buf));
+#    else
+      const ssize_t n = ::getdirentries(fd, buf, sizeof(buf), &base);
+#    endif
+      if (n < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      if (n == 0) {
+        break;
+      }
+      for (long off = 0; off < static_cast<long>(n);) {
+#    if defined(__linux__)
+        // struct linux_dirent64: d_ino (8), d_off (8), d_reclen (2), d_type (1), then the NUL-terminated name.
+        const char * rec = buf + off;
+        uint16_t reclen;
+        memcpy(&reclen, rec + 16, sizeof(reclen));
+        const char * name = rec + 19;
+        add(name, ::strlen(name), prune_dirent_kind_(static_cast<unsigned char>(rec[18])), false, 0);
+#    else
+        const struct dirent * d = reinterpret_cast<const struct dirent *>(buf + off);
+        const uint16_t reclen = d->d_reclen;
+        if (d->d_fileno != 0) {  // 0 marks a deleted slot, which readdir skips too
+          add(d->d_name, d->d_namlen, prune_dirent_kind_(d->d_type), false, 0);
+        }
+#    endif
+        off += reclen;
+      }
+    }
+    bytes += seen;
+    return true;
+#  endif
+
+#  if !defined(__linux__) && !defined(__FreeBSD__)
+    const int dupFd = ::dup(fd);  // closedir closes its fd, and the caller still needs this one
+    DIR * d = dupFd < 0 ? nullptr : ::fdopendir(dupFd);
+    if (d == nullptr) {
+      if (dupFd >= 0) {
+        ::close(dupFd);
+      }
+      return false;
+    }
+    ::rewinddir(d);  // the dup shares the offset a failed bulk scan moved
     struct dirent * e;
     while ((e = ::readdir(d)) != nullptr) {
-      const char * name = e->d_name;
-      if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
-        continue;
-      }
-      std::string child = path + "/" + name;
-      struct stat st;
-      if (::lstat(child.c_str(), &st) != 0) {
-        ok = false;
-        continue;
-      }
-      if (S_ISDIR(st.st_mode)) {
-        subdirs.push_back(std::move(child));
-        continue;
-      }
-      if (S_ISREG(st.st_mode)) {
-        bytes += static_cast<uint64_t>(st.st_size);
-      }
-      if (willDelete) {
-        leaves.push_back(std::move(child));
-      }
+      add(e->d_name, ::strlen(e->d_name), prune_dirent_kind_(e->d_type), false, 0);
     }
     ::closedir(d);
+    bytes += seen;
+    return true;
+#  endif
+  }
 
-    for (const std::string & sub : subdirs) {
-      ok = prune_walk_tree_(sub, depth + 1, remove, dryRun, bytes) && ok;
+  /**
+   * Sum the tree's regular-file bytes; when `remove` and not `dryRun`, delete it (bytes counted once unlinked). True
+   * if gone, or read whole. Each directory opens from its parent's fd with O_NOFOLLOW, so depth is bounded by the fd
+   * limit and a symlink, even swapped in midway, is never followed; another file system is never entered.
+   */
+  inline bool prune_walk_tree_(const std::string & path, bool remove, bool dryRun, uint64_t & bytes) noexcept {
+    const bool willDelete = remove && !dryRun;
+
+    struct Frame {
+      int fd;
+      std::vector<std::string> subdirs;
+      size_t next;
+      bool ok;
+      bool vetted;  // its listing already left out the mount points among `subdirs`
+    };
+    std::vector<Frame> stack;
+    std::vector<PruneLeaf> leaves;
+    PruneFsId home{0, false};
+
+    // Opens `name` under `at` and pushes its frame, its leaves already deleted. False when it cannot be entered.
+    const auto enter = [&](int at, const char * name, bool vetted) noexcept -> bool {
+      const int fd = ::openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (fd < 0) {
+        return false;
+      }
+      PruneFsId id;
+      // `..` of a mount root is the directory it is mounted on, so a unit that is itself a mount shows too.
+      const bool sameFs = vetted ||
+        (prune_fs_id_(fd, "", id) && !id.mountRoot && (!stack.empty() || prune_fs_id_(fd, "..", home)) &&
+         id.dev == home.dev);
+      Frame frame{fd, {}, 0, true, false};
+      leaves.clear();
+      if (!sameFs || !prune_list_dir_(fd, !willDelete, frame.subdirs, leaves, bytes, frame.ok, frame.vetted)) {
+        ::close(fd);
+        return false;
+      }
+      for (const PruneLeaf & leaf : leaves) {
+        if (::unlinkat(fd, leaf.name.c_str(), 0) == 0) {
+          bytes += leaf.size;
+        } else {
+          frame.ok = false;
+        }
+      }
+      stack.push_back(std::move(frame));
+      return true;
+    };
+
+    if (!enter(AT_FDCWD, path.c_str(), false)) {
+      return false;
     }
-    if (!willDelete) {
-      return ok;
-    }
-    for (const std::string & leaf : leaves) {
-      if (::unlink(leaf.c_str()) != 0) {
-        ok = false;
+    for (;;) {
+      Frame & top = stack.back();
+      if (top.next < top.subdirs.size()) {
+        const size_t level = stack.size() - 1;
+        const std::string & name = top.subdirs[top.next++];
+        if (!enter(top.fd, name.c_str(), top.vetted)) {
+          stack[level].ok = false;  // `top` may have moved: enter grows the stack
+        }
+        continue;
+      }
+      const bool ok = top.ok;
+      ::close(top.fd);
+      stack.pop_back();
+      if (stack.empty()) {
+        return ok && (!willDelete || ::unlinkat(AT_FDCWD, path.c_str(), AT_REMOVEDIR) == 0);
+      }
+      Frame & parent = stack.back();
+      if (!ok || (willDelete && ::unlinkat(parent.fd, parent.subdirs[parent.next - 1].c_str(), AT_REMOVEDIR) != 0)) {
+        parent.ok = false;
       }
     }
-    return ok && ::rmdir(path.c_str()) == 0;
   }
 
   /** mtime of the sweep stamp in unix-ms, or 0 when it does not exist / is unreadable. */
@@ -383,81 +535,85 @@ namespace fast_fs_hash {
     return !w.empty() && ::DeleteFileW(w.c_str()) != 0;
   }
 
-  /** Win32 counterpart of the POSIX prune_walk_tree_ — same contract, same guarantees. */
-  inline bool prune_walk_tree_(
-    const std::string & path, unsigned depth, bool remove, bool dryRun, uint64_t & bytes
-  ) noexcept {
-    if (depth > PRUNE_MAX_TREE_DEPTH) {
-      return false;
-    }
-    // Sizing a byte budget and a `dryRun` both walk without deleting — so neither needs the
-    // child paths, and on Win32 a path costs a UTF-16 → UTF-8 conversion as well as a string.
+  /** Win32 counterpart of the POSIX prune_walk_tree_. A reparse point (symlink, junction, volume mount) is never
+   *  entered, only removed as itself, so the walk stays on the tree's volume; depth is bounded by the path limit. */
+  inline bool prune_walk_tree_(const std::string & path, bool remove, bool dryRun, uint64_t & bytes) noexcept {
     const bool willDelete = remove && !dryRun;
-    std::wstring search = count_widen_(path);
-    if (search.empty()) {
-      return false;
-    }
-    search += L"\\*";
-    WIN32_FIND_DATAW fd;
-    HANDLE h = ::FindFirstFileW(search.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) {
-      return false;
-    }
-    bool ok = true;
-    std::vector<std::string> subdirs;
-    std::vector<std::string> files;
-    std::vector<std::string> links;  // directory reparse points, removed as themselves
-    do {
-      const wchar_t * wname = fd.cFileName;
-      if (wname[0] == L'.' && (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0'))) {
-        continue;
-      }
-      const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-      // A reparse point is never descended into: deleting through one reaches outside the tree.
-      const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-      if (!isDir) {
-        bytes += (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-      }
-      // Nothing left to remember unless there is a subdirectory to walk or a child to delete.
-      if (!willDelete && (!isDir || isReparse)) {
-        continue;
-      }
-      int wlen = 0;
-      while (wname[wlen]) {
-        ++wlen;
-      }
-      std::string child = path + "/" + count_narrow_(wname, wlen);
-      if (isDir && !isReparse) {
-        subdirs.push_back(std::move(child));
-      } else if (isDir) {
-        links.push_back(std::move(child));
-      } else {
-        files.push_back(std::move(child));
-      }
-    } while (::FindNextFileW(h, &fd));
-    ::FindClose(h);
 
-    for (const std::string & sub : subdirs) {
-      ok = prune_walk_tree_(sub, depth + 1, remove, dryRun, bytes) && ok;
+    struct Frame {
+      std::wstring path;
+      std::vector<std::wstring> subdirs;
+      size_t next;
+      bool ok;
+    };
+    struct Leaf {
+      std::wstring name;
+      uint64_t size;
+      bool dirLink;  // a directory reparse point: RemoveDirectoryW drops the link, never the target
+    };
+    std::vector<Frame> stack;
+    std::vector<Leaf> leaves;
+
+    // Lists `dir` whole, deletes its leaves and pushes its frame. False when it cannot be listed.
+    const auto enter = [&](std::wstring dir) noexcept -> bool {
+      WIN32_FIND_DATAW fd;
+      HANDLE h = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      Frame frame{std::move(dir), {}, 0, true};
+      leaves.clear();
+      do {
+        const wchar_t * wname = fd.cFileName;
+        if (wname[0] == L'.' && (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0'))) {
+          continue;
+        }
+        const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        const uint64_t size = isDir ? 0 : ((static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow);
+        if (isDir && !isReparse) {
+          frame.subdirs.emplace_back(wname);
+        } else if (willDelete) {
+          leaves.push_back(Leaf{wname, size, isDir});
+        } else {
+          bytes += size;
+        }
+      } while (::FindNextFileW(h, &fd));
+      ::FindClose(h);
+      for (const Leaf & leaf : leaves) {
+        const std::wstring child = frame.path + L"\\" + leaf.name;
+        if ((leaf.dirLink ? ::RemoveDirectoryW(child.c_str()) : ::DeleteFileW(child.c_str())) != 0) {
+          bytes += leaf.size;
+        } else {
+          frame.ok = false;
+        }
+      }
+      stack.push_back(std::move(frame));
+      return true;
+    };
+
+    std::wstring root = count_widen_(path);
+    if (root.empty() || !enter(std::move(root))) {
+      return false;
     }
-    if (!willDelete) {
-      return ok;
-    }
-    for (const std::string & file : files) {
-      const std::wstring w = count_widen_(file);
-      if (w.empty() || ::DeleteFileW(w.c_str()) == 0) {
-        ok = false;
+    for (;;) {
+      Frame & top = stack.back();
+      if (top.next < top.subdirs.size()) {
+        const size_t level = stack.size() - 1;
+        if (!enter(top.path + L"\\" + top.subdirs[top.next++])) {
+          stack[level].ok = false;  // `top` may have moved: enter grows the stack
+        }
+        continue;
+      }
+      const bool gone = top.ok && (!willDelete || ::RemoveDirectoryW(top.path.c_str()) != 0);
+      stack.pop_back();
+      if (stack.empty()) {
+        return gone;
+      }
+      if (!gone) {
+        stack.back().ok = false;
       }
     }
-    // RemoveDirectoryW on a junction/symlink drops the link, never the target.
-    for (const std::string & link : links) {
-      const std::wstring w = count_widen_(link);
-      if (w.empty() || ::RemoveDirectoryW(w.c_str()) == 0) {
-        ok = false;
-      }
-    }
-    const std::wstring self = count_widen_(path);
-    return ok && !self.empty() && ::RemoveDirectoryW(self.c_str()) != 0;
   }
 
   /** mtime of the sweep stamp in unix-ms, or 0 when it does not exist / is unreadable. */
@@ -657,7 +813,7 @@ namespace fast_fs_hash {
     // dir units has to walk each one. Only then: it costs a full tree scan per candidate.
     if (o.dirUnits && (o.maxTotalBytes != 0 || o.minFreeBytes != 0)) {
       for (PruneEntry & e : entries) {
-        prune_walk_tree_(e.path, 0, false, false, e.size);
+        prune_walk_tree_(e.path, false, false, e.size);
       }
     }
 
@@ -782,12 +938,12 @@ namespace fast_fs_hash {
         if (o.maxDeletes != 0 && res.deleted >= o.maxDeletes) {
           ++res.kept;  // hit the per-call delete cap → leave the rest for next time
         } else if (o.dirUnits) {
-          // Bytes are counted as the walk finds them, so a tree that only came apart
-          // halfway still reports what it did free rather than nothing.
+          // A tree that came apart halfway still reports the bytes it freed. A dryRun, like the
+          // file mode's, reports what it would take and never an error.
           uint64_t freed = 0;
-          const bool gone = prune_walk_tree_(e.path, 0, true, o.dryRun, freed);
+          const bool gone = prune_walk_tree_(e.path, true, o.dryRun, freed);
           res.deletedBytes += freed;
-          ++(gone ? res.deleted : res.errors);
+          ++(gone || o.dryRun ? res.deleted : res.errors);
         } else if (o.dryRun || prune_unlink_(e.path)) {
           ++res.deleted;
           res.deletedBytes += e.size;

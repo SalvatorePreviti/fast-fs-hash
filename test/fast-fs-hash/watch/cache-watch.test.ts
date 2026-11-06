@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Watcher } from "fast-fs-hash";
-import { FileHashCache } from "fast-fs-hash";
+import { FileHashCache, watch } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tmpRoot } from "../_tmp-root";
 
@@ -244,16 +244,21 @@ describe("FileHashCache.watch()", () => {
     watchers.push(cache.watcher as Watcher);
     expect(cache.watcher?.paused).toBe(false);
 
+    // An unpaused watcher on the same file signals that the change reached the OS feed.
+    let seen = false;
+    const signal = watch({ ...FAST, files: [a], onChange: () => (seen = true) });
+    watchers.push(signal);
+
     // Hold the lock, then change the file while locked — the watcher is paused.
     const session = await cache.open();
     expect(cache.watcher?.paused).toBe(true); // paused for the whole locked window
     write(a, "a-changed-while-locked");
-    await sleep(60); // the watcher observes it (buffered, not delivered)
+    await waitFor(() => seen);
 
     await session.write(); // persists + resets dirty, then releases the lock
-    // Releasing resumes the watcher, which delivers the held change at once: the next open() sees it.
-    expect(cache.needsOpen).toBe(true);
     expect(cache.watcher?.paused).toBe(false);
+    await cache.watcher?.flush();
+    expect(cache.needsOpen).toBe(true);
   });
 
   it("a change flushed out while the cache is locked survives the write in flight", async () => {

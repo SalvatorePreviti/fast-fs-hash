@@ -79,15 +79,19 @@ export type WatchErrorListener = (error: Error) => unknown;
 /** Everything {@link watch} accepts: what to watch, what to ignore, and how events are batched. */
 export interface WatchOptions {
   /** Directories (watched recursively) and/or individual files to watch. A root may not
-   *  exist yet, or be removed and created again: each such change is reported as a
+   *  exist yet, or be removed and created again: a root gone or come is reported as a
    *  `delete` or `create` of the root (a folder root's own event, `directories` or not)
-   *  and of its files, and the root is watched again once it exists. */
+   *  and of its files, and the root is watched again once it exists. A root replaced by
+   *  one of the same kind (a folder recreated at its path, a symlink pointed elsewhere) is
+   *  watched anew and reported by the files that differ, with no event for a folder root (a
+   *  file root as an `update`). On Windows a symlink root pointed elsewhere keeps its old
+   *  watch, and one linking to a file is watched as the link itself. */
   paths?: string | readonly string[];
 
   /**
    * The known set of files we actually care about. When set:
    *  - batches are filtered to members (non-members never wake `onChange`);
-   *  - if `paths` is omitted, recursive roots are auto-derived from this set.
+   *  - the roots are derived from this set (each member's folder); `paths` is not used.
    * Fully dynamic — change any time via `setFiles` / `add` / `remove`.
    */
   files?: readonly string[];
@@ -95,8 +99,11 @@ export interface WatchOptions {
   /**
    * Ignore rules, any mix of:
    *  - a bare name like `"node_modules"` or `".git"` → ignored anywhere in the tree;
-   *  - a glob like `"**​/*.log"` (`*?[]{}` metachars) → matched on the root-relative path;
-   *  - a path containing a separator like `"src/generated"` → absolute prefix (tree-pruned);
+   *  - a glob like `"**​/*.log"` (`*?[]{}` metachars) → matched on the path relative to the outermost
+   *    watched root containing it (in files-set mode, on a member's absolute path); a folder it matches
+   *    is ignored with everything under it, a root listed inside it included;
+   *  - a path containing a separator like `"src/generated"` → absolute prefix (tree-pruned, a root listed
+   *    inside it included);
    *  - a `RegExp` → tested against the absolute forward-slash event path;
    *  - a predicate `(path, isDir) => boolean` → dropped when it returns true.
    * `RegExp`/predicate rules filter delivered events only; name/glob/path rules
@@ -117,7 +124,11 @@ export interface WatchOptions {
 
   /** Emit forward-slash, absolute, drive-case-normalized paths. Default true. */
   normalizePaths?: boolean;
-  /** Follow symlinked directories into the watch. Default false. */
+  /** Follow symlinks inside the roots, to folders and files. Default false. A file reachable by several
+   *  paths (two links to one folder, a link to a folder in the root) is reported under each, so links nested in
+   *  linked folders multiply its events; a link back to a folder on its own path (a cycle) is not followed (on
+   *  Windows not detected). A root or a listed member (`files`) that is a symlink, to a folder or a file, is
+   *  followed either way (on Windows, a link to a folder only). */
   followSymlinks?: boolean;
   /**
    * Also emit directory create/delete events (`isDir: true`). Directories never
@@ -144,6 +155,7 @@ export interface WatchOptions {
 
   /** Change listener (may also be attached later via `.on("change", …)`). */
   onChange?: WatchChangeListener;
-  /** Error listener (root deleted, permission denied, backend failure). */
+  /** Error listener: a change listener's throw or rejection (as-is), and a `WatchError` for a folder the process
+   *  may not read, a watch limit or a backend failure (see `WatchErrorCode`). */
   onError?: WatchErrorListener;
 }

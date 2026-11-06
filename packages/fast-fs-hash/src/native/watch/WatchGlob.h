@@ -12,9 +12,9 @@
 
 namespace fast_fs_hash {
 
-  /** gitignore-style flags: `**` crosses `/`, a single `*` does not.
-   *  No WM_PERIOD — a leading `*` should match dotfiles (gitignore semantics). */
-  static constexpr int WATCH_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR;
+  /** gitignore-style flags: `**` crosses `/`, a single `*` does not; a pattern matching a folder matches
+   *  everything under it, as the walk prunes that folder. No WM_PERIOD: a leading `*` matches dotfiles. */
+  static constexpr int WATCH_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR | WM_LEADING_DIR;
 
   /** Match a glob `pat` against a forward-slash path `str`. */
   FSH_FORCE_INLINE bool glob_match(const char * pat, const char * str) noexcept {
@@ -22,20 +22,27 @@ namespace fast_fs_hash {
   }
 
   /**
-   * Ignore ruleset: absolute path prefixes (also prune the tree) + glob strings.
-   * Prefixes match the absolute path; globs match the root-relative path via
-   * wildmatch. RegExp rules are handled in JS on delivered events.
+   * Ignore ruleset: absolute path prefixes + glob strings, each matching a path or a folder above it (so
+   * both prune the tree). Prefixes match the absolute path; globs, via wildmatch, the path relative to its
+   * outermost root (a files-set member's absolute path). RegExp rules are handled in JS on delivered events.
    */
   struct IgnoreSet : NonCopyable {
     std::vector<std::string> prefixes;  // absolute, forward-slash normalized
     std::vector<std::string> globs;
 
-    bool matches(const char * absPath, size_t absLen, const char * relPath) const noexcept {
+    bool prefixMatches(const char * absPath, size_t absLen) const noexcept {
       for (const auto & pre : this->prefixes) {
         const size_t pl = pre.size();
         if (absLen >= pl && memcmp(absPath, pre.data(), pl) == 0 && (absLen == pl || absPath[pl] == '/')) {
           return true;
         }
+      }
+      return false;
+    }
+
+    bool matches(const char * absPath, size_t absLen, const char * relPath) const noexcept {
+      if (this->prefixMatches(absPath, absLen)) {
+        return true;
       }
       for (const auto & g : this->globs) {
         if (glob_match(g.c_str(), relPath)) {

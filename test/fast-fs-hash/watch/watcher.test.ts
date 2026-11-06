@@ -130,6 +130,29 @@ for (const backend of WATCH_BACKENDS) {
       expect(has(batches, file, "delete")).toBe(true);
     });
 
+    it("watches a folder moved in over a folder of the same name", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "sub"));
+      writeFileSync(join(dir, "sub", "f.txt"), "1");
+      const batches = await startCollect(opts({ paths: dir, ignore: ["stage"] }));
+      const w = watchers[watchers.length - 1];
+      const seen = () => batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
+
+      mkdirSync(join(dir, "stage")); // the root's own change comes first, then the folder's removal
+      writeFileSync(join(dir, "stage", "n.txt"), "1");
+      rmSync(join(dir, "sub"), { recursive: true });
+      renameSync(join(dir, "stage"), join(dir, "sub"));
+      await w.flush();
+      const moved = seen().sort();
+      writeFileSync(join(dir, "sub", "n.txt"), "22");
+      await w.flush();
+
+      expect({ moved, after: seen().slice(moved.length) }).toEqual({
+        moved: ["create sub/n.txt", "delete sub/f.txt"],
+        after: ["update sub/n.txt"],
+      });
+    });
+
     // Reference semantics for followSymlinks:false — POSIX gets this from lstat's
     // S_ISREG test. The Win32 scan only skipped reparse *directories*, so symlinked
     // files were watched there and nowhere else; both branches now skip them.
@@ -145,6 +168,377 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(target, "one-two-three");
       await waitFor(() => has(batches, target, "update"));
       expect(has(batches, link)).toBe(false);
+    });
+
+    it("reports a followed symlinked folder's link made, pointed elsewhere or removed", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      mkdirSync(join(dir, "t1"));
+      mkdirSync(join(dir, "t2"));
+      writeFileSync(join(dir, "t1", "a.txt"), "1");
+      writeFileSync(join(dir, "t2", "b.txt"), "22");
+      symlinkSync(join(dir, "t1"), join(root, "L"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = () =>
+        batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
+
+      rmSync(join(root, "L"));
+      symlinkSync(join(dir, "t2"), join(root, "L"));
+      await w.flush();
+      const retargeted = step();
+      symlinkSync(join(dir, "t1"), join(root, "M"));
+      await w.flush();
+      const linked = step();
+      rmSync(join(root, "L"));
+      await w.flush();
+
+      expect({ retargeted, linked, unlinked: step() }).toEqual({
+        retargeted: ["create L/b.txt", "delete L/a.txt"],
+        linked: ["create M/a.txt"],
+        unlinked: ["delete L/b.txt"],
+      });
+    });
+
+    it("reports writes behind a followed symlinked folder live, nested links too, before and after it is pointed elsewhere", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      for (const t of ["t1", "t2", "t3"]) {
+        mkdirSync(join(dir, t));
+      }
+      writeFileSync(join(dir, "t1", "a.txt"), "1");
+      writeFileSync(join(dir, "t2", "b.txt"), "22");
+      writeFileSync(join(dir, "t3", "c.txt"), "1");
+      symlinkSync(join(dir, "t3"), join(dir, "t1", "N"));
+      symlinkSync(join(dir, "t1"), join(root, "L"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = () =>
+        batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
+      await w.flush(); // FSEvents may report the setup's links late: their rescan would read the writes below
+      step();
+
+      writeFileSync(join(dir, "t1", "a.txt"), "11");
+      writeFileSync(join(dir, "t3", "c.txt"), "22");
+      await w.flush();
+      const written = step();
+      rmSync(join(root, "L"));
+      symlinkSync(join(dir, "t2"), join(root, "L"));
+      await w.flush();
+      step();
+      writeFileSync(join(dir, "t2", "b.txt"), "333");
+      await w.flush();
+
+      expect({ written, writtenAfter: step() }).toEqual({
+        written: ["update L/N/c.txt", "update L/a.txt"],
+        writtenAfter: ["update L/b.txt"],
+      });
+    });
+
+    it("watches a followed symlinked folder once its missing target appears, and after the target is replaced or recreated", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      const target = join(dir, "t");
+      mkdirSync(root);
+      symlinkSync(target, join(root, "L"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
+      };
+      await step(); // FSEvents may report the setup's link late
+
+      mkdirSync(target);
+      writeFileSync(join(target, "a.txt"), "1");
+      const appeared = await step();
+      writeFileSync(join(target, "a.txt"), "22");
+      const written = await step();
+      renameSync(target, join(dir, "old"));
+      mkdirSync(target);
+      writeFileSync(join(target, "a.txt"), "333");
+      const replaced = await step();
+      writeFileSync(join(target, "a.txt"), "4444");
+      const writtenAfterReplace = await step();
+      rmSync(target, { recursive: true });
+      const removed = await step();
+      mkdirSync(target);
+      writeFileSync(join(target, "b.txt"), "1");
+      const recreated = await step();
+      writeFileSync(join(target, "b.txt"), "22");
+
+      expect({ appeared, written, replaced, writtenAfterReplace, removed, recreated, last: await step() }).toEqual({
+        appeared: ["create L/a.txt"],
+        written: ["update L/a.txt"],
+        replaced: ["update L/a.txt"],
+        writtenAfterReplace: ["update L/a.txt"],
+        removed: ["delete L/a.txt"],
+        recreated: ["create L/b.txt"],
+        last: ["update L/b.txt"],
+      });
+    });
+
+    it("reports a file under every followed symlink path that reaches it", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      const target = join(dir, "t");
+      mkdirSync(join(root, "s"), { recursive: true });
+      mkdirSync(join(root, "c"));
+      mkdirSync(join(target, "y"), { recursive: true });
+      writeFileSync(join(root, "s", "s.txt"), "1");
+      writeFileSync(join(target, "a.txt"), "1");
+      writeFileSync(join(target, "y", "f.txt"), "1");
+      symlinkSync(target, join(root, "L"));
+      symlinkSync(target, join(root, "M"));
+      symlinkSync(join(root, "s"), join(root, "K"));
+      symlinkSync(join(target, "y"), join(root, "c", "b"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
+      };
+      await step(); // FSEvents may report the setup's links late
+
+      writeFileSync(join(target, "a.txt"), "22");
+      writeFileSync(join(target, "y", "f.txt"), "22");
+      writeFileSync(join(root, "s", "s.txt"), "22");
+      const written = await step();
+      symlinkSync(target, join(root, "N"));
+      const linked = await step();
+      rmSync(join(target, "y", "f.txt"));
+
+      expect({ written, linked, removed: await step() }).toEqual({
+        written: [
+          "update K/s.txt",
+          "update L/a.txt",
+          "update L/y/f.txt",
+          "update M/a.txt",
+          "update M/y/f.txt",
+          "update c/b/f.txt",
+          "update s/s.txt",
+        ],
+        linked: ["create N/a.txt", "create N/y/f.txt"],
+        removed: ["delete L/y/f.txt", "delete M/y/f.txt", "delete N/y/f.txt", "delete c/b/f.txt"],
+      });
+    });
+
+    it("reports a nested root's followed symlink to the outer root's parent without the outer root under it", async () => {
+      const dir = freshDir();
+      const outer = join(dir, "a");
+      mkdirSync(join(outer, "x"), { recursive: true });
+      writeFileSync(join(outer, "y.txt"), "1");
+      writeFileSync(join(dir, "s.txt"), "1");
+      symlinkSync(dir, join(outer, "x", "L"));
+      const batches = await startCollect(opts({ paths: [outer, join(outer, "x")], followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      await w.flush(); // FSEvents may report the setup's link late
+      batches.splice(0);
+
+      writeFileSync(join(outer, "y.txt"), "22");
+      writeFileSync(join(dir, "s.txt"), "22");
+      await w.flush();
+
+      // a is on the path x/L/a: a cycle, whichever root's walk meets it.
+      expect(
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(outer, e.path))}`)).sort()
+      ).toEqual(["update x/L/s.txt", "update y.txt"]);
+    });
+
+    it("keeps reporting a file through a followed symlink after another symlink to its folder is removed", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      const target = join(dir, "t");
+      mkdirSync(root);
+      mkdirSync(target);
+      writeFileSync(join(target, "a.txt"), "1");
+      symlinkSync(target, join(root, "L"));
+      symlinkSync(target, join(root, "M"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
+      };
+      await step(); // FSEvents may report the setup's links late
+
+      rmSync(join(root, "L"));
+      const unlinked = await step();
+      writeFileSync(join(target, "a.txt"), "22");
+
+      expect({ unlinked, written: await step() }).toEqual({
+        unlinked: ["delete L/a.txt"],
+        written: ["update M/a.txt"],
+      });
+    });
+
+    it("ignores a file under one followed symlink path only where a glob names that path", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      const target = join(dir, "t");
+      mkdirSync(root);
+      mkdirSync(target);
+      writeFileSync(join(target, "a.log"), "1");
+      writeFileSync(join(target, "b.log"), "1");
+      symlinkSync(target, join(root, "L"));
+      symlinkSync(target, join(root, "M"));
+      // Each path's walk skips one of the two files: whichever path lists the folder first, the other still sees it.
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true, ignore: ["L/a.*", "M/b.*"] }));
+      const w = watchers[watchers.length - 1];
+      await w.flush(); // FSEvents may report the setup's links late
+      batches.splice(0);
+
+      writeFileSync(join(target, "a.log"), "22");
+      writeFileSync(join(target, "b.log"), "22");
+      await w.flush();
+
+      expect(
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort()
+      ).toEqual(["update L/b.log", "update M/a.log"]);
+    });
+
+    it("reports files under a followed symlink to the root's parent by the paths the symlink root's new target leaves", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      for (const t of ["a", "b"]) {
+        mkdirSync(join(dir, t, "x"), { recursive: true });
+        symlinkSync(dir, join(dir, t, "x", "L"));
+      }
+      writeFileSync(join(dir, "a", "f.txt"), "1");
+      writeFileSync(join(dir, "b", "g.txt"), "1");
+      symlinkSync(join(dir, "a"), root);
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
+      };
+      await step(); // FSEvents may report the setup's links late
+
+      rmSync(root);
+      symlinkSync(join(dir, "b"), root);
+      const repointed = await step();
+      writeFileSync(join(dir, "a", "f.txt"), "22");
+      writeFileSync(join(dir, "b", "g.txt"), "22");
+
+      // A folder on a path's own way down is a cycle: before, root is a (x/L/a skipped), after, b (x/L/b skipped).
+      expect({ repointed, written: await step() }).toEqual({
+        repointed: ["create g.txt", "create x/L/a/f.txt", "delete f.txt", "delete x/L/b/g.txt"],
+        written: ["update g.txt", "update x/L/a/f.txt"],
+      });
+    });
+
+    // inotify watches no file a followed link reaches outside the roots (plan #53 (e)).
+    it("watches a followed symlink to a file through its target's save, removal and recreation", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      const target = join(dir, "f.txt");
+      mkdirSync(root);
+      writeFileSync(target, "1");
+      symlinkSync(target, join(root, "L"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
+      };
+      await step(); // FSEvents may report the setup's link late
+
+      writeFileSync(join(dir, "f.tmp"), "22");
+      renameSync(join(dir, "f.tmp"), target);
+      const saved = await step();
+      rmSync(target);
+      const removed = await step();
+      writeFileSync(target, "333");
+      const recreated = await step();
+      writeFileSync(target, "4444");
+
+      expect({ saved, removed, recreated, written: await step() }).toEqual({
+        saved: ["update L"],
+        removed: ["delete L"],
+        recreated: ["create L"],
+        written: ["update L"],
+      });
+    });
+
+    it("reports nothing behind a symlink back to the root made inside it, with followSymlinks", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      writeFileSync(join(root, "r.txt"), "1");
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+
+      mkdirSync(join(root, "d"));
+      symlinkSync(root, join(root, "d", "up"));
+      await w.flush();
+      writeFileSync(join(root, "r.txt"), "22");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))).toEqual([
+        "update r.txt",
+      ]);
+    });
+
+    it("reports a write in the root once when a followed symlink in it points at the root's parent folder", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      writeFileSync(join(root, "r.txt"), "1");
+      writeFileSync(join(dir, "s.txt"), "1");
+      symlinkSync(dir, join(root, "up"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      await w.flush(); // FSEvents may report the setup's link late
+      batches.splice(0);
+
+      writeFileSync(join(root, "r.txt"), "22");
+      writeFileSync(join(dir, "s.txt"), "22");
+      await w.flush();
+
+      expect(
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort()
+      ).toEqual(["update r.txt", "update up/s.txt"]);
+    });
+
+    it("reports a folder replaced by a symlink to a file as its files deleted, nothing for the link", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(join(root, "d"), { recursive: true });
+      writeFileSync(join(root, "d", "x.txt"), "1");
+      writeFileSync(join(dir, "t.txt"), "1");
+      const batches = await startCollect(opts({ paths: root, followSymlinks: false }));
+      const w = watchers[watchers.length - 1];
+
+      rmSync(join(root, "d"), { recursive: true });
+      symlinkSync(join(dir, "t.txt"), join(root, "d"));
+      await w.flush();
+      writeFileSync(join(dir, "t.txt"), "22");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(root, e.path)}`))).toEqual([
+        `delete ${join("d", "x.txt")}`,
+      ]);
     });
 
     // Regression: FSEvents reports *physical* paths, so a root reached through a
@@ -198,6 +592,57 @@ for (const backend of WATCH_BACKENDS) {
         await watchers[watchers.length - 1].flush();
 
         expect(has(batches, link, "delete")).toBe(false);
+      });
+
+      it("reports a file reachable under two roots by both paths", async () => {
+        const dir = freshDir();
+        const kept = join(dir, "k");
+        mkdirSync(join(kept, "sub"), { recursive: true });
+        writeFileSync(join(kept, "sub", "f.txt"), "1");
+        const alias = join(dir, "alias");
+        symlinkSync(join(kept, "sub"), alias);
+        const batches = await startCollect(opts({ paths: [kept, alias] }));
+
+        writeFileSync(join(kept, "sub", "f.txt"), "22");
+        await watchers[watchers.length - 1].flush();
+
+        expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
+          ["update alias/f.txt", "update k/sub/f.txt"]
+        );
+      });
+
+      it("reports a file under each of two link roots to one folder", async () => {
+        const dir = freshDir();
+        mkdirSync(join(dir, "real"), { recursive: true });
+        writeFileSync(join(dir, "real", "f.txt"), "1");
+        symlinkSync(join(dir, "real"), join(dir, "l1"));
+        symlinkSync(join(dir, "real"), join(dir, "l2"));
+        const batches = await startCollect(opts({ paths: [join(dir, "l1"), join(dir, "l2")] }));
+
+        writeFileSync(join(dir, "real", "f.txt"), "22");
+        await watchers[watchers.length - 1].flush();
+
+        expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
+          ["update l1/f.txt", "update l2/f.txt"]
+        );
+      });
+
+      it("reports a file only under the roots that hold it when a link root's folder sits beside another root", async () => {
+        const dir = freshDir();
+        mkdirSync(join(dir, "real", "t"), { recursive: true });
+        mkdirSync(join(dir, "real", "u"), { recursive: true });
+        writeFileSync(join(dir, "real", "t", "g.txt"), "1");
+        writeFileSync(join(dir, "real", "u", "f.txt"), "1");
+        symlinkSync(join(dir, "real"), join(dir, "lnk"));
+        const batches = await startCollect(opts({ paths: [join(dir, "lnk", "t"), join(dir, "real", "u")] }));
+
+        writeFileSync(join(dir, "real", "t", "g.txt"), "22");
+        writeFileSync(join(dir, "real", "u", "f.txt"), "22");
+        await watchers[watchers.length - 1].flush();
+
+        expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
+          ["update lnk/t/g.txt", "update real/u/f.txt"]
+        );
       });
     });
 
@@ -274,6 +719,140 @@ for (const backend of WATCH_BACKENDS) {
 
       await waitFor(() => has(batches, join(dir, "kept.txt"), "create"));
       expect(has(batches, join(nested, "junk.js"))).toBe(false);
+    });
+
+    it("matches ignore globs against the outermost root covering a path, in either order of nested roots", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      mkdirSync(join(sub, "gen"), { recursive: true });
+      for (const paths of [
+        [sub, dir],
+        [dir, sub],
+      ]) {
+        const batches: WatchBatch[] = [];
+        const w = new Watcher({ ...opts({ paths, ignore: ["sub/gen/**"] }), onChange: (b) => batches.push(b) });
+        watchers.push(w);
+        await w.start();
+        const tag = basename(paths[0]);
+        writeFileSync(join(sub, "gen", `out-${tag}.js`), "x");
+        writeFileSync(join(sub, `kept-${tag}.txt`), "k");
+        await w.flush();
+        expect(has(batches, join(sub, `kept-${tag}.txt`), "create")).toBe(true);
+        expect(has(batches, join(sub, "gen", `out-${tag}.js`))).toBe(false);
+        await w.close();
+      }
+    });
+
+    it("matches ignore globs relative to each of several unrelated roots, in folders made after start", async () => {
+      const dir = freshDir();
+      const roots = [join(dir, "ab"), join(dir, "a"), join(dir, "n", "m")]; // "a" prefixes "ab"; "n/m" is deeper
+      for (const r of roots) {
+        mkdirSync(r, { recursive: true });
+      }
+      const batches = await startCollect(opts({ paths: roots, ignore: ["gen/*.js"] }));
+
+      for (const r of roots) {
+        mkdirSync(join(r, "gen"));
+        writeFileSync(join(r, "gen", "out.js"), "x");
+        writeFileSync(join(r, "gen", "kept.txt"), "k");
+      }
+      await watchers[watchers.length - 1].flush();
+
+      for (const r of roots) {
+        expect(has(batches, join(r, "gen", "kept.txt"), "create")).toBe(true);
+        expect(has(batches, join(r, "gen", "out.js"))).toBe(false);
+      }
+    });
+
+    it("ignores everything inside a folder an ignore glob matches", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "build", "deep"), { recursive: true });
+      const batches = await startCollect(opts({ paths: dir, ignore: ["**/build"] }));
+
+      writeFileSync(join(dir, "build", "out.js"), "x");
+      writeFileSync(join(dir, "build", "deep", "out.js"), "x");
+      writeFileSync(join(dir, "kept.txt"), "k");
+      await watchers[watchers.length - 1].flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "create kept.txt",
+      ]);
+    });
+
+    it("reports nothing under a root setPaths() adds inside a folder an ignore glob matches", async () => {
+      const dir = freshDir();
+      const inner = join(dir, "build", "x");
+      mkdirSync(inner, { recursive: true });
+      writeFileSync(join(inner, "f.txt"), "1");
+      writeFileSync(join(inner, "h.txt"), "1");
+      const batches = await startCollect(opts({ paths: dir, ignore: ["**/build"] }));
+      const w = watchers[watchers.length - 1];
+
+      w.setPaths([dir, inner]);
+      rmSync(join(inner, "f.txt"));
+      writeFileSync(join(inner, "h.txt"), "22");
+      writeFileSync(join(dir, "kept.txt"), "k");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "create kept.txt",
+      ]);
+    });
+
+    it("reports nothing for a root inside a folder an ignore glob matches when that folder is removed and recreated", async () => {
+      const dir = freshDir();
+      const inner = join(dir, "build", "x");
+      mkdirSync(inner, { recursive: true });
+      const batches = await startCollect(opts({ paths: [dir, inner], ignore: ["**/build"] }));
+      const w = watchers[watchers.length - 1];
+
+      rmSync(join(dir, "build"), { recursive: true });
+      await w.flush();
+      mkdirSync(inner, { recursive: true });
+      writeFileSync(join(dir, "kept.txt"), "k");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "create kept.txt",
+      ]);
+    });
+
+    it("matches a files-set member's ignore globs against its absolute path, whatever else is listed", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "k"), { recursive: true });
+      mkdirSync(join(dir, "build"), { recursive: true });
+      writeFileSync(join(dir, "k", "a.txt"), "1");
+      writeFileSync(join(dir, "build", "out.js"), "1");
+      // "*.txt" matches no absolute path, only a name relative to its folder.
+      const batches = await startCollect(
+        opts({ files: [join(dir, "k", "a.txt"), join(dir, "build", "out.js")], ignore: ["**/build", "*.txt"] })
+      );
+
+      writeFileSync(join(dir, "k", "a.txt"), "22");
+      writeFileSync(join(dir, "build", "out.js"), "22");
+      await watchers[watchers.length - 1].flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "update k/a.txt",
+      ]);
+    });
+
+    it("reports nothing for a files-set member add() lists inside a folder an ignore glob matches", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "build"), { recursive: true });
+      writeFileSync(join(dir, "a.txt"), "1");
+      writeFileSync(join(dir, "build", "out.js"), "1");
+      const batches = await startCollect(opts({ files: [join(dir, "a.txt")], ignore: ["**/build"] }));
+      const w = watchers[watchers.length - 1];
+
+      w.add(join(dir, "build", "out.js"));
+      writeFileSync(join(dir, "a.txt"), "22");
+      writeFileSync(join(dir, "build", "out.js"), "22");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "update a.txt",
+      ]);
     });
 
     it("ignores RegExp-matched paths (filtered in JS)", async () => {
@@ -357,7 +936,7 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it("watches a root moved away and recreated before the next flush", async () => {
+    it("watches a root moved away and recreated before the next flush, reporting only its files", async () => {
       const base = freshDir();
       const root = join(base, "root");
       mkdirSync(root);
@@ -370,13 +949,163 @@ for (const backend of WATCH_BACKENDS) {
       mkdirSync(root);
       writeFileSync(join(root, "c.txt"), "1");
       await w.flush();
-      const files = step().filter((e) => e.endsWith(".txt"));
+      const replaced = step();
       writeFileSync(join(root, "c.txt"), "22");
       await w.flush();
 
-      expect({ files, written: step() }).toEqual({
-        files: ["create root/c.txt", "delete root/a.txt"],
+      expect({ replaced, written: step() }).toEqual({
+        replaced: ["create root/c.txt", "delete root/a.txt"],
         written: ["update root/c.txt"],
+      });
+    });
+
+    it("watches a root again once its parent is moved away and recreated with it", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "f.txt"), "1");
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      renameSync(join(base, "p"), join(base, "p-old"));
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "g.txt"), "1");
+      await w.flush();
+      const replaced = step();
+      writeFileSync(join(root, "g.txt"), "22");
+      writeFileSync(join(root, "n.txt"), "1");
+      await w.flush();
+
+      expect({ replaced, written: step() }).toEqual({
+        replaced: ["create p/root/g.txt", "delete p/root/f.txt"],
+        written: ["create p/root/n.txt", "update p/root/g.txt"],
+      });
+    });
+
+    it("keeps watching a link root inside another root's folder when the folder is replaced", async () => {
+      const base = freshDir();
+      const target = join(base, "t");
+      const a = join(base, "a");
+      mkdirSync(target);
+      writeFileSync(join(target, "f.txt"), "1");
+      mkdirSync(join(a, "x"), { recursive: true });
+      symlinkSync(target, join(a, "x", "link"));
+      const batches = await startCollect(opts({ paths: [a, join(a, "x", "link")] }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      mkdirSync(join(base, "x2"));
+      symlinkSync(target, join(base, "x2", "link"));
+      renameSync(join(a, "x"), join(base, "old"));
+      renameSync(join(base, "x2"), join(a, "x"));
+      await w.flush();
+      const renamedOver = step();
+      rmSync(join(a, "x"), { recursive: true });
+      mkdirSync(join(a, "x"));
+      symlinkSync(target, join(a, "x", "link"));
+      await w.flush();
+      const recreated = step();
+      writeFileSync(join(target, "f.txt"), "22");
+      await w.flush();
+
+      expect({ renamedOver, recreated, written: step() }).toEqual({
+        renamedOver: [],
+        recreated: [],
+        written: ["update a/x/link/f.txt"],
+      });
+    });
+
+    it("watches a link root inside another root's folder again once the removed folder is recreated", async () => {
+      const base = freshDir();
+      const target = join(base, "t");
+      const a = join(base, "a");
+      mkdirSync(target);
+      writeFileSync(join(target, "f.txt"), "1");
+      mkdirSync(join(a, "x"), { recursive: true });
+      symlinkSync(target, join(a, "x", "link"));
+      const batches = await startCollect(opts({ paths: [a, join(a, "x", "link")] }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      rmSync(join(a, "x"), { recursive: true });
+      await waitFor(() => has(batches, join(a, "x", "link", "f.txt"), "delete")); // the backend saw it, flush() not asked
+      step();
+      mkdirSync(join(a, "x"));
+      symlinkSync(target, join(a, "x", "link"));
+      await w.flush();
+      const recreated = step();
+      writeFileSync(join(target, "f.txt"), "22");
+      await w.flush();
+
+      expect({ recreated: recreated.includes("create a/x/link/f.txt"), written: step() }).toEqual({
+        recreated: true,
+        written: ["update a/x/link/f.txt"],
+      });
+    });
+
+    it("watches a symlink root once it points elsewhere, reporting what changed", async () => {
+      const base = freshDir();
+      const t1 = join(base, "t1");
+      const t2 = join(base, "t2");
+      const link = join(base, "link");
+      mkdirSync(t1);
+      mkdirSync(t2);
+      writeFileSync(join(t1, "a.txt"), "1");
+      writeFileSync(join(t1, "b.txt"), "1");
+      writeFileSync(join(t2, "b.txt"), "22");
+      writeFileSync(join(t2, "c.txt"), "1");
+      symlinkSync(t1, link);
+      const batches = await startCollect(opts({ paths: link }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      rmSync(link);
+      symlinkSync(t2, link);
+      await w.flush();
+      const retargeted = step();
+      writeFileSync(join(t2, "d.txt"), "1");
+      await w.flush();
+
+      expect({ retargeted, written: step() }).toEqual({
+        retargeted: ["create link/c.txt", "delete link/a.txt", "update link/b.txt"],
+        written: ["create link/d.txt"],
+      });
+    });
+
+    // Windows reads a symlink root's own attributes, never its target's (plan: a file id per root).
+    it.skipIf(process.platform === "win32")("watches a symlink root to a file as the file it points at", async () => {
+      const base = freshDir();
+      const link = join(base, "link");
+      writeFileSync(join(base, "f1.txt"), "1");
+      writeFileSync(join(base, "f2.txt"), "22");
+      symlinkSync(join(base, "f1.txt"), link);
+      const batches = await startCollect(opts({ paths: link }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      rmSync(link);
+      symlinkSync(join(base, "f2.txt"), link);
+      await w.flush();
+      const retargeted = step();
+      writeFileSync(join(base, "f2.txt"), "333");
+      await w.flush();
+      const written = step();
+      rmSync(join(base, "f2.txt"));
+      await w.flush();
+      const dangling = step();
+      writeFileSync(join(base, "f2.txt"), "4444");
+      await w.flush();
+      const resolved = step();
+      rmSync(link);
+      await w.flush();
+
+      expect({ retargeted, written, dangling, resolved, removed: step() }).toEqual({
+        retargeted: ["update link"],
+        written: ["update link"],
+        dangling: ["delete link"],
+        resolved: ["create link"],
+        removed: ["delete link"],
       });
     });
 
@@ -504,6 +1233,140 @@ for (const backend of WATCH_BACKENDS) {
       await watchers[watchers.length - 1].flush();
 
       expect(has(batches, inner, "update")).toBe(true);
+    });
+
+    it("keeps watching members behind a link when the folder holding the link is replaced", async () => {
+      const dir = freshDir();
+      const target = join(dir, "t");
+      mkdirSync(join(target, "d"), { recursive: true });
+      writeFileSync(join(target, "f.txt"), "1");
+      mkdirSync(join(dir, "x"));
+      symlinkSync(target, join(dir, "x", "link"));
+      writeFileSync(join(dir, "m.txt"), "1");
+      const member = join(dir, "x", "link", "f.txt");
+      const memberFolder = join(dir, "x", "link", "d");
+      const batches = await startCollect(
+        opts({ files: [join(dir, "m.txt"), member, memberFolder], directories: true })
+      );
+      const w = watchers[watchers.length - 1];
+      const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
+
+      mkdirSync(join(dir, "x2"));
+      symlinkSync(target, join(dir, "x2", "link"));
+      renameSync(join(dir, "x"), join(dir, "old"));
+      renameSync(join(dir, "x2"), join(dir, "x"));
+      await w.flush();
+      const replaced = step();
+      writeFileSync(join(target, "f.txt"), "22");
+      rmSync(join(target, "d"), { recursive: true });
+      await w.flush();
+
+      expect({ replaced, changed: step().sort() }).toEqual({
+        replaced: [],
+        changed: [`delete ${toPosix(memberFolder)}`, `update ${toPosix(member)}`],
+      });
+    });
+
+    it("watches a listed member that is a symlink to a file elsewhere, as a symlink root is", async () => {
+      const dir = freshDir();
+      const member = join(dir, "m", "link");
+      const target = join(dir, "t");
+      mkdirSync(join(dir, "m"));
+      mkdirSync(target);
+      writeFileSync(join(target, "f.txt"), "1");
+      writeFileSync(join(target, "g.txt"), "1");
+      symlinkSync(join(target, "f.txt"), member);
+      const batches = await startCollect(opts({ files: [member] }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`));
+      };
+      await step(); // FSEvents may report the setup's link late
+
+      writeFileSync(join(target, "f.txt"), "22");
+      const written = await step();
+      writeFileSync(join(target, "f.tmp"), "333");
+      renameSync(join(target, "f.tmp"), join(target, "f.txt"));
+      const saved = await step();
+      rmSync(member);
+      symlinkSync(join(target, "g.txt"), member);
+      const repointed = await step();
+      writeFileSync(join(target, "g.txt"), "4444");
+      const writtenAfter = await step();
+      rmSync(join(target, "g.txt"));
+      const removed = await step();
+      writeFileSync(join(target, "g.txt"), "1");
+
+      expect({ written, saved, repointed, writtenAfter, removed, recreated: await step() }).toEqual({
+        written: ["update m/link"],
+        saved: ["update m/link"],
+        repointed: ["update m/link"],
+        writtenAfter: ["update m/link"],
+        removed: ["delete m/link"],
+        recreated: ["create m/link"],
+      });
+    });
+
+    it("reports a member folder linked to another member folder only when it goes (followSymlinks)", async () => {
+      const dir = freshDir();
+      const r = join(dir, "x", "r");
+      mkdirSync(join(r, "a"), { recursive: true });
+      symlinkSync(join(r, "a"), join(r, "b"));
+      writeFileSync(join(dir, "x", "m.txt"), "1");
+      const batches = await startCollect(
+        opts({
+          files: [join(dir, "x", "m.txt"), join(r, "a"), join(r, "b")],
+          directories: true,
+          followSymlinks: true,
+        })
+      );
+      const w = watchers[watchers.length - 1];
+      const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
+
+      renameSync(join(dir, "x"), join(dir, "away"));
+      renameSync(join(dir, "away"), join(dir, "x"));
+      await w.flush();
+      const moved = step();
+      rmSync(join(r, "b"));
+      await w.flush();
+
+      expect({ moved, removed: step() }).toEqual({ moved: [], removed: [`delete ${toPosix(join(r, "b"))}`] });
+    });
+
+    it("reports nothing for members in nested member folders moved away and back", async () => {
+      const dir = freshDir();
+      const x = join(dir, "x");
+      const file = join(x, "a", "b", "c.txt");
+      mkdirSync(join(x, "a", "b"), { recursive: true });
+      writeFileSync(file, "1");
+      const batches = await startCollect(opts({ files: [join(x, "a"), join(x, "a", "b"), file] }));
+      const w = watchers[watchers.length - 1];
+      const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
+
+      renameSync(x, join(dir, "away"));
+      renameSync(join(dir, "away"), x);
+      await w.flush();
+      const moved = step();
+      writeFileSync(file, "22");
+      await w.flush();
+
+      expect({ moved, written: step() }).toEqual({ moved: [], written: [`update ${toPosix(file)}`] });
+    });
+
+    it("reports a member folder removed as a folder delete, with directories: true", async () => {
+      const dir = freshDir();
+      const folder = join(dir, "d");
+      mkdirSync(folder);
+      writeFileSync(join(dir, "f.txt"), "1");
+      const batches = await startCollect(opts({ files: [folder, join(dir, "f.txt")], directories: true }));
+
+      rmSync(folder, { recursive: true });
+      await watchers[watchers.length - 1].flush();
+
+      expect(
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)} ${e.isDir}`))
+      ).toEqual(["delete d true"]);
     });
 
     it("only fires for members of the set", async () => {
@@ -828,6 +1691,27 @@ for (const backend of WATCH_BACKENDS) {
 
       await waitFor(() => has(batches, join(dir, "kept.txt"), "create"));
       expect(has(batches, join(ignored, "a.txt"))).toBe(false);
+    });
+
+    it("reports nothing for a root listed inside an ignored path, even when it is removed and recreated", async () => {
+      const dir = freshDir();
+      const inner = join(dir, "ign", "x");
+      const kept = join(dir, "kept");
+      mkdirSync(inner, { recursive: true });
+      mkdirSync(kept);
+      const batches = await startCollect(opts({ paths: [inner, kept], ignore: [join(dir, "ign")], directories: true }));
+      const w = watchers[watchers.length - 1];
+
+      rmSync(join(dir, "ign"), { recursive: true });
+      await w.flush();
+      mkdirSync(inner, { recursive: true });
+      writeFileSync(join(inner, "f.txt"), "1");
+      writeFileSync(join(kept, "k.txt"), "k");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))).toEqual([
+        "create kept/k.txt",
+      ]);
     });
 
     it("applies path-prefix, glob and RegExp rules together", async () => {

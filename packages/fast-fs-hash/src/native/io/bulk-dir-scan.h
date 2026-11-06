@@ -41,28 +41,21 @@ namespace fast_fs_hash {
     uint64_t size;  // regular files only; 0 otherwise
     uint64_t mtimeNs;
     uint64_t ino;
+    bool mountPoint;  // a directory another file system is mounted on (its other fields are the covered directory's)
   };
 
   /**
-   * Enumerate `path`, invoking `cb(const BulkDirEntry &)` per entry ("." and ".."
-   * are not reported). Types are not followed, matching lstat.
-   *
-   * Returns false when the volume has no bulk support (or on any error mid-scan);
-   * the caller must then discard whatever the callback accumulated and redo the
-   * directory with readdir. Callers therefore accumulate into a local buffer and
-   * only commit once this returns true.
+   * Enumerate the open directory `fd` (left open), `cb(const BulkDirEntry &)` per entry but "." and "..", types
+   * not followed, as lstat. False when the volume has no bulk support or a scan fails midway: the caller then
+   * discards what the callback accumulated and reads the directory with readdir.
    */
   template <typename Cb>
-  inline bool fsh_bulk_scan_dir(const char * path, Cb && cb) noexcept {
-    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
-    if (fd < 0) {
-      return false;
-    }
-
+  inline bool fsh_bulk_scan_fd(int fd, Cb && cb) noexcept {
     struct attrlist al;
     memset(&al, 0, sizeof(al));
     al.bitmapcount = ATTR_BIT_MAP_COUNT;
     al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FILEID;
+    al.dirattr = ATTR_DIR_MOUNTSTATUS;
     al.fileattr = ATTR_FILE_DATALENGTH;
 
     char buf[32 * 1024];  // ~200 small records per syscall
@@ -72,7 +65,6 @@ namespace fast_fs_hash {
         if (errno == EINTR) {
           continue;
         }
-        ::close(fd);
         return false;  // unsupported volume or I/O error → caller falls back
       }
       if (n == 0) {
@@ -86,10 +78,10 @@ namespace fast_fs_hash {
         memcpy(&recLen, record, sizeof(recLen));
         cursor += recLen;
 
-        // Fields are packed in ATTR_CMN_* bit order with no inter-field padding:
-        // RETURNED_ATTRS, NAME (bit 0), OBJTYPE (bit 3), MODTIME (bit 10),
-        // FILEID (bit 25), then the file attrs. memcpy keeps the reads
-        // alignment-safe regardless of where a record starts.
+        // Packed in ATTR_CMN_* bit order, no padding: RETURNED_ATTRS, NAME, OBJTYPE, MODTIME, FILEID, then
+        // the dir attrs (directories only), then the file attrs (regular files only); memcpy for alignment.
+        attribute_set_t returned;
+        memcpy(&returned, record + sizeof(uint32_t), sizeof(returned));
         const char * fc = record + sizeof(uint32_t) + sizeof(attribute_set_t);
 
         attrreference_t nameRef;
@@ -112,8 +104,14 @@ namespace fast_fs_hash {
         fc += sizeof(e.ino);
 
         e.size = 0;
+        e.mountPoint = false;
         if (objType == VDIR) {
           e.kind = 1;
+          if (returned.dirattr & ATTR_DIR_MOUNTSTATUS) {
+            uint32_t mountStatus;
+            memcpy(&mountStatus, fc, sizeof(mountStatus));
+            e.mountPoint = (mountStatus & DIR_MNTSTATUS_MNTPOINT) != 0;
+          }
         } else if (objType == VREG) {
           e.kind = 2;
           // ATTR_FILE_DATALENGTH is only present for regular files; for anything
@@ -127,9 +125,19 @@ namespace fast_fs_hash {
         cb(e);
       }
     }
-
-    ::close(fd);
     return true;
+  }
+
+  /** {@link fsh_bulk_scan_fd} over the directory at `path`. */
+  template <typename Cb>
+  inline bool fsh_bulk_scan_dir(const char * path, Cb && cb) noexcept {
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (fd < 0) {
+      return false;
+    }
+    const bool ok = fsh_bulk_scan_fd(fd, cb);
+    ::close(fd);
+    return ok;
   }
 
 }  // namespace fast_fs_hash

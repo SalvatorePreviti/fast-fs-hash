@@ -138,7 +138,7 @@ function deriveRoots(members: readonly string[]): string[] {
 
 interface SplitIgnore {
   paths: string[]; // absolute prefixes (matched native-side, also tree-pruned)
-  globs: string[]; // matched native-side (wildmatch) against the root-relative path
+  globs: string[]; // matched native-side (wildmatch), relative to the outermost root (a member: absolute)
   predicates: WatchIgnorePredicate[]; // matched JS-side on delivered events (RegExps folded in)
 }
 
@@ -146,9 +146,9 @@ interface SplitIgnore {
  * Split `ignore` rules into path-prefixes, globs, and JS-side predicates:
  *  - a predicate → kept as-is (matched JS-side on delivered events);
  *  - `RegExp` → folded into a predicate (matched JS-side on delivered event paths);
- *  - a glob string (has `*?[]{}` metachars) → matched native-side, root-relative;
- *  - a bare name (no path separator) → basename match anywhere in the tree,
- *    expanded to `**​/name` (the entry) + `**​/name/**` (its subtree);
+ *  - a glob string (has `*?[]{}` metachars) → matched native-side, relative to the outermost root (a
+ *    files-set member: its absolute path); a folder it matches is ignored with everything under it;
+ *  - a bare name (no path separator) → basename match anywhere in the tree, expanded to `**​/name`;
  *  - anything else (contains a separator) → an absolute path prefix (tree-pruned).
  */
 function splitIgnore(ignore?: readonly WatchIgnoreRule[]): SplitIgnore {
@@ -164,7 +164,7 @@ function splitIgnore(ignore?: readonly WatchIgnoreRule[]): SplitIgnore {
       } else if (GLOB_RE.test(rule)) {
         globs.push(isWindows ? rule.replaceAll("\\", "/") : rule);
       } else if (!rule.includes("/") && !rule.includes("\\")) {
-        globs.push(`**/${rule}`, `**/${rule}/**`); // bare name → basename match anywhere
+        globs.push(`**/${rule}`); // bare name → basename match anywhere, its subtree with it
       } else {
         paths.push(toAbsPosix(rule));
       }
@@ -381,15 +381,22 @@ export class Watcher {
     this.#closeWaiters.clear();
   }
 
-  // --- Dynamic watched-set / roots (no teardown, no re-subscribe) ---
+  // --- Dynamic watched-set / roots ---
 
-  /** Replace the recursive roots in place. */
+  /**
+   * Replace the recursive roots in place. Like every target change (`setFiles`, `add`, `remove`), it acts
+   * per path as `start()` and `close()` would: a kept path is watched as if no call happened; an added one
+   * is baselined silently, reporting every change from the call on; a removed one reports no change made
+   * after the call (one made just before it may still arrive, once). A file the call makes ignored is
+   * reported deleted, one it makes no longer ignored created.
+   */
   public setPaths(paths: string | readonly string[]): this {
     this.#roots = toList(paths);
     return this.#pushTargets();
   }
 
-  /** Replace the `files` set in place. Switches to files-set mode. */
+  /** Replace the `files` set in place (switching to files-set mode; `null` back to tree mode): kept members go
+   *  on being watched, added ones are baselined. */
   public setFiles(files: readonly string[] | null): this {
     this.#filesMode = files != null;
     this.#members = toList(files);
@@ -800,7 +807,9 @@ export interface WatchSnapshotOptions {
   /** Ignore rules: bare names, glob strings, path prefixes, `RegExp`, or predicates.
    *  `RegExp`/predicate rules apply only to {@link getWatchEventsSince} output. */
   ignore?: readonly WatchIgnoreRule[];
-  /** Follow symlinked directories. Default false. */
+  /** Follow symlinks, to folders and files, as {@link WatchOptions.followSymlinks} does: a file several paths reach
+   *  is listed under each; a link back to a folder on its own path is not followed (not checked on Windows).
+   *  Default false. */
   followSymlinks?: boolean;
   /** For {@link getWatchEventsSince}: emit forward-slash paths. Default true. */
   normalizePaths?: boolean;

@@ -36,6 +36,55 @@
 
 namespace fast_fs_hash {
 
+  /** The one place the ignore set decides targets: dropped are a root under an ignored path or (nested) a
+   *  glob-ignored folder of its outermost root, and a files-set member whose absolute path matches (derived roots
+   *  move with the set). A member in `keptBefore`, the previous kept set, is kept unmatched. `roots` sorted. */
+  inline void watch_drop_ignored_targets(
+    const IgnoreSet & ignore,
+    std::vector<std::string> & roots,
+    std::shared_ptr<const std::unordered_set<std::string>> & members,
+    const std::unordered_set<std::string> * keptBefore
+  ) {
+    if (ignore.empty()) {
+      return;
+    }
+    if (members) {
+      std::shared_ptr<std::unordered_set<std::string>> kept;  // a copy only once a member is dropped
+      for (const auto & m : *members) {
+        if ((!keptBefore || !keptBefore->count(m)) && ignore.matches(m.c_str(), m.size(), m.c_str())) {
+          if (!kept) {
+            kept = std::make_shared<std::unordered_set<std::string>>(*members);
+          }
+          kept->erase(m);
+        }
+      }
+      if (kept) {
+        members = std::move(kept);
+      }
+      return;
+    }
+    std::vector<char> drop(roots.size(), 0);  // decided over the whole list before any root moves
+    bool any = false;
+    for (size_t i = 0; i < roots.size(); ++i) {
+      const std::string rel = watch_root_rel_base(roots, roots[i]);
+      drop[i] = rel.empty() ? ignore.prefixMatches(roots[i].c_str(), roots[i].size())  // a top: no glob base
+                            : ignore.matches(roots[i].c_str(), roots[i].size(), rel.c_str());
+      any = any || drop[i];
+    }
+    if (any) {
+      size_t n = 0;
+      for (size_t i = 0; i < roots.size(); ++i) {
+        if (!drop[i]) {
+          if (n != i) {
+            roots[n] = std::move(roots[i]);
+          }
+          ++n;
+        }
+      }
+      roots.resize(n);
+    }
+  }
+
   class Watcher;
 
   /** Thread-safe snapshot of a watcher's config, copied by a backend at scan/setup time. */
@@ -52,7 +101,16 @@ namespace fast_fs_hash {
   };
 
   /** What is at a root's path (Watcher::checkPresence_). */
-  enum class WatchRootPresence : uint8_t { Absent, File, Dir };
+  enum class WatchRootKind : uint8_t { Absent, File, Dir };
+
+  /** A root's kind and file identity: another file of the same kind (replaced in place, a link retargeted, to
+   *  another volume too) moves the root as a kind change does. `ino` 0: its watch ended (Watcher::rootLost), so
+   *  the next check moves it. */
+  struct WatchRootPresence {
+    WatchRootKind kind = WatchRootKind::Absent;
+    uint64_t dev = 0;
+    uint64_t ino = 0;
+  };
 
   /** A backend's baseline and the targets it was taken for: what a rebuild or a swap hands over. */
   struct WatchBaseline {
@@ -70,7 +128,7 @@ namespace fast_fs_hash {
     virtual ~IWatchBackend() = default;
 
     /** Arm the backend (initial baseline + subscribe). Runs on the loop thread. */
-    virtual bool start() = 0;
+    virtual void start() = 0;
 
     /** Before the targets change, still under the old ones: read what the OS already holds for the old
      *  watches into the core (a loop-thread backend drains; the others hold nothing to read on this thread). */
@@ -98,9 +156,16 @@ namespace fast_fs_hash {
      *  Watcher close callback cannot be reused here). */
     virtual void closeHandles() = 0;
 
-    /** A root was removed or created (Watcher::checkPresence_): rebuild under the same targets, so the
-     *  diff reports the files it took or brought and a recreated root is watched again. */
-    virtual void onPresenceChanged() { this->onTargetsChanged(); }
+    /** The roots `moved` were removed, created or replaced: rewatch them, so the diff reports the files they
+     *  took or brought. At a target change (`targetsChanged`) this one call covers the target change too. */
+    virtual void onPresenceChanged(const std::vector<std::string> & /*moved*/, bool /*targetsChanged*/) {
+      this->onTargetsChanged();
+    }
+
+    /** followSymlinks or files mode, with the roots' check: a followed link (a listed member's too) found with no
+     *  target is walked once it resolves (a backend whose scans see it needs nothing). Before a barrier's
+     *  requestBarrier, whose events follow it. */
+    virtual void checkDanglingLinks() {}
 
     /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
     virtual WatchBaseline takeBaseline() { return {}; }
@@ -141,10 +206,15 @@ namespace fast_fs_hash {
       bool followSymlinks,
       bool directories
     ) {
+      if (!ignore) {
+        ignore = std::make_shared<const IgnoreSet>();
+      }
+      watch_sort_roots(roots);
+      watch_drop_ignored_targets(*ignore, roots, members, nullptr);
       std::lock_guard<std::mutex> lk(this->cfgMu_);
       this->roots_ = std::make_shared<const std::vector<std::string>>(std::move(roots));
       this->members_ = std::move(members);
-      this->ignore_ = ignore ? std::move(ignore) : std::make_shared<const IgnoreSet>();
+      this->ignore_ = std::move(ignore);
       this->followSymlinks_ = followSymlinks;
       this->directories_ = directories;
     }
@@ -183,6 +253,13 @@ namespace fast_fs_hash {
       bool rootsChanged;
       bool modeChanged;  // files <-> tree flips shallow watching, so the subscription changes too
       bool membersChanged;
+      watch_sort_roots(roots);
+      std::shared_ptr<const std::unordered_set<std::string>> keptBefore;
+      {
+        std::lock_guard<std::mutex> lk(this->cfgMu_);
+        keptBefore = this->members_;
+      }
+      watch_drop_ignored_targets(*this->ignore_, roots, members, keptBefore.get());  // ignore_: set once, by configure
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
         rootsChanged = !this->roots_ || *this->roots_ != roots;
@@ -206,12 +283,14 @@ namespace fast_fs_hash {
         newRoots = this->roots_;
         newMembers = this->members_;
       }
-      this->refreshPresence_();
+      const std::vector<std::string> moved = this->refreshPresence_(modeChanged);
       if (!this->backend_) {
         this->pruneUndelivered_(newRoots, newMembers);
         return;
       }
-      if (rootsChanged || modeChanged) {
+      if (!moved.empty()) {
+        this->backend_->onPresenceChanged(moved, true);
+      } else if (rootsChanged || modeChanged) {
         this->backend_->onTargetsChanged();  // subsumes the membership change
       } else if (membersChanged) {
         this->backend_->onMembersChanged();
@@ -220,8 +299,8 @@ namespace fast_fs_hash {
     }
 
     /** After a target change has returned from the backend, every event judged by the old targets is in
-     *  pending_ or the inbox (what follows is judged by the new targets, an FSEvents stream still retiring
-     *  included): what the new targets do not cover is never delivered. */
+     *  pending_ or the inbox (what follows, a retiring FSEvents stream's too, is judged by the new targets):
+     *  what the new targets do not cover is never delivered. */
     void pruneUndelivered_(
       const std::shared_ptr<const std::vector<std::string>> & roots,
       const std::shared_ptr<const std::unordered_set<std::string>> & members
@@ -242,23 +321,21 @@ namespace fast_fs_hash {
       }
     }
 
-    bool start() {
-      this->refreshPresence_();
+    void start() {
+      this->refreshPresence_(false);
       uv_timer_start(&this->presenceTimer_, presence_timer_cb_, WATCH_PRESENCE_INTERVAL_MS, WATCH_PRESENCE_INTERVAL_MS);
-      return this->backend_ ? this->backend_->start() : false;
+      if (this->backend_) {
+        this->backend_->start();
+      }
     }
 
-    /** A loop-thread backend saw a root's own watch end (removed, moved away): it is absent from now
-     *  on, so a recreation even before the next check is a transition. Returns whether the caller
-     *  reports `delete <root>` (a folder root in tree mode). */
-    bool rootLost(const std::string & path) {
-      auto it = this->presence_.find(path);
-      if (it == this->presence_.end() || it->second == WatchRootPresence::Absent) {
-        return false;
+    /** A loop-thread backend saw a root's own watch end (removed, moved away): the next check moves it
+     *  whatever is at its path then (a recreation reusing the inode too), reporting `delete <root>` if gone. */
+    void rootLost(const std::string & path) {
+      const auto it = this->presence_.find(path);
+      if (it != this->presence_.end()) {
+        it->second.ino = 0;
       }
-      const bool wasDir = it->second == WatchRootPresence::Dir;
-      it->second = WatchRootPresence::Absent;
-      return wasDir && !this->members_;
     }
 
     /** Keepalive rides on `deliverAsync_`: it is the one handle every backend owns
@@ -369,12 +446,14 @@ namespace fast_fs_hash {
     AddonData * addon() const noexcept { return this->addon_; }
 
     WatchConfigSnapshot snapshotConfig() {
+      static const std::shared_ptr<const IgnoreSet> noIgnore = std::make_shared<const IgnoreSet>();
       std::lock_guard<std::mutex> lk(this->cfgMu_);
-      // Shallow exactly when a membership filter is active — files-set mode.
+      // Shallow exactly when a membership filter is active — files-set mode, whose members are already the
+      // ones the ignore set keeps (watch_drop_ignored_targets): backends then apply no ignore of their own.
       return {
         this->roots_,
         this->members_,
-        this->ignore_,
+        this->members_ ? noIgnore : this->ignore_,
         this->followSymlinks_,
         this->directories_,
         static_cast<bool>(this->members_)
@@ -525,11 +604,13 @@ namespace fast_fs_hash {
       w->checkPresence_();
     }
 
-    /** Stat every root and record what is there, emitting nothing (start, a target change). */
-    void refreshPresence_();
+    /** Start, a target change: record each added root silently, check each kept one as checkPresence_ does,
+     *  its root events reported in tree mode before and after (a mode switch reports none); returns the kept
+     *  roots that moved, for the backend call that follows. */
+    std::vector<std::string> refreshPresence_(bool modeChanged);
 
-    /** Stat every root; at a transition, report `delete`/`create <root>` for a folder root in tree
-     *  mode and let the backend rewatch (onPresenceChanged). Defined in PollBackend.h. */
+    /** Stat every root; at a kind change report `delete`/`create <root>` for a folder root in tree mode;
+     *  let the backend rewatch every root that moved (onPresenceChanged). Defined in PollBackend.h. */
     void checkPresence_();
 
     static void debounce_timer_cb_(uv_timer_t * h) {

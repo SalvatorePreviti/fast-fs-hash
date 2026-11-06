@@ -1,5 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import type { WatchBatch } from "fast-fs-hash";
 import { getWatchEventsSince, writeWatchSnapshot } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -51,6 +51,46 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     const batch = await getWatchEventsSince(dir, snap);
     expect(batch.events.length).toBe(0);
     expect(batch.overflow).toBe(false);
+  });
+
+  // Windows reads a symlink root's own attributes, never its target's.
+  it.skipIf(process.platform === "win32")(
+    "reports a write under every followed symlink path that reaches it",
+    async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      const target = join(dir, "t");
+      mkdirSync(root);
+      mkdirSync(target);
+      writeFileSync(join(target, "a.txt"), "1");
+      symlinkSync(target, join(root, "L"));
+      symlinkSync(target, join(root, "M"));
+      const snap = join(TMP_DIR, "s-alias.snap");
+      await writeWatchSnapshot(root, snap, { followSymlinks: true });
+
+      writeFileSync(join(target, "a.txt"), "22");
+      const batch = await getWatchEventsSince(root, snap, { followSymlinks: true });
+
+      expect(batch.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`).sort()).toEqual([
+        "update L/a.txt",
+        "update M/a.txt",
+      ]);
+    }
+  );
+
+  it.skipIf(process.platform === "win32")("reports a write to the file a symlink root points at", async () => {
+    const dir = freshDir();
+    const target = join(dir, "target.txt");
+    const link = join(dir, "link");
+    writeFileSync(target, "a");
+    symlinkSync(target, link);
+    const snap = join(TMP_DIR, "s-link.snap");
+    await writeWatchSnapshot(link, snap);
+
+    writeFileSync(target, "a-much-longer-content");
+    const batch = await getWatchEventsSince(link, snap);
+
+    expect(batch.events.map((e) => `${e.type} ${e.path}`)).toEqual([`update ${toPosix(link)}`]);
   });
 
   it("detects create / update / delete since the snapshot", async () => {

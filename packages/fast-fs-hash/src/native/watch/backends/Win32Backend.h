@@ -37,10 +37,10 @@ namespace fast_fs_hash {
 
     ~Win32Backend() override { this->stopInternal_(); }
 
-    bool start() override {
+    void start() override {
       this->refreshConfig_();
       this->baselineKnown_();
-      return this->launch_();
+      this->launch_();
     }
 
     /** The new handles open after the baseline; what changed before it, unread by the
@@ -124,14 +124,14 @@ namespace fast_fs_hash {
       FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_ATTRIBUTES;
 
     /** Open the handles and the watcher thread for the targets and baseline in place. */
-    bool launch_() {
+    void launch_() {
       this->stop_.store(false, std::memory_order_relaxed);
 
       this->iocp_ = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0);
       if (!this->iocp_) {
         this->w_->reportError("fast-fs-hash: CreateIoCompletionPort failed");
         this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
-        return false;
+        return;
       }
 
       if (this->roots_) {
@@ -189,9 +189,7 @@ namespace fast_fs_hash {
         // of silently delivering nothing; stopInternal_ cleans up the handles.
         this->w_->reportError("fast-fs-hash: failed to start the Win32 watcher thread");
         this->w_->requestFallback();
-        return false;
       }
-      return true;
     }
 
     void stopInternal_() {

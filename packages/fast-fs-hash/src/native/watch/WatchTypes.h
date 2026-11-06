@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_WATCH_TYPES_H
 
 #include "../includes.h"
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -103,6 +104,21 @@ namespace fast_fs_hash {
   inline bool watch_root_covers(const std::string & root, const std::string & path) noexcept {
     return path.size() >= root.size() && path.compare(0, root.size(), root) == 0 &&
       (path.size() == root.size() || path[root.size()] == '/' || root.back() == '/');
+  }
+
+  /** A path's ancestors sort before it, so the first root covering a path is its outermost, which every
+   *  ignore glob matches against (ignored_, watch_root_rel_base), whatever order the caller listed. */
+  inline void watch_sort_roots(std::vector<std::string> & roots) { std::sort(roots.begin(), roots.end()); }
+
+  /** `path` relative to the first root strictly above it (empty when none): a nested root's or folder's scan
+   *  matches ignore globs against that root's paths. `roots` sorted by watch_sort_roots. */
+  inline std::string watch_root_rel_base(const std::vector<std::string> & roots, const std::string & path) {
+    for (const auto & t : roots) {
+      if (path.compare(0, t.size(), t) == 0 && path[t.size()] == '/') {  // equal: path[size()] is '\0'
+        return path.substr(t.size() + 1);
+      }
+    }
+    return std::string();
   }
 
   /** Whether targets watch `path`: a member in files mode, at or under a root otherwise. */

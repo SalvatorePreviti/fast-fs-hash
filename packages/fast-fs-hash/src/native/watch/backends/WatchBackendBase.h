@@ -4,7 +4,7 @@
 /**
  * Shared base for the OS-event backends. Holds the cached config snapshot (roots
  * / ignore / followSymlinks) each backend re-reads at arm/rebuild time, and the
- * ignore filter that every backend applies per event.
+ * ignore filter every backend applies per event (an empty set in files-set mode).
  *
  * The OS-event backends (FSEvents / inotify / kqueue / Win32) derive from
  * SnapshotBackendBase, which extends this with the shared `known_` set. The poll
@@ -14,6 +14,7 @@
 #include "../Watcher.h"
 #include "../WatchGlob.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <memory>
@@ -40,8 +41,17 @@ namespace fast_fs_hash {
     /** True when `path` is in the watched set — always true in tree mode (no set). */
     bool isMember_(const std::string & path) const { return !this->members_ || this->members_->count(path) != 0; }
 
-    /** Ignore filter: prefixes vs the absolute path, globs vs the root-relative path.
-     *  The root-relative path is only derived when there are globs to match. */
+    /** True when `path` is a watcher root (roots_ is sorted). */
+    bool isRoot_(const std::string & path) const {
+      return this->roots_ && std::binary_search(this->roots_->begin(), this->roots_->end(), path);
+    }
+
+    /** True when `path` is a files-mode member, a path the caller listed: a symlink there is followed whatever
+     *  followSymlinks says, as a root's is. */
+    bool isListedMember_(const std::string & path) const { return this->members_ && this->members_->count(path) != 0; }
+
+    /** Ignore filter: prefixes vs the absolute path, globs vs the path relative to its outermost root (the
+     *  first covering one: roots are sorted shallowest first), derived only when there are globs to match. */
     bool ignored_(const std::string & abs) const {
       const IgnoreSet * ign = this->ignore_.get();
       if (!ign || ign->empty()) {

@@ -259,7 +259,7 @@ if (session.status === "upToDate") {
 
 - **`configure(opts)`** — set multiple config fields at once: `cachePath`, `files`, `rootPath`, `version`, `fingerprint`, `lockTimeoutMs`, `touchOnUse`
 - Setters: `cache.cachePath`, `cache.files`, `cache.rootPath`, `cache.version`, `cache.fingerprint`, `cache.lockTimeoutMs`, `cache.touchOnUse`
-- **`touchOnUse`** — stamp the cache file's mtime on every hit so it records last *use*; pairs with `pruneFiles({ maxAgeMs })` to make an LRU. See [Last-used, not last-written](#last-used-not-last-written-touchonuse). Default `false`.
+- **`touchOnUse`** — stamp the cache file's mtime on every hit so it records last _use_; pairs with `pruneFiles({ maxAgeMs })` to make an LRU. See [Last-used, not last-written](#last-used-not-last-written-touchonuse). Default `false`.
 - `needsOpen` — `true` when config changed since last open, or cache was never opened
 
 **`cachePath`** is settable so a single instance — and the watcher it owns — can outlive a change of
@@ -427,8 +427,8 @@ build tools. It watches recursive directory roots (or a known **set of files**) 
   loops + debounce timers.
 - **Content-aware** — stat-metadata gating suppresses no-op saves (touch, rewrite-in-place,
   formatters that change nothing) so you don't rebuild for nothing.
-- **Dynamic set updates** — `setFiles`/`add`/`remove`/`setPaths` mutate a live watcher with no
-  teardown / re-subscribe.
+- **Dynamic set updates** — `setFiles`/`add`/`remove`/`setPaths` change a live watcher in place:
+  kept paths go on being watched, added ones are baselined, no change is lost.
 - **Built-in debounce + coalescing** — `debounceMs` / `maxDebounceMs` / `leading`, per-path merge
   (create+delete cancels, delete+create → update).
 - **Normalized paths** — forward-slash, absolute, comparable by identity to bundler ids.
@@ -472,21 +472,42 @@ const w = new Watcher({
 });
 w.start();
 
-// After each rebuild the input set may shift — update it live, no re-subscribe:
+// After each rebuild the input set may shift — update it live:
 w.setFiles(nextInputFiles);
 ```
+
+A target change (`setPaths`, `setFiles`, `add`, `remove`) acts on each path as `start()` and `close()` would:
+
+- a path kept is watched as if no call happened: no change lost, none reported twice;
+- a path added has its existing files baselined silently, and every change from the call on is reported (one made
+  while the call runs is either baselined or reported);
+- a path removed reports no change made after the call; one made just before it may still arrive, once;
+- a file the call makes ignored is reported deleted, and one it makes no longer ignored created (a root added
+  above or dropped moves what the globs match against; a root listed inside an ignored folder is not watched).
+
+The `"fsevents"` and `"poll"` backends scan only what a change adds (an added root's tree, an added member), and
+`"fsevents"` a root whose real path or outermost root changed; `"fsevents"` re-walks every root when
+`followSymlinks` is set in tree mode, when the call switches between files-set and tree mode, and in files-set mode
+when a root was removed or replaced since the last check. `"kqueue"` in tree mode closes and re-opens only the files
+and folders of a root added, dropped, or whose real path or outermost root changed; it re-walks every root,
+re-opening each file and folder in it (in files-set mode, each root and member), with `followSymlinks`, in files-set
+mode, at a switch between the modes, and when a root was removed or replaced since the last check. `"inotify"` and
+`"windows"` re-walk every root in tree mode, and re-stat every member in files-set mode.
 
 ### Ignore rules
 
 `ignore` accepts a mix of:
 
 - **bare names** (e.g. `"node_modules"`, `".git"`) — a name with no path separator is ignored
-  **anywhere** in the tree (expanded to `**/name` + `**/name/**`), the way `.gitignore` behaves;
-- **glob strings** (e.g. `"**/*.log"`, `"dist/**"`) — matched against the root-relative path with a
-  vendored git/rsync-style globstar matcher ([wildmatch](https://github.com/davvid/wildmatch),
-  BSD 3-Clause) — no `std::regex`, identical behavior on every OS;
+  **anywhere** in the tree (expanded to `**/name`), the way `.gitignore` behaves;
+- **glob strings** (e.g. `"**/*.log"`, `"dist/**"`) — matched against the path relative to the
+  outermost watched root containing it (nested roots share their outer root's globs), with a vendored git/rsync-style globstar matcher ([wildmatch](https://github.com/davvid/wildmatch),
+  BSD 3-Clause) — no `std::regex`, identical behavior on every OS. A folder a glob matches is ignored with everything
+  under it, a root listed inside it included. In files-set mode a member is matched on its absolute path (its roots
+  are derived from the set, so they move as members come and go): `"**/build"` and `"**/*.log"` work there,
+  `"build/**"` and `"*.log"` do not;
 - **path strings with a separator** (e.g. `"src/generated"`) — matched as an absolute prefix and used
-  to **prune** the watched tree (never recursed into);
+  to **prune** the watched tree (never recursed into), a root listed inside it included;
 - **`RegExp`** — applied to delivered event paths.
 
 ### Dispose
@@ -574,7 +595,7 @@ cache.closeWatcher(); // when done
 | `maxDebounceMs`  | `number`                     | `300`   | Hard cap on how long debouncing may delay a batch.                           |
 | `leading`        | `boolean`                    | `false` | Deliver the first change of a burst immediately, then debounce.              |
 | `normalizePaths` | `boolean`                    | `true`  | Emit forward-slash, absolute paths.                                          |
-| `followSymlinks` | `boolean`                    | `false` | Follow symlinked directories (cycle-guarded).                                |
+| `followSymlinks` | `boolean`                    | `false` | Follow symlinks: every path to a file; a symlink root or member always.      |
 | `directories`    | `boolean`                    | `false` | Also emit directory create/delete (`isDir`). Supported on all backends.      |
 | `backend`        | `WatchBackend`               | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).             |
 | `pollIntervalMs` | `number`                     | `50`    | Poll interval for the poll/fallback backend.                                 |
@@ -596,8 +617,21 @@ directory can be made.
 
 A root may come and go. One removed (deleted, moved away, or removed with its parent folder) is reported as a
 `delete` of each file under it and of the root folder itself, whatever `directories` says; one missing at start, or
-created again later, is reported as a `create` of the root and of its files, and is watched from then on. Every
-backend checks each root twice a second and at each `flush()`. In files-set mode only the members are reported.
+created again later, is reported as a `create` of the root and of its files, and is watched from then on. A root
+replaced by one of the same kind is watched anew and reported by what changed: a folder recreated at its path or a
+symlink pointed elsewhere by the files that differ, with no event for the folder itself; a file saved by renaming
+over it as an `update`; a symlink root to a file as the file it points at. On Windows only a change of kind is seen:
+a symlink or junction root pointed elsewhere keeps its old watch, and a symlink root to a file is watched as the link
+itself. Every backend checks each root twice a second, at each `flush()` and at each target change. With
+`followSymlinks`, a symlink in a tree whose target is missing (to a folder or a file) is checked with the roots: once
+it resolves, what is behind it is reported as created and watched from then on. In files-set mode only the members are
+reported.
+
+With `followSymlinks`, a file is reported under every path that reaches it, as `find -L` lists it: two symlinks to one
+folder report its files under both. A symlink to a folder on its own path (a cycle) is not followed. Each path costs
+its own entries in the baseline and its own events, so symlinks nested inside symlinked folders multiply them; a scan
+still reads a folder behind symlinks once however many paths reach it, and kqueue opens each file once. On Windows a
+cycle of symlinked folders is not detected.
 
 ### Watcher backends
 
@@ -967,7 +1001,7 @@ It is also published on its own subpath, for the caller that has to stay cheap �
 import { SourceMap } from "fast-fs-hash/source-map"; // ~19 KB instead of the ~70 KB index
 ```
 
-Both spellings give the *same* class (the two entry points share one chunk), so `instanceof` holds
+Both spellings give the _same_ class (the two entry points share one chunk), so `instanceof` holds
 across them and the native addon is loaded once.
 
 On a real 4.6 MB rolldown map (1131 sources, 222 generated lines × ~3900 segments each):
@@ -1386,9 +1420,9 @@ const pkg = content ? JSON.parse(content.toString("utf8")) : undefined;
 const cfg = findNearestFileSync(dir, ["vite.config.ts", "vite.config.js"]);
 ```
 
-| Function                                     | Description                                            |
+| Function | Description |
 | -------------------------------------------- | ------------------------------------------------------ |
-| `findNearestFile(startPath, names, options?)` | Walk up on a pool thread → `Promise<NearestFile>`      |
+| `findNearestFile(startPath, names, options?)` | Walk up on a pool thread → `Promise<NearestFile>` |
 | `findNearestFileSync(startPath, names, options?)` | Blocking variant — tens of µs on a warm filesystem |
 
 `names` is a single name or an array in priority order. `options`:
@@ -1707,8 +1741,14 @@ await pruneFiles(cacheRoot, { unit: "dir", maxCount: 3 });
 Everything else is unchanged — the same filters, the same retention policy, the same never-delete-live
 rules — and the counts in `PruneResult` read as directories (`deletedBytes` is still the bytes of the
 files removed). Symlinks are never candidates and are never followed, in either mode: one inside an
-evicted tree is unlinked, its target untouched. A byte budget costs a tree walk per candidate to
-measure it, where the file mode gets sizes for free from the scan.
+evicted tree is unlinked, its target untouched; on Linux, macOS and FreeBSD even one that replaces a
+directory while the tree is being removed. A tree of any depth is removed (as deep as the process may
+hold open directories, one per level; on Windows, within its path length limit), but never across into
+another file system: a mount inside it is left in place with the directories around it, and the
+candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
+same file system is not recognized as one. On Windows a volume mount point, like a junction, is never entered, only removed as a link.
+A byte budget costs a tree walk per candidate to measure it, where the file mode gets sizes for free
+from the scan.
 
 ### Several policies over one directory (`id`)
 
@@ -1781,11 +1821,11 @@ patterns from untrusted text with [`escapeGlob`](#utility-functions).
 
 `pruneFiles` orders by mtime, and mtime records when a file was **written**. For a cache that is
 written once and read every day that is the wrong question — and it fails in the worst direction:
-an artifact that never changes is the oldest thing on disk *and* usually the dearest to rebuild, so
+an artifact that never changes is the oldest thing on disk _and_ usually the dearest to rebuild, so
 an age-based sweep evicts exactly what you most wanted to keep, on a fixed cycle.
 
 `FileHashCache`'s `touchOnUse` stamps the cache file's mtime on every **hit**, so mtime becomes a
-last-*used* time and the pair becomes a genuine LRU:
+last-_used_ time and the pair becomes a genuine LRU:
 
 ```ts
 const cache = new FileHashCache({ cachePath, rootPath, version, files, touchOnUse: true });
@@ -1802,12 +1842,12 @@ group. The stamp is fire-and-forget (it costs the hit path nothing) and best-eff
 cache directory simply keeps its old timestamp. It cannot affect validity: a cache file is never
 part of its own tracked file list, so touching it invalidates nothing.
 
-Only stamp the *manifest*. Touching the tracked artifacts themselves would change mtimes the cache
+Only stamp the _manifest_. Touching the tracked artifacts themselves would change mtimes the cache
 is watching, forcing a needless content re-hash on the next open.
 
 ### Never deleting something that is still in use
 
-`pruneFiles` orders by mtime, which is only a *proxy* for "no longer needed" — a dependency bundled
+`pruneFiles` orders by mtime, which is only a _proxy_ for "no longer needed" — a dependency bundled
 once and imported daily looks stale by that measure. Three rules keep a retention policy from
 deleting live data:
 

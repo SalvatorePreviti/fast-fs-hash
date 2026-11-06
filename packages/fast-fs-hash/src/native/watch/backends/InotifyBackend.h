@@ -21,15 +21,14 @@
 
 #ifdef __linux__
 
-#  include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_classify / watch_diff via PollBackend
+#  include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via PollBackend
 
 #  include <sys/inotify.h>
 #  include <unistd.h>
 
-#  include <dirent.h>
 #  include <sys/stat.h>
 
-#  include <set>
+#  include <algorithm>
 #  include <unordered_map>
 
 namespace fast_fs_hash {
@@ -45,16 +44,15 @@ namespace fast_fs_hash {
       }
     }
 
-    bool start() override {
+    void start() override {
       this->fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
       if (this->fd_ < 0) {
-        if (!this->reportWatchFailure_(errno, "inotify_init1", {})) {  // EMFILE: fs.inotify.max_user_instances
-          return false;
-        }
+        // EMFILE: fs.inotify.max_user_instances; any cause leaves nothing to watch with, so polling takes over.
+        this->reportWatchFailure_(errno, "inotify_init1", {});
         this->refreshConfig_();
         this->baselineKnown_();  // the poll taking over starts from it
         this->w_->requestFallback();
-        return true;
+        return;
       }
       this->reArm_(nullptr);  // silent baseline
       uv_poll_init(this->w_->loop(), &this->poll_, this->fd_);
@@ -62,7 +60,6 @@ namespace fast_fs_hash {
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
       uv_poll_start(&this->poll_, UV_READABLE, poll_cb_);
       this->polling_ = true;
-      return true;
     }
 
     /** Events queued for the old watches, read while the old targets still judge them (an
@@ -94,6 +91,7 @@ namespace fast_fs_hash {
       }
       std::vector<RawEvent> out;
       this->rebaselineMembers_(out);
+      this->syncMemberLinks_();
       this->w_->ingestSoon(out);
     }
 
@@ -128,6 +126,30 @@ namespace fast_fs_hash {
         this->w_->ingestSoon(out);
       }
       this->w_->barrierMet(seq);
+    }
+
+    /** A dangling link whose folder is still watched and that resolves now is watched, its files reported as
+     *  created; one no longer a link there is forgotten. */
+    void checkDanglingLinks() override {
+      if (this->dangling_.empty()) {
+        return;
+      }
+      std::vector<RawEvent> out;
+      struct stat st;
+      for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
+        const std::string & link = *it;
+        const size_t slash = link.find_last_of('/');
+        if (slash == std::string::npos || !this->dirToWd_.count(link.substr(0, slash)) || !this->followedLink_(link)) {
+          it = this->dangling_.erase(it);
+        } else if (::stat(link.c_str(), &st) == 0) {
+          const std::string path = link;
+          it = this->dangling_.erase(it);
+          this->addSubtree_(path, out);  // may note dangling links under it: a set insert keeps `it` valid
+        } else {
+          ++it;
+        }
+      }
+      this->w_->ingestSoon(out);
     }
 
    private:
@@ -169,26 +191,40 @@ namespace fast_fs_hash {
         this->reArm_(&out);  // dropped events: the re-baseline's diff recovers them
         return;
       }
-      auto it = this->wdToDir_.find(e->wd);
-      if (it == this->wdToDir_.end()) {
+      auto it = this->wdToDirs_.find(e->wd);
+      if (it == this->wdToDirs_.end()) {
         return;  // stale wd (already removed)
       }
-      const std::string & base = it->second;
-
       if (e->mask & IN_IGNORED) {
-        this->dirToWd_.erase(base);
-        this->wdToDir_.erase(it);
+        for (const std::string & dir : it->second) {
+          this->dirToWd_.erase(dir);
+        }
+        this->wdToDirs_.erase(it);
         return;  // kernel dropped this watch (dir gone/unmounted)
       }
-
-      // The watched node itself vanished (e.g. the root was deleted/renamed):
-      // emit deletes for everything under it and drop its watches.
-      if (e->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
-        const std::string gone = base;  // removeSubtree_ erases the map entry `base` refers to
-        this->removeSubtree_(gone, out);
-        if (this->w_->rootLost(gone)) {
-          out.push_back(RawEvent{gone, WatchEventType::Delete, true});
+      if (it->second.size() == 1) {
+        const std::string base = it->second[0];  // handling may erase the entry
+        this->handlePathEvent_(base, e, out);
+        return;
+      }
+      // One inode, one wd, every path reaching it: each gets the event; handling one may remove another.
+      const std::vector<std::string> bases = it->second;
+      for (const std::string & base : bases) {
+        const auto watched = this->dirToWd_.find(base);
+        if (watched != this->dirToWd_.end() && watched->second == e->wd) {
+          this->handlePathEvent_(base, e, out);
         }
+      }
+    }
+
+    void handlePathEvent_(const std::string & base, const struct inotify_event * e, std::vector<RawEvent> & out) {
+      // The watched node itself vanished (e.g. the root was deleted/renamed): drop its watches, deletes for
+      // what was under it (removeSubtree_).
+      if (e->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
+        // Re-walked and diffed, not deleted: a followed link, and a watcher root (moved away and back, its files
+        // unchanged: what is really gone is the diff's). `base` is the caller's copy.
+        this->removeSubtree_(base, out, this->followedLink_(base) || this->isRoot_(base));
+        this->w_->rootLost(base);
         return;
       }
 
@@ -198,15 +234,85 @@ namespace fast_fs_hash {
         return;
       }
 
-      if (e->mask & IN_ISDIR) {
+      // A symlink to a folder comes without IN_ISDIR: followed, made or moved in it is a folder now; removed or
+      // moved out, one its path watched.
+      bool isDir = (e->mask & IN_ISDIR) != 0;
+      if (!isDir && (this->follow_ || this->isListedMember_(path))) {
+        struct stat st;
+        isDir = (e->mask & (IN_CREATE | IN_MOVED_TO))
+          ? ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)
+          : (e->mask & (IN_DELETE | IN_MOVED_FROM)) && this->dirToWd_.count(path);
+      }
+      if (isDir) {
         if (e->mask & (IN_CREATE | IN_MOVED_TO)) {
           this->addSubtree_(path, out);  // new dir: watch + emit creates for files within
         } else if (e->mask & (IN_DELETE | IN_MOVED_FROM)) {
-          this->removeSubtree_(path, out);  // dir gone: emit deletes for tracked files under it
+          this->removeSubtree_(path, out);  // dir gone: deletes for what was under it
         }
         return;
       }
+      // A followed link to a file made, re-pointed or removed: its watch (on the target) moves with it.
+      if (
+        (e->mask & (IN_CREATE | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM)) && !this->isRoot_(path) &&
+        (this->dirToWd_.count(path) || this->followedLink_(path))
+      ) {
+        this->unwatchPath_(path);
+        if (this->followedLink_(path)) {
+          this->watchLink_(path);
+        }
+      }
       this->classifyFile_(path, out);  // file event: re-stat + create/update/delete
+    }
+
+    /** Stop watching `path`; its wd stays while another path to the inode watches it. */
+    void unwatchPath_(const std::string & path) {
+      const auto it = this->dirToWd_.find(path);
+      if (it == this->dirToWd_.end()) {
+        return;
+      }
+      const auto paths = this->wdToDirs_.find(it->second);
+      if (paths != this->wdToDirs_.end()) {
+        auto & list = paths->second;
+        list.erase(std::remove(list.begin(), list.end(), path), list.end());
+        if (list.empty()) {
+          ::inotify_rm_watch(this->fd_, it->second);
+          this->wdToDirs_.erase(paths);
+        }
+      }
+      this->dirToWd_.erase(it);
+    }
+
+    /** A followed link to a file: watched through its own path (inotify_add_watch follows it: the target's inode
+     *  reports its writes there), or kept for checkDanglingLinks when its target is missing. */
+    void watchLink_(const std::string & link) {
+      struct stat st;
+      if (::stat(link.c_str(), &st) == 0) {
+        this->watchPath_(link);
+      } else {
+        this->noteDangling_(link);
+      }
+    }
+
+    /** Files mode: each listed member that is a symlink watched through its path, a watch for a path no longer a
+     *  root or member dropped. */
+    void syncMemberLinks_() {
+      std::vector<std::string> stale;
+      for (const auto & kv : this->dirToWd_) {
+        if (!this->isRoot_(kv.first) && !this->isListedMember_(kv.first)) {
+          stale.push_back(kv.first);
+        }
+      }
+      for (const std::string & path : stale) {
+        this->unwatchPath_(path);
+      }
+      if (!this->members_) {
+        return;
+      }
+      for (const std::string & member : *this->members_) {
+        if (!this->dirToWd_.count(member) && this->followedLink_(member)) {
+          this->watchLink_(member);
+        }
+      }
     }
 
     /** inotify_add_watch on `path`; record the wd↔path mapping. */
@@ -222,7 +328,7 @@ namespace fast_fs_hash {
         }
         return;
       }
-      this->wdToDir_[wd] = path;
+      this->wdToDirs_[wd].push_back(path);  // a second path to one inode gets the same wd
       this->dirToWd_[path] = wd;
     }
 
@@ -238,60 +344,41 @@ namespace fast_fs_hash {
      *  still covers `path` itself. */
     template <typename OnDir, typename OnFile>
     void walkSubtree_(const std::string & path, OnDir && onDir, OnFile && onFile) {
-      FileMeta m;
-      if (poll_stat_file(path.c_str(), m, this->follow_)) {
-        this->watchPath_(path);  // a file root: watch it directly
-        onFile(path, m);
-        return;
-      }
-      std::vector<std::string> stack;
-      stack.push_back(path);
-      std::set<std::pair<uint64_t, uint64_t>> visitedDirs;  // followSymlinks: (dev, ino) entered, as poll_scan_tree
-      if (this->follow_) {
-        struct stat rst;
-        if (::stat(path.c_str(), &rst) == 0) {
-          visitedDirs.insert({static_cast<uint64_t>(rst.st_dev), static_cast<uint64_t>(rst.st_ino)});
-        }
-      }
-      while (!stack.empty()) {
-        const std::string dir = std::move(stack.back());
-        stack.pop_back();
-        this->watchPath_(dir);
-        onDir(dir);
-        DIR * d = ::opendir(dir.c_str());
-        if (!d) {
-          continue;
-        }
-        struct dirent * de;
-        while ((de = ::readdir(d)) != nullptr) {
-          const char * name = de->d_name;
-          if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
-            continue;
-          }
-          const std::string child = dir + "/" + name;
-          if (this->ignored_(child)) {
-            continue;
-          }
-          struct stat st;
-          const int rc = this->follow_ ? ::stat(child.c_str(), &st) : ::lstat(child.c_str(), &st);
-          if (rc != 0) {
-            continue;
-          }
-          if (S_ISDIR(st.st_mode)) {
-            if (
-              this->follow_ &&
-              !visitedDirs.insert({static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)}).second
-            ) {
-              continue;  // a symlink back to a folder this walk entered: a cycle
+      // The walk every backend shares: a file under every path reaching it, a folder on its own path skipped.
+      const bool isRoot = this->isRoot_(path);
+      WalkLinks links;
+      watch_scan_root_each(
+        path,
+        this->ignoreOrEmpty(),
+        this->follow_,
+        [&](const std::string & abs, const FileMeta & m) {
+          if (!m.isDir) {
+            if (abs == path) {
+              this->watchPath_(path);  // a file root (followed when a link): watched directly
             }
-            if (!this->shallow_) {
-              stack.push_back(child);
-            }
-          } else if (S_ISREG(st.st_mode)) {
-            onFile(child, poll_meta_from_stat_(st));
+            onFile(abs, m);
+          } else if (abs == path || !this->shallow_) {
+            this->watchPath_(abs);
+            onDir(abs);
+          } else {
+            onDir(abs);  // files mode: listed, not watched: it may be a member folder
           }
+        },
+        true,
+        this->roots_ ? watch_root_rel_base(*this->roots_, path) : std::string(),
+        this->shallow_,
+        this->follow_ ? &links : nullptr,
+        !isRoot
+      );
+      for (const WalkLink & link : links) {
+        if (link.ino == 0) {
+          this->noteDangling_(link.path);  // a missing root is presence's: a root's own walk lists no start link
+        } else {
+          this->watchPath_(link.path);  // a link to a file: its target's watch (a folder link's has one already)
         }
-        ::closedir(d);
+      }
+      if (!this->follow_ && !isRoot && this->followedLink_(path)) {
+        this->watchLink_(path);  // files mode: a listed member re-walked (a link: followed, as the caller named it)
       }
     }
 
@@ -310,26 +397,57 @@ namespace fast_fs_hash {
       );
     }
 
-    /** A directory disappeared: emit deletes for known files (and dirs) under it and drop its watches. */
-    void removeSubtree_(const std::string & dir, std::vector<RawEvent> & out) {
+    /** A directory disappeared: emit deletes for known files (and dirs) under it and drop its watches. A
+     *  watcher root below it is its own walk, which dir's may not reach (a link root): it is watched again
+     *  instead, reporting only what changed; so is `dir` itself when `rewatch`. */
+    void removeSubtree_(const std::string & dir, std::vector<RawEvent> & out, bool rewatch = false) {
       const std::string prefix = dir + "/";
+      std::vector<std::string> below = this->rootsUnder_(prefix);
+      if (rewatch) {
+        below.push_back(dir);  // walked last, after the roots below it
+      }
+      std::unordered_map<std::string, FileMeta> before;
       for (auto it = this->known_.begin(); it != this->known_.end();) {
-        if (it->first == dir || it->first.compare(0, prefix.size(), prefix) == 0) {
-          out.push_back(RawEvent{it->first, WatchEventType::Delete, it->second.isDir});
-          it = this->known_.erase(it);
-        } else {
+        const std::string & p = it->first;
+        if (p != dir && p.compare(0, prefix.size(), prefix) != 0) {
           ++it;
+        } else if (std::any_of(below.begin(), below.end(), [&p](const std::string & r) {
+                     return watch_root_covers(r, p);
+                   })) {
+          before.insert(this->known_.extract(it++));
+        } else {
+          out.push_back(RawEvent{p, WatchEventType::Delete, it->second.isDir});
+          it = this->known_.erase(it);
         }
       }
       for (auto it = this->dirToWd_.begin(); it != this->dirToWd_.end();) {
         if (it->first == dir || it->first.compare(0, prefix.size(), prefix) == 0) {
-          ::inotify_rm_watch(this->fd_, it->second);
-          this->wdToDir_.erase(it->second);
+          const auto paths = this->wdToDirs_.find(it->second);
+          if (paths != this->wdToDirs_.end()) {
+            auto & list = paths->second;
+            list.erase(std::remove(list.begin(), list.end(), it->first), list.end());
+            if (list.empty()) {  // the wd's last path: another path to the inode keeps the watch
+              ::inotify_rm_watch(this->fd_, it->second);
+              this->wdToDirs_.erase(paths);
+            }
+          }
           it = this->dirToWd_.erase(it);
         } else {
           ++it;
         }
       }
+      if (below.empty()) {
+        return;
+      }
+      std::unordered_map<std::string, FileMeta> fresh;
+      for (const auto & root : below) {
+        this->silentWalk_(root, fresh);
+        if (!this->dirToWd_.count(root)) {
+          this->w_->rootLost(root);  // gone now: back before the next presence check, it is still watched again
+        }
+      }
+      watch_diff(before, fresh, out);
+      this->known_.merge(fresh);
     }
 
     /** Rebuild all watches + the known-file baseline from the current config.
@@ -337,11 +455,12 @@ namespace fast_fs_hash {
     void reArm_(std::vector<RawEvent> * out) {
       this->refreshConfig_();
 
-      for (const auto & kv : this->wdToDir_) {
+      for (const auto & kv : this->wdToDirs_) {
         ::inotify_rm_watch(this->fd_, kv.first);
       }
-      this->wdToDir_.clear();
+      this->wdToDirs_.clear();
       this->dirToWd_.clear();
+      this->dangling_.clear();
 
       std::unordered_map<std::string, FileMeta> fresh;
       if (this->members_) {
@@ -350,6 +469,7 @@ namespace fast_fs_hash {
             this->watchPath_(root);  // files mode: the derived roots' own watch reports their members
           }
         }
+        this->syncMemberLinks_();
         this->scanMembers_(fresh);  // the baseline every backend keeps in files mode
       } else if (this->roots_) {
         for (const auto & root : *this->roots_) {
@@ -363,12 +483,12 @@ namespace fast_fs_hash {
       this->known_ = std::move(fresh);
     }
 
-    /** Add watches under `path` and record files into `fresh` — no events emitted. */
+    /** Add watches under `path` and record its files (in files mode its members) into `fresh` — no events emitted. */
     void silentWalk_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
       this->walkSubtree_(
         path,
         [&](const std::string & dir) {
-          if (this->directories_) {
+          if (this->directories_ && this->isMember_(dir)) {
             FileMeta dm;
             if (poll_stat_dir(dir.c_str(), dm, this->follow_)) {
               fresh.emplace(dir, dm);  // baseline the dir so it isn't a spurious create
@@ -376,7 +496,9 @@ namespace fast_fs_hash {
           }
         },
         [&](const std::string & p, const FileMeta & meta) {
-          fresh.emplace(p, meta);
+          if (this->isMember_(p)) {
+            fresh.emplace(p, meta);
+          }
         }
       );
     }
@@ -386,7 +508,7 @@ namespace fast_fs_hash {
     bool polling_ = false;
     bool atLimit_ = false;  // a limit was hit: no more watch calls, the core swaps to polling
 
-    std::unordered_map<int, std::string> wdToDir_;  // watch descriptor → dir/file path
+    std::unordered_map<int, std::vector<std::string>> wdToDirs_;  // watch descriptor → every path watching its inode
     std::unordered_map<std::string, int> dirToWd_;  // reverse, for dedup/removal
     // `known_` lives in SnapshotBackendBase (shared with FSEvents/Win32).
   };

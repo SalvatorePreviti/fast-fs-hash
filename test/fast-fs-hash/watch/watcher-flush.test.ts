@@ -139,7 +139,10 @@ for (const backend of WATCH_BACKENDS) {
         )
       ).w;
 
-      writeFileSync(join(dir, "a.txt"), "1");
+      // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
+      const staged = join(freshDir(), "a.txt");
+      writeFileSync(staged, "1");
+      renameSync(staged, join(dir, "a.txt"));
       const first = w.flush();
       await waitUntil(() => log.length === 1);
       writeFileSync(join(dir, "b.txt"), "1");
@@ -795,24 +798,136 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual([]);
     });
 
-    it("reports a kept root replaced by another folder just before setPaths() by its new contents", async () => {
+    it("reports kept roots replaced or removed just before setPaths() by their contents and the removed root itself, and baselines the root it adds", async () => {
       const root = freshDir();
       writeFileSync(join(root, "f.txt"), "1");
       const other = freshDir();
+      writeFileSync(join(other, "o.txt"), "1");
+      const added = freshDir();
+      writeFileSync(join(added, "e.txt"), "1");
       const { w, batches } = await started(opts({ paths: [root, other] }));
       await w.flush();
 
       renameSync(root, `${root}-old`);
       mkdirSync(root);
       writeFileSync(join(root, "g.txt"), "1");
-      w.setPaths([root, other, freshDir()]);
+      rmSync(other, { recursive: true });
+      w.setPaths([root, other, added]);
+      writeFileSync(join(added, "n.txt"), "1"); // made after the call: reported
       await w.flush();
 
-      expect(
-        names(batches)
-          .filter((n) => n.endsWith(".txt"))
-          .sort()
-      ).toEqual(["create g.txt", "delete f.txt"]);
+      expect(names(batches).sort()).toEqual(
+        [
+          "create g.txt",
+          "create n.txt",
+          "delete f.txt",
+          "delete o.txt",
+          `delete ${other.slice(other.lastIndexOf("/") + 1)}`,
+        ].sort()
+      );
+    });
+
+    it("keeps watching a nested link root setPaths() adds under a kept root once that root's folder changes", async () => {
+      const top = freshDir();
+      const ext = freshDir();
+      writeFileSync(join(ext, "e.txt"), "1");
+      const link = join(top, "link");
+      symlinkSync(ext, link);
+      const { w, batches } = await started(opts({ paths: top }));
+      await w.flush();
+
+      w.setPaths([top, link]);
+      writeFileSync(join(top, "new.txt"), "1");
+      await w.flush();
+      const created = names(batches).sort();
+      writeFileSync(join(ext, "e.txt"), "22");
+      await w.flush();
+
+      // e.txt: a path the old root covered, now watched through the link (the target-change rule)
+      expect({ created, written: names(batches).slice(created.length) }).toEqual({
+        created: ["create e.txt", "create new.txt"],
+        written: ["update e.txt"],
+      });
+    });
+
+    it("keeps watching a nested link root when setPaths() adds its parent folder as a root and that folder changes", async () => {
+      const top = freshDir();
+      const ext = freshDir();
+      writeFileSync(join(ext, "e.txt"), "1");
+      const link = join(top, "link");
+      symlinkSync(ext, link);
+      const { w, batches } = await started(opts({ paths: link }));
+      await w.flush();
+
+      w.setPaths([top, link]);
+      writeFileSync(join(top, "new.txt"), "1");
+      await w.flush();
+      const created = names(batches).sort();
+      writeFileSync(join(ext, "e.txt"), "22");
+      await w.flush();
+
+      expect({ created, written: names(batches).slice(created.length) }).toEqual({
+        created: ["create new.txt"],
+        written: ["update e.txt"],
+      });
+    });
+
+    it("watches a kept root whose parent is moved away and recreated with it just before setPaths()", async () => {
+      const parent = join(freshDir(), "p");
+      const root = join(parent, "r");
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "f.txt"), "1");
+      const { w, batches } = await started(opts({ paths: root }));
+      await w.flush();
+
+      renameSync(parent, `${parent}-old`);
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "g.txt"), "1");
+      w.setPaths([freshDir(), root]);
+      await w.flush();
+      const replaced = names(batches).sort();
+      writeFileSync(join(root, "g.txt"), "22");
+      writeFileSync(join(root, "n.txt"), "1");
+      await w.flush();
+
+      expect({ replaced, written: names(batches).slice(replaced.length).sort() }).toEqual({
+        replaced: ["create g.txt", "delete f.txt"],
+        written: ["create n.txt", "update g.txt"],
+      });
+    });
+
+    it("reports no folder event for a root removed just before setFiles(null) switches from files-set to tree mode", async () => {
+      const d = join(freshDir(), "d");
+      mkdirSync(d);
+      writeFileSync(join(d, "f.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [d], files: [join(d, "f.txt")] }));
+      await w.flush();
+
+      rmSync(d, { recursive: true });
+      w.setFiles(null);
+      await w.flush();
+
+      expect(names(batches)).toEqual(["delete f.txt"]);
+    });
+
+    it("reports a kept root created just before setPaths(), with its files, and watches it", async () => {
+      const root = join(freshDir(), "r");
+      const other = freshDir();
+      const { w, batches } = await started(opts({ paths: [root, other] }));
+      await w.flush();
+
+      mkdirSync(root);
+      writeFileSync(join(root, "a.txt"), "1");
+      w.setPaths([root, other, freshDir()]);
+      await w.flush();
+      const created = names(batches).sort();
+      writeFileSync(join(root, "a.txt"), "22");
+      await w.flush();
+
+      expect({ created, written: names(batches).slice(created.length) }).toEqual({
+        created: ["create a.txt", "create r"],
+        written: ["update a.txt"],
+      });
     });
 
     it("delivers a burst written just before setPaths() adds a root", async () => {
@@ -1122,7 +1237,10 @@ for (const backend of WATCH_BACKENDS) {
         if (held === "paused") {
           w.pause();
         } else {
-          writeFileSync(join(a, "first.txt"), "1");
+          // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
+          const staged = join(freshDir(), "first.txt");
+          writeFileSync(staged, "1");
+          renameSync(staged, join(a, "first.txt"));
           await waitUntil(() => delivered.length === 1);
         }
 
@@ -1320,7 +1438,10 @@ for (const backend of WATCH_BACKENDS) {
         })
       );
 
-      writeFileSync(join(dir, "a.txt"), "1");
+      // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
+      const staged = join(freshDir(), "a.txt");
+      writeFileSync(staged, "1");
+      renameSync(staged, join(dir, "a.txt"));
       const first = w.flush();
       await waitUntil(() => delivered.length === 1);
       w.pause();

@@ -12,10 +12,15 @@
  * `pushEventsFromBackendThread()` (lock-guarded inbox + uv_async). The core's
  * membership filter + debounce do the rest.
  *
- * A target change starts a new stream beside the running one, which retires once
- * it reports a cookie written after the new one started. A started stream is
- * stopped, invalidated and released only inside a block or callback on the queue,
- * so no callback runs beside a rebuild or after teardown — no mutex needed.
+ * Start and every target or presence change switch inside one block on the queue: a
+ * new stream starts beside the running one, which retires once it reports a cookie
+ * written after the new one started; then only what changed is scanned (an added or
+ * moved root's tree, an added member), so a write is in the scan or in a stream. A
+ * stream is stopped, invalidated and released only on the queue, so no callback
+ * runs beside a switch or after teardown — no mutex needed. With followSymlinks the
+ * stream also watches each followed link's target; a scan finding that set
+ * changed switches the stream the same way, on the queue. A link with no target cannot be
+ * streamed: checkDanglingLinks walks it once it resolves.
  */
 
 #include "SnapshotBackendBase.h"  // known_ + classifyFile_ / baselineKnown_ / rescanAllAndDiff_
@@ -26,6 +31,7 @@
 #  include <dirent.h>
 #  include <dispatch/dispatch.h>
 #  include <fcntl.h>
+#  include <map>
 #  include <signal.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
@@ -36,7 +42,10 @@
 #  include <climits>  // IWYU pragma: keep (PATH_MAX)
 #  include <cstdlib>
 #  include <cstring>
+#  include <memory>
 #  include <string>
+#  include <unordered_map>
+#  include <unordered_set>
 #  include <utility>
 #  include <vector>
 
@@ -59,39 +68,33 @@ namespace fast_fs_hash {
       }
     }
 
-    bool start() override {
+    void start() override {
       this->makeCookieDir_();
-      this->switchStream_();
-      return true;
+      this->switch_(nullptr);
     }
 
-    /** Every root re-walked and diffed. Tree mode on the cookie folder's volume starts the new stream first,
-     *  beside the old one until a later cookie retires it (a root on another volume makes the barrier a
-     *  rescan); otherwise the stream is rebuilt after the walk. */
-    void onTargetsChanged() override {
-      if (!this->members_ && !this->w_->snapshotConfig().members && !this->cookieDir_.empty() && !this->crossVolume_) {
-        this->switchStream_();
-      } else {
-        this->rebuildAll_();
-      }
+    /** Kept roots keep their baseline: only an added, removed or moved root's tree is rescanned and
+     *  diffed (every tree with followSymlinks, and at a files/tree mode change). */
+    void onTargetsChanged() override { this->switch_(nullptr); }
+
+    /** The stream stays: added members are baselined, removed ones forgotten. */
+    void onMembersChanged() override { this->switch_(nullptr); }
+
+    /** The stream follows paths: a root replaced in place needs nothing. One whose realpath moved (removed,
+     *  created, a link retargeted) streams under its new physical path, its tree rescanned and diffed (every
+     *  tree with followSymlinks); in files mode every member root is re-walked. */
+    void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
+      this->switch_(&moved);
     }
-
-    /** A recreated root may be streamed under its physical path only by a new stream. */
-    void onPresenceChanged() override { this->rebuildAll_(); }
-
-    /** Run on the stream's queue: the callback reads `known_` and the members. */
-    void onMembersChanged() override { dispatch_sync_f(this->queue_, this, &members_changed_cb_); }
 
     /** A cookie file in the folder only this backend's streams watch: one stream's events arrive in order,
      *  so its event follows every change made before it; met once the current stream passed it and every
-     *  older one retired. A root on another volume has no proven order against it: a rescan answers instead. */
-    void requestBarrier(uint64_t seq) override {
-      if (!this->stream_) {
-        this->w_->barrierMet(seq);  // nothing is watched
-      } else if (this->crossVolume_ || !this->writeCookie_(seq)) {
-        dispatch_async_f(this->queue_, this, &rescan_and_meet_cb_);
-      }
-    }
+     *  older one retired. A root on another volume has no proven order against it: a rescan answers instead.
+     *  Decided on the queue, which owns the streams: a callback may replace them. */
+    void requestBarrier(uint64_t /*seq*/) override { dispatch_async_f(this->queue_, this, &barrier_cb_); }
+
+    /** Queued ahead of a barrier's cookie, so what a resolved link holds is reported before the barrier is met. */
+    void checkDanglingLinks() override { dispatch_async_f(this->queue_, this, &dangling_cb_); }
 
     bool beginStop() override {
       this->teardownStream_();
@@ -171,8 +174,16 @@ namespace fast_fs_hash {
         // above, so this adds no duplicates.
         std::sort(reconcileDirs.begin(), reconcileDirs.end());
         reconcileDirs.erase(std::unique(reconcileDirs.begin(), reconcileDirs.end()), reconcileDirs.end());
-        for (const auto & dir : reconcileDirs) {
-          self->rescanSubtreeAndDiff_(dir, out);
+        if (self->followsLinks_()) {
+          std::vector<std::string> added;
+          if (self->rescanFollowing_(reconcileDirs, out, added) && self->followTargets_(added, out)) {
+            self->requestBarrier(self->w_->barrierAsked());  // retires the stream replaced; re-asks a barrier
+          }
+        } else {
+          self->rescanSubtreesAndDiff_(reconcileDirs, out);
+          if (self->members_ && self->refreshMemberLinks_(out)) {  // a member link made, re-pointed or removed
+            self->requestBarrier(self->w_->barrierAsked());  // retires the stream replaced
+          }
         }
       }
       if (!out.empty()) {
@@ -217,29 +228,78 @@ namespace fast_fs_hash {
       const uint64_t asked = this->w_->barrierAsked();
       this->stopRetiring_();
       std::vector<RawEvent> out;
-      this->rescanAllAndDiff_(out);
+      bool restreamed = false;
+      if (this->followsLinks_()) {
+        WalkLinks links;
+        this->rescanAllAndDiff_(out, &links);
+        std::vector<std::string> added;
+        restreamed = this->refollow_(nullptr, links, added) && this->followTargets_(added, out);
+      } else {
+        this->rescanAllAndDiff_(out);
+      }
       if (!out.empty()) {
         this->w_->pushEventsFromBackendThread(std::move(out));
       }
       if (asked != 0) {
         this->w_->barrierMet(asked);
       }
-    }
-
-    static void rescan_and_meet_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->rescanAndMeet_(); }
-
-    static void members_changed_cb_(void * ctx) {
-      auto * self = static_cast<FSEventsBackend *>(ctx);
-      WatchBaseline old = self->takeBaseline();
-      self->refreshConfig_();
-      self->excludeCookieBase_();
-      self->baselineKnown_();
-      std::vector<RawEvent> out;
-      self->diffKept_(old, out);
-      if (!out.empty()) {
-        self->w_->pushEventsFromBackendThread(std::move(out));
+      if (restreamed) {
+        this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced
       }
     }
+
+    /** requestBarrier on the queue, for the highest barrier asked by now: a cookie the current stream will see,
+     *  written after that barrier was asked, already covers it and every earlier one. */
+    void askBarrier_() {
+      const uint64_t seq = this->w_->barrierAsked();
+      if (!this->stream_) {
+        this->w_->barrierMet(seq);  // nothing is watched
+      } else if (seq != this->cookieSeq_) {
+        if (!this->crossVolume_ && this->writeCookie_(seq)) {
+          this->cookieSeq_ = seq;
+        } else {
+          this->rescanAndMeet_();
+        }
+      }
+    }
+
+    static void barrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->askBarrier_(); }
+
+    /** On the queue: each dangling link that resolves now is walked and its target streamed. */
+    void checkDangling_() {
+      if (this->dangling_.empty() || (!this->followsLinks_() && !this->members_)) {
+        return;
+      }
+      std::vector<std::string> resolved;  // sorted, as dangling_ is
+      struct stat st;
+      for (const std::string & link : this->dangling_) {
+        if (::stat(link.c_str(), &st) == 0) {
+          resolved.push_back(link);
+        }
+      }
+      if (resolved.empty()) {
+        return;
+      }
+      std::vector<RawEvent> out;
+      std::vector<std::string> added;
+      bool restreamed;
+      if (this->members_) {
+        restreamed = this->refreshMemberLinks_(out);
+        for (const std::string & member : resolved) {
+          this->classifyFile_(member, out);  // its target may lie where a stream already watched
+        }
+      } else {
+        restreamed = this->rescanFollowing_(resolved, out, added) && this->followTargets_(added, out);
+      }
+      if (!out.empty()) {
+        this->w_->pushEventsFromBackendThread(std::move(out));
+      }
+      if (restreamed) {
+        this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced
+      }
+    }
+
+    static void dangling_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->checkDangling_(); }
 
     /** Create cookie `<seq>-<n>` (a fresh name: an existing file raises no event),
      *  recreating the directory once if it is gone. */
@@ -247,7 +307,8 @@ namespace fast_fs_hash {
       if (this->cookieDir_.empty()) {
         return false;
       }
-      const std::string cookie = this->cookieDir_ + "/" + std::to_string(seq) + "-" + std::to_string(this->cookieNames_++);
+      const std::string cookie =
+        this->cookieDir_ + "/" + std::to_string(seq) + "-" + std::to_string(this->cookieNames_.fetch_add(1));
       for (int attempt = 0; attempt < 2; ++attempt) {
         const int fd = ::open(cookie.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (fd >= 0) {
@@ -345,24 +406,214 @@ namespace fast_fs_hash {
       this->ignore_ = std::move(ign);
     }
 
-    void refreshTargets_() {
-      this->refreshConfig_();
+    /** Each root's realpath (rootReal_), the spelling map and the followed links' cuts, for the roots in place. */
+    void resolveRoots_() {
+      this->resolveRootReal_();
       this->buildRemap_();
-      this->excludeCookieBase_();
-      this->crossVolume_ = false;
-      if (this->roots_) {
-        struct stat rst;
-        for (const auto & root : *this->roots_) {
-          if (::stat(root.c_str(), &rst) == 0 && rst.st_dev != this->cookieDev_) {
-            this->crossVolume_ = true;
-            break;
+      this->deriveCuts_();
+    }
+
+    /** Tree mode with followSymlinks: the targets of the links the walks follow are streamed too. */
+    bool followsLinks_() const { return this->follow_ && !this->members_; }
+
+    /** Rescan `dirs` (sorted; rescanSubtreesAndDiff_) and replace the followed links under them: whether they
+     *  changed. */
+    bool rescanFollowing_(
+      const std::vector<std::string> & dirs, std::vector<RawEvent> & out, std::vector<std::string> & added
+    ) {
+      WalkLinks links;
+      this->rescanSubtreesAndDiff_(dirs, out, &links);
+      return this->refollow_(&dirs, links, added);
+    }
+
+    /** Replace the followed and dangling links under `dirs` (sorted; every one when null) by `links`, the links the
+     *  walks there met, each followed one with its target's realpath: whether the followed set changed; a link new
+     *  or re-pointed goes to `added`. */
+    bool refollow_(const std::vector<std::string> * dirs, const WalkLinks & links, std::vector<std::string> & added) {
+      std::vector<std::pair<std::string, std::string>> next;
+      if (dirs) {
+        for (const auto & f : this->followed_) {
+          if (!under_any_(*dirs, f.first)) {
+            next.push_back(f);
+          }
+        }
+        for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
+          it = under_any_(*dirs, *it) ? this->dangling_.erase(it) : std::next(it);
+        }
+      } else {
+        this->dangling_.clear();
+      }
+      // One realpath per target folder: the links a walk met reach few targets by many paths.
+      std::map<std::pair<uint64_t, uint64_t>, std::string> realOf;
+      char resolved[PATH_MAX];
+      for (const WalkLink & link : links) {
+        auto real = realOf.end();
+        if (link.ino != 0) {
+          real = realOf.find({link.dev, link.ino});
+          if (real == realOf.end() && ::realpath(link.path.c_str(), resolved) != nullptr) {
+            real = realOf.emplace(std::make_pair(link.dev, link.ino), resolved).first;
+          }
+        }
+        if (real == realOf.end()) {
+          this->dangling_.insert(link.path);  // checkDanglingLinks walks it once it resolves
+          continue;
+        }
+        std::pair<std::string, std::string> f{link.path, real->second};
+        if (!std::binary_search(this->followed_.begin(), this->followed_.end(), f)) {
+          added.push_back(link.path);
+        }
+        next.push_back(std::move(f));
+      }
+      std::sort(next.begin(), next.end());
+      next.erase(std::unique(next.begin(), next.end()), next.end());
+      if (next == this->followed_) {
+        return false;
+      }
+      this->setFollowed_(std::move(next));
+      return true;
+    }
+
+    /** The followed set changed: a running stream whose paths no longer match is replaced, and each link in `added`
+     *  whose target only the new stream watches is rescanned after (a write before it started), until the set
+     *  holds. Whether the stream was replaced: the caller asks the cookie that retires the old one. */
+    bool followTargets_(std::vector<std::string> & added, std::vector<RawEvent> & out) {
+      bool restreamed = false;
+      while (this->stream_ && this->streamExtra_ != this->wantedExtra_()) {
+        const std::vector<std::string> oldExtra = std::move(this->streamExtra_);
+        this->restream_();
+        restreamed = true;
+        std::sort(added.begin(), added.end());
+        std::vector<std::string> rescan;  // sorted, outermost: a link's walk covers the links under it
+        for (const auto & link : added) {
+          if ((rescan.empty() || !watch_root_covers(rescan.back(), link)) && this->newlyStreamed_(link, oldExtra)) {
+            rescan.push_back(link);
+          }
+        }
+        if (this->members_) {
+          for (const std::string & member : rescan) {
+            this->classifyFile_(member, out);  // a member link: its target only the new stream watches
+          }
+          break;
+        }
+        std::vector<std::string> again;
+        if (rescan.empty() || !this->rescanFollowing_(rescan, out, again)) {
+          break;
+        }
+        added = std::move(again);
+      }
+      return restreamed;
+    }
+
+    /** Files mode: the members that are symlinks, each with its target's realpath, as the followed set (a listed
+     *  member is followed, as a root is); one with no target into dangling_. With `oldMembers` (a target change in
+     *  files mode) only the members added are read. Whether the set changed; a member new or
+     *  re-pointed goes to `added`. */
+    bool takeMemberLinks_(std::vector<std::string> & added, const std::unordered_set<std::string> * oldMembers = nullptr) {
+      std::vector<std::pair<std::string, std::string>> next;
+      if (oldMembers) {  // a target change: a kept member keeps its entry (a re-point is its folder's event)
+        for (const auto & f : this->followed_) {
+          if (this->members_->count(f.first)) {
+            next.push_back(f);
+          }
+        }
+        for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
+          it = this->members_->count(*it) ? std::next(it) : this->dangling_.erase(it);
+        }
+      } else {
+        this->dangling_.clear();
+      }
+      char resolved[PATH_MAX];
+      struct stat st;
+      for (const std::string & member : *this->members_) {
+        if (oldMembers && oldMembers->count(member)) {
+          continue;
+        }
+        if (::lstat(member.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+          if (::realpath(member.c_str(), resolved) != nullptr) {
+            next.emplace_back(member, resolved);
+          } else {
+            this->dangling_.insert(member);  // checkDanglingLinks follows it once it resolves
           }
         }
       }
+      std::sort(next.begin(), next.end());
+      if (next == this->followed_) {
+        return false;
+      }
+      for (const auto & f : next) {
+        if (!std::binary_search(this->followed_.begin(), this->followed_.end(), f)) {
+          added.push_back(f.first);
+        }
+      }
+      this->setFollowed_(std::move(next));
+      return true;
     }
 
-    /** `scratch` is the batch-wide path buffer (see toLogical_). A retiring stream (`retiring`) still
-     *  streams the roots the targets dropped: its events there are skipped. */
+    /** Files mode, on the queue: the member links read again; a changed set restreams (followTargets_). Whether the
+     *  stream was replaced. */
+    bool refreshMemberLinks_(std::vector<RawEvent> & out) {
+      std::vector<std::string> added;
+      return this->takeMemberLinks_(added) && this->followTargets_(added, out);
+    }
+
+    /** Whether followed link `link`'s target lies outside what a stream over the roots and `oldExtra` watched. */
+    bool newlyStreamed_(const std::string & link, const std::vector<std::string> & oldExtra) const {
+      const auto f =
+        std::lower_bound(this->followed_.begin(), this->followed_.end(), std::pair<std::string, std::string>{link, {}});
+      if (f == this->followed_.end() || f->first != link) {
+        return false;  // dangling or gone: nothing streamed for it
+      }
+      for (const std::string & real : this->rootReal_) {
+        if (!real.empty() && watch_root_covers(real, f->second)) {
+          return false;
+        }
+      }
+      return std::find_if(oldExtra.begin(), oldExtra.end(), [&](const std::string & e) {
+               return watch_root_covers(e, f->second);
+             }) == oldExtra.end();
+    }
+
+    /** The followed targets no root's realpath covers, sorted: what the stream watches beyond the roots. */
+    std::vector<std::string> wantedExtra_() const {
+      std::vector<std::string> extra;
+      for (const auto & f : this->followed_) {
+        bool covered = false;
+        for (size_t i = 0; i < this->rootReal_.size() && !covered; ++i) {
+          covered = !this->rootReal_[i].empty() && watch_root_covers(this->rootReal_[i], f.second);
+        }
+        if (!covered) {
+          extra.push_back(f.second);
+        }
+      }
+      std::sort(extra.begin(), extra.end());
+      extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
+      return extra;
+    }
+
+    /** A new stream beside the current one, which retires at a cookie named after the new one started. */
+    void restream_() {
+      this->cookieSeq_ = NO_COOKIE;  // the new stream never sees a cookie written before it started
+      if (this->stream_) {
+        this->retiring_.push_back(RetiringStream{this->stream_, 0});
+        this->stream_ = nullptr;
+      }
+      this->buildStream_();
+      if (!this->stream_) {
+        this->stopRetiring_();  // nothing is watched now
+      } else if (!this->retiring_.empty()) {
+        this->retiring_.back().retireAt = this->cookieNames_.load();
+      }
+    }
+
+    /**
+     * FSEvents reports resolved paths (the temp folder and every root reached through a link), while known_,
+     * the ignore prefixes and the members use the caller's spellings. Each event is handled under every
+     * spelling the roots give it (a file under a root and under a link root to its folder is both), as the
+     * other backends report it, and under each followed link a walk reached it through. `scratch` is the
+     * batch-wide path buffer; `pathRemap_` is empty unless a root is symlinked, and a spelling is checked against
+     * the roots only when there are two or more. A retiring stream (`retiring`) still streams the roots the
+     * targets dropped: its events there are skipped.
+     */
     void handleOne_(
       const char * cpath,
       FSEventStreamEventFlags flags,
@@ -371,60 +622,177 @@ namespace fast_fs_hash {
       std::vector<std::string> & reconcileDirs,
       std::string & scratch
     ) {
-      const bool isFile = (flags & kFSEventStreamEventFlagItemIsFile) != 0;
-      const bool isDir = (flags & kFSEventStreamEventFlagItemIsDir) != 0;
-      if (isDir) {
-        // Plain dir "modified" arrives as per-child file events; only a structural
-        // change (create/remove/rename) can move a subtree without them — queue that
-        // directory for a scoped post-batch rescan (and emit dir events when opted in).
-        constexpr FSEventStreamEventFlags STRUCTURAL =
-          kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed;
-        if (flags & STRUCTURAL) {
-          this->toLogical_(cpath, scratch);
-          if (!this->ignored_(scratch) && (!retiring || watch_targets_cover(this->roots_, nullptr, scratch))) {
-            reconcileDirs.push_back(scratch);  // copy: scratch is reused by the next event
+      // Per-child file events cover a folder's content; only a structural change (create/remove/rename) moves a
+      // subtree without them, a followed link's too (rescanned as a folder). Other non-file events are skipped.
+      constexpr FSEventStreamEventFlags STRUCTURAL =
+        kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed;
+      const bool isDir = (flags & kFSEventStreamEventFlagItemIsDir) != 0 ||
+        ((this->follow_ || this->members_) && (flags & kFSEventStreamEventFlagItemIsSymlink) != 0);
+      if (isDir ? (flags & STRUCTURAL) == 0 : (flags & kFSEventStreamEventFlagItemIsFile) == 0) {
+        return;
+      }
+      bool followed = false;  // then a root spelling must name a watched path: the target may lie outside every root
+      if (!this->followed_.empty()) {
+        // The followed links whose target is cpath or a folder above it: a lookup per '/' in cpath.
+        const size_t len = ::strlen(cpath);
+        for (size_t end = 1; end <= len; ++end) {
+          if (end != len && cpath[end] != '/') {
+            continue;
           }
+          const auto range = std::equal_range(
+            this->byTarget_.begin(), this->byTarget_.end(), end, FollowedTargetLess{this->followed_, cpath}
+          );
+          for (auto it = range.first; it != range.second; ++it) {
+            const auto & f = this->followed_[*it];
+            if (this->spelledThrough_(f, cpath)) {
+              followed = true;
+              scratch.assign(f.first);
+              scratch.append(cpath + end);
+              this->handleLogical_(scratch, isDir, retiring, out, reconcileDirs);
+            }
+          }
+        }
+      }
+      size_t spellings = 0;
+      for (const auto & m : this->pathRemap_) {
+        spellings += fsevents_under_(cpath, m.first) ? 1 : 0;
+      }
+      if (spellings == 0) {
+        scratch.assign(cpath);
+        if (!followed || watch_targets_cover(this->roots_, nullptr, scratch)) {
+          this->handleLogical_(scratch, isDir, retiring, out, reconcileDirs);
         }
         return;
       }
-      // Symlink/other non-file events are skipped — descendant file events cover content.
-      if (!isFile) {
-        return;
+      for (const auto & m : this->pathRemap_) {
+        if (fsevents_under_(cpath, m.first)) {
+          scratch.assign(m.second);
+          scratch.append(cpath + m.first.size());
+          if ((spellings == 1 && !followed) || watch_targets_cover(this->roots_, nullptr, scratch)) {
+            this->handleLogical_(scratch, isDir, retiring, out, reconcileDirs);
+          }
+        }
       }
-      this->toLogical_(cpath, scratch);
-      if (this->ignored_(scratch) || (retiring && !watch_targets_cover(this->roots_, nullptr, scratch))) {
-        return;
-      }
-      // Meta-gate against known_: suppresses no-op modifies (FSEvents' in-flight
-      // events for files that existed at baseline, and touch/no-content saves).
-      this->classifyFile_(scratch, out);
     }
 
-    /**
-     * FSEvents reports *physical* paths — on macOS `/tmp/x` arrives as
-     * `/private/tmp/x`, and any root reached through a symlink is resolved. Every
-     * other part of the watcher (known_, the ignore prefixes, the files-set
-     * membership filter) is keyed on the spelling the caller passed, so an
-     * unmapped path matches nothing: files-set mode never fires, ignore prefixes
-     * never hit, and each event looks like a create of an unknown file. Map back
-     * to the caller's root here, the single place raw FSEvents paths enter.
-     *
-     * Writes into a caller-owned `out` reused for the whole batch: assigning into
-     * a warm buffer keeps its capacity, so a 1000-event batch does not do 1000
-     * allocations. `pathRemap_` is empty unless a root really is symlinked, so the
-     * usual cost is one `assign`. strncmp stays first — it stops at cpath's NUL,
-     * whereas probing `cpath[n]` on a shorter path would read out of bounds.
-     */
-    void toLogical_(const char * cpath, std::string & out) const {
-      for (const auto & m : this->pathRemap_) {
-        const size_t n = m.first.size();
-        if (::strncmp(cpath, m.first.c_str(), n) == 0 && (cpath[n] == '/' || cpath[n] == '\0')) {
-          out.assign(m.second);
-          out.append(cpath + n);
+    /** A structural folder change queues the folder for a scoped post-batch rescan (which also emits its
+     *  folder events when opted in); a file is meta-gated against known_, which suppresses no-op modifies
+     *  (in-flight events for files that existed at baseline, touch/no-content saves). */
+    void handleLogical_(
+      const std::string & path,
+      bool isDir,
+      bool retiring,
+      std::vector<RawEvent> & out,
+      std::vector<std::string> & reconcileDirs
+    ) {
+      if (this->ignored_(path) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))) {
+        return;
+      }
+      if (isDir && this->members_) {
+        // Files-set mode streams each derived root's whole subtree, yet a member lies directly in a root:
+        // a folder neither a root nor a member holds none, and its rescan would find nothing.
+        if (!this->members_->count(path) && !std::binary_search(this->roots_->begin(), this->roots_->end(), path)) {
           return;
         }
       }
-      out.assign(cpath);
+      if (isDir) {
+        reconcileDirs.push_back(path);  // a copy: the caller's buffer is reused by the next event
+      } else {
+        this->classifyFile_(path, out);
+      }
+    }
+
+    /** Whether a walk entering followed link `f` reached `cpath`, under its target, through it: not when the way down
+     *  passes a folder on the link's own path, a cycle the walk skipped (followCuts_). */
+    bool spelledThrough_(const std::pair<std::string, std::string> & f, const char * cpath) const {
+      for (auto it = std::lower_bound(
+             this->followCuts_.begin(), this->followCuts_.end(), std::pair<std::string, std::string>{f.first, {}}
+           );
+           it != this->followCuts_.end() && it->first == f.first;
+           ++it) {
+        if (fsevents_under_(cpath, it->second)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /** Replace the followed links, and their target index and cuts with them. */
+    void setFollowed_(std::vector<std::pair<std::string, std::string>> followed) {
+      this->followed_ = std::move(followed);
+      this->byTarget_.resize(this->followed_.size());
+      for (uint32_t i = 0; i < this->byTarget_.size(); ++i) {
+        this->byTarget_[i] = i;
+      }
+      std::stable_sort(this->byTarget_.begin(), this->byTarget_.end(), [this](uint32_t a, uint32_t b) {
+        return this->followed_[a].second < this->followed_[b].second;
+      });
+      this->deriveCuts_();
+    }
+
+    /** Orders byTarget_'s entries against the first `n` bytes of an event path, for equal_range. */
+    struct FollowedTargetLess {
+      const std::vector<std::pair<std::string, std::string>> & followed;
+      const char * cpath;
+      bool operator()(uint32_t i, size_t n) const {
+        return this->followed[i].second.compare(0, std::string::npos, this->cpath, n) < 0;
+      }
+      bool operator()(size_t n, uint32_t i) const {
+        return this->followed[i].second.compare(0, std::string::npos, this->cpath, n) > 0;
+      }
+    };
+
+    /** Each followed link's cuts, from followed_, roots_ and rootReal_ (every writer of those calls it): the realpath of
+     *  each folder on the link's own path, from its outermost root down, that lies inside its target. A folder's realpath is
+     * its root's, each step down appending a name, or a followed link's target where the step is one: no syscall. */
+    void deriveCuts_() {
+      this->followCuts_.clear();
+      if (!this->roots_ || this->rootReal_.size() != this->roots_->size()) {
+        return;  // the roots not resolved yet: resolveRoots_ derives them
+      }
+      for (const auto & f : this->followed_) {
+        size_t root = SIZE_MAX;  // the outermost root covering the link: every walk's path starts there
+        for (size_t i = 0; i < this->roots_->size(); ++i) {
+          const std::string & r = (*this->roots_)[i];
+          if (watch_root_covers(r, f.first) && (root == SIZE_MAX || r.size() < (*this->roots_)[root].size())) {
+            root = i;
+          }
+        }
+        if (root == SIZE_MAX || this->rootReal_[root].empty() || f.first.size() == (*this->roots_)[root].size()) {
+          continue;
+        }
+        const size_t last = f.first.rfind('/');  // f.first[0, last) is the link's folder
+        std::string real = this->rootReal_[root];
+        for (size_t end = (*this->roots_)[root].size();;) {  // real is f.first[0, end)'s realpath
+          if (watch_root_covers(f.second, real)) {
+            this->followCuts_.emplace_back(f.first, real);
+          }
+          if (end >= last) {
+            break;
+          }
+          const size_t next = f.first.find('/', end + 1);
+          const auto g = std::lower_bound(
+            this->followed_.begin(),
+            this->followed_.end(),
+            next,
+            [&f](const std::pair<std::string, std::string> & e, size_t n) {
+              return e.first.compare(0, std::string::npos, f.first, 0, n) < 0;
+            }
+          );
+          if (g != this->followed_.end() && g->first.compare(0, std::string::npos, f.first, 0, next) == 0) {
+            real = g->second;
+          } else {
+            real.append(f.first, end, next - end);
+          }
+          end = next;
+        }
+      }
+      std::sort(this->followCuts_.begin(), this->followCuts_.end());
+    }
+
+    static bool fsevents_under_(const char * cpath, const std::string & prefix) noexcept {
+      const size_t n = prefix.size();
+      return ::strncmp(cpath, prefix.c_str(), n) == 0 && (cpath[n] == '/' || cpath[n] == '\0');
     }
 
     /**
@@ -437,21 +805,25 @@ namespace fast_fs_hash {
      * symlinked ancestor dedup to the single `/private/tmp → /tmp` entry — so the
      * scan is normally one strncmp. Appending the untouched remainder keeps the
      * rewrite exact: physPrefix + tail is the real path iff logPrefix + tail is the
-     * caller's. Longest first so a more specific mapping wins.
+     * caller's. An unlinked root overlapping a linked root's physical prefix maps to
+     * itself too, so a path both reach is handled under both spellings (handleOne_);
+     * an entry another one covers with the same tail gives no other spelling.
      */
     void buildRemap_() {
       this->pathRemap_.clear();
       if (!this->roots_) {
         return;
       }
-      char resolved[PATH_MAX];
-      for (const auto & root : *this->roots_) {
-        if (::realpath(root.c_str(), resolved) == nullptr) {
-          continue;
+      std::vector<const std::string *> unlinked;  // roots that are their own physical path
+      for (size_t i = 0; i < this->roots_->size(); ++i) {
+        const std::string & root = (*this->roots_)[i];
+        const std::string & phys = this->rootReal_[i];
+        if (phys.empty()) {
+          continue;  // missing
         }
-        const std::string phys(resolved);
         if (phys == root) {
-          continue;  // not symlinked — the overwhelmingly common case
+          unlinked.push_back(&root);  // not symlinked — the overwhelmingly common case
+          continue;
         }
         size_t p = phys.size();
         size_t l = root.size();
@@ -460,20 +832,46 @@ namespace fast_fs_hash {
           --l;
         }
         // Re-extend both by the same matched run to land on a '/', so the boundary
-        // test in toLogical_ can't reject a prefix that stopped mid-segment.
+        // test in fsevents_under_ cannot reject a prefix that stopped mid-segment.
         while (p < phys.size() && phys[p] != '/') {
           ++p;
           ++l;
         }
         this->pathRemap_.emplace_back(phys.substr(0, p), root.substr(0, l));
       }
-      std::sort(this->pathRemap_.begin(), this->pathRemap_.end(), [](const auto & a, const auto & b) noexcept {
-        return a.first.size() != b.first.size() ? a.first.size() > b.first.size() : a.first < b.first;
-      });
-      this->pathRemap_.erase(std::unique(this->pathRemap_.begin(), this->pathRemap_.end()), this->pathRemap_.end());
+      const size_t linked = this->pathRemap_.size();
+      for (const std::string * root : unlinked) {
+        for (size_t k = 0; k < linked; ++k) {
+          const std::string & phys = this->pathRemap_[k].first;
+          if (watch_root_covers(phys, *root) || watch_root_covers(*root, phys)) {
+            this->pathRemap_.emplace_back(*root, *root);  // a path a link root also reaches keeps this spelling too
+            break;
+          }
+        }
+      }
+      std::sort(this->pathRemap_.begin(), this->pathRemap_.end());  // a covering entry before the ones it covers
+      size_t kept = 0;
+      for (size_t i = 0; i < this->pathRemap_.size(); ++i) {
+        const auto & e = this->pathRemap_[i];
+        bool same = false;
+        for (size_t k = 0; k < kept && !same; ++k) {
+          const auto & c = this->pathRemap_[k];
+          same = fsevents_under_(e.first.c_str(), c.first) && e.second.compare(0, c.second.size(), c.second) == 0 &&
+            e.first.size() - c.first.size() == e.second.size() - c.second.size() &&
+            e.first.compare(c.first.size(), std::string::npos, e.second, c.second.size(), std::string::npos) == 0;
+        }
+        if (!same) {
+          if (kept != i) {
+            this->pathRemap_[kept] = std::move(this->pathRemap_[i]);
+          }
+          ++kept;
+        }
+      }
+      this->pathRemap_.resize(kept);
     }
 
-    /** Stream the roots and the cookie directory, as `stream_`. A switch takes its baseline after this. */
+    /** Stream the roots, the followed targets beyond them and the cookie directory, as `stream_`; a switch
+     *  scans after this. */
     void buildStream_() {
       if (!this->roots_ || this->roots_->empty()) {
         return;  // nothing to stream
@@ -487,11 +885,19 @@ namespace fast_fs_hash {
           CFRelease(s);
         }
       }
-      for (const auto & root : *this->roots_) {
-        CFStringRef s = CFStringCreateWithCString(nullptr, root.c_str(), kCFStringEncodingUTF8);
-        if (s) {
-          CFArrayAppendValue(cfPaths, s);
-          CFRelease(s);
+      this->streamExtra_ = this->wantedExtra_();
+      this->crossVolume_ = false;
+      struct stat rst;
+      for (const std::vector<std::string> * paths : {this->roots_.get(), &std::as_const(this->streamExtra_)}) {
+        for (const auto & path : *paths) {
+          CFStringRef s = CFStringCreateWithCString(nullptr, path.c_str(), kCFStringEncodingUTF8);
+          if (s) {
+            CFArrayAppendValue(cfPaths, s);
+            CFRelease(s);
+          }
+          if (!this->crossVolume_ && ::stat(path.c_str(), &rst) == 0 && rst.st_dev != this->cookieDev_) {
+            this->crossVolume_ = true;
+          }
         }
       }
 
@@ -541,56 +947,110 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Every root re-walked and diffed against the old baseline, the new stream started after. */
-    void rebuildAll_() {
-      this->teardownStream_();
-      WatchBaseline old = this->takeBaseline();
-      this->refreshTargets_();
-      this->baselineKnown_();
-      std::vector<RawEvent> out;
-      this->diffKept_(old, out);
-      if (!out.empty()) {
-        this->w_->pushEventsFromBackendThread(std::move(out));  // before the new stream's events
-      }
-      this->buildStream_();
-      if (const uint64_t seq = this->w_->barrierOutstanding()) {
-        this->requestBarrier(seq);
-      }
-    }
+    struct SwitchCall {
+      FSEventsBackend * self;
+      const std::vector<std::string> * moved;  // the roots a presence change moved, or null
+      bool newStream;  // out: the stream was replaced (or, with nothing to watch, stopped)
+      bool retiring;  // out: an older stream still runs beside the new one
+    };
 
-    /** The switch runs on the queue, so the streams' callbacks wait it out; its cookie, written after
-     *  the new stream started, retires the old ones and re-asks the outstanding barrier of it. */
-    void switchStream_() {
-      std::pair<FSEventsBackend *, bool> ctx{this, false};  // the backend, and whether a stream retires
-      dispatch_sync_f(this->queue_, &ctx, &switch_cb_);
-      if (ctx.second || this->w_->barrierOutstanding()) {
+    /** On the queue, so the streams' callbacks wait it out. After a new stream, a cookie written after it
+     *  started retires the older one and re-asks an outstanding barrier the new stream never saw (met at
+     *  once with nothing watched). */
+    void switch_(const std::vector<std::string> * moved) {
+      SwitchCall call{this, moved, false, false};
+      dispatch_sync_f(this->queue_, &call, &switch_cb_);
+      if (call.newStream && (call.retiring || this->w_->barrierOutstanding() != 0)) {
         this->requestBarrier(this->w_->barrierAsked());
       }
     }
 
     static void switch_cb_(void * ctx) {
-      auto * c = static_cast<std::pair<FSEventsBackend *, bool> *>(ctx);
-      FSEventsBackend * self = c->first;
-      WatchBaseline old = self->takeBaseline();  // what the running stream watches; nothing at start
-      self->refreshTargets_();
-      if (self->stream_) {
-        self->retiring_.push_back(RetiringStream{self->stream_, self->cookieNames_});
-        self->stream_ = nullptr;
+      auto * call = static_cast<SwitchCall *>(ctx);
+      FSEventsBackend * self = call->self;
+      WatchBaseline old{{}, self->roots_, self->members_};  // what the running stream watches; none at start
+      self->refreshConfig_();
+      self->excludeCookieBase_();
+      const bool started = old.roots != nullptr;
+      const bool modeFlip = static_cast<bool>(old.members) != static_cast<bool>(self->members_);
+      const bool presenceRewalk = call->moved && self->members_;  // files mode: every member root re-walked
+      // A presence move in tree mode needs a new stream only where a root now resolves elsewhere.
+      const bool newStream = !started || presenceRewalk || !self->roots_ || *old.roots != *self->roots_ ||
+        (call->moved && self->realMoved_(*call->moved));
+      std::vector<std::string> memberAdded;  // files mode: the member links new or re-pointed
+      bool memberLinksMoved = false;
+      if (self->members_) {
+        // Before a new stream: it streams their targets. Files mode before: only the members added are read.
+        memberLinksMoved =
+          self->takeMemberLinks_(memberAdded, old.members && !modeFlip && !presenceRewalk ? old.members.get() : nullptr);
+      } else if (!self->follow_) {
+        self->setFollowed_({});
       }
-      self->buildStream_();
-      if (!self->stream_) {
-        self->stopRetiring_();  // nothing is watched now
+      std::vector<std::string> oldReal;
+      if (newStream) {
+        oldReal = std::move(self->rootReal_);
+        self->resolveRoots_();
+        self->restream_();
       }
-      // After the start: a write during the scan is in it, or an event classified after it.
-      self->baselineKnown_();
-      if (old.roots) {
-        std::vector<RawEvent> out;
+      // After the new stream started: a write during the scan is in it, or an event classified after it.
+      std::vector<RawEvent> out;
+      WalkLinks links;
+      WalkLinks * walkLinks = self->followsLinks_() ? &links : nullptr;
+      bool rewalked = true;
+      if (!started) {
+        self->baselineKnown_(walkLinks);
+      } else if (modeFlip || presenceRewalk || (walkLinks && newStream)) {
+        old.known = std::move(self->known_);
+        self->baselineKnown_(walkLinks);
         self->diffKept_(old, out);
-        if (!out.empty()) {
-          self->w_->pushEventsFromBackendThread(std::move(out));
+      } else if (self->members_) {
+        self->rediffMembers_(*old.members);
+        rewalked = false;
+      } else {
+        if (newStream) {
+          self->rediffUnits_(old.roots, oldReal, out);
+        }
+        rewalked = false;
+      }
+      std::vector<std::string> added;
+      const bool restreamed =
+        (rewalked && walkLinks && self->refollow_(nullptr, links, added) && self->followTargets_(added, out)) ||
+        (memberLinksMoved && !newStream && self->followTargets_(memberAdded, out));
+      if (!out.empty()) {
+        self->w_->pushEventsFromBackendThread(std::move(out));
+      }
+      call->newStream = newStream || restreamed;  // switch_ asks the cookie retiring the stream replaced
+      call->retiring = !self->retiring_.empty();
+    }
+
+    /** Whether a root of `moved` resolves elsewhere than its `rootReal_` (the roots unchanged). */
+    bool realMoved_(const std::vector<std::string> & moved) const {
+      char resolved[PATH_MAX];
+      for (size_t i = 0; i < this->roots_->size(); ++i) {
+        const std::string & root = (*this->roots_)[i];
+        if (std::find(moved.begin(), moved.end(), root) != moved.end()) {
+          const char * real = ::realpath(root.c_str(), resolved);
+          if (this->rootReal_[i] != (real ? real : "")) {
+            return true;
+          }
         }
       }
-      c->second = !self->retiring_.empty();
+      return false;
+    }
+
+    /** Added members baselined silently (the old members never covered them), removed ones forgotten. */
+    void rediffMembers_(const std::unordered_set<std::string> & oldMembers) {
+      for (const auto & m : *this->members_) {
+        FileMeta meta;
+        if (!oldMembers.count(m) && poll_stat_member(m, this->directories_, meta)) {
+          this->known_[m] = meta;
+        }
+      }
+      for (const auto & m : oldMembers) {
+        if (!this->members_->count(m)) {
+          this->known_.erase(m);
+        }
+      }
     }
 
     struct RetiringStream {
@@ -599,7 +1059,7 @@ namespace fast_fs_hash {
     };
 
     dispatch_queue_t queue_ = nullptr;
-    FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue, or while none runs
+    FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue
     std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
     uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported, met once none retires (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
@@ -607,10 +1067,16 @@ namespace fast_fs_hash {
     std::string cookieBase_;  // its parent as $TMPDIR spells it, and physical
     std::string cookieBasePhys_;
     dev_t cookieDev_ = 0;  // the cookie directory's volume
-    bool crossVolume_ = false;  // a root lies on another volume than the cookie directory
-    uint64_t cookieNames_ = 0;  // the `-<n>` suffix of a cookie name (loop thread)
+    bool crossVolume_ = false;  // a streamed path (root or followed target) lies on another volume than the cookie dir
+    static constexpr uint64_t NO_COOKIE = UINT64_MAX;  // barriers count from 1; 0 is none asked yet
+    uint64_t cookieSeq_ = NO_COOKIE;  // the barrier the last cookie written for the current stream covers (queue)
+    std::atomic<uint64_t> cookieNames_{0};  // the `-<n>` suffix of a cookie name (loop thread and queue)
+    std::vector<std::pair<std::string, std::string>> followed_;  // followed link → target realpath, sorted (queue)
+    std::vector<uint32_t> byTarget_;  // followed_'s indices sorted by target (setFollowed_)
+    std::vector<std::pair<std::string, std::string>> followCuts_;  // link → a cycle's realpath under it (deriveCuts_)
+    std::vector<std::string> streamExtra_;  // the targets the current stream watches beyond the roots (queue)
     // `known_` (from SnapshotBackendBase) is written on the stream's queue, or on the loop
-    // thread while the stream is stopped: never beside a running callback, so no lock.
+    // thread once the stream is stopped (the swap to poll): never beside a callback, so no lock.
   };
 
 }  // namespace fast_fs_hash

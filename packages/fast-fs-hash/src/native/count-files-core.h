@@ -48,7 +48,7 @@
 
 namespace fast_fs_hash {
 
-  /** Basename globs cross nothing (no `/` in a basename); flags kept in sync with the watcher. */
+  /** Basename globs cross nothing (no `/` in a basename); the watcher's flags but for its leading-folder match. */
   static constexpr int COUNT_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR;
 
   /** Parsed, JS-normalized filter/traversal config (see the JS wrapper). */

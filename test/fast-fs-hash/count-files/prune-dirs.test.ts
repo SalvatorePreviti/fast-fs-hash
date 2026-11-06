@@ -5,7 +5,7 @@
  * bytes are measured, and that `id` lets two policies share one directory.
  */
 
-import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vitest";
@@ -163,6 +163,74 @@ describe("pruneFiles unit: dir", () => {
     const r = await pruneFiles(root, { ...DIRS, maxAgeMs: 60_000, minAgeMs: 60_000 });
     expect(r.deleted).toBe(1);
     expect(readdirSync(root).sort()).toEqual(["fresh", "newest"]);
+  });
+
+  it("removes a tree of any depth", async () => {
+    const root = freshRoot();
+    const stale = unit(root, "stale", 1, 10, 1_000_000);
+    const deepest = join(stale, ...Array.from({ length: 40 }, () => "n"));
+    mkdirSync(deepest, { recursive: true });
+    writeFileSync(join(deepest, "leaf"), Buffer.alloc(5, 0x61));
+    touch(stale, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1 });
+    expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 15n, errors: 0, kept: 1 });
+    expect(readdirSync(root)).toEqual(["live"]);
+  });
+
+  it("measures a byte budget through a tree of any depth", async () => {
+    const root = freshRoot();
+    const deep = unit(root, "deep", 0, 0, 1_000_000);
+    const deepest = join(deep, ...Array.from({ length: 40 }, () => "n"));
+    mkdirSync(deepest, { recursive: true });
+    writeFileSync(join(deepest, "big"), Buffer.alloc(1000, 0x61));
+    touch(deep, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    const r = await pruneFiles(root, { ...DIRS, maxTotalBytes: 500 });
+    expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 1000n, errors: 0, kept: 1 });
+    expect(readdirSync(root)).toEqual(["live"]);
+  });
+
+  // Permission bits do not stop root, and Windows ignores them on directories.
+  const POSIX_USER = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  it.skipIf(!POSIX_USER)("counts in deletedBytes only the files it could remove", async () => {
+    const root = freshRoot();
+    const stale = unit(root, "stale", 1, 10, 1_000_000);
+    const readOnly = join(stale, "ro");
+    mkdirSync(readOnly);
+    writeFileSync(join(readOnly, "stuck"), Buffer.alloc(7, 0x61));
+    touch(stale, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    chmodSync(readOnly, 0o555);
+    try {
+      const r = await pruneFiles(root, { ...DIRS, maxCount: 1 });
+      expect(r).toEqual({ scanned: 2, deleted: 0, deletedBytes: 10n, errors: 1, kept: 1 });
+      expect(existsSync(join(readOnly, "stuck"))).toBe(true);
+    } finally {
+      chmodSync(readOnly, 0o755);
+    }
+  });
+
+  it.skipIf(!POSIX_USER)("never reports errors from a dryRun, even over an unreadable subdirectory", async () => {
+    const root = freshRoot();
+    const stale = unit(root, "stale", 1, 10, 1_000_000);
+    const locked = join(stale, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "hidden"), Buffer.alloc(7, 0x61));
+    touch(stale, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    chmodSync(locked, 0o000);
+    try {
+      const r = await pruneFiles(root, { ...DIRS, maxCount: 1, dryRun: true });
+      expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 10n, errors: 0, kept: 1 });
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("agrees between the sync and async variants", () => {

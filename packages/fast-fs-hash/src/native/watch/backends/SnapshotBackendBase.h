@@ -10,10 +10,19 @@
  * only members. kqueue fills it from its fd-per-node walk instead of `baselineKnown_`.
  */
 
-#include "PollBackend.h"  // watch_scan_roots / watch_classify / watch_diff
+#include "PollBackend.h"  // watch_scan_roots / watch_classify_meta / watch_diff
 #include "WatchBackendBase.h"
 
+#ifndef _WIN32
+#  include <sys/stat.h>
+#endif
+
+#include <algorithm>
+#include <climits>  // IWYU pragma: keep (PATH_MAX)
+#include <cstdlib>
+#include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -69,13 +78,208 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Each root's realpath into rootReal_, for the roots in place (empty when missing). */
+    void resolveRootReal_() {
+      this->rootReal_.clear();
+      if (this->roots_) {
+        this->rootReal_.reserve(this->roots_->size());
+        char resolved[PATH_MAX];
+        for (const auto & root : *this->roots_) {
+          this->rootReal_.emplace_back(::realpath(root.c_str(), resolved) != nullptr ? resolved : "");
+        }
+      }
+    }
+
+    /** Whether `top`'s walk reaches its nested root `root`: no link between them, the realpaths agreeing. */
+    static bool unit_reaches_(
+      const std::string & top, const std::string & topReal, const std::string & root, const std::string & rootReal
+    ) {
+      return !topReal.empty() && rootReal.size() == topReal.size() + (root.size() - top.size()) &&
+        rootReal.compare(0, topReal.size(), topReal) == 0 &&
+        rootReal.compare(topReal.size(), std::string::npos, root, top.size(), std::string::npos) == 0;
+    }
+
+    /** Path order: bytes compared with '/' lowest, so the paths under a folder follow it with nothing between. */
+    static bool unit_path_less_(const std::string & a, const std::string & b) noexcept {
+      const size_t n = a.size() < b.size() ? a.size() : b.size();
+      size_t i = 0;
+      while (i + 8 <= n && std::memcmp(a.data() + i, b.data() + i, 8) == 0) {
+        i += 8;  // paths share long prefixes: skip them a word at a time
+      }
+      while (i < n && a[i] == b[i]) {
+        ++i;
+      }
+      if (i == n) {
+        return a.size() < b.size();
+      }
+      const unsigned char ca = a[i] == '/' ? 0 : static_cast<unsigned char>(a[i]);
+      const unsigned char cb = b[i] == '/' ? 0 : static_cast<unsigned char>(b[i]);
+      return ca < cb;
+    }
+
+    /** The prefix covering `path` among `prefixes`, none covering another, in path order; null when none. */
+    static const std::string * unit_covering_(const std::vector<std::string> & prefixes, const std::string & path) {
+      const auto it = std::upper_bound(prefixes.begin(), prefixes.end(), path, unit_path_less_);
+      return it != prefixes.begin() && watch_root_covers(*(it - 1), path) ? &*(it - 1) : nullptr;
+    }
+
+    /** Which roots are walk units: a top (no root above it), or a nested root its top's walk does not reach.
+     *  `keys` gets each unit as its root, realpath and top: a unit changes when any of the three does. */
+    static void walk_units_(
+      const std::vector<std::string> & roots,
+      const std::vector<std::string> & real,
+      std::vector<char> & unit,
+      std::unordered_set<std::string> & keys
+    ) {
+      unit.assign(roots.size(), 0);
+      std::vector<size_t> order(roots.size());
+      for (size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+      }
+      std::sort(order.begin(), order.end(), [&roots](size_t a, size_t b) {
+        return unit_path_less_(roots[a], roots[b]);
+      });
+      size_t t = 0;
+      for (size_t k = 0; k < order.size(); ++k) {
+        const size_t i = order[k];
+        if (k == 0 || !watch_root_covers(roots[t], roots[i])) {
+          t = i;  // in path order, a root's outermost covering root is the last top before it
+        }
+        if (t == i || !unit_reaches_(roots[t], real[t], roots[i], real[i])) {
+          unit[i] = 1;
+          std::string key = roots[i];
+          key += '\0';
+          key += real[i];
+          key += '\0';
+          key += roots[t];
+          keys.insert(std::move(key));
+        }
+      }
+    }
+
+    /** Stop watching everything under the prefixes `outer` (path order, none covering another), before
+     *  rediffUnits_ watches what the new roots see there. A backend whose one subscription covers every
+     *  root (FSEvents) holds nothing per path. */
+    virtual void unwatchUnder_(const std::vector<std::string> & /*outer*/) {}
+
+    /** Watch `path` (a root, or a folder its root's walk reaches) and scan it into `fresh`. */
+    virtual void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
+      watch_scan_root(
+        path, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, watch_root_rel_base(*this->roots_, path)
+      );
+    }
+
+    /** Under each outermost changed walk unit (added, removed, its realpath or top moved), known_ is replaced by
+     *  the new roots' view and diffed as diffKept_ does: create/update where the old roots covered a path,
+     *  delete where the new ones do, silent otherwise. Kept units are not touched. */
+    void rediffUnits_(
+      const std::shared_ptr<const std::vector<std::string>> & oldRoots,
+      const std::vector<std::string> & oldReal,
+      std::vector<RawEvent> & out
+    ) {
+      std::vector<char> newUnit;
+      std::unordered_set<std::string> oldKeys;
+      std::unordered_set<std::string> newKeys;
+      walk_units_(*oldRoots, oldReal, newUnit, oldKeys);  // only the old keys are read: the next call refills it
+      walk_units_(*this->roots_, this->rootReal_, newUnit, newKeys);
+      std::vector<std::string> changed;
+      for (const auto & k : oldKeys) {
+        if (!newKeys.count(k)) {
+          changed.emplace_back(k.c_str());  // the root: the key up to its first NUL
+        }
+      }
+      for (const auto & k : newKeys) {
+        if (!oldKeys.count(k)) {
+          changed.emplace_back(k.c_str());
+        }
+      }
+      if (changed.empty()) {
+        return;
+      }
+      // In path order a changed root under another follows it: the last outermost one kept covers it, if any.
+      std::sort(changed.begin(), changed.end(), unit_path_less_);
+      std::vector<std::string> outer;
+      bool anyOld = false;  // else no old root put an entry under any of them
+      for (auto & p : changed) {
+        if (!outer.empty() && watch_root_covers(outer.back(), p)) {
+          continue;
+        }
+        for (size_t j = 0; j < oldRoots->size() && !anyOld; ++j) {
+          anyOld = watch_root_covers((*oldRoots)[j], p) || watch_root_covers(p, (*oldRoots)[j]);
+        }
+        outer.push_back(std::move(p));
+      }
+      std::unordered_map<std::string, FileMeta> before;
+      if (anyOld) {
+        for (auto it = this->known_.begin(); it != this->known_.end();) {
+          if (unit_covering_(outer, it->first)) {
+            before.insert(this->known_.extract(it++));
+          } else {
+            ++it;
+          }
+        }
+        this->unwatchUnder_(outer);
+      }
+      const auto & roots = *this->roots_;
+      std::unordered_map<std::string, FileMeta> fresh;
+      char resolved[PATH_MAX];
+      for (const auto & p : outer) {
+        std::string pReal;
+        bool resolvedOnce = false;
+        for (size_t j = 0; j < roots.size(); ++j) {
+          if (roots[j].size() >= p.size() || !watch_root_covers(roots[j], p)) {
+            continue;
+          }
+          if (!resolvedOnce) {
+            resolvedOnce = true;
+            pReal = ::realpath(p.c_str(), resolved) != nullptr ? resolved : "";
+          }
+          if (unit_reaches_(roots[j], this->rootReal_[j], p, pReal)) {
+            this->watchScan_(p, fresh);
+            break;
+          }
+        }
+      }
+      for (size_t j = 0; j < roots.size(); ++j) {
+        if (newUnit[j] && unit_covering_(outer, roots[j])) {
+          this->watchScan_(roots[j], fresh);
+        }
+      }
+      for (const auto & kv : fresh) {
+        const auto it = before.find(kv.first);
+        if (it == before.end()) {
+          if (watch_targets_cover(oldRoots, nullptr, kv.first)) {
+            out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+          }
+        } else if (!kv.second.isDir && it->second.differs(kv.second)) {
+          out.push_back(RawEvent{kv.first, WatchEventType::Update});
+        }
+      }
+      for (const auto & kv : before) {
+        if (!fresh.count(kv.first) && watch_targets_cover(this->roots_, nullptr, kv.first)) {
+          out.push_back(RawEvent{kv.first, WatchEventType::Delete, kv.second.isDir});
+        }
+      }
+      this->known_.merge(fresh);
+    }
+
     /** Re-stat `path` and emit create/update/delete against `known_` (meta-gated). In files mode only
      *  a member is classified: a non-member's entry would read as a create once setFiles() adds it. */
     void classifyFile_(const std::string & path, std::vector<RawEvent> & out) {
       if (this->members_ && !this->members_->count(path)) {
         return;
       }
-      watch_classify(this->known_, path, this->follow_, out);
+      FileMeta meta;
+      const bool exists = this->statWatchedFile_(path, meta);
+      watch_classify_meta(this->known_, path, exists, meta, out);
+    }
+
+    /** Stat a file the backend watches. A root or listed member linking to a file is followed, as a root linking to a
+     *  folder is (not on Windows, where a stat reads the link itself); followSymlinks decides for the links a walk
+     *  meets. */
+    bool statWatchedFile_(const std::string & path, FileMeta & meta) const {
+      return poll_stat_file(path.c_str(), meta, this->follow_) ||
+        (!this->follow_ && (this->isRoot_(path) || this->isListedMember_(path)) && poll_stat_file(path.c_str(), meta, true));
     }
 
     /** Stat the watched set directly into `out` — the files-mode baseline.
@@ -86,34 +290,34 @@ namespace fast_fs_hash {
     void scanMembers_(std::unordered_map<std::string, FileMeta> & out) const {
       for (const auto & m : *this->members_) {
         FileMeta meta;
-        if (poll_stat_file(m.c_str(), meta, this->follow_)) {
-          out[m] = meta;
-        } else if (this->directories_ && poll_stat_dir(m.c_str(), meta, this->follow_)) {
+        if (poll_stat_member(m, this->directories_, meta)) {
           out[m] = meta;
         }
       }
     }
 
-    /** Rebuild the baseline `known_` set (emits nothing). */
-    void baselineKnown_() {
+    /** Rebuild the baseline `known_` set (emits nothing); `links`: the links the walk followed or found dangling. */
+    void baselineKnown_(WalkLinks * links = nullptr) {
       this->known_.clear();
       if (this->members_) {
         this->scanMembers_(this->known_);
       } else if (this->roots_) {
         watch_scan_roots(
-          *this->roots_, this->ignoreOrEmpty(), this->follow_, this->known_, this->directories_, this->shallow_
+          *this->roots_, this->ignoreOrEmpty(), this->follow_, this->known_, this->directories_, this->shallow_, links
         );
       }
     }
 
     /** Re-scan, diff against `known_` into `out`, then adopt the fresh set —
      *  recovers events dropped by an OS overflow or a structural dir change. */
-    void rescanAllAndDiff_(std::vector<RawEvent> & out) {
+    void rescanAllAndDiff_(std::vector<RawEvent> & out, WalkLinks * links = nullptr) {
       std::unordered_map<std::string, FileMeta> fresh;
       if (this->members_) {
         this->scanMembers_(fresh);
       } else if (this->roots_) {
-        watch_scan_roots(*this->roots_, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, this->shallow_);
+        watch_scan_roots(
+          *this->roots_, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, this->shallow_, links
+        );
       } else {
         return;
       }
@@ -121,32 +325,74 @@ namespace fast_fs_hash {
       this->known_ = std::move(fresh);
     }
 
-    /** `dir` relative to the watcher root that contains it (empty if `dir` is a
-     *  root, or has no known containing root) — so a subtree scan matches ignore
-     *  globs against the watcher-root-relative path, not the subtree-relative one. */
-    std::string relBaseOf_(const std::string & dir) const {
+    /** The watcher roots under `prefix` (a folder and its trailing '/'): sorted, they follow one another. */
+    std::vector<std::string> rootsUnder_(const std::string & prefix) const {
+      std::vector<std::string> under;
       if (this->roots_) {
-        for (const auto & r : *this->roots_) {
-          if (dir == r) {
-            return std::string();
-          }
-          if (dir.size() > r.size() && dir.compare(0, r.size(), r) == 0 && dir[r.size()] == '/') {
-            return dir.substr(r.size() + 1);
-          }
+        for (auto it = std::lower_bound(this->roots_->begin(), this->roots_->end(), prefix);
+             it != this->roots_->end() && it->compare(0, prefix.size(), prefix) == 0;
+             ++it) {
+          under.push_back(*it);
         }
       }
-      return std::string();
+      return under;
     }
 
-    /** Scoped {@link rescanAllAndDiff_}: rescan only `dir`'s subtree and diff the
-     *  `known_` entries under it (prefix-limited so nothing outside is touched),
-     *  adopting the fresh metas. Cheaper than a full-tree rescan when a structural
-     *  change or notification drop is confined to one directory. */
-    void rescanSubtreeAndDiff_(const std::string & dir, std::vector<RawEvent> & out) {
+    /** Whether `path` is one of `dirs` (sorted) or under one: a lookup per '/' in it, whatever the nesting of `dirs`. */
+    static bool under_any_(const std::vector<std::string> & dirs, const std::string & path) {
+      for (size_t end = path.size(); end != 0 && end != std::string::npos; end = path.rfind('/', end - 1)) {
+        const auto it =
+          std::lower_bound(dirs.begin(), dirs.end(), path, [end](const std::string & d, const std::string & p) {
+            return d.compare(0, std::string::npos, p, 0, end) < 0;
+          });
+        if (it != dirs.end() && it->compare(0, std::string::npos, path, 0, end) == 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /** Scoped {@link rescanAllAndDiff_}: rescan the subtrees of `dirs` (sorted) and diff only the `known_` entries
+     *  under them, adopting the fresh metas, in one pass over `known_` whatever their count. `links`: the links
+     *  under them the walks followed or found dangling. */
+    void rescanSubtreesAndDiff_(
+      const std::vector<std::string> & dirs, std::vector<RawEvent> & out, WalkLinks * links = nullptr
+    ) {
       std::unordered_map<std::string, FileMeta> fresh;
-      watch_scan_root(
-        dir, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, this->relBaseOf_(dir), this->shallow_
-      );
+      for (const std::string & dir : dirs) {
+        FileMeta here;
+        // A folder that became a link is what the walk meets: followed only under followSymlinks, unless a root or a
+        // listed member.
+        if (
+          this->follow_ || this->isRoot_(dir) || this->isListedMember_(dir) || poll_stat_dir(dir.c_str(), here, false) ||
+          poll_stat_file(dir.c_str(), here, false)
+        ) {
+          watch_scan_root(
+            dir,
+            this->ignoreOrEmpty(),
+            this->follow_,
+            fresh,
+            this->directories_,
+            this->roots_ ? watch_root_rel_base(*this->roots_, dir) : std::string(),
+            this->shallow_,
+            links,
+            !this->isRoot_(dir)
+          );
+        }
+        // A root below `dir` is its own walk, which dir's may not reach (a link root, a files-set root's members).
+        for (const auto & root : this->rootsUnder_(dir + "/")) {
+          watch_scan_root(
+            root,
+            this->ignoreOrEmpty(),
+            this->follow_,
+            fresh,
+            this->directories_,
+            watch_root_rel_base(*this->roots_, root),
+            this->shallow_,
+            links
+          );
+        }
+      }
       for (const auto & kv : fresh) {
         if (this->members_ && !this->members_->count(kv.first)) {
           continue;  // as classifyFile_: known_ holds only members in files mode
@@ -159,13 +405,9 @@ namespace fast_fs_hash {
         }
         this->known_[kv.first] = kv.second;
       }
-      const std::string prefix = dir + "/";
       for (auto it = this->known_.begin(); it != this->known_.end();) {
         const std::string & p = it->first;
-        // A shallow scan lists only dir's direct entries: one deeper (a nested root's) it never saw.
-        const bool scanned = p == dir ||
-          (p.compare(0, prefix.size(), prefix) == 0 && (!this->shallow_ || p.find('/', prefix.size()) == std::string::npos));
-        if (scanned && !fresh.count(p)) {
+        if (!fresh.count(p) && under_any_(dirs, p)) {
           out.push_back(RawEvent{p, WatchEventType::Delete, it->second.isDir});
           it = this->known_.erase(it);
         } else {
@@ -174,7 +416,27 @@ namespace fast_fs_hash {
       }
     }
 
+#ifndef _WIN32
+    /** A followed entry whose stat failed: a dangling link is kept for checkDanglingLinks. */
+    void noteDangling_(const std::string & path) {
+      struct stat lst;
+      if (::lstat(path.c_str(), &lst) == 0 && S_ISLNK(lst.st_mode)) {
+        this->dangling_.insert(path);
+      }
+    }
+
+    /** A watched node whose target went away is a followed link to watch anew, not a removal, when its path is
+     *  still a link (no event reaches the link's folder); a root's link is presence's. */
+    bool followedLink_(const std::string & path) const {
+      struct stat lst;
+      return (this->follow_ || this->isListedMember_(path)) && ::lstat(path.c_str(), &lst) == 0 && S_ISLNK(lst.st_mode) &&
+        !this->isRoot_(path);
+    }
+#endif
+
     std::unordered_map<std::string, FileMeta> known_;
+    std::vector<std::string> rootReal_;  // each root's realpath as `roots_` lists them, empty when missing
+    std::set<std::string> dangling_;  // followSymlinks: links a walk met with no target, until one resolves
   };
 
 }  // namespace fast_fs_hash
