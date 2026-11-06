@@ -1,5 +1,15 @@
 import { fork, spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join, relative } from "node:path";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { WatchError, Watcher, watch } from "fast-fs-hash";
@@ -34,6 +44,14 @@ function freshDir(): string {
 function toPosix(p: string): string {
   return process.platform === "win32" ? p.replaceAll("\\", "/") : p;
 }
+
+/** `p`'s long spelling on macOS APFS: through the Data volume's mount point, which its firmlinks hide. */
+function firmlinked(p: string): string {
+  return `/System/Volumes/Data${realpathSync.native(p)}`;
+}
+
+/** Whether this machine has a second spelling of the test folders (macOS APFS with a Data volume). */
+const HAS_FIRMLINK = process.platform === "darwin" && existsSync(firmlinked(__dirname));
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -517,6 +535,25 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
+    it.skipIf(!HAS_FIRMLINK)("reports a root spelled through a firmlink in that spelling", async () => {
+      const dir = freshDir();
+      writeFileSync(join(dir, "f.txt"), "1");
+      const root = firmlinked(dir);
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
+      };
+      await step();
+
+      writeFileSync(join(dir, "f.txt"), "22");
+      const written = await step();
+      writeFileSync(join(dir, "g.txt"), "1");
+
+      expect({ written, created: await step() }).toEqual({ written: ["update f.txt"], created: ["create g.txt"] });
+    });
+
     it("watches each followed symlink to a hard-linked file through its own target", async () => {
       const dir = freshDir();
       const root = join(dir, "root");
@@ -547,6 +584,70 @@ for (const backend of WATCH_BACKENDS) {
         writtenB: ["update L2"],
         writtenA: ["update L1"],
       });
+    });
+
+    it.skipIf(!HAS_FIRMLINK)(
+      "watches a folder two symlinks reach by both paths when one spells it through a firmlink, in either order",
+      async () => {
+        const seen: Record<string, string[][]> = {};
+        for (const [plain, firm] of [
+          ["a", "b"],
+          ["b", "a"],
+        ]) {
+          const dir = freshDir();
+          const root = join(dir, "root");
+          mkdirSync(root);
+          mkdirSync(join(dir, "t"));
+          symlinkSync(join(dir, "t"), join(root, plain));
+          symlinkSync(firmlinked(join(dir, "t")), join(root, firm));
+          const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+          const w = watchers[watchers.length - 1];
+          const step = async () => {
+            await w.flush();
+            return batches
+              .splice(0)
+              .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+              .sort();
+          };
+          await step(); // FSEvents may report the setup's links late
+          writeFileSync(join(dir, "t", "f.txt"), "1");
+          const created = await step();
+          writeFileSync(join(dir, "t", "f.txt"), "22");
+          seen[`plain ${plain}`] = [created, await step()];
+        }
+        expect(seen).toEqual({
+          "plain a": [
+            ["create a/f.txt", "create b/f.txt"],
+            ["update a/f.txt", "update b/f.txt"],
+          ],
+          "plain b": [
+            ["create a/f.txt", "create b/f.txt"],
+            ["update a/f.txt", "update b/f.txt"],
+          ],
+        });
+      }
+    );
+
+    it.skipIf(!HAS_FIRMLINK)("watches a folder a symlink reaches through a firmlink, under the link", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      mkdirSync(join(dir, "t"));
+      writeFileSync(join(dir, "t", "f.txt"), "1");
+      symlinkSync(firmlinked(join(dir, "t")), join(root, "L"));
+      const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
+      };
+      await step(); // FSEvents may report the setup's link late
+
+      writeFileSync(join(dir, "t", "f.txt"), "22");
+      const written = await step();
+      writeFileSync(join(dir, "t", "g.txt"), "1");
+
+      expect({ written, created: await step() }).toEqual({ written: ["update L/f.txt"], created: ["create L/g.txt"] });
     });
 
     it("reports nothing behind a symlink back to the root made inside it, with followSymlinks", async () => {
@@ -1435,6 +1536,46 @@ for (const backend of WATCH_BACKENDS) {
       expect(
         batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)} ${e.isDir}`))
       ).toEqual(["delete d true"]);
+    });
+
+    it("reports only the members that differ when their folders are replaced by a copy, symlink members included", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "t"));
+      writeFileSync(join(dir, "t", "f1"), "1");
+      writeFileSync(join(dir, "t", "f2"), "22");
+      const build = (at: string, a: string, linkSame: string, linkMoved: string) => {
+        mkdirSync(join(at, "sub"), { recursive: true });
+        writeFileSync(join(at, "a.txt"), a);
+        symlinkSync(join(dir, "t", linkSame), join(at, "L"));
+        symlinkSync(join(dir, "t", linkMoved), join(at, "sub", "M"));
+      };
+      build(join(dir, "r"), "1", "f1", "f1");
+      build(join(dir, "copy"), "22", "f1", "f2");
+      const files = ["a.txt", "L", "sub/M"].map((m) => join(dir, "r", m));
+      const batches = await startCollect(opts({ files }));
+      const w = watchers[watchers.length - 1];
+      await w.flush();
+      batches.splice(0);
+
+      renameSync(join(dir, "r"), join(dir, "old"));
+      renameSync(join(dir, "copy"), join(dir, "r"));
+      const step = async () => {
+        await w.flush();
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(join(dir, "r"), e.path))}`))
+          .sort();
+      };
+      const replaced = await step();
+      writeFileSync(join(dir, "t", "f1"), "333");
+      const f1Written = await step();
+      writeFileSync(join(dir, "t", "f2"), "4444");
+
+      expect({ replaced, f1Written, f2Written: await step() }).toEqual({
+        replaced: ["update a.txt", "update sub/M"],
+        f1Written: ["update L"],
+        f2Written: ["update sub/M"],
+      });
     });
 
     it("only fires for members of the set", async () => {

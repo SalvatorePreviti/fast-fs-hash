@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
@@ -1598,6 +1598,62 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
       await w.flush();
 
       expect(names(batches)).toEqual(["create a.txt"]);
+    } finally {
+      if (before === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = before;
+      }
+    }
+  });
+
+  it("never reports barrier folders under a followed symlink to the temp folder", async () => {
+    const root = freshDir();
+    const tmp = join(freshDir(), "tmp");
+    mkdirSync(tmp);
+    writeFileSync(join(tmp, "x.txt"), "1");
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = tmp;
+    try {
+      const { w, batches } = await started({ ...HELD, paths: root, followSymlinks: true, directories: true });
+      symlinkSync(tmp, join(root, "M"));
+      await w.flush();
+      writeFileSync(join(tmp, "y.txt"), "1");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(root, e.path)}`)).sort()).toEqual([
+        "create M",
+        "create M/x.txt",
+        "create M/y.txt",
+      ]);
+    } finally {
+      if (before === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = before;
+      }
+    }
+  });
+
+  it("never reports a followed symlink to the barrier folder itself, nor what is in it", async () => {
+    const root = freshDir();
+    const other = freshDir();
+    const tmp = join(freshDir(), "tmp");
+    mkdirSync(tmp);
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = tmp;
+    try {
+      const { w, batches } = await started({ ...HELD, paths: root, followSymlinks: true, directories: true });
+      symlinkSync(join(tmp, "fast-fs-hash-barrier"), join(root, "B"));
+      await w.flush();
+      const linked = batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${relative(root, e.path)}`));
+      await w.setPaths([root, other]);
+      await w.flush();
+
+      expect({
+        linked,
+        widened: batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(root, e.path)}`)),
+      }).toEqual({ linked: [], widened: [] });
     } finally {
       if (before === undefined) {
         delete process.env.TMPDIR;

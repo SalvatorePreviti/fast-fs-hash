@@ -635,8 +635,9 @@ symlink pointed elsewhere by the files that differ, with no event for the folder
 over it as an `update`; a symlink root to a file as the file it points at. On Windows only a change of kind is seen:
 a symlink or junction root pointed elsewhere keeps its old watch, and a symlink root to a file is watched as the link
 itself. Every backend checks each root twice a second, at each `flush()` and at each target change. With
-`followSymlinks`, a symlink in a tree whose target is missing (to a folder or a file) is checked with the roots: once
-it resolves, what is behind it is reported as created and watched from then on. In files-set mode only the members are
+`followSymlinks`, a symlink in a tree whose target is missing (to a folder or a file) is checked with the roots, and so
+is, in files-set mode, a listed member that is such a symlink, whatever `followSymlinks` says: once it resolves, what
+is behind it is reported as created and watched from then on (not on Windows). In files-set mode only the members are
 reported.
 
 With `followSymlinks`, a file is reported under every path that reaches it, as `find -L` lists it: two symlinks to one

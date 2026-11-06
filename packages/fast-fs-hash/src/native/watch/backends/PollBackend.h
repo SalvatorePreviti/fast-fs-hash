@@ -280,6 +280,9 @@ namespace fast_fs_hash {
           if (follow && (above.count(id) || std::find(path.begin(), path.end(), id) != path.end())) {
             return;  // a symlink back to a folder on its own path: a cycle
           }
+          if (follow && id == ign.folder) {
+            return;
+          }
           if (links && en.isLink) {
             links->push_back(WalkLink{childAbs, id.first, id.second, true});
           }
@@ -583,6 +586,13 @@ namespace fast_fs_hash {
     // Any start below its outermost root (a scoped rescan, a nested root) has the folders down to it on its path.
     if (follow && !relBase.empty() && !poll_dirs_to_(root, relBase, entered)) {
       return;  // a link back to a folder above it: the outermost root's walk never enters it
+    }
+    struct stat fst;
+    if (
+      follow && ign.folder.second != 0 && ::stat(root.c_str(), &fst) == 0 &&
+      std::pair<uint64_t, uint64_t>{static_cast<uint64_t>(fst.st_dev), static_cast<uint64_t>(fst.st_ino)} == ign.folder
+    ) {
+      return;  // as a walk's listing never visits it
     }
     if (belowRoot && follow) {
       poll_note_start_link_(root, links);

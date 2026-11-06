@@ -139,6 +139,7 @@ namespace fast_fs_hash {
       std::string scratch;  // one warm path buffer for the whole batch
       const std::string & cookieDir = self->cookieDir_;
       const size_t cookieLen = cookieDir.size();
+      const std::string & cookieBase = self->cookieBasePhys_;
       uint64_t met = 0;
       bool retired = false;
       for (size_t i = 0; i < numEvents && !retired; ++i) {
@@ -154,7 +155,7 @@ namespace fast_fs_hash {
             // What follows the cookie, the newer stream holds: a retiring stream stops at it.
             retired = !current && std::strtoull(end + 1, nullptr, 10) >= retireAt;
           }
-        } else if (!dropped) {
+        } else if (!dropped && (cookieBase.empty() || !fsevents_under_(p, cookieBase))) {  // others' cookies too
           self->handleOne_(p, flags[i], !current, out, reconcileDirs, scratch);
         }
       }
@@ -181,7 +182,8 @@ namespace fast_fs_hash {
           }
         } else {
           self->rescanSubtreesAndDiff_(reconcileDirs, out);
-          if (self->members_ && self->refreshMemberLinks_(out)) {  // a member link made, re-pointed or removed
+          if (self->members_ && self->refreshMemberLinks_(reconcileDirs, out)) {  // a member link made, re-pointed or
+                                                                                  // removed
             self->requestBarrier(self->w_->barrierAsked());  // retires the stream replaced
           }
         }
@@ -284,7 +286,7 @@ namespace fast_fs_hash {
       std::vector<std::string> added;
       bool restreamed;
       if (this->members_) {
-        restreamed = this->refreshMemberLinks_(out);
+        restreamed = this->refreshMemberLinks_(resolved, out);
         for (const std::string & member : resolved) {
           this->classifyFile_(member, out);  // its target may lie where a stream already watched
         }
@@ -333,15 +335,15 @@ namespace fast_fs_hash {
       base += "/fast-fs-hash-barrier";
       ::mkdir(base.c_str(), 0700);
       struct stat st;
-      char resolved[PATH_MAX];
+      std::string phys;
       if (
         ::lstat(base.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() ||
-        ::realpath(base.c_str(), resolved) == nullptr
+        !watch_realpath(base.c_str(), phys)
       ) {
         return;  // not ours: barriers fall back to a rescan
       }
       this->cookieBase_ = base;
-      this->cookieBasePhys_ = resolved;
+      this->cookieBasePhys_ = std::move(phys);
       static std::atomic<bool> swept{false};
       if (!swept.exchange(true, std::memory_order_relaxed)) {
         fsevents_sweep_dead_(this->cookieBasePhys_);
@@ -384,16 +386,17 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Roots containing `$TMPDIR` must not report any watcher's cookies: the cookie
-     *  base joins the ignore prefixes, in both spellings, only then. */
+    /** No watcher's cookies are reported: a root containing `$TMPDIR` ignores the cookie base, in both spellings;
+     *  a walk following links never enters it (an event there is dropped before its spellings, in callback_). */
     void excludeCookieBase_() {
       if (this->cookieBase_.empty() || !this->roots_) {
         return;
       }
-      if (
-        !watch_targets_cover(this->roots_, nullptr, this->cookieBase_) &&
-        !watch_targets_cover(this->roots_, nullptr, this->cookieBasePhys_)
-      ) {
+      const bool covered = watch_targets_cover(this->roots_, nullptr, this->cookieBase_) ||
+        watch_targets_cover(this->roots_, nullptr, this->cookieBasePhys_);
+      struct stat st;
+      const bool follows = this->follow_ && ::stat(this->cookieBasePhys_.c_str(), &st) == 0;
+      if (!covered && !follows) {
         return;
       }
       auto ign = std::make_shared<IgnoreSet>();
@@ -401,8 +404,13 @@ namespace fast_fs_hash {
         ign->prefixes = this->ignore_->prefixes;
         ign->globs = this->ignore_->globs;
       }
-      ign->prefixes.push_back(this->cookieBase_);
-      ign->prefixes.push_back(this->cookieBasePhys_);
+      if (covered) {
+        ign->prefixes.push_back(this->cookieBase_);
+        ign->prefixes.push_back(this->cookieBasePhys_);
+      }
+      if (follows) {
+        ign->folder = {st.st_dev, st.st_ino};
+      }
       this->ignore_ = std::move(ign);
     }
 
@@ -446,19 +454,18 @@ namespace fast_fs_hash {
       // One realpath per target folder: the links a walk met reach few targets by many paths. A file is resolved
       // per link: its inode may have several names (hard links).
       std::map<std::pair<uint64_t, uint64_t>, std::string> realOf;
-      char resolved[PATH_MAX];
       for (const WalkLink & link : links) {
         std::string real;
         if (link.ino != 0 && link.isDir) {
           auto known = realOf.find({link.dev, link.ino});
-          if (known == realOf.end() && ::realpath(link.path.c_str(), resolved) != nullptr) {
-            known = realOf.emplace(std::make_pair(link.dev, link.ino), resolved).first;
+          if (known == realOf.end() && watch_realpath(link.path.c_str(), real)) {
+            known = realOf.emplace(std::make_pair(link.dev, link.ino), real).first;
           }
           if (known != realOf.end()) {
             real = known->second;
           }
-        } else if (link.ino != 0 && ::realpath(link.path.c_str(), resolved) != nullptr) {
-          real = resolved;
+        } else if (link.ino != 0) {
+          watch_realpath(link.path.c_str(), real);
         }
         if (real.empty()) {
           this->dangling_.insert(link.path);  // checkDanglingLinks walks it once it resolves
@@ -510,33 +517,26 @@ namespace fast_fs_hash {
       return restreamed;
     }
 
-    /** Files mode: the members that are symlinks, each with its target's realpath, as the followed set (a listed
-     *  member is followed, as a root is); one with no target into dangling_. With `oldMembers` (a target change in
-     *  files mode) only the members added are read. Whether the set changed; a member new or
-     *  re-pointed goes to `added`. */
-    bool takeMemberLinks_(std::vector<std::string> & added, const std::unordered_set<std::string> * oldMembers = nullptr) {
+    /** Files mode: the member links with their targets' realpaths as the followed set (followed, as a root is), one
+     *  with no target in dangling_; only the members `reads` names are read, the others keep their entries. Whether
+     *  the set changed; a member link new or re-pointed goes to `added`. */
+    template <typename Reads>
+    bool takeMemberLinks_(std::vector<std::string> & added, const Reads & reads) {
       std::vector<std::pair<std::string, std::string>> next;
-      if (oldMembers) {  // a target change: a kept member keeps its entry (a re-point is its folder's event)
-        for (const auto & f : this->followed_) {
-          if (this->members_->count(f.first)) {
-            next.push_back(f);
-          }
+      for (const auto & f : this->followed_) {
+        if (this->members_->count(f.first) && !reads(f.first)) {
+          next.push_back(f);
         }
-        for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
-          it = this->members_->count(*it) ? std::next(it) : this->dangling_.erase(it);
-        }
-      } else {
-        this->dangling_.clear();
       }
-      char resolved[PATH_MAX];
+      for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
+        it = this->members_->count(*it) && !reads(*it) ? std::next(it) : this->dangling_.erase(it);
+      }
+      std::string real;
       struct stat st;
       for (const std::string & member : *this->members_) {
-        if (oldMembers && oldMembers->count(member)) {
-          continue;
-        }
-        if (::lstat(member.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
-          if (::realpath(member.c_str(), resolved) != nullptr) {
-            next.emplace_back(member, resolved);
+        if (reads(member) && ::lstat(member.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+          if (watch_realpath(member.c_str(), real)) {
+            next.emplace_back(member, std::move(real));
           } else {
             this->dangling_.insert(member);  // checkDanglingLinks follows it once it resolves
           }
@@ -555,11 +555,14 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Files mode, on the queue: the member links read again; a changed set restreams (followTargets_). Whether the
-     *  stream was replaced. */
-    bool refreshMemberLinks_(std::vector<RawEvent> & out) {
+    /** Files mode, on the queue: the member links under `paths` (sorted), the members rescanSubtreesAndDiff_ read
+     *  there, read again; a changed set restreams (followTargets_). Whether the stream was replaced. */
+    bool refreshMemberLinks_(const std::vector<std::string> & paths, std::vector<RawEvent> & out) {
       std::vector<std::string> added;
-      return this->takeMemberLinks_(added) && this->followTargets_(added, out);
+      const auto reads = [&paths](const std::string & m) {
+        return under_any_(paths, m);
+      };
+      return this->takeMemberLinks_(added, reads) && this->followTargets_(added, out);
     }
 
     /** Whether followed link `link`'s target lies outside what a stream over the roots and `oldExtra` watched. */
@@ -986,9 +989,13 @@ namespace fast_fs_hash {
       std::vector<std::string> memberAdded;  // files mode: the member links new or re-pointed
       bool memberLinksMoved = false;
       if (self->members_) {
-        // Before a new stream: it streams their targets. Files mode before: only the members added are read.
-        memberLinksMoved =
-          self->takeMemberLinks_(memberAdded, old.members && !modeFlip && !presenceRewalk ? old.members.get() : nullptr);
+        // Before a new stream: it streams their targets. Files mode before: only the members added are read (a kept
+        // member's re-point is its own event).
+        const std::unordered_set<std::string> * kept =
+          old.members && !modeFlip && !presenceRewalk ? old.members.get() : nullptr;
+        memberLinksMoved = self->takeMemberLinks_(memberAdded, [kept](const std::string & m) {
+          return !kept || !kept->count(m);
+        });
       } else if (!self->follow_) {
         self->setFollowed_({});
       }
@@ -1031,12 +1038,12 @@ namespace fast_fs_hash {
 
     /** Whether a root of `moved` resolves elsewhere than its `rootReal_` (the roots unchanged). */
     bool realMoved_(const std::vector<std::string> & moved) const {
-      char resolved[PATH_MAX];
+      std::string real;
       for (size_t i = 0; i < this->roots_->size(); ++i) {
         const std::string & root = (*this->roots_)[i];
         if (std::find(moved.begin(), moved.end(), root) != moved.end()) {
-          const char * real = ::realpath(root.c_str(), resolved);
-          if (this->rootReal_[i] != (real ? real : "")) {
+          watch_realpath(root.c_str(), real);
+          if (this->rootReal_[i] != real) {
             return true;
           }
         }

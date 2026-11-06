@@ -16,6 +16,12 @@
 #ifndef _WIN32
 #  include <sys/stat.h>
 #endif
+#ifdef __APPLE__
+#  include <fcntl.h>
+#  include <sys/param.h>  // MAXPATHLEN
+#  include <unistd.h>
+#  include <cerrno>
+#endif
 
 #include <algorithm>
 #include <climits>  // IWYU pragma: keep (PATH_MAX)
@@ -29,6 +35,37 @@
 #include <vector>
 
 namespace fast_fs_hash {
+
+  /** `path`'s realpath into `out` (empty, and false, when it does not resolve), one spelling per object: on macOS a
+   *  firmlink's long spelling (under /System/Volumes/Data), which realpath keeps, becomes the one FSEvents reports. */
+  inline bool watch_realpath(const char * path, std::string & out) {
+    char resolved[PATH_MAX];
+    if (::realpath(path, resolved) == nullptr) {
+      out.clear();
+      return false;
+    }
+    out.assign(resolved);
+#ifdef __APPLE__
+    static constexpr char kDataVolume[] = "/System/Volumes/Data/";
+    if (out.compare(0, sizeof(kDataVolume) - 1, kDataVolume) == 0) {
+      // A folder's own path; a file's folder's, plus its name: a file's inode may have several names (hard links).
+      size_t name = std::string::npos;
+      int fd = ::open(out.c_str(), O_EVTONLY | O_DIRECTORY | O_CLOEXEC);
+      if (fd < 0 && errno == ENOTDIR) {
+        name = out.rfind('/');
+        fd = ::open(out.substr(0, name).c_str(), O_EVTONLY | O_DIRECTORY | O_CLOEXEC);
+      }
+      if (fd >= 0) {
+        char vnode[MAXPATHLEN];
+        if (::fcntl(fd, F_GETPATH, vnode) == 0) {
+          out.replace(0, name == std::string::npos ? out.size() : name, vnode);
+        }
+        ::close(fd);
+      }
+    }
+#endif
+    return true;
+  }
 
   struct SnapshotBackendBase : WatchBackendBase {
     explicit SnapshotBackendBase(Watcher * w) noexcept : WatchBackendBase(w) {}
@@ -83,9 +120,8 @@ namespace fast_fs_hash {
       this->rootReal_.clear();
       if (this->roots_) {
         this->rootReal_.reserve(this->roots_->size());
-        char resolved[PATH_MAX];
         for (const auto & root : *this->roots_) {
-          this->rootReal_.emplace_back(::realpath(root.c_str(), resolved) != nullptr ? resolved : "");
+          watch_realpath(root.c_str(), this->rootReal_.emplace_back());
         }
       }
     }
@@ -222,7 +258,6 @@ namespace fast_fs_hash {
       }
       const auto & roots = *this->roots_;
       std::unordered_map<std::string, FileMeta> fresh;
-      char resolved[PATH_MAX];
       for (const auto & p : outer) {
         std::string pReal;
         bool resolvedOnce = false;
@@ -232,7 +267,7 @@ namespace fast_fs_hash {
           }
           if (!resolvedOnce) {
             resolvedOnce = true;
-            pReal = ::realpath(p.c_str(), resolved) != nullptr ? resolved : "";
+            watch_realpath(p.c_str(), pReal);
           }
           if (unit_reaches_(roots[j], this->rootReal_[j], p, pReal)) {
             this->watchScan_(p, fresh);
@@ -338,8 +373,20 @@ namespace fast_fs_hash {
       return under;
     }
 
-    /** Whether `path` is one of `dirs` (sorted) or under one: a lookup per '/' in it, whatever the nesting of `dirs`. */
+    /** Whether `path` is one of `dirs` (sorted) or under one: a compare per dir for a few, else a lookup per '/' in
+     *  it, whatever the nesting of `dirs`. */
     static bool under_any_(const std::vector<std::string> & dirs, const std::string & path) {
+      if (dirs.size() <= 4) {  // a batch's usual few: one compare each, as a prefix test
+        for (const std::string & d : dirs) {
+          if (
+            path.size() >= d.size() && path.compare(0, d.size(), d) == 0 &&
+            (path.size() == d.size() || path[d.size()] == '/')
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
       for (size_t end = path.size(); end != 0 && end != std::string::npos; end = path.rfind('/', end - 1)) {
         const auto it =
           std::lower_bound(dirs.begin(), dirs.end(), path, [end](const std::string & d, const std::string & p) {
@@ -352,13 +399,10 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** Scoped {@link rescanAllAndDiff_}: rescan the subtrees of `dirs` (sorted) and diff only the `known_` entries
-     *  under them, adopting the fresh metas, in one pass over `known_` whatever their count. `links`: the links
-     *  under them the walks followed or found dangling. */
-    void rescanSubtreesAndDiff_(
-      const std::vector<std::string> & dirs, std::vector<RawEvent> & out, WalkLinks * links = nullptr
-    ) {
-      std::unordered_map<std::string, FileMeta> fresh;
+    /** Walk each of `dirs` and every root below it into `fresh` (tree mode); `links` as rescanSubtreesAndDiff_'s. */
+    void walkSubtrees_(
+      const std::vector<std::string> & dirs, std::unordered_map<std::string, FileMeta> & fresh, WalkLinks * links
+    ) const {
       for (const std::string & dir : dirs) {
         FileMeta here;
         // A folder that became a link is what the walk meets: followed only under followSymlinks, unless a root or a
@@ -393,10 +437,26 @@ namespace fast_fs_hash {
           );
         }
       }
-      for (const auto & kv : fresh) {
-        if (this->members_ && !this->members_->count(kv.first)) {
-          continue;  // as classifyFile_: known_ holds only members in files mode
+    }
+
+    /** Scoped {@link rescanAllAndDiff_}: rescan the subtrees of `dirs` (sorted; files mode: the members under them)
+     *  and diff only the `known_` entries under them, adopting the fresh metas, in one pass over `known_` whatever
+     *  their count. `links`: the links under them the walks followed or found dangling. */
+    void rescanSubtreesAndDiff_(
+      const std::vector<std::string> & dirs, std::vector<RawEvent> & out, WalkLinks * links = nullptr
+    ) {
+      std::unordered_map<std::string, FileMeta> fresh;
+      if (this->members_) {  // files mode: each member under them read as scanMembers_ reads it (a link followed)
+        FileMeta meta;
+        for (const std::string & m : *this->members_) {
+          if (under_any_(dirs, m) && poll_stat_member(m, this->directories_, meta)) {
+            fresh[m] = meta;
+          }
         }
+      } else {
+        this->walkSubtrees_(dirs, fresh, links);
+      }
+      for (const auto & kv : fresh) {
         auto it = this->known_.find(kv.first);
         if (it == this->known_.end()) {
           out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
@@ -407,7 +467,7 @@ namespace fast_fs_hash {
       }
       for (auto it = this->known_.begin(); it != this->known_.end();) {
         const std::string & p = it->first;
-        if (!fresh.count(p) && under_any_(dirs, p)) {
+        if (under_any_(dirs, p) && !fresh.count(p)) {
           out.push_back(RawEvent{p, WatchEventType::Delete, it->second.isDir});
           it = this->known_.erase(it);
         } else {

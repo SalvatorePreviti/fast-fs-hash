@@ -515,10 +515,30 @@ namespace fast_fs_hash {
 
     /** Add watches under `path` and record its files (in files mode its members) into `fresh` — no events emitted. */
     void silentWalk_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
+      if (this->members_) {
+        // Files mode: the walk only watches; each member under `path` is read as scanMembers_ reads it, whatever the
+        // walk lists (it skips links).
+        this->walkSubtree_(
+          path,
+          [](const std::string &) {
+          },
+          [](const std::string &, const FileMeta &) {
+          }
+        );
+        FileMeta m;
+        for (const std::string & member : *this->members_) {
+          if (watch_root_covers(path, member)) {
+            if (poll_stat_member(member, this->directories_, m)) {
+              fresh.emplace(member, m);
+            }
+          }
+        }
+        return;
+      }
       this->walkSubtree_(
         path,
         [&](const std::string & dir) {
-          if (this->directories_ && this->isMember_(dir)) {
+          if (this->directories_) {
             FileMeta dm;
             if (poll_stat_dir(dir.c_str(), dm, this->follow_)) {
               fresh.emplace(dir, dm);  // baseline the dir so it isn't a spurious create
@@ -526,9 +546,7 @@ namespace fast_fs_hash {
           }
         },
         [&](const std::string & p, const FileMeta & meta) {
-          if (this->isMember_(p)) {
-            fresh.emplace(p, meta);
-          }
+          fresh.emplace(p, meta);
         }
       );
     }

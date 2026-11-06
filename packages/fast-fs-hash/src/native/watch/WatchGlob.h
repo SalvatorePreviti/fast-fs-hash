@@ -2,7 +2,9 @@
 #define _FAST_FS_HASH_WATCH_GLOB_H
 
 #include "../includes.h"
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Vendored BSD-licensed git/rsync-style matcher (deps/wildmatch). Correct,
@@ -28,6 +30,7 @@ namespace fast_fs_hash {
    */
   struct IgnoreSet : NonCopyable {
     std::vector<std::string> prefixes;  // absolute, forward-slash normalized
+    std::pair<uint64_t, uint64_t> folder{0, 0};  // a folder a walk following links never enters, by (dev, ino)
     std::vector<std::string> globs;
 
     bool prefixMatches(const char * absPath, size_t absLen) const noexcept {
