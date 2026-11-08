@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.8/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.6/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -28,7 +28,8 @@
         "noExcessiveCognitiveComplexity": {
           "level": "warn",
           "options": { "maxAllowedComplexity": 60 }
-        }
+        },
+        "useMathMinMax": "off"
       },
       "correctness": {
         "noUnusedVariables": "error"
@@ -60,6 +61,8 @@
     "lineWidth": 120,
     "lineEnding": "lf"
   },
+  "markdown": { "formatter": { "enabled": false } },
+  "yaml": { "formatter": { "enabled": false } },
   "javascript": {
     "formatter": {
       "quoteStyle": "double",

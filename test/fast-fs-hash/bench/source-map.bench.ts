@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { encode } from "@jridgewell/sourcemap-codec";
 import { decodedMappings, originalPositionFor, TraceMap, traceSegment } from "@jridgewell/trace-mapping";
 import { SourceMap } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-source-map-bench-${process.pid}`);
@@ -78,124 +78,88 @@ const OUT = new Int32Array(4);
 const POSITIONS = Int32Array.from(FRAMES.flat());
 const MANY = new Int32Array(FRAMES.length * 4);
 
-describe("source map — cold (parse + one stack trace)", () => {
-  bench(
-    "native (SourceMap.parse)",
-    () => {
+test("source map — cold (parse + one stack trace)", async ({ bench }) => {
+  await bench.compare(
+    bench("native (SourceMap.parse)", () => {
       const map = SourceMap.parse(JSON_DOC);
       for (const [line, column] of FRAMES) {
         map.originalPositionFor(line, column);
       }
       map.dispose();
-    },
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
-  );
-  bench(
-    "@jridgewell/trace-mapping (new TraceMap)",
-    () => {
+    }),
+    bench("@jridgewell/trace-mapping (new TraceMap)", () => {
       const map = new TraceMap(JSON_DOC);
       for (const [line, column] of FRAMES) {
         originalPositionFor(map, { line, column });
       }
-    },
+    }),
     getBenchOptions({ warmupIterations: 2, time: 1500 })
   );
 });
 
-describe("source map — cold from disk (read + parse + one stack trace)", () => {
-  bench(
-    "native (SourceMap.openSync)",
-    () => {
+test("source map — cold from disk (read + parse + one stack trace)", async ({ bench }) => {
+  await bench.compare(
+    bench("native (SourceMap.openSync)", () => {
       const map = SourceMap.openSync(MAP_PATH);
       for (const [line, column] of FRAMES) {
         map?.originalPositionFor(line, column);
       }
       map?.dispose();
-    },
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
-  );
-  bench(
-    "Node.js (readFileSync + TraceMap)",
-    () => {
+    }),
+    bench("Node.js (readFileSync + TraceMap)", () => {
       const map = new TraceMap(readFileSync(MAP_PATH, "utf8"));
       for (const [line, column] of FRAMES) {
         originalPositionFor(map, { line, column });
       }
-    },
+    }),
     getBenchOptions({ warmupIterations: 2, time: 1500 })
   );
 });
 
-describe("source map — decode only (no lookups)", () => {
-  bench(
-    "native (from bytes, no JS string)",
-    () => {
+test("source map — decode only (no lookups)", async ({ bench }) => {
+  await bench.compare(
+    bench("native (from bytes, no JS string)", () => {
       SourceMap.parse(JSON_BYTES).dispose();
-    },
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
-  );
-  bench(
-    "native (from string)",
-    () => {
+    }),
+    bench("native (from string)", () => {
       SourceMap.parse(JSON_DOC).dispose();
-    },
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
-  );
-  bench(
-    "@jridgewell/trace-mapping (JSON.parse + decodedMappings)",
-    () => {
+    }),
+    bench("@jridgewell/trace-mapping (JSON.parse + decodedMappings)", () => {
       decodedMappings(new TraceMap(JSON_DOC));
-    },
+    }),
     getBenchOptions({ warmupIterations: 2, time: 1500 })
   );
 });
 
-describe("source map — warm lookup (10 frames)", () => {
+test("source map — warm lookup (10 frames)", async ({ bench }) => {
   const nativeMap = SourceMap.parse(JSON_DOC);
   const traceMap = new TraceMap(JSON_DOC);
   decodedMappings(traceMap); // force the lazy decode out of the timed region
 
-  bench(
-    "native (originalPositionsFor, one call for the stack)",
-    () => {
+  await bench.compare(
+    bench("native (originalPositionsFor, one call for the stack)", () => {
       nativeMap.originalPositionsFor(POSITIONS, MANY, FRAMES.length);
-    },
-    getBenchOptions()
-  );
-  bench(
-    "native (originalPositionForTo, no allocation)",
-    () => {
+    }),
+    bench("native (originalPositionForTo, no allocation)", () => {
       for (const [line, column] of FRAMES) {
         nativeMap.originalPositionForTo(line, column, OUT);
       }
-    },
-    getBenchOptions()
-  );
-  bench(
-    "@jridgewell/trace-mapping (traceSegment, no allocation)",
-    () => {
+    }),
+    bench("@jridgewell/trace-mapping (traceSegment, no allocation)", () => {
       for (const [line, column] of FRAMES) {
         traceSegment(traceMap, line - 1, column);
       }
-    },
-    getBenchOptions()
-  );
-  bench(
-    "native (originalPositionFor)",
-    () => {
+    }),
+    bench("native (originalPositionFor)", () => {
       for (const [line, column] of FRAMES) {
         nativeMap.originalPositionFor(line, column);
       }
-    },
-    getBenchOptions()
-  );
-  bench(
-    "@jridgewell/trace-mapping (originalPositionFor)",
-    () => {
+    }),
+    bench("@jridgewell/trace-mapping (originalPositionFor)", () => {
       for (const [line, column] of FRAMES) {
         originalPositionFor(traceMap, { line, column });
       }
-    },
+    }),
     getBenchOptions()
   );
 });

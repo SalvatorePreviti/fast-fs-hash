@@ -13,7 +13,7 @@
 
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -49,7 +49,7 @@ const SIZES: Array<{ label: string; bytes: number }> = [
 ];
 
 for (const { label, bytes } of SIZES) {
-  describe(`FileHashCache — overwrite with ${label} incompressible compressedPayload (PLAIN)`, async () => {
+  test(`FileHashCache — overwrite with ${label} incompressible compressedPayload (PLAIN)`, async ({ bench }) => {
     const { files, cacheDir } = generate();
     const payload = incompressibleBytes(bytes);
     const cache = new FileHashCache({
@@ -60,20 +60,16 @@ for (const { label, bytes } of SIZES) {
 
     await cache.overwrite({ compressedPayloads: [payload] }); // warm up
 
-    bench(
-      `overwrite ${label} PLAIN compressedPayload`,
-      async () => {
-        await cache.overwrite({ compressedPayloads: [payload] });
-      },
-      IO_BENCH_OPTS
-    );
+    await bench(`overwrite ${label} PLAIN compressedPayload`, async () => {
+      await cache.overwrite({ compressedPayloads: [payload] });
+    }).run(IO_BENCH_OPTS);
   });
 
   // uncompressedPayloads section is always written raw (regardless of body
   // format). With writev the uncompressed bytes are streamed straight from
   // the caller's buffer — exercises the writev path for the uncompressed
   // segment specifically.
-  describe(`FileHashCache — overwrite with ${label} uncompressedPayload`, async () => {
+  test(`FileHashCache — overwrite with ${label} uncompressedPayload`, async ({ bench }) => {
     const { files, cacheDir } = generate();
     const payload = incompressibleBytes(bytes, 0xfeedface);
     const cache = new FileHashCache({
@@ -84,12 +80,8 @@ for (const { label, bytes } of SIZES) {
 
     await cache.overwrite({ uncompressedPayloads: [payload] }); // warm up
 
-    bench(
-      `overwrite ${label} uncompressedPayload`,
-      async () => {
-        await cache.overwrite({ uncompressedPayloads: [payload] });
-      },
-      IO_BENCH_OPTS
-    );
+    await bench(`overwrite ${label} uncompressedPayload`, async () => {
+      await cache.overwrite({ uncompressedPayloads: [payload] });
+    }).run(IO_BENCH_OPTS);
   });
 }

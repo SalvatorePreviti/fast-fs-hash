@@ -5,13 +5,42 @@ import type {
 } from "./define-bundles-types.ts";
 
 /**
- * Subset of vite's plugin context read during `resolveId`. Under vite 6+ a
- * single plugin instance serves several environments; `environment.config.consumer`
- * tells us whether THIS request is client- or server-bound so we pick the right
- * per-target build. Absent on vite 5 (we fall back to the config-hook detection).
+ * Subset of vite's plugin context read by `resolveId` and `load`. One plugin instance serves
+ * several environments; outside vitest, `environment.config.consumer` tells whether THIS request is
+ * client- or server-bound, so the right per-target build is picked. Under vitest, or without an
+ * environment, the config hook's detection decides.
  */
 export interface PrecookedPluginContext {
   environment?: { config?: { consumer?: "client" | "server" | undefined } | undefined } | undefined;
+  /**
+   * Vite's resolver, aliases and every plugin included: `load` asks it whether a package is routed
+   * here, `resolveId` where a proxy id no build serves any more points without the plugin.
+   */
+  resolve?:
+    | ((
+        source: string,
+        importer: string,
+        options: { skipSelf: boolean }
+      ) => Promise<{ id: string; external?: boolean | "absolute" | "relative" | undefined } | null>)
+    | undefined;
+}
+
+/** What vitest passes a cache key generator for each module it is about to cache. */
+export interface VitePluginPrecookedCacheKeyContext {
+  id: string;
+  environment?: { config?: { consumer?: "client" | "server" | undefined } | undefined } | undefined;
+}
+
+/** A string joins the module's cache key; `false` keeps the module out of the cache. */
+export type VitePluginPrecookedCacheKeyGenerator = (context: VitePluginPrecookedCacheKeyContext) => string | false;
+
+/**
+ * The slice of vitest's `configureVitest` context the plugin uses: the generator's 5.x name, and the
+ * name vitest 4.0.11+ gave it while `fsModuleCache` was experimental.
+ */
+export interface VitePluginPrecookedVitestContext {
+  defineCacheKeyGenerator?: ((generator: VitePluginPrecookedCacheKeyGenerator) => void) | undefined;
+  experimental_defineCacheKeyGenerator?: ((generator: VitePluginPrecookedCacheKeyGenerator) => void) | undefined;
 }
 
 /** Id pre-filter, evaluated in rust so non-matching ids never reach JS. */
@@ -98,13 +127,14 @@ export interface VitePluginPrecooked {
   /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
     userConfig: VitePluginPrecookedUserConfig,
-    env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
+    env?: { command?: "build" | "serve"; isSsrBuild?: boolean }
   ) => Record<string, unknown> | undefined;
   /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
   configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
   /**
    * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
-   * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it.
+   * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it. A proxy
+   * id no build serves any more resolves as its specifier does without the plugin.
    */
   resolveId?: VitePluginPrecookedHook<
     (
@@ -117,8 +147,11 @@ export interface VitePluginPrecooked {
       | undefined
       | Promise<string | VitePluginPrecookedResolveResult | null | undefined>
   >;
-  /** Emits the proxy module that re-exports from the on-disk artifact. */
-  /** Async on one path only: a proxy whose bundle rebuilt between resolve and load is rebuilt here. */
+  /**
+   * Emits the proxy module that re-exports from the on-disk artifact. Async only when it must first
+   * build the bundle a proxy id names (an earlier run minted it, or a rebuild is in flight), or ask
+   * vite's resolver whether a path's package is routed through the plugin.
+   */
   load?: VitePluginPrecookedHook<
     (
       id: string
@@ -129,6 +162,8 @@ export interface VitePluginPrecooked {
       | undefined
       | Promise<string | VitePluginPrecookedLoadResult | null | undefined>
   >;
+  /** Tells vitest's `fsModuleCache` what the served modules depend on beyond their own source. */
+  configureVitest?: (context: VitePluginPrecookedVitestContext) => void;
   /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
   configureServer?: (server: VitePluginPrecookedServer) => void;
   /** Drops those subscriptions. */

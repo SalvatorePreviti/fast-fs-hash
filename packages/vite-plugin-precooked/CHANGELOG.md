@@ -20,29 +20,21 @@ based on rc.1 feedback.
 
 ### Highlights
 
-- **Cross-version support**: Vite ≥ 5.4.19, Vitest ≥ 2.1.9 (both as
+- **Cross-version support**: Vite ≥ 6.4.5, Vitest ≥ 4.1.12 (both as
   optional peer dependencies — `npm i` installs neither), Rolldown
-  ≥ 1.0.0 (required peer), Node ≥ 22.
+  ≥ 1.2.4 (required peer), Node ≥ 22.
 - **Vite dev-server + vite build support**: bare specifiers resolve
   through the precooked bundle in `vite dev`, `vite build` (lib +
   ssr + browser) and vitest workers. Granular HMR for individual
   source files inside a precooked bundle is not implemented; bundle-
   level reload via the existing watcher is.
+- **Vitest's `fsModuleCache`**, on (vitest 5.1's default) or off: modules
+  cached by an earlier run never bring back a stale bundle or a second
+  instance of a precooked package. A test cached while it deep-imported a
+  module that has since left its bundle loads that module as source again.
 
 ### Implementation changes (vs. pre-rc development)
 
-- **Proxy modules now emit `file://` URLs** for the bundle artifact's
-  `from` target, not bare absolute paths. Vitest 2.x's `ViteNodeServer`
-  would otherwise run absolute paths through `toFilePath(id, root)`
-  and mangle the location; `file://` URLs bypass that path and are
-  externalized by Node's native ESM loader uniformly across every
-  supported vite/vitest version. The `server.deps.external` regex
-  the plugin used to emit is no longer required and has been removed.
-- **Cache directory moved from `node_modules/.vite/precooked/` to
-  `node_modules/.precooked/`**. Sidesteps vitest 2.x's hardcoded
-  `id.includes(deps.cacheDir)` path rewriter in `vite-node`. Users
-  who pinned the old location can override via
-  `definePrecookedBundles({ cacheDir })`.
 - **Subpath resolver now honors `exports` conditions**. The earlier
   `createRequire().resolve()` path was CJS-default and silently picked
   the `require` condition for dual-exports packages. Routes through
@@ -68,6 +60,6 @@ based on rc.1 feedback.
   npm publish + always-dry-run-first.
 - **Coverage thresholds** enforced in CI (lines ≥ 85, functions ≥ 84,
   branches ≥ 72, statements ≥ 86).
-- **Legacy compat probe** (`VITE_LEGACY_PROBE=1`) installs vite@5.4.19
-  + vitest@2.1.9 in a side directory and runs the plugin end-to-end
+- **Legacy compat probe** (`VITE_LEGACY_PROBE=1`) installs vite@6.4.5
+  + vitest@4.1.12 in a side directory and runs the plugin end-to-end
   to verify the supported-version floor.

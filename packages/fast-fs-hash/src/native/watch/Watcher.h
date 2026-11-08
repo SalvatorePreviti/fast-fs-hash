@@ -162,10 +162,10 @@ namespace fast_fs_hash {
       this->onTargetsChanged();
     }
 
-    /** followSymlinks or files mode, with the roots' check: a followed link (a listed member's too) found with no
-     *  target is walked once it resolves (a backend whose scans see it needs nothing). Before a barrier's
-     *  requestBarrier, whose events follow it. */
-    virtual void checkDanglingLinks() {}
+    /** With the roots' check (`barrier`: before a barrier's requestBarrier): a dangling followed link (a member's too)
+     *  is walked once it resolves, and a root watched by its real path is re-watched when that moved (a scanning
+     *  backend needs neither). */
+    virtual void checkResolutions(bool /*barrier*/) {}
 
     /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
     virtual WatchBaseline takeBaseline() { return {}; }
@@ -234,6 +234,16 @@ namespace fast_fs_hash {
     /** The backend running now: the one attached, or "poll" once a limit swapped it. */
     const std::string & backendName() const noexcept { return this->backendName_; }
 
+    /** The paths held undelivered now (loop thread): a pause's, a debounce's, a busy listener's. */
+    std::vector<std::string> pendingPaths() const {
+      std::vector<std::string> paths;
+      paths.reserve(this->pending_.size());
+      for (const auto & kv : this->pending_) {
+        paths.push_back(kv.first);
+      }
+      return paths;
+    }
+
     /** A backend at an OS limit, or one that can watch nothing more (a failed subscription, an
      *  unreadable fd), asks to be replaced by polling (any thread). The core swaps at the next
      *  loop turn, outside the backend's own frames; a barrier it meets until then is not kept. */
@@ -251,8 +261,7 @@ namespace fast_fs_hash {
      *  neither can be left describing the previous set. */
     void updateTargets(std::vector<std::string> roots, std::shared_ptr<const std::unordered_set<std::string>> members) {
       bool rootsChanged;
-      bool modeChanged;  // files <-> tree flips shallow watching, so the subscription changes too
-      bool membersChanged;
+      bool membersChanged;  // the mode (members_ null or not) is fixed at construction
       watch_sort_roots(roots);
       std::shared_ptr<const std::unordered_set<std::string>> keptBefore;
       {
@@ -263,10 +272,9 @@ namespace fast_fs_hash {
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
         rootsChanged = !this->roots_ || *this->roots_ != roots;
-        modeChanged = static_cast<bool>(this->members_) != static_cast<bool>(members);
         membersChanged = members && this->members_ && *this->members_ != *members;
       }
-      if (!rootsChanged && !modeChanged && !membersChanged) {
+      if (!rootsChanged && !membersChanged) {
         return;
       }
       if (this->backend_) {
@@ -283,14 +291,14 @@ namespace fast_fs_hash {
         newRoots = this->roots_;
         newMembers = this->members_;
       }
-      const std::vector<std::string> moved = this->refreshPresence_(modeChanged);
+      const std::vector<std::string> moved = this->refreshPresence_();
       if (!this->backend_) {
         this->pruneUndelivered_(newRoots, newMembers);
         return;
       }
       if (!moved.empty()) {
         this->backend_->onPresenceChanged(moved, true);
-      } else if (rootsChanged || modeChanged) {
+      } else if (rootsChanged) {
         this->backend_->onTargetsChanged();  // subsumes the membership change
       } else if (membersChanged) {
         this->backend_->onMembersChanged();
@@ -322,15 +330,15 @@ namespace fast_fs_hash {
     }
 
     void start() {
-      this->refreshPresence_(false);
+      this->refreshPresence_();
       uv_timer_start(&this->presenceTimer_, presence_timer_cb_, WATCH_PRESENCE_INTERVAL_MS, WATCH_PRESENCE_INTERVAL_MS);
       if (this->backend_) {
         this->backend_->start();
       }
     }
 
-    /** A loop-thread backend saw a root's own watch end (removed, moved away): the next check moves it
-     *  whatever is at its path then (a recreation reusing the inode too), reporting `delete <root>` if gone. */
+    /** A loop-thread backend saw a root's own watch end (removed, moved away): the next check moves it whatever
+     *  is at its path then (a recreation reusing the inode too), and the backend's rewatch reports what changed. */
     void rootLost(const std::string & path) {
       const auto it = this->presence_.find(path);
       if (it != this->presence_.end()) {
@@ -376,7 +384,7 @@ namespace fast_fs_hash {
       this->updateRef_();  // a pending barrier keeps the process alive until it resolves
       if (this->backend_) {
         this->backend_->drainForTargetChange();  // a root's queued watch end first, then the presence check
-        this->checkPresence_();
+        this->checkPresence_(true);
         this->backend_->requestBarrier(seq);
       } else {
         this->barrierMet(seq);
@@ -601,17 +609,16 @@ namespace fast_fs_hash {
       if (w->backend_) {
         w->backend_->drainForTargetChange();
       }
-      w->checkPresence_();
+      w->checkPresence_(false);
     }
 
-    /** Start, a target change: record each added root silently, check each kept one as checkPresence_ does,
-     *  its root events reported in tree mode before and after (a mode switch reports none); returns the kept
-     *  roots that moved, for the backend call that follows. */
-    std::vector<std::string> refreshPresence_(bool modeChanged);
+    /** Start, a target change: record each added root silently, check each kept one as checkPresence_ does;
+     *  returns the kept roots that moved, for the backend call that follows. */
+    std::vector<std::string> refreshPresence_();
 
-    /** Stat every root; at a kind change report `delete`/`create <root>` for a folder root in tree mode;
-     *  let the backend rewatch every root that moved (onPresenceChanged). Defined in PollBackend.h. */
-    void checkPresence_();
+    /** Stat every root; let the backend rewatch every root that moved (onPresenceChanged), which reports what
+     *  changed, the root's own path included. Defined in PollBackend.h. */
+    void checkPresence_(bool barrier);
 
     static void debounce_timer_cb_(uv_timer_t * h) {
       auto * w = static_cast<Watcher *>(h->data);
@@ -679,23 +686,29 @@ namespace fast_fs_hash {
         if (this->pending_.empty()) {
           this->debounceExpired_ = false;  // a new burst: what came due before it is gone (delivered or undone)
         }
-        this->pending_.emplace(path, PendingEvent{type, isDir});
-        return;
+        it = this->pending_.emplace(path, PendingEvent{}).first;
       }
-      it->second.isDir = isDir;  // isDir is stable per path; keep the latest
+      WatchEventType & slot = isDir ? it->second.dir : it->second.file;
       switch (type) {
         case WatchEventType::Create:
-          it->second.type = (it->second.type == WatchEventType::Delete) ? WatchEventType::Update : WatchEventType::Create;
-          break;
-        case WatchEventType::Delete:
-          if (it->second.type == WatchEventType::Create) {
-            this->pending_.erase(it);
+          if (slot != WatchEventType::Delete) [[likely]] {
+            slot = WatchEventType::Create;
           } else {
-            it->second.type = WatchEventType::Delete;
+            slot = isDir ? WatchEventType::None : WatchEventType::Update;  // a folder recreated: directories never update
           }
           break;
-        case WatchEventType::Update: break;  // update never overrides a pending create/delete
+        case WatchEventType::Delete:
+          slot = slot == WatchEventType::Create ? WatchEventType::None : WatchEventType::Delete;
+          break;
+        case WatchEventType::Update:
+          if (slot == WatchEventType::None) [[likely]] {
+            slot = WatchEventType::Update;  // update never overrides a pending create/delete
+          }
+          break;
         default: break;
+      }
+      if (it->second.file == WatchEventType::None && it->second.dir == WatchEventType::None) [[unlikely]] {
+        this->pending_.erase(it);
       }
     }
 
@@ -746,7 +759,17 @@ namespace fast_fs_hash {
       std::vector<RawEvent> out;
       out.reserve(this->pending_.size());
       for (auto & kv : this->pending_) {
-        out.push_back(RawEvent{kv.first, kv.second.type, kv.second.isDir});
+        const PendingEvent pe = kv.second;
+        const bool dirFirst = pe.dir == WatchEventType::Delete;  // a kind change: the old kind's delete first
+        if (dirFirst) [[unlikely]] {
+          out.push_back(RawEvent{kv.first, pe.dir, true});
+        }
+        if (pe.file != WatchEventType::None) [[likely]] {
+          out.push_back(RawEvent{kv.first, pe.file, false});
+        }
+        if (pe.dir != WatchEventType::None && !dirFirst) [[unlikely]] {
+          out.push_back(RawEvent{kv.first, pe.dir, true});
+        }
       }
       this->pending_.clear();
       if (this->onChange_.IsEmpty() || out.empty()) {
@@ -841,9 +864,10 @@ namespace fast_fs_hash {
     bool refRequested_ = false;  // the caller's ref(); a pending barrier refs as well
 
     // Coalescing + debounce (loop-thread-only).
+    /** A path's coalesced change per kind: one changing kind holds a delete of one and a create of the other. */
     struct PendingEvent {
-      WatchEventType type;
-      bool isDir;
+      WatchEventType file = WatchEventType::None;
+      WatchEventType dir = WatchEventType::None;
     };
     std::unordered_map<std::string, PendingEvent> pending_;
     bool debounceActive_ = false;

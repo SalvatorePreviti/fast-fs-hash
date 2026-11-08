@@ -10,7 +10,7 @@
 
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -24,7 +24,7 @@ function cp(cacheDir: string, label: string): string {
   return path.join(cacheDir, `${label}-${++counter}.cache`);
 }
 
-describe("FileHashCache — overwrite", async () => {
+test("FileHashCache — overwrite", async ({ bench }) => {
   const { files, cacheDir } = generate();
 
   const cacheInstance = new FileHashCache({ cachePath: cp(cacheDir, "overwrite"), files, rootPath: RAW_DATA_DIR });
@@ -32,11 +32,7 @@ describe("FileHashCache — overwrite", async () => {
   // Warmup
   await cacheInstance.overwrite();
 
-  bench(
-    "native  overwrite",
-    async () => {
-      await cacheInstance.overwrite();
-    },
-    IO_BENCH_OPTS
-  );
+  await bench("native  overwrite", async () => {
+    await cacheInstance.overwrite();
+  }).run(IO_BENCH_OPTS);
 });

@@ -268,6 +268,8 @@ export interface BindingExportNative {
   /** The backend running now, or undefined for a closed handle. */
   watchBackend(handle: number): WatchBackendName | undefined;
   watchFlush(handle: number): Promise<void>;
+  /** The paths the core holds undelivered now (internal: tests' "reached and held"); none for an unknown handle. */
+  watchPending(handle: number): string[];
   watchWriteSnapshot(
     root: string,
     snapshotPath: string,

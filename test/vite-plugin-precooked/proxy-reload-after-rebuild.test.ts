@@ -1,8 +1,7 @@
 /**
- * A proxy id handed out by `resolveId` must still load. Cherry-pick proxies are minted by `resolveId`
- * and dropped wholesale by the next `populateProxyMaps` — and a worker resolves and loads in two
- * separate round-trips, so any rebuild in between strands the id it was given. The runner reports it
- * as "Cannot find module <virtual id>", naming a specifier the test imported perfectly legally.
+ * A proxy id handed out by `resolveId` must still load. A worker resolves and loads in two separate
+ * round-trips, so a rebuild can land in between; the runner would report "Cannot find module
+ * <virtual id>", naming a specifier the test imported perfectly legally.
  */
 import path from "node:path";
 import type { PrecookedBundlesHandle } from "vite-plugin-precooked";
@@ -27,8 +26,7 @@ describe("vite-plugin-precooked: proxy load across a rebuild", () => {
       const first = (await plugin.resolveId?.handler.call({}, `${SPEC}/internal/one`, undefined)) as string;
       expect(first).toMatch(/^virtual:precook:/);
 
-      // Rebuild, then cherry-pick a *different* subpath: that resolve repopulates, and the
-      // repopulate is what clears every cherry-pick the previous build handed out — `first` included.
+      // Rebuild, then cherry-pick a *different* subpath, so the new build is in place before `first` loads.
       handle.invalidate();
       await plugin.resolveId?.handler.call({}, `${SPEC}/internal/two`, undefined);
 

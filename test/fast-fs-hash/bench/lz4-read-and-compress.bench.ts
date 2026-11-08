@@ -8,7 +8,7 @@ import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -46,56 +46,38 @@ describe("lz4ReadAndCompress (file → compressed buffer)", async () => {
   await readFile(medium.file);
   await readFile(large.file);
 
-  describe(`small file (~${(small.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native lz4ReadAndCompress",
-      async () => {
+  test(`small file (~${(small.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native lz4ReadAndCompress", async () => {
         await native.lz4ReadAndCompress(small.file);
-      },
-      getBenchOptions()
-    );
-
-    bench(
-      "Node.js readFile + zlib deflate",
-      async () => {
+      }),
+      bench("Node.js readFile + zlib deflate", async () => {
         await nodeReadAndCompress(small.file);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe(`medium file (~${(medium.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native lz4ReadAndCompress",
-      async () => {
+  test(`medium file (~${(medium.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native lz4ReadAndCompress", async () => {
         await native.lz4ReadAndCompress(medium.file);
-      },
-      getBenchOptions()
-    );
-
-    bench(
-      "Node.js readFile + zlib deflate",
-      async () => {
+      }),
+      bench("Node.js readFile + zlib deflate", async () => {
         await nodeReadAndCompress(medium.file);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe(`large file (~${(large.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native lz4ReadAndCompress",
-      async () => {
+  test(`large file (~${(large.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native lz4ReadAndCompress", async () => {
         await native.lz4ReadAndCompress(large.file);
-      },
-      getBenchOptions()
-    );
-
-    bench(
-      "Node.js readFile + zlib deflate",
-      async () => {
+      }),
+      bench("Node.js readFile + zlib deflate", async () => {
         await nodeReadAndCompress(large.file);
-      },
+      }),
       getBenchOptions()
     );
   });

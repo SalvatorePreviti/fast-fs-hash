@@ -29,14 +29,15 @@ depends on. The two version and publish independently.
 
 ## Version matrix
 
-Supports **vite ≥ 5.4.19, vitest ≥ 2.1.9, rolldown ≥ 1.0.0, node ≥ 22.21**.
+Supports **vite ≥ 6.4.5, vitest ≥ 4.1.12, rolldown ≥ 1.2.4, node ≥ 22.21**. Each floor is the latest release of
+the oldest supported major (the user's rule: only claim what runs; vitest 4.0.0, for one, cannot start on vite
+6.0.0–6.0.5, whose ModuleRunner still required a `root` option vitest no longer passes).
 
-Two empirical constraints baked into the design that came from the cross-version compatibility work:
+- **Cache dir is `node_modules/.precooked/`, not under `node_modules/.vite/`**, which vite and vitest own for their
+  own caches. Users can override via `definePrecookedBundles({ cacheDir })`.
 
-- **Proxy code emits `file://` URLs**, not bare absolute paths, for the bundle artifact's `from` target. Vitest 2.x's `ViteNodeServer._fetchModule` runs absolute paths through `toFilePath(id, root)` which prepends the cwd; `file://` URLs bypass that path entirely and Node treats them as externalizable natively. This means no `server.deps.external` regex is required (it used to be).
-- **Cache dir is `node_modules/.precooked/`, not `node_modules/.vite/precooked/`**. Vitest 2.x has hardcoded path-rewriting at `vite-node/dist/server.mjs:474-478` that fires when `id.includes(this.options.deps.cacheDir)` matches — and `deps.cacheDir` defaults to `node_modules/.vite`. Keeping our cache outside `.vite/` sidesteps that rewrite. Users can override via `definePrecookedBundles({ cacheDir })`.
-
-Both are verified by `test/vite-plugin-precooked/vite-legacy-compat.test.ts` (gated on `VITE_LEGACY_PROBE=1`, runs in CI).
+The floor is verified by `test/vite-plugin-precooked/vite-legacy-compat.test.ts` (gated on `VITE_LEGACY_PROBE=1`,
+runs in CI).
 
 ## Hard requirements
 
@@ -51,8 +52,8 @@ Both are verified by `test/vite-plugin-precooked/vite-legacy-compat.test.ts` (ga
 
 **In scope** (production-ready, supported):
 
-- **Vitest 2.1.9 → 4.x** workers as the primary use case.
-- **Vite 5.4.19 → 8.x** dev server (`vite dev`) and `vite build` for resolve + serve. Bare imports of precooked specifiers resolve through the proxy + bundle in all three pipelines.
+- **Vitest 4.1.12 → 5.x** workers as the primary use case.
+- **Vite 6.4.5 → 8.x** dev server (`vite dev`) and `vite build` for resolve + serve. Bare imports of precooked specifiers resolve through the proxy + bundle in all three pipelines.
 
 **Out of scope:**
 

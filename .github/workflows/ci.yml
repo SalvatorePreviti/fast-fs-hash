@@ -205,7 +205,7 @@ jobs:
 
   #  - Oldest supported vite/vitest pair
   #
-  # Installs vite@5.4.19 + vitest@2.1.9 in a side directory and runs the plugin
+  # Installs vite@6.4.5 + vitest@4.1.12 in a side directory and runs the plugin
   # end-to-end against them. Gated on VITE_LEGACY_PROBE=1 inside the test itself.
   legacy-compat:
     if: ${{ !inputs.reuse-run-id && needs.changes.outputs.precooked == 'true' }}

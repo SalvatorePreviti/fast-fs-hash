@@ -439,10 +439,11 @@ build tools. It watches recursive directory roots (or a known **set of files**) 
   loops + debounce timers.
 - **Content-aware** — stat-metadata gating suppresses no-op saves (touch, rewrite-in-place,
   formatters that change nothing) so you don't rebuild for nothing.
-- **Dynamic set updates** — `setFiles`/`add`/`remove`/`setPaths` change a live watcher in place:
-  kept paths go on being watched, added ones are baselined, no change is lost.
+- **Dynamic set updates** — `setFiles`/`add`/`remove` (with `files`) or `setPaths`/`add`/`remove`
+  (without) change a live watcher in place: kept paths go on being watched, added ones are baselined,
+  no change is lost.
 - **Built-in debounce + coalescing** — `debounceMs` / `maxDebounceMs` / `leading`, per-path merge
-  (create+delete cancels, delete+create → update).
+  (create+delete cancels, a file's delete+create → update).
 - **Normalized paths** — forward-slash, absolute, comparable by identity to bundler ids.
 - **Lifecycle for dev servers** — `unref` by default (holds the process open only while a `flush()`
   is pending), idempotent `close()`, `Symbol.dispose` / `Symbol.asyncDispose`, `AbortSignal`.
@@ -488,7 +489,10 @@ w.start();
 w.setFiles(nextInputFiles);
 ```
 
-A target change (`setPaths`, `setFiles`, `add`, `remove`) acts on each path as `start()` and `close()` would:
+A watcher keeps the mode it was created with: `setFiles` needs one created with `files` (`null` empties the set),
+`setPaths` one created without, and each throws on the other, changing nothing; `add` and `remove` act on the
+watcher's own list. A target change (`setPaths`, `setFiles`, `add`, `remove`) acts on each path as `start()` and
+`close()` would:
 
 - a path kept is watched as if no call happened: no change lost, none reported twice;
 - a path added has its existing files baselined silently, and every change from the call on is reported (one made
@@ -499,12 +503,13 @@ A target change (`setPaths`, `setFiles`, `add`, `remove`) acts on each path as `
 
 The `"fsevents"` and `"poll"` backends scan only what a change adds (an added root's tree, an added member), and
 `"fsevents"` a root whose real path or outermost root changed; `"fsevents"` re-walks every root when
-`followSymlinks` is set in tree mode, when the call switches between files-set and tree mode, and in files-set mode
-when a root was removed or replaced since the last check. `"kqueue"` in tree mode closes and re-opens only the files
-and folders of a root added, dropped, or whose real path or outermost root changed; it re-walks every root,
-re-opening each file and folder in it (in files-set mode, each root and member), with `followSymlinks`, in files-set
-mode, at a switch between the modes, and when a root was removed or replaced since the last check. `"inotify"` and
-`"windows"` re-walk every root in tree mode, and re-stat every member in files-set mode.
+`followSymlinks` is set in tree mode, and in files-set mode when a root was removed or replaced since the last
+check. `"kqueue"` and `"inotify"` in tree mode re-watch only the tree of a root added, dropped, or whose real path or
+outermost root changed, and in files-set mode only the members added or removed and the folders holding them; they
+re-watch every root, with `followSymlinks` in tree mode, and when a root was removed or replaced since the last check
+(`"kqueue"` re-opening a descriptor per file and folder, in files-set mode per root and member; `"inotify"` re-adding
+a watch per folder, in files-set mode per root and member link, and re-reading every member). `"windows"` re-walks every root in tree mode,
+and re-stats every member in files-set mode.
 
 ### Ignore rules
 
@@ -618,6 +623,11 @@ cache.closeWatcher(); // when done
 | `onError`        | `(err) => void`              | —       | Error listener.                                                              |
 
 Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], paths: string[], overflow: boolean }`.
+There is no rename event: a file moved is a `delete` of its old path and a `create` of its new one, and so is a folder
+moved, for each file in it and, with `directories`, for the folder itself. A path inside a root that changes kind (a
+folder replaced by a file, or back) is a `delete` of the old kind, then a `create` of the new, so a batch may name it
+twice; with `directories` off only the file's half is reported. Within one batch a file deleted and created again is
+an `update`, and a folder deleted and created again reports only its files' changes.
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
 paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped synchronously (`w.start()` / `w.close()`).
@@ -627,25 +637,34 @@ flight. Each `flush()` rescans the roots with the `"windows"` and `"poll"` backe
 files-set mode), and with `"fsevents"` for a root on another volume than the temp folder or when no private temp
 directory can be made.
 
-A root may come and go. One removed (deleted, moved away, or removed with its parent folder) is reported as a
-`delete` of each file under it and of the root folder itself, whatever `directories` says; one missing at start, or
-created again later, is reported as a `create` of the root and of its files, and is watched from then on. A root
-replaced by one of the same kind is watched anew and reported by what changed: a folder recreated at its path or a
-symlink pointed elsewhere by the files that differ, with no event for the folder itself; a file saved by renaming
-over it as an `update`; a symlink root to a file as the file it points at. On Windows only a change of kind is seen:
-a symlink or junction root pointed elsewhere keeps its old watch, and a symlink root to a file is watched as the link
-itself. Every backend checks each root twice a second, at each `flush()` and at each target change. With
-`followSymlinks`, a symlink in a tree whose target is missing (to a folder or a file) is checked with the roots, and so
-is, in files-set mode, a listed member that is such a symlink, whatever `followSymlinks` says: once it resolves, what
-is behind it is reported as created and watched from then on (not on Windows). In files-set mode only the members are
-reported.
+A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed
+with its parent folder) as a `delete` of each file under it, one missing at start or created again later as a `create`
+of its files, watched from then on; a folder root's own `delete` and `create` come with `directories`, as any folder's.
+A root that changes kind (a folder replaced by a file, or back) gets the old kind's `delete`, then the new kind's
+`create`, the folder's half only with `directories`. A root replaced by one of the same kind is watched anew and
+reported by what changed: a folder recreated at its path or a symlink pointed elsewhere by the files that differ, with
+no event for the folder itself; a file saved by renaming over it as an `update`; a symlink root to a file as the file it
+points at. A root whose folder moves while its path still reaches it (moved with a symlink left at its path, a symlink
+above it re-pointed) goes on being watched, with no event; with `"fsevents"`, when the folder renamed is one above the
+root, from the next `flush()` or change of the roots, what changed until then reported as created, updated or deleted
+(a folder above it renamed only in case: from the next change of the roots). On Windows only a change of kind is seen: a symlink or junction root pointed elsewhere keeps its old watch,
+and a symlink root to a file is watched as the link itself. On a case-insensitive volume (macOS and Windows by
+default), spell roots and listed files as they are on disk: with `"fsevents"`, a files-set member spelled otherwise
+misses its changes and a file root so spelled may miss its saves, and an ignore rule spelled otherwise than on disk may
+drop a save that names the file in the rule's spelling. Every backend checks each root twice a second, at each
+`flush()` and at each target change. With `followSymlinks`, a symlink in a tree whose target is missing (to a folder or
+a file) is checked with the roots, and so is, in files-set mode, a listed member that is such a symlink, whatever
+`followSymlinks` says: once it resolves, what is behind it is reported as created and watched from then on (not on
+Windows). In files-set mode only the members are reported.
 
 With `followSymlinks`, a file is reported under every path that reaches it, as `find -L` lists it: two symlinks to one
 folder report its files under both. A symlink to a folder on its own path (a cycle) is not followed. Each path costs
 its own entries in the baseline and its own events, so symlinks nested inside symlinked folders multiply them; a walk
 of a root still reads a folder once however many symlinked paths reach it (once more when a path without a symlink
-reaches it too), and kqueue opens each file once. On Windows a
-cycle of symlinked folders is not detected.
+reaches it too), and kqueue opens each file once. On Windows a cycle of symlinked folders is not detected. A followed
+symlink is read again when it changes itself. A change further along what it resolves through (another symlink on the
+way re-pointed, a folder on its target's path renamed and made again) is always seen by `"poll"`; the other backends may
+see it only at the next change of the roots.
 
 ### Watcher backends
 

@@ -44,6 +44,8 @@ export { precooked } from "./precooked-plugin.ts";
 export type {
   PrecookedOptions,
   VitePluginPrecooked,
+  VitePluginPrecookedCacheKeyContext,
+  VitePluginPrecookedCacheKeyGenerator,
   VitePluginPrecookedHook,
   VitePluginPrecookedIdFilter,
   VitePluginPrecookedLoadResult,
@@ -52,6 +54,7 @@ export type {
   VitePluginPrecookedResolvedConfig,
   VitePluginPrecookedResolveResult,
   VitePluginPrecookedServer,
+  VitePluginPrecookedVitestContext,
 } from "./precooked-plugin-types.ts";
 export type { StubHost } from "./precooked-setup.ts";
 export { precookedSetup } from "./precooked-setup.ts";

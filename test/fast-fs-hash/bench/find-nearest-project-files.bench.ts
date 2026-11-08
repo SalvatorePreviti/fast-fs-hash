@@ -18,7 +18,7 @@ import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { findNearestProjectFiles, findNearestProjectFilesSync } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const FIXTURE_DIR = path.join(tmpdir(), `fast-fs-hash-bench-find-nearest-project-files-${process.pid}`);
@@ -177,81 +177,50 @@ describe("findNearestProjectFiles", () => {
     start: path.join(shallow.root, "lvl0/does/not/exist.ts"),
   };
 
-  describe("shallow (3 levels deep)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("shallow (3 levels deep)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestProjectFilesSync(shallow.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "native (async)",
-      async () => {
+      }),
+      bench("native (async)", async () => {
         await findNearestProjectFiles(shallow.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindNearestSync(shallow.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (async, fs.stat)",
-      async () => {
+      }),
+      bench("Node.js (async, fs.stat)", async () => {
         await nodeFindNearest(shallow.start);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe("deep (12 levels deep)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("deep (12 levels deep)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestProjectFilesSync(deep.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "native (async)",
-      async () => {
+      }),
+      bench("native (async)", async () => {
         await findNearestProjectFiles(deep.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindNearestSync(deep.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (async, fs.stat)",
-      async () => {
+      }),
+      bench("Node.js (async, fs.stat)", async () => {
         await nodeFindNearest(deep.start);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe("missing start path (tolerant fallback)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("missing start path (tolerant fallback)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestProjectFilesSync(missing.start);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindNearestSync(missing.start);
-      },
+      }),
       getBenchOptions()
     );
   });

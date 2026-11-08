@@ -145,8 +145,7 @@ export function definePrecookedBundles(
   const projectRoot =
     explicitRoot ?? rootInfo.gitRoot ?? (rootInfo.rootPackageJson ? dirname(rootInfo.rootPackageJson) : rootWalkStart);
 
-  // NOT under `.vite/` — vitest 2.x's vite-node rewrites ids whose path
-  // includes its deps cache dir, mangling our bundle locations.
+  // NOT under `.vite/`, which vite and vitest own for their own caches.
   // Canonicalized because it seeds the cache root, which is compared against
   // realpath'd input paths: a raw `/var/...` here shares no prefix with the
   // `/private/var/...` inputs, collapsing the root to the cache dir itself.

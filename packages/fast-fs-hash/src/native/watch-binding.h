@@ -274,6 +274,24 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
+  /** `watchPending(handle)` → the paths the core holds undelivered now (internal: the tests' "reached and held"). */
+  static Napi::Value bindWatchPending(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    auto * addon = AddonData::get(env);
+    if (addon) [[likely]] {
+      auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) {
+        const std::vector<std::string> paths = it->second->pendingPaths();
+        auto arr = Napi::Array::New(env, paths.size());
+        for (size_t i = 0; i < paths.size(); ++i) {
+          arr.Set(static_cast<uint32_t>(i), Napi::String::New(env, paths[i]));
+        }
+        return arr;
+      }
+    }
+    return Napi::Array::New(env, 0);
+  }
+
 }  // namespace fast_fs_hash
 
 #endif

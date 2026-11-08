@@ -683,9 +683,9 @@ namespace fast_fs_hash {
     if (it == known.end()) {
       known.emplace(path, meta);
       out.push_back(RawEvent{path, WatchEventType::Create});
-    } else if (it->second.differs(meta)) {
+    } else {
+      watch_emit_present(path, it->second, meta, out);
       it->second = meta;
-      out.push_back(RawEvent{path, WatchEventType::Update});
     }
   }
 
@@ -709,6 +709,9 @@ namespace fast_fs_hash {
     if (it == known.end()) {
       known.emplace(path, meta);
       out.push_back(RawEvent{path, WatchEventType::Create, true});
+    } else {
+      watch_emit_present(path, it->second, meta, out);
+      it->second = meta;
     }
   }
 
@@ -721,10 +724,27 @@ namespace fast_fs_hash {
     watch_classify_dir_meta(known, path, exists, meta, out);
   }
 
+#ifndef _WIN32
+  /** What a files-mode member's stat makes it: a file, or a folder when `directories` (meta filled); else none. */
+  FSH_FORCE_INLINE bool poll_member_meta(const struct stat & st, bool directories, FileMeta & meta) noexcept {
+    if (!S_ISREG(st.st_mode) && !(directories && S_ISDIR(st.st_mode))) {
+      return false;
+    }
+    meta = poll_meta_from_stat_(st);
+    meta.isDir = S_ISDIR(st.st_mode);
+    return true;
+  }
+#endif
+
   /** Stat a files-mode member: a file, or a folder when `directories`, as the snapshot backends' baseline. A member
    *  the caller listed is followed when a symlink, as a root is. */
   inline bool poll_stat_member(const std::string & m, bool directories, FileMeta & meta) noexcept {
+#ifndef _WIN32
+    struct stat st;
+    return ::stat(m.c_str(), &st) == 0 && poll_member_meta(st, directories, meta);
+#else
     return poll_stat_file(m.c_str(), meta, true) || (directories && poll_stat_dir(m.c_str(), meta, true));
+#endif
   }
 
   /**
@@ -805,7 +825,7 @@ namespace fast_fs_hash {
         static const IgnoreSet emptyIgnore;
         const IgnoreSet & ignore = cfg.ignore ? *cfg.ignore : emptyIgnore;
         for (const auto & root : *cfg.roots) {
-          if (oldMembers || !watch_targets_cover(oldRoots, nullptr, root)) {  // an old tree root's subtree has its baseline
+          if (!watch_targets_cover(oldRoots, nullptr, root)) {  // an old root's subtree has its baseline
             watch_scan_root_each(
               root, ignore, cfg.followSymlinks, baseline, cfg.directories, watch_root_rel_base(*cfg.roots, root)
             );
@@ -936,9 +956,7 @@ namespace fast_fs_hash {
         }
         return;
       }
-      if (!it->second.isDir && it->second.differs(m)) {
-        this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Update});  // dirs never emit update
-      }
+      watch_emit_present(abs, it->second, m, this->scanEvents_);
       it->second = m;
       it->second.gen = gen;
     }
@@ -1026,70 +1044,51 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** Re-stat a root: whether it moved since `last` (updated), `delete`/`create <root>` for a folder root
-   *  gone or come in tree mode; another inode of the same kind reports nothing for the root itself. */
-  inline bool watch_presence_step_(
-    const std::string & root, WatchRootPresence & last, bool treeMode, std::vector<RawEvent> & rootEvents
-  ) {
+  /** Re-stat a root: whether it moved since `last` (updated). Its own path's events are the backends', as any
+   *  path's: a move only makes the backend rewatch it. */
+  inline bool watch_presence_step_(const std::string & root, WatchRootPresence & last) {
     const WatchRootPresence now = watch_root_presence_(root);
     if (now.kind == last.kind && now.dev == last.dev && now.ino == last.ino) {
       return false;
-    }
-    if (treeMode && now.kind != last.kind && last.kind == WatchRootKind::Dir) {
-      rootEvents.push_back(RawEvent{root, WatchEventType::Delete, true});
-    }
-    if (treeMode && now.kind != last.kind && now.kind == WatchRootKind::Dir) {
-      rootEvents.push_back(RawEvent{root, WatchEventType::Create, true});
     }
     last = now;
     return true;
   }
 
-  /** Re-key presence to the current roots: an added root recorded silently, a kept one re-stated, as a check
-   *  does (its root events reported unless the mode switched). Returns the kept roots that moved. */
-  inline std::vector<std::string> Watcher::refreshPresence_(bool modeChanged) {
+  /** Re-key presence to the current roots: an added root recorded silently, a kept one re-stated as a check does.
+   *  Returns the kept roots that moved. */
+  inline std::vector<std::string> Watcher::refreshPresence_() {
     const WatchConfigSnapshot cfg = this->snapshotConfig();
     std::unordered_map<std::string, WatchRootPresence> next;
     std::vector<std::string> moved;
-    std::vector<RawEvent> rootEvents;
     if (cfg.roots) {
       for (const auto & root : *cfg.roots) {
         const auto it = this->presence_.find(root);
         if (it == this->presence_.end()) {
           next.emplace(root, watch_root_presence_(root));
-        } else if (
-          watch_presence_step_(root, next.emplace(root, it->second).first->second, !cfg.members && !modeChanged, rootEvents)
-        ) {
+        } else if (watch_presence_step_(root, next.emplace(root, it->second).first->second)) {
           moved.push_back(root);
         }
       }
     }
     this->presence_.swap(next);
-    this->ingestSoon(rootEvents);
     return moved;
   }
 
-  inline void Watcher::checkPresence_() {
+  inline void Watcher::checkPresence_(bool barrier) {
     if (this->closing_) {
       return;
     }
-    const WatchConfigSnapshot cfg = this->snapshotConfig();
-    if ((cfg.followSymlinks || cfg.members) && this->backend_) {  // files mode: a listed member's link is followed
-      this->backend_->checkDanglingLinks();
+    if (this->backend_) {
+      this->backend_->checkResolutions(barrier);
     }
-    const bool treeMode = !cfg.members;
     std::vector<std::string> moved;
-    std::vector<RawEvent> rootEvents;
     for (auto & kv : this->presence_) {
-      if (watch_presence_step_(kv.first, kv.second, treeMode, rootEvents)) {
+      if (watch_presence_step_(kv.first, kv.second)) {
         moved.push_back(kv.first);
       }
     }
-    if (moved.empty()) {
-      return;
-    }
-    this->ingestSoon(rootEvents);
-    if (this->backend_) {
+    if (!moved.empty() && this->backend_) {
       this->backend_->onPresenceChanged(moved, false);  // the files the roots took or brought
     }
   }

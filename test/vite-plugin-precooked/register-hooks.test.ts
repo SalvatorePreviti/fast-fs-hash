@@ -39,8 +39,14 @@ const v8 = require('node:v8');
     // and this test is the loader in isolation.
     (await import(workerData.hook)).installPrecookedHooks();
   }
+  // Retained heap, both sides after a full collection: a GC landing mid-import would otherwise shrink one
+  // side's figure and decide the comparison by timing. A worker cannot take --expose-gc as an execArgv.
+  v8.setFlagsFromString('--expose-gc');
+  const gc = require('node:vm').runInNewContext('gc');
+  gc();
   const before = v8.getHeapStatistics().used_heap_size;
   const mod = await import(workerData.artifact);
+  gc();
   parentPort.postMessage({ heap: v8.getHeapStatistics().used_heap_size - before, marks: mod.marks });
 })().catch((e) => parentPort.postMessage({ error: String(e && e.stack) }));
 `;

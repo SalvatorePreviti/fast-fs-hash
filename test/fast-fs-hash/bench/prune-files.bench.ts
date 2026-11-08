@@ -18,7 +18,7 @@ import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-prune-files-bench-${process.pid}`);
@@ -57,19 +57,25 @@ describe("pruneFiles", async () => {
   const opts = getBenchOptions();
 
   // Over budget: everything must be examined to pick the oldest to evict.
-  describe("prune scan — over budget, dryRun (5000)", () => {
-    bench("native (sync)", () => void native.pruneFilesSync(FLAT, { maxCount: 100, dryRun: true }), opts);
-    bench("native (async)", async () => void (await native.pruneFiles(FLAT, { maxCount: 100, dryRun: true })), opts);
-    bench("Node.js (sync, readdir + stat + sort)", () => void nodePruneSync(FLAT, 100), opts);
-    bench("Node.js (async, readdir + stat + sort)", async () => void (await nodePrune(FLAT, 100)), opts);
+  test("prune scan — over budget, dryRun (5000)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.pruneFilesSync(FLAT, { maxCount: 100, dryRun: true })),
+      bench("native (async)", async () => void (await native.pruneFiles(FLAT, { maxCount: 100, dryRun: true }))),
+      bench("Node.js (sync, readdir + stat + sort)", () => void nodePruneSync(FLAT, 100)),
+      bench("Node.js (async, readdir + stat + sort)", async () => void (await nodePrune(FLAT, 100))),
+      opts
+    );
   });
 
   // Under budget: nothing to prune — native confirms via directory metadata in
   // O(1) on macOS; a Node prune still has to readdir to count.
-  describe("nothing to prune — macOS O(1) guard (5000)", () => {
-    bench("native (sync)", () => void native.pruneFilesSync(FLAT, { maxCount: 10_000 }), opts);
-    bench("native (async)", async () => void (await native.pruneFiles(FLAT, { maxCount: 10_000 })), opts);
-    bench("Node.js (sync, readdir count)", () => void (readdirSync(FLAT).length <= 10_000), opts);
-    bench("Node.js (async, readdir count)", async () => void ((await readdir(FLAT)).length <= 10_000), opts);
+  test("nothing to prune — macOS O(1) guard (5000)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.pruneFilesSync(FLAT, { maxCount: 10_000 })),
+      bench("native (async)", async () => void (await native.pruneFiles(FLAT, { maxCount: 10_000 }))),
+      bench("Node.js (sync, readdir count)", () => void (readdirSync(FLAT).length <= 10_000)),
+      bench("Node.js (async, readdir count)", async () => void ((await readdir(FLAT)).length <= 10_000)),
+      opts
+    );
   });
 });

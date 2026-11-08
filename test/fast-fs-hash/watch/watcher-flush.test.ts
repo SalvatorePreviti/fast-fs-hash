@@ -16,6 +16,7 @@ import { Worker } from "node:worker_threads";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 
@@ -147,7 +148,7 @@ for (const backend of WATCH_BACKENDS) {
       await waitUntil(() => log.length === 1);
       writeFileSync(join(dir, "b.txt"), "1");
       const second = w.flush().then(() => log.push("flushed"));
-      await idle(); // b reached the watcher, held behind the listener
+      await held(w, join(dir, "b.txt")); // behind the listener
       releaseFirst();
       await Promise.all([first, second]);
 
@@ -257,44 +258,21 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it.each([
-      ["a root to its parent", { files: false }, (w: Watcher, dir: string) => w.setPaths([dir])],
-      [
-        "a root to its parent beside it",
-        { files: false },
-        (w: Watcher, dir: string, sub: string) => w.setPaths([dir, sub]),
-      ],
-      ["tree to files", { files: false }, (w: Watcher, _dir: string, _sub: string, x: string) => w.setFiles([x])],
-      ["files to tree", { files: true }, (w: Watcher) => w.setFiles(null)],
-    ])("delivers a write still watched after the targets move from %s", async (_name, start, move) => {
+      ["a root to its parent", (dir: string) => [dir]],
+      ["a root to its parent beside it", (dir: string, sub: string) => [dir, sub]],
+    ])("delivers a write still watched after the targets move from %s", async (_name, targets) => {
       const dir = freshDir();
       const sub = join(dir, "sub");
       const x = join(sub, "x.txt");
       mkdirSync(sub);
       writeFileSync(x, "1");
-      const { w, batches } = await started(opts({ paths: sub, ...(start.files ? { files: [x] } : {}) }));
+      const { w, batches } = await started(opts({ paths: sub }));
 
       writeFileSync(x, "22");
-      move(w, dir, sub, x);
+      w.setPaths(targets(dir, sub));
       await w.flush();
 
       expect(names(batches)).toEqual(["update x.txt"]);
-    });
-
-    it("watches subdirectories after setFiles(null) returns to the same root", async () => {
-      const dir = freshDir();
-      const x = join(dir, "x.txt");
-      const y = join(dir, "sub", "y.txt");
-      mkdirSync(join(dir, "sub"));
-      writeFileSync(x, "1");
-      writeFileSync(y, "1");
-      const { w, batches } = await started(opts({ paths: dir, files: [x] }));
-
-      w.setFiles(null);
-      await w.flush();
-      writeFileSync(y, "22");
-      await w.flush();
-
-      expect(names(batches)).toEqual(["update y.txt"]);
     });
 
     it("never runs a leading-edge onChange inside the flush() or setPaths() call", async () => {
@@ -312,7 +290,7 @@ for (const backend of WATCH_BACKENDS) {
           },
         })
       );
-      await idle();
+      await osTurn();
 
       writeFileSync(join(dir, "a.txt"), "1");
       inCall = true;
@@ -331,7 +309,7 @@ for (const backend of WATCH_BACKENDS) {
     it("delivers a write made just before setPaths() without a flush()", async () => {
       const dir = freshDir();
       const { w, batches } = await started(opts({ paths: dir, debounceMs: 1, maxDebounceMs: 5 }));
-      await idle();
+      await osTurn();
 
       writeFileSync(join(dir, "a.txt"), "1");
       w.setPaths([dir, freshDir()]);
@@ -371,7 +349,7 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       const x = join(dir, "x.txt");
       const { w, batches } = await started(opts({ paths: dir }));
-      await idle(); // the OS queue read empty first, as between a user's edits
+      await osTurn();
 
       writeFileSync(x, "1");
       const flushed = w.flush();
@@ -387,7 +365,7 @@ for (const backend of WATCH_BACKENDS) {
       const a = join(dir, "a.txt");
       writeFileSync(a, "old");
       const { w, batches } = await started(opts({ paths: dir }));
-      await idle();
+      await osTurn();
 
       rmSync(a);
       const flushed = w.flush();
@@ -407,7 +385,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(m, "old");
       writeFileSync(b, "1");
       const { w, batches } = await started(opts({ files: [a, m] }));
-      await idle();
+      await osTurn();
 
       rmSync(m);
       w.setFiles([a, m, b]);
@@ -422,7 +400,7 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       const x = join(dir, "x.txt");
       const { w, batches } = await started(opts({ paths: dir }));
-      await idle();
+      await osTurn();
 
       writeFileSync(x, "1");
       w.setPaths([dir, freshDir()]);
@@ -462,7 +440,7 @@ for (const backend of WATCH_BACKENDS) {
       const kept = freshDir();
       const dropped = freshDir();
       const { w, batches } = await started(opts({ paths: [kept, dropped] }));
-      await idle();
+      await osTurn();
 
       writeFileSync(join(dropped, "x.txt"), "1");
       writeFileSync(join(kept, "y.txt"), "1");
@@ -538,7 +516,7 @@ for (const backend of WATCH_BACKENDS) {
       const kept = freshDir();
       const dropped = freshDir();
       const { w, batches } = await started(opts({ paths: [kept, dropped] }));
-      await idle();
+      await osTurn();
 
       mkdirSync(join(dropped, "sub"));
       writeFileSync(join(dropped, "sub", "x.txt"), "1");
@@ -682,7 +660,7 @@ for (const backend of WATCH_BACKENDS) {
       const kept = freshDir();
       const gone = freshDir();
       writeFileSync(join(gone, "f.txt"), "1");
-      const { w, batches } = await started(opts({ paths: [kept, gone] }));
+      const { w, batches } = await started(opts({ paths: [kept, gone], directories: true }));
       await w.flush();
 
       w.setPaths([kept, gone, freshDir()]);
@@ -805,7 +783,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(other, "o.txt"), "1");
       const added = freshDir();
       writeFileSync(join(added, "e.txt"), "1");
-      const { w, batches } = await started(opts({ paths: [root, other] }));
+      const { w, batches } = await started(opts({ paths: [root, other], directories: true }));
       await w.flush();
 
       renameSync(root, `${root}-old`);
@@ -896,24 +874,10 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it("reports no folder event for a root removed just before setFiles(null) switches from files-set to tree mode", async () => {
-      const d = join(freshDir(), "d");
-      mkdirSync(d);
-      writeFileSync(join(d, "f.txt"), "1");
-      const { w, batches } = await started(opts({ paths: [d], files: [join(d, "f.txt")] }));
-      await w.flush();
-
-      rmSync(d, { recursive: true });
-      w.setFiles(null);
-      await w.flush();
-
-      expect(names(batches)).toEqual(["delete f.txt"]);
-    });
-
     it("reports a kept root created just before setPaths(), with its files, and watches it", async () => {
       const root = join(freshDir(), "r");
       const other = freshDir();
-      const { w, batches } = await started(opts({ paths: [root, other] }));
+      const { w, batches } = await started(opts({ paths: [root, other], directories: true }));
       await w.flush();
 
       mkdirSync(root);
@@ -950,7 +914,7 @@ for (const backend of WATCH_BACKENDS) {
       const m2 = join(dir, "m2.txt");
       writeFileSync(m1, "1");
       const { w, batches } = await started(opts({ files: [m1] }));
-      await idle();
+      await osTurn();
 
       writeFileSync(m2, "1");
       w.setFiles([m1, m2]);
@@ -980,7 +944,7 @@ for (const backend of WATCH_BACKENDS) {
       const sub = join(dir, "sub");
       writeFileSync(m1, "1");
       const { w, batches } = await started(opts({ files: [m1], directories: true }));
-      await idle();
+      await osTurn();
 
       mkdirSync(sub);
       w.setFiles([m1, sub]);
@@ -997,11 +961,11 @@ for (const backend of WATCH_BACKENDS) {
       const x = join(sub, "x.txt");
       writeFileSync(m1, "1");
       const { w, batches } = await started(opts({ files: [m1] }));
-      await idle();
+      await osTurn();
 
       mkdirSync(sub);
       writeFileSync(x, "1");
-      await idle(); // the OS reported the new folder before the call
+      await w.flush(); // the OS reported the new folder before the call
       w.setFiles([m1, x]);
       await w.flush();
       await w.flush();
@@ -1028,25 +992,6 @@ for (const backend of WATCH_BACKENDS) {
 
       expect(names(batches)).toEqual([]);
     });
-
-    it.each([false, true])(
-      "reports nothing when a folder member goes back to being a watched tree (directories: %s)",
-      async (directories) => {
-        const d = freshDir();
-        for (let i = 0; i < 5; ++i) {
-          writeFileSync(join(d, `f${i}.txt`), "1");
-        }
-        const { w, batches } = await started(opts({ paths: d, directories }));
-
-        w.setFiles([d]);
-        await w.flush();
-        w.setFiles(null);
-        await w.flush();
-        await w.flush();
-
-        expect(names(batches)).toEqual([]);
-      }
-    );
 
     // inotify and kqueue lose a root moved away and back (T16).
     it.skipIf(["inotify", "kqueue"].includes(backend === "default" ? DEFAULT_BACKEND : backend))(
@@ -1087,7 +1032,7 @@ for (const backend of WATCH_BACKENDS) {
       const a = freshDir();
       const b = freshDir();
       const { w, batches } = await started(opts({ paths: [a, b] }));
-      await idle();
+      await osTurn();
 
       writeFileSync(join(b, "x.txt"), "1");
       const flushed = w.flush();
@@ -1101,12 +1046,11 @@ for (const backend of WATCH_BACKENDS) {
     it("delivers within resume() what the pause held past its debounce", async () => {
       const dir = freshDir();
       const { w, batches } = await started(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5 }));
-      const seen = (await started(opts({ paths: dir, debounceMs: 0, maxDebounceMs: 0 }))).batches;
       w.pause();
 
       writeFileSync(join(dir, "a.txt"), "1");
-      await waitUntil(() => seen.length !== 0); // an unpaused watcher saw it: so did this one, about then
-      await idle(); // past its debounce: held by the pause
+      await held(w, join(dir, "a.txt"));
+      await osTurn(); // past its debounce: held by the pause
       w.resume();
 
       expect(names(batches)).toEqual(["create a.txt"]);
@@ -1117,10 +1061,10 @@ for (const backend of WATCH_BACKENDS) {
       const { w, batches } = await started(opts({ paths: dir }));
 
       writeFileSync(join(dir, "a.txt"), "1");
-      await idle(); // seen, its (long) debounce running
+      await held(w, join(dir, "a.txt")); // its (long) debounce running
       w.pause();
       w.resume();
-      await idle();
+      await osTurn();
       const afterResume = names(batches);
       await w.flush();
 
@@ -1146,12 +1090,13 @@ for (const backend of WATCH_BACKENDS) {
       w.pause();
 
       writeFileSync(join(dir, "tmp.txt"), "1");
+      await held(w, join(dir, "tmp.txt"));
       // Past its native debounce, held by the pause: no fake timer reaches libuv's, and a pause shows nothing.
       await new Promise((r) => setTimeout(r, 160));
       rmSync(join(dir, "tmp.txt"));
-      await idle(); // its create undone: nothing held any more
+      await released(w, join(dir, "tmp.txt")); // its create undone: nothing held any more
       writeFileSync(join(dir, "a.txt"), "1");
-      await idle(); // seen, inside its debounce
+      await held(w, join(dir, "a.txt")); // inside its debounce
       w.resume();
       const afterResume = names(batches);
       await w.flush();
@@ -1168,7 +1113,7 @@ for (const backend of WATCH_BACKENDS) {
       // Past its native debounce, held by the pause: no fake timer reaches libuv's, and a pause shows nothing.
       await new Promise((r) => setTimeout(r, 160));
       writeFileSync(join(dir, "b.txt"), "1");
-      await idle(); // seen, inside its debounce
+      await held(w, join(dir, "b.txt")); // inside its debounce
       w.resume();
 
       expect({ batches: batches.length, events: names(batches).sort() }).toEqual({
@@ -1186,8 +1131,8 @@ for (const backend of WATCH_BACKENDS) {
       await w.start();
 
       writeFileSync(join(dir, "a.txt"), "1");
-      await idle();
-      await idle();
+      await held(w, join(dir, "a.txt"));
+      await osTurn(); // past its debounce: held by the pause
       const whilePaused = names(batches);
       w.resume();
       await w.flush();
@@ -1201,10 +1146,10 @@ for (const backend of WATCH_BACKENDS) {
       const x = join(b, "x.txt");
       writeFileSync(x, "1");
       const { w, batches } = await started(opts({ paths: [a, b] }));
-      await idle();
+      await osTurn();
 
       rmSync(x);
-      await idle(); // the delete reached the watcher, not yet delivered
+      await held(w, x); // not yet delivered
       w.setPaths([a]);
       writeFileSync(x, "2");
       w.setPaths([a, b]);
@@ -1216,7 +1161,7 @@ for (const backend of WATCH_BACKENDS) {
 
     it.each(["paused", "behind an async listener"])(
       "never delivers a change under a root setPaths() dropped while %s",
-      async (held) => {
+      async (hold) => {
         const a = freshDir();
         const b = freshDir();
         const delivered: string[] = [];
@@ -1228,13 +1173,13 @@ for (const backend of WATCH_BACKENDS) {
             maxDebounceMs: 5,
             onChange: async (batch) => {
               delivered.push(...names([batch]));
-              if (held !== "paused" && delivered.length === 1) {
+              if (hold !== "paused" && delivered.length === 1) {
                 await new Promise<void>((r) => (release = r));
               }
             },
           })
         );
-        if (held === "paused") {
+        if (hold === "paused") {
           w.pause();
         } else {
           // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
@@ -1245,17 +1190,17 @@ for (const backend of WATCH_BACKENDS) {
         }
 
         writeFileSync(join(b, "x.txt"), "1");
-        await idle();
-        await idle(); // delivered by the debounce to wherever the hold keeps it
+        await held(w, join(b, "x.txt"));
+        await osTurn(); // past the debounce: wherever the hold keeps it
         w.setPaths([a]);
-        if (held === "paused") {
+        if (hold === "paused") {
           w.resume();
         } else {
           release();
         }
         await w.flush();
 
-        expect(delivered).toEqual(held === "paused" ? [] : ["create first.txt"]);
+        expect(delivered).toEqual(hold === "paused" ? [] : ["create first.txt"]);
       }
     );
 
@@ -1270,7 +1215,7 @@ for (const backend of WATCH_BACKENDS) {
         const file = join(kept, "f.txt");
         writeFileSync(file, "old");
         const { w, batches } = await started(opts({ paths: [kept], directories: true }));
-        await idle();
+        await osTurn();
         const writer = new Worker(
           `const { parentPort, workerData } = require("node:worker_threads");
            const { mkdirSync, writeFileSync } = require("node:fs");
@@ -1334,6 +1279,7 @@ for (const backend of WATCH_BACKENDS) {
     it("resolves while a busy async listener keeps being handed new changes", async () => {
       const dir = freshDir();
       let calls = 0;
+      let self!: Watcher;
       let starved!: (v: string) => void;
       const sixthCall = new Promise<string>((r) => (starved = r));
       const { w } = await started(
@@ -1346,10 +1292,11 @@ for (const backend of WATCH_BACKENDS) {
             if (calls === 6) {
               starved("starved");
             }
-            await idle(); // that change reaches the watcher while this listener is still busy
+            await held(self, join(dir, `f${calls}.txt`)); // reaches the watcher while this listener is still busy
           },
         })
       );
+      self = w;
 
       writeFileSync(join(dir, "a.txt"), "1");
       await waitUntil(() => calls === 1);
@@ -1406,10 +1353,10 @@ for (const backend of WATCH_BACKENDS) {
       await waitUntil(() => delivered.length === 1);
       w.pause();
       writeFileSync(join(dir, "b.txt"), "1");
-      await idle(); // b reached the watcher, held behind the listener
+      await held(w, join(dir, "b.txt")); // behind the listener
       releaseFirst();
-      await idle();
-      await idle();
+      await osTurn();
+      await osTurn();
       const whilePaused = [...delivered];
       w.resume();
       await w.flush();
@@ -1446,9 +1393,9 @@ for (const backend of WATCH_BACKENDS) {
       await waitUntil(() => delivered.length === 1);
       w.pause();
       writeFileSync(join(dir, "b.txt"), "1");
-      await idle(); // b reached the watcher, held behind the listener
+      await held(w, join(dir, "b.txt")); // behind the listener
       w.resume();
-      await idle(); // resume() delivers at a later turn: still held by the running listener
+      await osTurn(); // resume() delivers at a later turn: still held by the running listener
       const whileRunning = [...delivered];
       releaseFirst();
       await first;
@@ -1671,9 +1618,29 @@ function lastEventOf(batches: readonly WatchBatch[], name: string): string | und
     .at(-1);
 }
 
-/** Let the watcher read its OS queue empty: the reorder windows open only from an idle queue. */
-function idle(): Promise<void> {
+/** Pacing, as between a user's edits: lets the OS queue read empty and a short debounce run out. Never a stand-in for
+ *  "the change reached the watcher": that is {@link held}. */
+function osTurn(): Promise<void> {
   return new Promise((r) => setTimeout(r, 20));
+}
+
+/** Whether `w` holds `path` undelivered now (the core spells it with forward slashes; Windows ignores case). */
+function holds(w: Watcher, path: string): boolean {
+  const want = path.replaceAll("\\", "/");
+  return watcherPendingPaths(w).some(
+    (p) => p === want || (process.platform === "win32" && p.toLowerCase() === want.toLowerCase())
+  );
+}
+
+/** Resolves once `w` holds `path` undelivered: the change reached the watcher (a pause, a debounce or a busy listener
+ *  keeps it). */
+async function held(w: Watcher, path: string): Promise<void> {
+  await waitUntil(() => holds(w, path));
+}
+
+/** Resolves once `w` no longer holds `path`: a held change was undone (created then removed) or delivered. */
+async function released(w: Watcher, path: string): Promise<void> {
+  await waitUntil(() => !holds(w, path));
 }
 
 async function waitUntil(predicate: () => boolean): Promise<void> {

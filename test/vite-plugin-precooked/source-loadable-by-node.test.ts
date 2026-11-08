@@ -7,9 +7,9 @@ const execFileAsync = promisify(execFile);
 const PLUGIN_SRC = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/index.ts");
 
 /**
- * Vitest configs are loaded by vite-node; vite-node compiles the config
- * file but, when the config does `import "vite-plugin-precooked"`, control
- * passes to node's native ESM loader (via the workspace symlink). On Node
+ * Vitest configs are loaded by vite's config loader, which bundles the config
+ * file but, when the config does `import "vite-plugin-precooked"`, leaves it
+ * to node's native ESM loader (via the workspace symlink). On Node
  * 22 that loader strips types but does not transform new syntax — `using`
  * declarations are a parse error.
  *

@@ -76,7 +76,7 @@ npm install --save-dev vite-plugin-precooked rolldown
 `rolldown` is a required peer dep (`>=1.2.4`). `vite` and `vitest` are
 optional peer deps — bring whichever versions you already use.
 
-**Supported:** Vite ≥ 5.4.19 · Vitest ≥ 2.1.9 · Node ≥ 22 · Rolldown ≥ 1.2.4.
+**Supported:** Vite ≥ 6.4.5 · Vitest ≥ 4.1.12 · Node ≥ 22 · Rolldown ≥ 1.2.4.
 
 ### `vite-plugin-precooked/fast-fs-hash`
 
@@ -170,50 +170,9 @@ export default defineConfig({
 Each bundle builds **at most once** across every project sharing the
 handle — they share the in-memory result and the on-disk cache.
 
-### On vitest 2.1 – 3.1: `vitest.workspace.ts`
-
-`test.projects` [replaced the workspace configuration in vitest 3.2](https://vitest.dev/guide/projects),
-and vitest 4 removed it. Below that, put the handle in its own module so
-each project's config imports the same instance:
-
-```ts
-// precooked.mjs — module scope, so every project shares ONE handle
-import { createRequire } from "node:module";
-import { definePrecookedBundles } from "vite-plugin-precooked";
-
-const require = createRequire(import.meta.url);
-
-export const handle = definePrecookedBundles(
-  [{ name: "deps", entries: { "date-fns": require.resolve("date-fns") } }],
-  { id: "deps" }
-);
-```
-
-```ts
-// vitest.workspace.ts
-export default ["./unit", "./integration"];
-```
-
-```ts
-// unit/vitest.config.ts  (and the same in integration/)
-import { precooked } from "vite-plugin-precooked";
-import { handle } from "../precooked.mjs";
-
-export default {
-  plugins: [precooked({ handle })],
-  test: { name: "unit" },
-};
-```
-
-Both arrangements are covered end to end by the test suite — `test.projects`
-against the current vitest, and the workspace file against the supported
-floor (vitest 2.1.9), each asserting that two projects produce exactly one
-artifact between them.
-
-**Upgrading to vitest 4:** the `test.workspace` *option* throws a migration
-error, but a `vitest.workspace.ts` **file** is ignored in silence — no error,
-no warning, exit 0, the suite just runs as one unconfigured project. Move it
-to `test.projects` before you upgrade.
+**Coming from a `vitest.workspace.ts` file:** vitest 4 ignores it in silence
+— no error, no warning, exit 0, the suite just runs as one unconfigured
+project. Move it to `test.projects` as above.
 
 ### Naming the cache: `id` and `profile`
 
@@ -303,9 +262,8 @@ runs, pass `projectRoot: import.meta.dirname` explicitly to pin it.
 - Already gitignored — no extra `.gitignore` entry.
 - Auto-clears on `rm -rf node_modules && npm i` (dependency reinstall
   invalidates the cache, as it should).
-- **Not** under `node_modules/.vite/` because vitest 2.x's vite-node
-  has hardcoded path-rewriting for that directory that would mangle
-  the bundle ids. The sibling location dodges it.
+- **Not** under `node_modules/.vite/`, which vite and vitest own for
+  their own caches.
 
 Inside it, every path is a function of your `id`, your `profile` and
 the bundle name — never of the configuration's hash:
@@ -380,13 +338,14 @@ export interface VitePluginPrecooked {
   /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
     userConfig: VitePluginPrecookedUserConfig,
-    env?: { command?: "build" | "serve"; isSsrBuild?: boolean; ssrBuild?: boolean }
+    env?: { command?: "build" | "serve"; isSsrBuild?: boolean }
   ) => Record<string, unknown>;
   /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
   configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
   /**
    * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
-   * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it.
+   * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it. A proxy
+   * id no build serves any more resolves as its specifier does without the plugin.
    */
   resolveId?: VitePluginPrecookedHook<
     (
@@ -399,8 +358,11 @@ export interface VitePluginPrecooked {
       | undefined
       | Promise<string | VitePluginPrecookedResolveResult | null | undefined>
   >;
-  /** Emits the proxy module that re-exports from the on-disk artifact. */
-  /** Async on one path only: a proxy whose bundle rebuilt between resolve and load is rebuilt here. */
+  /**
+   * Emits the proxy module that re-exports from the on-disk artifact. Async only when it must first
+   * build the bundle a proxy id names (an earlier run minted it, or a rebuild is in flight), or ask
+   * vite's resolver whether a path's package is routed through the plugin.
+   */
   load?: VitePluginPrecookedHook<
     (
       id: string
@@ -411,6 +373,8 @@ export interface VitePluginPrecooked {
       | undefined
       | Promise<string | VitePluginPrecookedLoadResult | null | undefined>
   >;
+  /** Tells vitest's `fsModuleCache` what the served modules depend on beyond their own source. */
+  configureVitest?: (context: VitePluginPrecookedVitestContext) => void;
   /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
   configureServer?: (server: VitePluginPrecookedServer) => void;
   /** Drops those subscriptions. */
@@ -578,7 +542,7 @@ export interface DefinePrecookedBundlesOptions {
   projectRoot?: string;
   /**
    * Cache directory. Defaults to `<projectRoot>/node_modules/.precooked`
-   * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
+   * — outside `.vite/`, which vite and vitest own for their own caches.
    */
   cacheDir?: string;
   /** Handle-level fingerprint extras; per-bundle composes after. */
@@ -803,7 +767,7 @@ export interface SubpathExport {
 /**
  * Returned by `definePrecookedBundles`. Owns the build lifecycle: each
  * bundle builds lazily and at most once even when the handle is shared
- * across multiple vite plugin instances (e.g. vitest workspaces).
+ * across multiple vite plugin instances (e.g. the projects of a vitest `test.projects`).
  */
 export interface PrecookedBundlesHandle {
   /** Resolved {@link DefinePrecookedBundlesOptions.id} — the name of this handle's cache folder. */
@@ -1278,9 +1242,10 @@ module set itself differs. Each target gets its own artifact, its own
 fingerprint and its own cache entry, and one handle can serve a browser
 project and a node project at the same time without either winning.
 
-The plugin picks the target for you: vite 6+ per request from the
-environment's `consumer`, otherwise per instance (`vite dev` and a client
-`vite build` are browser; `build --ssr` and node vitest pools are node).
+The plugin picks the target for you: per request from the environment's
+`consumer` under plain vite, per instance under vitest (`vite dev` and a
+client `vite build` are browser; `build --ssr` and node vitest pools are
+node).
 Driving a handle directly, ask for one:
 
 ```ts

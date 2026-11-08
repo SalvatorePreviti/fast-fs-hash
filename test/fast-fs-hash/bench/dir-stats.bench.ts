@@ -14,7 +14,7 @@ import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-dir-stats-bench-${process.pid}`);
@@ -70,17 +70,23 @@ describe("dirStats", async () => {
   await native.dirStats(FLAT); // pre-warm the native pool
   const opts = getBenchOptions();
 
-  describe("flat directory (5000 files)", () => {
-    bench("native (sync)", () => void native.dirStatsSync(FLAT), opts);
-    bench("native (async)", async () => void (await native.dirStats(FLAT)), opts);
-    bench("Node.js (sync, readdir + statSync)", () => void nodeDirStatsSync(FLAT, false), opts);
-    bench("Node.js (async, readdir + stat)", async () => void (await nodeDirStats(FLAT, false)), opts);
+  test("flat directory (5000 files)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.dirStatsSync(FLAT)),
+      bench("native (async)", async () => void (await native.dirStats(FLAT))),
+      bench("Node.js (sync, readdir + statSync)", () => void nodeDirStatsSync(FLAT, false)),
+      bench("Node.js (async, readdir + stat)", async () => void (await nodeDirStats(FLAT, false))),
+      opts
+    );
   });
 
-  describe("recursive tree (~5000 files)", () => {
-    bench("native (sync)", () => void native.dirStatsSync(TREE, { recursive: true }), opts);
-    bench("native (async)", async () => void (await native.dirStats(TREE, { recursive: true })), opts);
-    bench("Node.js (sync, readdir + statSync)", () => void nodeDirStatsSync(TREE, true), opts);
-    bench("Node.js (async, readdir + stat)", async () => void (await nodeDirStats(TREE, true)), opts);
+  test("recursive tree (~5000 files)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.dirStatsSync(TREE, { recursive: true })),
+      bench("native (async)", async () => void (await native.dirStats(TREE, { recursive: true }))),
+      bench("Node.js (sync, readdir + statSync)", () => void nodeDirStatsSync(TREE, true)),
+      bench("Node.js (async, readdir + stat)", async () => void (await nodeDirStats(TREE, true))),
+      opts
+    );
   });
 });

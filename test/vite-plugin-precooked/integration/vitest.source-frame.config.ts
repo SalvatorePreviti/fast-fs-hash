@@ -22,5 +22,6 @@ export default defineConfig({
       ],
     }),
   ],
-  test: { include: ["source-frame/*.test.ts"], watch: false, reporters: ["default"] },
+  // fsModuleCache off: the bundle cache dir is per process, so no entry could be reused.
+  test: { include: ["source-frame/*.test.ts"], watch: false, reporters: ["default"], fsModuleCache: false },
 });

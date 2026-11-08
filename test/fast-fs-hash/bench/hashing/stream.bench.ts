@@ -8,7 +8,7 @@
 
 import { resolve } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "../_bench-options";
 
 const benchOptions = getBenchOptions({ time: 100, warmupTime: 50, warmupIterations: 3 });
@@ -46,108 +46,76 @@ const FIXTURE_FILES = [
 ];
 
 describe.each(BUFFERS)("Stream addBuffer + digest", (buf) => {
-  describe(buf.length + " B", () => {
-    bench(
-      "Native",
-      () => {
-        const s = new native.XxHash128Stream();
-        s.addBuffer(buf);
-        s.digest();
-      },
-      benchOptions
-    );
+  test(buf.length + " B", async ({ bench }) => {
+    await bench("Native", () => {
+      const s = new native.XxHash128Stream();
+      s.addBuffer(buf);
+      s.digest();
+    }).run(benchOptions);
   });
 });
 
 describe.each(STRINGS)("Stream addString + digest", ({ label, value }) => {
-  describe(label, () => {
-    bench(
-      "Native",
-      () => {
-        const s = new native.XxHash128Stream();
-        s.addString(value);
-        s.digest();
-      },
-      benchOptions
-    );
+  test(label, async ({ bench }) => {
+    await bench("Native", () => {
+      const s = new native.XxHash128Stream();
+      s.addString(value);
+      s.digest();
+    }).run(benchOptions);
   });
 });
 
 describe("Stream addBufferRange + digestTo", () => {
-  describe("first 16 B of 4 KB", () => {
-    bench(
-      "Native",
-      () => {
-        const s = new native.XxHash128Stream();
-        s.addBufferRange(MEDIUM_BUF, 0, 16);
-        s.digestTo(OUT_BUF);
-      },
-      benchOptions
-    );
+  test("first 16 B of 4 KB", async ({ bench }) => {
+    await bench("Native", () => {
+      const s = new native.XxHash128Stream();
+      s.addBufferRange(MEDIUM_BUF, 0, 16);
+      s.digestTo(OUT_BUF);
+    }).run(benchOptions);
   });
 });
 
-describe("Stream addFile + digest (4 KB)", () => {
+test("Stream addFile + digest (4 KB)", async ({ bench }) => {
   const filePath = resolve(FIXTURE_DIR, "data-4k.bin");
-  bench(
-    "Native",
-    async () => {
-      const s = new native.XxHash128Stream();
-      await s.addFile(filePath);
-      s.digest();
-    },
-    benchOptions
-  );
+  await bench("Native", async () => {
+    const s = new native.XxHash128Stream();
+    await s.addFile(filePath);
+    s.digest();
+  }).run(benchOptions);
 });
 
-describe("Stream addFiles + digest (3 files)", () => {
-  bench(
-    "Native",
-    async () => {
-      const s = new native.XxHash128Stream();
-      await s.addFiles(FIXTURE_FILES);
-      s.digest();
-    },
-    benchOptions
-  );
+test("Stream addFiles + digest (3 files)", async ({ bench }) => {
+  await bench("Native", async () => {
+    const s = new native.XxHash128Stream();
+    await s.addFiles(FIXTURE_FILES);
+    s.digest();
+  }).run(benchOptions);
 });
 
-describe("Stream addFilesParallel + digest (3 files)", () => {
-  bench(
-    "Native",
-    async () => {
-      const s = new native.XxHash128Stream();
-      await s.addFilesParallel(FIXTURE_FILES);
-      s.digest();
-    },
-    benchOptions
-  );
+test("Stream addFilesParallel + digest (3 files)", async ({ bench }) => {
+  await bench("Native", async () => {
+    const s = new native.XxHash128Stream();
+    await s.addFilesParallel(FIXTURE_FILES);
+    s.digest();
+  }).run(benchOptions);
 });
 
-describe("Stream multi-feed (10x 4KB) + digest", () => {
-  bench(
-    "Native",
-    () => {
-      const s = new native.XxHash128Stream();
-      for (let i = 0; i < 10; i++) {
-        s.addBuffer(MEDIUM_BUF);
-      }
-      s.digest();
-    },
-    benchOptions
-  );
+test("Stream multi-feed (10x 4KB) + digest", async ({ bench }) => {
+  await bench("Native", () => {
+    const s = new native.XxHash128Stream();
+    for (let i = 0; i < 10; i++) {
+      s.addBuffer(MEDIUM_BUF);
+    }
+    s.digest();
+  }).run(benchOptions);
 });
 
-describe("Stream reset + re-digest (4 KB)", () => {
+test("Stream reset + re-digest (4 KB)", async ({ bench }) => {
   const sn = new native.XxHash128Stream();
 
-  bench(
-    "Native",
-    () => {
-      sn.reset();
-      sn.addBuffer(MEDIUM_BUF);
-      sn.digest();
-    },
-    benchOptions
-  );
+  await bench("Native", () => {
+    sn.reset();
+    sn.addBuffer(MEDIUM_BUF);
+    sn.digest();
+  }).run(benchOptions);
 });

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
+import type { BenchFnOptions } from "vitest";
 
 export const BENCH_ROOT = path.resolve(import.meta.dirname);
 const REPO_ROOT = path.resolve(BENCH_ROOT, "..", "..", "..");
@@ -30,4 +31,18 @@ export function runVitest(configPath: string): Promise<void> {
     );
     child.unref();
   });
+}
+
+/**
+ * A warm-cache bench's options: one more untimed run of `configPath` before its warmup, so the on-disk cache is fully
+ * populated and the FileHashCache's stat-only fast path is what gets timed, not a one-time disk write or fresh build.
+ */
+export function warmedBy(configPath: string): BenchFnOptions {
+  return {
+    async beforeAll(mode) {
+      if (mode === "warmup") {
+        await runVitest(configPath);
+      }
+    },
+  };
 }

@@ -18,6 +18,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release } from "node:os";
 import { resolve } from "node:path";
 import {
+  benchArgs,
   benchJsonPath,
   elapsed,
   logChanged,
@@ -26,6 +27,8 @@ import {
   logOk,
   logTitle,
   ROOT_DIR,
+  readBenchJson,
+  readJson,
   runScript,
 } from "./lib/utils.js";
 
@@ -206,7 +209,6 @@ const README_BENCH_FILES = [
   "test/fast-fs-hash/bench/file-hash-cache-write-new.bench.ts",
   "test/fast-fs-hash/bench/lz4.bench.ts",
   "test/fast-fs-hash/bench/files-equal.bench.ts",
-  "test/fast-fs-hash/bench/file-hash-cache-locked.bench.ts",
   "test/fast-fs-hash/bench/find-project-root.bench.ts",
   "test/fast-fs-hash/bench/find-nearest-project-files.bench.ts",
   "test/fast-fs-hash/bench/count-files.bench.ts",
@@ -217,25 +219,23 @@ const README_BENCH_FILES = [
 
 function runBenchmarks() {
   if (CHECK || process.argv.includes("--skip")) {
-    if (!existsSync(BENCH_JSON)) {
+    const data = readBenchJson("fast-fs-hash");
+    if (!data) {
       if (CHECK) {
-        logInfo("No previous benchmark output — validating markers and package copies only.");
+        logInfo("No previous vitest 5 benchmark output — validating markers and package copies only.");
         return null;
       }
-      logError(`No previous benchmark output found at ${BENCH_JSON}`);
+      logError(`No previous vitest 5 benchmark output found at ${BENCH_JSON}`);
       logError("Run without --skip first.");
       process.exit(1);
     }
     logInfo("Reusing previous benchmark output.");
-  } else {
-    const fileArgs = README_BENCH_FILES.map((f) => resolve(ROOT_DIR, f)).join(" ");
-    logInfo(`Running ${README_BENCH_FILES.length} benchmark files…`);
-    execSync(`npx vitest bench --project fast-fs-hash --outputJson ${BENCH_JSON} ${fileArgs}`, {
-      cwd: ROOT_DIR,
-      stdio: "inherit",
-    });
+    return data;
   }
-  return JSON.parse(readFileSync(BENCH_JSON, "utf8"));
+  const fileArgs = README_BENCH_FILES.map((f) => resolve(ROOT_DIR, f)).join(" ");
+  logInfo(`Running ${README_BENCH_FILES.length} benchmark files…`);
+  execSync(`npx vitest bench ${benchArgs("fast-fs-hash")} ${fileArgs}`, { cwd: ROOT_DIR, stdio: "inherit" });
+  return readBenchJson("fast-fs-hash");
 }
 
 //  - Result extraction
@@ -400,7 +400,8 @@ const benchFileList = getBenchmarkFileList();
 const totalBytes = getBenchmarkTotalBytes(benchFileList);
 const totalFiles = benchFileList.length;
 const nodeVersion = `Node.js ${process.version}`;
-const vitestVersion = `Vitest ${benchData.version ?? "4.x"}`;
+const vitestMajor = readJson(resolve(ROOT_DIR, "node_modules/vitest/package.json")).version.split(".")[0];
+const vitestVersion = `Vitest ${vitestMajor}.x`;
 const cpuModel = getCpuModel();
 const osLabel = getOsLabel();
 

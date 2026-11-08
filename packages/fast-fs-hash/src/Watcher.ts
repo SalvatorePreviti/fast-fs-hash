@@ -242,6 +242,18 @@ function postProcessBatch(
   return makeWatchBatch(paths, types, dirs);
 }
 
+/** Set by Watcher's static block, which alone reads its handle. */
+let pendingOf: (w: Watcher) => string[];
+
+/**
+ * The paths `w` holds undelivered now: a paused, debouncing or busy-listener watcher's, in the native spelling
+ * (forward slashes, absolute). Tests wait on it for "the change reached the watcher and is held".
+ * @internal Not exported from the package.
+ */
+export function watcherPendingPaths(w: Watcher): string[] {
+  return pendingOf(w);
+}
+
 /**
  * A live filesystem watcher. Create via `new Watcher(options)`, then `start()`.
  * Release with `close()` (or the `Symbol.dispose`/`Symbol.asyncDispose` methods,
@@ -249,11 +261,15 @@ function postProcessBatch(
  * syntax — the methods themselves work on Node 22).
  */
 export class Watcher {
+  static {
+    pendingOf = (w) => binding.watchPending(w.#handle);
+  }
+
   #handle = -1;
   #closed = false;
   #started = false;
 
-  #filesMode: boolean;
+  readonly #filesMode: boolean;
   #roots: string[]; // tree mode: the roots; files mode: unused (derived)
   #members: string[]; // files mode: the watched set
   #derivedRoots: string[] | null = null; // memoized deriveRoots(#members), invalidated on set change
@@ -389,22 +405,29 @@ export class Watcher {
    * is baselined silently, reporting every change from the call on; a removed one reports no change made
    * after the call (one made just before it may still arrive, once). A file the call makes ignored is
    * reported deleted, one it makes no longer ignored created.
+   * @throws Error on a watcher created with `files`, changing nothing.
    */
   public setPaths(paths: string | readonly string[]): this {
+    if (this.#filesMode) {
+      throw new Error("setPaths() needs a watcher created without `files`");
+    }
     this.#roots = toList(paths);
     return this.#pushTargets();
   }
 
-  /** Replace the `files` set in place (switching to files-set mode; `null` back to tree mode): kept members go
-   *  on being watched, added ones are baselined. */
+  /** Replace the `files` set in place (`null`: the empty set): kept members go on being watched, added ones are
+   *  baselined, as {@link setPaths} describes.
+   *  @throws Error on a watcher created without `files`, changing nothing. */
   public setFiles(files: readonly string[] | null): this {
-    this.#filesMode = files != null;
+    if (!this.#filesMode) {
+      throw new Error("setFiles() needs a watcher created with `files`");
+    }
     this.#members = toList(files);
     this.#derivedRoots = null;
     return this.#pushTargets();
   }
 
-  /** Add files/dirs to the current set (union). Operates on the active list. */
+  /** Add files/dirs to the watcher's list (union): the members of a watcher created with `files`, else the roots. */
   public add(paths: string | readonly string[]): this {
     const set = new Set(this.#filesMode ? this.#members : this.#roots);
     for (const p of toList(paths)) {
@@ -413,7 +436,7 @@ export class Watcher {
     return this.#setActive([...set]);
   }
 
-  /** Remove files/dirs from the current set. Operates on the active list. */
+  /** Remove files/dirs from the watcher's list, as {@link add} names it. */
   public remove(paths: string | readonly string[]): this {
     const drop = new Set(toList(paths));
     const active = this.#filesMode ? this.#members : this.#roots;

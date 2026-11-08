@@ -13,7 +13,7 @@ import { copyFileSync, statSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -105,85 +105,51 @@ describe("filesEqual", async () => {
   // reported throughput.
   await native.filesEqual(medium.file, mediumCopy);
 
-  const benchOpts = IO_BENCH_OPTS;
-
-  // -- Equal files (medium)
-
-  describe(`equal files (~${(medium.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native",
-      async () => {
+  test(`equal files (~${(medium.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.filesEqual(medium.file, mediumCopy);
-      },
-      benchOpts
-    );
-
-    bench(
-      "Node.js (fs.open + read + compare)",
-      async () => {
+      }),
+      bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(medium.file, mediumCopy);
-      },
-      benchOpts
+      }),
+      IO_BENCH_OPTS
     );
   });
 
-  // -- Equal files (large)
-
-  describe(`equal files (~${(large.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native",
-      async () => {
+  test(`equal files (~${(large.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.filesEqual(large.file, largeCopy);
-      },
-      benchOpts
-    );
-
-    bench(
-      "Node.js (fs.open + read + compare)",
-      async () => {
+      }),
+      bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(large.file, largeCopy);
-      },
-      benchOpts
+      }),
+      IO_BENCH_OPTS
     );
   });
 
-  // -- Different content, same size (medium)
-
-  describe(`different content, same size (~${(medium.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native",
-      async () => {
+  test(`different content, same size (~${(medium.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.filesEqual(medium.file, mediumDiff);
-      },
-      benchOpts
-    );
-
-    bench(
-      "Node.js (fs.open + read + compare)",
-      async () => {
+      }),
+      bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(medium.file, mediumDiff);
-      },
-      benchOpts
+      }),
+      IO_BENCH_OPTS
     );
   });
 
-  // -- Different sizes (early exit)
-
-  describe("different sizes (early exit)", () => {
-    bench(
-      "native",
-      async () => {
+  test("different sizes (early exit)", async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.filesEqual(medium.file, large.file);
-      },
-      benchOpts
-    );
-
-    bench(
-      "Node.js (fs.open + read + compare)",
-      async () => {
+      }),
+      bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(medium.file, large.file);
-      },
-      benchOpts
+      }),
+      IO_BENCH_OPTS
     );
   });
 });

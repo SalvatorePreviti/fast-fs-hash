@@ -8,7 +8,7 @@
 
 import { resolve } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "../_bench-options";
 
 const benchOptions = getBenchOptions({ time: 100, warmupTime: 50, warmupIterations: 3 });
@@ -34,86 +34,58 @@ const FIXTURE_FILES = [
 ];
 
 describe.each(STRINGS)("digestString", ({ label, value }) => {
-  describe(label, () => {
+  test(label, async ({ bench }) => {
     const n = native.digestString;
-    bench(
-      "Native",
-      () => {
-        n(value);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(value);
+    }).run(benchOptions);
   });
 });
 
 describe.each(STRINGS)("digestStringTo", ({ label, value }) => {
-  describe(label, () => {
+  test(label, async ({ bench }) => {
     const n = native.digestStringTo;
-    bench(
-      "Native",
-      () => {
-        n(value, OUT_BUF);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(value, OUT_BUF);
+    }).run(benchOptions);
   });
 });
 
 describe.each(STRINGS)("digestStringTo (with offset)", ({ label, value }) => {
-  describe(label, () => {
+  test(label, async ({ bench }) => {
     const n = native.digestStringTo;
-    bench(
-      "Native",
-      () => {
-        n(value, OUT_BUF_32, 8);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(value, OUT_BUF_32, 8);
+    }).run(benchOptions);
   });
 });
 
-describe("digestFile (4 KB)", () => {
+test("digestFile (4 KB)", async ({ bench }) => {
   const filePath = resolve(FIXTURE_DIR, "data-4k.bin");
   const n = native.digestFile;
-  bench(
-    "Native",
-    async () => {
-      await n(filePath);
-    },
-    benchOptions
-  );
+  await bench("Native", async () => {
+    await n(filePath);
+  }).run(benchOptions);
 });
 
-describe("digestFileTo (4 KB)", () => {
+test("digestFileTo (4 KB)", async ({ bench }) => {
   const filePath = resolve(FIXTURE_DIR, "data-4k.bin");
   const n = native.digestFileTo;
-  bench(
-    "Native",
-    async () => {
-      await n(filePath, OUT_BUF);
-    },
-    benchOptions
-  );
+  await bench("Native", async () => {
+    await n(filePath, OUT_BUF);
+  }).run(benchOptions);
 });
 
-describe("digestFilesSequential (3 files)", () => {
+test("digestFilesSequential (3 files)", async ({ bench }) => {
   const n = native.digestFilesSequential;
-  bench(
-    "Native",
-    async () => {
-      await n(FIXTURE_FILES);
-    },
-    benchOptions
-  );
+  await bench("Native", async () => {
+    await n(FIXTURE_FILES);
+  }).run(benchOptions);
 });
 
-describe("digestFilesParallel (3 files)", () => {
+test("digestFilesParallel (3 files)", async ({ bench }) => {
   const n = native.digestFilesParallel;
-  bench(
-    "Native",
-    async () => {
-      await n(FIXTURE_FILES);
-    },
-    benchOptions
-  );
+  await bench("Native", async () => {
+    await n(FIXTURE_FILES);
+  }).run(benchOptions);
 });

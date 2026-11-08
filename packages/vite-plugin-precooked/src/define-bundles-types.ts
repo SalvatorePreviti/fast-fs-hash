@@ -407,7 +407,7 @@ export interface DefinePrecookedBundlesOptions {
   projectRoot?: string | undefined;
   /**
    * Cache directory. Defaults to `<projectRoot>/node_modules/.precooked`
-   * — outside `.vite/` to avoid vitest 2.x's deps-cache path rewrite.
+   * — outside `.vite/`, which vite and vitest own for their own caches.
    */
   cacheDir?: string | undefined;
   /** Handle-level fingerprint extras; per-bundle composes after. */
@@ -622,7 +622,7 @@ export interface InvalidateByFile {
 /**
  * Returned by `definePrecookedBundles`. Owns the build lifecycle: each
  * bundle builds lazily and at most once even when the handle is shared
- * across multiple vite plugin instances (e.g. vitest workspaces).
+ * across multiple vite plugin instances (e.g. the projects of a vitest `test.projects`).
  */
 export interface PrecookedBundlesHandle {
   /** Resolved {@link DefinePrecookedBundlesOptions.id} — the name of this handle's cache folder. */

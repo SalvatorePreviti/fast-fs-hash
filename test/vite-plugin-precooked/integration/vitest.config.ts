@@ -46,5 +46,7 @@ export default defineConfig({
     include: ["*.test.ts"],
     watch: false,
     reporters: ["default"],
+    // Each run's bundle cache dir is per process, so vitest's module cache could never reuse an entry.
+    fsModuleCache: false,
   },
 });

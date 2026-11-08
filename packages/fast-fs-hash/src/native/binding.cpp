@@ -162,6 +162,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("watchSetHold", Napi::Function::New(env, fast_fs_hash::bindWatchSetHold));
   exports.Set("watchBackend", Napi::Function::New(env, fast_fs_hash::bindWatchBackend));
   exports.Set("watchFlush", Napi::Function::New(env, fast_fs_hash::bindWatchFlush));
+  exports.Set("watchPending", Napi::Function::New(env, fast_fs_hash::bindWatchPending));
   exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
   exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
 

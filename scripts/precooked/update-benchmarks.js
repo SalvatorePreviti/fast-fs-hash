@@ -10,10 +10,10 @@
  */
 
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { benchJsonPath, ROOT_DIR as rootDir } from "../lib/utils.js";
+import { benchArgs, benchJsonPath, readBenchJson, ROOT_DIR as rootDir } from "../lib/utils.js";
 
 const PKG = "vite-plugin-precooked";
 const BENCH_JSON = benchJsonPath(PKG);
@@ -45,19 +45,20 @@ function markdownTable(headers, rows) {
 /** Run vitest bench or reuse last output if --skip is passed. */
 function runBenchmarks() {
   if (process.argv.includes("--skip")) {
-    if (!existsSync(BENCH_JSON)) {
-      console.error(`No previous benchmark output found at ${BENCH_JSON}`);
+    const data = readBenchJson(PKG);
+    if (!data) {
+      console.error(`No previous vitest 5 benchmark output found at ${BENCH_JSON}`);
       console.error("Run without --skip first.");
       process.exit(1);
     }
     console.log("Reusing previous benchmark output.");
-  } else {
-    console.log("Building package …");
-    execSync(`npm run build:ts ${PKG}`, { cwd: rootDir, stdio: "inherit" });
-    console.log("Running benchmarks …");
-    execSync(`npx vitest bench --project ${PKG} --outputJson=${BENCH_JSON}`, { cwd: rootDir, stdio: "inherit" });
+    return data;
   }
-  return JSON.parse(readFileSync(BENCH_JSON, "utf8"));
+  console.log("Building package …");
+  execSync(`npm run build:ts ${PKG}`, { cwd: rootDir, stdio: "inherit" });
+  console.log("Running benchmarks …");
+  execSync(`npx vitest bench ${benchArgs(PKG)}`, { cwd: rootDir, stdio: "inherit" });
+  return readBenchJson(PKG);
 }
 
 /**

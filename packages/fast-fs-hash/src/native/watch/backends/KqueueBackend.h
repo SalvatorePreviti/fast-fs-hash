@@ -15,7 +15,7 @@
  * open/close fds, emit create/delete). A file NOTE_WRITE/EXTEND/ATTRIB re-stats
  * and emits a meta-gated update. NOTE_DELETE/RENAME/REVOKE closes the fd and
  * emits a delete (recursively for directories; a watcher root below one is re-added and diffed, and so is a
- * followed link whose target went away). A followed link with no target has no node: checkDanglingLinks
+ * followed link whose target went away). A followed link with no target has no node: checkResolutions
  * watches it once it resolves.
  */
 
@@ -96,8 +96,9 @@ namespace fast_fs_hash {
       this->retarget_(true);
     }
 
-    /** Tree mode re-opens only the walk units that changed (rediffUnits_); `everything`, a mode switch, files mode
-     *  and followSymlinks re-open every node. What changed meanwhile, under paths both sets watch, is diffed. */
+    /** Tree mode re-opens only the walk units that changed (rediffUnits_), files mode only the members and roots
+     *  that changed (retargetMembers_); `everything` and followSymlinks in tree mode re-open every node. What
+     *  changed meanwhile, under paths both sets watch, is diffed. */
     void retarget_(bool everything) {
       if (this->kq_ < 0) {
         return;
@@ -106,7 +107,10 @@ namespace fast_fs_hash {
       std::vector<std::string> oldReal = std::move(this->rootReal_);
       this->refreshConfig_();
       std::vector<RawEvent> out;
-      if (!everything && !old.members && !this->members_ && !this->follow_) {
+      if (!everything && this->members_) {  // the mode is fixed: old.members is set too
+        this->known_ = std::move(old.known);
+        this->retargetMembers_(*old.roots, *old.members);
+      } else if (!everything && !this->follow_) {
         this->known_ = std::move(old.known);
         this->resolveRootReal_();
         this->rediffUnits_(old.roots, oldReal, out);
@@ -117,7 +121,7 @@ namespace fast_fs_hash {
       this->w_->ingestSoon(out);
     }
 
-    /** Files mode holds an fd per member: a member change re-opens, as a targets change does. */
+    /** Files mode holds an fd per member: a member change is a target change. */
     void onMembersChanged() override { this->onTargetsChanged(); }
 
     bool beginStop() override {
@@ -155,7 +159,7 @@ namespace fast_fs_hash {
 
     /** A dangling link whose folder is still watched and that resolves now is watched, its files reported as
      *  created; one no longer a link there is forgotten. */
-    void checkDanglingLinks() override {
+    void checkResolutions(bool /*barrier*/) override {
       if (this->dangling_.empty()) {
         return;
       }
@@ -348,15 +352,23 @@ namespace fast_fs_hash {
           auto existing = this->byPath_.find(child);
           if (existing == this->byPath_.end()) {
             added.push_back(child);
+          } else if (existing->second->isDir != S_ISDIR(st.st_mode)) {
+            // The other kind took the path: its node's own delete may come later in this drain, after the new one's.
+            if (existing->second->isDir) {
+              this->removeSubtree_(child, out);
+            } else {
+              this->remove_(existing->second, out, true);
+            }
+            added.push_back(child);
           } else if (
-            existing->second->isDir && S_ISDIR(st.st_mode) &&
+            existing->second->isDir &&
             existing->second->dirId !=
               std::pair<uint64_t, uint64_t>{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)}
           ) {
             // A folder moved in over one of the same name: the old node watches the folder that went away.
             this->removeSubtree_(child, out);
             added.push_back(child);
-          } else if (!existing->second->isDir && S_ISREG(st.st_mode)) {
+          } else if (!existing->second->isDir) {
             // Atomic save (rename over the file) swaps the inode, leaving us
             // watching the old, now-unlinked one. Detect the swap, drop the stale
             // fd silently, re-watch the new inode, and surface a single update
@@ -423,12 +435,11 @@ namespace fast_fs_hash {
      *  creates for files when `out` is non-null. Iterative (explicit stack) so a
      *  deep tree can't overflow the loop thread's stack.
      *
-     *  In files-set mode (`shallow_`) only `root`'s direct entries are registered
-     *  and no child directory is enumerated: kqueue needs an open fd per watched
-     *  node, so descending would burn the process fd limit on subtrees that hold
-     *  no member. The stack carries a per-entry `enumerate` flag rather than a
-     *  depth counter — `root` must always list its children, its children must
-     *  not. */
+     *  In files-set mode (`shallow_`) only a watcher root's direct entries are
+     *  registered and no other directory is enumerated: kqueue needs an open fd per
+     *  watched node, so descending would burn the process fd limit on subtrees that
+     *  hold no member. The stack carries a per-entry `enumerate` flag rather than a
+     *  depth counter — a root lists its children, its children do not. */
     void add_(const std::string & root, std::vector<RawEvent> * out, std::unordered_map<std::string, FileMeta> & into) {
       struct Entry {
         std::string path;
@@ -438,14 +449,14 @@ namespace fast_fs_hash {
         bool listed;  // `info` holds its parent's listing of it; the start is stat'd when popped
         PollListed info;
       };
-      std::vector<Entry> stack;
-      stack.push_back(Entry{root, true, 0, false, false, {}});
-      // A folder below a followed link may be reached again by another path: its listing is kept and replayed then,
-      // ignored entries too (a glob skipping one on this path may not on another), as poll_scan_tree does.
-      std::map<std::pair<uint64_t, uint64_t>, std::vector<PollListed>> listings;
       // A watcher root opened here stays out of its parent folder's children: that folder's rescan lstats a link
       // root as no folder and would drop it.
       const bool rootIsTarget = this->isRoot_(root);
+      std::vector<Entry> stack;
+      stack.push_back(Entry{root, !this->shallow_ || rootIsTarget, 0, false, false, {}});  // files mode lists roots only
+      // A folder below a followed link may be reached again by another path: its listing is kept and replayed then,
+      // ignored entries too (a glob skipping one on this path may not on another), as poll_scan_tree does.
+      std::map<std::pair<uint64_t, uint64_t>, std::vector<PollListed>> listings;
       // Following, a folder is skipped only when on its own path (a cycle), so one two links reach is watched under
       // each: `above`, the folders from the outermost root down to `root`'s parent (read at the first folder met);
       // `onPath`, those this walk entered (watched or not).
@@ -756,6 +767,66 @@ namespace fast_fs_hash {
       this->byVnode_.clear();
       this->byFd_.clear();
       this->dangling_.clear();
+    }
+
+    /** Files mode: the nodes of removed members and roots closed, added ones opened and baselined silently (as at
+     *  start()); kept nodes untouched, so nothing is reported for them. Leaves the nodes `arm_` would open. */
+    void retargetMembers_(const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers) {
+      const auto & roots = *this->roots_;
+      const auto & members = *this->members_;
+      std::vector<RawEvent> none;
+      for (const auto & m : oldMembers) {
+        if (members.count(m)) {
+          continue;
+        }
+        this->dangling_.erase(m);
+        const auto it = this->byPath_.find(m);
+        if (it != this->byPath_.end() && !this->isRoot_(m)) {
+          this->remove_(it->second, none, false);
+        } else {
+          this->known_.erase(m);  // a root's node stays: only its entry as a member goes
+        }
+      }
+      // Deepest first, as arm_: a root that is a member folder of a shallower root is listed as a root.
+      std::vector<const std::string *> added;
+      for (const auto & r : roots) {
+        if (!std::binary_search(oldRoots.begin(), oldRoots.end(), r)) {
+          added.push_back(&r);
+        }
+      }
+      std::sort(added.begin(), added.end(), [](const std::string * a, const std::string * b) {
+        return a->size() > b->size();
+      });
+      for (const std::string * r : added) {
+        if (this->byPath_.count(*r)) {
+          this->unlinkFromParent_(*r);  // a member folder now a root: its members are added below
+        } else {
+          this->add_(*r, nullptr, this->known_);
+        }
+      }
+      // After the added roots: a parent that is one of them has its node now.
+      for (const auto & r : oldRoots) {
+        const auto it = std::binary_search(roots.begin(), roots.end(), r) ? this->byPath_.end() : this->byPath_.find(r);
+        if (it == this->byPath_.end()) {
+          continue;
+        }
+        if (members.count(r)) {
+          this->linkToParent_(r);  // a member folder of its parent's root, as arm_ leaves it
+        } else {
+          this->remove_(it->second, none, false);  // the members in it went above
+        }
+      }
+      for (const auto & m : members) {
+        if (oldMembers.count(m)) {
+          continue;
+        }
+        FileMeta meta;
+        if (!this->byPath_.count(m)) {
+          this->add_(m, nullptr, this->known_);
+        } else if (poll_stat_member(m, this->directories_, meta)) {
+          this->known_[m] = meta;  // a root's node, a member folder now: its entry as one, as add_ records it
+        }
+      }
     }
 
     /** Rebuild all watches from the current config (silent unless `out` given). */

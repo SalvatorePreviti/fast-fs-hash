@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { BuiltBundle } from "vite-plugin-precooked";
+import { precookedNodeEntry } from "vite-plugin-precooked";
 import { describe, expect, test } from "vitest";
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/lib/api.js");
+const nestedDepEntry = path.resolve(import.meta.dirname, "fixtures/nested-dep/node_modules/outer-pkg/index.js");
 
 /** Read the merged bundle file from disk. The plugin emits the bundle as a real .mjs file in the cache dir. */
 const readCode = (built: BuiltBundle): string => readFileSync(built.file, "utf8");
@@ -162,28 +165,22 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     expect(readCode(built)).toContain("MemoryCookieStore");
   });
 
-  test("'external' resolves to absolute paths so version-sensitive deps stay correct", async () => {
-    // jsdom ships its own nested `whatwg-mimetype@5` whose API differs
-    // from the top-level `@3` install. With external mode, the plugin
-    // resolves at build time against jsdom's location and emits an
-    // **absolute path** for the runtime require — so Node loads the
-    // right copy regardless of where the bundle file lives.
+  test("'external' requires a package's own nested copy of a dependency, not the hoisted one", async () => {
+    // `inner-dep` is installed twice: hoisted, and nested under `outer-pkg`, the copy it depends on. The
+    // require is resolved at build time against `outer-pkg`, so the artifact loads that copy wherever it lives.
     await using handle = definePrecookedBundles([
       {
-        name: "abs-paths",
-        entries: { jsdom: jsdomEntry },
+        name: "nested-dep",
+        entries: { "outer-pkg": nestedDepEntry },
         cache: false,
         watch: false,
         transitivePackages: "external",
       },
     ]);
-    const built = await handle.resolve("abs-paths");
-
-    // The require call should contain a path segment proving it's the
-    // nested copy (`/jsdom/node_modules/whatwg-mimetype/`). Mangled
-    // require identifier + template-literal path tolerated.
-    expect(readCode(built)).toMatch(
-      /\b\w+\(["'`][^"'`]*[/\\]jsdom[/\\]node_modules[/\\]whatwg-mimetype[/\\][^"'`]*["'`]\)/
-    );
+    const file = await precookedNodeEntry(handle, "outer-pkg");
+    const loaded = (await import(pathToFileURL(file).href)) as { VERSION?: string };
+    expect(loaded.VERSION).toBe("inner-dep-2.0.0");
+    // Loaded, not inlined: bundling would resolve from `outer-pkg` too, and land on the same value.
+    expect(readCode(await handle.resolve("nested-dep"))).not.toContain("inner-dep-2.0.0");
   });
 });

@@ -7,7 +7,7 @@
  */
 
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "../_bench-options";
 
 const benchOptions = getBenchOptions({ time: 100, warmupTime: 50, warmupIterations: 3 });
@@ -28,99 +28,67 @@ const OUT_BUF = Buffer.alloc(16);
 const OUT_BUF_32 = Buffer.alloc(32);
 
 describe.each(BUFFERS)("digestBuffer", (buf) => {
-  describe(buf.length + " B", () => {
+  test(buf.length + " B", async ({ bench }) => {
     const n = native.digestBuffer;
-    bench(
-      "Native",
-      () => {
-        n(buf);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(buf);
+    }).run(benchOptions);
   });
 });
 
 describe.each(BUFFERS)("digestBufferTo", (buf) => {
-  describe(buf.length + " B", () => {
+  test(buf.length + " B", async ({ bench }) => {
     const n = native.digestBufferTo;
-    bench(
-      "Native",
-      () => {
-        n(buf, OUT_BUF);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(buf, OUT_BUF);
+    }).run(benchOptions);
   });
 });
 
 describe.each(BUFFERS)("digestBufferTo (with offset)", (buf) => {
-  describe(buf.length + " B", () => {
+  test(buf.length + " B", async ({ bench }) => {
     const n = native.digestBufferTo;
-    bench(
-      "Native",
-      () => {
-        n(buf, OUT_BUF_32, 8);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(buf, OUT_BUF_32, 8);
+    }).run(benchOptions);
   });
 });
 
 describe("digestBufferRange", () => {
-  describe("16 B slice of 4 KB (offset 100)", () => {
+  test("16 B slice of 4 KB (offset 100)", async ({ bench }) => {
     const n = native.digestBufferRange;
-    bench(
-      "Native",
-      () => {
-        n(MEDIUM_BUF, 100, 16);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(MEDIUM_BUF, 100, 16);
+    }).run(benchOptions);
   });
-  describe("2 KB slice of 4 KB (offset 512)", () => {
+  test("2 KB slice of 4 KB (offset 512)", async ({ bench }) => {
     const n = native.digestBufferRange;
-    bench(
-      "Native",
-      () => {
-        n(MEDIUM_BUF, 512, 2048);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(MEDIUM_BUF, 512, 2048);
+    }).run(benchOptions);
   });
 });
 
 describe("digestBufferRangeTo", () => {
-  describe("16 B slice of 4 KB (offset 100)", () => {
+  test("16 B slice of 4 KB (offset 100)", async ({ bench }) => {
     const n = native.digestBufferRangeTo;
-    bench(
-      "Native",
-      () => {
-        n(MEDIUM_BUF, 100, 16, OUT_BUF);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(MEDIUM_BUF, 100, 16, OUT_BUF);
+    }).run(benchOptions);
   });
-  describe("2 KB slice of 4 KB (offset 512)", () => {
+  test("2 KB slice of 4 KB (offset 512)", async ({ bench }) => {
     const n = native.digestBufferRangeTo;
-    bench(
-      "Native",
-      () => {
-        n(MEDIUM_BUF, 512, 2048, OUT_BUF);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(MEDIUM_BUF, 512, 2048, OUT_BUF);
+    }).run(benchOptions);
   });
 });
 
 describe("digestBufferRangeTo (with offset)", () => {
-  describe("16 B slice of 4 KB (offset 100), out offset 8", () => {
+  test("16 B slice of 4 KB (offset 100), out offset 8", async ({ bench }) => {
     const n = native.digestBufferRangeTo;
-    bench(
-      "Native",
-      () => {
-        n(MEDIUM_BUF, 100, 16, OUT_BUF_32, 8);
-      },
-      benchOptions
-    );
+    await bench("Native", () => {
+      n(MEDIUM_BUF, 100, 16, OUT_BUF_32, 8);
+    }).run(benchOptions);
   });
 });

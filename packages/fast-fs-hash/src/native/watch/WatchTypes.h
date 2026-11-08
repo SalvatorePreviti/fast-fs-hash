@@ -40,6 +40,19 @@ namespace fast_fs_hash {
     bool isDir = false;
   };
 
+  /** `path` known as `old` and found as `now`: a change of kind is the old kind's delete and the new kind's create,
+   *  a file that differs an update; a folder never updates. */
+  FSH_FORCE_INLINE void watch_emit_present(
+    const std::string & path, const FileMeta & old, const FileMeta & now, std::vector<RawEvent> & out
+  ) {
+    if (old.isDir != now.isDir) [[unlikely]] {
+      out.push_back(RawEvent{path, WatchEventType::Delete, old.isDir});
+      out.push_back(RawEvent{path, WatchEventType::Create, now.isDir});
+    } else if (!now.isDir && old.differs(now)) {
+      out.push_back(RawEvent{path, WatchEventType::Update});
+    }
+  }
+
   /** Diff `oldSnap` → `cur` (both abs-path → FileMeta) into create/update/delete events. */
   inline void watch_diff(
     const std::unordered_map<std::string, FileMeta> & oldSnap,
@@ -47,12 +60,11 @@ namespace fast_fs_hash {
     std::vector<RawEvent> & out
   ) {
     for (const auto & kv : cur) {
-      const bool isDir = kv.second.isDir;
       auto it = oldSnap.find(kv.first);
       if (it == oldSnap.end()) {
-        out.push_back(RawEvent{kv.first, WatchEventType::Create, isDir});
-      } else if (!isDir && it->second.differs(kv.second)) {
-        out.push_back(RawEvent{kv.first, WatchEventType::Update, isDir});  // dirs never emit update
+        out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+      } else {
+        watch_emit_present(kv.first, it->second, kv.second, out);
       }
     }
     for (const auto & kv : oldSnap) {

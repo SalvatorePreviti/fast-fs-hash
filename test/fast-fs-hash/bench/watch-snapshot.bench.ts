@@ -15,7 +15,7 @@ import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-watch-snapshot-bench-${process.pid}`);
@@ -83,14 +83,20 @@ describe("watch snapshots", async () => {
   const previous = nodeSnapshotSync(TREE);
   const opts = getBenchOptions();
 
-  describe("writeWatchSnapshot (~5000 files)", () => {
-    bench("native", async () => void (await native.writeWatchSnapshot(TREE, SNAPSHOT)), opts);
-    bench("Node.js (sync, readdir + statSync)", () => void nodeSnapshotSync(TREE), opts);
-    bench("Node.js (async, readdir + stat)", async () => void (await nodeSnapshot(TREE)), opts);
+  test("writeWatchSnapshot (~5000 files)", async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => void (await native.writeWatchSnapshot(TREE, SNAPSHOT))),
+      bench("Node.js (sync, readdir + statSync)", () => void nodeSnapshotSync(TREE)),
+      bench("Node.js (async, readdir + stat)", async () => void (await nodeSnapshot(TREE))),
+      opts
+    );
   });
 
-  describe("getWatchEventsSince — unchanged tree (~5000 files)", () => {
-    bench("native", async () => void (await native.getWatchEventsSince(TREE, SNAPSHOT)), opts);
-    bench("Node.js (sync, re-walk + diff)", () => void nodeDiffSync(TREE, previous), opts);
+  test("getWatchEventsSince — unchanged tree (~5000 files)", async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => void (await native.getWatchEventsSince(TREE, SNAPSHOT))),
+      bench("Node.js (sync, re-walk + diff)", () => void nodeDiffSync(TREE, previous)),
+      opts
+    );
   });
 });

@@ -10,7 +10,7 @@
 import { unlinkSync } from "node:fs";
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -24,7 +24,7 @@ function cp(cacheDir: string, label: string): string {
   return path.join(cacheDir, `${label}-${++counter}.cache`);
 }
 
-describe("FileHashCache — no existing cache", async () => {
+test("FileHashCache — no existing cache", async ({ bench }) => {
   const { files, cacheDir } = generate();
 
   // Warmup
@@ -38,16 +38,12 @@ describe("FileHashCache — no existing cache", async () => {
   const benchCp = cp(cacheDir, "cold");
   const benchCache = new FileHashCache({ cachePath: benchCp, files, rootPath: RAW_DATA_DIR });
 
-  bench(
-    "native  no existing cache",
-    async () => {
-      try {
-        unlinkSync(benchCp);
-      } catch {}
-      benchCache.invalidateAll();
-      using session = await benchCache.open();
-      await session.write();
-    },
-    IO_BENCH_OPTS
-  );
+  await bench("native  no existing cache", async () => {
+    try {
+      unlinkSync(benchCp);
+    } catch {}
+    benchCache.invalidateAll();
+    using session = await benchCache.open();
+    await session.write();
+  }).run(IO_BENCH_OPTS);
 });

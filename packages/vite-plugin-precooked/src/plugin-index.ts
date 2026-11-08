@@ -7,6 +7,7 @@
  * caller destructures the result into consts, so the hot hooks still read a closed-over binding rather
  * than a property of an object.
  */
+import { dirname } from "node:path";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
@@ -21,6 +22,16 @@ export interface CherryRoot {
   specifiers: string[];
 }
 
+/**
+ * A declared key's bundle and entry file. A deep specifier resolves from its own key's entry: in a
+ * merged bundle another entry's package may not see it.
+ */
+export interface DeclaredOwner {
+  name: string;
+  entryFile: string;
+  entryDir: string;
+}
+
 export interface PluginIndex {
   /** `resolveId`'s rust pre-filter: declared-key head segments plus our virtual prefix. */
   resolveIdFilter: RegExp;
@@ -31,11 +42,11 @@ export interface PluginIndex {
   /** Declared entry FILE → its specifier, under both the declared spelling and its realpath. */
   specifierByEntryFile: Map<string, string>;
   /**
-   * Bundle owning `source`: exact declared key, or the longest `/`-boundary prefix that is one
-   * (which covers arbitrarily deep cherry-pick paths). {@link resolveIdFilter} has already gated
-   * entry to plausibly-precooked specifiers.
+   * The declared entry owning `source`: exact declared key, or the longest `/`-boundary prefix that
+   * is one (which covers arbitrarily deep cherry-pick paths). {@link resolveIdFilter} has already
+   * gated entry to plausibly-precooked specifiers.
    */
-  findBundleNameForSource: (source: string) => string | undefined;
+  ownerOfSource: (source: string) => DeclaredOwner | undefined;
   /** The cherry-pick package `file` sits inside, if any. */
   cherryRootForFile: (file: string) => CherryRoot | undefined;
 }
@@ -111,15 +122,14 @@ function longestFirstAlternation(values: readonly string[]): string {
 export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
   const bundles = handle.bundles;
 
-  // Declared-key → bundle name, so lazy resolveId maps a bare specifier (or `pkg/subpath`) to its
+  // Declared key → its owner, so lazy resolveId maps a bare specifier (or `pkg/subpath`) to its
   // bundle before any build. Last-declared wins on collision.
-  const declaredKeyToBundleName = new Map<string, string>();
+  const ownerByDeclaredKey = new Map<string, DeclaredOwner>();
   const prebuildNames: string[] = [];
   for (let i = 0, bLen = bundles.length; i < bLen; ++i) {
     const b = bundles[i] as Bundles[number];
-    const keys = Object.keys(b.entries);
-    for (let k = 0, kLen = keys.length; k < kLen; ++k) {
-      declaredKeyToBundleName.set(keys[k] as string, b.name);
+    for (const [key, entryFile] of Object.entries(b.entries)) {
+      ownerByDeclaredKey.set(key, { name: b.name, entryFile, entryDir: dirname(entryFile) });
     }
     // Per-bundle wins over handle-level, already merged onto `b.prebuild` by definePrecookedBundles.
     if (b.prebuild === true) {
@@ -155,14 +165,14 @@ export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
     prebuildNames,
     specifierByEntryFile,
 
-    findBundleNameForSource(source: string): string | undefined {
-      const exact = declaredKeyToBundleName.get(source);
+    ownerOfSource(source: string): DeclaredOwner | undefined {
+      const exact = ownerByDeclaredKey.get(source);
       if (exact !== undefined) {
         return exact;
       }
       let i = source.lastIndexOf("/");
       while (i > 0) {
-        const hit = declaredKeyToBundleName.get(source.slice(0, i));
+        const hit = ownerByDeclaredKey.get(source.slice(0, i));
         if (hit !== undefined) {
           return hit;
         }

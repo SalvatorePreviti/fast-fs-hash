@@ -1,5 +1,5 @@
 /**
- * Child vitest config for `../multi-project.test.ts`, in the shape vitest 3.2+
+ * Child vitest config for `../multi-project.test.ts`, in the shape vitest
  * expects: `test.projects` with one shared handle passed to every project's
  * plugin instance. The parent asserts both projects resolved through the
  * precooked bundle and that only ONE artifact was produced for the two of them.

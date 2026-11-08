@@ -16,7 +16,7 @@ import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-count-files-bench-${process.pid}`);
@@ -68,30 +68,35 @@ describe("countFiles", async () => {
   // `onlyFiles` forces enumeration (the fair "count only files" comparison to
   // Node's Dirent.isFile filter) — the unfiltered default would take the O(1)
   // fast path on macOS, benched separately below.
-  describe("flat directory, files only (5000)", () => {
-    bench("native (sync)", () => void native.countFilesSync(FLAT, { onlyFiles: true }), opts);
-    bench("native (async)", async () => void (await native.countFiles(FLAT, { onlyFiles: true })), opts);
-    bench("Node.js (sync, readdir withFileTypes)", () => void nodeCountSync(FLAT, false), opts);
-    bench("Node.js (async, readdir withFileTypes)", async () => void (await nodeCount(FLAT, false)), opts);
-  });
-
-  describe("recursive tree, files only (~5000)", () => {
-    bench("native (sync)", () => void native.countFilesSync(TREE, { recursive: true, onlyFiles: true }), opts);
-    bench(
-      "native (async)",
-      async () => void (await native.countFiles(TREE, { recursive: true, onlyFiles: true })),
+  test("flat directory, files only (5000)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.countFilesSync(FLAT, { onlyFiles: true })),
+      bench("native (async)", async () => void (await native.countFiles(FLAT, { onlyFiles: true }))),
+      bench("Node.js (sync, readdir withFileTypes)", () => void nodeCountSync(FLAT, false)),
+      bench("Node.js (async, readdir withFileTypes)", async () => void (await nodeCount(FLAT, false))),
       opts
     );
-    bench("Node.js (sync, readdir recursive)", () => void nodeCountSync(TREE, true), opts);
-    bench("Node.js (async, readdir recursive)", async () => void (await nodeCount(TREE, true)), opts);
+  });
+
+  test("recursive tree, files only (~5000)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.countFilesSync(TREE, { recursive: true, onlyFiles: true })),
+      bench("native (async)", async () => void (await native.countFiles(TREE, { recursive: true, onlyFiles: true }))),
+      bench("Node.js (sync, readdir recursive)", () => void nodeCountSync(TREE, true)),
+      bench("Node.js (async, readdir recursive)", async () => void (await nodeCount(TREE, true))),
+      opts
+    );
   });
 
   // The default (count every entry, one level, unfiltered) → macOS reads the
   // count from directory metadata (getattrlist) in O(1); Node must enumerate.
-  describe("all entries — macOS O(1) fast path (5000)", () => {
-    bench("native (sync)", () => void native.countFilesSync(FLAT), opts);
-    bench("native (async)", async () => void (await native.countFiles(FLAT)), opts);
-    bench("Node.js (sync, readdir)", () => void readdirSync(FLAT).length, opts);
-    bench("Node.js (async, readdir)", async () => void (await readdir(FLAT)).length, opts);
+  test("all entries — macOS O(1) fast path (5000)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => void native.countFilesSync(FLAT)),
+      bench("native (async)", async () => void (await native.countFiles(FLAT))),
+      bench("Node.js (sync, readdir)", () => void readdirSync(FLAT).length),
+      bench("Node.js (async, readdir)", async () => void (await readdir(FLAT)).length),
+      opts
+    );
   });
 });

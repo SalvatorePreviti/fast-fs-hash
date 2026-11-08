@@ -13,7 +13,9 @@ export interface WatchEvent {
   readonly path: string;
   /** What happened to the path. */
   readonly type: WatchEventType;
-  /** True for a directory event (only emitted when `directories: true`); directories never `update`. */
+  /** True for a directory event (only emitted when `directories: true`, a root's own folder included);
+   *  directories never `update`. A path that changes kind gets a `delete` of the old kind, then a `create` of the
+   *  new (only the file's with `directories: false`). */
   readonly isDir: boolean;
 }
 
@@ -37,9 +39,10 @@ export type WatchBackendName = "fsevents" | "inotify" | "kqueue" | "windows" | "
 
 /** A debounced, coalesced batch delivered to `onChange`. */
 export interface WatchBatch {
-  /** Per-path merged events in this batch. In `files`-set mode, only members are present. */
+  /** The coalesced events: one per path, or two for a path that changed kind (the old kind's `delete` first). In
+   *  `files`-set mode, only members are present. */
   readonly events: readonly WatchEvent[];
-  /** Distinct changed paths (convenience; 1:1 with `events` by path). */
+  /** The changed paths (convenience): `events`' paths, index for index. */
   readonly paths: readonly string[];
   /** True when a bounded async-iterator queue dropped batches (see `maxQueue`):
    *  consumers should full-rescan. Events the OS dropped are recovered by a rescan
@@ -80,19 +83,24 @@ export type WatchErrorListener = (error: Error) => unknown;
 export interface WatchOptions {
   /** Directories (watched recursively) and/or individual files to watch. A root may not
    *  exist yet, or be removed and created again: a root gone or come is reported as a
-   *  `delete` or `create` of the root (a folder root's own event, `directories` or not)
-   *  and of its files, and the root is watched again once it exists. A root replaced by
+   *  `delete` or `create` of its files (and of a folder root itself with `directories`),
+   *  and the root is watched again once it exists. A root changing kind gets a `delete`
+   *  of the old kind, then a `create` of the new (the folder's half only with
+   *  `directories`). A root replaced by
    *  one of the same kind (a folder recreated at its path, a symlink pointed elsewhere) is
    *  watched anew and reported by the files that differ, with no event for a folder root (a
    *  file root as an `update`). On Windows a symlink root pointed elsewhere keeps its old
-   *  watch, and one linking to a file is watched as the link itself. */
+   *  watch, and one linking to a file is watched as the link itself. On a case-insensitive
+   *  volume spell roots (and `files`) as on disk: with `"fsevents"` a member spelled otherwise
+   *  misses its changes, a file root so spelled may miss its saves. */
   paths?: string | readonly string[];
 
   /**
    * The known set of files we actually care about. When set:
    *  - batches are filtered to members (non-members never wake `onChange`);
    *  - the roots are derived from this set (each member's folder); `paths` is not used.
-   * Fully dynamic — change any time via `setFiles` / `add` / `remove`.
+   * Changed any time via `setFiles` / `add` / `remove`; a watcher created with `files` keeps watching a set
+   * (`setPaths` throws), one created without keeps watching roots (`setFiles` throws).
    */
   files?: readonly string[];
 
@@ -128,11 +136,14 @@ export interface WatchOptions {
    *  paths (two links to one folder, a link to a folder in the root) is reported under each, so links nested in
    *  linked folders multiply its events; a link back to a folder on its own path (a cycle) is not followed (on
    *  Windows not detected). A root or a listed member (`files`) that is a symlink, to a folder or a file, is
-   *  followed either way (on Windows, a link to a folder only). */
+   *  followed either way (on Windows, a link to a folder only). A link is read again when it changes itself; a change
+   *  further along what it resolves through (another link on the way re-pointed) is always seen by `"poll"`; the
+   *  other backends may see it only at the next change of the roots. */
   followSymlinks?: boolean;
   /**
-   * Also emit directory create/delete events (`isDir: true`). Directories never
-   * emit `update`. Default false (file events only). Supported by all backends.
+   * Also emit directory create/delete events (`isDir: true`), a folder root's own
+   * included. Directories never emit `update`. Default false (file events only).
+   * Supported by all backends.
    */
   directories?: boolean;
   /** The OS mechanism to watch with; see {@link WatchBackend}. Default `"default"`,

@@ -101,8 +101,8 @@ namespace fast_fs_hash {
         auto it = old.known.find(kv.first);
         if (it == old.known.end()) {
           out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
-        } else if (!kv.second.isDir && it->second.differs(kv.second)) {
-          out.push_back(RawEvent{kv.first, WatchEventType::Update});
+        } else {
+          watch_emit_present(kv.first, it->second, kv.second, out);
         }
       }
       for (const auto & kv : old.known) {
@@ -286,8 +286,8 @@ namespace fast_fs_hash {
           if (watch_targets_cover(oldRoots, nullptr, kv.first)) {
             out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
           }
-        } else if (!kv.second.isDir && it->second.differs(kv.second)) {
-          out.push_back(RawEvent{kv.first, WatchEventType::Update});
+        } else {
+          watch_emit_present(kv.first, it->second, kv.second, out);
         }
       }
       for (const auto & kv : before) {
@@ -313,8 +313,7 @@ namespace fast_fs_hash {
      *  folder is (not on Windows, where a stat reads the link itself); followSymlinks decides for the links a walk
      *  meets. */
     bool statWatchedFile_(const std::string & path, FileMeta & meta) const {
-      return poll_stat_file(path.c_str(), meta, this->follow_) ||
-        (!this->follow_ && (this->isRoot_(path) || this->isListedMember_(path)) && poll_stat_file(path.c_str(), meta, true));
+      return poll_stat_file(path.c_str(), meta, this->follow_ || this->isRoot_(path) || this->isListedMember_(path));
     }
 
     /** Stat the watched set directly into `out` — the files-mode baseline.
@@ -327,6 +326,22 @@ namespace fast_fs_hash {
         FileMeta meta;
         if (poll_stat_member(m, this->directories_, meta)) {
           out[m] = meta;
+        }
+      }
+    }
+
+    /** Files mode, the members changed: added members baselined silently (the old members never covered them),
+     *  removed ones forgotten. */
+    void rediffMembers_(const std::unordered_set<std::string> & oldMembers) {
+      for (const auto & m : *this->members_) {
+        FileMeta meta;
+        if (!oldMembers.count(m) && poll_stat_member(m, this->directories_, meta)) {
+          this->known_[m] = meta;
+        }
+      }
+      for (const auto & m : oldMembers) {
+        if (!this->members_->count(m)) {
+          this->known_.erase(m);
         }
       }
     }
@@ -460,8 +475,8 @@ namespace fast_fs_hash {
         auto it = this->known_.find(kv.first);
         if (it == this->known_.end()) {
           out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
-        } else if (!kv.second.isDir && it->second.differs(kv.second)) {
-          out.push_back(RawEvent{kv.first, WatchEventType::Update});  // dirs never update
+        } else {
+          watch_emit_present(kv.first, it->second, kv.second, out);
         }
         this->known_[kv.first] = kv.second;
       }
@@ -477,7 +492,7 @@ namespace fast_fs_hash {
     }
 
 #ifndef _WIN32
-    /** A followed entry whose stat failed: a dangling link is kept for checkDanglingLinks. */
+    /** A followed entry whose stat failed: a dangling link is kept for checkResolutions. */
     void noteDangling_(const std::string & path) {
       struct stat lst;
       if (::lstat(path.c_str(), &lst) == 0 && S_ISLNK(lst.st_mode)) {

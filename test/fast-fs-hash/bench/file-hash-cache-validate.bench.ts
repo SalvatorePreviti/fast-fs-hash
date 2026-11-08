@@ -9,7 +9,7 @@
 
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -23,7 +23,7 @@ function cp(cacheDir: string, label: string): string {
   return path.join(cacheDir, `${label}-${++counter}.cache`);
 }
 
-describe("FileHashCache — no change", async () => {
+test("FileHashCache — no change", async ({ bench }) => {
   const { files, cacheDir } = generate();
 
   // Seed
@@ -43,12 +43,8 @@ describe("FileHashCache — no change", async () => {
 
   const benchCache = new FileHashCache({ cachePath: benchCp, files, rootPath: RAW_DATA_DIR });
 
-  bench(
-    "native  no change",
-    async () => {
-      benchCache.invalidateAll();
-      using _session = await benchCache.open();
-    },
-    IO_BENCH_OPTS
-  );
+  await bench("native  no change", async () => {
+    benchCache.invalidateAll();
+    using _session = await benchCache.open();
+  }).run(IO_BENCH_OPTS);
 });

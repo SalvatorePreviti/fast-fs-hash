@@ -116,9 +116,8 @@ describe("FileHashCache.watch()", () => {
       write(a, `a-${i}-${"x".repeat(i + 1)}`);
       await sleep(20); // faster than the handler: batches must queue, not overlap
     }
-    await waitFor(() => done > 0);
-    await sleep(200);
-    expect(maxInFlight).toBe(1);
+    await w.flush(); // every batch delivered and every handler settled
+    expect({ maxInFlight, ran: done > 0 }).toEqual({ maxInFlight: 1, ran: true });
   });
 
   it("routes an async onChange rejection to onError instead of crashing the process", async () => {
@@ -159,7 +158,7 @@ describe("FileHashCache.watch()", () => {
     watchers.push(w);
 
     write(untracked, "untracked-changed-longer");
-    await sleep(150);
+    await w.flush();
     expect(cache.needsOpen).toBe(false);
   });
 
@@ -180,10 +179,10 @@ describe("FileHashCache.watch()", () => {
     cache.configure({ files: [a] });
     expect(w.files).toEqual([a]);
     await baseline(cache); // re-establish a clean baseline after the config change
-    await sleep(60);
+    await w.flush();
 
     write(b, "b-changed-longer"); // no longer tracked → must not invalidate
-    await sleep(150);
+    await w.flush();
     expect(cache.needsOpen).toBe(false);
 
     write(a, "a-changed-longer"); // still tracked → invalidates

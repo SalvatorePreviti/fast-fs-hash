@@ -15,9 +15,9 @@
  */
 
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { benchJsonPath, getPackage, PACKAGE_NAMES, ROOT_DIR } from "./lib/utils.js";
+import { benchArgs, benchJsonPath, getPackage, PACKAGE_NAMES, ROOT_DIR } from "./lib/utils.js";
 
 const REPORT_DIR = "/tmp/fast-fs-hash-bench";
 
@@ -44,8 +44,10 @@ const passthrough = args.filter((a, i) => a !== "--smoke" && i !== pkgIdx && i !
 
 const outputJson = benchJsonPath(pkgName);
 mkdirSync(resolve(ROOT_DIR, "test/tmp"), { recursive: true });
+// A failed run is saved only if it wrote a report: never the previous run's.
+rmSync(outputJson, { force: true });
 
-const cmd = `npx vitest bench --project ${pkgName} --outputJson ${outputJson} ${passthrough}`.trim();
+const cmd = `npx vitest bench ${benchArgs(pkgName)} ${passthrough}`.trim();
 
 const env = { ...process.env };
 if (smoke) {

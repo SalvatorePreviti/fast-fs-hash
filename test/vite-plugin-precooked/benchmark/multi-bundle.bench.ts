@@ -12,47 +12,32 @@
  */
 
 import path from "node:path";
-import type { BenchOptions } from "vitest";
-import { bench, describe } from "vitest";
-import { BENCH_ROOT, runVitest } from "./bench-helpers.ts";
+import type { BenchRunOptions } from "vitest";
+import { test } from "vitest";
+import { BENCH_ROOT, runVitest, warmedBy } from "./bench-helpers.ts";
 
-const BENCH_OPTIONS: BenchOptions = {
+const BENCH_OPTIONS: BenchRunOptions = {
   iterations: 3,
   warmupIterations: 1,
   time: 0,
   throws: true,
 };
 
-describe("vitest run — date-fns + jsdom, 20 isolated workers", () => {
-  bench(
-    "raw (no plugin)",
-    async () => {
+test("vitest run — date-fns + jsdom, 20 isolated workers", async ({ bench }) => {
+  const cachedConfig = path.join(BENCH_ROOT, "vitest.multi-precooked-cached.config.ts");
+  await bench.compare(
+    bench("raw (no plugin)", async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-raw.config.ts"));
-    },
-    BENCH_OPTIONS
-  );
-
-  bench(
-    "precooked, bundled transitives, cold cache",
-    async () => {
+    }),
+    bench("precooked, bundled transitives, cold cache", async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked.config.ts"));
-    },
-    BENCH_OPTIONS
-  );
-
-  bench(
-    "precooked, bundled transitives, warm cache",
-    async () => {
-      await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked-cached.config.ts"));
-    },
-    { ...BENCH_OPTIONS, warmupIterations: 2 }
-  );
-
-  bench(
-    "precooked, external transitives, cold cache",
-    async () => {
+    }),
+    bench("precooked, bundled transitives, warm cache", warmedBy(cachedConfig), async () => {
+      await runVitest(cachedConfig);
+    }),
+    bench("precooked, external transitives, cold cache", async () => {
       await runVitest(path.join(BENCH_ROOT, "vitest.multi-precooked-external-deps.config.ts"));
-    },
+    }),
     BENCH_OPTIONS
   );
 });

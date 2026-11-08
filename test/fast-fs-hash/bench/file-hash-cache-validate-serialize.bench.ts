@@ -11,7 +11,7 @@
 import { copyFileSync } from "node:fs";
 import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { test } from "vitest";
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate, mutateModFile } = require("./generate-raw-data.cjs") as {
@@ -26,7 +26,7 @@ function cp(cacheDir: string, label: string): string {
   return path.join(cacheDir, `${label}-${++counter}.cache`);
 }
 
-describe("FileHashCache — 1 file changed", async () => {
+test("FileHashCache — 1 file changed", async ({ bench }) => {
   const { files, cacheDir } = generate();
 
   // Warmup
@@ -53,17 +53,13 @@ describe("FileHashCache — 1 file changed", async () => {
 
   const benchCache = new FileHashCache({ cachePath: benchCp, files, rootPath: RAW_DATA_DIR });
 
-  bench(
-    "native  1 file changed",
-    async () => {
-      copyFileSync(stalePath, benchCp);
-      benchCache.invalidateAll();
-      using session = await benchCache.open();
-      if (session.status === "upToDate") {
-        throw new Error("should not be upToDate");
-      }
-      await session.write();
-    },
-    IO_BENCH_OPTS
-  );
+  await bench("native  1 file changed", async () => {
+    copyFileSync(stalePath, benchCp);
+    benchCache.invalidateAll();
+    using session = await benchCache.open();
+    if (session.status === "upToDate") {
+      throw new Error("should not be upToDate");
+    }
+    await session.write();
+  }).run(IO_BENCH_OPTS);
 });

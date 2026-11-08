@@ -12,7 +12,7 @@ import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { findNearestFile, findNearestFileSync } from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const FIXTURE_DIR = path.join(tmpdir(), `fast-fs-hash-bench-find-nearest-file-${process.pid}`);
@@ -96,115 +96,74 @@ describe("findNearestFile", () => {
   const shallow = buildFixture(3);
   const deep = buildFixture(12);
 
-  describe("shallow (3 levels deep, 1 name)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("shallow (3 levels deep, 1 name)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestFileSync(shallow.start, ONE);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "native (async)",
-      async () => {
+      }),
+      bench("native (async)", async () => {
         await findNearestFile(shallow.start, ONE);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(shallow.start, ONE, false);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (async, fs.stat)",
-      async () => {
+      }),
+      bench("Node.js (async, fs.stat)", async () => {
         await nodeFind(shallow.start, ONE, false);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe("deep (12 levels deep, 1 name)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("deep (12 levels deep, 1 name)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestFileSync(deep.start, ONE);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "native (async)",
-      async () => {
+      }),
+      bench("native (async)", async () => {
         await findNearestFile(deep.start, ONE);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(deep.start, ONE, false);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe("deep (12 levels deep, 3 names)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("deep (12 levels deep, 3 names)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestFileSync(deep.start, THREE);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(deep.start, THREE, false);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe("deep (12 levels deep, 1 name, read)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("deep (12 levels deep, 1 name, read)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestFileSync(deep.start, ONE, { read: true });
-      },
-      getBenchOptions()
-    );
-    bench(
-      "native (async)",
-      async () => {
+      }),
+      bench("native (async)", async () => {
         await findNearestFile(deep.start, ONE, { read: true });
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync + readFileSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync + readFileSync)", () => {
         nodeFindSync(deep.start, ONE, true);
-      },
+      }),
       getBenchOptions()
     );
   });
 
-  describe("hit in the start directory (1 name)", () => {
-    bench(
-      "native (sync)",
-      () => {
+  test("hit in the start directory (1 name)", async ({ bench }) => {
+    await bench.compare(
+      bench("native (sync)", () => {
         findNearestFileSync(shallow.root, ONE);
-      },
-      getBenchOptions()
-    );
-    bench(
-      "Node.js (sync, fs.statSync)",
-      () => {
+      }),
+      bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(shallow.root, ONE, false);
-      },
+      }),
       getBenchOptions()
     );
   });

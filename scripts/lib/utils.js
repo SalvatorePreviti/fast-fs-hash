@@ -57,6 +57,46 @@ export function benchJsonPath(name) {
   return path.resolve(ROOT_DIR, "test/tmp", `bench-${name}.json`);
 }
 
+/**
+ * `vitest bench` arguments running one package's benchmarks into {@link benchJsonPath}: vitest runs them in a
+ * variant of the package's project named "<name> (bench)".
+ */
+export function benchArgs(name) {
+  return `--project "${name} (bench)" --reporter=default --reporter=json --outputFile.json=${benchJsonPath(name)}`;
+}
+
+/**
+ * A package's last `vitest bench` report as the groups the README generators read, or null when there is none or it
+ * is not vitest 5's format. A group is one `bench.compare()`: `fullName` "<file from the root> > <describe> > <test>",
+ * `benchmarks` `[{ name, mean (ms), hz, rank }]`.
+ */
+export function readBenchJson(name) {
+  const file = benchJsonPath(name);
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  const report = readJson(file);
+  if (!Array.isArray(report.testResults)) {
+    return null;
+  }
+  const files = [];
+  for (const testFile of report.testResults) {
+    const filepath = path.relative(ROOT_DIR, testFile.name);
+    const groups = [];
+    for (const test of testFile.assertionResults) {
+      for (const group of test.benchmarks ?? []) {
+        const benchmarks = [];
+        for (const task of group.tasks) {
+          benchmarks.push({ name: task.name, mean: task.latency.mean, hz: task.throughput.mean, rank: task.rank });
+        }
+        groups.push({ fullName: `${filepath} > ${group.name}`, benchmarks });
+      }
+    }
+    files.push({ filepath, groups });
+  }
+  return { files };
+}
+
 //  - Logging
 
 /** Log an unchanged/up-to-date item. */

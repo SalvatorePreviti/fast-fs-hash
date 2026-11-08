@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as native from "fast-fs-hash";
-import { bench, describe } from "vitest";
+import { describe, test } from "vitest";
 import { getBenchOptions } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -56,60 +56,42 @@ describe("digestFile (single file)", async () => {
 
   //  - Small file
 
-  describe(`small file (~${(small.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native",
-      async () => {
+  test(`small file (~${(small.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.digestFile(small.file);
-      },
-      getBenchOptions()
-    );
-
-    bench(
-      "Node.js crypto (md5)",
-      async () => {
+      }),
+      bench("Node.js crypto (md5)", async () => {
         await nodeCryptoHashFile(small.file);
-      },
+      }),
       getBenchOptions()
     );
   });
 
   //  - Medium file
 
-  describe(`medium file (~${(medium.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native",
-      async () => {
+  test(`medium file (~${(medium.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.digestFile(medium.file);
-      },
-      getBenchOptions()
-    );
-
-    bench(
-      "Node.js crypto (md5)",
-      async () => {
+      }),
+      bench("Node.js crypto (md5)", async () => {
         await nodeCryptoHashFile(medium.file);
-      },
+      }),
       getBenchOptions()
     );
   });
 
   //  - Large file
 
-  describe(`large file (~${(large.size / 1024).toFixed(1)} KB)`, () => {
-    bench(
-      "native",
-      async () => {
+  test(`large file (~${(large.size / 1024).toFixed(1)} KB)`, async ({ bench }) => {
+    await bench.compare(
+      bench("native", async () => {
         await native.digestFile(large.file);
-      },
-      getBenchOptions()
-    );
-
-    bench(
-      "Node.js crypto (md5)",
-      async () => {
+      }),
+      bench("Node.js crypto (md5)", async () => {
         await nodeCryptoHashFile(large.file);
-      },
+      }),
       getBenchOptions()
     );
   });
