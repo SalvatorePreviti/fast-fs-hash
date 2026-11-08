@@ -41,7 +41,9 @@ describe("vite-plugin-precooked: proxy load across a rebuild", () => {
   test("an unknown virtual id is still reported as unresolvable, not rebuilt for", async () => {
     const { plugin, handle } = setup();
     try {
-      const code = await plugin.load?.handler.call({}, "virtual:precook:nope:server:proxy:whatever");
+      // A well-formed id of this plugin, naming a bundle it does not have.
+      const minted = (await plugin.resolveId?.handler.call({}, `${SPEC}/internal/one`, undefined)) as string;
+      const code = await plugin.load?.handler.call({}, minted.replace("virtual:precook:two:", "virtual:precook:nope:"));
       expect(code ?? null).toBeNull();
     } finally {
       handle.dispose();

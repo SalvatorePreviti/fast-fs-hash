@@ -22,7 +22,7 @@ based on rc.1 feedback.
 
 - **Cross-version support**: Vite ≥ 6.4.5, Vitest ≥ 4.1.12 (both as
   optional peer dependencies — `npm i` installs neither), Rolldown
-  ≥ 1.2.4 (required peer), Node ≥ 22.
+  ≥ 1.3.0 (required peer), Node ≥ 22.
 - **Vite dev-server + vite build support**: bare specifiers resolve
   through the precooked bundle in `vite dev`, `vite build` (lib +
   ssr + browser) and vitest workers. Granular HMR for individual

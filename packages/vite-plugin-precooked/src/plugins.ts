@@ -33,9 +33,10 @@ export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined)
   return {
     name: "vite-plugin-precooked:intrinsics",
     transform: {
-      // Both filters run in rust pre-handler; `code` skips files with no intrinsic
-      // tokens. Banner returns null for comment-only matches (the `!== null` guard).
-      filter: { id: INTRINSICS_FILE_RE, code: INTRINSICS_CODE_RE },
+      // Run in rust pre-handler: `code` skips files with no intrinsic tokens; a `\0` id is a module
+      // rolldown generates, with no file to name. Comment-only matches get a null banner.
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: `\0` marks generated ids, by rollup convention.
+      filter: { id: { include: INTRINSICS_FILE_RE, exclude: /^\x00/ }, code: INTRINSICS_CODE_RE },
       handler(code: string, id: string): { code: unknown; map?: null } | null {
         // Extension alone, deliberately: the package `type` is NOT consulted. Rolldown classifies a
         // `.js` by syntax, so a CJS-authored file in a `"type": "module"` package is CJS to it — and

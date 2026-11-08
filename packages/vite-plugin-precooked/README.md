@@ -52,7 +52,7 @@ Results from Node.js v24.19.0.
 
 - **[rolldown](https://github.com/rolldown/rolldown)** — the native
   bundler that produces the merged ESM chunk per precooked bundle.
-  Required peer dep (`>=1.2.4`).
+  Required peer dep (`>=1.3.0`).
 - **[fast-fs-hash](https://github.com/SalvatorePreviti/fast-fs-hash)** —
   the only runtime dependency, and it carries four jobs here: the
   xxHash3-128 + LZ4 content-addressed cache (`.fsh`) whose fingerprint
@@ -73,10 +73,10 @@ peers, used only if you already have them.
 npm install --save-dev vite-plugin-precooked rolldown
 ```
 
-`rolldown` is a required peer dep (`>=1.2.4`). `vite` and `vitest` are
+`rolldown` is a required peer dep (`>=1.3.0`). `vite` and `vitest` are
 optional peer deps — bring whichever versions you already use.
 
-**Supported:** Vite ≥ 6.4.5 · Vitest ≥ 4.1.12 · Node ≥ 22 · Rolldown ≥ 1.2.4.
+**Supported:** Vite ≥ 6.4.5 · Vitest ≥ 4.1.12 · Node ≥ 22 · Rolldown ≥ 1.3.0.
 
 ### `vite-plugin-precooked/fast-fs-hash`
 
@@ -345,7 +345,8 @@ export interface VitePluginPrecooked {
   /**
    * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
    * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it. A proxy
-   * id no build serves any more resolves as its specifier does without the plugin.
+   * id no build serves any more resolves as its specifier does now (another bundle's proxy, or its
+   * source); a proxy id of another handle (another cache directory) is left to the plugin serving it.
    */
   resolveId?: VitePluginPrecookedHook<
     (
@@ -1549,7 +1550,7 @@ tree. So a watch session's resident size climbs with the number of
 rebuilds: measured over 10 edits to one file of a large bundle, 94 MB
 → 1141 MB.
 
-This is upstream, in rolldown 1.2.4 (the current release), not in this
+This is upstream (measured on rolldown 1.2.4), not in this
 plugin: a script with no plugin code, one stable input and identical
 options every round reproduces it, and nothing at the API level avoids
 it — `write()` behaves like `generate()`, reusing one bundler behaves

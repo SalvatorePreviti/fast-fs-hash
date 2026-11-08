@@ -72,7 +72,7 @@ beforeAll(() => {
       path.join(workDir, tarballName),
       "vite@6.4.5",
       "vitest@4.1.12",
-      "rolldown@^1.2.4",
+      "rolldown@1.3.0",
     ],
     { cwd: workDir, encoding: "utf8" }
   );

@@ -1,5 +1,6 @@
 import { orderedWalk } from "./async-utils.ts";
 import { isIdentifier } from "./js-identifier.ts";
+import { loadRolldownUtils } from "./lazy-loaders.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
 import { entryPackageRoot } from "./package-json.ts";
 import { escapeRegex, isCjsOrJsonSource, isNodeBuiltin, toComparablePath } from "./path-utils.ts";
@@ -235,20 +236,29 @@ interface LoadedModuleInfo {
   /** Experimental in rolldown; absent or "unknown" falls back to the extension test. */
   inputFormat?: ModuleInputFormat;
 }
+type ParseModuleId = typeof import("rolldown/utils").parseModuleId;
 type RolldownPluginLoadCtx = {
   load(opts: { id: string; resolveDependencies?: boolean | undefined }): Promise<LoadedModuleInfo | null>;
 };
 
-/** Queue a module's static + dynamic imports for the walk, skipping externals. */
+/**
+ * Queue a module's static + dynamic imports for the walk, skipping externals. rolldown names a module
+ * imported with attributes by its id plus the attributes: an external matches by its raw id.
+ */
 function enqueueDeps(
   info: LoadedModuleInfo,
   queue: string[],
   visited: Set<string>,
-  externalIds: ReadonlySet<string>
+  externalIds: ReadonlySet<string>,
+  parseModuleId: ParseModuleId
 ): void {
   const push = (id: string): void => {
-    if (!visited.has(id) && !externalIds.has(id) && id.charCodeAt(0) !== 0 && !isNodeBuiltin(id)) {
-      visited.add(id);
+    if (visited.has(id) || id.charCodeAt(0) === 0 || isNodeBuiltin(id)) {
+      return;
+    }
+    // Visited even when external, so an external imported from many modules is parsed once.
+    visited.add(id);
+    if (!externalIds.has(parseModuleId(id).rawId)) {
       queue.push(id);
     }
   };
@@ -374,11 +384,12 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
           // Traversal stays complete even though only `servableRoots` modules get a slot: a module
           // of a declared package can be reachable ONLY through a dependency of it, and dropping it
           // would leave a deep import loading a second copy from disk with no error to say so.
+          const parseModuleId = (await loadRolldownUtils()).parseModuleId;
           const visited = new Set<string>(uniqueEntryPaths);
           const queue: string[] = [];
           for (const info of infos) {
             if (info) {
-              enqueueDeps(info, queue, visited, externalIds);
+              enqueueDeps(info, queue, visited, externalIds, parseModuleId);
             }
           }
           await orderedWalk(
@@ -399,7 +410,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
                 );
               }
               if (info) {
-                enqueueDeps(info, queue, visited, externalIds);
+                enqueueDeps(info, queue, visited, externalIds, parseModuleId);
               }
             }
           );

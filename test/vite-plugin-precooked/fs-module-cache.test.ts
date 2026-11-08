@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createServer } from "vite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -40,6 +41,11 @@ function cacheKeyGeneratorOf(plugin: ReturnType<typeof precooked>): CacheKeyGene
   plugin.configureVitest?.({ defineCacheKeyGenerator: (g) => generators.push(g) });
   expect(generators).toHaveLength(1);
   return generators[0] as CacheKeyGenerator;
+}
+
+/** The id a `resolveId` answer names, in either shape vite takes. */
+function idOf(answer: string | { id: string } | null | undefined): string | null | undefined {
+  return typeof answer === "string" ? answer : answer?.id;
 }
 
 beforeEach(() => {
@@ -128,7 +134,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
     writeFileSync(entry, "export const other = 1;\n");
     handle.invalidate();
 
-    // Vite's resolver, which the plugin consults with itself skipped.
+    // Vite's resolver, which the plugin asks where the specifier resolves now.
     const asked: string[] = [];
     const internal = path.join(path.dirname(entry), "internal.mjs");
     const vite = {
@@ -137,8 +143,67 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
         return { id: internal };
       },
     };
-    expect(await precooked({ handle }).resolveId?.handler.call(vite, proxyId)).toBe(internal);
+    expect(idOf(await precooked({ handle }).resolveId?.handler.call(vite, proxyId))).toBe(internal);
     expect(asked).toEqual([`${SPECIFIER}/internal.mjs`]);
+  });
+
+  test("an earlier run's suffixed deep-import id whose module left the bundle lets vite resolve the suffix", async () => {
+    const entry = writeFixture();
+    await using handle = makeHandle(entry);
+    const proxyId = (await precooked({ handle }).resolveId?.handler(`${SPECIFIER}/internal.mjs?raw`)) as string;
+    expect(proxyId).toMatch(/^virtual:precook:.*\?raw$/);
+    writeFileSync(entry, "export const other = 1;\n");
+    handle.invalidate();
+
+    // Vite places the query itself, beside any of its own.
+    const asked: string[] = [];
+    const answer = `${path.join(path.dirname(entry), "internal.mjs")}?v=1&raw`;
+    const vite = {
+      resolve: async (source: string) => {
+        asked.push(source);
+        return { id: answer };
+      },
+    };
+    expect(idOf(await precooked({ handle }).resolveId?.handler.call(vite, proxyId))).toBe(answer);
+    expect(asked).toEqual([`${SPECIFIER}/internal.mjs?raw`]);
+  });
+
+  test("an earlier run's deep-import id whose package the bundle no longer declares resolves where it does without it", async () => {
+    const entry = writeFixture();
+    let proxyId: string;
+    {
+      await using before = makeHandle(entry);
+      proxyId = (await precooked({ handle: before }).resolveId?.handler(`${SPECIFIER}/internal.mjs`)) as string;
+    }
+    // The same bundle name, now declaring another package.
+    await using handle = definePrecookedBundles(
+      [
+        {
+          name: "fsc",
+          entries: { "@precooked-fixtures/fsc-renamed": entry },
+          subpaths: true,
+          cache: false,
+          watch: false,
+        },
+      ],
+      { cacheDir: path.join(dir, "cache") }
+    );
+
+    const internal = path.join(path.dirname(entry), "internal.mjs");
+    const vite = { resolve: async () => ({ id: internal }) };
+    expect(idOf(await precooked({ handle }).resolveId?.handler.call(vite, proxyId))).toBe(internal);
+  });
+
+  test("an earlier run's deep-import id whose module left the bundle keeps vite's external answer", async () => {
+    const entry = writeFixture();
+    await using handle = makeHandle(entry);
+    const proxyId = (await precooked({ handle }).resolveId?.handler(`${SPECIFIER}/internal.mjs`)) as string;
+    writeFileSync(entry, "export const other = 1;\n");
+    handle.invalidate();
+
+    const answer = { id: path.join(path.dirname(entry), "internal.mjs"), external: true };
+    const vite = { resolve: async () => answer };
+    expect(await precooked({ handle }).resolveId?.handler.call(vite, proxyId)).toEqual(answer);
   });
 
   test("an earlier run's deep-import id whose module is gone everywhere fails to resolve", async () => {
@@ -186,6 +251,140 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
     // The next run's re-check and load name no importer.
     expect(await precooked({ handle }).resolveId?.handler(proxyId)).toBe(proxyId);
     expect(await precooked({ handle }).load?.handler(proxyId)).toMatch(/\.precook\.mjs/);
+  });
+
+  test("an earlier run's deep-import id of a second precooked instance is answered by that instance", async () => {
+    // Installed-shaped, so vite's own resolver finds the package from the importer.
+    const pkgRoot = path.join(dir, "node_modules", SPECIFIER);
+    mkdirSync(pkgRoot, { recursive: true });
+    writeFileSync(path.join(pkgRoot, "internal.mjs"), "export const marker = 'deep';\n");
+    writeFileSync(path.join(pkgRoot, "index.mjs"), "export * from './internal.mjs';\n");
+    writeFileSync(
+      path.join(pkgRoot, "package.json"),
+      JSON.stringify({ name: SPECIFIER, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } })
+    );
+    const importer = path.join(dir, "a.test.ts");
+    writeFileSync(importer, "");
+    await using other = definePrecookedBundles(
+      [{ name: "first", entries: { "@precooked-fixtures/fsc-first": writeFixture() }, cache: false, watch: false }],
+      { cacheDir: path.join(dir, "cache") }
+    );
+    await using handle = definePrecookedBundles(
+      [
+        {
+          name: "second",
+          entries: { [SPECIFIER]: path.join(pkgRoot, "index.mjs") },
+          subpaths: true,
+          cache: false,
+          watch: false,
+        },
+      ],
+      { cacheDir: path.join(dir, "second-cache") }
+    );
+    const server = await createServer({
+      configFile: false,
+      root: dir,
+      logLevel: "silent",
+      plugins: [precooked({ handle: other }), precooked({ handle })],
+    });
+    try {
+      const deep = `${SPECIFIER}/internal.mjs`;
+      const proxyId = (await server.pluginContainer.resolveId(deep, importer))?.id as string;
+      expect(proxyId).toMatch(/^virtual:precook:second:/);
+      writeFileSync(path.join(pkgRoot, "index.mjs"), "export const other = 1;\n");
+      handle.invalidate();
+
+      // The first instance leaves the id alone, so the instance that minted it sees its module gone.
+      // Vite versions a dependency's id with `?v=`; the file is what matters.
+      const resolved = (await server.pluginContainer.resolveId(proxyId, importer))?.id;
+      expect(resolved?.split("?")[0]).toBe(path.join(pkgRoot, "internal.mjs"));
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a proxy id of another handle with a same-named bundle of the same package loads that handle's artifact", async () => {
+    const entry = writeFixture();
+    await using first = makeHandle(entry);
+    await using second = definePrecookedBundles(
+      [{ name: "fsc", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false }],
+      { cacheDir: path.join(dir, "second-cache") }
+    );
+    const secondPlugin = precooked({ handle: second });
+    // Minted by the second instance, as an earlier run's importer vitest cached would hold it.
+    const proxyId = (await secondPlugin.resolveId?.handler(SPECIFIER)) as string;
+    const server = await createServer({
+      configFile: false,
+      root: dir,
+      logLevel: "silent",
+      plugins: [precooked({ handle: first }), secondPlugin],
+    });
+    try {
+      expect(idOf(await server.pluginContainer.resolveId(proxyId))).toBe(proxyId);
+      const code = (await server.pluginContainer.load(proxyId)) as string;
+      expect(code).toContain(path.join(dir, "second-cache").slice(1));
+      expect(code).not.toContain(path.join(dir, "cache").slice(1));
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("an earlier run's deep-import id whose package moved to another bundle resolves to that bundle's proxy", async () => {
+    const entry = writeFixture();
+    let proxyId: string;
+    {
+      await using before = makeHandle(entry);
+      proxyId = (await precooked({ handle: before }).resolveId?.handler(`${SPECIFIER}/internal.mjs`)) as string;
+    }
+    const otherEntry = path.join(dir, "other", "index.mjs");
+    mkdirSync(path.dirname(otherEntry), { recursive: true });
+    writeFileSync(otherEntry, "export const other = 1;\n");
+    // The id's bundle still exists, declaring something else; the package now lives in "moved".
+    await using handle = definePrecookedBundles(
+      [
+        { name: "fsc", entries: { "@precooked-fixtures/fsc-other": otherEntry }, cache: false, watch: false },
+        { name: "moved", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false },
+      ],
+      { cacheDir: path.join(dir, "cache") }
+    );
+    const server = await createServer({
+      configFile: false,
+      root: dir,
+      logLevel: "silent",
+      plugins: [precooked({ handle })],
+    });
+    try {
+      const resolved = (await server.pluginContainer.resolveId(proxyId))?.id;
+      expect(resolved).toMatch(/^virtual:precook:moved:/);
+      expect(await server.pluginContainer.load(resolved as string)).toMatch(/\.precook\.mjs/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("an earlier run's deep-import id of a bundle since removed resolves where its specifier does now", async () => {
+    const entry = writeFixture();
+    let proxyId: string;
+    {
+      await using before = makeHandle(entry);
+      proxyId = (await precooked({ handle: before }).resolveId?.handler(`${SPECIFIER}/internal.mjs`)) as string;
+    }
+    await using handle = definePrecookedBundles(
+      [
+        {
+          name: "renamed",
+          entries: { "@precooked-fixtures/fsc-renamed": entry },
+          subpaths: true,
+          cache: false,
+          watch: false,
+        },
+      ],
+      { cacheDir: path.join(dir, "cache") }
+    );
+
+    const internal = path.join(path.dirname(entry), "internal.mjs");
+    const vite = { resolve: async () => ({ id: internal }) };
+    expect(idOf(await precooked({ handle }).resolveId?.handler.call(vite, proxyId))).toBe(internal);
   });
 
   test("a project that resolves the package elsewhere loads its paths as source, cached once that is known", async () => {

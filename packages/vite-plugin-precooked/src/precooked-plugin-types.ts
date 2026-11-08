@@ -14,14 +14,14 @@ export interface PrecookedPluginContext {
   environment?: { config?: { consumer?: "client" | "server" | undefined } | undefined } | undefined;
   /**
    * Vite's resolver, aliases and every plugin included: `load` asks it whether a package is routed
-   * here, `resolveId` where a proxy id no build serves any more points without the plugin.
+   * here, `resolveId` where the specifier of a proxy id no build serves any more resolves now.
    */
   resolve?:
     | ((
         source: string,
-        importer: string,
+        importer: string | undefined,
         options: { skipSelf: boolean }
-      ) => Promise<{ id: string; external?: boolean | "absolute" | "relative" | undefined } | null>)
+      ) => Promise<VitePluginPrecookedResolveResult | null>)
     | undefined;
 }
 
@@ -88,11 +88,15 @@ export interface VitePluginPrecookedModuleGraph {
   invalidateModule(mod: VitePluginPrecookedModuleNode): void;
 }
 
-/** A resolution that leaves vite's graph: node loads `id` itself. */
+/**
+ * A resolution as an object, in vite's shape: a declared entry's on-disk node-entry proxy, marked
+ * external so node loads it, or vite's own answer for a proxy id no build serves any more.
+ */
 export interface VitePluginPrecookedResolveResult {
-  /** Absolute path to the on-disk node-entry proxy. */
+  /** The resolved id: for the node-entry proxy, its absolute path. */
   id: string;
-  external: true;
+  /** Whether the module leaves vite's graph, as vite reads it. */
+  external?: boolean | "absolute" | "relative" | undefined;
 }
 
 /**
@@ -134,7 +138,8 @@ export interface VitePluginPrecooked {
   /**
    * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
    * `externalizeEntries` — to its on-disk node-entry proxy, marked external so node loads it. A proxy
-   * id no build serves any more resolves as its specifier does without the plugin.
+   * id no build serves any more resolves as its specifier does now (another bundle's proxy, or its
+   * source); a proxy id of another handle (another cache directory) is left to the plugin serving it.
    */
   resolveId?: VitePluginPrecookedHook<
     (

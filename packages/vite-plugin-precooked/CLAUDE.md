@@ -29,7 +29,7 @@ depends on. The two version and publish independently.
 
 ## Version matrix
 
-Supports **vite ≥ 6.4.5, vitest ≥ 4.1.12, rolldown ≥ 1.2.4, node ≥ 22.21**. Each floor is the latest release of
+Supports **vite ≥ 6.4.5, vitest ≥ 4.1.12, rolldown ≥ 1.3.0, node ≥ 22.21**. Each floor is the latest release of
 the oldest supported major (the user's rule: only claim what runs; vitest 4.0.0, for one, cannot start on vite
 6.0.0–6.0.5, whose ModuleRunner still required a `root` option vitest no longer passes).
 

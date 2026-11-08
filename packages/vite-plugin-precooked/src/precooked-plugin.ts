@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { dirname } from "node:path";
+import { digestString, hashToHex } from "fast-fs-hash";
 import { PRECOOK_INFIX } from "./cache.ts";
 import { resolveConditions, resolveWithConditions } from "./conditions.ts";
 import { definePrecookedBundles } from "./define-bundles.ts";
@@ -22,6 +23,7 @@ import type {
   PrecookedPluginContext,
   VitePluginPrecooked,
   VitePluginPrecookedResolvedConfig,
+  VitePluginPrecookedResolveResult,
   VitePluginPrecookedUserConfig,
   VitePluginPrecookedVitestContext,
 } from "./precooked-plugin-types.ts";
@@ -140,12 +142,14 @@ interface TargetState {
   mode: ProxyMode;
   target: PrecookedTarget;
   proxyIdPrefixByName: Map<string, string>;
+  /** What follows the bundle name in each of this target's proxy ids, so one search tells ours apart. */
+  proxyIdInfix: string;
   specifierToProxyId: Map<string, string>;
   specifiersByBundle: Map<string, Set<string>>;
   moduleMapsByBundle: Map<string, ModuleMap>;
   /**
-   * Specifiers this target has already failed to resolve. Without it every repeat import of a
-   * deep path that is not in the chunk re-runs the whole miss — a resolver call and a `realpath`
+   * Specifiers this target has already failed to resolve, from any importer. Without it every repeat
+   * import of a deep path that is not in the chunk re-runs the whole miss — a resolver call and a `realpath`
    * syscall — and a miss is answered on every single import, since only hits are cached below.
    * Dropped whenever a build republishes, which is the only thing that can change the answer.
    */
@@ -188,6 +192,9 @@ const manifestsByProject = new WeakMap<object, Set<string>>();
 
 /** Stand-in key for a config hook called without a user config, which only tests do. */
 const EMPTY_PROJECT = {};
+
+/** What follows the bundle name in a proxy id. The cache key carries it, so a new format drops cached importers. */
+const proxyIdInfixOf = (mode: string, handleTag: string): string => `:${mode}:${handleTag}:proxy:`;
 
 /** First char of {@link VIRTUAL_PREFIX}, so the common id skips the string compare entirely. */
 const VIRTUAL_PREFIX_CODE = VIRTUAL_PREFIX.charCodeAt(0);
@@ -262,16 +269,22 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   /** Whether a node-target declared specifier may resolve to its on-disk proxy (see `externalNodeEntry`). */
   const externalizesEntries = (): boolean => handle.externalizeEntries && !isBuild && !isWatchMode();
 
+  // Bundle names are unique only within a handle, so each id names its handle by its cache dir: stable
+  // across runs, as the importers vitest caches need, and shared only by handles sharing one cache.
+  const handleTag = hashToHex(digestString(handle.cacheDir)).slice(0, 8);
+
   const createTargetState = (mode: ProxyMode): TargetState => {
+    const proxyIdInfix = proxyIdInfixOf(mode, handleTag);
     const proxyIdPrefixByName = new Map<string, string>();
     for (let i = 0, len = handle._names.length; i < len; ++i) {
       const n = handle._names[i] as string;
-      proxyIdPrefixByName.set(n, `${VIRTUAL_PREFIX}${n}:${mode}:proxy:`);
+      proxyIdPrefixByName.set(n, VIRTUAL_PREFIX + n + proxyIdInfix);
     }
     return {
       mode,
       target: modeTarget(mode),
       proxyIdPrefixByName,
+      proxyIdInfix,
       specifierToProxyId: new Map(),
       specifiersByBundle: new Map(),
       moduleMapsByBundle: new Map(),
@@ -337,10 +350,9 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
-   * `safeRealpath` is a syscall, and both callers below run it on every miss — for `load`, that is
-   * every source file under a cherry-pick package that is not one of the chunk's modules. Valid for
-   * one build: a rebuild is the one event that can have moved a link, and clearing it there is also
-   * what bounds it in a dev server that never restarts.
+   * `load` realpaths every source file under a cherry-pick package that is not one of the chunk's
+   * modules. Valid for one build: a rebuild is the one event that can have moved a link, and
+   * clearing it there also bounds it in a dev server that never restarts.
    */
   const realpaths = new Map<string, string>();
   const realpathOf = (file: string): string => {
@@ -354,7 +366,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
 
   /**
    * What the deep import `specifier` names in `mm`'s build, if it resolves to one of the bundle's
-   * reachable modules. Kept on `mm`, so it is asked once per build and dies with it.
+   * reachable modules. Kept on `mm`, so it is asked once per build and dies with it; a miss goes to
+   * `ts.unresolved` only when no importer could change it.
    */
   const cherryPickOf = async (
     ts: TargetState,
@@ -364,30 +377,31 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     importer: string | undefined
   ): Promise<CherryPick | undefined> => {
     const known = mm.cherryPicks.get(specifier);
-    if (known !== undefined || mm.moduleSubpaths.size === 0) {
+    if (known !== undefined) {
       return known;
+    }
+    if (mm.moduleSubpaths.size === 0) {
+      ts.unresolved.add(specifier);
+      return undefined;
     }
     // Self-reference from inside the owning package first (covers bare deep specifiers via the
     // package's own exports); then the importer, for a layout where only it sees the package.
     let resolved = await resolveModuleFrom(owner.entryDir, specifier, ts.target, owner.name);
-    if (resolved === undefined && importer !== undefined) {
+    const fromOwner = resolved !== undefined;
+    if (!fromOwner && importer !== undefined) {
       resolved = await resolveModuleFrom(dirname(importer), specifier, ts.target, owner.name);
     }
     if (resolved === undefined) {
       return undefined;
     }
-    // `has`, not `get`: membership is all that decides the answer here, and on a cache hit `get`
-    // would decode the module's whole export shape for a proxy that may never be loaded.
-    let key = toComparablePath(resolved);
+    // A realpath, as the chunk's module keys are. `has`, not `get`: on a cache hit `get` decodes the
+    // module's whole export shape for a proxy that may never be loaded.
+    const key = toComparablePath(resolved);
     if (!mm.moduleSubpaths.has(key)) {
-      const real = realpathOf(resolved);
-      if (real === resolved) {
-        return undefined;
+      if (fromOwner) {
+        ts.unresolved.add(specifier);
       }
-      key = toComparablePath(real);
-      if (!mm.moduleSubpaths.has(key)) {
-        return undefined;
-      }
+      return undefined;
     }
     const pick: CherryPick = {
       proxyId: (ts.proxyIdPrefixByName.get(owner.name) as string) + specifier,
@@ -652,18 +666,23 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
-   * The specifier one of `ts`'s proxy ids names, with its declared owner. `undefined` for an id of
-   * another mode, of another handle, or of a bundle that no longer declares the specifier.
+   * The bundle and specifier one of `ts`'s proxy ids names, with the specifier's declared owner while
+   * that bundle still declares it; a bundle since removed included. `undefined` for an id of another
+   * mode or another cache directory.
    */
-  const parseProxyId = (ts: TargetState, id: string): { owner: DeclaredOwner; specifier: string } | undefined => {
-    for (const [name, prefix] of ts.proxyIdPrefixByName) {
-      if (id.startsWith(prefix)) {
-        const specifier = id.slice(prefix.length);
-        const owner = ownerOfSource(specifier);
-        return owner?.name === name ? { owner, specifier } : undefined;
-      }
+  const parseProxyId = (
+    ts: TargetState,
+    id: string
+  ): { name: string; owner: DeclaredOwner | undefined; specifier: string } | undefined => {
+    const infix = ts.proxyIdInfix;
+    const at = id.indexOf(infix, VIRTUAL_PREFIX.length);
+    if (at < 0) {
+      return undefined;
     }
-    return undefined;
+    const name = id.slice(VIRTUAL_PREFIX.length, at);
+    const specifier = id.slice(at + infix.length);
+    const owner = ownerOfSource(specifier);
+    return { name, owner: owner?.name === name ? owner : undefined, specifier };
   };
 
   /**
@@ -688,32 +707,35 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   };
 
   /**
-   * `resolveId` of one of the plugin's own proxy ids: the id while a build serves it, else what its
-   * specifier resolves to without the plugin (so vitest drops a cached importer of it as stale), else
-   * an error, as that import would raise.
+   * `resolveId` of a proxy id: the id while a build serves it, else what its specifier resolves to now
+   * (another bundle's proxy, or its source: vitest drops a cached importer of it as stale), else an
+   * error, as that import would raise. `null` for an id of another mode or cache directory.
    */
   const resolveProxyId = async (
     ctx: PrecookedPluginContext | undefined,
     id: string,
     importer: string | undefined
-  ): Promise<string> => {
+  ): Promise<string | VitePluginPrecookedResolveResult | null> => {
     const at = suffixIndex(id, true);
     const bare = bareOf(id, at);
     const ts = getTargetState(modeFor(ctx?.environment?.config?.consumer));
     const parsed = parseProxyId(ts, bare);
     if (parsed === undefined) {
+      return null;
+    }
+    const { name, owner, specifier } = parsed;
+    if (owner !== undefined && (await currentProxy(ts, bare, owner, specifier, importer)) !== undefined) {
       return id;
     }
-    const { owner, specifier } = parsed;
-    if ((await currentProxy(ts, bare, owner, specifier, importer)) !== undefined) {
-      return id;
-    }
-    const resolved = await ctx?.resolve?.(specifier, importer ?? owner.entryFile, { skipSelf: true });
+    // Suffix and all (vite may add a query of its own), this plugin included: another bundle may now
+    // declare the specifier. Returned whole, so an externalized node entry stays external.
+    const source = withSuffix(specifier, id, at);
+    const resolved = await ctx?.resolve?.(source, importer ?? owner?.entryFile, { skipSelf: false });
     if (resolved) {
-      return withSuffix(resolved.id, id, at);
+      return resolved;
     }
     throw new Error(
-      `precooked: bundle ${JSON.stringify(owner.name)} no longer holds ${JSON.stringify(specifier)}, ` +
+      `precooked: bundle ${JSON.stringify(name)} no longer holds ${JSON.stringify(specifier)}, ` +
         `and it does not resolve without the bundle either.`
     );
   };
@@ -797,7 +819,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
             return false;
           }
         }
-        resolutionKey ??= `${handle.cacheDir}\0${externalizesEntries()}`;
+        resolutionKey ??= `${handle.cacheDir}\0${externalizesEntries()}\0${proxyIdInfixOf("", handleTag)}`;
         return resolutionKey;
       });
     },
@@ -840,11 +862,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         // a reachable module in the chunk. Resolve → realpath → moduleSubpaths.
         const mm = ts.moduleMapsByBundle.get(owner.name) as ModuleMap;
         const pick = await cherryPickOf(ts, owner, mm, bare, importer);
-        if (pick === undefined) {
-          ts.unresolved.add(bare);
-          return null;
-        }
-        return withSuffix(pick.proxyId, source, at);
+        return pick === undefined ? null : withSuffix(pick.proxyId, source, at);
       },
     },
 
@@ -875,15 +893,17 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         }
         const ts = getTargetState(modeFor(this?.environment?.config?.consumer));
         const parsed = parseProxyId(ts, bare);
-        if (parsed === undefined) {
+        if (parsed?.owner === undefined) {
           return null;
         }
-        const known = ts.moduleMapsByBundle.get(parsed.owner.name)?.cherryPicks.get(parsed.specifier);
+        const owner = parsed.owner;
+        const specifier = parsed.specifier;
+        const known = ts.moduleMapsByBundle.get(owner.name)?.cherryPicks.get(specifier);
         if (known !== undefined) {
           return proxyCodeOf(known.proxy);
         }
         // Returned as a promise from a sync handler so the hit paths above stay synchronous.
-        return currentProxy(ts, bare, parsed.owner, parsed.specifier, undefined).then((proxy) =>
+        return currentProxy(ts, bare, owner, specifier, undefined).then((proxy) =>
           proxy === undefined ? null : proxyCodeOf(proxy)
         );
       },
@@ -908,6 +928,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
             name,
             (built) => {
               populateProxyMaps(ts, name, built);
+              // A rebuild re-reads `exports`, so the subpaths node may be redirected to can change.
               publishRedirects(ts, name, built).catch((err: unknown) =>
                 handle._logger?.error?.("publishing a rebuilt bundle's redirects failed", err, { name })
               );

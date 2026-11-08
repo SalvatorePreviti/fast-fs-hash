@@ -7,6 +7,12 @@ export function loadRolldown(): Promise<typeof import("rolldown")> {
   return (_rolldownPromise ??= import("rolldown"));
 }
 
+let _rolldownUtilsPromise: Promise<typeof import("rolldown/utils")> | undefined;
+/** rolldown's utilities (`parseModuleId`): ~2 ms more once rolldown is loaded, so only a build asks. */
+export function loadRolldownUtils(): Promise<typeof import("rolldown/utils")> {
+  return (_rolldownUtilsPromise ??= import("rolldown/utils"));
+}
+
 /**
  * rolldown's version, for the fingerprint. Read from its `package.json` (~0.7ms)
  * instead of importing the module for `VERSION` (~20ms) — that import is the only

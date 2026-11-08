@@ -11,6 +11,8 @@
  * The negative is the documented residual case: the manifest names an entry only once the bundle has
  * been built, so a require that arrives first falls through to node — and says so.
  */
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -96,6 +98,70 @@ test("a bare require of a precooked specifier lands on the artifact", async () =
   expect(half).toBe("require");
   // Nothing was split, so nothing to report.
   expect(warnings).not.toContain("PrecookedTwoInstances");
+});
+
+const RESOLVE_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+(async () => {
+  await import(workerData.hook);
+  parentPort.postMessage(require('node:module').createRequire(workerData.from).resolve(workerData.specifier));
+})().catch((e) => parentPort.postMessage(String(e && e.stack)));
+`;
+
+function resolveInWorker(env: NodeJS.ProcessEnv, from: string, specifier: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const workerData = { hook: pathToFileURL(HOOK).href, from, specifier };
+    const w = new Worker(RESOLVE_WORKER, { eval: true, env, workerData });
+    w.once("message", (m: string) => {
+      void w.terminate();
+      resolve(m);
+    });
+    w.once("error", reject);
+  });
+}
+
+test("in a dev server, an exports subpath a rebuild adds lands on the artifact too", async () => {
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), "precooked-redirect-watch-"));
+  try {
+    const pkg = path.join(root, "node_modules", "watched-pkg");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(path.join(pkg, "index.js"), "module.exports = { half: 'index' };\n");
+    writeFileSync(path.join(pkg, "extra.js"), "module.exports = { half: 'extra' };\n");
+    const writeExports = (exports: Record<string, string>) =>
+      writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "watched-pkg", exports }));
+    writeExports({ ".": "./index.js" });
+    const cacheDir = path.join(root, "cache");
+    // Under node_modules, so `watch` has to be explicit.
+    const bundle = { name: "watched", entries: { "watched-pkg": path.join(pkg, "index.js") }, subpaths: true };
+    await using handle = definePrecookedBundles([{ ...bundle, cache: false, watch: true }], {
+      cacheDir,
+      registerHooks: true,
+    });
+    const plugin = precooked({ handle });
+    await plugin.configResolved?.();
+    plugin.configureServer?.({ moduleGraph: { getModuleById: () => undefined, invalidateModule: () => undefined } });
+    await plugin.resolveId?.handler.call({}, "watched-pkg", undefined);
+    const from = path.join(root, "index.js");
+    expect(await resolveInWorker(workerEnvFor(cacheDir), from, "watched-pkg/extra")).toContain(
+      "ERR_PACKAGE_PATH_NOT_EXPORTED"
+    );
+
+    writeExports({ ".": "./index.js", "./extra": "./extra.js" });
+    let resolved = "";
+    for (
+      let round = 0, deadline = Date.now() + 4000;
+      !resolved.startsWith(cacheDir) && Date.now() < deadline;
+      ++round
+    ) {
+      // A source edit each round: the watcher attaches after the first build, with nothing to wait on.
+      writeFileSync(path.join(pkg, "index.js"), `module.exports = { half: 'index', round: ${round} };\n`);
+      resolved = await resolveInWorker(workerEnvFor(cacheDir), from, "watched-pkg/extra");
+    }
+    expect(resolved.startsWith(cacheDir + path.sep), resolved).toBe(true);
+    plugin.closeBundle?.();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("before the bundle exists the same require finds its own copy, and says so", async () => {
