@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import type { WatchBatch } from "fast-fs-hash";
 import { getWatchEventsSince, writeWatchSnapshot } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -115,23 +117,108 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     expect(batch.events.length).toBe(3);
   });
 
-  it("respects ignore globs", async () => {
+  it("applies ignore, ignoreRules and the node_modules/.git defaults", async () => {
     const dir = freshDir();
-    mkdirSync(join(dir, "node_modules"), { recursive: true });
+    for (const f of ["node_modules", ".git", "deep", "out"]) {
+      mkdirSync(join(dir, f), { recursive: true });
+    }
     const snap = join(TMP_DIR, "s3.snap");
-    await writeWatchSnapshot(dir, snap, { ignore: ["**/node_modules/**"] });
+    const options = { ignore: [join(dir, "out")], ignoreRules: ["*.log"], gitignore: false };
+    await writeWatchSnapshot(dir, snap, options);
 
-    writeFileSync(join(dir, "node_modules", "x.js"), "x");
-    writeFileSync(join(dir, "kept.txt"), "kept");
+    for (const f of ["node_modules/x.js", ".git/HEAD", "deep/a.log", "out/o.js", "kept.txt"]) {
+      writeFileSync(join(dir, f), "x");
+    }
 
-    const batch = await getWatchEventsSince(dir, snap, { ignore: ["**/node_modules/**"] });
-    expect(has(batch, join(dir, "kept.txt"), "create")).toBe(true);
-    expect(batch.events.some((e) => e.path.includes("node_modules"))).toBe(false);
+    const batch = await getWatchEventsSince(dir, snap, options);
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`)).toEqual(["create kept.txt"]);
   });
 
-  it("returns an empty batch (not the raw events) when a RegExp ignore filters everything", async () => {
+  it("reads git's ignore files by default", async () => {
+    const dir = freshDir();
+    mkdirSync(join(dir, ".git"));
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, ".gitignore"), "gen/\n");
+    writeFileSync(join(dir, "sub", ".gitignore"), "*.tmp\n");
+    const snap = join(TMP_DIR, "s6.snap");
+    await writeWatchSnapshot(dir, snap);
+
+    for (const f of ["gen/a.js", "sub/b.tmp", "c.tmp", "node_modules/d.js"]) {
+      mkdirSync(join(dir, f, ".."), { recursive: true });
+      writeFileSync(join(dir, f), "x");
+    }
+
+    const batch = await getWatchEventsSince(dir, snap);
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`).sort()).toEqual([
+      "create c.tmp",
+      "create node_modules/d.js",
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "never reads a symlinked .gitignore, under any followed path to its folder",
+    async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, ".git"));
+      mkdirSync(join(dir, "t"));
+      writeFileSync(join(dir, "rules.txt"), "*.log\n");
+      symlinkSync("../rules.txt", join(dir, "t", ".gitignore"));
+      symlinkSync(join(dir, "t"), join(dir, "L"));
+      symlinkSync(join(dir, "t"), join(dir, "M"));
+      const snap = join(TMP_DIR, "s7.snap");
+      await writeWatchSnapshot(dir, snap, { followSymlinks: true });
+
+      writeFileSync(join(dir, "t", "a.log"), "x");
+      const batch = await getWatchEventsSince(dir, snap, { followSymlinks: true });
+
+      expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`).sort()).toEqual([
+        "create L/a.log",
+        "create M/a.log",
+        "create t/a.log",
+      ]);
+    }
+  );
+
+  it("reads git's global config from the calling thread's process.env, a worker's own included", async () => {
+    const dir = freshDir();
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(dir, "ign"), "*.tmp\n");
+    writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${join(dir, "ign")}\n`);
+    writeFileSync(join(repo, "a.tmp"), "x");
+    writeFileSync(join(repo, "b.txt"), "x");
+    const script = resolve(import.meta.dirname, "..", "_worker-thread-helper.mjs");
+
+    const worker = new Worker(script, {
+      workerData: { mode: "snapshot-events", dir: repo },
+      env: { ...process.env, GIT_CONFIG_GLOBAL: join(dir, "cfg") },
+    });
+    const reply = await new Promise<{ paths: string[] }>((r, j) => worker.once("message", r).once("error", j));
+    await worker.terminate();
+
+    expect(reply.paths).toEqual(["b.txt"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "never opens a .gitignore that is a FIFO, as nothing writes to it",
+    async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, ".git"));
+      mkdirSync(join(dir, "sub"));
+      execFileSync("mkfifo", [join(dir, "sub", ".gitignore")]);
+      const snap = join(TMP_DIR, "s8.snap");
+      await writeWatchSnapshot(dir, snap);
+
+      writeFileSync(join(dir, "sub", "a.log"), "x");
+      const batch = await getWatchEventsSince(dir, snap);
+
+      expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`)).toEqual(["create sub/a.log"]);
+    }
+  );
+
+  it("returns an empty batch (not the raw events) when filter drops everything", async () => {
     // Regression: `postProcessBatch(...) ?? native` used to fall back to the
-    // UNFILTERED native batch when every event was RegExp-filtered out.
+    // UNFILTERED native batch when every event was filtered out.
     const dir = freshDir();
     const snap = join(TMP_DIR, "s5.snap");
     await writeWatchSnapshot(dir, snap);
@@ -139,7 +226,8 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     writeFileSync(join(dir, "a.log"), "1");
     writeFileSync(join(dir, "b.log"), "2");
 
-    const batch = await getWatchEventsSince(dir, snap, { ignore: [/\.log$/] });
+    // gitignore off: the checkout holding the fixture ignores *.log itself.
+    const batch = await getWatchEventsSince(dir, snap, { gitignore: false, filter: (path) => !path.endsWith(".log") });
     expect(batch.events.length).toBe(0);
     expect(batch.paths.length).toBe(0);
     expect(batch.overflow).toBe(false);

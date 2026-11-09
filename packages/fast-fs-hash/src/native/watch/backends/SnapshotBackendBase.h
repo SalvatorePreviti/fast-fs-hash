@@ -126,13 +126,33 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether `top`'s walk reaches its nested root `root`: no link between them, the realpaths agreeing. */
+    /** Whether `top`'s walk reaches its nested root `root`: no link between them, the realpaths agreeing, and no
+     *  folder down to it ignored as that walk judges it. */
     static bool unit_reaches_(
-      const std::string & top, const std::string & topReal, const std::string & root, const std::string & rootReal
+      const IgnoreSet & ign,
+      const std::vector<std::string> & roots,
+      const std::string & top,
+      const std::string & topReal,
+      const std::string & root,
+      const std::string & rootReal
     ) {
-      return !topReal.empty() && rootReal.size() == topReal.size() + (root.size() - top.size()) &&
-        rootReal.compare(0, topReal.size(), topReal) == 0 &&
-        rootReal.compare(topReal.size(), std::string::npos, root, top.size(), std::string::npos) == 0;
+      if (
+        topReal.empty() || rootReal.size() != topReal.size() + (root.size() - top.size()) ||
+        rootReal.compare(0, topReal.size(), topReal) != 0 ||
+        rootReal.compare(topReal.size(), std::string::npos, root, top.size(), std::string::npos) != 0
+      ) {
+        return false;
+      }
+      if (!ign.hasRules()) {
+        return true;
+      }
+      IgnoreBases b;
+      watch_ignore_bases(roots, root.c_str(), root.size(), b);
+      std::vector<GitFrame> git;
+      if (ign.git) {
+        ign.git->pathFrames(root.c_str(), root.size(), top.size(), git);
+      }
+      return !ign.prunedBelow(root.c_str(), root.size(), top.size(), b.at.data(), b.at.size(), git.data(), git.size(), true);
     }
 
     /** Path order: bytes compared with '/' lowest, so the paths under a folder follow it with nothing between. */
@@ -160,13 +180,16 @@ namespace fast_fs_hash {
     }
 
     /** Which roots are walk units: a top (no root above it), or a nested root its top's walk does not reach.
-     *  `keys` gets each unit as its root, realpath and top: a unit changes when any of the three does. */
+     *  `keys` gets each unit as its root, realpath and top: a unit changes when any of the three does. With anchored
+     *  rules every root is keyed: one added or dropped moves the verdicts under it. */
     static void walk_units_(
+      const IgnoreSet & ign,
       const std::vector<std::string> & roots,
       const std::vector<std::string> & real,
       std::vector<char> & unit,
       std::unordered_set<std::string> & keys
     ) {
+      const bool keyAll = ign.hasAnchored();
       unit.assign(roots.size(), 0);
       std::vector<size_t> order(roots.size());
       for (size_t i = 0; i < order.size(); ++i) {
@@ -181,8 +204,10 @@ namespace fast_fs_hash {
         if (k == 0 || !watch_root_covers(roots[t], roots[i])) {
           t = i;  // in path order, a root's outermost covering root is the last top before it
         }
-        if (t == i || !unit_reaches_(roots[t], real[t], roots[i], real[i])) {
+        if (t == i || !unit_reaches_(ign, roots, roots[t], real[t], roots[i], real[i])) {
           unit[i] = 1;
+        }
+        if (unit[i] || keyAll) {
           std::string key = roots[i];
           key += '\0';
           key += real[i];
@@ -201,7 +226,7 @@ namespace fast_fs_hash {
     /** Watch `path` (a root, or a folder its root's walk reaches) and scan it into `fresh`. */
     virtual void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
       watch_scan_root(
-        path, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, watch_root_rel_base(*this->roots_, path)
+        path, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, watch_walk_scope(*this->roots_, path)
       );
     }
 
@@ -216,8 +241,9 @@ namespace fast_fs_hash {
       std::vector<char> newUnit;
       std::unordered_set<std::string> oldKeys;
       std::unordered_set<std::string> newKeys;
-      walk_units_(*oldRoots, oldReal, newUnit, oldKeys);  // only the old keys are read: the next call refills it
-      walk_units_(*this->roots_, this->rootReal_, newUnit, newKeys);
+      const IgnoreSet & ign = this->ignoreOrEmpty();
+      walk_units_(ign, *oldRoots, oldReal, newUnit, oldKeys);  // only the old keys are read: the next call refills it
+      walk_units_(ign, *this->roots_, this->rootReal_, newUnit, newKeys);
       std::vector<std::string> changed;
       for (const auto & k : oldKeys) {
         if (!newKeys.count(k)) {
@@ -269,7 +295,7 @@ namespace fast_fs_hash {
             resolvedOnce = true;
             watch_realpath(p.c_str(), pReal);
           }
-          if (unit_reaches_(roots[j], this->rootReal_[j], p, pReal)) {
+          if (unit_reaches_(ign, roots, roots[j], this->rootReal_[j], p, pReal)) {
             this->watchScan_(p, fresh);
             break;
           }
@@ -432,7 +458,7 @@ namespace fast_fs_hash {
             this->follow_,
             fresh,
             this->directories_,
-            this->roots_ ? watch_root_rel_base(*this->roots_, dir) : std::string(),
+            this->roots_ ? watch_walk_scope(*this->roots_, dir) : WatchWalkScope(),
             this->shallow_,
             links,
             !this->isRoot_(dir)
@@ -446,7 +472,7 @@ namespace fast_fs_hash {
             this->follow_,
             fresh,
             this->directories_,
-            watch_root_rel_base(*this->roots_, root),
+            watch_walk_scope(*this->roots_, root),
             this->shallow_,
             links
           );

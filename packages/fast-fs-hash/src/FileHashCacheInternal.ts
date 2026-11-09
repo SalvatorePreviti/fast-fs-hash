@@ -124,6 +124,15 @@ export function validateFingerprint(value: Uint8Array | null | undefined): Uint8
 }
 
 /**
+ * @internal Every tracked file dirty. A fresh instance per invalidation (invalidateAll() or invalidate()): an
+ * open() or write() in flight clears an AllDirty only if it is still the instance it snapshotted.
+ */
+export class AllDirty {
+  /** The brand that keeps a Set from typing as one. */
+  public readonly all = true;
+}
+
+/**
  * @internal Shared state + lock/open/write engine backing {@link FileHashCache}.
  *
  * Not exported from the package entry — it is the single channel that
@@ -172,12 +181,12 @@ export class FileHashCacheInternal {
 
   /**
    * Dirty-tracking state, merged into a single field:
-   *  - `"all"`  — everything dirty (initial state, after `files` reset, etc.)
+   *  - `AllDirty` — everything dirty (initial state, after `files` reset, etc.)
    *  - `null`   — nothing dirty (clean; written or opened-upToDate)
    *  - `Set`    — specific relative paths dirty; always non-empty by invariant
    *               (we normalize empty sets back to `null`).
    */
-  public dirty: Set<string> | "all" | null = "all";
+  public dirty: Set<string> | AllDirty | null = new AllDirty();
 
   /** Whether open() has ever been called successfully. */
   public opened: boolean = false;
@@ -276,7 +285,7 @@ export class FileHashCacheInternal {
     this.opened = false;
     this.lastWrittenVersion = -1;
     this.lastWrittenFingerprint = null;
-    this.dirty = "all";
+    this.dirty = new AllDirty();
     return true;
   }
 
@@ -303,7 +312,8 @@ export class FileHashCacheInternal {
   /** Mark specific files (resolved to relative) as dirty. */
   public invalidate(paths: Iterable<string>): void {
     let dirty = this.dirty;
-    if (dirty === "all") {
+    if (dirty instanceof AllDirty) {
+      this.dirty = new AllDirty(); // still everything, but not the instance an open() or write() in flight snapshotted
       return;
     }
     if (dirty === null) {
@@ -457,8 +467,8 @@ export class FileHashCacheInternal {
     // A full re-hash accounts for everything currently dirty; snapshot it so a
     // manual invalidate() during the async write is preserved, not blanket-cleared.
     const dirty = this.dirty;
-    const processed: readonly string[] | "all" | null =
-      dirty === null ? null : dirty === "all" ? "all" : Array.from(dirty);
+    const processed: readonly string[] | AllDirty | null =
+      dirty === null || dirty instanceof AllDirty ? dirty : Array.from(dirty);
     const cancelCb = setupCancel(sb, sig);
     let result: number;
     try {
@@ -516,18 +526,20 @@ export class FileHashCacheInternal {
    * snapshot (e.g. a manual `invalidate()` during the async write) is preserved
    * so it isn't silently dropped:
    *   - `null`  → clear nothing (a session write already cleared its set at `open`);
-   *   - `"all"` → clear everything (a full re-hash of every file);
+   *   - an `AllDirty` → clear everything (a full re-hash of every file), unless invalidated again since;
    *   - paths   → clear exactly those, keeping anything invalidated since.
    */
-  public recordWriteSuccess(processed: readonly string[] | "all" | null = "all"): void {
+  public recordWriteSuccess(processed: readonly string[] | AllDirty | null): void {
     this.opened = true;
     this.lastWrittenVersion = this.version;
     this.lastWrittenFingerprint = this.fingerprint;
-    if (processed === "all") {
-      this.dirty = null;
+    const dirty = this.dirty;
+    if (processed instanceof AllDirty) {
+      if (dirty === processed) {
+        this.dirty = null;
+      }
     } else if (processed !== null) {
-      const dirty = this.dirty;
-      if (dirty !== null && dirty !== "all") {
+      if (dirty !== null && !(dirty instanceof AllDirty)) {
         this.clearDirtyEntries(dirty, processed);
       }
     }
@@ -836,7 +848,7 @@ export class FileHashCacheInternal {
       this.syncStateBuf(deductTimeout(lockTimeoutMs, elapsedWaitMs));
 
       // Build dirty paths buffer for C++ watch-mode optimization.
-      //   `dirty === "all"`  → dirtyBuf=null           (stat everything)
+      //   `AllDirty`         → dirtyBuf=null           (stat everything)
       //   `dirty === null`   → dirtyBuf=emptyBuf()     (nothing dirty)
       //   `dirty` is a Set   → encoded paths           (stat just these)
       let dirtyBuf: Buffer | null = null;
@@ -845,7 +857,7 @@ export class FileHashCacheInternal {
       let dirtyArray: string[] | null = null;
       if (dirty === null) {
         dirtyBuf = emptyBuf();
-      } else if (dirty !== "all") {
+      } else if (!(dirty instanceof AllDirty)) {
         dirtyArray = Array.from(dirty);
         dirtyBuf = encodeNormalizedPaths(dirtyArray);
         dirtyCount = dirtyArray.length;
@@ -886,7 +898,7 @@ export class FileHashCacheInternal {
       // *during* the async open (e.g. a manual invalidate() concurrent with this
       // open) — only clear the exact entries we processed.
       if (this.dirty === dirty) {
-        if (dirtyArray !== null && dirty !== null && dirty !== "all") {
+        if (dirtyArray !== null && dirty !== null && !(dirty instanceof AllDirty)) {
           this.clearDirtyEntries(dirty, dirtyArray);
         } else {
           this.dirty = null;

@@ -11,6 +11,7 @@
 import type { FileHashCache } from "./FileHashCache";
 import { FileHashCacheEntries } from "./FileHashCacheEntries";
 import type { FileHashCacheInternal } from "./FileHashCacheInternal";
+import { AllDirty } from "./FileHashCacheInternal";
 import {
   H_FINGERPRINT_BYTE,
   H_PAYLOAD0_BYTE,
@@ -257,7 +258,7 @@ export class FileHashCacheSession {
     if (needsInvalidate && this.#dataBuf) {
       const s = this.status;
       if (s !== "upToDate" && s !== "lockFailed") {
-        internal.dirty = "all";
+        internal.dirty = new AllDirty();
       }
     }
     internal.clearSession(this);

@@ -6,8 +6,8 @@
  * @module
  */
 
-import { resolve, sep } from "node:path";
-import type { WatchNativeBatch, WatchNativeConfig } from "./init-native";
+import { isAbsolute, posix, resolve, sep } from "node:path";
+import type { WatchNativeBatch, WatchNativeConfig, WatchNativeGitEnv, WatchNativeIgnore } from "./init-native";
 import { binding } from "./init-native";
 import { toComparablePath } from "./utils";
 import type {
@@ -19,8 +19,7 @@ import type {
   WatchErrorListener,
   WatchEvent,
   WatchEventType,
-  WatchIgnorePredicate,
-  WatchIgnoreRule,
+  WatchFilter,
   WatchOptions,
 } from "./watcher-types";
 
@@ -80,9 +79,6 @@ const EMPTY_U8 = new Uint8Array(0);
 /** WatchEventType by native code (1=create, 2=update, 3=delete); index 0 (None) is never emitted. */
 const TYPE_BY_CODE: readonly WatchEventType[] = ["create", "create", "update", "delete"];
 
-/** Glob metacharacters that mark an ignore string as a glob rather than a path. */
-const GLOB_RE = /[*?[\]{}]/;
-
 /** True for a promise-like value (an async listener returns one despite the `void` type). */
 function isThenable(v: unknown): v is Promise<unknown> {
   return v != null && typeof (v as { then?: unknown }).then === "function";
@@ -126,8 +122,8 @@ function posixDirname(p: string): string {
  * is also a root would silently stop watching `/p/a/b`'s members. It also keeps
  * the watch proportional to the member set: collapsing meant one member at a
  * repository root pulled its entire tree — `node_modules`, `.git` and all — into
- * a recursive subscription, which cost ~100ms of synchronous baseline scan at
- * `start()` and, on inotify, a watch descriptor per directory in the tree.
+ * a recursive subscription, which cost ~100ms of baseline scan after `start()`
+ * and, on inotify, a watch descriptor per directory in the tree.
  */
 function deriveRoots(members: readonly string[]): string[] {
   if (members.length === 0) {
@@ -136,41 +132,120 @@ function deriveRoots(members: readonly string[]): string[] {
   return [...new Set(members.map(posixDirname))].sort();
 }
 
-interface SplitIgnore {
-  paths: string[]; // absolute prefixes (matched native-side, also tree-pruned)
-  globs: string[]; // matched native-side (wildmatch), relative to the outermost root (a member: absolute)
-  predicates: WatchIgnorePredicate[]; // matched JS-side on delivered events (RegExps folded in)
-}
-
-/**
- * Split `ignore` rules into path-prefixes, globs, and JS-side predicates:
- *  - a predicate → kept as-is (matched JS-side on delivered events);
- *  - `RegExp` → folded into a predicate (matched JS-side on delivered event paths);
- *  - a glob string (has `*?[]{}` metachars) → matched native-side, relative to the outermost root (a
- *    files-set member: its absolute path); a folder it matches is ignored with everything under it;
- *  - a bare name (no path separator) → basename match anywhere in the tree, expanded to `**​/name`;
- *  - anything else (contains a separator) → an absolute path prefix (tree-pruned).
- */
-function splitIgnore(ignore?: readonly WatchIgnoreRule[]): SplitIgnore {
-  const paths: string[] = [];
-  const globs: string[] = [];
-  const predicates: WatchIgnorePredicate[] = [];
-  if (ignore) {
-    for (const rule of ignore) {
-      if (typeof rule === "function") {
-        predicates.push(rule);
-      } else if (rule instanceof RegExp) {
-        predicates.push((path) => rule.test(path));
-      } else if (GLOB_RE.test(rule)) {
-        globs.push(isWindows ? rule.replaceAll("\\", "/") : rule);
-      } else if (!rule.includes("/") && !rule.includes("\\")) {
-        globs.push(`**/${rule}`); // bare name → basename match anywhere, its subtree with it
-      } else {
-        paths.push(toAbsPosix(rule));
+/** `pattern` with its first `{a,b}` group (a comma at its top level, `\\` escaping) expanded, recursively. */
+function expandBraces(pattern: string, out: string[]): void {
+  let depth = 0;
+  let open = -1;
+  let comma = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") {
+      i++;
+    } else if (c === "{") {
+      if (depth++ === 0) {
+        open = i;
+        comma = false;
+      }
+    } else if (c === "," && depth === 1) {
+      comma = true;
+    } else if (c === "}" && depth > 0 && --depth === 0) {
+      if (comma) {
+        const head = pattern.slice(0, open);
+        const tail = pattern.slice(i + 1);
+        let from = open + 1;
+        let inner = 0;
+        for (let k = from; k <= i; k++) {
+          const d = pattern[k];
+          if (d === "\\") {
+            k++;
+          } else if (d === "{") {
+            inner++;
+          } else if (d === "}" && inner > 0) {
+            inner--;
+          } else if ((d === "," && inner === 0) || k === i) {
+            expandBraces(head + pattern.slice(from, k) + tail, out);
+            from = k + 1;
+          }
+        }
+        return;
       }
     }
   }
-  return { paths, globs, predicates };
+  out.push(pattern);
+}
+
+/** Glob characters: a relative `ignore` string holding one is a glob, as @parcel/watcher decides. */
+const GLOB_RE = /[*?[\]{}]/;
+
+/** `text` with trailing spaces escaped: a gitignore line drops unescaped ones. */
+function keepTrailingSpaces(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === " ") {
+    --end;
+  }
+  if (end === text.length) {
+    return text;
+  }
+  let slashes = 0;
+  while (end - slashes > 0 && text[end - slashes - 1] === "\\") {
+    ++slashes;
+  }
+  // An odd run of backslashes escapes the first space already.
+  const from = slashes % 2 === 1 ? end + 1 : end;
+  return text.slice(0, from) + "\\ ".repeat(text.length - from);
+}
+
+/**
+ * The native ignore set: absolute `ignore` paths; the relative ones anchored at each root (globs brace-expanded,
+ * paths normalized, one leaving the root dropped) with a tree's `.git`, final; `ignoreRules` as given; git's files;
+ * a tree's `node_modules` outside every work tree.
+ */
+function nativeIgnore(
+  ignore: readonly string[] | undefined,
+  ignoreRules: readonly string[] | undefined,
+  gitignore: boolean | undefined,
+  tree: boolean
+): WatchNativeIgnore {
+  const paths: string[] = [];
+  const final: string[] = [];
+  if (ignore) {
+    for (const rule of ignore) {
+      if (isAbsolute(rule)) {
+        paths.push(toAbsPosix(rule));
+        continue;
+      }
+      const slashed = isWindows ? rule.replaceAll("\\", "/") : rule;
+      if (GLOB_RE.test(slashed)) {
+        expandBraces(`/${keepTrailingSpaces(posix.normalize(slashed))}`, final);
+        continue;
+      }
+      const rel = posix.normalize(slashed).replace(/\/+$/, "");
+      if (rel === ".." || rel.startsWith("../")) {
+        continue; // outside the root: nothing under it
+      }
+      final.push(rel === "." || rel === "" ? "/**" : `/${keepTrailingSpaces(rel.replace(/[*?[\\]/g, "\\$&"))}`);
+    }
+  }
+  if (tree) {
+    final.push(".git");
+  }
+  return {
+    paths,
+    final,
+    rules: ignoreRules ?? [],
+    defaults: tree ? ["node_modules"] : [],
+    gitignore: tree && (gitignore ?? true) ? gitEnv() : null,
+  };
+}
+
+/** What git finds its config by: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL. */
+function gitEnv(): WatchNativeGitEnv {
+  const env = process.env;
+  return {
+    home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
+    xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
+    configGlobal: env.GIT_CONFIG_GLOBAL ?? null,
+  };
 }
 
 /** Materialize the per-event objects from a columnar batch (lazy — only on `.events` access). */
@@ -206,22 +281,22 @@ function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array): W
 /** Shared no-change result. */
 const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8);
 
-/** Apply JS-side predicate filtering + path de-normalization to a native columnar batch. */
+/** Apply `filter` + path de-normalization to a native columnar batch. */
 function postProcessBatch(
   native: WatchNativeBatch,
-  predicates: readonly WatchIgnorePredicate[],
+  filter: WatchFilter | undefined,
   normalizePaths: boolean
 ): WatchBatch | null {
   let { paths, types, dirs } = native;
   const n = paths.length;
-  if (predicates.length !== 0 && n !== 0) {
+  if (filter && n !== 0) {
     const keptPaths: string[] = [];
     const keptTypes: number[] = [];
     const keptDirs: number[] = [];
     for (let i = 0; i < n; i++) {
       const path = paths[i];
       const isDir = dirs[i] !== 0;
-      if (!predicates.some((p) => p(path, isDir))) {
+      if (filter(path, isDir)) {
         keptPaths.push(path);
         keptTypes.push(types[i]);
         keptDirs.push(dirs[i]);
@@ -273,9 +348,8 @@ export class Watcher {
   #roots: string[]; // tree mode: the roots; files mode: unused (derived)
   #members: string[]; // files mode: the watched set
   #derivedRoots: string[] | null = null; // memoized deriveRoots(#members), invalidated on set change
-  #ignorePaths: string[];
-  #ignoreGlobs: string[];
-  #ignorePredicates: WatchIgnorePredicate[];
+  #ignore: WatchNativeIgnore;
+  #filter: WatchFilter | undefined;
 
   #followSymlinks: boolean;
   #directories: boolean;
@@ -302,10 +376,8 @@ export class Watcher {
     this.#members = this.#filesMode ? toList(options.files) : [];
     this.#roots = toList(options.paths);
 
-    const ig = splitIgnore(options.ignore);
-    this.#ignorePaths = ig.paths;
-    this.#ignoreGlobs = ig.globs;
-    this.#ignorePredicates = ig.predicates;
+    this.#ignore = nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, !this.#filesMode);
+    this.#filter = options.filter;
 
     this.#followSymlinks = options.followSymlinks ?? false;
     this.#directories = options.directories ?? false;
@@ -328,9 +400,14 @@ export class Watcher {
   }
 
   /**
-   * Arm the watch: initial scan + OS subscribe. Synchronous (the baseline scan
-   * runs on the calling thread) and idempotent; returns `this` for chaining.
-   * Throws if the watcher is already closed or its signal is aborted.
+   * Start watching. Returns at once: the baseline (what is in each root, or each
+   * member) is taken and the OS subscribed on a native thread, never blocking
+   * JavaScript. A change made before the baseline reads its path is part of it, not
+   * an event; `await w.start().flush()` resolves once the baseline is taken, and
+   * every change after that is reported. Target changes and `close()` made before
+   * then apply once it is taken (`close()` stops delivery at once).
+   * Idempotent; returns `this` for chaining.
+   * @throws Error if the watcher is already closed or its signal is aborted.
    */
   public start(): this {
     if (this.#closed) {
@@ -348,8 +425,7 @@ export class Watcher {
       filesMode: this.#filesMode,
       roots: this.#effectiveRoots(),
       files: this.#members,
-      ignorePaths: this.#ignorePaths,
-      ignoreGlobs: this.#ignoreGlobs,
+      ignore: this.#ignore,
       followSymlinks: this.#followSymlinks,
       directories: this.#directories,
       pollIntervalMs: this.#pollIntervalMs,
@@ -375,7 +451,8 @@ export class Watcher {
   /**
    * Stop watching and release all resources. Synchronous and idempotent — the
    * watcher stops delivering immediately; the OS handles are freed on the native
-   * loop shortly after.
+   * loop shortly after, or, closed while {@link start}'s baseline is being taken,
+   * once its walk ends.
    */
   public close(): void {
     if (this.#closed) {
@@ -635,6 +712,8 @@ export class Watcher {
    * watcher holds back is delivered too: one buffered by {@link pause} (the pause
    * stays), or one queued behind an async `onChange`, whose promise is awaited.
    * Changes made after the call may ride along in the same batch; none is waited for.
+   * Called while {@link start}'s baseline is being taken, it resolves once the baseline
+   * exists too: from then on every change is reported.
    *
    * Resolves at once before {@link start} and after {@link close}; closing while it
    * waits resolves it. Never rejects: a listener's throw goes to `onError`.
@@ -754,7 +833,7 @@ export class Watcher {
   }
 
   #onNativeChange = (native: WatchNativeBatch): void => {
-    const batch = postProcessBatch(native, this.#ignorePredicates, this.#normalizePaths);
+    const batch = postProcessBatch(native, this.#filter, this.#normalizePaths);
     if (!batch) {
       return;
     }
@@ -812,7 +891,8 @@ export class Watcher {
 
 /**
  * Construct and {@link Watcher.start | start} a watcher in one call — the
- * ergonomic entry point. Returns the armed watcher (synchronous).
+ * ergonomic entry point. Returns the watcher at once, its baseline still being
+ * taken: `await watch(options).flush()` waits for it.
  *
  * @example
  * ```ts
@@ -827,9 +907,16 @@ export function watch(options?: WatchOptions): Watcher {
 
 /** Options for {@link writeWatchSnapshot} / {@link getWatchEventsSince}. */
 export interface WatchSnapshotOptions {
-  /** Ignore rules: bare names, glob strings, path prefixes, `RegExp`, or predicates.
-   *  `RegExp`/predicate rules apply only to {@link getWatchEventsSince} output. */
-  ignore?: readonly WatchIgnoreRule[];
+  /** Paths and globs not to scan, as {@link WatchOptions.ignore} reads them. */
+  ignore?: readonly string[];
+  /** gitignore lines relative to `root`, as {@link WatchOptions.ignoreRules} reads them; `.git` and, where git's
+   *  rules do not apply, `node_modules` are skipped as there. */
+  ignoreRules?: readonly string[];
+  /** Read git's ignore files, as {@link WatchOptions.gitignore} does. Default true. */
+  gitignore?: boolean | undefined;
+  /** For {@link getWatchEventsSince}: an event is returned only when this returns true, as
+   *  {@link WatchOptions.filter}. */
+  filter?: WatchFilter | undefined;
   /** Follow symlinks, to folders and files, as {@link WatchOptions.followSymlinks} does: a file several paths reach
    *  is listed under each; a link back to a folder on its own path is not followed (not checked on Windows).
    *  Default false. */
@@ -848,12 +935,10 @@ export function writeWatchSnapshot(
   snapshotPath: string,
   options?: WatchSnapshotOptions
 ): Promise<string> {
-  const ig = splitIgnore(options?.ignore);
   return watchWriteSnapshot(
     toAbsPosix(root),
     resolve(snapshotPath),
-    ig.paths,
-    ig.globs,
+    nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, true),
     options?.followSymlinks ?? false
   );
 }
@@ -868,14 +953,12 @@ export async function getWatchEventsSince(
   snapshotPath: string,
   options?: WatchSnapshotOptions
 ): Promise<WatchBatch> {
-  const ig = splitIgnore(options?.ignore);
   const native = await watchEventsSince(
     toAbsPosix(root),
     resolve(snapshotPath),
-    ig.paths,
-    ig.globs,
+    nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, true),
     options?.followSymlinks ?? false
   );
-  // postProcessBatch returns null when nothing survived the filters: an empty result.
-  return postProcessBatch(native, ig.predicates, options?.normalizePaths ?? true) ?? EMPTY_BATCH;
+  // postProcessBatch returns null when nothing survived the filter: an empty result.
+  return postProcessBatch(native, options?.filter, options?.normalizePaths ?? true) ?? EMPTY_BATCH;
 }

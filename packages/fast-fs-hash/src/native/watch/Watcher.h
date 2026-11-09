@@ -25,6 +25,7 @@
 #include "WatchGlob.h"
 #include "WatchTypes.h"
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -36,22 +37,21 @@
 
 namespace fast_fs_hash {
 
-  /** The one place the ignore set decides targets: dropped are a root under an ignored path or (nested) a
-   *  glob-ignored folder of its outermost root, and a files-set member whose absolute path matches (derived roots
-   *  move with the set). A member in `keptBefore`, the previous kept set, is kept unmatched. `roots` sorted. */
+  /** The one place the ignore set decides targets: a listed root or member wins over every rule, so only an absolute
+   *  `ignore` path drops one inside it. A member in `keptBefore`, the previous kept set, is kept unmatched. */
   inline void watch_drop_ignored_targets(
     const IgnoreSet & ignore,
     std::vector<std::string> & roots,
     std::shared_ptr<const std::unordered_set<std::string>> & members,
     const std::unordered_set<std::string> * keptBefore
   ) {
-    if (ignore.empty()) {
+    if (ignore.prefixes.empty()) {
       return;
     }
     if (members) {
       std::shared_ptr<std::unordered_set<std::string>> kept;  // a copy only once a member is dropped
       for (const auto & m : *members) {
-        if ((!keptBefore || !keptBefore->count(m)) && ignore.matches(m.c_str(), m.size(), m.c_str())) {
+        if ((!keptBefore || !keptBefore->count(m)) && ignore.prefixMatches(m.c_str(), m.size())) {
           if (!kept) {
             kept = std::make_shared<std::unordered_set<std::string>>(*members);
           }
@@ -63,26 +63,16 @@ namespace fast_fs_hash {
       }
       return;
     }
-    std::vector<char> drop(roots.size(), 0);  // decided over the whole list before any root moves
-    bool any = false;
-    for (size_t i = 0; i < roots.size(); ++i) {
-      const std::string rel = watch_root_rel_base(roots, roots[i]);
-      drop[i] = rel.empty() ? ignore.prefixMatches(roots[i].c_str(), roots[i].size())  // a top: no glob base
-                            : ignore.matches(roots[i].c_str(), roots[i].size(), rel.c_str());
-      any = any || drop[i];
-    }
-    if (any) {
-      size_t n = 0;
-      for (size_t i = 0; i < roots.size(); ++i) {
-        if (!drop[i]) {
-          if (n != i) {
-            roots[n] = std::move(roots[i]);
-          }
-          ++n;
+    roots.erase(
+      std::remove_if(
+        roots.begin(),
+        roots.end(),
+        [&ignore](const std::string & r) {
+          return ignore.prefixMatches(r.c_str(), r.size());
         }
-      }
-      roots.resize(n);
-    }
+      ),
+      roots.end()
+    );
   }
 
   class Watcher;
@@ -127,8 +117,13 @@ namespace fast_fs_hash {
   struct IWatchBackend {
     virtual ~IWatchBackend() = default;
 
-    /** Arm the backend (initial baseline + subscribe). Runs on the loop thread. */
+    /** The initial baseline and OS subscriptions, on a pool thread: the core makes no other call into the backend
+     *  until `started()`, and this may call only the core's thread-safe members (snapshotConfig, reportError,
+     *  requestFallback, pushEventsFromBackendThread). */
     virtual void start() = 0;
+
+    /** On the loop thread once `start()` returned: begin reading the OS (the uv handles `start()` cannot touch). */
+    virtual void started() {}
 
     /** Before the targets change, still under the old ones: read what the OS already holds for the old
      *  watches into the core (a loop-thread backend drains; the others hold nothing to read on this thread). */
@@ -277,7 +272,8 @@ namespace fast_fs_hash {
       if (!rootsChanged && !membersChanged) {
         return;
       }
-      if (this->backend_) {
+      const bool starting = this->starting_();
+      if (this->backend_ && !starting) {
         this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
       }
       std::shared_ptr<const std::vector<std::string>> newRoots;
@@ -291,9 +287,19 @@ namespace fast_fs_hash {
         newRoots = this->roots_;
         newMembers = this->members_;
       }
+      if (starting) {
+        this->targetsChangedWhileStarting_ = true;  // the backend retargets from what its walk read (finishStart_)
+        this->pruneUndelivered_(newRoots, newMembers);
+        return;
+      }
+      this->retargetBackend_(rootsChanged, membersChanged);
+      this->pruneUndelivered_(newRoots, newMembers);
+    }
+
+    /** The backend half of a target change, the config already swapped. */
+    void retargetBackend_(bool rootsChanged, bool membersChanged) {
       const std::vector<std::string> moved = this->refreshPresence_();
       if (!this->backend_) {
-        this->pruneUndelivered_(newRoots, newMembers);
         return;
       }
       if (!moved.empty()) {
@@ -303,7 +309,6 @@ namespace fast_fs_hash {
       } else if (membersChanged) {
         this->backend_->onMembersChanged();
       }
-      this->pruneUndelivered_(newRoots, newMembers);
     }
 
     /** After a target change has returned from the backend, every event judged by the old targets is in
@@ -329,12 +334,16 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Returns at once: the backend's baseline runs on the pool, and finishStart_ arms the rest once it is taken. */
     void start() {
       this->refreshPresence_();
-      uv_timer_start(&this->presenceTimer_, presence_timer_cb_, WATCH_PRESENCE_INTERVAL_MS, WATCH_PRESENCE_INTERVAL_MS);
-      if (this->backend_) {
-        this->backend_->start();
+      if (!this->backend_) {
+        this->startPresenceTimer_();
+        return;
       }
+      this->startState_.store(START_RUNNING, std::memory_order_relaxed);
+      this->startTask_.w = this;
+      this->addon_->pool.enqueue(this->startTask_);
     }
 
     /** A loop-thread backend saw a root's own watch end (removed, moved away): the next check moves it whatever
@@ -382,13 +391,20 @@ namespace fast_fs_hash {
       this->barrierAsked_.store(seq, std::memory_order_release);
       this->barriers_.emplace_back(seq, std::move(d));
       this->updateRef_();  // a pending barrier keeps the process alive until it resolves
+      if (this->starting_()) {
+        return;  // asked of the backend once its baseline is taken (finishStart_)
+      }
       if (this->backend_) {
-        this->backend_->drainForTargetChange();  // a root's queued watch end first, then the presence check
-        this->checkPresence_(true);
-        this->backend_->requestBarrier(seq);
+        this->askBackendBarrier_(seq);
       } else {
         this->barrierMet(seq);
       }
+    }
+
+    void askBackendBarrier_(uint64_t seq) {
+      this->backend_->drainForTargetChange();  // a root's queued watch end first, then the presence check
+      this->checkPresence_(true);
+      this->backend_->requestBarrier(seq);
     }
 
     /** The highest barrier asked; read by backends on any thread. */
@@ -425,14 +441,21 @@ namespace fast_fs_hash {
       uv_timer_stop(&this->presenceTimer_);
       this->pending_.clear();
       this->detachRefs();
+      if (this->starting_()) {
+        return;  // the pool task still uses the backend: finishStart_ stops it
+      }
+      this->stopBackend_();
+      // The watcher stays in AddonData::heldWatchers until its uv handles finish
+      // closing (self-erased in onHandleClosed), so env teardown always sees it.
+    }
+
+    void stopBackend_() {
       const bool stopped = this->backend_ ? this->backend_->beginStop() : true;
       if (stopped) {
         this->beginHandleClose_();
       } else {
         this->wantClose_ = true;  // backend stop drains async; onBackendStopped finishes it
       }
-      // The watcher stays in AddonData::heldWatchers until its uv handles finish
-      // closing (self-erased in onHandleClosed), so env teardown always sees it.
     }
 
     void forceCloseAtTeardown() {
@@ -441,6 +464,11 @@ namespace fast_fs_hash {
       this->barriers_.clear();  // no JS may run at teardown: their promises go with the env
       uv_timer_stop(&this->debounceTimer_);
       uv_timer_stop(&this->presenceTimer_);
+      if (this->starting_()) {
+        // The pool is down, so its start task has returned: its handles need started() before they can close.
+        this->startState_.store(START_IDLE, std::memory_order_relaxed);
+        this->backend_->started();
+      }
       if (this->backend_) {
         this->backend_->beginStop();  // best-effort; pool already down so no scan runs
       }
@@ -535,7 +563,18 @@ namespace fast_fs_hash {
     /** At the async turn: swap a failed backend, deliver errors and ingest the inbox, deliver what
      *  is due (deliverDue_), then resolve the barriers whose batch went. */
     void drainInbox_() {
-      if (this->fallbackWanted_.load(std::memory_order_acquire) && !this->closing_) {
+      if (this->startState_.load(std::memory_order_relaxed) != START_IDLE) {
+        bool done;
+        {
+          std::lock_guard<std::mutex> lk(this->inboxMu_);  // the task has sent and left the watcher once DONE shows
+          done = this->startState_.load(std::memory_order_relaxed) == START_DONE;
+        }
+        if (done) {
+          this->finishStart_();
+        }
+      }
+      // While the walk runs the backend is its: a swap asked meanwhile waits for finishStart_.
+      if (this->fallbackWanted_.load(std::memory_order_acquire) && !this->closing_ && !this->starting_()) {
         this->swapToPoll_();
       }
       std::vector<RawEvent> evs;
@@ -563,6 +602,33 @@ namespace fast_fs_hash {
         this->resolveBarriers_(this->barrierResolved_);
       }
     }
+
+    /** The backend's start task returned (loop thread): arm what it deferred, or finish a close asked meanwhile. */
+    void finishStart_() {
+      this->startState_.store(START_IDLE, std::memory_order_relaxed);
+      this->backend_->started();
+      if (this->closing_) {
+        this->stopBackend_();  // close() deferred it here
+        return;
+      }
+      this->startPresenceTimer_();
+      if (this->targetsChangedWhileStarting_) {
+        this->targetsChangedWhileStarting_ = false;
+        this->backend_->drainForTargetChange();  // what the walk's watches queued, judged by the walk's targets
+        this->retargetBackend_(true, false);
+        const WatchConfigSnapshot cfg = this->snapshotConfig();
+        this->pruneUndelivered_(cfg.roots, cfg.members);
+      }
+      if (const uint64_t seq = this->barrierOutstanding()) {
+        this->askBackendBarrier_(seq);
+      }
+    }
+
+    void startPresenceTimer_() {
+      uv_timer_start(&this->presenceTimer_, presence_timer_cb_, WATCH_PRESENCE_INTERVAL_MS, WATCH_PRESENCE_INTERVAL_MS);
+    }
+
+    bool starting_() const noexcept { return this->startState_.load(std::memory_order_acquire) != START_IDLE; }
 
     void resolveBarriers_(uint64_t upTo) {
       if (this->barriers_.empty()) {
@@ -872,6 +938,26 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, PendingEvent> pending_;
     bool debounceActive_ = false;
     uint64_t burstStart_ = 0;
+
+    // The backend's start on the pool: RUNNING and IDLE written on the loop thread, DONE by the task under inboxMu_.
+    static constexpr uint8_t START_IDLE = 0;
+    static constexpr uint8_t START_RUNNING = 1;
+    static constexpr uint8_t START_DONE = 2;
+    std::atomic<uint8_t> startState_{START_IDLE};
+    bool targetsChangedWhileStarting_ = false;  // loop thread: the backend retargets in finishStart_
+
+    struct StartTask : AddonTask {
+      Watcher * w = nullptr;
+      void run() noexcept override {
+        Watcher * w = this->w;
+        w->backend_->start();
+        // Under inboxMu_: drainInbox_ reads DONE there, so no close it leads to can free the watcher before the send.
+        std::lock_guard<std::mutex> lk(w->inboxMu_);
+        w->startState_.store(START_DONE, std::memory_order_release);
+        uv_async_send(&w->deliverAsync_);
+      }
+    };
+    StartTask startTask_;
 
     // Lifecycle (loop-thread-only).
     bool closing_ = false;

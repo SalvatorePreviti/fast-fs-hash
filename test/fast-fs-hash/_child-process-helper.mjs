@@ -71,9 +71,10 @@ if (args.mode === "watch-flush") {
     maxDebounceMs: 60_000,
     onChange: (b) => events.push(...b.events.map((e) => e.path)),
   });
-  process.channel.unref();
   const { writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
+  await w.flush(); // the baseline taken, while the IPC channel still holds the process
+  process.channel.unref();
   writeFileSync(join(args.dir, "a.txt"), "1");
   void w.flush().then(() => process.send({ events }, () => w.close()));
 }
@@ -123,8 +124,9 @@ if (args.mode === "watch-limit") {
       }
     },
   });
+  await w.flush(); // the baseline taken: the limit met by its walk
   for (const name of args.first) {
-    writeFileSync(join(args.dir, name), "22"); // before the watcher reacts to its limit
+    writeFileSync(join(args.dir, name), "22");
   }
   await w.flush();
   const first = events.splice(0);

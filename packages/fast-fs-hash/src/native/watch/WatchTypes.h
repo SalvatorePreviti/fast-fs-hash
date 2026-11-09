@@ -118,12 +118,12 @@ namespace fast_fs_hash {
       (path.size() == root.size() || path[root.size()] == '/' || root.back() == '/');
   }
 
-  /** A path's ancestors sort before it, so the first root covering a path is its outermost, which every
-   *  ignore glob matches against (ignored_, watch_root_rel_base), whatever order the caller listed. */
+  /** A path's ancestors sort before it, so the roots covering a path come outermost first, whatever order the caller
+   *  listed (ignore bases, watch_root_rel_base). */
   inline void watch_sort_roots(std::vector<std::string> & roots) { std::sort(roots.begin(), roots.end()); }
 
-  /** `path` relative to the first root strictly above it (empty when none): a nested root's or folder's scan
-   *  matches ignore globs against that root's paths. `roots` sorted by watch_sort_roots. */
+  /** `path` relative to the first root strictly above it (empty when none): the folders a followSymlinks walk from
+   *  there passed to reach it. `roots` sorted by watch_sort_roots. */
   inline std::string watch_root_rel_base(const std::vector<std::string> & roots, const std::string & path) {
     for (const auto & t : roots) {
       if (path.compare(0, t.size(), t) == 0 && path[t.size()] == '/') {  // equal: path[size()] is '\0'

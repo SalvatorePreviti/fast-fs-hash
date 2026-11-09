@@ -103,8 +103,7 @@ export type {
   WatchErrorListener,
   WatchEvent,
   WatchEventType,
-  WatchIgnorePredicate,
-  WatchIgnoreRule,
+  WatchFilter,
   WatchOptions,
 } from "./watcher-types";
 export { XxHash128Stream };

@@ -44,10 +44,12 @@
 
 namespace fast_fs_hash {
 
+  // O_NONBLOCK: a FIFO swapped in since the listing opens at once (its fstat skips it, closing it: a writer waiting
+  // on it meanwhile sees its reader gone) instead of hanging the loop until a writer comes.
 #  ifdef O_EVTONLY
-  static constexpr int KQUEUE_OPEN_FLAGS = O_EVTONLY | O_CLOEXEC;  // macOS: a watch never blocks unmounting its volume
+  static constexpr int KQUEUE_OPEN_FLAGS = O_EVTONLY | O_CLOEXEC | O_NONBLOCK;  // macOS: never blocks an unmount
 #  else
-  static constexpr int KQUEUE_OPEN_FLAGS = O_RDONLY | O_CLOEXEC;
+  static constexpr int KQUEUE_OPEN_FLAGS = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
 #  endif
 
   class KqueueBackend final : public SnapshotBackendBase {
@@ -71,7 +73,13 @@ namespace fast_fs_hash {
         this->w_->requestFallback();
         return;
       }
-      this->arm_(nullptr);  // silent baseline
+      this->arm_(nullptr);  // silent baseline: the nodes' events queue in kq_ until started()
+    }
+
+    void started() override {
+      if (this->kq_ < 0) {
+        return;
+      }
       uv_poll_init(this->w_->loop(), &this->poll_, this->kq_);
       this->poll_.data = this;
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
@@ -333,7 +341,8 @@ namespace fast_fs_hash {
             continue;
           }
           const std::string child = dir + "/" + name;
-          if (this->ignored_(child) || (this->shallow_ && !this->isMember_(child))) {
+          const int ignoredAnyKind = this->entryIgnoredAnyKind_(child);
+          if (ignoredAnyKind > 0 || (this->shallow_ && !this->isMember_(child))) {
             continue;  // files mode: only members get a node, as add_ enumerates
           }
           struct stat st;
@@ -346,6 +355,9 @@ namespace fast_fs_hash {
             continue;
           }
           if (!(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+            continue;
+          }
+          if (ignoredAnyKind < 0 && this->entryIgnored_(child, S_ISDIR(st.st_mode))) [[unlikely]] {
             continue;
           }
           cur.insert(child);
@@ -474,10 +486,12 @@ namespace fast_fs_hash {
         if (this->byPath_.count(path)) {
           continue;
         }
+        // Files mode lists only members, each followed as the caller named it. A root linking to a folder or a file
+        // is followed; `followSymlinks` governs the rest.
+        const bool follow = listed ? this->follow_ || this->shallow_
+                                   : this->follow_ || (rootIsTarget && path == root) || this->isListedMember_(path);
         if (!listed) {
           struct stat st;
-          // A root linking to a folder or a file is followed; `followSymlinks` governs the rest.
-          const bool follow = this->follow_ || (rootIsTarget && path == root) || this->isListedMember_(path);
           if ((follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) == 0) {
             poll_listed_from_stat_(st, info);
           }
@@ -491,22 +505,32 @@ namespace fast_fs_hash {
         if (info.kind == PollListed::OTHER) {
           continue;
         }
-        const bool isDir = info.kind == PollListed::DIRECTORY;
-        const std::pair<uint64_t, uint64_t> dirId{info.dev, info.meta.ino};
-        if (isDir && this->follow_ && !aboveRead) {
-          aboveRead = true;
-          this->foldersAbove_(root, above);
+        // Following, a folder on its own path is a symlink back to it: a cycle, skipped.
+        const auto cycle = [&](std::pair<uint64_t, uint64_t> id) {
+          if (!aboveRead) {
+            aboveRead = true;
+            this->foldersAbove_(root, above);
+          }
+          return std::find(above.begin(), above.end(), id) != above.end() ||
+            std::find(onPath.begin(), onPath.end(), id) != onPath.end();
+        };
+        const std::pair<uint64_t, uint64_t> listedId{info.dev, info.meta.ino};
+        if (info.kind == PollListed::DIRECTORY && this->follow_ && cycle(listedId)) {
+          continue;
         }
-        if (
-          isDir && this->follow_ &&
-          (std::find(above.begin(), above.end(), dirId) != above.end() ||
-           std::find(onPath.begin(), onPath.end(), dirId) != onPath.end())
-        ) {
-          continue;  // a symlink back to a folder on its own path: a cycle
-        }
-        if (!this->atLimit_ && !this->watchNode_(path, isDir, dirId, !rootIsTarget || path != root) && !this->atLimit_) {
+        // Watched, `info` becomes the watched object's fstat, taken after its kevent: a change after it is an event,
+        // one before it is in it.
+        const bool watched = !this->atLimit_ && this->watchNode_(path, info, follow, !rootIsTarget || path != root);
+        if (!watched && !this->atLimit_) {
           continue;  // a node it may not open: skipped
         }  // past the limit the walk goes on unwatched, so the poll taking over starts from the whole baseline
+        const bool isDir = info.kind == PollListed::DIRECTORY;
+        const std::pair<uint64_t, uint64_t> dirId{info.dev, info.meta.ino};
+        if (isDir && this->follow_ && dirId != listedId && cycle(dirId)) {  // swapped for a link back since the listing
+          std::vector<RawEvent> none;
+          this->remove_(this->byPath_.find(path)->second, none, false);
+          continue;
+        }
 
         if (!isDir) {
           into[path] = info.meta;
@@ -527,8 +551,11 @@ namespace fast_fs_hash {
         // Files-set mode: only members get their own fd. A non-member sibling needs none (this dir's NOTE_WRITE
         // already reports entries appearing and disappearing), and a root that is a large directory would otherwise
         // cost one fd per entry.
-        const auto skipped = [this](const std::string & child) {
-          return this->ignored_(child) || (this->shallow_ && !this->isMember_(child));
+        const auto skipped = [this](const std::string & child, int isDir) {
+          if (this->shallow_ && !this->isMember_(child)) {
+            return 1;
+          }
+          return isDir < 0 ? this->entryIgnoredAnyKind_(child) : static_cast<int>(this->entryIgnored_(child, isDir));
         };
         const auto push = [&](std::string && child, const PollListed & en) {
           stack.push_back(Entry{std::move(child), !this->shallow_, onPath.size(), belowLink || en.isLink, true, en});
@@ -541,7 +568,7 @@ namespace fast_fs_hash {
           }
           for (const PollListed & en : kept->second) {
             std::string child = path + "/" + en.name;
-            if (!skipped(child)) {
+            if (!skipped(child, en.kind == PollListed::DIRECTORY)) {
               push(std::move(child), en);
             }
           }
@@ -563,7 +590,8 @@ namespace fast_fs_hash {
             continue;
           }
           std::string child = path + "/" + name;
-          const bool skip = skipped(child);
+          const int skippedAnyKind = skipped(child, -1);
+          bool skip = skippedAnyKind > 0;
           if (skip && !listing) {
             continue;
           }
@@ -578,6 +606,9 @@ namespace fast_fs_hash {
           } else if (de->d_type == DT_UNKNOWN && this->follow_ && en.kind == PollListed::DIRECTORY) {
             struct stat lst;
             en.isLink = ::fstatat(dfd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode);
+          }
+          if (skippedAnyKind < 0) [[unlikely]] {
+            skip = skipped(child, en.kind == PollListed::DIRECTORY) > 0;
           }
           if (!skip) {
             push(std::move(child), en);
@@ -610,43 +641,61 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Watch `path`, whose stat gave `dirId`: through the vnode another path already opened for it, else opening
-     *  it and registering its kevent. False when it cannot; at the limit (the process's or the budget) the backend
-     *  asks the core to swap it for polling and makes no more watch calls. */
-    bool watchNode_(const std::string & path, bool isDir, std::pair<uint64_t, uint64_t> dirId, bool childOfParent) {
-      if (KVnode * shared = this->liveVnode_(dirId)) {
-        this->attach_(path, shared, isDir, dirId, childOfParent);
+    /** Watch `path`, stat'd as `info` (through links when `follow`, as it is opened): through another path's vnode of
+     *  it, else opened; either way `info` becomes the watched object's fstat. False when it cannot; at the limit (the
+     *  process's or the budget) the backend asks the core to swap it for polling and makes no more watch calls. */
+    bool watchNode_(const std::string & path, PollListed & info, bool follow, bool childOfParent) {
+      struct stat st;
+      const std::pair<uint64_t, uint64_t> listedId{info.dev, info.meta.ino};
+      if (KVnode * shared = this->liveVnode_(listedId, st)) {
+        poll_listed_from_stat_(st, info);
+        this->attach_(path, shared, info.kind == PollListed::DIRECTORY, shared->id, childOfParent);
         return true;
       }
       int fd = -1;
       if (fdsHeld_.fetch_add(1, std::memory_order_relaxed) < this->fdBudget_) {  // reserved first: watchers on other threads
-        fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS);
+        fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS | (follow ? 0 : O_NOFOLLOW));
       } else {
         errno = EMFILE;
       }
       if (fd < 0) {
         fdsHeld_.fetch_sub(1, std::memory_order_relaxed);
-        if (this->reportWatchFailure_(errno, "open", path)) {
+        // A link now where the stat saw none (ELOOP; FreeBSD EMLINK): its folder's rescan reads it.
+        if (!(!follow && (errno == ELOOP || errno == EMLINK)) && this->reportWatchFailure_(errno, "open", path)) {
           this->atLimit_ = true;
           this->w_->requestFallback();
         }
         return false;
       }
-      auto * vn = new KVnode{fd, ++this->vnodeGen_, dirId, {}};
-      this->byVnode_[dirId] = vn;  // replaces a deleted one (attach_ declined it): its fd closes with its last path
-      this->byFd_.emplace(fd, vn);
+      const uintptr_t gen = ++this->vnodeGen_;
       struct kevent kev;
-      EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, VNODE_FFLAGS, 0, reinterpret_cast<void *>(vn->gen));
+      EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, VNODE_FFLAGS, 0, reinterpret_cast<void *>(gen));
       ::kevent(this->kq_, &kev, 1, nullptr, 0, nullptr);
-      this->attach_(path, vn, isDir, dirId, childOfParent);
+      // After the kevent: a change from here on is an event on it, one before it is in this stat.
+      if (::fstat(fd, &st) != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+        this->closeNodeFd_(fd);  // not a file or folder: swapped in since the listing
+        return false;
+      }
+      poll_listed_from_stat_(st, info);
+      const std::pair<uint64_t, uint64_t> id{info.dev, info.meta.ino};
+      KVnode * shared = id != listedId ? this->liveVnode_(id, st) : nullptr;
+      if (shared) {  // swapped since the stat for an object already watched: one fd for it
+        this->closeNodeFd_(fd);
+        this->attach_(path, shared, info.kind == PollListed::DIRECTORY, id, childOfParent);
+        return true;
+      }
+      auto * vn = new KVnode{fd, gen, id, {}};
+      this->byVnode_[id] = vn;  // replaces a deleted one (liveVnode_ declined it): its fd closes with its last path
+      this->byFd_.emplace(fd, vn);
+      this->attach_(path, vn, info.kind == PollListed::DIRECTORY, id, childOfParent);
       return true;
     }
 
-    /** The open vnode watching (dev, ino), when it still names a file that exists: a deleted one whose events are
-     *  still queued keeps its fd until they remove its paths, and an inode number freed meanwhile may be reused. */
-    KVnode * liveVnode_(std::pair<uint64_t, uint64_t> id) const {
+    /** The open vnode watching (dev, ino), when it still names a file that exists, its fstat into `st`: a deleted
+     *  one whose events are still queued keeps its fd until they remove its paths, and an inode number freed
+     *  meanwhile may be reused. */
+    KVnode * liveVnode_(std::pair<uint64_t, uint64_t> id, struct stat & st) const {
       const auto it = this->byVnode_.find(id);
-      struct stat st;
       return it != this->byVnode_.end() && ::fstat(it->second->fd, &st) == 0 && st.st_nlink > 0 ? it->second : nullptr;
     }
 

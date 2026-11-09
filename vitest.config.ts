@@ -42,6 +42,11 @@ export default defineConfig({
           // happened to be running beside them. Measured at no cost here (65 files, same 11s).
           // Cross-thread sharing is still covered: lease.test.ts spawns real Workers itself.
           pool: "forks",
+          // Watchers read git's global config: the machine's own never reaches a test (both paths are absent).
+          env: {
+            GIT_CONFIG_GLOBAL: path.resolve(root, "test/fast-fs-hash/no-git-config"),
+            XDG_CONFIG_HOME: path.resolve(root, "test/fast-fs-hash/no-xdg-config"),
+          },
           // Explicit per project: without it vitest's default `**/*.bench.ts`
           // makes every benchmark run once under each project — doubled, slow,
           // and misattributed in the JSON the README generators read.

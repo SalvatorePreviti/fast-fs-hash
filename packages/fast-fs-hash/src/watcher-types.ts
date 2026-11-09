@@ -50,15 +50,11 @@ export interface WatchBatch {
   readonly overflow: boolean;
 }
 
-/** Predicate ignore rule: return `true` to drop a delivered event for `path`.
- *  Runs JS-side on delivered events (like a `RegExp` rule) — it filters output
- *  but, unlike glob/path rules, does not prune the watched tree. `path` is always
- *  the forward-slash form, even under `normalizePaths: false`, so one rule matches
- *  on every platform. */
-export type WatchIgnorePredicate = (path: string, isDir: boolean) => boolean;
-
-/** A single ignore rule: a bare name, glob, path prefix, `RegExp`, or predicate. */
-export type WatchIgnoreRule = string | RegExp | WatchIgnorePredicate;
+/** Event filter: return `true` to deliver the event for `path`. Runs in JavaScript on every
+ *  event, after the native layer has walked and watched the path: use `ignore` to skip a tree.
+ *  `path` is always the forward-slash form, even under `normalizePaths: false`, so one filter
+ *  works on every platform. */
+export type WatchFilter = (path: string, isDir: boolean) => boolean;
 
 /** Code on a `WatchError`. `ELIMIT` = the OS watch or descriptor limit was hit: the
  *  watcher gives back what it held and polls the whole tree from then on;
@@ -105,20 +101,46 @@ export interface WatchOptions {
   files?: readonly string[];
 
   /**
-   * Ignore rules, any mix of:
-   *  - a bare name like `"node_modules"` or `".git"` → ignored anywhere in the tree;
-   *  - a glob like `"**​/*.log"` (`*?[]{}` metachars) → matched on the path relative to the outermost
-   *    watched root containing it (in files-set mode, on a member's absolute path); a folder it matches
-   *    is ignored with everything under it, a root listed inside it included;
-   *  - a path containing a separator like `"src/generated"` → absolute prefix (tree-pruned, a root listed
-   *    inside it included);
-   *  - a `RegExp` → tested against the absolute forward-slash event path;
-   *  - a predicate `(path, isDir) => boolean` → dropped when it returns true.
-   * `RegExp`/predicate rules filter delivered events only; name/glob/path rules
-   * also prune the watched tree. Both see forward-slash paths regardless of
-   * {@link WatchOptions.normalizePaths}.
+   * Paths and globs not to watch, like @parcel/watcher: never walked, watched or reported, nor anything under
+   * them, and never watched again by an `ignoreRules` negation.
+   *  - an absolute path (`"/srv/app/out"`) names that file or folder, literally, and is the only rule that drops a
+   *    root or `files` member inside it;
+   *  - a relative string with a glob character (`*?[]{}`) is a glob on the path relative to each root: `*` and `?`
+   *    stay within a name, `**` crosses folders, `{a,b}` alternates (`"**​/*.log"`, `"src/*.{js,ts}"`);
+   *  - any other relative string is a path under each root, its `.`, `..` and trailing `/` resolved (`"dist"` and
+   *    `"./dist/"` are `<root>/dist`); one starting with `..` names nothing.
+   * A root listed inside an ignored folder is still watched, as is every `files` member.
    */
-  ignore?: readonly WatchIgnoreRule[];
+  ignore?: readonly string[];
+
+  /**
+   * gitignore lines (the `.gitignore` format, git's rules), as a `.gitignore` at each root (under nested roots, the
+   * innermost one's match first): a pattern with no `/` but a trailing one (`"*.log"`) matches a name at any depth;
+   * a `/` at its start or middle (`"/dist"`, `"src/gen"`) anchors it to the root; a trailing `/` (`"build/"`) matches
+   * folders only; `"!pattern"` watches again what an earlier rule ignored, unless a folder above it is ignored; the
+   * last matching rule decides. A tree watcher also ignores every `.git`, which no rule watches again, and
+   * `node_modules` where git's rules do not apply (outside every work tree, or `gitignore: false`), which
+   * `"!node_modules"` watches again. They act on trees only: a listed root or `files` member is always watched.
+   */
+  ignoreRules?: readonly string[];
+
+  /**
+   * Read git's ignore files, as git does, inside a git work tree (a folder holding `.git`, a folder or a worktree's
+   * file): each folder's `.gitignore` relative to its folder, deeper ones first, those of a root's parent folders up
+   * to the work tree's top included, then `.git/info/exclude`, then `core.excludesFile` (default
+   * `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`); a nested repository reads its own; a `.gitignore` that
+   * is not a regular file is not read. Under `core.ignoreCase` that tree's git files and `ignoreRules` match ignoring
+   * case. Git's config: `GIT_CONFIG_GLOBAL`, else the XDG `git/config` then `~/.gitconfig`, then the repository's
+   * `config` and, under its `extensions.worktreeConfig`, `config.worktree` (no system config, no includes), found by
+   * `process.env` as the watcher is made; the files are read once, as the watcher first needs them. `ignoreRules` outrank
+   * them; inside a work tree the `node_modules` default gives way to them. Git's index is not read: a tracked file
+   * under an ignored folder is not watched. A listed root or `files` member is watched whatever they say. Default true.
+   */
+  gitignore?: boolean | undefined;
+
+  /** Deliver only the events this returns true for; see {@link WatchFilter}. The paths it drops are
+   *  still walked and watched, and it runs on every event: prefer `ignore` where a pattern can say it. */
+  filter?: WatchFilter | undefined;
 
   /** Debounce window in ms before a batch is delivered. Default 30. */
   debounceMs?: number;
@@ -161,7 +183,8 @@ export interface WatchOptions {
 
   /** Keep the process alive while watching. Default false (all uv handles `unref`'d). */
   ref?: boolean;
-  /** Abort an in-flight `start()` / scan and close the watcher. */
+  /** Close the watcher on abort, as `close()` (a baseline still being taken finishes off the JS thread, unused);
+   *  already aborted, `start()` throws and closes it. */
   signal?: AbortSignal;
 
   /** Change listener (may also be attached later via `.on("change", …)`). */

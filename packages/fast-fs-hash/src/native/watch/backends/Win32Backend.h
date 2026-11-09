@@ -332,8 +332,19 @@ namespace fast_fs_hash {
           if (pathEquals_(child, wd->file)) {
             this->classifyFile_(wd->file, out);  // single-file root: only the target file
           }
-        } else if (!this->ignored_(child)) {
-          this->classify_(child, out);
+        } else {
+          const int ignoredAnyKind = this->ignoredAnyKind_(child);
+          bool skip = ignoredAnyKind > 0;
+          if (ignoredAnyKind < 0) [[unlikely]] {
+            const auto known = this->known_.find(child);  // a folder-only pattern decides by the kind
+            FileMeta fm;
+            skip = this->ignored_(
+              child, known != this->known_.end() ? known->second.isDir : poll_stat_dir(child.c_str(), fm, this->follow_)
+            );
+          }
+          if (!skip) {
+            this->classify_(child, out);
+          }
         }
         if (fni->NextEntryOffset == 0) {
           break;

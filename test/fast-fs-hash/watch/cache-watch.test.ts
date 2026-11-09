@@ -55,6 +55,15 @@ async function baseline(cache: FileHashCache): Promise<void> {
   await session.write();
 }
 
+/** Watch the cache, wait for the watcher's baseline, then re-open: a clean cache whose changes come from events. */
+async function watchSettled(cache: FileHashCache, options: Parameters<FileHashCache["watch"]>[0]): Promise<Watcher> {
+  const w = cache.watch(options).watcher as Watcher;
+  watchers.push(w);
+  await w.flush();
+  await baseline(cache);
+  return w;
+}
+
 describe("FileHashCache.watch()", () => {
   it("invalidates the cache when a tracked file changes", async () => {
     const dir = freshDir();
@@ -67,12 +76,32 @@ describe("FileHashCache.watch()", () => {
     await baseline(cache);
     expect(cache.needsOpen).toBe(false);
 
-    const w = cache.watch(FAST).watcher as Watcher;
-    watchers.push(w);
+    await watchSettled(cache, FAST);
+    expect(cache.needsOpen).toBe(false);
 
     write(a, "a-changed-longer");
     await waitFor(() => cache.needsOpen);
     expect(cache.needsOpen).toBe(true);
+  });
+
+  it("sees a change made between the last open and watch() at the next open", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1b.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+
+    write(a, "a-changed-longer");
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+    await w.flush();
+
+    const session = await cache.open();
+    try {
+      expect(session.status).toBe("changed");
+    } finally {
+      session.close();
+    }
   });
 
   it("forwards batches to an optional onChange listener", async () => {
@@ -83,8 +112,7 @@ describe("FileHashCache.watch()", () => {
     await baseline(cache);
 
     let seen = 0;
-    const w = cache.watch({ ...FAST, onChange: () => seen++ }).watcher as Watcher;
-    watchers.push(w);
+    await watchSettled(cache, { ...FAST, onChange: () => seen++ });
 
     write(a, "a-changed-longer");
     await waitFor(() => seen > 0);
@@ -128,7 +156,7 @@ describe("FileHashCache.watch()", () => {
     await baseline(cache);
 
     const errors: Error[] = [];
-    const w = cache.watch({
+    await watchSettled(cache, {
       ...FAST,
       onChange: async () => {
         throw new Error("handler boom");
@@ -136,8 +164,7 @@ describe("FileHashCache.watch()", () => {
       onError: (e) => {
         errors.push(e);
       },
-    }).watcher as Watcher;
-    watchers.push(w);
+    });
 
     write(a, "a-changed-longer");
     await waitFor(() => errors.length > 0);
@@ -154,8 +181,7 @@ describe("FileHashCache.watch()", () => {
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c3.fsh"), files: [a], rootPath: dir, version: 1 });
     await baseline(cache);
 
-    const w = cache.watch(FAST).watcher as Watcher;
-    watchers.push(w);
+    const w = await watchSettled(cache, FAST);
 
     write(untracked, "untracked-changed-longer");
     await w.flush();
@@ -172,8 +198,7 @@ describe("FileHashCache.watch()", () => {
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c4.fsh"), files: [a, b], rootPath: dir, version: 1 });
     await baseline(cache);
 
-    const w = cache.watch(FAST).watcher as Watcher;
-    watchers.push(w);
+    const w = await watchSettled(cache, FAST);
 
     // Narrow the tracked set to just `a` — the watcher should follow.
     cache.configure({ files: [a] });
@@ -197,8 +222,7 @@ describe("FileHashCache.watch()", () => {
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c5.fsh"), files: [a], rootPath: dir, version: 1 });
     await baseline(cache);
 
-    const w = cache.watch(FAST).watcher as Watcher;
-    watchers.push(w);
+    await watchSettled(cache, FAST);
 
     // A full open→write cycle while the watcher is live must not deadlock.
     write(a, "a-changed-longer");
@@ -239,14 +263,14 @@ describe("FileHashCache.watch()", () => {
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c8.fsh"), files: [a], rootPath: dir, version: 1 });
     await baseline(cache);
 
-    cache.watch(FAST);
-    watchers.push(cache.watcher as Watcher);
+    await watchSettled(cache, FAST);
     expect(cache.watcher?.paused).toBe(false);
 
     // An unpaused watcher on the same file signals that the change reached the OS feed.
     let seen = false;
     const signal = watch({ ...FAST, files: [a], onChange: () => (seen = true) });
     watchers.push(signal);
+    await signal.flush();
 
     // Hold the lock, then change the file while locked — the watcher is paused.
     const session = await cache.open();
@@ -267,9 +291,7 @@ describe("FileHashCache.watch()", () => {
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c10.fsh"), files: [a], rootPath: dir, version: 1 });
     await baseline(cache);
     // No debounce fires within the test: the change arrives only through flush().
-    cache.watch({ pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000 });
-    const watcher = cache.watcher as Watcher;
-    watchers.push(watcher);
+    const watcher = await watchSettled(cache, { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000 });
 
     const session = await cache.open();
     const writing = session.write();
@@ -298,6 +320,32 @@ describe("FileHashCache.watch()", () => {
     expect(cache.needsOpen).toBe(true); // b is still dirty; not silently cleared
   });
 
+  const runOpen = (cache: FileHashCache) => cache.open().then((s) => s.close());
+  const runOverwrite = (cache: FileHashCache) => cache.overwrite().then(() => undefined);
+  it.each([
+    ["invalidateAll()", "open()", runOpen],
+    ["invalidateAll()", "overwrite()", runOverwrite],
+    ["invalidate([file])", "open()", runOpen],
+    ["invalidate([file])", "overwrite()", runOverwrite],
+  ])("keeps an %s made while an %s re-checking every file is in flight", async (how, _op, run) => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c11.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+    cache.invalidateAll();
+
+    const running = run(cache);
+    if (how === "invalidateAll()") {
+      cache.invalidateAll();
+    } else {
+      cache.invalidate([a]);
+    }
+    await running;
+
+    expect(cache.needsOpen).toBe(true);
+  });
+
   it("watches extraFiles alongside the tracked set", async () => {
     const dir = freshDir();
     const a = join(dir, "a.txt");
@@ -308,9 +356,11 @@ describe("FileHashCache.watch()", () => {
     await baseline(cache);
 
     const changed: string[] = [];
-    const w = cache.watch({ ...FAST, extraFiles: [cfg], onChange: (batch) => changed.push(...batch.paths) })
-      .watcher as Watcher;
-    watchers.push(w);
+    const w = await watchSettled(cache, {
+      ...FAST,
+      extraFiles: [cfg],
+      onChange: (batch) => changed.push(...batch.paths),
+    });
     expect(w.files).toContain(cfg);
 
     write(cfg, '{"changed":true}');
@@ -335,6 +385,7 @@ describe("FileHashCache.watch()", () => {
     const w = cache.watch(FAST).watcher as Watcher;
     watchers.push(w);
     expect(w.files).toEqual([]); // nothing adopted yet → watcher set is empty
+    await w.flush();
 
     // open() adopts [a] from disk and must sync the watched set.
     const session = await cache.open();

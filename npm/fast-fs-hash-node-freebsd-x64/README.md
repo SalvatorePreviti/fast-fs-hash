@@ -453,10 +453,11 @@ build tools. It watches recursive directory roots (or a known **set of files**) 
 ```ts
 import { watch } from "fast-fs-hash";
 
-// `watch(options)` constructs and starts in one call (both are synchronous).
+// `watch(options)` constructs and starts in one call; it returns at once, the baseline taken off the JS thread.
 const w = watch({
   paths: "./src",
-  ignore: ["node_modules", ".git", /\.log$/],
+  ignore: ["dist"], // paths and globs, like @parcel/watcher
+  ignoreRules: ["*.log"], // gitignore lines, above the repository's own .gitignore files
   onChange(batch) {
     for (const ev of batch.events) {
       console.log(ev.type, ev.path); // "create" | "update" | "delete", absolute forward-slash path
@@ -470,6 +471,12 @@ w.close();
 
 Or use the class directly (`new Watcher(options)` then `w.start()`), and consume events
 however you like — a callback, `for await (const batch of w)`, or `await w.once("change")`.
+
+`start()` returns at once: the baseline (what is in each root, or each member, so a later change can be told apart)
+is taken on a native thread, never blocking JavaScript. A change made before the baseline reads its path is part of
+it, not an event. `await w.flush()` after `start()` resolves once the baseline is taken, and every change after that
+is reported: await it before making a change you must see, or before trusting that nothing changed
+(`await w.start().flush()` does both in one line). Changes after the baseline flow without it.
 
 ### Watched-set signal mode (the headline for build tools)
 
@@ -496,13 +503,15 @@ watcher's own list. A target change (`setPaths`, `setFiles`, `add`, `remove`) ac
 
 - a path kept is watched as if no call happened: no change lost, none reported twice;
 - a path added has its existing files baselined silently, and every change from the call on is reported (one made
-  while the call runs is either baselined or reported);
+  while the call runs is either baselined or reported); a call made before `start()`'s baseline is taken applies once
+  it is, the added path then baselined as `start()` baselines;
 - a path removed reports no change made after the call; one made just before it may still arrive, once;
-- a file the call makes ignored is reported deleted, and one it makes no longer ignored created (a root added
-  above or dropped moves what the globs match against; a root listed inside an ignored folder is not watched).
+- a file the call makes ignored is reported deleted, and one it makes no longer ignored created (a root added or
+  dropped moves what relative `ignore` entries and `ignoreRules` are relative to).
 
 The `"fsevents"` and `"poll"` backends scan only what a change adds (an added root's tree, an added member), and
-`"fsevents"` a root whose real path or outermost root changed; `"fsevents"` re-walks every root when
+`"fsevents"` a root whose real path or outermost root changed, or any root added or dropped when a rule is anchored
+(a relative `ignore` entry, an `ignoreRules` line with a `/` before its end); `"fsevents"` re-walks every root when
 `followSymlinks` is set in tree mode, and in files-set mode when a root was removed or replaced since the last
 check. `"kqueue"` and `"inotify"` in tree mode re-watch only the tree of a root added, dropped, or whose real path or
 outermost root changed, and in files-set mode only the members added or removed and the folders holding them; they
@@ -513,19 +522,52 @@ and re-stats every member in files-set mode.
 
 ### Ignore rules
 
-`ignore` accepts a mix of:
+Two options say what not to watch. What either ignores is never walked, watched or reported, nor is anything under
+it. A path you list is always watched, whatever they say: a root, a nested one included (no folder above it hides
+it), and every `files` member; only an absolute `ignore` path drops one inside it.
 
-- **bare names** (e.g. `"node_modules"`, `".git"`) — a name with no path separator is ignored
-  **anywhere** in the tree (expanded to `**/name`), the way `.gitignore` behaves;
-- **glob strings** (e.g. `"**/*.log"`, `"dist/**"`) — matched against the path relative to the
-  outermost watched root containing it (nested roots share their outer root's globs), with a vendored git/rsync-style globstar matcher ([wildmatch](https://github.com/davvid/wildmatch),
-  BSD 3-Clause) — no `std::regex`, identical behavior on every OS. A folder a glob matches is ignored with everything
-  under it, a root listed inside it included. In files-set mode a member is matched on its absolute path (its roots
-  are derived from the set, so they move as members come and go): `"**/build"` and `"**/*.log"` work there,
-  `"build/**"` and `"*.log"` do not;
-- **path strings with a separator** (e.g. `"src/generated"`) — matched as an absolute prefix and used
-  to **prune** the watched tree (never recursed into), a root listed inside it included;
-- **`RegExp`** — applied to delivered event paths.
+`ignore` reads paths and globs like [@parcel/watcher](https://github.com/parcel-bundler/watcher), and nothing
+watches again what it names:
+
+- an absolute path (`"/srv/app/out"`) names that file or folder, literally;
+- a relative string with a glob character (`*?[]{}`) is a glob on the path relative to each root: `*` and `?` stay
+  within a name, `**` crosses folders, `{a,b}` alternates (`"**/*.log"`, `"src/*.{js,ts}"`);
+- any other relative string is a path under each root, its `.`, `..` and trailing `/` resolved (`"dist"` and
+  `"./dist/"` are `<root>/dist`, a file or a folder); one starting with `..` names nothing, where
+  `path.resolve` may land back inside the root.
+
+`ignoreRules` takes gitignore lines (the `.gitignore` format), matched as git does, as a `.gitignore` at each root
+(under nested roots, the innermost one's match first), with a vendored globstar matcher
+([wildmatch](https://github.com/davvid/wildmatch), BSD 3-Clause) that gives git's results on every OS:
+
+- a pattern with no `/` but a trailing one (`"vendor"`, `"*.log"`) matches a name at any depth;
+- a `/` at the start or in the middle (`"/dist"`, `"src/generated"`) anchors it to the root;
+- a trailing `/` (`"build/"`) matches folders only; `\` escapes the next character;
+- `"!pattern"` watches again what an earlier rule ignored, unless a folder above it is ignored; the last matching rule
+  decides.
+
+`gitignore` (default `true`) reads git's own ignore files in every git work tree a root is in or holds (a folder
+holding `.git`, a folder or a worktree's file): each folder's `.gitignore`, relative to its folder, deeper files
+first, those of a root's parent folders up to the work tree's top included; then `.git/info/exclude` (a worktree's
+from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HOME/git/ignore`, else
+`~/.config/git/ignore`; `~/` is the home, a relative path is relative to the work tree's top). A nested repository
+reads its own files only; a `.gitignore` that is not a regular file (a symlink, a FIFO) is not read. Under
+`core.ignoreCase` (git sets it in a repository it makes on a case-insensitive file system, as on macOS and Windows by
+default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from
+`GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or `~/.config/git/config`) then `~/.gitconfig`, then the
+repository's `config` (and `config.worktree` under its `extensions.worktreeConfig`), later files winning; the system
+config and `include`/`includeIf` are not read. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
+repository's rules. Git's index is not read: a tracked file under an ignored folder is not watched. `HOME`,
+`XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL` are the calling thread's `process.env` (a worker's own) when the watcher is
+made or the snapshot function called; git's files and config are read once, as the watcher first needs them.
+
+A tree watcher also ignores `node_modules` where no git rules apply (outside every work tree, or with `gitignore:
+false`; inside one, the repository's rules decide): `ignoreRules: ["!node_modules"]` watches it again, and a root
+listed inside it is watched anyway. As git does, it ignores every `.git`, which no rule watches again (list one as a
+root to watch it). With `files` the rules have nothing to act on, as every member is listed.
+
+`filter: (path, isDir) => boolean` decides in JavaScript which events are delivered (true keeps one). It runs on every
+event, and the paths it drops are still walked and watched: prefer `ignore` where a pattern can say it.
 
 ### Dispose
 
@@ -584,7 +626,9 @@ so the watcher never contends with `open()`/`write()`.
 
 The cache owns the watcher (one at a time) and keeps the watched set in sync with
 `configure({ files })` automatically — reach it via `cache.watcher` for `pause`/`ref`, and stop with
-`cache.closeWatcher()`.
+`cache.closeWatcher()`. The watcher takes its baseline in the background, and a change made before it is taken
+raises no event: so `watch()` marks every file dirty, and again once the baseline exists (`await
+cache.watcher.flush()` tells when). `needsOpen` is then `true`, and the next `open()` re-stats every entry once.
 
 ```ts
 const cache = new FileHashCache({
@@ -607,7 +651,10 @@ cache.closeWatcher(); // when done
 | ---------------- | ---------------------------- | ------- | ---------------------------------------------------------------------------- |
 | `paths`          | `string \| string[]`         | —       | Directories (recursive) and/or files to watch.                               |
 | `files`          | `string[]`                   | —       | Known set → signal mode; roots auto-derived; filters events to members.      |
-| `ignore`         | `(string \| RegExp \| fn)[]` | —       | Bare names, globs, path prefixes, RegExps, `(path, isDir) => boolean` fns.   |
+| `ignore`         | `string[]`                   | —       | Paths and globs not to watch, like @parcel/watcher.                          |
+| `ignoreRules`    | `string[]`                   | —       | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo. |
+| `gitignore`      | `boolean`                    | `true`  | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`). |
+| `filter`         | `(path, isDir) => boolean`   | —       | Delivers only the events it returns true for (still walked and watched).     |
 | `debounceMs`     | `number`                     | `30`    | Debounce window before a batch is delivered.                                 |
 | `maxDebounceMs`  | `number`                     | `300`   | Hard cap on how long debouncing may delay a batch.                           |
 | `leading`        | `boolean`                    | `false` | Deliver the first change of a burst immediately, then debounce.              |
@@ -618,7 +665,7 @@ cache.closeWatcher(); // when done
 | `pollIntervalMs` | `number`                     | `50`    | Poll interval for the poll/fallback backend.                                 |
 | `maxQueue`       | `number`                     | `4096`  | Max batches buffered for a `for await` consumer before oldest drop→overflow. |
 | `ref`            | `boolean`                    | `false` | Keep the process alive while watching.                                       |
-| `signal`         | `AbortSignal`                | —       | Abort `start()` and close the watcher.                                       |
+| `signal`         | `AbortSignal`                | —       | Close the watcher on abort, as `close()`; already aborted, `start()` throws. |
 | `onChange`       | `(batch) => void`            | —       | Change listener (also attachable via `.on("change", …)`).                    |
 | `onError`        | `(err) => void`              | —       | Error listener.                                                              |
 
@@ -630,7 +677,8 @@ twice; with `directories` off only the file's half is reported. Within one batch
 an `update`, and a folder deleted and created again reports only its files' changes.
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
-paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped synchronously (`w.start()` / `w.close()`).
+paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped without blocking (`w.start()` /
+`w.close()`: a close during the baseline frees the OS resources once its walk ends).
 While paused, events keep coalescing. `await w.flush()` resolves once every change made before the call has reached the
 listeners, without waiting for the debounce: it delivers through a pause (which stays) and waits for an async `onChange` in
 flight. Each `flush()` rescans the roots with the `"windows"` and `"poll"` backends (poll re-stats only the files in

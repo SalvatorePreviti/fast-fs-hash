@@ -19,6 +19,29 @@ import type {
 import { DIST_DIR } from "./utils";
 import type { WatchBackendName } from "./watcher-types";
 
+/** What the native watcher ignores: absolute paths with all under them, then four levels of gitignore lines, the
+ *  highest with a match deciding: `final`, `rules` (each a .gitignore at every root), git's files, `defaults`. */
+export interface WatchNativeIgnore {
+  paths: readonly string[];
+  /** Ignore on any root's match; nothing re-includes them. */
+  final: readonly string[];
+  /** The innermost root's last match first. */
+  rules: readonly string[];
+  /** Only where no rule above matched, and outside every git work tree when `gitignore` is on. */
+  defaults: readonly string[];
+  /** Read git's ignore files inside each work tree, between `rules` and `defaults`; null: not read. */
+  gitignore: WatchNativeGitEnv | null;
+}
+
+/** The environment git's config is found by, from the calling thread's `process.env` (a worker's own: native code
+ *  reading the process environment would not see it). */
+export interface WatchNativeGitEnv {
+  home: string;
+  xdgConfigHome: string;
+  /** GIT_CONFIG_GLOBAL; null when unset. */
+  configGlobal: string | null;
+}
+
 /** Native watcher config passed to `watchStart`. All paths absolute, forward-slash. */
 export interface WatchNativeConfig {
   filesMode: boolean;
@@ -26,8 +49,7 @@ export interface WatchNativeConfig {
   roots: readonly string[];
   /** Membership filter when `filesMode` — only these paths wake `onChange`. */
   files: readonly string[];
-  ignorePaths: readonly string[];
-  ignoreGlobs: readonly string[];
+  ignore: WatchNativeIgnore;
   followSymlinks: boolean;
   directories: boolean;
   pollIntervalMs: number;
@@ -273,15 +295,13 @@ export interface BindingExportNative {
   watchWriteSnapshot(
     root: string,
     snapshotPath: string,
-    ignorePaths: readonly string[],
-    ignoreGlobs: readonly string[],
+    ignore: WatchNativeIgnore,
     followSymlinks: boolean
   ): Promise<string>;
   watchEventsSince(
     root: string,
     snapshotPath: string,
-    ignorePaths: readonly string[],
-    ignoreGlobs: readonly string[],
+    ignore: WatchNativeIgnore,
     followSymlinks: boolean
   ): Promise<WatchNativeBatch>;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */

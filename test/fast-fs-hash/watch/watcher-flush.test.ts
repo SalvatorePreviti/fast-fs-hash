@@ -22,7 +22,7 @@ import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-flush");
 // A debounce no test outlives: whatever these tests see came through flush(), not the timer.
-const HELD = { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000 } as const;
+const HELD = { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000, gitignore: false } as const; // fixtures sit in this checkout: its .gitignore is not theirs
 const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
 const WORKER_SCRIPT = join(__dirname, "..", "_worker-thread-helper.mjs");
 const FSEVENTS = process.platform === "darwin";
@@ -50,7 +50,7 @@ async function started(options: WatchOptions): Promise<{ w: Watcher; batches: Wa
   const batches: WatchBatch[] = [];
   const w = new Watcher({ onChange: (b) => batches.push(b), ...options });
   watchers.push(w);
-  await w.start();
+  await w.start().flush();
   return { w, batches };
 }
 
@@ -730,18 +730,20 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual(["delete x.ign"]);
     });
 
-    it("reports a file as deleted once setPaths() drops the root its ignore glob did not match under", async () => {
+    it("reports a file deleted once setPaths() adds a nested root whose ignore path names it, and created once it drops that root", async () => {
       const dir = freshDir();
       const sub = join(dir, "sub");
       mkdirSync(sub);
       writeFileSync(join(sub, "x.ign"), "1");
-      const { w, batches } = await started(opts({ paths: [dir, sub], ignore: ["*.ign"] }));
+      const { w, batches } = await started(opts({ paths: [dir], ignore: ["x.ign"] }));
+
+      w.setPaths([dir, sub]);
+      await w.flush();
+      const added = names(batches);
+      w.setPaths([dir]);
       await w.flush();
 
-      w.setPaths([sub]);
-      await w.flush();
-
-      expect(names(batches)).toEqual(["delete x.ign"]);
+      expect([added, names(batches).slice(added.length)]).toEqual([["delete x.ign"], ["create x.ign"]]);
     });
 
     it("reports nothing under a kept nested root when setPaths() adds another root, an ignore glob in force", async () => {
@@ -750,7 +752,7 @@ for (const backend of WATCH_BACKENDS) {
       mkdirSync(sub);
       writeFileSync(join(sub, "x.ign"), "1");
       writeFileSync(join(sub, "y.txt"), "1");
-      const { w, batches } = await started(opts({ paths: [dir, sub], ignore: ["*.ign"] }));
+      const { w, batches } = await started(opts({ paths: [dir, sub], ignoreRules: ["/x.ign"] }));
       await w.flush();
 
       w.setPaths([dir, sub, freshDir()]);
@@ -766,7 +768,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(sub, "x.ign"), "1");
       writeFileSync(join(sub, "a", "z.ign"), "1");
       writeFileSync(join(sub, "y.txt"), "1");
-      const { w, batches } = await started(opts({ paths: [sub, dir], ignore: ["*.ign", "a/z.ign"] }));
+      const { w, batches } = await started(opts({ paths: [sub, dir], ignoreRules: ["/x.ign", "a/z.ign"] }));
       await w.flush();
       batches.length = 0;
 
@@ -1128,7 +1130,7 @@ for (const backend of WATCH_BACKENDS) {
       const w = new Watcher(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5, onChange: (b) => batches.push(b) }));
       watchers.push(w);
       w.pause();
-      await w.start();
+      await w.start().flush();
 
       writeFileSync(join(dir, "a.txt"), "1");
       await held(w, join(dir, "a.txt"));
@@ -1447,6 +1449,52 @@ for (const backend of WATCH_BACKENDS) {
     it("lets a worker exit with a flush() pending", async () => {
       const dir = freshDir();
       const worker = new Worker(WORKER_SCRIPT, { workerData: { mode: "watch-teardown", dir, backend } });
+      const errors: unknown[] = [];
+      worker.on("error", (e) => errors.push(e));
+      await new Promise<void>((r) => worker.once("message", () => r()));
+
+      const code = await worker.terminate();
+
+      expect({ code, errors }).toEqual({ code: 1, errors: [] });
+    });
+  });
+
+  describe(`Watcher.start() [${label}] — calls before its baseline is taken`, () => {
+    it("applies setPaths() called right after start() once the baseline is taken", async () => {
+      const kept = freshDir();
+      const added = freshDir();
+      const batches: WatchBatch[] = [];
+      const w = new Watcher(opts({ paths: kept, onChange: (b) => batches.push(b) }));
+      watchers.push(w);
+      w.start().setPaths(added);
+      await w.flush();
+
+      writeFileSync(join(kept, "dropped.txt"), "1");
+      writeFileSync(join(added, "added.txt"), "1");
+      await w.flush();
+
+      expect(names(batches)).toEqual(["create added.txt"]);
+    });
+
+    it("delivers nothing after close() called right after start(), and resolves a pending flush()", async () => {
+      const dir = freshDir();
+      const batches: WatchBatch[] = [];
+      const w = new Watcher(opts({ paths: dir, onChange: (b) => batches.push(b) }));
+      watchers.push(w);
+      const flushed = w.start().flush();
+      w.close();
+      await flushed;
+      const { w: witness, batches: seen } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await witness.flush();
+
+      expect({ seen: names(seen), batches: names(batches) }).toEqual({ seen: ["create a.txt"], batches: [] });
+    });
+
+    it("lets a worker exit that never yielded to its event loop after start()", async () => {
+      const dir = freshDir();
+      const worker = new Worker(WORKER_SCRIPT, { workerData: { mode: "watch-start-teardown", dir, backend } });
       const errors: unknown[] = [];
       worker.on("error", (e) => errors.push(e));
       await new Promise<void>((r) => worker.once("message", () => r()));

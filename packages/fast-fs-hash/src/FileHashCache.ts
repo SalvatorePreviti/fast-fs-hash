@@ -15,7 +15,7 @@
  * @module
  */
 
-import { FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
+import { AllDirty, FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
 import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import {
@@ -178,7 +178,7 @@ export class FileHashCache {
     if (absolute) {
       encodeFilesInto(i, root, absolute);
     }
-    i.dirty = "all";
+    i.dirty = new AllDirty();
   }
 
   /** User-defined cache version (u32). */
@@ -248,7 +248,7 @@ export class FileHashCache {
       i.fileCount = 0;
       i.outsideRoot = NO_FILES;
     }
-    i.dirty = "all";
+    i.dirty = new AllDirty();
     i.sbInSync = false;
     i.onFilesChanged?.();
   }
@@ -318,7 +318,7 @@ export class FileHashCache {
 
   /** Mark all files as dirty. Next {@link open} will stat-match every entry. */
   public invalidateAll(): void {
-    this.#i.dirty = "all";
+    this.#i.dirty = new AllDirty();
   }
 
   // - Watching
@@ -341,6 +341,12 @@ export class FileHashCache {
    * Lock-safe: the cache's lock is only ever on the cache file, never on the
    * tracked source files, so the watcher never contends with `open()`/`write()`.
    *
+   * The watcher takes its baseline in the background, and a change made before it is
+   * taken is part of it, not an event. So every file counts as invalidated at `watch()`
+   * and again once the baseline exists (`await cache.watcher.flush()` tells when):
+   * {@link needsOpen} is `true` and the next {@link open} re-stats every entry, one stat
+   * pass that never misses a change.
+   *
    * @returns `this`, for chaining.
    */
   public watch(options?: WatchCacheOptions): this {
@@ -356,6 +362,7 @@ export class FileHashCache {
     const watcher = new Watcher({
       ...watchOptions,
       files: watchedFiles(),
+      filter: undefined, // every change invalidates: a JS caller's untyped filter would leave files stale
       onChange: (batch) => {
         this.invalidate(batch.paths);
         // Returned, not dropped: Watcher decides whether to serialize batches and
@@ -373,6 +380,10 @@ export class FileHashCache {
       watcher.setFiles(watchedFiles());
     };
     watcher.start();
+    // A change made before the watcher's baseline is taken is part of it, never an event: every entry is
+    // re-checked by the next open() now, and again once the baseline exists.
+    this.invalidateAll();
+    void watcher.flush().then(() => this.invalidateAll());
     if (i.holdsSlot) {
       watcher.pause(); // a lock is held right now — keep the invariant; release() resumes it
     }

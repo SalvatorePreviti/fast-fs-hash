@@ -55,7 +55,13 @@ namespace fast_fs_hash {
         this->w_->requestFallback();
         return;
       }
-      this->reArm_(nullptr);  // silent baseline
+      this->reArm_(nullptr);  // silent baseline: the watches' events queue in fd_ until started()
+    }
+
+    void started() override {
+      if (this->fd_ < 0) {
+        return;
+      }
       uv_poll_init(this->w_->loop(), &this->poll_, this->fd_);
       this->poll_.data = this;
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
@@ -263,7 +269,8 @@ namespace fast_fs_hash {
 
       const std::string path = (e->len && e->name[0]) ? base + "/" + std::string(e->name) : base;
 
-      if (this->ignored_(path)) {
+      const int ignoredAnyKind = this->entryIgnoredAnyKind_(path);  // the folder holding it is watched: kept
+      if (ignoredAnyKind > 0) {
         return;
       }
 
@@ -280,6 +287,9 @@ namespace fast_fs_hash {
           const auto known = this->known_.find(path);
           isDir = known != this->known_.end() && known->second.isDir;
         }
+      }
+      if (ignoredAnyKind < 0 && this->entryIgnored_(path, isDir)) [[unlikely]] {
+        return;
       }
       // Made or moved in at a path already watched: another node replaced the watched one (a rename over it, which
       // sends no delete for it), or the same node a walk reached before this event.
@@ -426,9 +436,9 @@ namespace fast_fs_hash {
       this->dirToWd_[path] = wd;
     }
 
-    /** Watch `path` (dir or file root) plus every directory under it, invoking
-     *  `onDir(dir)` and `onFile(child, meta)` per node. Iterative (explicit stack)
-     *  so a deep tree can't overflow the loop thread's stack.
+    /** Watch `path` (dir or file root), every directory under it and each followed link to a file, invoking
+     *  `onDir(dir)` and `onFile(child, meta)` per node; `meta` is read after the watch covering the node exists.
+     *  Iterative (explicit stack) so a deep tree can't overflow the loop thread's stack.
      *
      *  In files-set mode (`shallow_`) the walk stops at `path`'s direct entries:
      *  inotify needs one watch descriptor per directory, so descending would spend
@@ -441,16 +451,26 @@ namespace fast_fs_hash {
       // The walk every backend shares: a file under every path reaching it, a folder on its own path skipped.
       const bool isRoot = this->isRoot_(path);
       WalkLinks links;
+      size_t linksSeen = 0;
       watch_scan_root_each(
         path,
         this->ignoreOrEmpty(),
         this->follow_,
         [&](const std::string & abs, const FileMeta & m) {
           if (!m.isDir) {
-            if (abs == path) {
-              this->watchPath_(path);  // a file root (followed when a link): watched directly
+            // A file root, or a followed link to a file (the walk adds it to `links` right before this call), has no
+            // folder watch reporting it: its meta is read once its own watch exists, so a write in between is an event.
+            const bool own = abs == path || (links.size() != linksSeen && links.back().path == abs);
+            linksSeen = links.size();
+            if (!own) {
+              onFile(abs, m);
+              return;
             }
-            onFile(abs, m);
+            this->watchPath_(abs);
+            FileMeta now;
+            if (this->statWatchedFile_(abs, now)) {
+              onFile(abs, now);
+            }
           } else if (abs == path || !this->shallow_) {
             this->watchPath_(abs);
             onDir(abs);
@@ -459,7 +479,7 @@ namespace fast_fs_hash {
           }
         },
         true,
-        this->roots_ ? watch_root_rel_base(*this->roots_, path) : std::string(),
+        this->roots_ ? watch_walk_scope(*this->roots_, path) : WatchWalkScope(),
         this->shallow_,
         this->follow_ ? &links : nullptr,
         !isRoot
@@ -467,8 +487,6 @@ namespace fast_fs_hash {
       for (const WalkLink & link : links) {
         if (link.ino == 0) {
           this->noteDangling_(link.path);  // a missing root is presence's: a root's own walk lists no start link
-        } else {
-          this->watchPath_(link.path);  // a link to a file: its target's watch (a folder link's has one already)
         }
       }
       if (!this->follow_ && !isRoot && this->followedLink_(path)) {
@@ -485,8 +503,10 @@ namespace fast_fs_hash {
             watch_classify_dir(this->known_, dir, this->follow_ || dir == path, out);  // a walk's start is followed
           }
         },
-        [&](const std::string & p, const FileMeta &) {
-          this->classifyFile_(p, out);
+        [&](const std::string & p, const FileMeta & meta) {
+          if (!this->members_ || this->members_->count(p)) {  // as classifyFile_, from the walk's stat
+            watch_classify_meta(this->known_, p, true, meta, out);
+          }
         }
       );
     }

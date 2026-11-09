@@ -1,6 +1,7 @@
 #ifndef _FAST_FS_HASH_WATCH_BINDING_H
 #define _FAST_FS_HASH_WATCH_BINDING_H
 
+#include "watch/WatchGitIgnore.h"
 #include "watch/Watcher.h"
 #include "watch/WatchSnapshot.h"
 #include "watch/backends/PollBackend.h"
@@ -44,10 +45,35 @@ namespace fast_fs_hash {
     return std::make_shared<const std::unordered_set<std::string>>(vec.begin(), vec.end());
   }
 
-  static std::shared_ptr<IgnoreSet> watch_ignore_(Napi::Value paths, Napi::Value globs) {
+  /** The ignore set from `{ paths, final, rules, defaults, gitignore }`: absolute paths, three lists of gitignore
+   *  lines, and when git's own files are read the environment its config is found by. */
+  static std::shared_ptr<IgnoreSet> watch_ignore_(Napi::Value spec) {
     auto ignore = std::make_shared<IgnoreSet>();
-    ignore->prefixes = watch_read_string_array_(paths);
-    ignore->globs = watch_read_string_array_(globs);
+    if (!spec.IsObject()) {
+      return ignore;
+    }
+    const auto obj = spec.As<Napi::Object>();
+    ignore->prefixes = watch_read_string_array_(obj.Get("paths"));
+    for (const auto & line : watch_read_string_array_(obj.Get("final"))) {
+      ignore->finalRules.add(line);
+    }
+    for (const auto & line : watch_read_string_array_(obj.Get("rules"))) {
+      ignore->userRules.add(line);
+    }
+    for (const auto & line : watch_read_string_array_(obj.Get("defaults"))) {
+      ignore->defaultRules.add(line);
+    }
+    const Napi::Value git = obj.Get("gitignore");
+    if (git.IsObject()) {
+      const auto env = git.As<Napi::Object>();
+      const Napi::Value global = env.Get("configGlobal");
+      ignore->git = std::make_shared<GitIgnoreCache>(GitEnv{
+        env.Get("home").As<Napi::String>().Utf8Value(),
+        env.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
+        global.IsString() ? global.As<Napi::String>().Utf8Value() : std::string(),
+        global.IsString(),
+      });
+    }
     return ignore;
   }
 
@@ -105,7 +131,7 @@ namespace fast_fs_hash {
   /**
    * watchStart(config, onChange, onError?) → handle:number
    *
-   * config = { filesMode, roots[], files[], ignorePaths[], ignoreGlobs[],
+   * config = { filesMode, roots[], files[], ignore: { paths[], final[], rules[], defaults[] },
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
    *            directories, leading, ref, backend }
    * Paths are absolute, forward-slash normalized. `roots` are the dirs/files to
@@ -131,7 +157,7 @@ namespace fast_fs_hash {
     w->configure(
       watch_read_string_array_(cfg.Get("roots")),
       filesMode ? watch_members_(cfg.Get("files")) : nullptr,
-      watch_ignore_(cfg.Get("ignorePaths"), cfg.Get("ignoreGlobs")),
+      watch_ignore_(cfg.Get("ignore")),
       cfg.Get("followSymlinks").ToBoolean().Value(),
       cfg.Get("directories").ToBoolean().Value()
     );
@@ -184,7 +210,7 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
-  /** watchWriteSnapshot(root, snapshotPath, ignorePaths[], ignoreGlobs[], followSymlinks) → Promise<string> */
+  /** watchWriteSnapshot(root, snapshotPath, ignore, followSymlinks) → Promise<string> */
   static Napi::Value bindWatchWriteSnapshot(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
@@ -193,14 +219,14 @@ namespace fast_fs_hash {
       deferred,
       info[0].As<Napi::String>().Utf8Value(),
       info[1].As<Napi::String>().Utf8Value(),
-      watch_ignore_(info[2], info[3]),
-      info.Length() > 4 && info[4].ToBoolean().Value()
+      watch_ignore_(info[2]),
+      info.Length() > 3 && info[3].ToBoolean().Value()
     );
     worker->Queue();
     return deferred.Promise();
   }
 
-  /** watchEventsSince(root, snapshotPath, ignorePaths[], ignoreGlobs[], followSymlinks) → Promise<batch> */
+  /** watchEventsSince(root, snapshotPath, ignore, followSymlinks) → Promise<batch> */
   static Napi::Value bindWatchEventsSince(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
@@ -209,8 +235,8 @@ namespace fast_fs_hash {
       deferred,
       info[0].As<Napi::String>().Utf8Value(),
       info[1].As<Napi::String>().Utf8Value(),
-      watch_ignore_(info[2], info[3]),
-      info.Length() > 4 && info[4].ToBoolean().Value()
+      watch_ignore_(info[2]),
+      info.Length() > 3 && info[3].ToBoolean().Value()
     );
     worker->Queue();
     return deferred.Promise();

@@ -59,6 +59,11 @@ if (!isMainThread && parentPort && workerData) {
     const files = Array.from({ length: workerData.fileCount }, () => filePath);
     const aggregate = await digestFilesParallel(files);
     parentPort.postMessage({ hex: aggregate.toString("hex") });
+  } else if (workerData.mode === "snapshot-events") {
+    // getWatchEventsSince under this worker's own process.env (a Worker's `env` option).
+    const { getWatchEventsSince } = await import("fast-fs-hash");
+    const batch = await getWatchEventsSince(workerData.dir, path.join(workerData.dir, "..", "none.snap"));
+    parentPort.postMessage({ paths: batch.events.map((e) => path.relative(workerData.dir, e.path)).sort() });
   } else if (workerData.mode === "watch-teardown") {
     // A flush() still pending when the parent terminates us: the env tears down with the barrier open.
     // The first listener call never settles, and the flush asked after it waits on it, whatever the backend's speed.
@@ -77,11 +82,20 @@ if (!isMainThread && parentPort && workerData) {
         return new Promise(() => {});
       },
     });
-    await w.start();
+    await w.start().flush();
     writeFileSync(path.join(workerData.dir, "a.txt"), "1");
     await busy;
     writeFileSync(path.join(workerData.dir, "b.txt"), "1");
     void w.flush();
     parentPort.postMessage({ asked: true });
+  } else if (workerData.mode === "watch-start-teardown") {
+    // Terminated before this thread's event loop takes start()'s result: it never yields to the loop again.
+    const { Watcher } = await import("fast-fs-hash");
+    const w = new Watcher({ paths: workerData.dir, backend: workerData.backend, onChange: () => {} });
+    w.start();
+    parentPort.postMessage({ started: true });
+    for (;;) {
+      // busy until terminate()
+    }
   }
 }

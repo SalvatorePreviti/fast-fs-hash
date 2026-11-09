@@ -12,6 +12,7 @@ import type { WatchOptions } from "./watcher-types";
 export type WatchCacheOptions = Pick<
   WatchOptions,
   | "ignore"
+  | "ignoreRules"
   | "debounceMs"
   | "leading"
   | "maxDebounceMs"

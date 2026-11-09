@@ -69,9 +69,11 @@ namespace fast_fs_hash {
       }
     }
 
+    /** The stream starts, then the walk, on the queue; no barrier is asked of the backend before started(). */
     void start() override {
       this->makeCookieDir_();
-      this->switch_(nullptr);
+      SwitchCall call{this, nullptr, false, false};
+      dispatch_sync_f(this->queue_, &call, &switch_cb_);
     }
 
     /** Kept roots keep their baseline: only an added, removed or moved root's tree is rescanned and
@@ -483,7 +485,7 @@ namespace fast_fs_hash {
       auto ign = std::make_shared<IgnoreSet>();
       if (this->ignore_) {
         ign->prefixes = this->ignore_->prefixes;
-        ign->globs = this->ignore_->globs;
+        ign->copyRulesFrom(*this->ignore_);
       }
       if (covered) {
         ign->prefixes.push_back(this->cookieBase_);
@@ -786,7 +788,7 @@ namespace fast_fs_hash {
       std::vector<RawEvent> & out,
       std::vector<std::string> & reconcileDirs
     ) {
-      if (this->ignored_(path) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))) {
+      if (this->ignored_(path, isDir) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))) {
         return;
       }
       std::string listed;
