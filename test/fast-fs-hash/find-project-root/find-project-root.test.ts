@@ -66,7 +66,7 @@ function buildFixture(name: string, opts: FixtureOptions): string {
   }
 
   // Canonicalize via realpath so tests match what the C++ walker returns.
-  return realpathSync(root);
+  return realpathSync.native(root);
 }
 
 //  - Tests
@@ -147,6 +147,22 @@ describe("findProjectRoot [native]", () => {
       const result = findProjectRootSync(filePath);
       expect(result.gitRoot).toBe(root);
       expect(result.nearestPackageJson).toBe(path.join(root, "package.json"));
+    });
+
+    it("finds the markers and the lockfile in a folder with a non-ASCII name", () => {
+      const root = buildFixture("non-ascii", { gitDirs: [""], packageJsons: ["José"], dirs: ["José/sub"] });
+      writeFileSync(path.join(root, "José", "package-lock.json"), "{}\n");
+
+      const result = findProjectRootSync(path.join(root, "José", "sub"));
+      expect({
+        gitRoot: result.gitRoot,
+        nearestPackageJson: result.nearestPackageJson,
+        rootLockfile: result.rootLockfile,
+      }).toEqual({
+        gitRoot: root,
+        nearestPackageJson: path.join(root, "José", "package.json"),
+        rootLockfile: path.join(root, "José", "package-lock.json"),
+      });
     });
   });
 

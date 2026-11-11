@@ -174,16 +174,21 @@ jobs:
   #
   # Needs the native addon: the plugin's tests resolve fast-fs-hash to source,
   # and the Vite builds they spawn resolve it through the workspace to dist.
+  # Windows too: path spellings (`C:\` vs `C:/`, `/@fs/C:/`, file URLs) differ there and nowhere else.
   test-precooked:
     if: ${{ !inputs.reuse-run-id && needs.changes.outputs.precooked == 'true' }}
-    name: Test vite-plugin-precooked (Node ${{ matrix.node }})
+    name: Test vite-plugin-precooked (${{ matrix.os == 'windows-latest' && 'Windows, ' || '' }}Node ${{ matrix.node }})
     needs: [changes]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22.21","24"]') || fromJSON('["22.21"]') }}
+        include:
+          - os: windows-latest
+            node: "22.21"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -198,10 +203,13 @@ jobs:
       # The smoke test packs fast-fs-hash from this tree, so it no longer depends on
       # the registry and runs first — it is the stronger signal, and gating it behind
       # the registry check meant an unpublished version hid every packaging bug.
+      # Linux only, as the release gate below: packaging does not differ by OS.
       - run: npm run smoke-test:precooked -- --no-build
+        if: ${{ runner.os != 'Windows' }}
       # Release gate, not a build gate: whether the declared fast-fs-hash range can
       # actually be installed by a consumer. Fails until fast-fs-hash is published.
       - run: npm run check-cross-deps
+        if: ${{ runner.os != 'Windows' }}
 
   #  - Oldest supported vite/vitest pair
   #
@@ -433,7 +441,7 @@ jobs:
         with:
           submodules: true
 
-      - name: Build & test in FreeBSD VM
+      - name: Start FreeBSD VM
         uses: cross-platform-actions/action@v1.3.0
         with:
           operating_system: freebsd
@@ -442,7 +450,11 @@ jobs:
           memory: 8G
           cpu_count: 3
           shell: bash
-          run: |
+
+      # Runs inside the VM; the checkout syncs in before and back after, so the upload below finds the binding.
+      - name: Build & test in FreeBSD VM
+        shell: cpa.sh {0}
+        run: |
             # Refresh the VM's baked pkg catalog — the quarterly branch rotates
             # and stale entries 404 (e.g. an old cmake build) without this.
             # IGNORE_OSVERSION: the VM image's userland minor (14.3) lags the

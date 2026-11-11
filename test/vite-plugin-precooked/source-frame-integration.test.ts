@@ -1,6 +1,7 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
+import { VITEST_BIN } from "./_precooked.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const CONFIG = "test/vite-plugin-precooked/integration/vitest.source-frame.config.ts";
@@ -14,7 +15,7 @@ describe("vite-plugin-precooked: reporter shows original source on error, not mi
     let failed = false;
     let output = "";
     try {
-      execSync(`node_modules/.bin/vitest run --config ${CONFIG}`, {
+      execFileSync(process.execPath, [VITEST_BIN, "run", "--config", CONFIG], {
         cwd: REPO_ROOT,
         stdio: "pipe",
         timeout: 60_000,

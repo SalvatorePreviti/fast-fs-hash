@@ -20,7 +20,7 @@ import { loadRolldown } from "./lazy-loaders.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
 import { buildMergePlugin, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import type { ReadNearestPackageJson } from "./package-json.ts";
-import { relativeUnder } from "./path-utils.ts";
+import { importSpecifier, relativeUnder } from "./path-utils.ts";
 import {
   buildAliasPlugin,
   buildCssPlugin,
@@ -163,11 +163,14 @@ export interface BuildBundleOptions {
  *  matches the user-facing proxy ids. */
 const MERGED_INPUT_PREFIX = `\0${VIRTUAL_PREFIX}merged:`;
 
-/** The worker runtime, imported by a node artifact's own prologue for the stack remap. An absolute path, not a bare
+/** The worker runtime, imported by a node artifact's own prologue for the stack remap. A path, not a bare
  *  specifier: `cacheDir` is configurable and need not sit under a `node_modules` that can reach this
- *  package. Absolute rather than relative like the externals below, because this package is often
- *  outside the consumer's `projectRoot` — a linked checkout, or a different node_modules root. */
+ *  package. */
 const SETUP_IMPL = fileURLToPath(new URL("./precooked-runtime.mjs", import.meta.url));
+
+/** {@link SETUP_IMPL} as the prologue imports it from outside `projectRoot` (a linked checkout, another
+ *  node_modules root). */
+const SETUP_SPECIFIER = importSpecifier(SETUP_IMPL);
 
 /** Shared so every bundle's two minify sections point at the same object. */
 const KEEP_NAMES = { function: true, class: true } as const;
@@ -176,7 +179,7 @@ const KEEP_NAMES = { function: true, class: true } as const;
  *  as the externals. A linked checkout is outside it, where absolute is the only stable answer. */
 const setupIntro = (allExternal: boolean, outDir: string, projectRoot: string): string =>
   `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(
-    relativeUnder(projectRoot, outDir, SETUP_IMPL) ?? SETUP_IMPL
+    relativeUnder(projectRoot, outDir, SETUP_IMPL) ?? SETUP_SPECIFIER
   )};\n__precookedInstall(${allExternal});\n`;
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {

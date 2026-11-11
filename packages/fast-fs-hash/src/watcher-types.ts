@@ -39,8 +39,8 @@ export type WatchBackendName = "fsevents" | "inotify" | "kqueue" | "windows" | "
 
 /** A debounced, coalesced batch delivered to `onChange`. */
 export interface WatchBatch {
-  /** The coalesced events: one per path, or two for a path that changed kind (the old kind's `delete` first). In
-   *  `files`-set mode, only members are present. */
+  /** The coalesced events: one per path, or two for a path that changed kind (the old kind's `delete` first): the
+   *  trees' paths the rules keep and the listed `files`. */
   readonly events: readonly WatchEvent[];
   /** The changed paths (convenience): `events`' paths, index for index. */
   readonly paths: readonly string[];
@@ -77,7 +77,7 @@ export type WatchErrorListener = (error: Error) => unknown;
 
 /** Everything {@link watch} accepts: what to watch, what to ignore, and how events are batched. */
 export interface WatchOptions {
-  /** Directories (watched recursively) and/or individual files to watch. A root may not
+  /** Directories (watched recursively, by the ignore rules) and/or individual files to watch. A root may not
    *  exist yet, or be removed and created again: a root gone or come is reported as a
    *  `delete` or `create` of its files (and of a folder root itself with `directories`),
    *  and the root is watched again once it exists. A root changing kind gets a `delete`
@@ -85,20 +85,22 @@ export interface WatchOptions {
    *  `directories`). A root replaced by
    *  one of the same kind (a folder recreated at its path, a symlink pointed elsewhere) is
    *  watched anew and reported by the files that differ, with no event for a folder root (a
-   *  file root as an `update`). On Windows a symlink root pointed elsewhere keeps its old
-   *  watch, and one linking to a file is watched as the link itself. On a case-insensitive
-   *  volume spell roots (and `files`) as on disk: with `"fsevents"` a member spelled otherwise
-   *  misses its changes, a file root so spelled may miss its saves. */
+   *  file root as an `update`). On Windows only a root that is a link is checked for more than
+   *  its kind (which file or folder it reaches). On a case-insensitive
+   *  volume spell roots (and `files`) as on disk, in case and on macOS in Unicode normalization
+   *  (`fs.realpathSync.native` gives it): a member spelled otherwise misses its changes with
+   *  every backend but `"poll"`; with `"fsevents"` a file root so spelled may miss its saves. */
   paths?: string | readonly string[];
 
   /**
-   * The known set of files we actually care about. When set:
-   *  - batches are filtered to members (non-members never wake `onChange`);
-   *  - the roots are derived from this set (each member's folder); `paths` is not used.
-   * Changed any time via `setFiles` / `add` / `remove`; a watcher created with `files` keeps watching a set
-   * (`setPaths` throws), one created without keeps watching roots (`setFiles` throws).
+   * Individual files (or folders, with `directories`, as themselves) to watch whatever the ignore rules say: listed,
+   * each overrides them; only an absolute `ignore` path drops one inside it. Each is watched through its folder alone
+   * (never that folder's other entries, nor the folders below it), so a few listed files in a large tree cost little.
+   * With `paths` too, a batch holds the trees' changes and the listed files'; a file both list is reported once.
+   * Changed any time via `setFiles` / `addFiles` / `removeFiles`, `paths` via `setPaths` / `add` / `remove`, on any
+   * watcher.
    */
-  files?: readonly string[];
+  files?: string | readonly string[];
 
   /**
    * Paths and globs not to watch, like @parcel/watcher: never walked, watched or reported, nor anything under
@@ -106,9 +108,11 @@ export interface WatchOptions {
    *  - an absolute path (`"/srv/app/out"`) names that file or folder, literally, and is the only rule that drops a
    *    root or `files` member inside it;
    *  - a relative string with a glob character (`*?[]{}`) is a glob on the path relative to each root: `*` and `?`
-   *    stay within a name, `**` crosses folders, `{a,b}` alternates (`"**​/*.log"`, `"src/*.{js,ts}"`);
+   *    stay within a name, `**` crosses folders, `{a,b}` alternates (`"**​/*.log"`, `"src/*.{js,ts}"`); `\` escapes
+   *    the next character, on Windows too (a leading one included), so its folders are separated by `/`;
    *  - any other relative string is a path under each root, its `.`, `..` and trailing `/` resolved (`"dist"` and
-   *    `"./dist/"` are `<root>/dist`); one starting with `..` names nothing.
+   *    `"./dist/"` are `<root>/dist`, and on Windows `"out\\gen"` is `<root>/out/gen`); one starting with `..` names
+   *    nothing.
    * A root listed inside an ignored folder is still watched, as is every `files` member.
    */
   ignore?: readonly string[];
@@ -132,11 +136,23 @@ export interface WatchOptions {
    * is not a regular file is not read. Under `core.ignoreCase` that tree's git files and `ignoreRules` match ignoring
    * case. Git's config: `GIT_CONFIG_GLOBAL`, else the XDG `git/config` then `~/.gitconfig`, then the repository's
    * `config` and, under its `extensions.worktreeConfig`, `config.worktree` (no system config, no includes), found by
-   * `process.env` as the watcher is made; the files are read once, as the watcher first needs them. `ignoreRules` outrank
+   * `process.env` as the watcher is made. Each file is read as the watcher first needs it; a `.gitignore` in a
+   * watched tree is read again when it changes, what it now ignores reported deleted and what it lets in created and
+   * watched, and so is a `.git` made or removed in a watched folder; the files no event of the trees reaches (a
+   * `.gitignore` a rule ignores, a root's parent folders, the git directory, `core.excludesFile`, git's config) are
+   * checked every half second (with `"poll"`, at each scan) and at each `flush()`. `ignoreRules` outrank
    * them; inside a work tree the `node_modules` default gives way to them. Git's index is not read: a tracked file
    * under an ignored folder is not watched. A listed root or `files` member is watched whatever they say. Default true.
    */
   gitignore?: boolean | undefined;
+
+  /**
+   * How many levels of folders below each root to watch, as chokidar's `depth`: `0` watches the root's own files and
+   * folders but nothing in them, `1` one level more. A deeper path is ignored as the ignore rules ignore one (never
+   * walked, watched or reported); each root counts from itself, a nested one included, and `files` members are
+   * watched at any depth. Negative or `NaN`: no limit; a fraction is rounded down. Default no limit.
+   */
+  depth?: number | undefined;
 
   /** Deliver only the events this returns true for; see {@link WatchFilter}. The paths it drops are
    *  still walked and watched, and it runs on every event: prefer `ignore` where a pattern can say it. */
@@ -156,9 +172,10 @@ export interface WatchOptions {
   normalizePaths?: boolean;
   /** Follow symlinks inside the roots, to folders and files. Default false. A file reachable by several
    *  paths (two links to one folder, a link to a folder in the root) is reported under each, so links nested in
-   *  linked folders multiply its events; a link back to a folder on its own path (a cycle) is not followed (on
-   *  Windows not detected). A root or a listed member (`files`) that is a symlink, to a folder or a file, is
-   *  followed either way (on Windows, a link to a folder only). A link is read again when it changes itself; a change
+   *  linked folders multiply its events; a link back to a folder on its own path (a cycle) is not followed. A
+   *  root or a listed member (`files`) that is a symlink, to a folder or a file, is
+   *  followed either way.
+   *  A link is read again when it changes itself; a change
    *  further along what it resolves through (another link on the way re-pointed) is always seen by `"poll"`; the
    *  other backends may see it only at the next change of the roots. */
   followSymlinks?: boolean;
@@ -192,4 +209,20 @@ export interface WatchOptions {
   /** Error listener: a change listener's throw or rejection (as-is), and a `WatchError` for a folder the process
    *  may not read, a watch limit or a backend failure (see `WatchErrorCode`). */
   onError?: WatchErrorListener;
+}
+
+/** Everything {@link GitIgnore} accepts: the rules a tree watcher on `root` would apply. */
+export interface GitIgnoreOptions {
+  /** The folder the rules are judged from, as a watcher root (relative: against the working directory). Default the
+   *  working directory. */
+  root?: string | undefined;
+  /** Paths and globs to leave out, as {@link WatchOptions.ignore} reads them. */
+  ignore?: readonly string[] | undefined;
+  /** gitignore lines, as {@link WatchOptions.ignoreRules} reads them: a `.gitignore` at `root`. */
+  ignoreRules?: readonly string[] | undefined;
+  /** Read git's ignore files, as {@link WatchOptions.gitignore} does (git's config found by `process.env` as the
+   *  object is made). Default true. */
+  gitignore?: boolean | undefined;
+  /** Levels of folders below `root` to keep, as {@link WatchOptions.depth} reads it. Default no limit. */
+  depth?: number | undefined;
 }

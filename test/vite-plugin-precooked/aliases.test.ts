@@ -3,7 +3,8 @@
  * the artifact is built from source the project would never run — silently, with no error, because
  * vite's alias plugin only ever sees the consumer's graph.
  */
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { precookedNodeEntry } from "vite-plugin-precooked";
@@ -33,6 +34,40 @@ function host(slot: string, aliases: { find: string | RegExp; replacement: strin
 async function consumedBuild(slot: string, aliases: { find: string | RegExp; replacement: string }[]) {
   const file = await precookedNodeEntry(host(slot, aliases), "@precooked-fixtures/dual-consumer");
   return ((await import(pathToFileURL(file).href)) as { consumedBuild?: string }).consumedBuild;
+}
+
+/** A project whose `entry.cjs` holds `entryCode`, beside a package `dual` with an `import` and a `require` half. */
+function dualProject(entryCode: string) {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "precooked-alias-")));
+  const pkg = path.join(root, "node_modules", "dual");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(
+    path.join(pkg, "package.json"),
+    JSON.stringify({ name: "dual", exports: { import: "./esm.mjs", require: "./cjs.cjs" } })
+  );
+  writeFileSync(path.join(pkg, "esm.mjs"), 'export const build = "esm";\n');
+  writeFileSync(path.join(pkg, "cjs.cjs"), 'exports.build = "cjs";\n');
+  writeFileSync(path.join(root, "entry.cjs"), entryCode);
+  return { root, [Symbol.asyncDispose]: async () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/** `entry.cjs`'s `got`, built with `find` aliased to `dual`. */
+async function builtValue(root: string, find: string, transitivePackages: "external" | "bundle"): Promise<unknown> {
+  await using handle = definePrecookedBundles(
+    [
+      {
+        name: "alias-dual",
+        entries: { entry: path.join(root, "entry.cjs") },
+        aliases: [{ find, replacement: "dual" }],
+        transitivePackages,
+        cache: false,
+        watch: false,
+      },
+    ],
+    { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") }
+  );
+  const file = await precookedNodeEntry(handle, "entry");
+  return ((await import(pathToFileURL(file).href)) as { got?: unknown }).got;
 }
 
 describe("vite-plugin-precooked: aliases", () => {
@@ -81,6 +116,16 @@ describe("vite-plugin-precooked: aliases", () => {
     // rather than containing it.
     expect(((await import(pathToFileURL(file).href)) as { consumedBuild?: string }).consumedBuild).toBe("cjs");
     expect(readFileSync((await handle.resolve("alias-external")).file, "utf8")).toContain("cjs.js");
+  });
+
+  test("a relative id aliased to a package is externalized, by its require half when required", async () => {
+    await using project = dualProject("exports.got = require('./shim').build;\n");
+    expect(await builtValue(project.root, "./shim", "external")).toBe("cjs");
+  });
+
+  test("an inlined require() of an aliased dual package gets its require half", async () => {
+    await using project = dualProject("exports.got = require('shim').build;\n");
+    expect(await builtValue(project.root, "shim", "bundle")).toBe("cjs");
   });
 
   test("a different alias is a different cache entry", async () => {

@@ -61,7 +61,6 @@ namespace fast_fs_hash {
       if (kept) {
         members = std::move(kept);
       }
-      return;
     }
     roots.erase(
       std::remove_if(
@@ -75,31 +74,47 @@ namespace fast_fs_hash {
     );
   }
 
+  /** What a watcher subscribes to: the sorted tree roots and the folders holding the members (a member's folder is
+   *  watched shallowly, never collapsed into a folder above it). The tree roots themselves when no member is listed. */
+  inline std::shared_ptr<const std::vector<std::string>> watch_subscribed_roots(
+    const std::shared_ptr<const std::vector<std::string>> & treeRoots, const std::unordered_set<std::string> * members
+  ) {
+    if (!members || members->empty()) {
+      return treeRoots;
+    }
+    std::vector<std::string> all(*treeRoots);
+    all.reserve(treeRoots->size() + members->size());
+    for (const auto & m : *members) {
+      const size_t slash = m.rfind('/');
+      all.emplace_back(slash != 0 && slash != std::string::npos ? m.substr(0, slash) : std::string("/"));
+    }
+    watch_sort_roots(all);
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    return std::make_shared<const std::vector<std::string>>(std::move(all));
+  }
+
   class Watcher;
 
   /** Thread-safe snapshot of a watcher's config, copied by a backend at scan/setup time. */
   struct WatchConfigSnapshot {
-    std::shared_ptr<const std::vector<std::string>> roots;  // dirs/files to watch
-    std::shared_ptr<const std::unordered_set<std::string>> members;  // membership filter, null = tree mode
+    std::shared_ptr<const std::vector<std::string>> roots;  // what is subscribed: tree roots and member folders
+    std::shared_ptr<const std::unordered_set<std::string>> members;  // the listed files (null or empty: none)
     std::shared_ptr<const IgnoreSet> ignore;
     bool followSymlinks = false;
     bool directories = false;  // also emit directory create/delete events
-    /** Files-set mode: watch each root's direct entries only. The members' exact
-     *  parent dirs are known, so descending would baseline (and subscribe to) a
-     *  whole tree — a single member at a repo root otherwise pulls in node_modules. */
-    bool shallowRoots = false;
+    std::shared_ptr<const std::vector<std::string>> treeRoots;  // the roots watched recursively, by the rules
   };
 
   /** What is at a root's path (Watcher::checkPresence_). */
   enum class WatchRootKind : uint8_t { Absent, File, Dir };
 
   /** A root's kind and file identity: another file of the same kind (replaced in place, a link retargeted, to
-   *  another volume too) moves the root as a kind change does. `ino` 0: its watch ended (Watcher::rootLost), so
-   *  the next check moves it. */
+   *  another volume too) moves the root as a kind change does. */
   struct WatchRootPresence {
     WatchRootKind kind = WatchRootKind::Absent;
     uint64_t dev = 0;
     uint64_t ino = 0;
+    bool lost = false;  // its watch ended (Watcher::rootLost): the next check moves it whatever is at its path
   };
 
   /** A backend's baseline and the targets it was taken for: what a rebuild or a swap hands over. */
@@ -107,6 +122,7 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, FileMeta> known;
     std::shared_ptr<const std::vector<std::string>> roots;
     std::shared_ptr<const std::unordered_set<std::string>> members;
+    std::shared_ptr<const std::vector<std::string>> treeRoots;  // with members, what `known` covers
   };
 
   /**
@@ -158,8 +174,8 @@ namespace fast_fs_hash {
     }
 
     /** With the roots' check (`barrier`: before a barrier's requestBarrier): a dangling followed link (a member's too)
-     *  is walked once it resolves, and a root watched by its real path is re-watched when that moved (a scanning
-     *  backend needs neither). */
+     *  is walked once it resolves, a root watched by its real path is re-watched when that moved, and the rule files
+     *  no tree event reaches are checked (SnapshotBackendBase::checkRuleFiles_; poll checks all three in its scan). */
     virtual void checkResolutions(bool /*barrier*/) {}
 
     /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
@@ -194,8 +210,9 @@ namespace fast_fs_hash {
     void setOnChange(Napi::Function fn) { this->onChange_ = Napi::Persistent(fn); }
     void setOnError(Napi::Function fn) { this->onError_ = Napi::Persistent(fn); }
 
+    /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say. */
     void configure(
-      std::vector<std::string> roots,
+      std::vector<std::string> treeRoots,
       std::shared_ptr<const std::unordered_set<std::string>> members,
       std::shared_ptr<const IgnoreSet> ignore,
       bool followSymlinks,
@@ -204,10 +221,13 @@ namespace fast_fs_hash {
       if (!ignore) {
         ignore = std::make_shared<const IgnoreSet>();
       }
-      watch_sort_roots(roots);
-      watch_drop_ignored_targets(*ignore, roots, members, nullptr);
+      watch_sort_roots(treeRoots);
+      watch_drop_ignored_targets(*ignore, treeRoots, members, nullptr);
+      auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
+      auto roots = watch_subscribed_roots(tree, members.get());
       std::lock_guard<std::mutex> lk(this->cfgMu_);
-      this->roots_ = std::make_shared<const std::vector<std::string>>(std::move(roots));
+      this->treeRoots_ = std::move(tree);
+      this->roots_ = std::move(roots);
       this->members_ = std::move(members);
       this->ignore_ = std::move(ignore);
       this->followSymlinks_ = followSymlinks;
@@ -254,20 +274,22 @@ namespace fast_fs_hash {
      *  A membership-only change still needs a notify: the snapshot backends
      *  baseline from the member set, and kqueue registers an fd per member, so
      *  neither can be left describing the previous set. */
-    void updateTargets(std::vector<std::string> roots, std::shared_ptr<const std::unordered_set<std::string>> members) {
-      bool rootsChanged;
-      bool membersChanged;  // the mode (members_ null or not) is fixed at construction
-      watch_sort_roots(roots);
+    void updateTargets(std::vector<std::string> treeRoots, std::shared_ptr<const std::unordered_set<std::string>> members) {
+      watch_sort_roots(treeRoots);
       std::shared_ptr<const std::unordered_set<std::string>> keptBefore;
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
         keptBefore = this->members_;
       }
-      watch_drop_ignored_targets(*this->ignore_, roots, members, keptBefore.get());  // ignore_: set once, by configure
+      watch_drop_ignored_targets(*this->ignore_, treeRoots, members, keptBefore.get());  // ignore_: set once, by configure
+      auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
+      auto roots = watch_subscribed_roots(tree, members.get());
+      bool rootsChanged;  // a tree root, or a folder subscribed
+      bool membersChanged;
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
-        rootsChanged = !this->roots_ || *this->roots_ != roots;
-        membersChanged = members && this->members_ && *this->members_ != *members;
+        rootsChanged = *this->treeRoots_ != *tree || *this->roots_ != *roots;
+        membersChanged = members ? !this->members_ || *this->members_ != *members : this->members_ != nullptr;
       }
       if (!rootsChanged && !membersChanged) {
         return;
@@ -276,24 +298,19 @@ namespace fast_fs_hash {
       if (this->backend_ && !starting) {
         this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
       }
-      std::shared_ptr<const std::vector<std::string>> newRoots;
-      std::shared_ptr<const std::unordered_set<std::string>> newMembers;
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
-        if (rootsChanged) {
-          this->roots_ = std::make_shared<const std::vector<std::string>>(std::move(roots));
-        }
-        this->members_ = std::move(members);
-        newRoots = this->roots_;
-        newMembers = this->members_;
+        this->treeRoots_ = tree;
+        this->roots_ = std::move(roots);
+        this->members_ = members;
       }
       if (starting) {
         this->targetsChangedWhileStarting_ = true;  // the backend retargets from what its walk read (finishStart_)
-        this->pruneUndelivered_(newRoots, newMembers);
+        this->pruneUndelivered_(tree, members);
         return;
       }
       this->retargetBackend_(rootsChanged, membersChanged);
-      this->pruneUndelivered_(newRoots, newMembers);
+      this->pruneUndelivered_(tree, members);
     }
 
     /** The backend half of a target change, the config already swapped. */
@@ -315,7 +332,7 @@ namespace fast_fs_hash {
      *  pending_ or the inbox (what follows, a retiring FSEvents stream's too, is judged by the new targets):
      *  what the new targets do not cover is never delivered. */
     void pruneUndelivered_(
-      const std::shared_ptr<const std::vector<std::string>> & roots,
+      const std::shared_ptr<const std::vector<std::string>> & treeRoots,
       const std::shared_ptr<const std::unordered_set<std::string>> & members
     ) {
       std::vector<RawEvent> inboxed;
@@ -327,7 +344,7 @@ namespace fast_fs_hash {
         this->merge_(e.path, e.type, e.isDir);
       }
       for (auto it = this->pending_.begin(); it != this->pending_.end();) {
-        it = watch_targets_cover(roots, members, it->first) ? std::next(it) : this->pending_.erase(it);
+        it = watch_targets_cover(treeRoots, members, it->first) ? std::next(it) : this->pending_.erase(it);
       }
       if (!inboxed.empty()) {
         uv_async_send(&this->deliverAsync_);  // what was inboxed is armed at the next turn, as drainInbox_ would
@@ -346,12 +363,13 @@ namespace fast_fs_hash {
       this->addon_->pool.enqueue(this->startTask_);
     }
 
-    /** A loop-thread backend saw a root's own watch end (removed, moved away): the next check moves it whatever
-     *  is at its path then (a recreation reusing the inode too), and the backend's rewatch reports what changed. */
+    /** On the loop thread: a backend saw a root's own watch end (removed, moved away, a folder above it renamed): the
+     *  next check moves it whatever is at its path then (a recreation reusing the inode too), and the backend's
+     *  rewatch reports what changed. */
     void rootLost(const std::string & path) {
       const auto it = this->presence_.find(path);
       if (it != this->presence_.end()) {
-        it->second.ino = 0;
+        it->second.lost = true;
       }
     }
 
@@ -484,15 +502,16 @@ namespace fast_fs_hash {
     WatchConfigSnapshot snapshotConfig() {
       static const std::shared_ptr<const IgnoreSet> noIgnore = std::make_shared<const IgnoreSet>();
       std::lock_guard<std::mutex> lk(this->cfgMu_);
-      // Shallow exactly when a membership filter is active — files-set mode, whose members are already the
-      // ones the ignore set keeps (watch_drop_ignored_targets): backends then apply no ignore of their own.
+      // Files only (members and no tree root): every root is a member's folder, watched shallowly, and the members
+      // are already the ones the ignore set keeps (watch_drop_ignored_targets): no ignore applies.
+      const bool filesOnly = this->members_ && this->treeRoots_->empty();
       return {
         this->roots_,
         this->members_,
-        this->members_ ? noIgnore : this->ignore_,
+        filesOnly ? noIgnore : this->ignore_,
         this->followSymlinks_,
         this->directories_,
-        static_cast<bool>(this->members_)
+        this->treeRoots_,
       };
     }
 
@@ -617,7 +636,7 @@ namespace fast_fs_hash {
         this->backend_->drainForTargetChange();  // what the walk's watches queued, judged by the walk's targets
         this->retargetBackend_(true, false);
         const WatchConfigSnapshot cfg = this->snapshotConfig();
-        this->pruneUndelivered_(cfg.roots, cfg.members);
+        this->pruneUndelivered_(cfg.treeRoots, cfg.members);
       }
       if (const uint64_t seq = this->barrierOutstanding()) {
         this->askBackendBarrier_(seq);
@@ -896,7 +915,8 @@ namespace fast_fs_hash {
 
     // Config (guarded by cfgMu_).
     std::mutex cfgMu_;
-    std::shared_ptr<const std::vector<std::string>> roots_;
+    std::shared_ptr<const std::vector<std::string>> treeRoots_;  // sorted; set by configure, never null after
+    std::shared_ptr<const std::vector<std::string>> roots_;  // watch_subscribed_roots of treeRoots_ and members_
     std::shared_ptr<const std::unordered_set<std::string>> members_;
     std::shared_ptr<const IgnoreSet> ignore_;
     bool followSymlinks_ = false;

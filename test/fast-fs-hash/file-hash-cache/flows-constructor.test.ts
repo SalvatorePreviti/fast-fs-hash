@@ -17,7 +17,7 @@ function fx(name: string): string {
   return path.join(FIXTURE_DIR, name);
 }
 
-const ROOT = FIXTURE_DIR.endsWith("/") ? FIXTURE_DIR : FIXTURE_DIR + "/";
+const ROOT = FIXTURE_DIR.endsWith(path.sep) ? FIXTURE_DIR : FIXTURE_DIR + path.sep;
 
 beforeAll(() => {
   rmSync(TEST_DIR, { recursive: true, force: true });

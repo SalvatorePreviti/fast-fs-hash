@@ -16,6 +16,8 @@ dist/
 build/
 packages/*/dist/
 *.node
+# A test fixture: a few bytes of a Mach-O header, a binary no platform loads.
+!test/vite-plugin-precooked/fixtures/native-pkg/addon.node
 *.tsbuildinfo
 dist-types-tmp/
 

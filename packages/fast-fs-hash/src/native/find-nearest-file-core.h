@@ -66,10 +66,12 @@ namespace fast_fs_hash {
 
     /** Read the whole regular file at `path` into `out`. False on any failure. */
     inline bool read_whole_file(const char * path, std::string & out) noexcept {
-      // ANSI, to stay consistent with this core's other Win32 calls
-      // (GetFileAttributesA / GetFullPathNameA).
-      HANDLE h = ::CreateFileA(
-        path,
+      wchar_t w[FSH_MAX_PATH];
+      if (!find_project_root_detail::win_wide(path, w)) {
+        return false;
+      }
+      HANDLE h = ::CreateFileW(
+        w,
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
@@ -104,7 +106,7 @@ namespace fast_fs_hash {
       return ok;
     }
 
-    /** Probe one candidate name. Win32 keeps stat-then-open: `CreateFileA`
+    /** Probe one candidate name. Win32 keeps stat-then-open: `CreateFileW`
      *  cannot open a directory without FILE_FLAG_BACKUP_SEMANTICS, so the
      *  attribute query is what distinguishes a shadowing directory from a hit. */
     inline int probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {

@@ -698,7 +698,8 @@ export interface BuiltBundle {
   subpaths: SubpathMap;
   /**
    * Export info for every reachable module the bundle exposes, keyed by the
-   * module's absolute realpath. Populated only under `subpaths` (the build's
+   * module's absolute realpath in fast-fs-hash's `toComparablePath` form (on Windows
+   * `/` separators and an upper-case drive). Populated only under `subpaths` (the build's
    * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
    */
   moduleSubpaths: SubpathMap;
@@ -1158,8 +1159,12 @@ subpaths: ["format", "parseISO"];
 ### Transitive npm deps
 
 By default (`transitivePackages: "external"`) the bundle keeps
-transitives external — emitted as absolute-path `require()` calls.
-Smaller bundle, faster per-worker parse, version-correct.
+transitives external — emitted as imports or `require()` calls, as the
+source wrote them, of the file each importer resolves to: relative to the
+artifact when both sit under `projectRoot`, else absolute (on Windows a
+node artifact imports an absolute path by its `file:` URL, the only
+absolute form Node's ESM loader takes). Smaller bundle, faster per-worker
+parse, version-correct.
 
 ```ts
 { name: "jsdom", entries: { jsdom: ... }, transitivePackages: "bundle" }

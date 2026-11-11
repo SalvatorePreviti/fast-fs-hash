@@ -1,6 +1,7 @@
 #ifndef _FAST_FS_HASH_WATCH_BINDING_H
 #define _FAST_FS_HASH_WATCH_BINDING_H
 
+#include "napi-helpers.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/Watcher.h"
 #include "watch/WatchSnapshot.h"
@@ -29,6 +30,22 @@ namespace fast_fs_hash {
     return out;
   }
 
+  /** Absolute paths from JS, each spelled as native code spells it (watch_native_path). */
+  static std::vector<std::string> watch_read_path_array_(Napi::Value v) {
+    std::vector<std::string> out = watch_read_string_array_(v);
+    for (std::string & path : out) {
+      watch_native_path(path);
+    }
+    return out;
+  }
+
+  /** An absolute path from JS (a string), spelled as native code spells it. */
+  static std::string watch_read_path_(Napi::Value v) {
+    std::string path = v.As<Napi::String>().Utf8Value();
+    watch_native_path(path);
+    return path;
+  }
+
   static FSH_FORCE_INLINE uint32_t watch_read_u32_(Napi::Value v, uint32_t dflt) {
     if (!v.IsNumber()) {
       return dflt;
@@ -41,21 +58,52 @@ namespace fast_fs_hash {
     if (!v.IsArray()) {
       return nullptr;
     }
-    auto vec = watch_read_string_array_(v);
+    auto vec = watch_read_path_array_(v);
     return std::make_shared<const std::unordered_set<std::string>>(vec.begin(), vec.end());
   }
 
-  /** The ignore set from `{ paths, final, rules, defaults, gitignore }`: absolute paths, three lists of gitignore
-   *  lines, and when git's own files are read the environment its config is found by. */
-  static std::shared_ptr<IgnoreSet> watch_ignore_(Napi::Value spec) {
-    auto ignore = std::make_shared<IgnoreSet>();
+  /** An ignore set as JS holds it, and the buffers its queries reuse (the JS thread only). */
+  struct WatchIgnoreHandle {
+    std::shared_ptr<IgnoreSet> set;
+    IgnoreBases bases;
+    std::vector<GitFrame> frames;
+  };
+
+  static WatchIgnoreHandle * watch_ignore_handle_(Napi::Value v) {
+    return v.IsExternal() ? v.As<Napi::External<WatchIgnoreHandle>>().Data() : nullptr;
+  }
+
+  /** The ignore set a handle holds, shared; an empty one for anything else. */
+  static std::shared_ptr<IgnoreSet> watch_ignore_(Napi::Value handle) {
+    WatchIgnoreHandle * h = watch_ignore_handle_(handle);
+    return h ? h->set : std::make_shared<IgnoreSet>();
+  }
+
+  /** ignoreCreate(spec) → handle, from `{ paths, final, depth, rules, defaults, gitignore }`: absolute paths, three
+   *  lists of gitignore lines, a level limit, and when git's own files are read the environment its config is found by. */
+  static Napi::Value bindIgnoreCreate(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    auto * h = new WatchIgnoreHandle();
+    h->set = std::make_shared<IgnoreSet>();
+    IgnoreSet * ignore = h->set.get();
+    auto external = Napi::External<WatchIgnoreHandle>::New(env, h, [](Napi::Env, WatchIgnoreHandle * p) {
+      delete p;
+    });
+    const Napi::Value spec = info[0];
     if (!spec.IsObject()) {
-      return ignore;
+      return external;
     }
     const auto obj = spec.As<Napi::Object>();
-    ignore->prefixes = watch_read_string_array_(obj.Get("paths"));
+    ignore->prefixes = watch_read_path_array_(obj.Get("paths"));
     for (const auto & line : watch_read_string_array_(obj.Get("final"))) {
       ignore->finalRules.add(line);
+    }
+    const Napi::Value depth = obj.Get("depth");
+    if (depth.IsNumber()) {
+      const double d = depth.As<Napi::Number>().DoubleValue();
+      if (d >= 0 && d < static_cast<double>(WATCH_NO_DEPTH)) {
+        ignore->depth = static_cast<uint32_t>(d);
+      }
     }
     for (const auto & line : watch_read_string_array_(obj.Get("rules"))) {
       ignore->userRules.add(line);
@@ -65,16 +113,77 @@ namespace fast_fs_hash {
     }
     const Napi::Value git = obj.Get("gitignore");
     if (git.IsObject()) {
-      const auto env = git.As<Napi::Object>();
-      const Napi::Value global = env.Get("configGlobal");
+      const auto gitEnv = git.As<Napi::Object>();
+      const Napi::Value global = gitEnv.Get("configGlobal");
       ignore->git = std::make_shared<GitIgnoreCache>(GitEnv{
-        env.Get("home").As<Napi::String>().Utf8Value(),
-        env.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
+        gitEnv.Get("home").As<Napi::String>().Utf8Value(),
+        gitEnv.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
         global.IsString() ? global.As<Napi::String>().Utf8Value() : std::string(),
         global.IsString(),
       });
     }
-    return ignore;
+    return external;
+  }
+
+  /** ignoreTest(handle, path, roots, isDir, follow) → whether the rules ignore `path` (absolute, forward-slash) under
+   *  `roots`; `isDir` undefined: its kind is stat'ed (the target's when `follow`) only when a folder-only line
+   *  decides. */
+  static Napi::Value bindIgnoreTest(const Napi::CallbackInfo & info) {
+    auto env = info.Env();
+    WatchIgnoreHandle * h = watch_ignore_handle_(info[0]);
+    if (!h) [[unlikely]] {
+      Napi::TypeError::New(env, "isIgnored: not an ignore handle").ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    if (!fsh_require_string(env, info[1], "isIgnored: path must be a string")) [[unlikely]] {
+      return env.Undefined();
+    }
+    const std::string path = watch_read_path_(info[1]);
+    IgnoreBases & bases = h->bases;
+    bases.at.clear();
+    bases.isRoot = false;
+    if (info[2].IsArray()) [[likely]] {
+      const auto roots = info[2].As<Napi::Array>();
+      const uint32_t n = roots.Length();
+      for (uint32_t i = 0; i < n; ++i) {
+        const Napi::Value r = roots.Get(i);
+        if (r.IsString()) [[likely]] {
+          watch_ignore_base(watch_read_path_(r), path.c_str(), path.size(), bases);
+        }
+      }
+      // The roots above one path nest, so by length is outermost first.
+      std::sort(bases.at.begin(), bases.at.end());
+    }
+    const IgnoreSet & ign = *h->set;
+    h->frames.clear();
+    if (ign.git && !bases.at.empty() && !bases.isRoot) {
+      ign.git->pathFrames(path.c_str(), path.size(), bases.at.back() - 1, h->frames);
+    }
+    const auto judged = [&](bool isDir) {
+      return ign.pathIgnored(
+        path.c_str(), path.size(), bases.at.data(), bases.at.size(), h->frames.data(), h->frames.size(), bases.isRoot, isDir
+      );
+    };
+    if (info[3].IsBoolean()) {
+      return Napi::Boolean::New(env, judged(info[3].As<Napi::Boolean>().Value()));
+    }
+    const int v = ign.pathIgnoredAnyKind(
+      path.c_str(), path.size(), bases.at.data(), bases.at.size(), h->frames.data(), h->frames.size(), bases.isRoot
+    );
+    if (v >= 0) [[likely]] {
+      return Napi::Boolean::New(env, v != 0);
+    }
+    FileMeta meta;
+    return Napi::Boolean::New(env, judged(poll_stat_dir(path.c_str(), meta, info[4].ToBoolean().Value())));
+  }
+
+  /** ignoreClear(handle) — forget every git file read. Only for a handle no watcher or snapshot shares. */
+  static Napi::Value bindIgnoreClear(const Napi::CallbackInfo & info) {
+    WatchIgnoreHandle * h = watch_ignore_handle_(info[0]);
+    if (h && h->set->git) [[likely]] {
+      h->set->git->clear();
+    }
+    return info.Env().Undefined();
   }
 
   /** The backends this build runs on this OS, the platform's default first; poll runs everywhere. */
@@ -131,11 +240,11 @@ namespace fast_fs_hash {
   /**
    * watchStart(config, onChange, onError?) → handle:number
    *
-   * config = { filesMode, roots[], files[], ignore: { paths[], final[], rules[], defaults[] },
+   * config = { roots[], files[]|null, ignore: an ignoreCreate handle,
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
    *            directories, leading, ref, backend }
-   * Paths are absolute, forward-slash normalized. `roots` are the dirs/files to
-   * watch (always present); `files` (when filesMode) is the membership filter.
+   * Paths are absolute, forward-slash normalized. `roots` are the trees to watch by
+   * the rules; `files` (null: none) the files watched whatever the rules say.
    */
   static Napi::Value bindWatchStart(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -147,16 +256,14 @@ namespace fast_fs_hash {
     auto cfg = info[0].As<Napi::Object>();
     auto onChange = info[1].As<Napi::Function>();
 
-    const bool filesMode = cfg.Get("filesMode").ToBoolean().Value();
-
     auto * w = new Watcher(env, addon);
     w->setOnChange(onChange);
     if (info.Length() > 2 && info[2].IsFunction()) {
       w->setOnError(info[2].As<Napi::Function>());
     }
     w->configure(
-      watch_read_string_array_(cfg.Get("roots")),
-      filesMode ? watch_members_(cfg.Get("files")) : nullptr,
+      watch_read_path_array_(cfg.Get("roots")),
+      watch_members_(cfg.Get("files")),
       watch_ignore_(cfg.Get("ignore")),
       cfg.Get("followSymlinks").ToBoolean().Value(),
       cfg.Get("directories").ToBoolean().Value()
@@ -170,7 +277,9 @@ namespace fast_fs_hash {
     w->setRef(cfg.Get("ref").ToBoolean().Value());
 
     std::string backend = cfg.Get("backend").ToString().Utf8Value();
-    w->attachBackend(watch_make_backend_(backend, w), std::move(backend));
+    // Made before the name moves: arguments are evaluated in no set order (MSVC: right to left).
+    std::unique_ptr<IWatchBackend> made = watch_make_backend_(backend, w);
+    w->attachBackend(std::move(made), std::move(backend));
     w->start();
 
     const int32_t handle = addon->nextWatchHandle_++;
@@ -196,7 +305,7 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
-  /** watchSetTargets(handle, roots[], files[]|null) — replace roots/members in place. */
+  /** watchSetTargets(handle, roots[], files[]|null) — replace the trees and the files in place. */
   static Napi::Value bindWatchSetTargets(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto * addon = AddonData::get(env);
@@ -204,7 +313,7 @@ namespace fast_fs_hash {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
       auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
-        it->second->updateTargets(watch_read_string_array_(info[1]), watch_members_(info[2]));
+        it->second->updateTargets(watch_read_path_array_(info[1]), watch_members_(info[2]));
       }
     }
     return env.Undefined();
@@ -217,7 +326,7 @@ namespace fast_fs_hash {
     auto * worker = new WatchSnapshotWriteWorker(
       env,
       deferred,
-      info[0].As<Napi::String>().Utf8Value(),
+      watch_read_path_(info[0]),
       info[1].As<Napi::String>().Utf8Value(),
       watch_ignore_(info[2]),
       info.Length() > 3 && info[3].ToBoolean().Value()
@@ -233,7 +342,7 @@ namespace fast_fs_hash {
     auto * worker = new WatchEventsSinceWorker(
       env,
       deferred,
-      info[0].As<Napi::String>().Utf8Value(),
+      watch_read_path_(info[0]),
       info[1].As<Napi::String>().Utf8Value(),
       watch_ignore_(info[2]),
       info.Length() > 3 && info[3].ToBoolean().Value()
@@ -310,7 +419,7 @@ namespace fast_fs_hash {
         const std::vector<std::string> paths = it->second->pendingPaths();
         auto arr = Napi::Array::New(env, paths.size());
         for (size_t i = 0; i < paths.size(); ++i) {
-          arr.Set(static_cast<uint32_t>(i), Napi::String::New(env, paths[i]));
+          arr.Set(static_cast<uint32_t>(i), watch_js_path(env, paths[i]));
         }
         return arr;
       }

@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { BuiltBundle } from "vite-plugin-precooked";
@@ -182,5 +183,57 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     expect(loaded.VERSION).toBe("inner-dep-2.0.0");
     // Loaded, not inlined: bundling would resolve from `outer-pkg` too, and land on the same value.
     expect(readCode(await handle.resolve("nested-dep"))).not.toContain("inner-dep-2.0.0");
+  });
+
+  test("'external' loads a package linked from outside projectRoot by import, dynamic import and require", async () => {
+    // Outside projectRoot the artifact names the package by its absolute path, which each kind of import must accept.
+    const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), "precooked-linked-")));
+    try {
+      const root = path.join(base, "project");
+      mkdirSync(path.join(root, "node_modules"), { recursive: true });
+      for (const [name, type, file, code] of [
+        ["linked-esm", "module", "index.mjs", "export const v = 'esm';\n"],
+        ["linked-cjs", "commonjs", "index.cjs", "exports.v = 'cjs';\n"],
+      ]) {
+        const pkg = path.join(base, "linked", name);
+        mkdirSync(pkg, { recursive: true });
+        writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name, type, exports: `./${file}` }));
+        writeFileSync(path.join(pkg, file), code);
+        symlinkSync(pkg, path.join(root, "node_modules", name), "junction");
+      }
+      const entries = {
+        "static-import": ["mjs", "import { v } from 'linked-esm';\nexport const got = v;\n"],
+        "dynamic-import": ["mjs", "export const got = (await import('linked-esm')).v;\n"],
+        "require-call": ["cjs", "exports.got = require('linked-cjs').v;\n"],
+      };
+      for (const [name, [ext, code]] of Object.entries(entries)) {
+        writeFileSync(path.join(root, `${name}.${ext}`), code);
+      }
+      await using handle = definePrecookedBundles(
+        [
+          {
+            name: "linked",
+            entries: Object.fromEntries(
+              Object.entries(entries).map(([n, [ext]]) => [n, path.join(root, `${n}.${ext}`)])
+            ),
+            cache: false,
+            watch: false,
+            transitivePackages: "external",
+            // The cherry-pick walk meets each external too, and must pass it by.
+            subpaths: true,
+          },
+        ],
+        { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") }
+      );
+      const got: Record<string, unknown> = {};
+      for (const name of Object.keys(entries)) {
+        got[name] = (
+          (await import(pathToFileURL(await precookedNodeEntry(handle, name)).href)) as { got: unknown }
+        ).got;
+      }
+      expect(got).toEqual({ "static-import": "esm", "dynamic-import": "esm", "require-call": "cjs" });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

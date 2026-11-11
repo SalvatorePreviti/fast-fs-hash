@@ -427,11 +427,13 @@ build tools. It watches recursive directory roots (or a known **set of files**) 
   loops + debounce timers.
 - **Content-aware** — stat-metadata gating suppresses no-op saves (touch, rewrite-in-place,
   formatters that change nothing) so you don't rebuild for nothing.
-- **Dynamic set updates** — `setFiles`/`add`/`remove` (with `files`) or `setPaths`/`add`/`remove`
-  (without) change a live watcher in place: kept paths go on being watched, added ones are baselined,
+- **Dynamic set updates** — `setPaths`/`add`/`remove` (the trees) and `setFiles`/`addFiles`/`removeFiles`
+  (the listed files) change a live watcher in place: kept paths go on being watched, added ones are baselined,
   no change is lost.
 - **Built-in debounce + coalescing** — `debounceMs` / `maxDebounceMs` / `leading`, per-path merge
   (create+delete cancels, a file's delete+create → update).
+- **git's ignore rules, natively** — every `.gitignore`, `info/exclude` and `core.excludesFile`, as git
+  reads them; `watcher.isIgnored(path)` and the standalone `GitIgnore` class answer the same queries.
 - **Normalized paths** — forward-slash, absolute, comparable by identity to bundler ids.
 - **Lifecycle for dev servers** — `unref` by default (holds the process open only while a `flush()`
   is pending), idempotent `close()`, `Symbol.dispose` / `Symbol.asyncDispose`, `AbortSignal`.
@@ -472,7 +474,7 @@ Pass the exact files you care about; get one debounced signal only when a member
 
 ```ts
 const w = new Watcher({
-  files: inputFiles, // roots auto-derived from the set
+  files: inputFiles, // each watched through its own folder
   debounceMs: 30,
   onChange() {
     rebuild(); // fires once per debounced burst, only if a member actually changed
@@ -484,10 +486,10 @@ w.start();
 w.setFiles(nextInputFiles);
 ```
 
-A watcher keeps the mode it was created with: `setFiles` needs one created with `files` (`null` empties the set),
-`setPaths` one created without, and each throws on the other, changing nothing; `add` and `remove` act on the
-watcher's own list. A target change (`setPaths`, `setFiles`, `add`, `remove`) acts on each path as `start()` and
-`close()` would:
+`paths` and `files` go together: the trees are watched by the ignore rules, every listed file whatever they say
+(a file both list is reported once, in the same batches). `setPaths`, `add` and `remove` change the trees,
+`setFiles`, `addFiles` and `removeFiles` the files, on any watcher. A target change acts on each path as `start()` and
+`close()` would, a path moving between a tree and the listed files being kept:
 
 - a path kept is watched as if no call happened: no change lost, none reported twice;
 - a path added has its existing files baselined silently, and every change from the call on is reported (one made
@@ -500,13 +502,15 @@ watcher's own list. A target change (`setPaths`, `setFiles`, `add`, `remove`) ac
 The `"fsevents"` and `"poll"` backends scan only what a change adds (an added root's tree, an added member), and
 `"fsevents"` a root whose real path or outermost root changed, or any root added or dropped when a rule is anchored
 (a relative `ignore` entry, an `ignoreRules` line with a `/` before its end); `"fsevents"` re-walks every root when
-`followSymlinks` is set in tree mode, and in files-set mode when a root was removed or replaced since the last
-check. `"kqueue"` and `"inotify"` in tree mode re-watch only the tree of a root added, dropped, or whose real path or
-outermost root changed, and in files-set mode only the members added or removed and the folders holding them; they
-re-watch every root, with `followSymlinks` in tree mode, and when a root was removed or replaced since the last check
-(`"kqueue"` re-opening a descriptor per file and folder, in files-set mode per root and member; `"inotify"` re-adding
-a watch per folder, in files-set mode per root and member link, and re-reading every member). `"windows"` re-walks every root in tree mode,
-and re-stats every member in files-set mode.
+`followSymlinks` is set for trees, and for listed files when a root was removed or replaced since the last
+check. `"kqueue"`, `"inotify"` and `"windows"` re-watch only the tree of a root added, dropped, or whose real path
+or outermost root changed, and for listed files only those added or removed and the folders holding them; they
+re-watch every root, with `followSymlinks` for trees, and when a root was removed or replaced since the last check
+(`"kqueue"` re-opening a descriptor per file and folder, for listed files per folder and file; `"inotify"` re-adding
+a watch per folder, for listed files per folder and listed link, and re-reading every listed file; `"windows"`
+re-opening a handle per root, re-walking every tree root and re-stating every listed file). A watcher holding both
+`paths` and `files` (or gaining or losing its files) is re-walked whole at each target change, and at each root
+moved, on every backend but `"poll"`.
 
 ### Ignore rules
 
@@ -519,10 +523,11 @@ watches again what it names:
 
 - an absolute path (`"/srv/app/out"`) names that file or folder, literally;
 - a relative string with a glob character (`*?[]{}`) is a glob on the path relative to each root: `*` and `?` stay
-  within a name, `**` crosses folders, `{a,b}` alternates (`"**/*.log"`, `"src/*.{js,ts}"`);
+  within a name, `**` crosses folders, `{a,b}` alternates (`"**/*.log"`, `"src/*.{js,ts}"`); `\` escapes the next
+  character, on Windows too (a leading one included), so its folders are separated by `/`;
 - any other relative string is a path under each root, its `.`, `..` and trailing `/` resolved (`"dist"` and
-  `"./dist/"` are `<root>/dist`, a file or a folder); one starting with `..` names nothing, where
-  `path.resolve` may land back inside the root.
+  `"./dist/"` are `<root>/dist`, a file or a folder, and on Windows `"out\\gen"` is `<root>/out/gen`); one starting
+  with `..` names nothing, where `path.resolve` may land back inside the root.
 
 `ignoreRules` takes gitignore lines (the `.gitignore` format), matched as git does, as a `.gitignore` at each root
 (under nested roots, the innermost one's match first), with a vendored globstar matcher
@@ -547,15 +552,48 @@ repository's `config` (and `config.worktree` under its `extensions.worktreeConfi
 config and `include`/`includeIf` are not read. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
 repository's rules. Git's index is not read: a tracked file under an ignored folder is not watched. `HOME`,
 `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL` are the calling thread's `process.env` (a worker's own) when the watcher is
-made or the snapshot function called; git's files and config are read once, as the watcher first needs them.
+made or the snapshot function called. Each file is read as the watcher first needs it. A `.gitignore` in a watched tree
+is read again when it changes: what it now ignores is reported deleted, what it no longer ignores created and watched.
+A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way. The files no
+event of the trees reaches (a `.gitignore` a rule ignores, which git still reads; a `.gitignore` or `.git` in a root's
+parent folders; `info/exclude`, `core.excludesFile`, git's config) are checked with the roots, every half second
+(with `"poll"`, at each scan) and at each `flush()`, and a change applies the same way; a rewrite of the same size
+within one tick of the file system's timestamps can go unseen.
 
 A tree watcher also ignores `node_modules` where no git rules apply (outside every work tree, or with `gitignore:
 false`; inside one, the repository's rules decide): `ignoreRules: ["!node_modules"]` watches it again, and a root
 listed inside it is watched anyway. As git does, it ignores every `.git`, which no rule watches again (list one as a
-root to watch it). With `files` the rules have nothing to act on, as every member is listed.
+root to watch it). The rules act on the trees: a listed file is watched whatever they say.
+
+`depth`, as chokidar's, bounds how deep a tree is watched: `0` watches a root's own files and folders but nothing in
+them, `1` one level more. A deeper path is left out as the rules leave one out (never walked, watched or reported).
+Each root counts from itself, a nested one included, and a `files` member is watched at any depth.
 
 `filter: (path, isDir) => boolean` decides in JavaScript which events are delivered (true keeps one). It runs on every
 event, and the paths it drops are still walked and watched: prefer `ignore` where a pattern can say it.
+
+### Asking what is ignored
+
+`watcher.isIgnored(path, isDir?)` says whether the watcher's rules leave a path out (`filter` aside), judged under its
+roots as its events are, with git's files as the watcher read them (each as its walk or a query first needs it, and
+again once the watcher sees it change); it answers before `start()` and after `close()` too. A root or a `files` member
+is left out only by an absolute `ignore` path, as is a path outside every root (no rule has a folder to start from
+there). Without `isDir`, the path's kind is read from disk only when a folder-only
+rule decides (with `followSymlinks`, a link's target's kind); a missing path is taken as a file.
+
+`GitIgnore` asks the same without watching anything: the rules a tree watcher on `root` applies, each git file read
+once, as a query first needs it, and kept until `clear()`:
+
+```ts
+import { GitIgnore } from "fast-fs-hash";
+
+const rules = new GitIgnore({ root: "/repo", ignoreRules: ["*.tmp"] }); // options as the watcher's
+rules.isIgnored("/repo/dist/app.js"); // true when a .gitignore lists dist/
+rules.isIgnored("/repo/out", true); // judged as a folder, no stat
+rules.clear(); // after a .gitignore, info/exclude, core.excludesFile or git's config changes: all read again
+```
+
+A symlink is judged as itself, as git does. Git's index is not read: a tracked file under an ignored folder is ignored.
 
 ### Dispose
 
@@ -638,10 +676,11 @@ cache.closeWatcher(); // when done
 | Option           | Type                         | Default | Description                                                                  |
 | ---------------- | ---------------------------- | ------- | ---------------------------------------------------------------------------- |
 | `paths`          | `string \| string[]`         | —       | Directories (recursive) and/or files to watch.                               |
-| `files`          | `string[]`                   | —       | Known set → signal mode; roots auto-derived; filters events to members.      |
+| `files`          | `string[]`                   | —       | Files watched whatever the rules say, each through its own folder alone.     |
 | `ignore`         | `string[]`                   | —       | Paths and globs not to watch, like @parcel/watcher.                          |
 | `ignoreRules`    | `string[]`                   | —       | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo. |
 | `gitignore`      | `boolean`                    | `true`  | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`). |
+| `depth`          | `number`                     | —       | Levels of folders below each root to watch (`0`: the root's own entries).    |
 | `filter`         | `(path, isDir) => boolean`   | —       | Delivers only the events it returns true for (still walked and watched).     |
 | `debounceMs`     | `number`                     | `30`    | Debounce window before a batch is delivered.                                 |
 | `maxDebounceMs`  | `number`                     | `300`   | Hard cap on how long debouncing may delay a batch.                           |
@@ -669,9 +708,10 @@ paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped wit
 `w.close()`: a close during the baseline frees the OS resources once its walk ends).
 While paused, events keep coalescing. `await w.flush()` resolves once every change made before the call has reached the
 listeners, without waiting for the debounce: it delivers through a pause (which stays) and waits for an async `onChange` in
-flight. Each `flush()` rescans the roots with the `"windows"` and `"poll"` backends (poll re-stats only the files in
-files-set mode), and with `"fsevents"` for a root on another volume than the temp folder or when no private temp
-directory can be made.
+flight. Each `flush()` rescans the roots with the `"poll"` backend (re-stating each listed file rather than its folder),
+and with `"fsevents"` for a root on another volume than the temp folder or when no private temp directory can be made.
+With `"windows"`, a write to a file still held open (by any program, this one too) is reported once it is closed, as
+Windows reports it only then: a `flush()` before does not wait for it.
 
 A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed
 with its parent folder) as a `delete` of each file under it, one missing at start or created again later as a `create`
@@ -683,21 +723,22 @@ no event for the folder itself; a file saved by renaming over it as an `update`;
 points at. A root whose folder moves while its path still reaches it (moved with a symlink left at its path, a symlink
 above it re-pointed) goes on being watched, with no event; with `"fsevents"`, when the folder renamed is one above the
 root, from the next `flush()` or change of the roots, what changed until then reported as created, updated or deleted
-(a folder above it renamed only in case: from the next change of the roots). On Windows only a change of kind is seen: a symlink or junction root pointed elsewhere keeps its old watch,
-and a symlink root to a file is watched as the link itself. On a case-insensitive volume (macOS and Windows by
-default), spell roots and listed files as they are on disk: with `"fsevents"`, a files-set member spelled otherwise
-misses its changes and a file root so spelled may miss its saves, and an ignore rule spelled otherwise than on disk may
-drop a save that names the file in the rule's spelling. Every backend checks each root twice a second, at each
+(a folder above it renamed only in case: from the next change of the roots). On Windows only a root that is a symlink or
+junction is checked for more than its kind (which file or folder it reaches). On a case-insensitive volume (macOS and
+Windows by default), spell roots and listed files as they are on disk, in case and, on macOS, in Unicode normalization
+(`fs.realpathSync.native` gives that spelling): a listed file spelled otherwise misses its changes with every backend
+but `"poll"`; with `"fsevents"` a file root so spelled may miss its saves, and an ignore rule spelled otherwise than on
+disk may drop a save that names the file in the rule's spelling. Every backend checks each root twice a second, at each
 `flush()` and at each target change. With `followSymlinks`, a symlink in a tree whose target is missing (to a folder or
-a file) is checked with the roots, and so is, in files-set mode, a listed member that is such a symlink, whatever
-`followSymlinks` says: once it resolves, what is behind it is reported as created and watched from then on (not on
-Windows). In files-set mode only the members are reported.
+a file) is checked with the roots, and so is a listed file that is such a symlink, whatever
+`followSymlinks` says: once it resolves, what is behind it is reported as created and watched from then on. Of a
+listed file's folder outside the trees, only the listed files are reported.
 
 With `followSymlinks`, a file is reported under every path that reaches it, as `find -L` lists it: two symlinks to one
 folder report its files under both. A symlink to a folder on its own path (a cycle) is not followed. Each path costs
 its own entries in the baseline and its own events, so symlinks nested inside symlinked folders multiply them; a walk
 of a root still reads a folder once however many symlinked paths reach it (once more when a path without a symlink
-reaches it too), and kqueue opens each file once. On Windows a cycle of symlinked folders is not detected. A followed
+reaches it too), and kqueue opens each file once. A followed
 symlink is read again when it changes itself. A change further along what it resolves through (another symlink on the
 way re-pointed, a folder on its target's path renamed and made again) is always seen by `"poll"`; the other backends may
 see it only at the next change of the roots.
@@ -707,6 +748,26 @@ see it only at the next change of the roots.
 `backend` picks the OS mechanism; `w.backend` reports the one in use. `"default"` (the default) is the platform's own:
 FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows, kqueue on FreeBSD, OpenBSD and DragonFly. A name
 the OS cannot run falls back to `"default"`.
+
+On Windows:
+
+- A watched folder, or any folder above it, can be renamed or deleted while watched; the watcher picks it up again.
+- Renaming a folder above a watched one can fail with `EPERM` for a moment: right after a change inside it (tens of
+  milliseconds; `flush()` ends it), while another program holds the folder open exclusively (and up to half a second
+  after), and always on volumes without oplocks (FAT, some network shares). Other Windows watchers behave the same.
+- A folder another program has locked is watched again once it can be opened; what changed meanwhile is reported then.
+- A root on a volume without change notifications is polled instead (an `EBACKEND` error says so).
+
+Known limits: with `followSymlinks`, a link to the folder of a listed file outside the trees, or to a folder in it,
+reports only changes directly in that folder (`"poll"` reports them all); a root whose notifications fail for another
+reason is retried twice a second, unwatched and unreported until then.
+
+On macOS, a watcher over the home folder (or `~/Library`) should list the home's `Library/Containers` and
+`Library/CloudStorage` in `ignore` (absolute: `path.join(os.homedir(), "Library", "Containers")`): even a stat inside
+another app's container, or a folder a file provider (OneDrive, Dropbox) manages, makes macOS 14 and later ask the user
+for access to that app's data, again at each start of the process.
+
+On a network volume (NFS, SMB) the event backends may miss the changes made from other machines; `"poll"` sees them.
 
 | `backend`    | Where                         | Notes                                                                                |
 | ------------ | ----------------------------- | ------------------------------------------------------------------------------------ |
@@ -1337,6 +1398,9 @@ The walk stops at the filesystem root, the user's home directory (or any ancesto
 optional `stopPath`, and a depth cap of 128 (symlink-loop defense). Tolerant of missing paths —
 if `startPath` doesn't exist, the walk begins from its longest existing ancestor and missing
 markers are returned as `null` rather than thrown.
+Symlinks and junctions in the start path, `stopPath` and the home directory are resolved, so the paths
+returned name the folders they point at, spelled as `fs.realpathSync.native` spells them; a start path
+that does not exist is not resolved: its walk starts as written.
 
 <!-- FIND_PROJECT_ROOT_BENCHMARKS:START -->
 
@@ -1411,6 +1475,9 @@ faster than `findProjectRoot` when callers don't need them.
 The walk stops at the filesystem root, the user's home directory (or any ancestor of it), an
 optional `stopPath`, and a depth cap of 128. Tolerant of missing paths — missing fields are
 returned as `null` rather than throwing.
+Symlinks and junctions in the start path, `stopPath` and the home directory are resolved, so the paths
+returned name the folders they point at, spelled as `fs.realpathSync.native` spells them; a start path
+that does not exist is walked from its longest existing ancestor as written.
 
 <!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:START -->
 
@@ -1508,6 +1575,9 @@ that could not be read (permission, over 64 MiB, deleted mid-walk) gives a non-`
 
 The walk stops at the filesystem root, the user's home directory, or `stopPath`, whichever comes
 first. A `startPath` that doesn't exist begins at its longest existing ancestor rather than throwing.
+Symlinks and junctions in the start path, `stopPath` and the home directory are resolved, so the paths
+returned name the folders they point at, spelled as `fs.realpathSync.native` spells them; a start path
+that does not exist is not resolved: its walk starts as written.
 
 ---
 

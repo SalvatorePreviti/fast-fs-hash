@@ -8,6 +8,7 @@ import {
   sep as pathSep,
   resolve,
 } from "node:path";
+import { pathToFileURL } from "node:url";
 import { toComparablePath } from "fast-fs-hash";
 
 // One canonical form across both packages: `Watcher` keys its watched set the same
@@ -172,6 +173,12 @@ function isUnder(root: string, file: string): boolean {
   return rel !== "" && !rel.startsWith("..") && !pathIsAbsolute(rel);
 }
 
+/**
+ * The ids that are not bare specifiers, as a resolve-hook filter (rolldown runs it in rust): relative (`./`, `../`),
+ * absolute as {@link isAbsoluteId} judges it (`/`, `C:\` or `C:/`, `\\server`), and virtual (`\0`).
+ */
+export const NOT_BARE_ID = /^(?:[./\0]|[A-Za-z]:[\\/]|\\\\)/;
+
 export function isAbsoluteId(id: string): boolean {
   const c0 = id.charCodeAt(0);
   if (c0 === 47 /* / */) {
@@ -183,6 +190,13 @@ export function isAbsoluteId(id: string): boolean {
   const c2 = id.charCodeAt(2);
   return ((c0 | 32) - 97) >>> 0 < 26 && id.charCodeAt(1) === 58 /* : */ && (c2 === 92 || c2 === 47);
 }
+
+/**
+ * `id` as an artifact's `import` names it: node's ESM loader takes a Windows absolute path only as a `file:` URL
+ * ("Received protocol 'c:'"). Not for a `require()`, which takes the path and rejects the URL.
+ */
+export const importSpecifier: (id: string) => string =
+  process.platform === "win32" ? (id) => (isAbsoluteId(id) ? pathToFileURL(id).href : id) : (id) => id;
 
 /**
  * Realpath if the path exists; otherwise return it unchanged. Symlink-
@@ -224,6 +238,22 @@ export function realpathAllowingMissing(p: string): string {
 
 export function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** A path separator in a regex source: either one on Windows, where ids reach a hook spelled both ways. */
+export const SEP_PATTERN = IS_WINDOWS ? "[/\\\\]" : "/";
+
+/**
+ * Regex source matching `p` however a hook's id spells it: on Windows either separator and either case
+ * of the drive letter (vite's ids are `C:/x`, rolldown's and `path.resolve`'s `C:\x`); POSIX the path.
+ */
+export function pathPattern(p: string): string {
+  const escaped = escapeRegex(toComparablePath(p));
+  if (!IS_WINDOWS) {
+    return escaped;
+  }
+  const drive = escaped.charCodeAt(1) === 58 /* : */ ? `[${escaped[0]}${escaped[0]?.toLowerCase()}]` : "";
+  return drive + escaped.slice(drive === "" ? 0 : 1).replaceAll("/", SEP_PATTERN);
 }
 
 /**

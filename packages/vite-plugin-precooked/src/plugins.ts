@@ -20,9 +20,11 @@ import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
 import {
   INTRINSICS_CODE_RE,
   INTRINSICS_FILE_RE,
+  importSpecifier,
   isAbsoluteId,
   isCjsSource,
   isNodeBuiltin,
+  NOT_BARE_ID,
   relativeUnder,
 } from "./path-utils.ts";
 
@@ -139,14 +141,15 @@ export function buildAliasPlugin(aliases: readonly PrecookedAlias[]) {
       // a path here would stop it looking like a package, and it only considers bare ids, so an aliased
       // dependency could then only ever be inlined. Every one of them used to make the round trip into
       // JS to be told exactly that.
-      filter: { id: /^[./\0]/ },
-      async handler(this: ResolveIdCtx, source: string, importer: string | undefined) {
+      filter: { id: NOT_BARE_ID },
+      async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         for (let i = 0, len = aliases.length; i < len; ++i) {
           const { find, replacement } = aliases[i] as PrecookedAlias;
           const aliased = applyAlias(source, find, replacement);
           if (aliased !== undefined) {
-            // `skipSelf` guards the loop: the replacement may still match this same alias.
-            return (await this.resolve(aliased, importer, { skipSelf: true }))?.id ?? aliased;
+            // `skipSelf` guards the loop: the replacement may still match this same alias. Returned whole, as
+            // the externals plugin may have made it external, resolved by the call site's kind.
+            return (await this.resolve(aliased, importer, { skipSelf: true, kind: extra?.kind })) ?? aliased;
           }
         }
         return null;
@@ -239,7 +242,7 @@ export function buildResolutionPlugin(opts: BuildResolutionPluginOptions) {
     resolveId: {
       // Same exclusion as the externals plugin: both halves only ever consult a package's
       // `exports`/`imports`, which relative and absolute ids never reach.
-      filter: { id: { exclude: /^[./\0]/ } },
+      filter: { id: { exclude: NOT_BARE_ID } },
       async handler(
         source: string,
         importer: string | undefined,
@@ -302,7 +305,13 @@ interface ResolveIdCtx {
     source: string,
     importer?: string,
     options?: { skipSelf?: boolean; kind?: ImportKind | undefined }
-  ): Promise<{ id: string } | null>;
+  ): Promise<ResolvedTarget | null>;
+}
+
+/** What a resolve answers, as rolldown's `this.resolve` gives it (the fields this plugin reads or passes on). */
+interface ResolvedTarget {
+  id: string;
+  external?: boolean | "absolute" | "relative";
 }
 
 export interface BuildExternalsPluginOptions {
@@ -439,13 +448,20 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
    * shared or restored cache would otherwise serve paths from someone else's disk.
    *
    * Only under `projectRoot`, where the distance from the cache dir is the same in every checkout.
-   * Outside it — a linked package, another node_modules root — absolute is the only stable answer.
-   * Rolldown resolves a relative external against the output chunk, not the importing module.
+   * Outside it — a linked package, another node_modules root — absolute is the only stable answer, spelled
+   * for a node artifact's import by {@link importSpecifier}; vite resolves a browser artifact's paths itself.
    */
-  const portable = (id: string): string => {
+  const portable = (id: string, kind: ImportKind | undefined): string => {
     const rel = relativeUnder(projectRoot, outDir, id);
     if (rel === undefined) {
-      return id;
+      if (kind === "require-call" || opts.target !== "node") {
+        return id;
+      }
+      const specifier = importSpecifier(id);
+      if (specifier !== id) {
+        externalIds?.add(specifier);
+      }
+      return specifier;
     }
     externalIds?.add(rel);
     return rel;
@@ -479,12 +495,12 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     kind: ImportKind | undefined
   ): Promise<{ id: string; external: true }> => {
     if (importer === undefined) {
-      return { id: portable(await externalIdFor(ctx, target, importer, externalIds, kind)), external: true };
+      return { id: portable(await externalIdFor(ctx, target, importer, externalIds, kind), kind), external: true };
     }
     const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
     let hit = externalized.get(key);
     if (hit === undefined) {
-      hit = externalIdFor(ctx, target, importer, externalIds, kind).then(portable);
+      hit = externalIdFor(ctx, target, importer, externalIds, kind).then((id) => portable(id, kind));
       externalized.set(key, hit);
     }
     return { id: await hit, external: true };
@@ -539,14 +555,18 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     return (await siblingModule(source, owner, file)) ?? fail(`bundle ${JSON.stringify(owner)} does not reach it`);
   };
 
-  /** `null` hands an unaliased specifier back to normal resolution, which is what inlines it. */
+  /**
+   * `null` hands an unaliased specifier back to normal resolution, which is what inlines it. An aliased one is
+   * resolved by the call site's kind (a `require()` gets a dual package's require half), and returned whole.
+   */
   const bundleTarget = async (
     ctx: ResolveIdCtx,
     target: string,
     source: string,
-    importer: string | undefined
-  ): Promise<string | null> =>
-    target === source ? null : ((await ctx.resolve(target, importer, { skipSelf: true }))?.id ?? target);
+    importer: string | undefined,
+    kind: ImportKind | undefined
+  ): Promise<ResolvedTarget | string | null> =>
+    target === source ? null : ((await ctx.resolve(target, importer, { skipSelf: true, kind })) ?? target);
 
   /**
    * Report a placement one of the ownership rules already settled, and return the hook's replacement
@@ -559,14 +579,14 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     importer: string | undefined,
     kind: ImportKind | undefined,
     owner: string | undefined
-  ): Promise<{ id: string; external: true } | string | null> | undefined => {
+  ): Promise<ResolvedTarget | string | null> | undefined => {
     const override = report?.(placement, source, importer, owner);
     if (override === undefined) {
       return undefined;
     }
     return override === "external"
       ? externalTarget(ctx, source, importer, kind)
-      : bundleTarget(ctx, source, source, importer);
+      : bundleTarget(ctx, source, source, importer, kind);
   };
 
   /**
@@ -579,7 +599,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     source: string,
     importer: string | undefined,
     kind: ImportKind | undefined
-  ): Promise<{ id: string; external: true } | string | null> => {
+  ): Promise<ResolvedTarget | string | null> => {
     let external = staticIsExternal;
     // `callbacks` is hoisted and usually empty — the loop over a fresh `[cb1, cb2]` allocated an
     // array on every resolve of every module in the graph, to iterate two `undefined`s.
@@ -596,15 +616,14 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
         external = override === "external";
       }
     }
-    return external ? externalTarget(ctx, target, importer, kind) : bundleTarget(ctx, target, source, importer);
+    return external ? externalTarget(ctx, target, importer, kind) : bundleTarget(ctx, target, source, importer, kind);
   };
 
   return {
     name: "vite-plugin-precooked:externals",
     resolveId: {
-      // Excluded in rust: relative (`./`, `../`), absolute (`/`), virtual
-      // (`\0`). Only bare + `node:*` specifiers reach the handler.
-      filter: { id: { exclude: /^[./\0]/ } },
+      // Excluded in rust: every id that is not bare (NOT_BARE_ID). Only bare + `node:*` specifiers reach the handler.
+      filter: { id: { exclude: NOT_BARE_ID } },
       async handler(this: ResolveIdCtx, source: string, importer: string | undefined, extra?: { kind?: ImportKind }) {
         const kind = extra?.kind;
         // Ahead of every ownership rule below, because an alias says this specifier is not that package

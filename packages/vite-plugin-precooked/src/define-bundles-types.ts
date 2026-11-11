@@ -560,7 +560,8 @@ export interface BuiltBundle {
   subpaths: SubpathMap;
   /**
    * Export info for every reachable module the bundle exposes, keyed by the
-   * module's absolute realpath. Populated only under `subpaths` (the build's
+   * module's absolute realpath in fast-fs-hash's `toComparablePath` form (on Windows
+   * `/` separators and an upper-case drive). Populated only under `subpaths` (the build's
    * graph walk); lets a deep import resolve through the shared chunk. Empty otherwise.
    */
   moduleSubpaths: SubpathMap;

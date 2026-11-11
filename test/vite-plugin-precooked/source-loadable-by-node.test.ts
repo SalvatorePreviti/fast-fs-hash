@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 
 const execFileAsync = promisify(execFile);
-const PLUGIN_SRC = path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/index.ts");
+const PLUGIN_SRC = pathToFileURL(
+  path.resolve(import.meta.dirname, "../../packages/vite-plugin-precooked/src/index.ts")
+).href;
 
 /**
  * Vitest configs are loaded by vite's config loader, which bundles the config

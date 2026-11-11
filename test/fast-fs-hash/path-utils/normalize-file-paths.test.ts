@@ -14,8 +14,10 @@ function reference(root: string, files: readonly string[]): { kept: string[]; ou
 function viaCache(root: string, files: readonly string[]): { kept: string[]; outside: string[] } {
   const cache = new FileHashCache({ cachePath: "cache.fsh", rootPath: root, files });
   const base = cache.rootPath; // always ends with a separator
+  // `files` is in the platform's spelling; the relative form uses `/` everywhere.
+  const rel = (f: string) => (process.platform === "win32" ? f.replaceAll("\\", "/") : f);
   return {
-    kept: (cache.files ?? []).map((f) => (f.startsWith(base) ? f.slice(base.length) : f)),
+    kept: (cache.files ?? []).map((f) => (f.startsWith(base) ? rel(f.slice(base.length)) : f)),
     outside: [...cache.filesOutsideRoot],
   };
 }
@@ -101,6 +103,10 @@ describe("normalizeFilePaths", () => {
 
   it("passes a trailing separator through — the caller named a directory", () => {
     expect(expectAgree("/proj", ["/proj/src/"])).toEqual(["src/"]);
+  });
+
+  it("keeps a trailing separator on a relative path and one with dot segments, as on a plain absolute one", () => {
+    expect(expectAgree("/proj", ["src/", "/proj/./lib/", "a/../b/"])).toEqual(["b/", "lib/", "src/"]);
   });
 
   it("keeps dotfiles and dotted names, which are not dot segments", () => {

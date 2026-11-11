@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createServer } from "vite";
+import { createServer, normalizePath } from "vite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -297,7 +297,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
       // The first instance leaves the id alone, so the instance that minted it sees its module gone.
       // Vite versions a dependency's id with `?v=`; the file is what matters.
       const resolved = (await server.pluginContainer.resolveId(proxyId, importer))?.id;
-      expect(resolved?.split("?")[0]).toBe(path.join(pkgRoot, "internal.mjs"));
+      expect(resolved?.split("?")[0]).toBe(normalizePath(path.join(pkgRoot, "internal.mjs")));
     } finally {
       await server.close();
     }
@@ -322,8 +322,8 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
     try {
       expect(idOf(await server.pluginContainer.resolveId(proxyId))).toBe(proxyId);
       const code = (await server.pluginContainer.load(proxyId)) as string;
-      expect(code).toContain(path.join(dir, "second-cache").slice(1));
-      expect(code).not.toContain(path.join(dir, "cache").slice(1));
+      expect(code).toContain(normalizePath(path.join(dir, "second-cache")));
+      expect(code).not.toContain(normalizePath(path.join(dir, "cache")));
     } finally {
       await server.close();
     }

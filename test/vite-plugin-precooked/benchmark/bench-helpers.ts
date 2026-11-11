@@ -15,7 +15,7 @@ export function runVitest(configPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       process.execPath,
-      [path.join(REPO_ROOT, "node_modules", ".bin", "vitest"), "run", "--config", configPath],
+      [path.join(REPO_ROOT, "node_modules", "vitest", "vitest.mjs"), "run", "--config", configPath],
       {
         cwd: REPO_ROOT,
         env: { ...process.env, NODE_ENV: "test" },

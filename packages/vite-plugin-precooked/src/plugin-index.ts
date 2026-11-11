@@ -11,7 +11,7 @@ import { dirname } from "node:path";
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
-import { escapeRegex, safeRealpath, toComparablePath } from "./path-utils.ts";
+import { escapeRegex, pathPattern, SEP_PATTERN, safeRealpath, toComparablePath } from "./path-utils.ts";
 
 type Bundles = PrecookedBundlesHandle["bundles"];
 
@@ -112,10 +112,10 @@ function collectCherryRoots(bundles: Bundles): CherryRoot[] {
 }
 
 /** Longest first, so a key that is another's prefix cannot win the alternation and force backtracking. */
-function longestFirstAlternation(values: readonly string[]): string {
+function longestFirstAlternation(values: readonly string[], pattern: (value: string) => string): string {
   return [...values]
     .sort((a, b) => b.length - a.length)
-    .map(escapeRegex)
+    .map(pattern)
     .join("|");
 }
 
@@ -142,7 +142,7 @@ export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
   const resolveIdFilter =
     handle._declaredKeys.length > 0
       ? new RegExp(
-          `^(?:(?:${longestFirstAlternation(handle._declaredKeys)})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`
+          `^(?:(?:${longestFirstAlternation(handle._declaredKeys, escapeRegex)})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`
         )
       : new RegExp(`^${escapedVirtualPrefix}`);
 
@@ -151,12 +151,16 @@ export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
 
   const loadAlternatives = [escapedVirtualPrefix];
   if (cherryRoots.length > 0) {
-    loadAlternatives.push(`(?:${longestFirstAlternation(cherryRoots.map((r) => r.root))})[/\\\\]`);
+    const roots = longestFirstAlternation(
+      cherryRoots.map((r) => r.root),
+      pathPattern
+    );
+    loadAlternatives.push(`(?:${roots})${SEP_PATTERN}`);
   }
   if (declaredEntryFiles.length > 0) {
     // Anchored at both ends (bar a `?query`/`#hash`) so a longer path that merely starts with an
     // entry file's name cannot enter `load`.
-    loadAlternatives.push(`(?:${declaredEntryFiles.map(escapeRegex).join("|")})(?:[?#]|$)`);
+    loadAlternatives.push(`(?:${declaredEntryFiles.map(pathPattern).join("|")})(?:[?#]|$)`);
   }
 
   return {
@@ -182,10 +186,11 @@ export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
     },
 
     cherryRootForFile(file: string): CherryRoot | undefined {
+      // The roots are comparable paths, and so must the id be: vite spells it `C:/x`, a path `C:\x`.
+      const comparable = toComparablePath(file);
       for (let i = 0, len = cherryRoots.length; i < len; ++i) {
         const r = cherryRoots[i] as CherryRoot;
-        const c = file.charCodeAt(r.root.length);
-        if ((c === 47 /** / */ || c === 92) /** \ */ && file.startsWith(r.root)) {
+        if (comparable.charCodeAt(r.root.length) === 47 /* / */ && comparable.startsWith(r.root)) {
           return r;
         }
       }

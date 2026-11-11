@@ -326,7 +326,7 @@ export class FileHashCache {
   /**
    * Watch the tracked file set and auto-invalidate on change, turning the cache
    * into a live incremental-build primitive. Returns a started {@link Watcher}
-   * over the current `files` (in files-set signal mode).
+   * whose `files` are the cache's current `files` and the `extraFiles`.
    *
    * When a tracked file changes, its path is passed to {@link invalidate} — a
    * cheap synchronous signal. The authoritative check happens on the next

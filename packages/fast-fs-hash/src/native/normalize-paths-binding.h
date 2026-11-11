@@ -201,6 +201,13 @@ namespace fast_fs_hash {
           rellen = abslen - rlen - 1;
         }
         if (rel) {
+          // A trailing separator names a directory: kept, as the fast path keeps it. Fits: a path ending in `/`
+          // resolves to at most rlen + plen bytes, and the buffer holds rlen + plen + 2.
+          if (p[plen - 1] == '/') {
+            buf[abslen] = '/';
+            buf[abslen + 1] = 0;
+            ++rellen;
+          }
           norm_scan(rel, rellen, supp);  // called for its `supp` side effect alone
           slow_bufs.push_back(std::move(buf));
         }

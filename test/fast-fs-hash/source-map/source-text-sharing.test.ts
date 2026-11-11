@@ -69,6 +69,9 @@ test("re-reads once the file changes", () => {
   writeFileSync(churn, "export const v = 1;\n");
   expect(sharedSourceTextSync(churn)).toBe("export const v = 1;\n");
   writeFileSync(churn, "export const v = 2;\n");
+  // Same length, so only the mtime tells them apart: its own, as NTFS can stamp both writes in one clock tick.
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(churn, later, later);
   expect(sharedSourceTextSync(churn)).toBe("export const v = 2;\n");
 });
 

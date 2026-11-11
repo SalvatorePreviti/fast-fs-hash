@@ -93,12 +93,36 @@ namespace fast_fs_hash {
     inline size_t trim_to_parent(char * buf, size_t len) noexcept;
     inline int stat_kind(const char * path) noexcept;
 
+#ifdef _WIN32
+    /** UTF-8 `utf8` as UTF-16 in `w` (FSH_MAX_PATH units): the paths are UTF-8, which the ANSI calls misread. */
+    inline bool win_wide(const char * utf8, wchar_t * w) noexcept {
+      return ::MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, static_cast<int>(FSH_MAX_PATH)) > 0;
+    }
+
+    /** `w[0, wlen)` as UTF-8 in `out` (FSH_MAX_PATH bytes), NUL-ended: its length, 0 when it does not fit. */
+    inline size_t win_narrow(const wchar_t * w, DWORD wlen, char * out) noexcept {
+      const int n = ::WideCharToMultiByte(
+        CP_UTF8, 0, w, static_cast<int>(wlen), out, static_cast<int>(FSH_MAX_PATH - 1), nullptr, nullptr
+      );
+      if (n <= 0) {
+        return 0;
+      }
+      out[n] = '\0';
+      return static_cast<size_t>(n);
+    }
+#endif
+
     /** Make a path absolute without requiring existence. Writes into `out`
      *  (≥ FSH_MAX_PATH bytes) and returns its length, or 0 on failure. */
     inline size_t make_absolute(const char * input, char * out) noexcept {
 #ifdef _WIN32
-      DWORD n = GetFullPathNameA(input, static_cast<DWORD>(FSH_MAX_PATH), out, nullptr);
-      return (n == 0 || n >= FSH_MAX_PATH) ? 0 : static_cast<size_t>(n);
+      wchar_t w[FSH_MAX_PATH];
+      wchar_t full[FSH_MAX_PATH];
+      if (!win_wide(input, w)) {
+        return 0;
+      }
+      const DWORD n = ::GetFullPathNameW(w, static_cast<DWORD>(FSH_MAX_PATH), full, nullptr);
+      return (n == 0 || n >= FSH_MAX_PATH) ? 0 : win_narrow(full, n, out);
 #else
       if (input[0] == '/') {
         const size_t n = strnlen(input, FSH_MAX_PATH - 1);
@@ -222,24 +246,54 @@ namespace fast_fs_hash {
 #endif
 
     /** Canonicalize a path that must already exist. Returns 0 when it doesn't
-     *  (or when the platform has no canonicalizer), leaving `out` unspecified —
+     *  (or its canonical form cannot be read), leaving `out` unspecified —
      *  the strict half of resolve_tolerant, split out so the boundary cache can
      *  refuse to memoize a resolution that only held because a path was missing. */
     inline size_t canonicalize_existing(const char * input, char * out, bool & is_dir) noexcept {
 #ifdef _WIN32
-      // No canonicalizer on Win32: GetFullPathNameA is lexical, and resolving
-      // links would cost an open. Absolute form + a type probe is what the
-      // tolerant path produces for an existing path anyway.
-      const size_t n = make_absolute(input, out);
-      if (n == 0) {
+      // The final path of what the path opens, links and junctions followed, as libuv's realpath (Node's
+      // fs.realpathSync.native): on-disk case, short names expanded.
+      wchar_t w[FSH_MAX_PATH];
+      if (!win_wide(input, w)) {
         return 0;
       }
-      const int k = stat_kind(out);
-      if (k != 1 && k != 2) {
+      const HANDLE h = ::CreateFileW(
+        w,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,  // a folder too
+        nullptr
+      );
+      if (h == INVALID_HANDLE_VALUE) {
         return 0;
       }
-      is_dir = k == 2;
-      return n;
+      BY_HANDLE_FILE_INFORMATION info;
+      const bool typed = ::GetFileInformationByHandle(h, &info) != 0;
+      DWORD n = ::GetFinalPathNameByHandleW(h, w, static_cast<DWORD>(FSH_MAX_PATH), FILE_NAME_NORMALIZED);
+      ::CloseHandle(h);
+      if (!typed || n == 0 || n >= FSH_MAX_PATH) {
+        return 0;
+      }
+      const wchar_t * p = w;
+      if (n >= 8 && wcsncmp(w, L"\\\\?\\UNC\\", 8) == 0) {
+        w[6] = L'\\';  // \\?\UNC\server\share → \\server\share
+        p = w + 6;
+        n -= 6;
+      } else if (n >= 4 && wcsncmp(w, L"\\\\?\\", 4) == 0) {
+        p = w + 4;
+        n -= 4;
+      }
+      size_t len = win_narrow(p, n, out);
+      if (len == 0) {
+        return 0;
+      }
+      if (len > 3 && out[len - 1] == '\\') {
+        out[--len] = '\0';  // a share's root ends in `\`: `\\server\share` is the root is_fs_root stops at
+      }
+      is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+      return len;
 #else
 #  ifdef __APPLE__
       if (const size_t n = canonicalize_getattrlist(input, out, is_dir)) {
@@ -273,8 +327,8 @@ namespace fast_fs_hash {
     }
 
     /** Resolve a path to an absolute, canonical form. Tolerant: if the path
-     *  does not exist, falls back to its longest existing ancestor (canonicalized
-     *  via realpath if possible). Returns 0 only if no absolute form can be
+     *  does not exist, falls back to its longest existing ancestor (its absolute
+     *  form as written, not canonicalized). Returns 0 only if no absolute form can be
      *  produced at all (e.g. input is empty or CWD is unreachable).
      *
      *  Sets `is_dir` true if the final resolved path is a directory, false
@@ -284,12 +338,10 @@ namespace fast_fs_hash {
       is_dir = true;  // default: treat unknown as directory (walk from it)
 
       // Try the clean fast path first.
-#ifndef _WIN32
       if (const size_t n = canonicalize_existing(input, out, is_dir)) {
         return n;
       }
       is_dir = true;  // a failed canonicalize may have clobbered it
-#endif
 
       size_t len = make_absolute(input, out);
       if (len == 0) {
@@ -547,7 +599,11 @@ namespace fast_fs_hash {
     /** stat helper returning 0 on missing, 1 on regular file, 2 on directory, -1 on error. */
     inline int stat_kind(const char * path) noexcept {
 #ifdef _WIN32
-      DWORD attrs = GetFileAttributesA(path);
+      wchar_t w[FSH_MAX_PATH];
+      if (!win_wide(path, w)) {
+        return -1;
+      }
+      const DWORD attrs = ::GetFileAttributesW(w);
       if (attrs == INVALID_FILE_ATTRIBUTES) {
         const DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
@@ -628,8 +684,9 @@ namespace fast_fs_hash {
      *  to compare ages without reading content. */
     inline bool stat_regular_mtime_ns(const char * path, uint64_t * mtime_ns_out) noexcept {
 #ifdef _WIN32
+      wchar_t w[FSH_MAX_PATH];
       WIN32_FILE_ATTRIBUTE_DATA fad;
-      if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) {
+      if (!win_wide(path, w) || !::GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) {
         return false;
       }
       if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {

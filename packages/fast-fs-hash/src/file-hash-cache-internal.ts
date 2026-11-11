@@ -181,12 +181,18 @@ export function encodeRootPath(rootPath: string): Buffer {
   return buf;
 }
 
-/** Convert an array of relative paths to absolute by prepending rootPath. */
+/** Convert an array of relative paths to absolute by prepending rootPath, in the platform's spelling. */
 export function toAbsolutePaths(rootPath: string, relativePaths: readonly string[]): string[] {
   const n = relativePaths.length;
   const result = new Array<string>(n);
-  for (let i = 0; i < n; i++) {
-    result[i] = rootPath + relativePaths[i];
+  if (posixPaths) {
+    for (let i = 0; i < n; i++) {
+      result[i] = rootPath + relativePaths[i];
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      result[i] = rootPath + (relativePaths[i] as string).replaceAll("/", "\\");
+    }
   }
   return result;
 }

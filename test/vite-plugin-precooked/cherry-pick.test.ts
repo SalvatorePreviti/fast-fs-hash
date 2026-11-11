@@ -27,7 +27,7 @@ describe("vite-plugin-precooked: cherry-pick (Reading B)", () => {
     // reachable because index.mjs re-exports it. The two-pass build must still
     // expose it as addressable from the shared chunk.
     const keys = [...built.moduleSubpaths.keys()];
-    expect(keys.some((k) => k.endsWith(`${path.sep}internal${path.sep}deep.mjs`))).toBe(true);
+    expect(keys.some((k) => k.endsWith("/internal/deep.mjs"))).toBe(true);
   });
 
   test("a deep import of a reachable internal file resolves through the shared bundle", async () => {

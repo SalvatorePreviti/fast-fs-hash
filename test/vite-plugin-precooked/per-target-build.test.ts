@@ -1,7 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
-import { definePrecookedBundles, precooked } from "./_precooked.ts";
+import { artifactPathOf, definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const entry = path.resolve(import.meta.dirname, "fixtures/platform-remap-pkg/index.mjs");
 const SPEC = "@precooked-fixtures/platform-remap-pkg";
@@ -73,7 +73,7 @@ describe("vite-plugin-precooked: per-target (browser vs node) build separation",
 
     // The fixture's package.json `browser` field remaps `./impl.mjs`, so the value it exports says
     // which target actually built this.
-    const values = await bundleValues((artifact as string).replace(/^\/@fs\/?/, "/"));
+    const values = await bundleValues(artifactPathOf(artifact as string));
     expect(values.has("node")).toBe(true);
     expect(values.has("browser")).toBe(false);
   });

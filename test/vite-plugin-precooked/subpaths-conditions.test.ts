@@ -51,7 +51,9 @@ describe("vite-plugin-precooked: subpath resolution honors exports conditions", 
     // records every source file it consumed). Look for a constants
     // path and assert it's the .js file.
     const inputs = Array.from(built.inputFiles);
-    const constantsFile = inputs.find((f) => f.endsWith("/constants.js") || f.endsWith("/constants.cjs"));
+    const constantsFile = inputs.find(
+      (f) => f.endsWith(`${path.sep}constants.js`) || f.endsWith(`${path.sep}constants.cjs`)
+    );
     expect(constantsFile).toBeDefined();
     expect(constantsFile).toMatch(/constants\.js$/);
     expect(constantsFile).not.toMatch(/constants\.cjs$/);

@@ -5,11 +5,15 @@
  * @internal
  */
 
+import { sep } from "node:path";
 import { findCommonRootPath, pathResolve } from "./utils";
 
+const SEP_CODE = sep.charCodeAt(0);
+
+/** `p` resolved, ending in the platform separator (`C:\proj\` on Windows), so a root plus a relative path is a path. */
 export function resolveDir(p: string): string {
   const r = pathResolve(p);
-  return r.charCodeAt(r.length - 1) === 0x2f /* '/' */ ? r : r + "/";
+  return r.charCodeAt(r.length - 1) === SEP_CODE ? r : r + sep;
 }
 
 /** Resolve root path from explicit rootPath or auto-detect from files. */

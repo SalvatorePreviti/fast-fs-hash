@@ -90,7 +90,7 @@ if (args.mode === "watch-error-codes") {
 }
 
 if (args.mode === "watch-limit") {
-  const { closeSync, openSync, writeFileSync, writeSync } = await import("node:fs");
+  const { closeSync, openSync, renameSync, writeFileSync, writeSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
   const freeFds = () => {
     if (!args.countFds) {
@@ -125,12 +125,15 @@ if (args.mode === "watch-limit") {
     },
   });
   await w.flush(); // the baseline taken: the limit met by its walk
+  // Each file moved in whole: one truncated or made empty, then written, may be classified in between (two events).
   for (const name of args.first) {
-    writeFileSync(join(args.dir, name), "22");
+    writeFileSync(`${args.dir}.first.tmp`, "22");
+    renameSync(`${args.dir}.first.tmp`, join(args.dir, name));
   }
   await w.flush();
   const first = events.splice(0);
-  writeFileSync(join(args.dir, args.second), "333");
+  writeFileSync(`${args.dir}.second.tmp`, "333");
+  renameSync(`${args.dir}.second.tmp`, join(args.dir, args.second));
   await w.flush();
   const result = { codes, backend: w.backend, events: [first, events], freeFds: [before, freeFds()] };
   w.close();

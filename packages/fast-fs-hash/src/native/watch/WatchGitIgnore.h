@@ -3,7 +3,9 @@
 
 #include "../includes.h"
 #include "WatchGlob.h"
+#include "WatchTypes.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdlib>
@@ -12,8 +14,10 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -28,19 +32,109 @@
 
 namespace fast_fs_hash {
 
-  /** A regular file's bytes into `out`; false when it cannot be read (absent, a folder, unreadable, or with `noFollow`
-   *  a symlink: git reads a tree's `.gitignore` only when it is a regular file). */
-  inline bool git_read_file_(const std::string & path, std::string & out, bool noFollow = false) {
+#if defined(_WIN32)
+  /** `path` (UTF-8) as a wide string; false when it is not valid UTF-8. */
+  inline bool git_wide_(const std::string & path, std::wstring & w) {
+    const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+    w.assign(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+    return n > 0 && ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), &w[0], n) > 0;
+  }
+#endif
+
+  /** What a rule file was when read, to tell a later change: a regular file's size, mtime and inode (0 on Windows),
+   *  else absent. */
+  struct GitFileStamp {
+    uint64_t mtime = 0;
+    uint64_t size = 0;
+    uint64_t ino = 0;
+    bool present = false;
+
+    bool operator==(const GitFileStamp & o) const noexcept {
+      return this->present == o.present && this->mtime == o.mtime && this->size == o.size && this->ino == o.ino;
+    }
+    bool operator!=(const GitFileStamp & o) const noexcept { return !(*this == o); }
+  };
+
+#if !defined(_WIN32)
+  inline GitFileStamp git_stamp_of_(const struct stat & st) noexcept {
+    GitFileStamp s;
+    if (S_ISREG(st.st_mode)) {
+      s.present = true;
+      s.size = static_cast<uint64_t>(st.st_size);
+#  if defined(__APPLE__)
+      s.mtime =
+        static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+#  else
+      s.mtime = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+#  endif
+      s.ino = static_cast<uint64_t>(st.st_ino);
+    }
+    return s;
+  }
+#endif
+
+  /** `path`'s stamp as a check takes it, the fields a read gives (so an unreadable file never reads as changed);
+   *  `noFollow`: a symlink is absent, as git_read_file_ refuses it. */
+  inline GitFileStamp git_stamp_(const std::string & path, bool noFollow) {
+#if defined(_WIN32)
+    GitFileStamp s;
+    std::wstring w;
+    if (!noFollow) {
+      // The file a link names, as the read opens it (attributes alone describe the link), its file id as the inode.
+      const HANDLE h = git_wide_(path, w) ? ::CreateFileW(
+                                              w.c_str(),
+                                              FILE_READ_ATTRIBUTES,
+                                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                              nullptr,
+                                              OPEN_EXISTING,
+                                              FILE_FLAG_BACKUP_SEMANTICS,
+                                              nullptr
+                                            )
+                                          : INVALID_HANDLE_VALUE;
+      if (h == INVALID_HANDLE_VALUE) {
+        return s;
+      }
+      BY_HANDLE_FILE_INFORMATION info;
+      if (::GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        s.present = true;
+        s.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        s.mtime = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        s.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+      }
+      ::CloseHandle(h);
+      return s;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    const DWORD refused = FILE_ATTRIBUTE_DIRECTORY | (noFollow ? FILE_ATTRIBUTE_REPARSE_POINT : 0);
+    if (
+      git_wide_(path, w) && ::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d) &&
+      (d.dwFileAttributes & refused) == 0
+    ) {
+      s.present = true;
+      s.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+      s.mtime = (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+    }
+    return s;
+#else
+    struct stat st;
+    return (noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) == 0 ? git_stamp_of_(st) : GitFileStamp();
+#endif
+  }
+
+  /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened); false when it cannot
+   *  be read (absent, a folder, unreadable, or with `noFollow` a symlink: git reads a tree's `.gitignore` only when it
+   *  is a regular file). */
+  inline bool git_read_file_(
+    const std::string & path, std::string & out, bool noFollow = false, GitFileStamp * stamp = nullptr
+  ) {
     out.clear();
 #if defined(_WIN32)
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n > 0 ? n : 0), L'\0');
-    if (n <= 0 || ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), &w[0], n) <= 0) {
-      return false;
+    const GitFileStamp s = git_stamp_(path, noFollow);
+    if (stamp) {
+      *stamp = s;
     }
-    const DWORD attrs = ::GetFileAttributesW(w.c_str());
-    const DWORD refused = FILE_ATTRIBUTE_DIRECTORY | (noFollow ? FILE_ATTRIBUTE_REPARSE_POINT : 0);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & refused) != 0) {
+    std::wstring w;
+    if (!s.present || !git_wide_(path, w)) {
       return false;
     }
     std::FILE * f = ::_wfopen(w.c_str(), L"rb");
@@ -59,10 +153,17 @@ namespace fast_fs_hash {
     const int fd =
       ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0));  // a FIFO never blocks
     if (fd < 0) {
+      if (stamp) {
+        *stamp = git_stamp_(path, noFollow);  // present when only unreadable
+      }
       return false;
     }
     struct stat st;
-    bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    const GitFileStamp s = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
+    if (stamp) {
+      *stamp = s;
+    }
+    bool ok = s.present;
     char buf[4096];
     for (ssize_t got; ok && (got = ::read(fd, buf, sizeof(buf))) != 0;) {
       if (got > 0) {
@@ -79,10 +180,8 @@ namespace fast_fs_hash {
   /** Whether `path` exists (a folder or a file: `.git` is either). */
   inline bool git_exists_(const std::string & path) {
 #if defined(_WIN32)
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n > 0 ? n : 0), L'\0');
-    return n > 0 && ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), &w[0], n) > 0 &&
-      ::GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::wstring w;
+    return git_wide_(path, w) && ::GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
 #else
     struct stat st;
     return ::stat(path.c_str(), &st) == 0;
@@ -145,10 +244,10 @@ namespace fast_fs_hash {
 
   /** Reads core.excludesFile, core.ignoreCase and extensions.worktreeConfig from one config file into `c`, in
    *  git-config(1)'s syntax (sections and keys any case, quotes, escapes, `\` continuations, `#`/`;` comments);
-   *  include directives are not followed. An absent or unreadable file sets nothing. */
-  inline void git_config_read_(const std::string & path, GitConfig & c) {
+   *  include directives are not followed. An absent or unreadable file sets nothing. Its stamp into `stamp`. */
+  inline void git_config_read_(const std::string & path, GitConfig & c, GitFileStamp & stamp) {
     std::string text;
-    if (!git_read_file_(path, text)) {
+    if (!git_read_file_(path, text, false, &stamp)) {
       return;
     }
     enum { OTHER, CORE, EXTENSIONS } section = OTHER;
@@ -240,15 +339,76 @@ namespace fast_fs_hash {
     }
   }
 
-  /** The git ignore files a watcher reads, each parsed once and kept for its life: per folder whether it is a top and
-   *  its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase. Every access is under one
-   *  mutex (walk threads, the FSEvents queue and the loop thread share it); an entry never changes once made. */
+  /** The git ignore files read, each parsed when first needed and again once a change is seen (or at `clear`): per
+   *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase. One
+   * mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
-    explicit GitIgnoreCache(GitEnv env) : env_(std::move(env)) {}
+    explicit GitIgnoreCache(GitEnv env) :
+      env_(std::move(env)),
+      xdgGit_(
+        !this->env_.xdgConfigHome.empty() ? this->env_.xdgConfigHome + "/git"
+          : !this->env_.home.empty()      ? this->env_.home + "/.config/git"
+                                          : std::string()
+      ),
+      defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
-    /** This cache among every one the process made, never reused: a per-thread memo of its frames keys on it. */
-    uint64_t id() const noexcept { return this->id_; }
+    /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
+     *  per-thread memo of its frames keys on it. */
+    uint64_t id() const noexcept { return this->id_.load(std::memory_order_acquire); }
+
+    /** Forget `folder`'s `.gitignore`, read again when next needed: it changed on disk. Frames already handed out
+     *  keep the old rules. */
+    void forget(const std::string & folder) {
+      std::lock_guard<std::mutex> lk(this->mu_);
+      const auto it = this->folders_.find(folder);
+      if (it != this->folders_.end()) {
+        it->second.gitignoreRead = false;
+        it->second.gitignore = nullptr;
+      }
+      this->id_.store(nextId_(), std::memory_order_release);
+    }
+
+    /** `folder` was seen holding `.git` or not (an event's stat, a listing): whether that starts or ends a work tree
+     *  there, as this cache knew it. */
+    bool topSeen(const std::string & folder, bool hasGit) {
+      std::lock_guard<std::mutex> lk(this->mu_);
+      const auto it = this->folders_.find(folder);
+      if (it != this->folders_.end()) {
+        return this->setTop_(it->second, folder, hasGit);
+      }
+      if (hasGit) {
+        // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
+        this->setTop_(this->folders_[folder], folder, true);
+      }
+      return hasGit;
+    }
+
+    /** Each known top at or below `start` checked on disk, before a walk from there: a `.git` removed shows in no
+     *  listing that consults this cache. */
+    void checkTopsFrom(const std::string & start) {
+      std::vector<std::string> tops;
+      std::string below = start;
+      if (below.empty() || below.back() != '/') {
+        below.push_back('/');
+      }
+      {
+        std::lock_guard<std::mutex> lk(this->mu_);
+        if (below.size() != start.size() && this->tops_.count(start)) {
+          tops.push_back(start);
+        }
+        // In byte order `a/b-c` lies between `a/b` and `a/b/x`: the folders below follow `a/b/` itself.
+        for (auto it = this->tops_.lower_bound(below); it != this->tops_.end() && it->compare(0, below.size(), below) == 0;
+             ++it) {
+          tops.push_back(*it);
+        }
+      }
+      for (const std::string & top : tops) {
+        if (!git_exists_(top + "/.git")) [[unlikely]] {
+          this->topSeen(top, false);
+        }
+      }
+    }
 
     /** A walk listed `folder` and saw whether it holds `.git` and `.gitignore` by name (no syscall more; the read
      *  decides whether that `.gitignore` counts): `frames`, its parent's, become those judging its entries (a top's
@@ -256,12 +416,13 @@ namespace fast_fs_hash {
     bool listed(const std::string & folder, bool hasGit, bool hasGitignore, std::vector<GitFrame> & frames) {
       std::lock_guard<std::mutex> lk(this->mu_);
       Folder & f = this->folders_[folder];
-      if (f.isTop < 0) {
-        f.isTop = hasGit ? 1 : 0;
-      }
+      this->setTop_(f, folder, hasGit);
       if (!f.gitignoreRead) {
         f.gitignoreRead = true;
-        f.gitignore = hasGitignore ? this->readRules_(folder + "/.gitignore", true) : nullptr;
+        f.gitignore = hasGitignore ? readRules_(folder + "/.gitignore", true, f.gitignoreStamp) : nullptr;
+        if (!hasGitignore) {
+          f.gitignoreStamp = GitFileStamp();  // as the listing showed it
+        }
       }
       const bool top = f.isTop == 1;
       if (top) {
@@ -270,7 +431,7 @@ namespace fast_fs_hash {
       }
       if (f.gitignore && !frames.empty()) {
         frames.push_back(
-          GitFrame{f.gitignore.get(), static_cast<uint32_t>(folder.size() + 1), frames.back().top, frames.back().fold}
+          GitFrame{f.gitignore, static_cast<uint32_t>(folder.size() + 1), frames.back().top, frames.back().fold}
         );
         return true;
       }
@@ -300,20 +461,259 @@ namespace fast_fs_hash {
       this->chainLocked_(path, slash - 1, rootLen, out);
     }
 
+    /** A walk judged `folder`'s `.gitignore` ignored: no event reports it, so checkRuleFiles checks it. */
+    void noteGitignoreUnwatched(const std::string & folder) {
+      std::lock_guard<std::mutex> lk(this->mu_);
+      this->unwatchedGitignores_.insert(folder);
+    }
+
+    /** The rule files no tree event reaches, checked on disk: each root's parents up to its top, ignored
+     *  `.gitignore` files, each top's git-dir files, the excludes files, the global config. A changed one's rules are
+     *  read again when next needed; the folders it judged go to `governed`. Whether any changed. */
+    bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
+      enum Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES, GLOBAL };
+      struct Check {
+        std::string path;
+        std::string folder;  // GITIGNORE and GIT: the parent folder; TOP: the top
+        GitFileStamp was;  // GIT: present when a top
+        Kind kind;
+      };
+      std::vector<Check> checks;
+      {
+        std::lock_guard<std::mutex> lk(this->mu_);
+        // Every root's, a nested one's too: its parents in an outer tree may be ignored there, unwatched.
+        std::unordered_set<std::string> seen;
+        for (const std::string & root : treeRoots) {
+          for (size_t up = root.rfind('/'); up != std::string::npos && up != 0; up = root.rfind('/', up - 1)) {
+            std::string folder(root, 0, up);
+            const auto it = this->folders_.find(folder);
+            if (it == this->folders_.end()) {
+              continue;
+            }
+            if (!seen.insert(folder).second) {
+              break;  // another root's parents from here up
+            }
+            const Folder & f = it->second;
+            if (f.gitignoreRead) {
+              checks.push_back(Check{folder + "/.gitignore", folder, f.gitignoreStamp, GITIGNORE});
+            }
+            if (f.isTop >= 0) {
+              GitFileStamp top;
+              top.present = f.isTop == 1;
+              checks.push_back(Check{folder + "/.git", folder, top, GIT});
+            }
+            if (f.isTop == 1) {
+              break;  // the innermost top: no folder above it judges the root
+            }
+          }
+        }
+        for (const std::string & folder : this->unwatchedGitignores_) {
+          const Folder & f = this->folders_[folder];
+          if (f.gitignoreRead) {
+            checks.push_back(Check{folder + "/.gitignore", folder, f.gitignoreStamp, GITIGNORE});
+          }
+        }
+        for (const std::string & top : this->tops_) {
+          const Folder & f = this->folders_[top];
+          for (const auto & file : f.topFiles) {
+            checks.push_back(Check{file.first, top, file.second, TOP});
+          }
+        }
+        for (const auto & kv : this->excludesFiles_) {
+          checks.push_back(Check{kv.first, std::string(), kv.second.stamp, EXCLUDES});
+        }
+        for (const auto & file : this->globalFiles_) {
+          checks.push_back(Check{file.first, std::string(), file.second, GLOBAL});
+        }
+      }
+      std::vector<const Check *> changed;
+      for (const Check & c : checks) {
+        GitFileStamp now;
+        if (c.kind == GIT) {
+          now.present = git_exists_(c.path);
+        } else {
+          now = git_stamp_(c.path, c.kind == GITIGNORE);
+        }
+        if (now != c.was) [[unlikely]] {
+          changed.push_back(&c);
+        }
+      }
+      if (changed.empty()) [[likely]] {
+        return false;
+      }
+      std::lock_guard<std::mutex> lk(this->mu_);
+      // Each change is applied only if what it compared is still what the cache holds: a read meanwhile is newer.
+      bool any = false;
+      bool global = false;
+      for (const Check * c : changed) {
+        if (c->kind == GLOBAL) {
+          global = global || std::any_of(this->globalFiles_.begin(), this->globalFiles_.end(), [c](const auto & file) {
+                     return file.first == c->path && file.second == c->was;
+                   });
+          continue;  // every top is read again below
+        }
+        if (c->kind == EXCLUDES) {
+          const auto it = this->excludesFiles_.find(c->path);
+          if (it != this->excludesFiles_.end() && it->second.stamp == c->was) {
+            this->excludesFiles_.erase(it);
+            for (const std::string & top : this->tops_) {
+              Folder & f = this->folders_[top];
+              if (f.topRead && f.config.excludesPath == c->path) {
+                this->resetTop_(f);
+                governed.push_back(top);
+                any = true;
+              }
+            }
+          }
+          continue;
+        }
+        const auto it = this->folders_.find(c->folder);
+        if (it == this->folders_.end()) {
+          continue;
+        }
+        Folder & f = it->second;
+        if (c->kind == GITIGNORE) {
+          if (!f.gitignoreRead || f.gitignoreStamp != c->was) {
+            continue;
+          }
+          f.gitignoreRead = false;
+          f.gitignore = nullptr;
+        } else if (c->kind == GIT) {
+          if ((f.isTop == 1) != c->was.present) {
+            continue;
+          }
+          this->setTop_(f, c->folder, !c->was.present);
+        } else {
+          if (std::none_of(f.topFiles.begin(), f.topFiles.end(), [c](const auto & file) {
+                return file.first == c->path && file.second == c->was;
+              })) {
+            continue;
+          }
+          // Git writes its config for much (a branch's upstream, a remote): what the watcher reads may be the same.
+          StampedFiles fresh;
+          std::string gitDir;
+          std::string commonDir;
+          topDirs_(c->folder, fresh, gitDir, commonDir);
+          if (this->topConfig_(c->folder, gitDir, commonDir, fresh) == f.config && restamp_(f.topFiles, fresh, c->path)) {
+            continue;
+          }
+          this->resetTop_(f);
+        }
+        governed.push_back(c->folder);
+        any = true;
+      }
+      if (global) {
+        StampedFiles fresh;
+        const GitConfig now = this->readGlobal_(fresh);
+        if (
+          now.ignoreCase == this->global_.ignoreCase && now.hasExcludesFile == this->global_.hasExcludesFile &&
+          now.excludesFile == this->global_.excludesFile
+        ) {
+          this->globalFiles_ = std::move(fresh);  // what every top read from it is the same
+          global = false;
+        }
+      }
+      if (global) {
+        this->globalRead_ = false;
+        this->global_ = GitConfig();
+        this->globalFiles_.clear();
+        this->excludesFiles_.clear();
+        for (const std::string & top : this->tops_) {
+          Folder & f = this->folders_[top];
+          if (f.topRead) {
+            this->resetTop_(f);
+            governed.push_back(top);
+            any = true;
+          }
+        }
+      }
+      if (any) {
+        this->id_.store(nextId_(), std::memory_order_release);
+      }
+      return any;
+    }
+
+    /** Forget every file read, the global config included, each read again when next needed. Only on a cache no
+     *  watcher shares: the frames a watcher's walks memoize stay keyed to its id. */
+    void clear() {
+      std::lock_guard<std::mutex> lk(this->mu_);
+      this->folders_.clear();
+      this->tops_.clear();
+      this->unwatchedGitignores_.clear();
+      this->excludesFiles_.clear();
+      this->globalRead_ = false;
+      this->global_ = GitConfig();
+      this->globalFiles_.clear();
+    }
+
    private:
+    using StampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
+
+    /** What a top's config gives the watcher: equal ones judge alike. */
+    struct TopConfig {
+      bool ignoreCase = false;  // core.ignoreCase
+      bool worktreeConfig = false;  // config.worktree read
+      std::string excludesPath;  // core.excludesFile resolved (excludesFiles_); empty: none
+
+      bool operator==(const TopConfig & o) const {
+        return this->ignoreCase == o.ignoreCase && this->worktreeConfig == o.worktreeConfig &&
+          this->excludesPath == o.excludesPath;
+      }
+    };
+
     struct Folder {
       int8_t isTop = -1;  // -1 not known yet
+      bool topUnseen = false;  // a top only a lookup's stat found: the backends' walks judged it no top
       bool gitignoreRead = false;
       bool topRead = false;
-      bool ignoreCase = false;  // a top's core.ignoreCase
+      GitFileStamp gitignoreStamp;  // the `.gitignore` as read
       std::shared_ptr<const IgnoreRules> gitignore;  // null: none
       std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude; null: none
       std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile; null: none
+      TopConfig config;  // a top's
+      StampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
     };
 
-    std::shared_ptr<const IgnoreRules> readRules_(const std::string & file, bool noFollow) {
+    struct ExcludesFile {
+      std::shared_ptr<const IgnoreRules> rules;
+      GitFileStamp stamp;
+    };
+
+    /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
+     *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
+    bool setTop_(Folder & f, const std::string & folder, bool top, bool lazy = false) {
+      const int8_t was = f.isTop;
+      const bool unseen = f.topUnseen;
+      f.topUnseen = lazy && top;
+      if (was == (top ? 1 : 0)) [[likely]] {
+        return unseen;
+      }
+      f.isTop = top ? 1 : 0;
+      if (top) {
+        this->tops_.insert(folder);
+      } else if (was == 1) {
+        this->tops_.erase(folder);
+      }
+      if (was < 0) {
+        return false;
+      }
+      this->resetTop_(f);
+      this->id_.store(nextId_(), std::memory_order_release);
+      return true;
+    }
+
+    /** What a top's git directory gave, read again when next needed. */
+    static void resetTop_(Folder & f) {
+      f.topRead = false;
+      f.config = TopConfig();
+      f.exclude = nullptr;
+      f.excludesFile = nullptr;
+      f.topFiles.clear();
+    }
+
+    static std::shared_ptr<const IgnoreRules> readRules_(const std::string & file, bool noFollow, GitFileStamp & stamp) {
       std::string text;
-      return git_read_file_(file, text, noFollow) ? git_parse_rules_(text) : nullptr;
+      return git_read_file_(file, text, noFollow, &stamp) ? git_parse_rules_(text) : nullptr;
     }
 
     /** A top's frames, lowest first: core.excludesFile, then info/exclude (pushed even when empty: it marks the
@@ -324,26 +724,29 @@ namespace fast_fs_hash {
       }
       const uint32_t len = static_cast<uint32_t>(top.size());
       if (f.excludesFile) {
-        out.push_back(GitFrame{f.excludesFile.get(), len + 1, len, f.ignoreCase});
+        out.push_back(GitFrame{f.excludesFile, len + 1, len, f.config.ignoreCase});
       }
-      out.push_back(GitFrame{f.exclude.get(), len + 1, len, f.ignoreCase});
+      out.push_back(GitFrame{f.exclude, len + 1, len, f.config.ignoreCase});
     }
 
-    /** A top's git directory (a worktree's `.git` file names it) and its common directory: info/exclude and the
-     *  config there, config.worktree in the git directory, over the global config. */
-    void readTop_(const std::string & top, Folder & f) {
-      f.topRead = true;
-      std::string gitDir = top + "/.git";
-      std::string commonDir = gitDir;
+    /** A top's git directory (a worktree's `.git` file names it) and its common directory; the files read go to
+     *  `files`. */
+    static void topDirs_(const std::string & top, StampedFiles & files, std::string & gitDir, std::string & commonDir) {
+      gitDir = top + "/.git";
+      commonDir = gitDir;
       std::string text;
-      if (git_read_file_(gitDir, text) && text.compare(0, 8, "gitdir: ") == 0) {
+      if (
+        git_read_file_(gitDir, text, false, &files.emplace_back(gitDir, GitFileStamp()).second) &&
+        text.compare(0, 8, "gitdir: ") == 0
+      ) {
         std::string named = text.substr(8);
         while (!named.empty() && (named.back() == '\n' || named.back() == '\r' || named.back() == ' ')) {
           named.pop_back();
         }
         gitDir = git_absolute_(named) ? named : top + "/" + named;
         commonDir = gitDir;
-        if (git_read_file_(gitDir + "/commondir", text)) {
+        const std::string common = gitDir + "/commondir";
+        if (git_read_file_(common, text, false, &files.emplace_back(common, GitFileStamp()).second)) {
           while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
             text.pop_back();
           }
@@ -352,66 +755,112 @@ namespace fast_fs_hash {
           }
         }
       }
-      f.exclude = this->readRules_(commonDir + "/info/exclude", false);
+    }
+
+    /** What a top's config gives: the common directory's config, then config.worktree under its
+     *  extensions.worktreeConfig, over the global config; the files read go to `files`. */
+    TopConfig topConfig_(
+      const std::string & top, const std::string & gitDir, const std::string & commonDir, StampedFiles & files
+    ) {
       if (!this->globalRead_) {
-        this->readGlobal_();
+        this->globalRead_ = true;
+        this->global_ = this->readGlobal_(this->globalFiles_);
       }
       GitConfig config = this->global_;
       config.worktreeConfig = false;  // honoured only in the repository's own config
-      git_config_read_(commonDir + "/config", config);
+      git_config_read_(commonDir + "/config", config, files.emplace_back(commonDir + "/config", GitFileStamp()).second);
       if (config.worktreeConfig) {
-        git_config_read_(gitDir + "/config.worktree", config);
+        const std::string worktree = gitDir + "/config.worktree";
+        git_config_read_(worktree, config, files.emplace_back(worktree, GitFileStamp()).second);
       }
-      f.ignoreCase = config.ignoreCase == 1;
-      std::string excludes;
+      TopConfig c;
+      c.ignoreCase = config.ignoreCase == 1;
+      c.worktreeConfig = config.worktreeConfig;
       if (!config.hasExcludesFile) {
-        excludes = this->defaultExcludes_;
+        c.excludesPath = this->defaultExcludes_;
       } else if (config.excludesFile.compare(0, 2, "~/") == 0) {
-        excludes = this->env_.home.empty() ? std::string() : this->env_.home + config.excludesFile.substr(1);
+        c.excludesPath = this->env_.home.empty() ? std::string() : this->env_.home + config.excludesFile.substr(1);
       } else if (!config.excludesFile.empty()) {
-        excludes = git_absolute_(config.excludesFile) ? config.excludesFile : top + "/" + config.excludesFile;
+        c.excludesPath = git_absolute_(config.excludesFile) ? config.excludesFile : top + "/" + config.excludesFile;
       }
-      if (!excludes.empty()) {
-        auto it = this->excludesFiles_.find(excludes);
+      return c;
+    }
+
+    /** A top's git directory read: info/exclude, its config, the excludes file it names. */
+    void readTop_(const std::string & top, Folder & f) {
+      f.topRead = true;
+      f.topFiles.clear();
+      std::string gitDir;
+      std::string commonDir;
+      topDirs_(top, f.topFiles, gitDir, commonDir);
+      const std::string exclude = commonDir + "/info/exclude";
+      f.exclude = readRules_(exclude, false, f.topFiles.emplace_back(exclude, GitFileStamp()).second);
+      f.config = this->topConfig_(top, gitDir, commonDir, f.topFiles);
+      if (!f.config.excludesPath.empty()) {
+        auto it = this->excludesFiles_.find(f.config.excludesPath);
         if (it == this->excludesFiles_.end()) {
-          it = this->excludesFiles_.emplace(excludes, this->readRules_(excludes, false)).first;
+          ExcludesFile read;
+          read.rules = readRules_(f.config.excludesPath, false, read.stamp);
+          it = this->excludesFiles_.emplace(f.config.excludesPath, std::move(read)).first;
         }
-        f.excludesFile = it->second;
+        f.excludesFile = it->second.rules;
       }
     }
 
-    /** The global config (GIT_CONFIG_GLOBAL, else XDG git/config then HOME's .gitconfig) and the default excludes
-     *  file (XDG git/ignore), read once as the first top needs them. */
-    void readGlobal_() {
-      this->globalRead_ = true;
-      const std::string & home = this->env_.home;
-      const std::string & xdg = this->env_.xdgConfigHome;
-      const std::string xdgGit = !xdg.empty() ? xdg + "/git" : !home.empty() ? home + "/.config/git" : "";
-      if (!xdgGit.empty()) {
-        this->defaultExcludes_ = xdgGit + "/ignore";
-      }
+    /** The global config: GIT_CONFIG_GLOBAL, else XDG git/config then HOME's .gitconfig; the files read go to
+     *  `files`. */
+    GitConfig readGlobal_(StampedFiles & files) const {
+      GitConfig global;
+      const auto read = [&global, &files](const std::string & path) {
+        git_config_read_(path, global, files.emplace_back(path, GitFileStamp()).second);
+      };
       if (this->env_.hasConfigGlobal) {
         if (!this->env_.configGlobal.empty()) {
-          git_config_read_(this->env_.configGlobal, this->global_);
+          read(this->env_.configGlobal);
         }
-        return;
+        return global;
       }
-      if (!xdgGit.empty()) {
-        git_config_read_(xdgGit + "/config", this->global_);
+      if (!this->xdgGit_.empty()) {
+        read(this->xdgGit_ + "/config");
       }
-      if (!home.empty()) {
-        git_config_read_(home + "/.gitconfig", this->global_);
+      if (!this->env_.home.empty()) {
+        read(this->env_.home + "/.gitconfig");
       }
+      return global;
+    }
+
+    /** `files` takes `fresh`'s stamps when it holds every file `fresh` read and `changed` is one of them (a re-read
+     *  that gives what the cache holds). */
+    static bool restamp_(StampedFiles & files, const StampedFiles & fresh, const std::string & changed) {
+      if (std::none_of(fresh.begin(), fresh.end(), [&changed](const auto & file) {
+            return file.first == changed;
+          })) {
+        return false;
+      }
+      std::vector<GitFileStamp *> into;
+      for (const auto & file : fresh) {
+        const auto it = std::find_if(files.begin(), files.end(), [&file](const auto & held) {
+          return held.first == file.first;
+        });
+        if (it == files.end()) {
+          return false;
+        }
+        into.push_back(&it->second);
+      }
+      for (size_t i = 0; i < fresh.size(); ++i) {
+        *into[i] = fresh[i].second;
+      }
+      return true;
     }
 
     Folder & folderLocked_(const std::string & folder) {
       Folder & f = this->folders_[folder];
       if (f.isTop < 0) {
-        f.isTop = git_exists_(folder + "/.git") ? 1 : 0;
+        this->setTop_(f, folder, git_exists_(folder + "/.git"), true);
       }
       if (!f.gitignoreRead) {
         f.gitignoreRead = true;
-        f.gitignore = this->readRules_(folder + "/.gitignore", true);
+        f.gitignore = readRules_(folder + "/.gitignore", true, f.gitignoreStamp);
       }
       return f;
     }
@@ -451,7 +900,7 @@ namespace fast_fs_hash {
           continue;  // above every work tree on this path
         }
         if (f.gitignore) {
-          out.push_back(GitFrame{f.gitignore.get(), static_cast<uint32_t>(ends[k] + 1), out.back().top, out.back().fold});
+          out.push_back(GitFrame{f.gitignore, static_cast<uint32_t>(ends[k] + 1), out.back().top, out.back().fold});
         }
       }
     }
@@ -461,15 +910,51 @@ namespace fast_fs_hash {
       return next.fetch_add(1, std::memory_order_relaxed);
     }
 
-    const uint64_t id_ = nextId_();
+    std::atomic<uint64_t> id_{nextId_()};
     const GitEnv env_;
     std::mutex mu_;
     std::unordered_map<std::string, Folder> folders_;
-    std::unordered_map<std::string, std::shared_ptr<const IgnoreRules>> excludesFiles_;  // by resolved path
+    std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
+    std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored
+    std::unordered_map<std::string, ExcludesFile> excludesFiles_;  // by resolved path
     bool globalRead_ = false;
     GitConfig global_;
-    std::string defaultExcludes_;
+    StampedFiles globalFiles_;  // the global config files read
+    const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_
+    const std::string defaultExcludes_;  // core.excludesFile unset: XDG git/ignore
   };
+
+  /** Each `.gitignore` the events from `from` on report changed (a file's event in a tree whose root is not that
+   *  file) forgotten by `git`; its folder, whose entries the old rules judged, appended to `dirs` when given. Whether
+   *  any. */
+  inline bool git_forget_changed(
+    GitIgnoreCache & git,
+    const std::vector<RawEvent> & events,
+    size_t from,
+    const std::vector<std::string> & treeRoots,
+    std::vector<std::string> * dirs
+  ) {
+    static constexpr size_t NAME = sizeof("/.gitignore") - 1;
+    bool any = false;
+    for (size_t i = from; i < events.size(); ++i) {
+      const RawEvent & e = events[i];
+      const std::string & p = e.path;
+      if (e.isDir || p.size() < NAME || p.compare(p.size() - NAME, NAME, "/.gitignore") != 0) [[likely]] {
+        continue;
+      }
+      if (std::any_of(treeRoots.begin(), treeRoots.end(), [&p](const std::string & r) {
+            return r.size() < p.size() && watch_root_covers(r, p);
+          })) {
+        std::string folder(p, 0, watch_parent_folder_len(p));  // `/` keeps its slash, as the walks spell it
+        git.forget(folder);
+        any = true;
+        if (dirs) {
+          dirs->push_back(std::move(folder));
+        }
+      }
+    }
+    return any;
+  }
 
 }  // namespace fast_fs_hash
 

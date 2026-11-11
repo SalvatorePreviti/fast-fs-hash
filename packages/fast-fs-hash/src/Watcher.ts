@@ -7,10 +7,17 @@
  */
 
 import { isAbsolute, posix, resolve, sep } from "node:path";
-import type { WatchNativeBatch, WatchNativeConfig, WatchNativeGitEnv, WatchNativeIgnore } from "./init-native";
+import type {
+  WatchNativeBatch,
+  WatchNativeConfig,
+  WatchNativeGitEnv,
+  WatchNativeIgnore,
+  WatchNativeIgnoreHandle,
+} from "./init-native";
 import { binding } from "./init-native";
 import { toComparablePath } from "./utils";
 import type {
+  GitIgnoreOptions,
   WatchBackend,
   WatchBackendName,
   WatchBatch,
@@ -47,6 +54,9 @@ const {
   watchFlush,
   watchWriteSnapshot,
   watchEventsSince,
+  ignoreCreate,
+  ignoreTest,
+  ignoreClear,
 } = binding;
 
 /** This build's backends on this OS, the platform's default first; read at the first watcher, never at import. */
@@ -104,32 +114,6 @@ function toList(p: string | readonly string[] | null | undefined): string[] {
   }
   const arr = p.map(toAbsPosix);
   return arr.length > 1 ? [...new Set(arr)] : arr; // dedup normalized paths
-}
-
-/** Parent directory of a forward-slash path. */
-function posixDirname(p: string): string {
-  const i = p.lastIndexOf("/");
-  return i > 0 ? p.slice(0, i) : "/";
-}
-
-/**
- * Roots covering a set of files (for OS backends): the members' distinct parent
- * directories, every one of them.
- *
- * Nested directories are deliberately NOT collapsed into an enclosing root. In
- * files-set mode each root is watched *shallowly* (see `shallowRoots` native-side),
- * so an ancestor does not cover its descendants — dropping `/p/a/b` because `/p`
- * is also a root would silently stop watching `/p/a/b`'s members. It also keeps
- * the watch proportional to the member set: collapsing meant one member at a
- * repository root pulled its entire tree — `node_modules`, `.git` and all — into
- * a recursive subscription, which cost ~100ms of baseline scan after `start()`
- * and, on inotify, a watch descriptor per directory in the tree.
- */
-function deriveRoots(members: readonly string[]): string[] {
-  if (members.length === 0) {
-    return [];
-  }
-  return [...new Set(members.map(posixDirname))].sort();
 }
 
 /** `pattern` with its first `{a,b}` group (a comma at its top level, `\\` escaping) expanded, recursively. */
@@ -196,29 +180,32 @@ function keepTrailingSpaces(text: string): string {
 }
 
 /**
- * The native ignore set: absolute `ignore` paths; the relative ones anchored at each root (globs brace-expanded,
- * paths normalized, one leaving the root dropped) with a tree's `.git`, final; `ignoreRules` as given; git's files;
- * a tree's `node_modules` outside every work tree.
+ * The native ignore set: absolute `ignore` paths; final, anchored at each tree root, the relative ones (globs
+ * brace-expanded, paths normalized) with `.git`, and `depth` from the innermost root; `ignoreRules`; git's files;
+ * `node_modules` outside every work tree. Only the absolute paths reach a listed file.
  */
 function nativeIgnore(
   ignore: readonly string[] | undefined,
   ignoreRules: readonly string[] | undefined,
   gitignore: boolean | undefined,
-  tree: boolean
+  depth: number | undefined
 ): WatchNativeIgnore {
   const paths: string[] = [];
   const final: string[] = [];
   if (ignore) {
     for (const rule of ignore) {
-      if (isAbsolute(rule)) {
+      // A glob's `\` escapes on every OS, as micromatch reads @parcel/watcher's globs: on Windows a leading one
+      // before a glob character too, which `isAbsolute` would take for the drive's root.
+      const escapedFirst = isWindows && rule.charCodeAt(0) === 0x5c /* '\\' */ && GLOB_RE.test(rule.charAt(1));
+      if (!escapedFirst && isAbsolute(rule)) {
         paths.push(toAbsPosix(rule));
         continue;
       }
-      const slashed = isWindows ? rule.replaceAll("\\", "/") : rule;
-      if (GLOB_RE.test(slashed)) {
-        expandBraces(`/${keepTrailingSpaces(posix.normalize(slashed))}`, final);
+      if (GLOB_RE.test(rule)) {
+        expandBraces(`/${keepTrailingSpaces(posix.normalize(rule))}`, final);
         continue;
       }
+      const slashed = isWindows ? rule.replaceAll("\\", "/") : rule;
       const rel = posix.normalize(slashed).replace(/\/+$/, "");
       if (rel === ".." || rel.startsWith("../")) {
         continue; // outside the root: nothing under it
@@ -226,15 +213,14 @@ function nativeIgnore(
       final.push(rel === "." || rel === "" ? "/**" : `/${keepTrailingSpaces(rel.replace(/[*?[\\]/g, "\\$&"))}`);
     }
   }
-  if (tree) {
-    final.push(".git");
-  }
+  final.push(".git");
   return {
     paths,
     final,
+    depth: depth !== undefined && depth >= 0 ? Math.floor(depth) : -1,
     rules: ignoreRules ?? [],
-    defaults: tree ? ["node_modules"] : [],
-    gitignore: tree && (gitignore ?? true) ? gitEnv() : null,
+    defaults: ["node_modules"],
+    gitignore: (gitignore ?? true) ? gitEnv() : null,
   };
 }
 
@@ -344,11 +330,9 @@ export class Watcher {
   #closed = false;
   #started = false;
 
-  readonly #filesMode: boolean;
-  #roots: string[]; // tree mode: the roots; files mode: unused (derived)
-  #members: string[]; // files mode: the watched set
-  #derivedRoots: string[] | null = null; // memoized deriveRoots(#members), invalidated on set change
-  #ignore: WatchNativeIgnore;
+  #roots: string[]; // the trees, watched by the rules
+  #members: Set<string>; // the files, watched whatever the rules say
+  #ignore: WatchNativeIgnoreHandle; // the rules, git's files as read: shared with the core once started
   #filter: WatchFilter | undefined;
 
   #followSymlinks: boolean;
@@ -372,11 +356,11 @@ export class Watcher {
   #inFlight: Promise<void> | null = null; // an async onChange's settling: the core holds what follows until it ends
 
   public constructor(options: WatchOptions = {}) {
-    this.#filesMode = options.files != null;
-    this.#members = this.#filesMode ? toList(options.files) : [];
+    this.#backend = resolveBackend(options.backend);
     this.#roots = toList(options.paths);
+    this.#members = new Set(toList(options.files));
 
-    this.#ignore = nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, !this.#filesMode);
+    this.#ignore = ignoreCreate(nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, options.depth));
     this.#filter = options.filter;
 
     this.#followSymlinks = options.followSymlinks ?? false;
@@ -388,7 +372,6 @@ export class Watcher {
     this.#leading = options.leading ?? false;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
-    this.#backend = resolveBackend(options.backend);
     this.#signal = options.signal;
 
     if (options.onChange) {
@@ -422,9 +405,8 @@ export class Watcher {
     }
 
     const config: WatchNativeConfig = {
-      filesMode: this.#filesMode,
-      roots: this.#effectiveRoots(),
-      files: this.#members,
+      roots: this.#roots,
+      files: this.#nativeFiles(),
       ignore: this.#ignore,
       followSymlinks: this.#followSymlinks,
       directories: this.#directories,
@@ -477,56 +459,53 @@ export class Watcher {
   // --- Dynamic watched-set / roots ---
 
   /**
-   * Replace the recursive roots in place. Like every target change (`setFiles`, `add`, `remove`), it acts
-   * per path as `start()` and `close()` would: a kept path is watched as if no call happened; an added one
-   * is baselined silently, reporting every change from the call on; a removed one reports no change made
-   * after the call (one made just before it may still arrive, once). A file the call makes ignored is
-   * reported deleted, one it makes no longer ignored created.
-   * @throws Error on a watcher created with `files`, changing nothing.
+   * Replace {@link WatchOptions.paths} in place. Like every target change (`add`, `remove`, `setFiles`,
+   * `addFiles`, `removeFiles`), it acts per path as `start()` and `close()` would: a path watched before and after
+   * the call (as a tree's file or a listed one) is watched as if no call happened; an added one is baselined
+   * silently, reporting every change from the call on; a removed one reports no change made after the call (one
+   * made just before it may still arrive, once). A file the call makes ignored is reported deleted, one it makes no
+   * longer ignored created.
    */
   public setPaths(paths: string | readonly string[]): this {
-    if (this.#filesMode) {
-      throw new Error("setPaths() needs a watcher created without `files`");
-    }
     this.#roots = toList(paths);
     return this.#pushTargets();
   }
 
-  /** Replace the `files` set in place (`null`: the empty set): kept members go on being watched, added ones are
-   *  baselined, as {@link setPaths} describes.
-   *  @throws Error on a watcher created without `files`, changing nothing. */
-  public setFiles(files: readonly string[] | null): this {
-    if (!this.#filesMode) {
-      throw new Error("setFiles() needs a watcher created with `files`");
-    }
-    this.#members = toList(files);
-    this.#derivedRoots = null;
-    return this.#pushTargets();
-  }
-
-  /** Add files/dirs to the watcher's list (union): the members of a watcher created with `files`, else the roots. */
+  /** Add to {@link WatchOptions.paths}, as {@link setPaths} describes. */
   public add(paths: string | readonly string[]): this {
-    const set = new Set(this.#filesMode ? this.#members : this.#roots);
+    const set = new Set(this.#roots);
     for (const p of toList(paths)) {
       set.add(p);
     }
-    return this.#setActive([...set]);
+    this.#roots = [...set];
+    return this.#pushTargets();
   }
 
-  /** Remove files/dirs from the watcher's list, as {@link add} names it. */
+  /** Remove from {@link WatchOptions.paths}, as {@link setPaths} describes. */
   public remove(paths: string | readonly string[]): this {
     const drop = new Set(toList(paths));
-    const active = this.#filesMode ? this.#members : this.#roots;
-    return this.#setActive(active.filter((t) => !drop.has(t)));
+    this.#roots = this.#roots.filter((t) => !drop.has(t));
+    return this.#pushTargets();
   }
 
-  /** Replace the active list (members in files mode, roots otherwise), invalidating memoized roots. */
-  #setActive(next: string[]): this {
-    if (this.#filesMode) {
-      this.#members = next;
-      this.#derivedRoots = null;
-    } else {
-      this.#roots = next;
+  /** Replace {@link WatchOptions.files} in place, as {@link setPaths} describes. */
+  public setFiles(files: string | readonly string[]): this {
+    this.#members = new Set(toList(files));
+    return this.#pushTargets();
+  }
+
+  /** Add to {@link WatchOptions.files}, as {@link setPaths} describes. */
+  public addFiles(files: string | readonly string[]): this {
+    for (const f of toList(files)) {
+      this.#members.add(f);
+    }
+    return this.#pushTargets();
+  }
+
+  /** Remove from {@link WatchOptions.files}, as {@link setPaths} describes. */
+  public removeFiles(files: string | readonly string[]): this {
+    for (const f of toList(files)) {
+      this.#members.delete(f);
     }
     return this.#pushTargets();
   }
@@ -720,10 +699,11 @@ export class Watcher {
    * The async iterator and {@link once} count as reached once the batch is queued
    * for them. An async `onChange` that awaits `flush()` waits on itself: it never
    * resolves. The wait has no timeout: under heavy OS load events can take seconds;
-   * race it with your own timer if you need a bound. With the `"windows"` and `"poll"`
-   * backends, and `"fsevents"` with a root on another volume than the temp folder or no
-   * private temp directory, each call rescans the roots (poll in files-set mode re-stats
-   * only the files).
+   * race it with your own timer if you need a bound. With the `"poll"` backend, and
+   * `"fsevents"` with a root on another volume than the temp folder or no private temp
+   * directory, each call rescans the roots (poll re-stats each listed file rather than its
+   * folder). With `"windows"`, a write to a file still held open (by any program, this
+   * one too) is reported once it is closed, and not waited for before.
    */
   public async flush(): Promise<void> {
     await watchFlush(this.#handle); // not started or closed: an unknown handle, resolved at once
@@ -753,14 +733,14 @@ export class Watcher {
     return this.#closed;
   }
 
-  /** Current recursive roots (derived from the set in files-set mode). */
+  /** The current {@link WatchOptions.paths}, a copy (`[]` when none). */
   public get paths(): readonly string[] {
-    return this.#effectiveRoots();
+    return this.#roots.slice();
   }
 
-  /** Current known set, or null when not in files-set mode. */
-  public get files(): readonly string[] | null {
-    return this.#filesMode ? this.#members.slice() : null;
+  /** The current {@link WatchOptions.files}, a copy (`[]` when none). */
+  public get files(): readonly string[] {
+    return Array.from(this.#members);
   }
 
   /** The backend in use: {@link WatchOptions.backend} as resolved on this OS (`"default"`
@@ -771,6 +751,22 @@ export class Watcher {
    *  backend named here; the failure goes to `onError`. */
   public get backend(): WatchBackendName {
     return this.#handle >= 0 ? (watchBackend(this.#handle) ?? this.#backend) : this.#backend;
+  }
+
+  /**
+   * Whether the watcher's ignore rules leave out `path` (relative: against the working directory): `ignore`,
+   * `ignoreRules`, the defaults and git's files as the watcher read them (each as the watcher or a query first needs
+   * it, and again once the watcher sees it change), judged under its roots as its events are.
+   * A root or a `files` member is left out only by an absolute `ignore` path, as is a path outside every root
+   * (no rule has a folder to start from there); `filter` is not consulted. Answers before `start()` and after
+   * `close()` too.
+   * @param isDir the path's kind; omitted, it is read from disk only when a folder-only rule decides (with
+   *   `followSymlinks`, a link's target's kind; a missing path is taken as a file).
+   */
+  public isIgnored(path: string, isDir?: boolean): boolean {
+    const abs = toAbsPosix(path);
+    const roots = this.#members.has(abs) ? EMPTY_PATHS : this.#roots; // a listed file: only absolute paths reach it
+    return ignoreTest(this.#ignore, abs, roots, isDir, this.#followSymlinks);
   }
 
   // --- Disposal ---
@@ -787,12 +783,9 @@ export class Watcher {
 
   // --- Internals ---
 
-  /** Roots to hand a backend: explicit roots in tree mode, derived (memoized) in files mode. */
-  #effectiveRoots(): string[] {
-    if (!this.#filesMode) {
-      return this.#roots.slice();
-    }
-    return (this.#derivedRoots ??= deriveRoots(this.#members));
+  /** The files as the core takes them: null when none. */
+  #nativeFiles(): string[] | null {
+    return this.#members.size !== 0 ? Array.from(this.#members) : null;
   }
 
   /** Tell the core what holds delivery: a pause, or an async listener still settling. */
@@ -804,7 +797,7 @@ export class Watcher {
 
   #pushTargets(): this {
     if (this.#handle >= 0) {
-      watchSetTargets(this.#handle, this.#effectiveRoots(), this.#filesMode ? this.#members : null);
+      watchSetTargets(this.#handle, this.#roots, this.#nativeFiles());
     }
     return this;
   }
@@ -914,12 +907,13 @@ export interface WatchSnapshotOptions {
   ignoreRules?: readonly string[];
   /** Read git's ignore files, as {@link WatchOptions.gitignore} does. Default true. */
   gitignore?: boolean | undefined;
+  /** Levels of folders below `root` to scan, as {@link WatchOptions.depth} reads it. Default no limit. */
+  depth?: number | undefined;
   /** For {@link getWatchEventsSince}: an event is returned only when this returns true, as
    *  {@link WatchOptions.filter}. */
   filter?: WatchFilter | undefined;
   /** Follow symlinks, to folders and files, as {@link WatchOptions.followSymlinks} does: a file several paths reach
-   *  is listed under each; a link back to a folder on its own path is not followed (not checked on Windows).
-   *  Default false. */
+   *  is listed under each; a link back to a folder on its own path is not followed. Default false. */
   followSymlinks?: boolean;
   /** For {@link getWatchEventsSince}: emit forward-slash paths. Default true. */
   normalizePaths?: boolean;
@@ -938,7 +932,7 @@ export function writeWatchSnapshot(
   return watchWriteSnapshot(
     toAbsPosix(root),
     resolve(snapshotPath),
-    nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, true),
+    ignoreCreate(nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, options?.depth)),
     options?.followSymlinks ?? false
   );
 }
@@ -956,9 +950,45 @@ export async function getWatchEventsSince(
   const native = await watchEventsSince(
     toAbsPosix(root),
     resolve(snapshotPath),
-    nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, true),
+    ignoreCreate(nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, options?.depth)),
     options?.followSymlinks ?? false
   );
   // postProcessBatch returns null when nothing survived the filter: an empty result.
   return postProcessBatch(native, options?.filter, options?.normalizePaths ?? true) ?? EMPTY_BATCH;
+}
+
+/**
+ * Queries what a tree watcher on `root` ignores, without watching: the same rules and git files, each git file read
+ * once, as a query first needs it, and kept until {@link GitIgnore.clear}.
+ *
+ * @example
+ * ```ts
+ * const rules = new GitIgnore({ root: "/repo" });
+ * rules.isIgnored("/repo/dist/app.js"); // true when a .gitignore lists dist/
+ * ```
+ */
+export class GitIgnore {
+  readonly #ignore: WatchNativeIgnoreHandle;
+  readonly #roots: readonly string[];
+
+  public constructor(options: GitIgnoreOptions = {}) {
+    this.#roots = [toAbsPosix(options.root ?? ".")];
+    this.#ignore = ignoreCreate(nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, options.depth));
+  }
+
+  /**
+   * Whether the rules leave out `path` (relative: against the working directory), as {@link Watcher.isIgnored}
+   * judges it for a watcher on `root`; a symlink is judged as itself, as git does.
+   * @param isDir the path's kind; omitted, it is read from disk only when a folder-only rule decides (a missing path
+   *   is taken as a file).
+   */
+  public isIgnored(path: string, isDir?: boolean): boolean {
+    return ignoreTest(this.#ignore, toAbsPosix(path), this.#roots, isDir, false);
+  }
+
+  /** Forget every git file read (`.gitignore` files, `info/exclude`, `core.excludesFile`, git's config): each is
+   *  read again as a query next needs it. Call it after any of them changes. */
+  public clear(): void {
+    ignoreClear(this.#ignore);
+  }
 }

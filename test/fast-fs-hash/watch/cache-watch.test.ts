@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Watcher } from "fast-fs-hash";
-import { FileHashCache, watch } from "fast-fs-hash";
+import { FileHashCache, toComparablePath, watch } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tmpRoot } from "../_tmp-root";
 
@@ -202,7 +202,7 @@ describe("FileHashCache.watch()", () => {
 
     // Narrow the tracked set to just `a` — the watcher should follow.
     cache.configure({ files: [a] });
-    expect(w.files).toEqual([a]);
+    expect(w.files).toEqual([toComparablePath(a)]);
     await baseline(cache); // re-establish a clean baseline after the config change
     await w.flush();
 
@@ -361,7 +361,7 @@ describe("FileHashCache.watch()", () => {
       extraFiles: [cfg],
       onChange: (batch) => changed.push(...batch.paths),
     });
-    expect(w.files).toContain(cfg);
+    expect(w.files).toContain(toComparablePath(cfg));
 
     write(cfg, '{"changed":true}');
     await waitFor(() => changed.some((p) => p.endsWith("/config.json")));

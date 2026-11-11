@@ -25,6 +25,10 @@ const globalSetup = [path.resolve(root, "test/_ensure-native.ts")];
 // Standalone npm projects that install the published package — never run here.
 const smokeTests = [`${FFH}/smoke-test/**`, `${PRECOOKED}/smoke-test/**`];
 
+// A fork reads these at its start, before `test.env` applies: prune-compile-cache.test.ts enables its own cache.
+delete process.env.NODE_COMPILE_CACHE;
+delete process.env.NODE_DISABLE_COMPILE_CACHE;
+
 export default defineConfig({
   test: {
     watch: false,

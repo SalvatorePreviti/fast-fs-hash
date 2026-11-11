@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
@@ -222,10 +222,14 @@ for (const backend of WATCH_BACKENDS) {
     it("is not held by a leading-edge debounce window", async () => {
       const dir = freshDir();
       const { w, batches } = await started(opts({ paths: dir, leading: true }));
+      const staging = freshDir();
 
-      writeFileSync(join(dir, "a.txt"), "1");
+      // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
+      writeFileSync(join(staging, "a.txt"), "1");
+      renameSync(join(staging, "a.txt"), join(dir, "a.txt"));
       await w.flush();
-      writeFileSync(join(dir, "b.txt"), "1");
+      writeFileSync(join(staging, "b.txt"), "1");
+      renameSync(join(staging, "b.txt"), join(dir, "b.txt"));
       await w.flush();
 
       expect(names(batches)).toEqual(["create a.txt", "create b.txt"]);
@@ -242,7 +246,7 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual(["create a.txt"]);
     });
 
-    it("delivers a member's write made before add() of another member", async () => {
+    it("delivers a member's write made before addFiles() of another member", async () => {
       const dir = freshDir();
       const a = join(dir, "a.txt");
       const b = join(dir, "b.txt");
@@ -251,7 +255,7 @@ for (const backend of WATCH_BACKENDS) {
       const { w, batches } = await started(opts({ files: [a] }));
 
       writeFileSync(a, "22");
-      w.add(b);
+      w.addFiles(b);
       await w.flush();
 
       expect(names(batches)).toEqual(["update a.txt"]);
@@ -330,7 +334,7 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual(["create new.txt"]);
     });
 
-    it("delivers a write made right after add() of its file", async () => {
+    it("delivers a write made right after addFiles() of its file", async () => {
       const dir = freshDir();
       const a = join(dir, "a.txt");
       const m = join(dir, "m.txt");
@@ -338,7 +342,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(m, "1");
       const { w, batches } = await started(opts({ files: [a] }));
 
-      w.add(m);
+      w.addFiles(m);
       writeFileSync(m, "22");
       await w.flush();
 
@@ -668,11 +672,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(kept, "x.txt"), "1");
       await w.flush();
 
-      expect(names(batches).sort()).toEqual([
-        "create x.txt",
-        `delete ${gone.slice(gone.lastIndexOf("/") + 1)}`,
-        "delete f.txt",
-      ]);
+      expect(names(batches).sort()).toEqual(["create x.txt", `delete ${basename(gone)}`, "delete f.txt"]);
     });
 
     it("reports what changed when a kept symlink root points elsewhere at setPaths()", async () => {
@@ -797,13 +797,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(names(batches).sort()).toEqual(
-        [
-          "create g.txt",
-          "create n.txt",
-          "delete f.txt",
-          "delete o.txt",
-          `delete ${other.slice(other.lastIndexOf("/") + 1)}`,
-        ].sort()
+        ["create g.txt", "create n.txt", "delete f.txt", "delete o.txt", `delete ${basename(other)}`].sort()
       );
     });
 
@@ -975,7 +969,7 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual([]);
     });
 
-    it("reports nothing for unchanged folder and file members when add() extends the set (directories: true)", async () => {
+    it("reports nothing for unchanged folder and file members when addFiles() extends the set (directories: true)", async () => {
       const p = freshDir();
       const q = freshDir();
       const d1 = join(p, "d1");
@@ -986,9 +980,9 @@ for (const backend of WATCH_BACKENDS) {
       }
       const { w, batches } = await started(opts({ files: [d1, f], directories: true }));
 
-      w.add(g);
+      w.addFiles(g);
       await w.flush();
-      w.add(h);
+      w.addFiles(h);
       await w.flush();
       await w.flush();
 

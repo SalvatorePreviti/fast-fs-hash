@@ -47,7 +47,7 @@ function buildFixture(name: string, opts: FixtureOptions): string {
     mkdirSync(path.join(root, nm, "node_modules"), { recursive: true });
   }
 
-  return realpathSync(root);
+  return realpathSync.native(root);
 }
 
 beforeAll(() => {

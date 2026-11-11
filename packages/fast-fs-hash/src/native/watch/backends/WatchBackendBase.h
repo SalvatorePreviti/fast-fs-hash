@@ -32,10 +32,10 @@ namespace fast_fs_hash {
     void refreshConfig_() {
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       this->roots_ = cfg.roots;
+      this->treeRoots_ = cfg.treeRoots;
       this->ignore_ = cfg.ignore;
       this->follow_ = cfg.followSymlinks;
       this->directories_ = cfg.directories;
-      this->shallow_ = cfg.shallowRoots;
       this->members_ = cfg.members;
     }
 
@@ -72,16 +72,9 @@ namespace fast_fs_hash {
         return 0;
       }
       const IgnoreContext & c = this->context_(abs, true);
-      const auto judged = [&](bool isDir) {
-        return ign->pathIgnored(
-          abs.c_str(), abs.size(), c.bases.at.data(), c.bases.at.size(), c.git.data(), c.git.size(), c.bases.isRoot, isDir
-        );
-      };
-      const bool asFile = judged(false);
-      if (!ign->hasDirOnly(c.git.data(), c.git.size())) {
-        return asFile;
-      }
-      return asFile == judged(true) ? asFile : -1;
+      return ign->pathIgnoredAnyKind(
+        abs.c_str(), abs.size(), c.bases.at.data(), c.bases.at.size(), c.git.data(), c.git.size(), c.bases.isRoot
+      );
     }
 
     /** A walk's or rescan's entry under a folder kept: 1 ignored, 0 kept, -1 decided by its kind (ask
@@ -121,14 +114,14 @@ namespace fast_fs_hash {
     const IgnoreContext & context_(const std::string & abs, bool whole) const {
       thread_local IgnoreContext c;
       const IgnoreSet & ign = *this->ignore_;
-      if (!this->roots_ || !ign.hasRules()) {
+      if (!this->treeRoots_ || !ign.hasRules()) {
         c.bases.at.clear();
         c.bases.isRoot = false;
         c.git.clear();
         c.gitOf = 0;
         return c;
       }
-      watch_ignore_bases(*this->roots_, abs.c_str(), abs.size(), c.bases);
+      watch_ignore_bases(*this->treeRoots_, abs.c_str(), abs.size(), c.bases);  // a member's folder is no base
       if (!ign.git || c.bases.at.empty()) {
         c.git.clear();
         c.gitOf = 0;
@@ -174,11 +167,11 @@ namespace fast_fs_hash {
 
     Watcher * w_;
     std::shared_ptr<const std::vector<std::string>> roots_;
+    std::shared_ptr<const std::vector<std::string>> treeRoots_;  // what, with members_, the targets cover
     std::shared_ptr<const IgnoreSet> ignore_;
     std::shared_ptr<const std::unordered_set<std::string>> members_;  // null = tree mode
     bool follow_ = false;
     bool directories_ = false;
-    bool shallow_ = false;  // files-set mode: direct entries of each root only
     bool limitReported_ = false;  // reportWatchFailure_'s latch for ELIMIT
     bool failureReported_ = false;  // and for EBACKEND
   };

@@ -140,7 +140,7 @@ jobs:
         with:
           sparse-checkout: test/fast-fs-hash/smoke-test
 
-      - name: Install and test in FreeBSD VM
+      - name: Start FreeBSD VM
         uses: cross-platform-actions/action@v1.3.0
         with:
           operating_system: freebsd
@@ -149,7 +149,10 @@ jobs:
           memory: 4G
           cpu_count: 2
           shell: bash
-          run: |
+
+      - name: Install and test in FreeBSD VM
+        shell: cpa.sh {0}
+        run: |
             # Refresh the VM's baked pkg catalog — the quarterly branch rotates
             # and stale entries 404 without this. IGNORE_OSVERSION: the VM image's
             # userland minor lags the repo's build version, which pkg otherwise

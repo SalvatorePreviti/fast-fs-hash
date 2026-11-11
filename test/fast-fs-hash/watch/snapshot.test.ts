@@ -55,32 +55,28 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     expect(batch.overflow).toBe(false);
   });
 
-  // Windows reads a symlink root's own attributes, never its target's.
-  it.skipIf(process.platform === "win32")(
-    "reports a write under every followed symlink path that reaches it",
-    async () => {
-      const dir = freshDir();
-      const root = join(dir, "root");
-      const target = join(dir, "t");
-      mkdirSync(root);
-      mkdirSync(target);
-      writeFileSync(join(target, "a.txt"), "1");
-      symlinkSync(target, join(root, "L"));
-      symlinkSync(target, join(root, "M"));
-      const snap = join(TMP_DIR, "s-alias.snap");
-      await writeWatchSnapshot(root, snap, { followSymlinks: true });
+  it("reports a write under every followed symlink path that reaches it", async () => {
+    const dir = freshDir();
+    const root = join(dir, "root");
+    const target = join(dir, "t");
+    mkdirSync(root);
+    mkdirSync(target);
+    writeFileSync(join(target, "a.txt"), "1");
+    symlinkSync(target, join(root, "L"));
+    symlinkSync(target, join(root, "M"));
+    const snap = join(TMP_DIR, "s-alias.snap");
+    await writeWatchSnapshot(root, snap, { followSymlinks: true });
 
-      writeFileSync(join(target, "a.txt"), "22");
-      const batch = await getWatchEventsSince(root, snap, { followSymlinks: true });
+    writeFileSync(join(target, "a.txt"), "22");
+    const batch = await getWatchEventsSince(root, snap, { followSymlinks: true });
 
-      expect(batch.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`).sort()).toEqual([
-        "update L/a.txt",
-        "update M/a.txt",
-      ]);
-    }
-  );
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`).sort()).toEqual([
+      "update L/a.txt",
+      "update M/a.txt",
+    ]);
+  });
 
-  it.skipIf(process.platform === "win32")("reports a write to the file a symlink root points at", async () => {
+  it("reports a write to the file a symlink root points at", async () => {
     const dir = freshDir();
     const target = join(dir, "target.txt");
     const link = join(dir, "link");
@@ -134,6 +130,23 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`)).toEqual(["create kept.txt"]);
   });
 
+  it("lists only the files within depth below the root", async () => {
+    const dir = freshDir();
+    mkdirSync(join(dir, "a", "b"), { recursive: true });
+    const snap = join(TMP_DIR, "depth.snap");
+    await writeWatchSnapshot(dir, snap, { depth: 1 });
+
+    for (const f of ["top.txt", "a/x.txt", "a/b/y.txt"]) {
+      writeFileSync(join(dir, f), "x");
+    }
+
+    const batch = await getWatchEventsSince(dir, snap, { depth: 1 });
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`).sort()).toEqual([
+      "create a/x.txt",
+      "create top.txt",
+    ]);
+  });
+
   it("reads git's ignore files by default", async () => {
     const dir = freshDir();
     mkdirSync(join(dir, ".git"));
@@ -155,36 +168,33 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     ]);
   });
 
-  it.skipIf(process.platform === "win32")(
-    "never reads a symlinked .gitignore, under any followed path to its folder",
-    async () => {
-      const dir = freshDir();
-      mkdirSync(join(dir, ".git"));
-      mkdirSync(join(dir, "t"));
-      writeFileSync(join(dir, "rules.txt"), "*.log\n");
-      symlinkSync("../rules.txt", join(dir, "t", ".gitignore"));
-      symlinkSync(join(dir, "t"), join(dir, "L"));
-      symlinkSync(join(dir, "t"), join(dir, "M"));
-      const snap = join(TMP_DIR, "s7.snap");
-      await writeWatchSnapshot(dir, snap, { followSymlinks: true });
+  it("never reads a symlinked .gitignore, under any followed path to its folder", async () => {
+    const dir = freshDir();
+    mkdirSync(join(dir, ".git"));
+    mkdirSync(join(dir, "t"));
+    writeFileSync(join(dir, "rules.txt"), "*.log\n");
+    symlinkSync("../rules.txt", join(dir, "t", ".gitignore"));
+    symlinkSync(join(dir, "t"), join(dir, "L"));
+    symlinkSync(join(dir, "t"), join(dir, "M"));
+    const snap = join(TMP_DIR, "s7.snap");
+    await writeWatchSnapshot(dir, snap, { followSymlinks: true });
 
-      writeFileSync(join(dir, "t", "a.log"), "x");
-      const batch = await getWatchEventsSince(dir, snap, { followSymlinks: true });
+    writeFileSync(join(dir, "t", "a.log"), "x");
+    const batch = await getWatchEventsSince(dir, snap, { followSymlinks: true });
 
-      expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`).sort()).toEqual([
-        "create L/a.log",
-        "create M/a.log",
-        "create t/a.log",
-      ]);
-    }
-  );
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`).sort()).toEqual([
+      "create L/a.log",
+      "create M/a.log",
+      "create t/a.log",
+    ]);
+  });
 
   it("reads git's global config from the calling thread's process.env, a worker's own included", async () => {
     const dir = freshDir();
     const repo = join(dir, "repo");
     mkdirSync(join(repo, ".git"), { recursive: true });
     writeFileSync(join(dir, "ign"), "*.tmp\n");
-    writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${join(dir, "ign")}\n`);
+    writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${toPosix(join(dir, "ign"))}\n`); // `\` escapes in git's config
     writeFileSync(join(repo, "a.tmp"), "x");
     writeFileSync(join(repo, "b.txt"), "x");
     const script = resolve(import.meta.dirname, "..", "_worker-thread-helper.mjs");

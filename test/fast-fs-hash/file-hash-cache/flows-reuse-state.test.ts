@@ -1,10 +1,11 @@
 import { writeFileSync } from "node:fs";
+import { sep } from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { beforeAll, describe, expect, it } from "vitest";
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath: cp, fixtureFile: fx } = setupCacheTestDir("fhc-flows-rs");
-const ROOT = FIXTURE_DIR.endsWith("/") ? FIXTURE_DIR : FIXTURE_DIR + "/";
+const ROOT = FIXTURE_DIR.endsWith(sep) ? FIXTURE_DIR : FIXTURE_DIR + sep;
 
 beforeAll(() => {
   writeFileSync(fx("a.txt"), "aaa\n");

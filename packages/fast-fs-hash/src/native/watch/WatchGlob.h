@@ -4,6 +4,7 @@
 #include "../includes.h"
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -150,17 +151,31 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE bool empty() const noexcept { return this->patterns.empty(); }
   };
 
-  /** One git ignore file in a path's chain: its rules (null: none, still marking a work tree) match a path from
-   *  `base` (its folder's length + 1); `top`: the length of its work tree's top folder; `fold`: that tree's
-   *  core.ignoreCase. */
+  /** One git ignore file in a path's chain: its rules (null: none, still marking a work tree; held, so a file the
+   *  cache forgets meanwhile stays readable) match a path from `base` (its folder's length + 1); `top`: the length of
+   *  its work tree's top folder; `fold`: that tree's core.ignoreCase. */
   struct GitFrame {
-    const IgnoreRules * rules;
+    std::shared_ptr<const IgnoreRules> rules;
     uint32_t base;
     uint32_t top;
     bool fold;
   };
 
   class GitIgnoreCache;
+
+  /** IgnoreSet::depth when no limit is set. */
+  static constexpr uint32_t WATCH_NO_DEPTH = UINT32_MAX;
+
+  /** Whether `rel`, a path below a root, lies more than `depth` folders down. */
+  FSH_FORCE_INLINE bool watch_deeper_than_(const char * rel, uint32_t depth) noexcept {
+    uint32_t slashes = 0;
+    for (; *rel != '\0'; ++rel) {
+      if (*rel == '/' && ++slashes > depth) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /** What a watcher ignores: absolute `prefixes`, then four rule levels, the highest matching deciding: final and user
    *  rules as a .gitignore at each covering root (`bases`, outermost first), its work tree's git files, the defaults.
@@ -169,19 +184,22 @@ namespace fast_fs_hash {
     std::vector<std::string> prefixes;  // absolute, forward-slash normalized
     std::pair<uint64_t, uint64_t> folder{0, 0};  // a folder a walk following links never enters, by (dev, ino)
     IgnoreRules finalRules;  // relative `ignore` entries, `.git`: any root's match ignores, nothing re-includes
+    uint32_t depth = WATCH_NO_DEPTH;  // folders below the innermost root kept, final as finalRules
     IgnoreRules userRules;  // ignoreRules: the innermost root's match first
     IgnoreRules defaultRules;  // node_modules: only where no rule above matched, outside every work tree
     std::shared_ptr<GitIgnoreCache> git;  // git's files, between userRules and defaultRules; null: not read
 
     void copyRulesFrom(const IgnoreSet & other) {
       this->finalRules = other.finalRules;
+      this->depth = other.depth;
       this->userRules = other.userRules;
       this->defaultRules = other.defaultRules;
       this->git = other.git;
     }
 
     FSH_FORCE_INLINE bool hasRules() const noexcept {
-      return this->git || !this->finalRules.empty() || !this->userRules.empty() || !this->defaultRules.empty();
+      return this->git || !this->finalRules.empty() || !this->userRules.empty() || !this->defaultRules.empty() ||
+        this->depth != WATCH_NO_DEPTH;
     }
 
     /** Whether a folder-only pattern may decide a path judged with these git frames. */
@@ -217,6 +235,10 @@ namespace fast_fs_hash {
     bool ruled(
       const char * path, const uint32_t * bases, size_t n, const GitFrame * git, size_t gn, bool isDir
     ) const noexcept {
+      // Judged from the innermost root only: a nested root keeps its own levels.
+      if (this->depth != WATCH_NO_DEPTH && watch_deeper_than_(path + bases[n - 1], this->depth)) [[unlikely]] {
+        return true;
+      }
       if (!this->hasAnchored()) {
         bases += n - 1;  // a name matches alike under every root
         n = 1;
@@ -325,6 +347,18 @@ namespace fast_fs_hash {
         this->prunedBelow(absPath, absLen, bases[n - 1] - 1, bases, n, git, gn, isDir);
     }
 
+    /** pathIgnored before the path's kind is known: 1 or 0 when both kinds agree, -1 when a folder-only pattern
+     *  decides (ask pathIgnored again with the kind). */
+    int pathIgnoredAnyKind(
+      const char * absPath, size_t absLen, const uint32_t * bases, size_t n, const GitFrame * git, size_t gn, bool isRoot
+    ) const {
+      const bool asFile = this->pathIgnored(absPath, absLen, bases, n, git, gn, isRoot, false);
+      if (!this->hasDirOnly(git, gn)) {
+        return asFile;
+      }
+      return asFile == this->pathIgnored(absPath, absLen, bases, n, git, gn, isRoot, true) ? asFile : -1;
+    }
+
     FSH_FORCE_INLINE bool empty() const noexcept { return this->prefixes.empty() && !this->hasRules(); }
   };
 
@@ -334,22 +368,27 @@ namespace fast_fs_hash {
     bool isRoot = false;
   };
 
+  /** The root `r`, when it is `path` or above it, added to `out`. */
+  inline void watch_ignore_base(const std::string & r, const char * path, size_t len, IgnoreBases & out) {
+    const size_t rl = r.size();
+    if (len < rl || memcmp(path, r.data(), rl) != 0) {
+      return;
+    }
+    if (len == rl) {
+      out.isRoot = true;
+    } else if (r.back() == '/') {
+      out.at.push_back(static_cast<uint32_t>(rl));
+    } else if (path[rl] == '/') {
+      out.at.push_back(static_cast<uint32_t>(rl + 1));
+    }
+  }
+
   /** `path`'s bases among `roots` (sorted, so outermost first) into `out`. */
   inline void watch_ignore_bases(const std::vector<std::string> & roots, const char * path, size_t len, IgnoreBases & out) {
     out.at.clear();
     out.isRoot = false;
     for (const auto & r : roots) {
-      const size_t rl = r.size();
-      if (len < rl || memcmp(path, r.data(), rl) != 0) {
-        continue;
-      }
-      if (len == rl) {
-        out.isRoot = true;
-      } else if (r.back() == '/') {
-        out.at.push_back(static_cast<uint32_t>(rl));
-      } else if (path[rl] == '/') {
-        out.at.push_back(static_cast<uint32_t>(rl + 1));
-      }
+      watch_ignore_base(r, path, len, out);
     }
   }
 

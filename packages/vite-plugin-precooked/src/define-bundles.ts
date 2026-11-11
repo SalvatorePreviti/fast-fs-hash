@@ -538,7 +538,7 @@ export function definePrecookedBundles(
     try {
       // The cache watches its own tracked set and marks each changed file dirty,
       // so the rebuild's `open()` re-stats only those rather than every input.
-      // Files-set mode derives the minimal roots itself, so a non-input file
+      // Listed files are watched through their own folders alone, so a non-input file
       // never wakes JS and a bundle spanning node_modules + src doesn't escalate
       // to watching the whole project. Debouncing and coalescing are the
       // watcher's too — an async onChange is awaited, so rebuilds can't overlap.

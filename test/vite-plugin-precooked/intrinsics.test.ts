@@ -109,8 +109,8 @@ describe("vite-plugin-precooked: per-file __dirname / __filename / import.meta.*
       },
     ]);
     const artifact = readFileSync((await handle.resolve("cjscomp")).file, "utf8");
-    // The banner passes each module's id: the source file's is there, rolldown's runtime's is not.
-    expect(artifact).toContain(entry);
+    // The banner passes each module's id as a string literal: the source file's is there, rolldown's runtime's is not.
+    expect(artifact).toContain(JSON.stringify(entry).slice(1, -1));
     expect(artifact).not.toMatch(/(?:\\0|\0)rolldown\/runtime/);
   });
 });

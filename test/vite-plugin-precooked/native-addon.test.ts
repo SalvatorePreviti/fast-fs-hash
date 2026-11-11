@@ -3,6 +3,7 @@
  * "stream did not contain valid UTF-8", naming the addon rather than whatever asked to bundle it.
  * The fixture's addon is real Mach-O bytes, so these fail without the externalization.
  */
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { precookedNodeEntry } from "vite-plugin-precooked";
@@ -49,6 +50,36 @@ describe("vite-plugin-precooked: native addons", () => {
     // `ERR_DLOPEN_FAILED` means node found the file and rejected its contents; `MODULE_NOT_FOUND`
     // would mean the path was rewritten relative to the artifact instead of the importer, which the
     // guarded `hasAddon` above reports as `false` either way.
+    let code: string | undefined;
+    try {
+      ns.loadAddon?.();
+    } catch (error) {
+      code = (error as NodeJS.ErrnoException).code;
+    }
+    expect(code).toBe("ERR_DLOPEN_FAILED");
+  });
+
+  test("an alias naming a .node keeps it a runtime require when the alias is inlined", async () => {
+    const dir = path.join(testCacheDir(), "alias");
+    mkdirSync(dir, { recursive: true });
+    const entry = path.join(dir, "entry.cjs");
+    writeFileSync(entry, 'exports.loadAddon = () => require("native-alias");\n');
+    await using handle = definePrecookedBundles(
+      [
+        {
+          name: "native-alias",
+          entries: { entry },
+          aliases: [{ find: "native-alias", replacement: path.join(path.dirname(nativeEntry), "addon.node") }],
+          transitivePackages: "bundle",
+          watch: false,
+        },
+      ],
+      { cacheDir: path.join(dir, "cache") }
+    );
+    const ns = (await import(pathToFileURL(await precookedNodeEntry(handle, "entry")).href)) as {
+      loadAddon?: () => unknown;
+    };
+
     let code: string | undefined;
     try {
       ns.loadAddon?.();

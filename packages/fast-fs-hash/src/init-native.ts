@@ -25,6 +25,8 @@ export interface WatchNativeIgnore {
   paths: readonly string[];
   /** Ignore on any root's match; nothing re-includes them. */
   final: readonly string[];
+  /** Folders below a path's innermost root kept, final as `final`; -1: no limit. */
+  depth: number;
   /** The innermost root's last match first. */
   rules: readonly string[];
   /** Only where no rule above matched, and outside every git work tree when `gitignore` is on. */
@@ -42,14 +44,16 @@ export interface WatchNativeGitEnv {
   configGlobal: string | null;
 }
 
+/** Opaque: the native ignore set built by `ignoreCreate`, shared by the watcher or snapshot it is passed to. */
+export type WatchNativeIgnoreHandle = object;
+
 /** Native watcher config passed to `watchStart`. All paths absolute, forward-slash. */
 export interface WatchNativeConfig {
-  filesMode: boolean;
-  /** Directories/files to watch recursively (always present). */
+  /** The trees, watched by the ignore rules. */
   roots: readonly string[];
-  /** Membership filter when `filesMode` — only these paths wake `onChange`. */
-  files: readonly string[];
-  ignore: WatchNativeIgnore;
+  /** The files watched whatever the rules say; null: none. */
+  files: readonly string[] | null;
+  ignore: WatchNativeIgnoreHandle;
   followSymlinks: boolean;
   directories: boolean;
   pollIntervalMs: number;
@@ -295,15 +299,27 @@ export interface BindingExportNative {
   watchWriteSnapshot(
     root: string,
     snapshotPath: string,
-    ignore: WatchNativeIgnore,
+    ignore: WatchNativeIgnoreHandle,
     followSymlinks: boolean
   ): Promise<string>;
   watchEventsSince(
     root: string,
     snapshotPath: string,
-    ignore: WatchNativeIgnore,
+    ignore: WatchNativeIgnoreHandle,
     followSymlinks: boolean
   ): Promise<WatchNativeBatch>;
+  ignoreCreate(spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
+  /** Whether the rules ignore `path` (absolute, forward-slash) under `roots`; `isDir` undefined: stat'ed when a
+   *  folder-only line decides, following a link when `follow`. */
+  ignoreTest(
+    handle: WatchNativeIgnoreHandle,
+    path: string,
+    roots: readonly string[],
+    isDir: boolean | undefined,
+    follow: boolean
+  ): boolean;
+  /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
+  ignoreClear(handle: WatchNativeIgnoreHandle): void;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   sourceMapOpen(mapPath: string): Promise<object | null>;
   sourceMapOpenSync(mapPath: string): object | null;

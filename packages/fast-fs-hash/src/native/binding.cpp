@@ -165,6 +165,9 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("watchPending", Napi::Function::New(env, fast_fs_hash::bindWatchPending));
   exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
   exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
+  exports.Set("ignoreCreate", Napi::Function::New(env, fast_fs_hash::bindIgnoreCreate));
+  exports.Set("ignoreTest", Napi::Function::New(env, fast_fs_hash::bindIgnoreTest));
+  exports.Set("ignoreClear", Napi::Function::New(env, fast_fs_hash::bindIgnoreClear));
 
   // Process-global lease registry (shared across worker_threads)
   exports.Set("leaseClaim", Napi::Function::New(env, fast_fs_hash::bindLeaseClaim));

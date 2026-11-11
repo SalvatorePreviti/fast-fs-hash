@@ -8,7 +8,7 @@
  */
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { encode } from "@jridgewell/sourcemap-codec";
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
@@ -421,7 +421,7 @@ describe("SourceMap.openFor / openForSync", () => {
 
   it("follows a relative sourceMappingURL", async () => {
     const mapPath = mapFile(doc);
-    const js = generated("with-url.js", `./${mapPath.split("/").pop()}`);
+    const js = generated("with-url.js", `./${basename(mapPath)}`);
     for (const map of [SourceMap.openForSync(js), await SourceMap.openFor(js)]) {
       expect(map?.originalPositionFor(1, 0)?.line).toBe(7);
       map?.dispose();
@@ -461,7 +461,7 @@ describe("SourceMap.openFor / openForSync", () => {
   it("accepts a file:// URL for the generated file, and a /* */ directive", () => {
     const mapPath = mapFile(doc);
     const js = join(ROOT, "block-comment.js");
-    writeFileSync(js, `x\n/*# sourceMappingURL=${mapPath.split("/").pop()} */\n`);
+    writeFileSync(js, `x\n/*# sourceMappingURL=${basename(mapPath)} */\n`);
     const map = SourceMap.openForSync(pathToFileURL(js).href);
     expect(map?.originalPositionFor(1, 0)?.line).toBe(7);
     map?.dispose();

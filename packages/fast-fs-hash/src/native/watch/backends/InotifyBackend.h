@@ -75,7 +75,7 @@ namespace fast_fs_hash {
       if (this->polling_) {
         std::vector<RawEvent> out;
         this->drain_(out);
-        this->w_->ingestSoon(out);
+        this->ingestSoon_(out);
       }
     }
 
@@ -89,8 +89,8 @@ namespace fast_fs_hash {
       this->retarget_(true);
     }
 
-    /** Tree mode re-walks only the walk units that changed (rediffUnits_), files mode watches and stats only the
-     *  roots and members added (retargetMembers_); `everything` and followSymlinks in tree mode re-add every
+    /** Trees alone re-walk the changed walk units (rediffUnits_), files alone watch the added roots and members
+     *  (retargetMembers_); `everything`, followSymlinks with trees alone and a change mixing the kinds re-add every
      *  watch. What changed after the drain, under paths both sets watch, comes from the diff. */
     void retarget_(bool everything) {
       if (this->fd_ < 0) {
@@ -100,10 +100,11 @@ namespace fast_fs_hash {
       std::vector<std::string> oldReal = std::move(this->rootReal_);
       this->refreshConfig_();
       std::vector<RawEvent> out;
-      if (!everything && this->members_) {  // the mode is fixed: old.members is set too
+      const bool mixed = this->mixedChange_(old);  // every target walked again, diffed by coverage
+      if (!everything && !mixed && this->members_) {
         this->known_ = std::move(old.known);
         this->retargetMembers_(*old.roots, *old.members);
-      } else if (!everything && !this->follow_) {
+      } else if (!everything && !mixed && !this->follow_) {
         this->known_ = std::move(old.known);
         this->resolveRootReal_();
         this->rediffUnits_(old.roots, oldReal, out);
@@ -111,7 +112,7 @@ namespace fast_fs_hash {
         this->reArm_(nullptr);
         this->diffKept_(old, out);
       }
-      this->w_->ingestSoon(out);
+      this->ingestSoon_(out);
     }
 
     bool beginStop() override {
@@ -142,17 +143,15 @@ namespace fast_fs_hash {
       if (this->polling_) {
         std::vector<RawEvent> out;
         this->drain_(out);
-        this->w_->ingestSoon(out);
+        this->ingestSoon_(out);
       }
       this->w_->barrierMet(seq);
     }
 
-    /** A dangling link whose folder is still watched and that resolves now is watched, its files reported as
-     *  created; one no longer a link there is forgotten. */
+    /** The rule files no tree event reaches checked (checkRuleFiles_); a dangling link whose folder is still watched
+     *  and that resolves now is watched, its files reported as created; one no longer a link there is forgotten. */
     void checkResolutions(bool /*barrier*/) override {
-      if (this->dangling_.empty()) {
-        return;
-      }
+      this->checkRuleFiles_();
       std::vector<RawEvent> out;
       struct stat st;
       for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
@@ -168,7 +167,7 @@ namespace fast_fs_hash {
           ++it;
         }
       }
-      this->w_->ingestSoon(out);
+      this->ingestSoon_(out);
     }
 
    private:
@@ -184,9 +183,7 @@ namespace fast_fs_hash {
       }
       std::vector<RawEvent> out;
       self->drain_(out);
-      if (!out.empty()) {
-        self->w_->ingest(out);
-      }
+      self->ingest_(out);
     }
 
     /** Read all queued inotify events (until EAGAIN) and classify them. */
@@ -202,6 +199,13 @@ namespace fast_fs_hash {
           this->handleEvent_(e, out);
           p += sizeof(struct inotify_event) + e->len;
         }
+      }
+    }
+
+    /** Each folder re-walked and watched again, diffed (removeSubtree_'s rewatch). */
+    void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {
+      for (const std::string & dir : dirs) {
+        this->removeSubtree_(dir, out, true);
       }
     }
 
@@ -268,8 +272,10 @@ namespace fast_fs_hash {
       }
 
       const std::string path = (e->len && e->name[0]) ? base + "/" + std::string(e->name) : base;
+      this->gitEntryEvent_(path);
 
-      const int ignoredAnyKind = this->entryIgnoredAnyKind_(path);  // the folder holding it is watched: kept
+      const bool listed = this->isListedMember_(path);  // watched whatever the rules say
+      const int ignoredAnyKind = listed ? 0 : this->entryIgnoredAnyKind_(path);  // the folder holding it is watched
       if (ignoredAnyKind > 0) {
         return;
       }
@@ -277,7 +283,7 @@ namespace fast_fs_hash {
       // A symlink to a folder comes without IN_ISDIR: followed (a root always), made or moved in it is a folder now;
       // removed or moved out, one its path watched; any other event on it, a folder when one is known there.
       bool isDir = (e->mask & IN_ISDIR) != 0;
-      if (!isDir && (this->follow_ || this->isListedMember_(path) || this->isRoot_(path))) {
+      if (!isDir && (this->follow_ || listed || this->isRoot_(path))) {
         struct stat st;
         if (e->mask & (IN_CREATE | IN_MOVED_TO)) {
           isDir = ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
@@ -289,6 +295,11 @@ namespace fast_fs_hash {
         }
       }
       if (ignoredAnyKind < 0 && this->entryIgnored_(path, isDir)) [[unlikely]] {
+        return;
+      }
+      // With files listed too, the folder holding it may be a member's folder no tree reaches (inside an ignored folder,
+      // behind a link not followed).
+      if (!listed && this->members_ && !this->treeRoots_->empty() && !this->treeLists_(path)) {
         return;
       }
       // Made or moved in at a path already watched: another node replaced the watched one (a rename over it, which
@@ -440,23 +451,28 @@ namespace fast_fs_hash {
      *  `onDir(dir)` and `onFile(child, meta)` per node; `meta` is read after the watch covering the node exists.
      *  Iterative (explicit stack) so a deep tree can't overflow the loop thread's stack.
      *
-     *  In files-set mode (`shallow_`) the walk stops at `path`'s direct entries:
+     *  `shallow` (a member's folder outside the trees) stops the walk at `path`'s direct entries:
      *  inotify needs one watch descriptor per directory, so descending would spend
      *  the user's `max_user_watches` on subtrees holding no member — the fast path
      *  to ELIMIT when a member sits near the top of a big tree. A non-recursive
      *  watch still reports the members (direct children) and `IN_DELETE_SELF`
      *  still covers `path` itself. */
     template <typename OnDir, typename OnFile>
-    void walkSubtree_(const std::string & path, OnDir && onDir, OnFile && onFile) {
+    void walkSubtree_(const std::string & path, bool shallow, OnDir && onDir, OnFile && onFile) {
       // The walk every backend shares: a file under every path reaching it, a folder on its own path skipped.
       const bool isRoot = this->isRoot_(path);
       WalkLinks links;
       size_t linksSeen = 0;
+      const bool listsMembers = this->members_ && !shallow;
+      std::unordered_set<std::string> reachedMembers;  // with files listed: those the rules let the walk meet
       watch_scan_root_each(
         path,
         this->ignoreOrEmpty(),
         this->follow_,
         [&](const std::string & abs, const FileMeta & m) {
+          if (listsMembers && this->members_->count(abs)) {
+            reachedMembers.insert(abs);
+          }
           if (!m.isDir) {
             // A file root, or a followed link to a file (the walk adds it to `links` right before this call), has no
             // folder watch reporting it: its meta is read once its own watch exists, so a write in between is an event.
@@ -471,7 +487,7 @@ namespace fast_fs_hash {
             if (this->statWatchedFile_(abs, now)) {
               onFile(abs, now);
             }
-          } else if (abs == path || !this->shallow_) {
+          } else if (abs == path || !shallow) {
             this->watchPath_(abs);
             onDir(abs);
           } else {
@@ -479,11 +495,23 @@ namespace fast_fs_hash {
           }
         },
         true,
-        this->roots_ ? watch_walk_scope(*this->roots_, path) : WatchWalkScope(),
-        this->shallow_,
+        this->treeRoots_ ? watch_walk_scope(*this->treeRoots_, path) : WatchWalkScope(),
+        shallow,
         this->follow_ ? &links : nullptr,
         !isRoot
       );
+      if (listsMembers) {
+        // A listed file under `path` the rules hid from the walk is read as reArm_ reads it, so every walk keeps it.
+        std::unordered_map<std::string, FileMeta> listed;
+        for (const std::string & member : *this->members_) {
+          if (member != path && watch_root_covers(path, member) && !reachedMembers.count(member)) {
+            this->watchAndStatMember_(member, listed);
+          }
+        }
+        for (const auto & kv : listed) {
+          onFile(kv.first, kv.second);
+        }
+      }
       for (const WalkLink & link : links) {
         if (link.ino == 0) {
           this->noteDangling_(link.path);  // a missing root is presence's: a root's own walk lists no start link
@@ -496,15 +524,17 @@ namespace fast_fs_hash {
 
     /** Watch `path` and emit creates for every file (and dir, when opted in) discovered. */
     void addSubtree_(const std::string & path, std::vector<RawEvent> & out) {
+      const bool shallow = this->members_ && !this->treeWalks_(path);  // a member's folder: its members only
       this->walkSubtree_(
         path,
+        shallow,
         [&](const std::string & dir) {
-          if (this->directories_ && this->isMember_(dir)) {
+          if (this->directories_ && (!shallow || this->isListedMember_(dir))) {
             watch_classify_dir(this->known_, dir, this->follow_ || dir == path, out);  // a walk's start is followed
           }
         },
         [&](const std::string & p, const FileMeta & meta) {
-          if (!this->members_ || this->members_->count(p)) {  // as classifyFile_, from the walk's stat
+          if (!shallow || this->isListedMember_(p)) {  // as classifyFile_, from the walk's stat
             watch_classify_meta(this->known_, p, true, meta, out);
           }
         }
@@ -586,18 +616,19 @@ namespace fast_fs_hash {
       this->resolveRootReal_();
 
       std::unordered_map<std::string, FileMeta> fresh;
+      for (const auto & root : *this->treeRoots_) {
+        this->silentWalk_(root, fresh);
+      }
       if (this->members_) {
-        if (this->roots_) {
-          for (const auto & root : *this->roots_) {
-            this->watchPath_(root);  // files mode: the derived roots' own watch reports their members
+        for (const auto & root : *this->roots_) {
+          if (!std::binary_search(this->treeRoots_->begin(), this->treeRoots_->end(), root)) {
+            this->watchPath_(root);  // a member's folder: its own watch reports its members
           }
         }
         for (const std::string & member : *this->members_) {
-          this->watchAndStatMember_(member, fresh);
-        }
-      } else if (this->roots_) {
-        for (const auto & root : *this->roots_) {
-          this->silentWalk_(root, fresh);
+          if (!fresh.count(member)) {  // one a tree walk mapped keeps the walk's meta
+            this->watchAndStatMember_(member, fresh);
+          }
         }
       }
       for (const auto & kv : before) {
@@ -632,7 +663,7 @@ namespace fast_fs_hash {
 
     /** Add watches under `path` and record its files (in files mode its members) into `fresh` — no events emitted. */
     void silentWalk_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
-      if (this->members_) {
+      if (this->members_ && !this->treeWalks_(path)) {
         // Files mode, as reArm_: a root's folder (or a listed member link) watched, each member in it read and its
         // links watched by watchAndStatMember_; a member's folder is always a root, walked on its own.
         if (!this->isRoot_(path) && this->followedLink_(path)) {
@@ -660,6 +691,7 @@ namespace fast_fs_hash {
       }
       this->walkSubtree_(
         path,
+        false,
         [&](const std::string & dir) {
           if (this->directories_) {
             FileMeta dm;

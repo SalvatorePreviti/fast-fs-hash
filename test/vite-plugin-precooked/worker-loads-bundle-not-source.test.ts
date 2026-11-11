@@ -1,9 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { definePrecookedBundles, precooked } from "./_precooked.ts";
+import { artifactPathOf, definePrecookedBundles, precooked } from "./_precooked.ts";
 
 // Guards the core thesis: a worker importing a precooked package reads the single
 // merged artifact, never the package's node_modules source. The intrinsics design
@@ -12,10 +11,6 @@ import { definePrecookedBundles, precooked } from "./_precooked.ts";
 // unreliable — the faithful guard is at the resolution boundary. A regression that
 // stops intercepting the specifier would resolve it to the source tree, which
 // these assertions catch.
-
-/** On-disk path behind a proxy target, in whichever form the plugin emitted it. */
-const artifactPathOf = (target: string): string =>
-  target.startsWith("file:") ? fileURLToPath(target) : target.replace(/^\/@fs\/?/, "/");
 
 let dir: string;
 

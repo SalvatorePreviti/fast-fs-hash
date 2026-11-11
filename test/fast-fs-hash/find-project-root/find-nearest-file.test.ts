@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { findNearestFile, findNearestFileSync } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vitest";
 
-// realpath'd: the walker canonicalizes, so on macOS `/var/…` comes back as
-// `/private/var/…` and raw tmpdir() paths would never compare equal.
-const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "ffh-nearest-file-")));
+// realpath'd as the OS resolves it: the walker canonicalizes, so `/var/…` comes back as `/private/var/…` on macOS,
+// and a short name (`RUNNER~1`) in its long form on Windows, which the JS realpathSync keeps.
+const ROOT = realpathSync.native(mkdtempSync(join(tmpdir(), "ffh-nearest-file-")));
 
 /** `<ROOT>/a/b/c`, with markers seeded at several levels. */
 const A = join(ROOT, "a");
@@ -179,5 +179,24 @@ describe("findNearestFile", () => {
     const r = await find(dir, "linked.json", { read: true });
     expect(r.path).toBe(join(dir, "linked.json"));
     expect(r.content?.toString("utf8")).toBe('{"name":"a"}');
+  });
+
+  it("finds and reads a file under a folder with a non-ASCII name", async () => {
+    const dir = join(ROOT, "José", "sub");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(ROOT, "José", "marker.json"), "é");
+    const r = await find(dir, "marker.json", { read: true });
+    const fromMissing = await find(join(dir, "missing", "deeper"), "marker.json");
+    expect({ path: r.path, content: r.content?.toString("utf8"), fromMissing: fromMissing.path }).toEqual({
+      path: join(ROOT, "José", "marker.json"),
+      content: "é",
+      fromMissing: join(ROOT, "José", "marker.json"),
+    });
+  });
+
+  it("reports a match under a symlinked start folder by the folder the link points at", async () => {
+    const link = join(ROOT, "link-to-b");
+    symlinkSync(B, link, "dir");
+    expect((await find(join(link, "c"), ".marker")).path).toBe(join(B, ".marker"));
   });
 });

@@ -12,7 +12,7 @@ import { rmSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { cacheFiles } from "./_cache-dir.ts";
-import { testCacheDir } from "./_precooked.ts";
+import { testCacheDir, VITEST_BIN } from "./_precooked.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const CHILD_CONFIG = "test/vite-plugin-precooked/projects/vitest.projects.config.ts";
@@ -22,7 +22,7 @@ afterAll(() => rmSync(cacheDir, { recursive: true, force: true }));
 
 describe("vite-plugin-precooked: test.projects", () => {
   test("two projects share one handle, one build, one artifact", () => {
-    const output = execFileSync("node_modules/.bin/vitest", ["run", "--config", CHILD_CONFIG], {
+    const output = execFileSync(process.execPath, [VITEST_BIN, "run", "--config", CHILD_CONFIG], {
       cwd: REPO_ROOT,
       encoding: "utf8",
       timeout: 120_000,

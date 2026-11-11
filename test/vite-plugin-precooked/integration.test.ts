@@ -1,8 +1,9 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, test } from "vitest";
 import { cacheDirFor } from "./_cache-dir.ts";
+import { VITEST_BIN } from "./_precooked.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const CHILD_CONFIG = "test/vite-plugin-precooked/integration/vitest.config.ts";
@@ -92,7 +93,7 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
 
 /** Runs a child vitest; a failing child test throws, carrying its output. */
 function runChild(config: string, env: Record<string, string>): void {
-  execSync(`node_modules/.bin/vitest run --config ${config}`, {
+  execFileSync(process.execPath, [VITEST_BIN, "run", "--config", config], {
     cwd: REPO_ROOT,
     stdio: "pipe",
     timeout: 60_000,

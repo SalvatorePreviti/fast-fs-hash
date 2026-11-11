@@ -234,8 +234,9 @@ namespace fast_fs_hash {
       out.mountRoot = (sx.stx_attributes_mask & sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0;
       return true;
     }
-    // No statx: an old kernel (ENOSYS), or a seccomp filter rejecting it (EPERM, EOPNOTSUPP), as libuv also allows.
-    if (errno != ENOSYS && errno != EPERM && errno != EOPNOTSUPP) {
+    // No statx, as libuv falls back: an old kernel (ENOSYS), a seccomp filter (EPERM), a DVS export (EOPNOTSUPP), or
+    // EINVAL.
+    if (errno != ENOSYS && errno != EPERM && errno != EOPNOTSUPP && errno != EINVAL) {
       return false;
     }
 #  endif

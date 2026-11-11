@@ -92,7 +92,7 @@ namespace fast_fs_hash {
       if (this->polling_) {
         std::vector<RawEvent> out;
         this->drain_(out);
-        this->w_->ingestSoon(out);
+        this->ingestSoon_(out);
       }
     }
 
@@ -104,9 +104,9 @@ namespace fast_fs_hash {
       this->retarget_(true);
     }
 
-    /** Tree mode re-opens only the walk units that changed (rediffUnits_), files mode only the members and roots
-     *  that changed (retargetMembers_); `everything` and followSymlinks in tree mode re-open every node. What
-     *  changed meanwhile, under paths both sets watch, is diffed. */
+    /** Trees alone re-open only the walk units that changed (rediffUnits_), files alone only the members and roots
+     *  that changed (retargetMembers_); `everything`, followSymlinks with trees alone and a change mixing the kinds
+     *  (mixedChange_) re-open every node. What changed meanwhile, under paths both sets watch, is diffed. */
     void retarget_(bool everything) {
       if (this->kq_ < 0) {
         return;
@@ -115,10 +115,11 @@ namespace fast_fs_hash {
       std::vector<std::string> oldReal = std::move(this->rootReal_);
       this->refreshConfig_();
       std::vector<RawEvent> out;
-      if (!everything && this->members_) {  // the mode is fixed: old.members is set too
+      const bool mixed = this->mixedChange_(old);  // every target opened again, diffed by coverage
+      if (!everything && !mixed && this->members_) {
         this->known_ = std::move(old.known);
         this->retargetMembers_(*old.roots, *old.members);
-      } else if (!everything && !this->follow_) {
+      } else if (!everything && !mixed && !this->follow_) {
         this->known_ = std::move(old.known);
         this->resolveRootReal_();
         this->rediffUnits_(old.roots, oldReal, out);
@@ -126,7 +127,7 @@ namespace fast_fs_hash {
         this->arm_(nullptr);
         this->diffKept_(old, out);
       }
-      this->w_->ingestSoon(out);
+      this->ingestSoon_(out);
     }
 
     /** Files mode holds an fd per member: a member change is a target change. */
@@ -160,17 +161,15 @@ namespace fast_fs_hash {
       if (this->polling_) {
         std::vector<RawEvent> out;
         this->drain_(out);
-        this->w_->ingestSoon(out);
+        this->ingestSoon_(out);
       }
       this->w_->barrierMet(seq);
     }
 
-    /** A dangling link whose folder is still watched and that resolves now is watched, its files reported as
-     *  created; one no longer a link there is forgotten. */
+    /** The rule files no tree event reaches checked (checkRuleFiles_); a dangling link whose folder is still watched
+     *  and that resolves now is watched, its files reported as created; one no longer a link there is forgotten. */
     void checkResolutions(bool /*barrier*/) override {
-      if (this->dangling_.empty()) {
-        return;
-      }
+      this->checkRuleFiles_();
       std::vector<RawEvent> out;
       struct stat st;
       for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
@@ -186,7 +185,7 @@ namespace fast_fs_hash {
           ++it;
         }
       }
-      this->w_->ingestSoon(out);
+      this->ingestSoon_(out);
     }
 
    private:
@@ -220,9 +219,7 @@ namespace fast_fs_hash {
       }
       std::vector<RawEvent> out;
       self->drain_(out);
-      if (!out.empty()) {
-        self->w_->ingest(out);
-      }
+      self->ingest_(out);
     }
 
     void drain_(std::vector<RawEvent> & out) {
@@ -239,6 +236,13 @@ namespace fast_fs_hash {
         if (n < 64) {
           break;
         }
+      }
+    }
+
+    /** Each folder's nodes closed and opened again under the new rules, diffed (removeSubtree_'s rewatch). */
+    void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {
+      for (const std::string & dir : dirs) {
+        this->removeSubtree_(dir, out, true);
       }
     }
 
@@ -332,21 +336,29 @@ namespace fast_fs_hash {
       const std::string & dir = dirNode->path;  // dirNode is a stable heap node, not removed by this rescan
       std::unordered_set<std::string> cur;
       std::vector<std::string> added;  // added after the removals
+      const bool shallow = this->members_ && !this->treeWalks_(dir);  // a member's folder: only members get a node
       DIR * d = ::opendir(dir.c_str());
       if (d) {
+        bool hasGit = false;
         struct dirent * de;
         while ((de = ::readdir(d)) != nullptr) {
           const char * name = de->d_name;
           if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
             continue;
           }
+          hasGit = hasGit || std::strcmp(name, ".git") == 0;
           const std::string child = dir + "/" + name;
-          const int ignoredAnyKind = this->entryIgnoredAnyKind_(child);
-          if (ignoredAnyKind > 0 || (this->shallow_ && !this->isMember_(child))) {
-            continue;  // files mode: only members get a node, as add_ enumerates
+          const bool listed = this->isListedMember_(child);  // watched whatever the rules say
+          if (shallow && !listed) {
+            continue;  // a member's folder: only members get a node, as add_ enumerates
+          }
+          const int ignoredAnyKind = listed ? 0 : this->entryIgnoredAnyKind_(child);
+          if (ignoredAnyKind > 0) {
+            this->noteIgnoredEntry_(child);
+            continue;
           }
           struct stat st;
-          const bool follow = this->follow_ || this->shallow_;  // files mode: only members, each followed
+          const bool follow = this->follow_ || listed;  // a member is followed, as the caller named it
           const int rc = follow ? ::stat(child.c_str(), &st) : ::lstat(child.c_str(), &st);
           if (rc != 0) {
             if (follow) {
@@ -394,6 +406,9 @@ namespace fast_fs_hash {
           }
         }
         ::closedir(d);
+        if (!shallow) {
+          this->gitFolderListed_(dir, hasGit);  // `.git` made or removed: no node watches it
+        }
       }
       // Removed entries: tracked direct children of `dir` no longer present.
       // The child index makes this O(children-of-dir), not O(all watched nodes).
@@ -447,7 +462,7 @@ namespace fast_fs_hash {
      *  creates for files when `out` is non-null. Iterative (explicit stack) so a
      *  deep tree can't overflow the loop thread's stack.
      *
-     *  In files-set mode (`shallow_`) only a watcher root's direct entries are
+     *  From a member's folder outside the trees (`shallow`) only a watcher root's direct entries are
      *  registered and no other directory is enumerated: kqueue needs an open fd per
      *  watched node, so descending would burn the process fd limit on subtrees that
      *  hold no member. The stack carries a per-entry `enumerate` flag rather than a
@@ -464,8 +479,9 @@ namespace fast_fs_hash {
       // A watcher root opened here stays out of its parent folder's children: that folder's rescan lstats a link
       // root as no folder and would drop it.
       const bool rootIsTarget = this->isRoot_(root);
+      const bool shallow = this->members_ && !this->treeWalks_(root);  // a member's folder: lists its members only
       std::vector<Entry> stack;
-      stack.push_back(Entry{root, !this->shallow_ || rootIsTarget, 0, false, false, {}});  // files mode lists roots only
+      stack.push_back(Entry{root, !shallow || rootIsTarget, 0, false, false, {}});
       // A folder below a followed link may be reached again by another path: its listing is kept and replayed then,
       // ignored entries too (a glob skipping one on this path may not on another), as poll_scan_tree does.
       std::map<std::pair<uint64_t, uint64_t>, std::vector<PollListed>> listings;
@@ -486,9 +502,9 @@ namespace fast_fs_hash {
         if (this->byPath_.count(path)) {
           continue;
         }
-        // Files mode lists only members, each followed as the caller named it. A root linking to a folder or a file
-        // is followed; `followSymlinks` governs the rest.
-        const bool follow = listed ? this->follow_ || this->shallow_
+        // A listed member is followed, as the caller named it, and so is a root linking to a folder or a file;
+        // `followSymlinks` governs the rest.
+        const bool follow = listed ? this->follow_ || this->isListedMember_(path)
                                    : this->follow_ || (rootIsTarget && path == root) || this->isListedMember_(path);
         if (!listed) {
           struct stat st;
@@ -533,13 +549,14 @@ namespace fast_fs_hash {
         }
 
         if (!isDir) {
+          info.meta.listedOnly = this->isListedMember_(path);  // as statWatchedFile_: a listed path's meta
           into[path] = info.meta;
           if (out) {
             out->push_back(RawEvent{path, WatchEventType::Create});
           }
           continue;
         }
-        if (this->directories_ && this->isMember_(path)) {  // files mode: a folder only as a member
+        if (this->directories_ && (!shallow || this->isListedMember_(path))) {  // there a folder only as a member
           into[path] = info.meta;  // the baseline a rebuild's diff reads
           if (out) {
             out->push_back(RawEvent{path, WatchEventType::Create, true});  // dir create (opt-in)
@@ -548,17 +565,24 @@ namespace fast_fs_hash {
         if (!enumerate) {
           continue;
         }
-        // Files-set mode: only members get their own fd. A non-member sibling needs none (this dir's NOTE_WRITE
-        // already reports entries appearing and disappearing), and a root that is a large directory would otherwise
-        // cost one fd per entry.
-        const auto skipped = [this](const std::string & child, int isDir) {
-          if (this->shallow_ && !this->isMember_(child)) {
+        // In a member's folder no tree reaches (`shallow`) only members get an fd: this dir's NOTE_WRITE reports its
+        // other entries coming and going, and a large root would otherwise cost one fd per entry.
+        const auto skipped = [this, shallow](const std::string & child, int isDir) {
+          if (this->isListedMember_(child)) {
+            return 0;  // watched whatever the rules say
+          }
+          if (shallow) {
             return 1;
           }
-          return isDir < 0 ? this->entryIgnoredAnyKind_(child) : static_cast<int>(this->entryIgnored_(child, isDir));
+          const int ignored =
+            isDir < 0 ? this->entryIgnoredAnyKind_(child) : static_cast<int>(this->entryIgnored_(child, isDir));
+          if (ignored > 0) {
+            this->noteIgnoredEntry_(child);
+          }
+          return ignored;
         };
         const auto push = [&](std::string && child, const PollListed & en) {
-          stack.push_back(Entry{std::move(child), !this->shallow_, onPath.size(), belowLink || en.isLink, true, en});
+          stack.push_back(Entry{std::move(child), !shallow, onPath.size(), belowLink || en.isLink, true, en});
         };
         const bool keep = this->follow_ && belowLink;
         const auto kept = keep ? listings.find(dirId) : listings.end();
@@ -597,8 +621,8 @@ namespace fast_fs_hash {
           }
           PollListed en;
           struct stat st;
-          // Files mode lists only members, each followed as the caller named it.
-          if (::fstatat(dfd, name, &st, this->follow_ || this->shallow_ ? 0 : AT_SYMLINK_NOFOLLOW) == 0) {
+          // A member is followed as the caller named it.
+          if (::fstatat(dfd, name, &st, this->follow_ || this->isListedMember_(child) ? 0 : AT_SYMLINK_NOFOLLOW) == 0) {
             poll_listed_from_stat_(st, en);
           }
           if (de->d_type == DT_LNK) {
@@ -717,7 +741,11 @@ namespace fast_fs_hash {
 
     /** Close + forget a single node; emit a delete for files when asked. */
     void remove_(KNode * node, std::vector<RawEvent> & out, bool emitDelete) {
-      if (emitDelete && (!node->isDir || (this->directories_ && this->isMember_(node->path)))) {
+      if (
+        emitDelete &&
+        (!node->isDir ||
+         (this->directories_ && (this->isMember_(node->path) || watch_targets_cover(this->treeRoots_, nullptr, node->path))))
+      ) {
         out.push_back(RawEvent{node->path, WatchEventType::Delete, node->isDir});
       }
       this->unlinkFromParent_(node->path);

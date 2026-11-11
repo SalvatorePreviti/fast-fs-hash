@@ -1,18 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { definePrecookedBundles, precooked } from "./_precooked.ts";
+import { artifactPathOf, definePrecookedBundles, precooked } from "./_precooked.ts";
 
 // A declared specifier can leave vite's graph entirely: node loads the on-disk proxy itself, which
 // costs no fetch round-trip and no per-isolate compile vite's module runner cannot cache. What must
 // not change is where it ends up — a cherry-picked subpath keeps the virtual proxy, and if the two
 // reached different artifacts the package would have two module instances and no error to say so.
-
-/** On-disk path behind a proxy target, in whichever form the plugin emitted it. */
-const artifactPathOf = (target: string): string =>
-  target.startsWith("file:") ? fileURLToPath(target) : target.replace(/^\/@fs\/?/, "/");
 
 /** The artifact a proxy's source re-exports from, resolved against the proxy's own location. */
 const artifactOf = (code: string, from: string): string => {

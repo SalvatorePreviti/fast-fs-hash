@@ -3,6 +3,7 @@
 
 #include "../includes.h"
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -10,6 +11,52 @@
 #include <vector>
 
 namespace fast_fs_hash {
+
+  /** Whether `path[0, len)` is a Windows volume root spelled without its trailing `/`: a drive (`X:`) or a share
+   *  (`//srv/share`, not a `//?/` or `//./` device path). Never on POSIX. */
+  FSH_FORCE_INLINE bool watch_is_bare_volume_root(const char * path, size_t len) noexcept {
+#ifdef _WIN32
+    if (len == 2) [[unlikely]] {
+      return path[1] == ':';
+    }
+    if (len > 4 && path[0] == '/' && path[1] == '/') [[unlikely]] {
+      const char * share = static_cast<const char *>(std::memchr(path + 2, '/', len - 2));
+      return share && share - path > 2 && share + 1 < path + len &&
+        !std::memchr(share + 1, '/', static_cast<size_t>(path + len - share - 1)) &&
+        !(share - path == 3 && (path[2] == '?' || path[2] == '.'));
+    }
+#else
+    (void)path;
+    (void)len;
+#endif
+    return false;
+  }
+
+  /** A path from JS as native code spells it: a Windows volume root without its trailing `/`, so a Windows folder's
+   *  children are always `folder + '/' + name` (POSIX `/` keeps its `/`: it has no shorter spelling). */
+  inline void watch_native_path(std::string & path) noexcept {
+    if (path.size() > 1 && path.back() == '/' && watch_is_bare_volume_root(path.data(), path.size() - 1)) [[unlikely]] {
+      path.pop_back();
+    }
+  }
+
+  /** A native path as JS spells it: a volume root with its trailing `/` back (the inverse of watch_native_path). */
+  FSH_FORCE_INLINE Napi::String watch_js_path(Napi::Env env, const std::string & path) {
+    if (watch_is_bare_volume_root(path.data(), path.size())) [[unlikely]] {
+      return Napi::String::New(env, path + '/');
+    }
+    return Napi::String::New(env, path);
+  }
+
+  /** The length of the folder holding `path` (absolute, `/`-separated; `/` keeps its slash); 0 for `/` or `X:`.
+   *  Asked only of paths below a root: a share root `//srv/share` would give `//srv`. */
+  inline size_t watch_parent_folder_len(const std::string & path) noexcept {
+    const size_t slash = path.rfind('/');
+    if (slash == std::string::npos || slash + 1 == path.size()) [[unlikely]] {
+      return 0;
+    }
+    return slash == 0 ? 1 : slash;
+  }
 
   /** What happened to a single path. Mirrors the TS WatchEventType. */
   enum class WatchEventType : uint8_t {
@@ -26,6 +73,7 @@ namespace fast_fs_hash {
     uint64_t size = 0;
     uint64_t ino = 0;
     bool isDir = false;  // runtime only (not serialized); directory entries never emit "update"
+    bool listedOnly = false;  // runtime only: read by a listed file's stat, not a tree walk (which may not reach it)
     uint32_t gen = 0;  // runtime only; poll backend's mark-and-sweep generation marker
 
     FSH_FORCE_INLINE bool differs(const FileMeta & o) const noexcept {
@@ -91,7 +139,7 @@ namespace fast_fs_hash {
     uint8_t * typeData = types.Data();
     uint8_t * dirData = dirs.Data();
     for (size_t i = 0; i < n; ++i) {
-      paths.Set(static_cast<uint32_t>(i), Napi::String::New(env, evs[i].path));
+      paths.Set(static_cast<uint32_t>(i), watch_js_path(env, evs[i].path));
       typeData[i] = static_cast<uint8_t>(evs[i].type);
       dirData[i] = evs[i].isDir ? 1 : 0;
     }
@@ -112,7 +160,7 @@ namespace fast_fs_hash {
   /** Invalid watcher handle sentinel (mirrors FFSH_FILE_HANDLE_INVALID). */
   static constexpr int32_t WATCH_HANDLE_INVALID = -1;
 
-  /** Whether `path` is the root `root` or under it. */
+  /** Whether `path` is the root `root` or under it (a root ending in `/`, POSIX `/`, covers every path). */
   inline bool watch_root_covers(const std::string & root, const std::string & path) noexcept {
     return path.size() >= root.size() && path.compare(0, root.size(), root) == 0 &&
       (path.size() == root.size() || path[root.size()] == '/' || root.back() == '/');
@@ -133,17 +181,18 @@ namespace fast_fs_hash {
     return std::string();
   }
 
-  /** Whether targets watch `path`: a member in files mode, at or under a root otherwise. */
+  /** Whether targets may report `path`: a listed member, or at or under a tree root, the tree's rules not judged
+   *  (exact for what a walk or an event put in the data; a listed file's entry: watch_tree_reaches). */
   inline bool watch_targets_cover(
-    const std::shared_ptr<const std::vector<std::string>> & roots,
+    const std::shared_ptr<const std::vector<std::string>> & treeRoots,
     const std::shared_ptr<const std::unordered_set<std::string>> & members,
     const std::string & path
   ) {
-    if (members) {
-      return members->count(path) != 0;
+    if (members && members->count(path) != 0) {
+      return true;
     }
-    if (roots) {
-      for (const auto & r : *roots) {
+    if (treeRoots) {
+      for (const auto & r : *treeRoots) {
         if (watch_root_covers(r, path)) {
           return true;
         }

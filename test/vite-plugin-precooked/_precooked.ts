@@ -1,4 +1,5 @@
-import { basename, dirname } from "node:path";
+import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   DefinePrecookedBundlesOptions,
   PrecookedBundleConfig,
@@ -12,6 +13,21 @@ import {
 } from "vite-plugin-precooked";
 import { expect } from "vitest";
 import { cacheDirFor } from "./_cache-dir.ts";
+
+/** Vitest's own entry, for `node` to run: `node_modules/.bin/vitest` is a shell shim Windows cannot spawn. */
+export const VITEST_BIN = resolve(import.meta.dirname, "..", "..", "node_modules", "vitest", "vitest.mjs");
+
+/** The file a proxy's import names, read as vite reads a `/@fs/` path: `/@fs/C:/x` is `C:/x`, `/@fs/x` is `/x`. */
+export function artifactPathOf(target: string): string {
+  if (target.startsWith("file:")) {
+    return fileURLToPath(target);
+  }
+  if (!target.startsWith("/@fs/")) {
+    return target;
+  }
+  const rest = target.slice(5);
+  return /^[A-Za-z]:/.test(rest) ? rest : `/${rest}`;
+}
 
 /** {@link cacheDirFor} the calling test file. */
 export function testCacheDir(): string {

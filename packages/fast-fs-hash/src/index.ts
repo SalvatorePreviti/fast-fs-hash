@@ -93,8 +93,9 @@ export type {
 export type { SourceMapPosition } from "./SourceMap";
 export { SourceMap } from "./SourceMap";
 export type { WatchSnapshotOptions } from "./Watcher";
-export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
+export { GitIgnore, getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
 export type {
+  GitIgnoreOptions,
   WatchBackend,
   WatchBackendName,
   WatchBatch,

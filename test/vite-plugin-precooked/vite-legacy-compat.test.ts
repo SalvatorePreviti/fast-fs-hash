@@ -29,9 +29,9 @@ const PKG_DIR = path.join(REPO_ROOT, "packages", "vite-plugin-precooked");
 
 let workDir: string;
 
-/** Run the installed (old) vitest in `cwd`. Throws on a non-zero exit. */
+/** Run the installed (old) vitest in `cwd`, its entry through node (`.bin` holds shims). Throws on a non-zero exit. */
 const runLegacyVitest = (cwd: string): void => {
-  execFileSync(path.join(workDir, "node_modules", ".bin", "vitest"), ["run"], {
+  execFileSync(process.execPath, [path.join(workDir, "node_modules", "vitest", "vitest.mjs"), "run"], {
     cwd,
     encoding: "utf8",
     timeout: 60_000,

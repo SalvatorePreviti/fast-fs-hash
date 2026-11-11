@@ -48,6 +48,7 @@ export const resolvedPromise = (): Promise<void> => {
  * - Converts backslashes to forward slashes on Windows.
  * - On POSIX, backslashes are preserved (they are valid in filenames).
  * - Strips any leading `./`.
+ * - Keeps a trailing separator (`"src/"`): the caller named a directory.
  * - Returns `null` for paths that resolve outside `rootPath`.
  * - Returns `null` for empty strings.
  *
@@ -122,7 +123,10 @@ function _toRelativePathNoStrip(rootPath: string, rlen: number, filePath: string
 
   // On Windows, normalize backslash separators to forward slashes.
   // On POSIX, backslash is a valid filename character — leave it alone.
-  return windows ? rel.replaceAll("\\", "/") : rel;
+  const slashed = windows ? rel.replaceAll("\\", "/") : rel;
+  // A trailing separator names a directory: kept, as the fast path keeps it (resolve drops it).
+  const last = filePath.charCodeAt(filePath.length - 1);
+  return last === 0x2f /* '/' */ || (windows && last === 0x5c) /* '\\' */ ? `${slashed}/` : slashed;
 }
 
 /**
