@@ -1,9 +1,10 @@
 /// <reference types="node" />
 import { dirname } from "node:path";
+
 import { digestString, hashToHex } from "fast-fs-hash";
+
 import { PRECOOK_INFIX } from "./cache.ts";
 import { resolveConditions, resolveWithConditions } from "./conditions.ts";
-import { definePrecookedBundles } from "./define-bundles.ts";
 import type {
   BuiltBundle,
   DefinePrecookedBundlesOptions,
@@ -12,6 +13,7 @@ import type {
   PrecookedTarget,
   ResolvedConditions,
 } from "./define-bundles-types.ts";
+import { definePrecookedBundles } from "./define-bundles.ts";
 import type { SubpathMap } from "./merge-plugin.ts";
 import { generateProxyCode, VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { nodeEntryPath, refreshWorkerManifest } from "./node-entry.ts";
@@ -47,7 +49,7 @@ import { publishWorkerManifest, workerExecArgv, workerManifestEnv, writeSetupStu
 function warnShadowedSpecifiers(
   userConfig: VitePluginPrecookedUserConfig | undefined,
   handle: PrecookedBundlesHandle,
-  logger: PrecookedLogger | undefined
+  logger: PrecookedLogger | undefined,
 ): void {
   const warn = logger?.warn;
   const alias = normalizeAlias(userConfig?.resolve?.alias);
@@ -65,7 +67,7 @@ function warnShadowedSpecifiers(
             `that specifier will NOT be precooked — it will be resolved and transformed as source, per test ` +
             `file. Drop the alias for it if you meant to precook it; if you meant to keep source, drop it ` +
             `from the bundle's \`entries\`.`,
-          { name: bundle.name, specifier }
+          { name: bundle.name, specifier },
         );
       }
     }
@@ -211,7 +213,7 @@ interface ViteConfigEnv {
  */
 const detectClientMode = (
   userConfig: { test?: { browser?: { enabled?: boolean } } } | undefined,
-  env: ViteConfigEnv | undefined
+  env: ViteConfigEnv | undefined,
 ): boolean => {
   if (process.env.VITEST) {
     return userConfig?.test?.browser?.enabled === true;
@@ -329,7 +331,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     baseDir: string,
     specifier: string,
     target: PrecookedTarget,
-    name: string
+    name: string,
   ): Promise<string | undefined> =>
     resolveWithConditions(baseDir, specifier, target, undefined, conditionsForBundle(name));
 
@@ -374,7 +376,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     owner: DeclaredOwner,
     mm: ModuleMap,
     specifier: string,
-    importer: string | undefined
+    importer: string | undefined,
   ): Promise<CherryPick | undefined> => {
     const known = mm.cherryPicks.get(specifier);
     if (known !== undefined) {
@@ -425,7 +427,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
    */
   const routeSpecifiersOf = (
     entrySpecifier: string | undefined,
-    root: CherryRoot | undefined
+    root: CherryRoot | undefined,
   ): readonly string[] | undefined => {
     if (entrySpecifier === undefined) {
       return root?.specifiers;
@@ -447,7 +449,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     ts: TargetState,
     file: string,
     entrySpecifier: string | undefined,
-    root: CherryRoot | undefined
+    root: CherryRoot | undefined,
   ): string | null => {
     const proxyId = entrySpecifier === undefined ? undefined : ts.specifierToProxyId.get(entrySpecifier);
     const entry = proxyId === undefined ? undefined : proxyById.get(proxyId);
@@ -480,7 +482,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     specifiers: readonly string[],
     file: string,
     entrySpecifier: string | undefined,
-    root: CherryRoot | undefined
+    root: CherryRoot | undefined,
   ): Promise<string | null> => {
     let routed = false;
     for (let i = 0, len = specifiers.length; i < len && !routed && ctx?.resolve !== undefined; ++i) {
@@ -672,7 +674,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
    */
   const parseProxyId = (
     ts: TargetState,
-    id: string
+    id: string,
   ): { name: string; owner: DeclaredOwner | undefined; specifier: string } | undefined => {
     const infix = ts.proxyIdInfix;
     const at = id.indexOf(infix, VIRTUAL_PREFIX.length);
@@ -695,7 +697,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     id: string,
     owner: DeclaredOwner,
     specifier: string,
-    importer: string | undefined
+    importer: string | undefined,
   ): Promise<LazyProxy | undefined> => {
     await ensurePopulated(ts, owner.name);
     const declared = proxyById.get(id);
@@ -714,7 +716,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   const resolveProxyId = async (
     ctx: PrecookedPluginContext | undefined,
     id: string,
-    importer: string | undefined
+    importer: string | undefined,
   ): Promise<string | VitePluginPrecookedResolveResult | null> => {
     const at = suffixIndex(id, true);
     const bare = bareOf(id, at);
@@ -736,7 +738,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     }
     throw new Error(
       `precooked: bundle ${JSON.stringify(name)} no longer holds ${JSON.stringify(specifier)}, ` +
-        `and it does not resolve without the bundle either.`
+        `and it does not resolve without the bundle either.`,
     );
   };
 
@@ -812,7 +814,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
           const entrySpecifier = specifierByEntryFile.get(toComparablePath(file));
           const specifiers = routeSpecifiersOf(
             entrySpecifier,
-            entrySpecifier === undefined ? cherryRootForFile(file) : undefined
+            entrySpecifier === undefined ? cherryRootForFile(file) : undefined,
           );
           const ts = getTargetState(modeFor(module.environment?.config?.consumer));
           if (specifiers !== undefined && ts.routedPaths.get(specifiers) !== false) {
@@ -904,7 +906,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
         }
         // Returned as a promise from a sync handler so the hit paths above stay synchronous.
         return currentProxy(ts, bare, owner, specifier, undefined).then((proxy) =>
-          proxy === undefined ? null : proxyCodeOf(proxy)
+          proxy === undefined ? null : proxyCodeOf(proxy),
         );
       },
     },
@@ -930,7 +932,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
               populateProxyMaps(ts, name, built);
               // A rebuild re-reads `exports`, so the subpaths node may be redirected to can change.
               publishRedirects(ts, name, built).catch((err: unknown) =>
-                handle._logger?.error?.("publishing a rebuilt bundle's redirects failed", err, { name })
+                handle._logger?.error?.("publishing a rebuilt bundle's redirects failed", err, { name }),
               );
               for (const specifier of built.subpaths.keys()) {
                 const mod = graph.getModuleById(proxyIdPrefix + specifier);
@@ -939,7 +941,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
                 }
               }
             },
-            ts.target
+            ts.target,
           );
           unsubscribers.push(unsubscribe);
         }

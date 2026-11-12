@@ -5,8 +5,10 @@
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const cssEntry = path.resolve(import.meta.dirname, "fixtures/css-pkg/index.mjs");
@@ -14,7 +16,7 @@ const cssEntry = path.resolve(import.meta.dirname, "fixtures/css-pkg/index.mjs")
 function host(slot: string, css: "empty" | "inline" | undefined) {
   return definePrecookedBundles(
     [{ name: "css-host", entries: { "@precooked-fixtures/css-pkg": cssEntry }, css, watch: false }],
-    { cacheDir: path.join(testCacheDir(), slot) }
+    { cacheDir: path.join(testCacheDir(), slot) },
   );
 }
 

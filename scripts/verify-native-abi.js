@@ -15,6 +15,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+
 import { logError, logOk, ROOT_DIR } from "./lib/utils.js";
 
 const require = createRequire(import.meta.url);
@@ -60,11 +61,11 @@ for (const [key, want] of Object.entries(expected)) {
 if (mismatches.length > 0) {
   logError(
     `verify-native-abi: ${target} is stale vs current source — reusing it would ship a mismatched binary:\n  - ${mismatches.join("\n  - ")}\n` +
-      `Rebuild native fresh (omit reuse-run-id) instead of reusing this run's artifacts.`
+      `Rebuild native fresh (omit reuse-run-id) instead of reusing this run's artifacts.`,
   );
   process.exit(1);
 }
 
 logOk(
-  `verify-native-abi: ${target} ABI OK (v${expected.cacheAbiVersion}, state=${expected.cacheAbiStateHeaderSize}, header=${expected.cacheAbiHeaderSize})`
+  `verify-native-abi: ${target} ABI OK (v${expected.cacheAbiVersion}, state=${expected.cacheAbiStateHeaderSize}, header=${expected.cacheAbiHeaderSize})`,
 );

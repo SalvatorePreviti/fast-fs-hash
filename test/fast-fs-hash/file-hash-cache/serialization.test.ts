@@ -10,8 +10,10 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import { FileHashCache } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-serialization");
@@ -371,7 +373,7 @@ describe("error handling with mutex", () => {
           files: [fx("a.txt")],
           rootPath: FIXTURE_DIR,
           fingerprint: new Uint8Array(8), // wrong length — should throw
-        })
+        }),
     ).toThrow("16 bytes");
   });
 

@@ -390,8 +390,9 @@ namespace fast_fs_hash {
       napi_get_value_int32(env, info[2], &timeoutMs);
     }
 
-    auto * worker =
-      new CacheWaitUnlocked(env, deferred, cachePathArg(env, info[1]), timeoutMs, state->cancelByte(), std::move(stateRef));
+    auto * worker = new CacheWaitUnlocked(
+      env, deferred, cachePathArg(env, info[1]), timeoutMs, state->cancelByte(), std::move(stateRef)
+    );
     worker->Queue();
     return deferred.Promise();
   }

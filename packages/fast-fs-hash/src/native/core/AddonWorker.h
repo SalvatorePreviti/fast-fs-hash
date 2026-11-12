@@ -55,7 +55,8 @@ namespace fast_fs_hash {
       AddonWorker * head = d->head.load(std::memory_order_relaxed);
       for (;;) {
         this->next_ = head;
-        if (d->head.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed)) [[likely]] {
+        if (d->head.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed))
+          [[likely]] {
           break;
         }
         cpu_pause();

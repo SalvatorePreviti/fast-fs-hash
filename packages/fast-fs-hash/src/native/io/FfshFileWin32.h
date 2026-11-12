@@ -262,7 +262,8 @@ namespace fast_fs_hash {
      * @param cancel    Optional LockCancel — fire() signals cancellation via CancelIoEx.
      * @return FfshFile with locked handle, or invalid on failure.
      */
-    static FSH_NO_INLINE FfshFile open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE FfshFile
+    open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       FfshFile f;
 
       if (!path || path[0] == '\0') [[unlikely]] {
@@ -354,7 +355,8 @@ namespace fast_fs_hash {
       OVERLAPPED ov{};
       ov.Offset = LOCK_OFFSET_LOW;
       ov.OffsetHigh = LOCK_OFFSET_HIGH;
-      const bool gotLock = LockFileEx(hFile, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov) != FALSE;
+      const bool gotLock =
+        LockFileEx(hFile, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov) != FALSE;
       if (gotLock) {
         OVERLAPPED ov2{};
         ov2.Offset = LOCK_OFFSET_LOW;

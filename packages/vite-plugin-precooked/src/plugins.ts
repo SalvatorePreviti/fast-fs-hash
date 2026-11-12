@@ -1,5 +1,6 @@
 import { createRequire, isBuiltin } from "node:module";
 import { dirname as pathDirname, resolve as pathResolve } from "node:path";
+
 import type { ImportKind } from "./conditions.ts";
 import { resolveConditionOverride } from "./conditions.ts";
 import type {
@@ -31,13 +32,13 @@ import {
 /** Native rust MagicString ctor (`RolldownMagicString`), when available. */
 type MagicStringCtor = new (source: string) => { prepend(content: string): unknown };
 
-export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined) {
+export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor) {
   return {
     name: "vite-plugin-precooked:intrinsics",
     transform: {
       // Run in rust pre-handler: `code` skips files with no intrinsic tokens; a `\0` id is a module
       // rolldown generates, with no file to name. Comment-only matches get a null banner.
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: `\0` marks generated ids, by rollup convention.
+      // oxlint-disable-next-line no-control-regex -- `\0` marks generated ids, by rollup convention.
       filter: { id: { include: INTRINSICS_FILE_RE, exclude: /^\x00/ }, code: INTRINSICS_CODE_RE },
       handler(code: string, id: string): { code: unknown; map?: null } | null {
         // Extension alone, deliberately: the package `type` is NOT consulted. Rolldown classifies a
@@ -70,7 +71,7 @@ export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor | undefined)
  * Safe as an absolute external because a `.node` is only ever reachable by `require`, which loads a
  * binary by path — an ESM `import` of one would not resolve either way.
  */
-export function buildNativeAddonPlugin(externalIds?: Set<string> | undefined) {
+export function buildNativeAddonPlugin(externalIds?: Set<string>) {
   return {
     name: "vite-plugin-precooked:native-addons",
     resolveId: {
@@ -246,7 +247,7 @@ export function buildResolutionPlugin(opts: BuildResolutionPluginOptions) {
       async handler(
         source: string,
         importer: string | undefined,
-        extra?: { kind?: ImportKind }
+        extra?: { kind?: ImportKind },
       ): Promise<string | null> {
         if (importer === undefined) {
           return null;
@@ -304,7 +305,7 @@ interface ResolveIdCtx {
   resolve(
     source: string,
     importer?: string,
-    options?: { skipSelf?: boolean; kind?: ImportKind | undefined }
+    options?: { skipSelf?: boolean; kind?: ImportKind | undefined },
   ): Promise<ResolvedTarget | null>;
 }
 
@@ -427,7 +428,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
           placement: PrecookedImportPlacement,
           specifier: string,
           importer: string | undefined,
-          owner: string | undefined
+          owner: string | undefined,
         ) => onImport({ specifier, importer, bundle: opts.name, placement, owner }) ?? undefined;
   /** Deep imports already answered for, so one specifier costs one resolve and warns at most once. */
   const deepSiblings = siblingPackages === undefined ? undefined : new Map<string, Promise<string | undefined>>();
@@ -492,7 +493,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     ctx: ResolveIdCtx,
     target: string,
     importer: string | undefined,
-    kind: ImportKind | undefined
+    kind: ImportKind | undefined,
   ): Promise<{ id: string; external: true }> => {
     if (importer === undefined) {
       return { id: portable(await externalIdFor(ctx, target, importer, externalIds, kind), kind), external: true };
@@ -518,7 +519,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     ctx: ResolveIdCtx,
     source: string,
     importer: string | undefined,
-    kind: ImportKind | undefined
+    kind: ImportKind | undefined,
   ): Promise<string | undefined> => {
     const sibling = (siblingPackages as ReadonlyMap<string, SiblingPackage>).get(packageNameOf(source));
     if (sibling === undefined) {
@@ -537,7 +538,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     source: string,
     importer: string | undefined,
     kind: ImportKind | undefined,
-    sibling: SiblingPackage
+    sibling: SiblingPackage,
   ): Promise<string | undefined> => {
     const owner = sibling.owner;
     const fail = (reason: string): undefined => {
@@ -564,7 +565,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     target: string,
     source: string,
     importer: string | undefined,
-    kind: ImportKind | undefined
+    kind: ImportKind | undefined,
   ): Promise<ResolvedTarget | string | null> =>
     target === source ? null : ((await ctx.resolve(target, importer, { skipSelf: true, kind })) ?? target);
 
@@ -578,7 +579,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     source: string,
     importer: string | undefined,
     kind: ImportKind | undefined,
-    owner: string | undefined
+    owner: string | undefined,
   ): Promise<ResolvedTarget | string | null> | undefined => {
     const override = report?.(placement, source, importer, owner);
     if (override === undefined) {
@@ -598,7 +599,7 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     target: string,
     source: string,
     importer: string | undefined,
-    kind: ImportKind | undefined
+    kind: ImportKind | undefined,
   ): Promise<ResolvedTarget | string | null> => {
     let external = staticIsExternal;
     // `callbacks` is hoisted and usually empty — the loop over a fresh `[cb1, cb2]` allocated an
@@ -690,7 +691,7 @@ async function externalize(
   source: string,
   importer: string | undefined,
   externalIds: Set<string> | undefined,
-  kind: ImportKind | undefined
+  kind: ImportKind | undefined,
 ): Promise<{ id: string; external: true }> {
   return { id: await externalIdFor(ctx, source, importer, externalIds, kind), external: true };
 }
@@ -701,7 +702,7 @@ async function externalIdFor(
   source: string,
   importer: string | undefined,
   externalIds: Set<string> | undefined,
-  kind: ImportKind | undefined
+  kind: ImportKind | undefined,
 ): Promise<string> {
   if (importer !== undefined) {
     // `skipSelf` is load-bearing, not decoration: this hook externalizes every

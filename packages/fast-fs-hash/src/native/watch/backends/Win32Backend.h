@@ -12,7 +12,8 @@
  * backend), and hands batches to the core via `pushEventsFromBackendThread()`
  * (lock-guarded inbox + the core's uv_async). A folder or link entry added, removed
  * or renamed gets no record for what is under it: its subtree is rescanned. A
- * zero-byte completion means the kernel dropped notifications → we rescan that root.
+ * zero-byte completion means the kernel dropped notifications → we rescan that root. A record spells a path as its
+ * opener did: an 8.3 short name is reported by its long name, and one already gone rescans that root as a drop does.
  *
  * An open directory handle forbids renaming any folder above it. Each handle holds a read-handle oplock: a rename
  * or delete of its folder or one above breaks it to read-only, and closing the handle (the acknowledgement) lets
@@ -163,7 +164,8 @@ namespace fast_fs_hash {
       std::string path;  // absolute, forward-slash — the watched directory
       std::string file;  // non-empty = single-file root: only this abs path is reported
       std::string report;  // a file root that is a link: the root, which `file` (its target) is reported as
-      std::string target;  // a followed link's target no root covers (wantedExtra_): its records by the links' spellings
+      std::string
+        target;  // a followed link's target no root covers (wantedExtra_): its records by the links' spellings
       size_t root = NO_ROOT;  // a root's handle: its index in roots_ (rootReal_), set again at each delta
       int ops = 0;  // its read and oplock requests not drained yet: a closed handle is freed at 0
       alignas(DWORD) char buf[64 * 1024];
@@ -179,7 +181,8 @@ namespace fast_fs_hash {
     static constexpr ULONGLONG OPLOCK_REGRANT_MS = 16;  // at once makes writers 1.3-1.7x slower; 16 ms: no difference
 
     static constexpr DWORD NOTIFY_FILTER = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
-      FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+      FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_CREATION |
+      FILE_NOTIFY_CHANGE_ATTRIBUTES;
 
     /** The port and every root's handle, armed before the walk that baselines them: a change after the walk read a
      *  path waits in the port for the thread (run_). False when the port cannot be made (polling takes over). */
@@ -537,8 +540,8 @@ namespace fast_fs_hash {
         return false;
       }
       const std::vector<std::string> & tree = *this->treeRoots_;
-      return std::binary_search(tree.begin(), tree.end(), (*this->roots_)[i]) || real.size() == this->rootReal_[i].size() ||
-        watch_parent_folder_len(real) == this->rootReal_[i].size();
+      return std::binary_search(tree.begin(), tree.end(), (*this->roots_)[i]) ||
+        real.size() == this->rootReal_[i].size() || watch_parent_folder_len(real) == this->rootReal_[i].size();
     }
 
     /** rootReal_ and the cuts, once a followed link or a delta of trees not following links (rediffUnits_ keys units
@@ -871,8 +874,9 @@ namespace fast_fs_hash {
       // subscription would only deliver events we immediately filter out.
       const bool treeRoot = std::binary_search(this->treeRoots_->begin(), this->treeRoots_->end(), wd->path);
       const BOOL subtree = (wd->file.empty() && (treeRoot || !wd->target.empty())) ? TRUE : FALSE;
-      return ReadDirectoryChangesW(wd->dir, wd->buf, sizeof(wd->buf), subtree, NOTIFY_FILTER, nullptr, &wd->ov, nullptr) !=
-        0;
+      return ReadDirectoryChangesW(
+               wd->dir, wd->buf, sizeof(wd->buf), subtree, NOTIFY_FILTER, nullptr, &wd->ov, nullptr
+             ) != 0;
     }
 
     /** Ordinal case-insensitive path compare (NTFS is case-insensitive). */
@@ -882,8 +886,9 @@ namespace fast_fs_hash {
       }
       const std::wstring wa = poll_widen_(a);
       const std::wstring wb = poll_widen_(b);
-      return CompareStringOrdinal(wa.c_str(), static_cast<int>(wa.size()), wb.c_str(), static_cast<int>(wb.size()), TRUE) ==
-        CSTR_EQUAL;
+      return CompareStringOrdinal(
+               wa.c_str(), static_cast<int>(wa.size()), wb.c_str(), static_cast<int>(wb.size()), TRUE
+             ) == CSTR_EQUAL;
     }
 
     /** As poll_stat_, read from the folder's listing, which also gives the leaf's spelling on disk: true only when
@@ -896,10 +901,11 @@ namespace fast_fs_hash {
         return false;
       }
       ::FindClose(h);
-      spelled =
-        path.compare(
-          path.rfind('/') + 1, std::string::npos, poll_narrow_(fd.cFileName, static_cast<int>(std::wcslen(fd.cFileName)))
-        ) == 0;
+      spelled = path.compare(
+                  path.rfind('/') + 1,
+                  std::string::npos,
+                  poll_narrow_(fd.cFileName, static_cast<int>(std::wcslen(fd.cFileName)))
+                ) == 0;
       if (!spelled) {
         return false;
       }
@@ -924,7 +930,8 @@ namespace fast_fs_hash {
 
     /** One record in a tree, decided by one read: a folder or followed link added, removed or renamed queued in
      *  `structural` (its subtree rescanned; a listed link in `memberLinks`, read again), a file classified; `gone`:
-     *  paths this buffer added already gone. An old name the disk spells in another case is gone (NTFS ignores case). */
+     *  paths this buffer added already gone. An old name the disk spells in another case is gone (NTFS ignores case).
+     */
     void handleRecord_(
       const std::string & path,
       DWORD action,
@@ -964,8 +971,9 @@ namespace fast_fs_hash {
       FileMeta fm;
       bool spelled = true;
       bool link = false;
-      const bool present = action == FILE_ACTION_RENAMED_OLD_NAME ? statSpelled_(path, follows, fm, spelled, &link)
-                                                                  : poll_stat_(path.c_str(), follows, fm, nullptr, &link);
+      const bool present = action == FILE_ACTION_RENAMED_OLD_NAME
+        ? statSpelled_(path, follows, fm, spelled, &link)
+        : poll_stat_(path.c_str(), follows, fm, nullptr, &link);
       // A followed link made, re-pointed, or completed: Windows makes a folder link as a plain folder, then sets its
       // reparse point (a MODIFIED record), so the added record may read a plain folder.
       const bool newLink = link && follows && (action != FILE_ACTION_MODIFIED || !this->knownLink_(path));
@@ -990,8 +998,11 @@ namespace fast_fs_hash {
       }
     }
 
-    /** classify_ from a read already made: `present` with its meta `fm` (a folder's only with directories), else gone. */
-    void classifyRead_(const std::string & path, bool present, FileMeta & fm, bool listed, std::vector<RawEvent> & out) {
+    /** classify_ from a read already made: `present` with its meta `fm` (a folder's only with directories), else gone.
+     */
+    void classifyRead_(
+      const std::string & path, bool present, FileMeta & fm, bool listed, std::vector<RawEvent> & out
+    ) {
       fm.listedOnly = listed;
       if (!this->directories_) {
         watch_classify_meta(this->known_, path, present && !fm.isDir, fm, out);
@@ -1040,6 +1051,7 @@ namespace fast_fs_hash {
       const std::string & realBase = wd->target.empty() && spells ? this->rootReal_[wd->root] : wd->path;
       std::string real;
       std::string scratch;
+      bool lost = false;
       DWORD offset = 0;
       for (;;) {
         auto * fni = reinterpret_cast<FILE_NOTIFY_INFORMATION *>(wd->buf + offset);
@@ -1050,16 +1062,20 @@ namespace fast_fs_hash {
             c = '/';
           }
         }
+        // A record names a path as its opener did, 8.3 short names included; one no longer there is a lost record.
+        const bool named = name.find('~') == std::string::npos ||
+          longName_(wd->path, name, fni->Action == FILE_ACTION_REMOVED || fni->Action == FILE_ACTION_RENAMED_OLD_NAME);
+        lost = lost || !named;
         std::string child = wd->path;
         child += '/';
         child += name;
-        bool matched = true;  // a filtered handle's record for its file
-        if (!wd->file.empty()) {
+        bool matched = named;  // a filtered handle's record for its file
+        if (named && !wd->file.empty()) {
           matched = pathEquals_(child, wd->file);
           if (matched && wd->target.empty()) {
             this->classifyFile_(wd->report.empty() ? wd->file : wd->report, out);  // single-file root: only its file
           }
-        } else if (wd->target.empty()) {
+        } else if (named && wd->target.empty()) {
           this->handlePath_(child, fni->Action, out, structural, gone, memberLinks);
         }
         if (spells && matched) {
@@ -1094,6 +1110,65 @@ namespace fast_fs_hash {
         memberLinks.erase(std::unique(memberLinks.begin(), memberLinks.end()), memberLinks.end());
         this->refreshMemberLinks_(memberLinks, out);
       }
+      if (lost) [[unlikely]] {
+        this->rescanRoot_(wd, out);
+      }
+    }
+
+    /** True when the name component `[b, e)` of `s` has the 8.3 short-name form (`ALONGF~1.TXT`). */
+    static bool isShortName_(const std::string & s, size_t b, size_t e) {
+      const size_t dot = s.find('.', b);
+      const size_t baseEnd = dot < e ? dot : e;
+      if (baseEnd == b || baseEnd - b > 8) {
+        return false;
+      }
+      const size_t tilde = s.rfind('~', baseEnd - 1);
+      if (tilde == std::string::npos || tilde <= b || tilde + 1 >= baseEnd) {
+        return false;  // none in this component's base, first, or last
+      }
+      for (size_t i = tilde + 1; i < baseEnd; ++i) {
+        if (s[i] < '0' || s[i] > '9') {
+          return false;
+        }
+      }
+      return baseEnd == e || (e - dot >= 2 && e - dot <= 4 && s.find('.', dot + 1) >= e);
+    }
+
+    /** `name` (below `base`, '/'-separated) with each 8.3 short component replaced by the long name on disk; false
+     *  when one is no longer there to be named, or is the leaf of a `gone` record (its alias may already be another
+     *  file's). `base` keeps its own spelling. */
+    static bool longName_(const std::string & base, std::string & name, bool gone) {
+      std::string path = base;
+      bool changed = false;
+      for (size_t b = 0;;) {
+        const size_t slash = name.find('/', b);
+        const size_t e = slash == std::string::npos ? name.size() : slash;
+        path += '/';
+        const size_t at = path.size();
+        path.append(name, b, e - b);
+        if (isShortName_(name, b, e)) {
+          if (gone && e == name.size()) {
+            return false;
+          }
+          WIN32_FIND_DATAW fd;
+          const HANDLE h = ::FindFirstFileW(poll_widen_(path).c_str(), &fd);
+          if (h == INVALID_HANDLE_VALUE) {
+            return false;
+          }
+          ::FindClose(h);
+          path.resize(at);
+          path += poll_narrow_(fd.cFileName, static_cast<int>(std::wcslen(fd.cFileName)));
+          changed = true;
+        }
+        if (e == name.size()) {
+          break;
+        }
+        b = e + 1;
+      }
+      if (changed) {
+        name.assign(path, base.size() + 1, std::string::npos);
+      }
+      return true;
     }
 
     void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {

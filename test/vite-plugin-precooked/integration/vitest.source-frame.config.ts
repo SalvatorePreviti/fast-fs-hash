@@ -1,5 +1,7 @@
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+
 import { precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 import { cacheDirFor } from "../_cache-dir.ts";
 

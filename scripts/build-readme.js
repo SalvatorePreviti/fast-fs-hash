@@ -17,6 +17,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+
 import { elapsed, getPackage, getPlatforms, logInfo, logOk, NPM_DIR, ROOT_DIR, SyncTracker } from "./lib/utils.js";
 
 const t0 = performance.now();

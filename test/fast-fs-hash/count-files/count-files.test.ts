@@ -7,8 +7,10 @@
 
 import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { countFiles, countFilesSync } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "count-files");
@@ -41,7 +43,7 @@ afterAll(() => {
 /** Assert countFiles (async) and countFilesSync agree, and return the value. */
 async function count(
   dir: Parameters<typeof countFiles>[0],
-  options?: Parameters<typeof countFiles>[1]
+  options?: Parameters<typeof countFiles>[1],
 ): Promise<number> {
   const [asyncN, syncN] = [await countFiles(dir, options), countFilesSync(dir, options)];
   expect(asyncN).toBe(syncN);

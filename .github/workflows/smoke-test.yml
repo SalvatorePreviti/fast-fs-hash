@@ -141,7 +141,7 @@ jobs:
           sparse-checkout: test/fast-fs-hash/smoke-test
 
       - name: Start FreeBSD VM
-        uses: cross-platform-actions/action@v1.3.0
+        uses: cross-platform-actions/action@v1.7.0
         with:
           operating_system: freebsd
           version: "14.3"
@@ -153,16 +153,16 @@ jobs:
       - name: Install and test in FreeBSD VM
         shell: cpa.sh {0}
         run: |
-            # Refresh the VM's baked pkg catalog — the quarterly branch rotates
-            # and stale entries 404 without this. IGNORE_OSVERSION: the VM image's
-            # userland minor lags the repo's build version, which pkg otherwise
-            # rejects via an interactive prompt that hangs on non-interactive
-            # stdin. `sudo env` sets it regardless of the sudoers env policy.
-            sudo env IGNORE_OSVERSION=yes pkg update -f
-            sudo env IGNORE_OSVERSION=yes pkg install -y node22 npm-node22
-            cd test/fast-fs-hash/smoke-test
-            npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
-            node smoke-test.mjs
+          # Refresh the VM's baked pkg catalog — the quarterly branch rotates
+          # and stale entries 404 without this. IGNORE_OSVERSION: the VM image's
+          # userland minor lags the repo's build version, which pkg otherwise
+          # rejects via an interactive prompt that hangs on non-interactive
+          # stdin. `sudo env` sets it regardless of the sudoers env policy.
+          sudo env IGNORE_OSVERSION=yes pkg update -f
+          sudo env IGNORE_OSVERSION=yes pkg install -y node22 npm-node22
+          cd test/fast-fs-hash/smoke-test
+          npm install "fast-fs-hash@${{ needs.resolve-version.outputs.version }}"
+          node smoke-test.mjs
 
   #  - vite-plugin-precooked: pure JS, but proves fast-fs-hash resolves transitively
   smoke-precooked:

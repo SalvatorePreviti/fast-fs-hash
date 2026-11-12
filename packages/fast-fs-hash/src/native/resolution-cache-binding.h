@@ -65,7 +65,9 @@ namespace fast_fs_hash {
       return Napi::Value(env, nullptr);
     }
     ns->set(
-      info[1].As<Napi::String>().Utf8Value(), info[2].As<Napi::String>().Utf8Value(), info[3].As<Napi::String>().Utf8Value()
+      info[1].As<Napi::String>().Utf8Value(),
+      info[2].As<Napi::String>().Utf8Value(),
+      info[3].As<Napi::String>().Utf8Value()
     );
     return env.Undefined();
   }

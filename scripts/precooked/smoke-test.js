@@ -75,7 +75,7 @@ console.log(`  smoke dir: ${smokeDir}`);
 /** `npm pack` `dir` into the smoke dir; returns the tarball path. */
 function pack(dir, label) {
   const name = step(`npm pack ${label}`, () =>
-    run(`npm pack --silent --pack-destination ${JSON.stringify(smokeDir)}`, { cwd: dir })
+    run(`npm pack --silent --pack-destination ${JSON.stringify(smokeDir)}`, { cwd: dir }),
   );
   const tarball = join(smokeDir, name.trim());
   if (!existsSync(tarball)) {
@@ -121,7 +121,7 @@ try {
   //    unpublished version and leave the native binding unloadable at runtime.
   writeFileSync(
     join(smokeDir, "package.json"),
-    JSON.stringify({ name: "smoke-consumer", private: true, type: "module" }, null, 2)
+    JSON.stringify({ name: "smoke-consumer", private: true, type: "module" }, null, 2),
   );
   step("npm install (tarballs + rolldown peer)", () => {
     const tarballs = [platformTarball, ffhTarball, tarball].map((t) => JSON.stringify(t)).join(" ");
@@ -137,7 +137,7 @@ try {
         `const m = require("vite-plugin-precooked");`,
         `if (typeof m.precooked !== "function") { console.error("precooked missing"); process.exit(2); }`,
         `if (typeof m.definePrecookedBundles !== "function") { console.error("definePrecookedBundles missing"); process.exit(3); }`,
-      ].join("\n") + "\n"
+      ].join("\n") + "\n",
     );
     run(`node ${JSON.stringify(probe)}`, { cwd: smokeDir });
   });
@@ -151,7 +151,7 @@ try {
         `import * as m from "vite-plugin-precooked";`,
         `if (typeof m.precooked !== "function") { console.error("precooked missing"); process.exit(2); }`,
         `if (typeof m.definePrecookedBundles !== "function") { console.error("definePrecookedBundles missing"); process.exit(3); }`,
-      ].join("\n") + "\n"
+      ].join("\n") + "\n",
     );
     run(`node ${JSON.stringify(probe)}`, { cwd: smokeDir });
   });
@@ -176,7 +176,7 @@ try {
         // `instanceof` across the boundary would quietly start failing.
         `const sm = req("fast-fs-hash/source-map");`,
         `if (sm.SourceMap !== direct.SourceMap) { console.error("source-map subpath is a second SourceMap class"); process.exit(8); }`,
-      ].join("\n") + "\n"
+      ].join("\n") + "\n",
     );
     run(`node ${JSON.stringify(probe)}`, { cwd: smokeDir });
   });
@@ -188,7 +188,7 @@ try {
     mkdirSync(fixtureDir, { recursive: true });
     writeFileSync(
       join(fixtureDir, "package.json"),
-      JSON.stringify({ name: "@smoke/pkg", type: "module", main: "./index.mjs" })
+      JSON.stringify({ name: "@smoke/pkg", type: "module", main: "./index.mjs" }),
     );
     writeFileSync(join(fixtureDir, "index.mjs"), "export const value = 42;\n");
 
@@ -218,7 +218,7 @@ try {
         `} finally {`,
         `  await h.dispose();`,
         `}`,
-      ].join("\n") + "\n"
+      ].join("\n") + "\n",
     );
     run(`node ${JSON.stringify(probe)}`, { cwd: smokeDir });
   });

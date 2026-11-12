@@ -13,8 +13,10 @@ import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs
 import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-dir-stats-bench-${process.pid}`);
@@ -76,7 +78,7 @@ describe("dirStats", async () => {
       bench("native (async)", async () => void (await native.dirStats(FLAT))),
       bench("Node.js (sync, readdir + statSync)", () => void nodeDirStatsSync(FLAT, false)),
       bench("Node.js (async, readdir + stat)", async () => void (await nodeDirStats(FLAT, false))),
-      opts
+      opts,
     );
   });
 
@@ -86,7 +88,7 @@ describe("dirStats", async () => {
       bench("native (async)", async () => void (await native.dirStats(TREE, { recursive: true }))),
       bench("Node.js (sync, readdir + statSync)", () => void nodeDirStatsSync(TREE, true)),
       bench("Node.js (async, readdir + stat)", async () => void (await nodeDirStats(TREE, true))),
-      opts
+      opts,
     );
   });
 });

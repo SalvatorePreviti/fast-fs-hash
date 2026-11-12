@@ -2,9 +2,9 @@
   "name": "fast-fs-hash-smoke-test",
   "version": "0.0.0",
   "private": true,
-  "type": "module",
-  "license": "MIT",
   "description": "Smoke test: installs fast-fs-hash from npm and verifies it works",
+  "license": "MIT",
+  "type": "module",
   "scripts": {
     "install-latest": "npm install fast-fs-hash@latest",
     "install-rc": "npm install fast-fs-hash@rc",

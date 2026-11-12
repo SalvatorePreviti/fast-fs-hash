@@ -8,8 +8,10 @@
  */
 
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
+
 import { precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;

@@ -1,5 +1,5 @@
 import { findCommonRootPath } from "fast-fs-hash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 describe("findCommonRootPath", () => {
   //  - Basic cases
@@ -40,7 +40,7 @@ describe("findCommonRootPath", () => {
 
   it("finds common parent from deeply nested paths", () => {
     expect(
-      findCommonRootPath(["/usr/local/lib/node/a.ts", "/usr/local/lib/node/sub/b.ts", "/usr/local/lib/other.ts"])
+      findCommonRootPath(["/usr/local/lib/node/a.ts", "/usr/local/lib/node/sub/b.ts", "/usr/local/lib/other.ts"]),
     ).toBe("/usr/local/lib");
   });
 
@@ -160,7 +160,7 @@ describe("findCommonRootPath", () => {
     // Remaining files common root: /project
     // baseRoot=/project: common of /project and /project = /project
     expect(findCommonRootPath(["/project/src/a.ts", "/project/lib/b.ts", "/other/c.ts"], "/project", "/project")).toBe(
-      "/project"
+      "/project",
     );
   });
 

@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { build, createServer } from "vite";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+
 import { precooked } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -45,7 +47,7 @@ describe("vite-plugin-precooked: vite build/serve compatibility", () => {
 
     writeFileSync(
       entry,
-      "import { greeting } from '@precooked-fixtures/hello-pkg';\nwindow.__PREC_GREET = greeting;\n"
+      "import { greeting } from '@precooked-fixtures/hello-pkg';\nwindow.__PREC_GREET = greeting;\n",
     );
 
     const result = await build({
@@ -129,7 +131,7 @@ describe("vite-plugin-precooked: vite build/serve compatibility", () => {
 
     writeFileSync(
       entry,
-      "import { greeting, add } from '@precooked-fixtures/hello-pkg';\nexport const result = { greeting, sum: add(2, 5) };\n"
+      "import { greeting, add } from '@precooked-fixtures/hello-pkg';\nexport const result = { greeting, sum: add(2, 5) };\n",
     );
 
     await build({
@@ -158,11 +160,11 @@ describe("vite-plugin-precooked: vite build/serve compatibility", () => {
 
     writeFileSync(
       path.join(root, "main.js"),
-      "import { greeting } from '@precooked-fixtures/hello-pkg';\nexport const value = greeting;\n"
+      "import { greeting } from '@precooked-fixtures/hello-pkg';\nexport const value = greeting;\n",
     );
     writeFileSync(
       path.join(root, "index.html"),
-      '<!doctype html><html><body><script type="module" src="/main.js"></script></body></html>\n'
+      '<!doctype html><html><body><script type="module" src="/main.js"></script></body></html>\n',
     );
 
     const server = await createServer({
@@ -176,7 +178,7 @@ describe("vite-plugin-precooked: vite build/serve compatibility", () => {
       const resolved = await server.pluginContainer.resolveId(
         "@precooked-fixtures/hello-pkg",
         path.join(root, "main.js"),
-        { ssr: false }
+        { ssr: false },
       );
       expect(resolved?.id).toContain("virtual:precook:");
 

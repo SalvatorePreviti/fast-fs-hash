@@ -10,8 +10,10 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const FIXTURES = path.resolve(import.meta.dirname, "fixtures/stack-graph");
@@ -39,7 +41,7 @@ let artifact = "";
 beforeAll(async () => {
   const handle = definePrecookedBundles(
     [{ name: "stack", entries: { "@precooked-fixtures/stack": path.join(FIXTURES, "b.mjs") }, watch: false }],
-    { cacheDir: path.join(testCacheDir(), "stack-remap") }
+    { cacheDir: path.join(testCacheDir(), "stack-remap") },
   );
   artifact = await precookedNodeEntry(handle, "@precooked-fixtures/stack");
 });

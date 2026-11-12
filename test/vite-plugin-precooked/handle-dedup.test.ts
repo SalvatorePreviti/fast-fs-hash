@@ -1,6 +1,8 @@
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
@@ -106,7 +108,7 @@ describe("vite-plugin-precooked: handle dedup", () => {
       definePrecookedBundles([
         { name: "x", entries: { a: fixtureEntry } },
         { name: "x", entries: { b: fixtureEntry } },
-      ])
+      ]),
     ).toThrowError(/duplicate bundle name/);
   });
 

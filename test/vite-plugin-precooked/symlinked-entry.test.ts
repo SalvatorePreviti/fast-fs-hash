@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 let tempDir: string;
@@ -14,7 +16,7 @@ beforeEach(() => {
   mkdirSync(realPkgDir, { recursive: true });
   writeFileSync(
     path.join(realPkgDir, "package.json"),
-    JSON.stringify({ name: "@precooked-fixtures/symlinked", type: "module", main: "./index.mjs" })
+    JSON.stringify({ name: "@precooked-fixtures/symlinked", type: "module", main: "./index.mjs" }),
   );
   writeFileSync(path.join(realPkgDir, "index.mjs"), "export const value = 'symlinked';\n");
 

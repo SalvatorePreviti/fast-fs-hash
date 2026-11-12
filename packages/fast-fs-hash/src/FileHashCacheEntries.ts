@@ -8,9 +8,9 @@
  * @module
  */
 
-import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { ENTRY_STRIDE } from "./file-hash-cache-format";
 import { bodyStart } from "./file-hash-cache-internal";
+import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { hashToHex } from "./functions";
 
 /**

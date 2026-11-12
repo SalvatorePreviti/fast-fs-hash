@@ -8,9 +8,11 @@
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import type { FileHashCacheSession } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import {
   BodyFormat,
   H_UNCOMPRESSED_PAYLOAD_ITEM_COUNT,
@@ -36,7 +38,7 @@ async function withCache<T>(
   cp: string,
   files: string[],
   opts: { rootPath?: string; version: number; fingerprint?: Uint8Array },
-  run: (session: FileHashCacheSession) => Promise<T> | T
+  run: (session: FileHashCacheSession) => Promise<T> | T,
 ): Promise<T> {
   const cache = new FileHashCache({ cachePath: cp, files, rootPath: opts.rootPath ?? FIXTURE_DIR, ...opts });
   using session = await cache.open();
@@ -176,7 +178,7 @@ describe("FileHashCache binary format [native]", () => {
         files,
         { version: 1 },
         (session) =>
-          [session.payloadValue0, session.payloadValue1, session.payloadValue2, session.payloadValue3] as const
+          [session.payloadValue0, session.payloadValue1, session.payloadValue2, session.payloadValue3] as const,
       );
       expect(payloadValues[0]).toBe(0xdead);
       expect(payloadValues[1]).toBe(0xbeef);
@@ -219,7 +221,7 @@ describe("FileHashCache binary format [native]", () => {
             rootPath: FIXTURE_DIR,
             version: 0,
             fingerprint: new Uint8Array(8),
-          })
+          }),
       ).toThrow("16 bytes");
       expect(
         () =>
@@ -229,7 +231,7 @@ describe("FileHashCache binary format [native]", () => {
             rootPath: FIXTURE_DIR,
             version: 0,
             fingerprint: new Uint8Array(32),
-          })
+          }),
       ).toThrow("16 bytes");
     });
 

@@ -13,8 +13,10 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -64,7 +66,7 @@ describe("digestFile (single file)", async () => {
       bench("Node.js crypto (md5)", async () => {
         await nodeCryptoHashFile(small.file);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -78,7 +80,7 @@ describe("digestFile (single file)", async () => {
       bench("Node.js crypto (md5)", async () => {
         await nodeCryptoHashFile(medium.file);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -92,7 +94,7 @@ describe("digestFile (single file)", async () => {
       bench("Node.js crypto (md5)", async () => {
         await nodeCryptoHashFile(large.file);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 });

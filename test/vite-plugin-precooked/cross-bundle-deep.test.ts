@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import type { BuiltBundle } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const fixturesDir = path.resolve(import.meta.dirname, "fixtures/cross-bundle-deep");
@@ -62,7 +64,7 @@ describe("vite-plugin-precooked: deep imports of a sibling's package", () => {
         { name: "lib", entries: { "deep-lib": libEntry }, cache: false, watch: false },
         { name: "app", entries: { app: appEntry }, cache: false, watch: false },
       ],
-      { logger: { warn: (message: string) => warnings.push(message) } }
+      { logger: { warn: (message: string) => warnings.push(message) } },
     );
 
     // Still builds — a warning, not an error: the graph works, it just holds two copies. The module
@@ -86,7 +88,7 @@ describe("vite-plugin-precooked: deep imports of a sibling's package", () => {
           watch: false,
         },
       ],
-      { logger: { warn: (message: string) => warnings.push(message) } }
+      { logger: { warn: (message: string) => warnings.push(message) } },
     );
 
     expect(readCode(await handle.resolve("app"))).toContain(DEEP_SOURCE);

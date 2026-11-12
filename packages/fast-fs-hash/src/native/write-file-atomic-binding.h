@@ -44,7 +44,9 @@ namespace fast_fs_hash {
   }
 
   /** writeFileAtomic(path, data) → Promise&lt;FshWriteFileResult&gt; */
-  static Napi::Value bindWriteFileAtomic(const Napi::CallbackInfo & info) { return bindWriteFileAtomicImpl(info, false); }
+  static Napi::Value bindWriteFileAtomic(const Napi::CallbackInfo & info) {
+    return bindWriteFileAtomicImpl(info, false);
+  }
 
   /**
    * writeFileAtomicIfChanged(path, data) → Promise&lt;FshWriteFileResult&gt;

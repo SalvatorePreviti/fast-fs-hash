@@ -5,8 +5,10 @@
  * package with nothing to report it.
  */
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { precooked } from "./_precooked.ts";
 
 const entry = path.resolve(import.meta.dirname, "fixtures/esm-bare-require/index.ts");

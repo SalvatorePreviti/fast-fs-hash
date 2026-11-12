@@ -124,7 +124,7 @@ export function hashesToHexArray(hashes: Uint8Array): string[] {
       _nib(b14 >>> 4),
       _nib(b14 & 0xf),
       _nib(b15 >>> 4),
-      _nib(b15 & 0xf)
+      _nib(b15 & 0xf),
     );
   }
   return result;
@@ -191,6 +191,6 @@ export function hashToHex(hash: Uint8Array, offset = 0): string {
     _nib(b14 >>> 4),
     _nib(b14 & 0xf),
     _nib(b15 >>> 4),
-    _nib(b15 & 0xf)
+    _nib(b15 & 0xf),
   );
 }

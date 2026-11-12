@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
-import type { BenchFnOptions } from "vitest";
+
+import type { BenchFnOptions } from "vite-plus/test";
 
 export const BENCH_ROOT = path.resolve(import.meta.dirname);
 const REPO_ROOT = path.resolve(BENCH_ROOT, "..", "..", "..");
@@ -27,7 +28,7 @@ export function runVitest(configPath: string): Promise<void> {
         } else {
           resolve();
         }
-      }
+      },
     );
     child.unref();
   });

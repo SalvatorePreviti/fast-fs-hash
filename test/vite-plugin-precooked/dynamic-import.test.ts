@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -17,7 +19,7 @@ const subEntry = path.resolve(dir, "fixtures/dyn-pkg/sub.mjs");
  */
 const chunkFiles = (cacheDir: string): string[] =>
   cacheFiles(cacheDir).filter(
-    (f) => (f.endsWith(".mjs") || f.endsWith(".js")) && !f.endsWith(".map") && !path.basename(f).startsWith("entry.")
+    (f) => (f.endsWith(".mjs") || f.endsWith(".js")) && !f.endsWith(".map") && !path.basename(f).startsWith("entry."),
   );
 
 let cacheDir: string;
@@ -35,7 +37,7 @@ describe("vite-plugin-precooked: dynamic imports collapse into the one merged ch
       {
         configFile: false,
         plugins: [precooked({ bundles: [{ name: "dyn", entries: { "@precooked-fixtures/dyn-pkg": rootEntry } }] })],
-      }
+      },
     );
     expect(module.result.root).toBe("dyn-root");
     // Internal lazy module resolved through the single bundled chunk.
@@ -54,7 +56,7 @@ describe("vite-plugin-precooked: dynamic imports collapse into the one merged ch
             bundles: [{ name: "dyn", entries: { "@precooked-fixtures/dyn-pkg": rootEntry }, subpaths: true }],
           }),
         ],
-      }
+      },
     );
     expect(module.result.root).toBe("dyn-root");
     expect(module.result.sub).toBe("dyn-sub");
@@ -77,7 +79,7 @@ describe("vite-plugin-precooked: dynamic imports collapse into the one merged ch
             ],
           }),
         ],
-      }
+      },
     );
     expect(module.result.sameRoot).toBe(true);
     expect(module.result.internalA).toBe("lazy-value");
@@ -99,7 +101,7 @@ describe("vite-plugin-precooked: dynamic imports collapse into the one merged ch
             watch: false,
           },
         ],
-        { cacheDir: runDir }
+        { cacheDir: runDir },
       );
       await handle.resolve("dyn");
       // Exactly one chunk on disk: the merged artifact. A split `./lazy.mjs`

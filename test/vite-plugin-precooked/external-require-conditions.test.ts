@@ -7,8 +7,10 @@
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const cjsEntry = path.resolve(import.meta.dirname, "fixtures/cjs-graph/entry.mjs");

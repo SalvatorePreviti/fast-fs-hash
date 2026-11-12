@@ -17,8 +17,10 @@ import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs
 import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-prune-files-bench-${process.pid}`);
@@ -63,7 +65,7 @@ describe("pruneFiles", async () => {
       bench("native (async)", async () => void (await native.pruneFiles(FLAT, { maxCount: 100, dryRun: true }))),
       bench("Node.js (sync, readdir + stat + sort)", () => void nodePruneSync(FLAT, 100)),
       bench("Node.js (async, readdir + stat + sort)", async () => void (await nodePrune(FLAT, 100))),
-      opts
+      opts,
     );
   });
 
@@ -75,7 +77,7 @@ describe("pruneFiles", async () => {
       bench("native (async)", async () => void (await native.pruneFiles(FLAT, { maxCount: 10_000 }))),
       bench("Node.js (sync, readdir count)", () => void (readdirSync(FLAT).length <= 10_000)),
       bench("Node.js (async, readdir count)", async () => void ((await readdir(FLAT)).length <= 10_000)),
-      opts
+      opts,
     );
   });
 });

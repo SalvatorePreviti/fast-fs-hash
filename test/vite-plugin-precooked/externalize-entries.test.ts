@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { artifactPathOf, definePrecookedBundles, precooked } from "./_precooked.ts";
 
 // A declared specifier can leave vite's graph entirely: node loads the on-disk proxy itself, which
@@ -43,7 +45,7 @@ function writeFixture(): string {
       // The `*` pattern is deliberately not a named subpath: node can resolve through it, but
       // `expandSubpaths` skips it, so `internal.mjs` is reachable without the bundle exposing it.
       exports: { ".": "./index.mjs", "./deep": "./deep.mjs", "./*": "./*" },
-    })
+    }),
   );
   return path.join(pkgRoot, "index.mjs");
 }
@@ -51,7 +53,7 @@ function writeFixture(): string {
 function makeHandle(entry: string, externalizeEntries: boolean) {
   return definePrecookedBundles(
     [{ name: "ext", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false }],
-    { cacheDir: path.join(dir, "cache"), prebuild: true, externalizeEntries }
+    { cacheDir: path.join(dir, "cache"), prebuild: true, externalizeEntries },
   );
 }
 
@@ -97,7 +99,7 @@ describe("vite-plugin-precooked: externalizing declared entries to their on-disk
 
     // Different proxies, one artifact — which is what keeps the package a single instance.
     expect(artifactOf(readFileSync(subpath.id, "utf8"), subpath.id)).toBe(
-      artifactOf(readFileSync(barrel.id, "utf8"), barrel.id)
+      artifactOf(readFileSync(barrel.id, "utf8"), barrel.id),
     );
   });
 

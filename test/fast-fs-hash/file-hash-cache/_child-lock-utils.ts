@@ -6,7 +6,6 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-
 import { fork } from "node:child_process";
 import path from "node:path";
 
@@ -34,7 +33,7 @@ export function cleanupChildren(): void {
 export function lockInChild(
   cp: string,
   files: string[],
-  rootPath: string
+  rootPath: string,
 ): Promise<{ child: ChildProcess; acquired: boolean }> {
   return new Promise((resolve, reject) => {
     const args = JSON.stringify({ mode: "lock-and-hang", cachePath: cp, rootPath, files });

@@ -1,9 +1,17 @@
 {
   "recommendations": [
-    "biomejs.biome",
     "llvm-vs-code-extensions.vscode-clangd",
     "pflannery.vscode-versionlens",
     "donjayamanne.githistory",
-    "eamodio.gitlens"
+    "eamodio.gitlens",
+    "VoidZero.vite-plus-extension-pack",
+    "vadimcn.vscode-lldb"
+  ],
+  "unwantedRecommendations": [
+    "esbenp.prettier-vscode",
+    "dbaeumer.vscode-eslint",
+    "biomejs.biome",
+    "ms-vscode.cpptools",
+    "xaver.clang-format"
   ]
 }

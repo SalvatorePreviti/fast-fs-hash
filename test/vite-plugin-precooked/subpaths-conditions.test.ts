@@ -18,7 +18,9 @@
  */
 
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
@@ -52,7 +54,7 @@ describe("vite-plugin-precooked: subpath resolution honors exports conditions", 
     // path and assert it's the .js file.
     const inputs = Array.from(built.inputFiles);
     const constantsFile = inputs.find(
-      (f) => f.endsWith(`${path.sep}constants.js`) || f.endsWith(`${path.sep}constants.cjs`)
+      (f) => f.endsWith(`${path.sep}constants.js`) || f.endsWith(`${path.sep}constants.cjs`),
     );
     expect(constantsFile).toBeDefined();
     expect(constantsFile).toMatch(/constants\.js$/);

@@ -11,9 +11,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { runnerImport } from "vite";
 import type { SourceMapsOption } from "vite-plugin-precooked";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles, generationDirs } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -55,7 +57,7 @@ function makeHandle(buildCounter: { n: number }, sourceMaps?: SourceMapsOption) 
         }),
       },
     ],
-    { cacheDir, sourceMaps }
+    { cacheDir, sourceMaps },
   );
 }
 
@@ -93,7 +95,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     const mutablePackageJson = path.join(mutableFixtureDir, "package.json");
     writeFileSync(
       mutablePackageJson,
-      JSON.stringify({ name: "@precooked-fixtures/mutable", type: "module", main: "./index.mjs" })
+      JSON.stringify({ name: "@precooked-fixtures/mutable", type: "module", main: "./index.mjs" }),
     );
     writeFileSync(mutableEntry, "export const value = 1;\n");
 
@@ -119,13 +121,13 @@ describe("vite-plugin-precooked: disk cache", () => {
               }),
             },
           ],
-          { cacheDir }
+          { cacheDir },
         );
 
       const mutableConsumer = path.join(mutableFixtureDir, "consumer.mjs");
       writeFileSync(
         mutableConsumer,
-        `import { value } from "@precooked-fixtures/mutable";\nexport const result = { value };\n`
+        `import { value } from "@precooked-fixtures/mutable";\nexport const result = { value };\n`,
       );
 
       // First run: build.
@@ -194,7 +196,7 @@ describe("vite-plugin-precooked: disk cache", () => {
               }),
             },
           ],
-          { cacheDir }
+          { cacheDir },
         );
 
       const consumer = path.join(fixtureDir, "consumer.mjs");
@@ -254,12 +256,12 @@ describe("vite-plugin-precooked: disk cache", () => {
         [{ name: "hello", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry } }],
         {
           cacheDir: linkedCacheDir,
-        }
+        },
       );
 
       // Canonicalized, then the handle's own `<id>/<profile>` folder below it.
       expect(handle.cacheDir).toBe(
-        path.join(realpathSync.native(realDir), "nested/cache", "t", process.env.NODE_ENV ?? "default")
+        path.join(realpathSync.native(realDir), "nested/cache", "t", process.env.NODE_ENV ?? "default"),
       );
 
       let n = 0;
@@ -283,7 +285,7 @@ describe("vite-plugin-precooked: disk cache", () => {
               }),
             },
           ],
-          { cacheDir: linkedCacheDir }
+          { cacheDir: linkedCacheDir },
         );
 
       n = 0;
@@ -326,7 +328,7 @@ describe("vite-plugin-precooked: disk cache", () => {
             }),
           },
         ],
-        { cacheDir }
+        { cacheDir },
       );
 
     await runnerImport<ResultModule>(consumerEntry, {
@@ -369,7 +371,7 @@ describe("vite-plugin-precooked: disk cache", () => {
             }),
           },
         ],
-        { id: "env", cacheDir }
+        { id: "env", cacheDir },
       );
       await runnerImport(consumerEntry, { configFile: false, plugins: [precooked({ handle })] });
       return n;
@@ -418,7 +420,7 @@ describe("vite-plugin-precooked: disk cache", () => {
             }),
           },
         ],
-        { cacheDir }
+        { cacheDir },
       );
 
     n = 0;
@@ -463,7 +465,7 @@ describe("vite-plugin-precooked: disk cache", () => {
             }),
           },
         ],
-        { cacheDir, extraFingerprint: handleExtra }
+        { cacheDir, extraFingerprint: handleExtra },
       );
 
     n = 0;
@@ -553,7 +555,7 @@ describe("vite-plugin-precooked: disk cache", () => {
     const build = async (extraFingerprint: string) => {
       await using handle = definePrecookedBundles(
         [{ name: "st", entries: { st: entry }, extraFingerprint, watch: false }],
-        { cacheDir, projectRoot: cacheDir }
+        { cacheDir, projectRoot: cacheDir },
       );
       const built = await handle.resolve("st");
       return { file: built.file, fromCache: built.fromCache };

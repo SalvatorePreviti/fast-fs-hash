@@ -8,9 +8,11 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import type { FileHashCacheSession } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 //  - Fixture setup
@@ -29,7 +31,7 @@ async function withCache<T>(
   cp: string,
   files: string[],
   opts: { rootPath?: string; version?: number; fingerprint?: Uint8Array | null; lockTimeoutMs?: number },
-  run: (session: FileHashCacheSession, cache: FileHashCache) => Promise<T> | T
+  run: (session: FileHashCacheSession, cache: FileHashCache) => Promise<T> | T,
 ): Promise<T> {
   const cache = new FileHashCache({ cachePath: cp, files, ...opts });
   using session = await cache.open();

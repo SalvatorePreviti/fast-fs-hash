@@ -1,5 +1,5 @@
 import { add, greeting } from "@precooked-fixtures/hello-pkg";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 
 declare const __PROJECT_NAME__: string;
 

@@ -2,9 +2,11 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import type { BuiltBundle } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const jsdomEntry = path.resolve(import.meta.dirname, "../../node_modules/jsdom/lib/api.js");
@@ -82,7 +84,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     // Other transitives (e.g. whatwg-mimetype, undici) fell through to
     // default "external" → emitted as runtime requires.
     expect(readCode(built)).toMatch(
-      /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/
+      /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/,
     );
   });
 
@@ -111,7 +113,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     expect(readCode(built)).toContain("MemoryCookieStore");
     // Falls through to "external": whatwg-mimetype emitted as runtime require.
     expect(readCode(built)).toMatch(
-      /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/
+      /\b\w+\(["'`][^"'`]*[/\\]node_modules[/\\][^"'`]*whatwg-mimetype[/\\][^"'`]*["'`]\)/,
     );
   });
 
@@ -130,7 +132,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
           transitivePackages: "bundle",
         },
       ],
-      { transitivePackages: "external" }
+      { transitivePackages: "external" },
     );
     const built = await handle.resolve("ovr");
 
@@ -158,7 +160,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
     // when per-bundle has no opinion.
     await using handle = definePrecookedBundles(
       [{ name: "h-auto", entries: { jsdom: jsdomEntry }, cache: false, watch: false }],
-      { transitivePackages: "bundle" }
+      { transitivePackages: "bundle" },
     );
     const built = await handle.resolve("h-auto");
 
@@ -214,7 +216,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
           {
             name: "linked",
             entries: Object.fromEntries(
-              Object.entries(entries).map(([n, [ext]]) => [n, path.join(root, `${n}.${ext}`)])
+              Object.entries(entries).map(([n, [ext]]) => [n, path.join(root, `${n}.${ext}`)]),
             ),
             cache: false,
             watch: false,
@@ -223,7 +225,7 @@ describe("vite-plugin-precooked: transitivePackages option", () => {
             subpaths: true,
           },
         ],
-        { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") }
+        { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") },
       );
       const got: Record<string, unknown> = {};
       for (const name of Object.keys(entries)) {

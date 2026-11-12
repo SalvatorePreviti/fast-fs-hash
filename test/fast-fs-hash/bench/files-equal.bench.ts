@@ -12,8 +12,10 @@
 import { copyFileSync, statSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -113,7 +115,7 @@ describe("filesEqual", async () => {
       bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(medium.file, mediumCopy);
       }),
-      IO_BENCH_OPTS
+      IO_BENCH_OPTS,
     );
   });
 
@@ -125,7 +127,7 @@ describe("filesEqual", async () => {
       bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(large.file, largeCopy);
       }),
-      IO_BENCH_OPTS
+      IO_BENCH_OPTS,
     );
   });
 
@@ -137,7 +139,7 @@ describe("filesEqual", async () => {
       bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(medium.file, mediumDiff);
       }),
-      IO_BENCH_OPTS
+      IO_BENCH_OPTS,
     );
   });
 
@@ -149,7 +151,7 @@ describe("filesEqual", async () => {
       bench("Node.js (fs.open + read + compare)", async () => {
         await nodeFilesEqual(medium.file, large.file);
       }),
-      IO_BENCH_OPTS
+      IO_BENCH_OPTS,
     );
   });
 });

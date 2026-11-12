@@ -386,7 +386,7 @@ export interface IXxHash128Functions {
     offset: number,
     length: number,
     out: TOut,
-    outOffset?: number
+    outOffset?: number,
   ): TOut;
   /** Digest a string's UTF-8 bytes. */
   digestString(input: string): Buffer;
@@ -399,7 +399,7 @@ export interface IXxHash128Functions {
     path: string,
     out: TOut,
     outOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut>;
   /** One digest over several files, hashed in order on a single thread. */
   digestFilesSequential(paths: readonly string[], throwOnError?: boolean): Promise<Buffer>;
@@ -408,7 +408,7 @@ export interface IXxHash128Functions {
     paths: readonly string[],
     out: TOut,
     outOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut>;
   /** One digest over several files, hashed concurrently across pool threads. */
   digestFilesParallel(paths: readonly string[], concurrency?: number, throwOnError?: boolean): Promise<Buffer>;
@@ -418,7 +418,7 @@ export interface IXxHash128Functions {
     out: TOut,
     outOffset?: number,
     concurrency?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut>;
 }
 

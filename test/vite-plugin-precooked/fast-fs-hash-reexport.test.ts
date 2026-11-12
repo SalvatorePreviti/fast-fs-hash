@@ -10,7 +10,7 @@
 
 import * as direct from "fast-fs-hash";
 import * as reexported from "vite-plugin-precooked/fast-fs-hash";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 
 test("the subpath re-export is the same module instance as fast-fs-hash itself", () => {
   expect(reexported.FileHashCache).toBe(direct.FileHashCache);

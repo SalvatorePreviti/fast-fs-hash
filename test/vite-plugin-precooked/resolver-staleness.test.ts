@@ -16,7 +16,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const SPEC = "@precooked-fixtures/staleness";
@@ -37,7 +39,7 @@ function writeDep(sourceTarget: string): void {
       version: "1.0.0",
       type: "module",
       exports: { ".": { source: sourceTarget, default: "./dist.mjs" } },
-    })
+    }),
   );
 }
 
@@ -49,7 +51,7 @@ beforeEach(() => {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     path.join(pkgDir, "package.json"),
-    JSON.stringify({ name: SPEC, version: "1.0.0", type: "module", exports: { ".": "./index.mjs" } })
+    JSON.stringify({ name: SPEC, version: "1.0.0", type: "module", exports: { ".": "./index.mjs" } }),
   );
   entry = path.join(pkgDir, "index.mjs");
   writeFileSync(entry, 'export { origin } from "dep";\n');
@@ -73,7 +75,7 @@ test("a dependency's rewritten package.json is honoured by the next build, not a
         watch: false,
       },
     ],
-    { projectRoot: projectDir, cacheDir: path.join(projectDir, ".cache") }
+    { projectRoot: projectDir, cacheDir: path.join(projectDir, ".cache") },
   );
 
   // Asserted on the artifact rather than by importing it: the fingerprint is stable across these

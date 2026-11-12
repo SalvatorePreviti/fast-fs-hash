@@ -9,8 +9,10 @@
 
 import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { FileHashCache } from "fast-fs-hash";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "touch-on-use");

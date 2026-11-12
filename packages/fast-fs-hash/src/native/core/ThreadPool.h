@@ -78,7 +78,9 @@ namespace fast_fs_hash {
      * @param min_per_thread  Minimum work items per thread to avoid over-splitting.
      * @return Clamped thread count in [1, MAX_WORKERS].
      */
-    static inline int compute_threads(int concurrency, size_t work_count, int max_threads, size_t min_per_thread) noexcept {
+    static inline int compute_threads(
+      int concurrency, size_t work_count, int max_threads, size_t min_per_thread
+    ) noexcept {
       int hw = static_cast<int>(hardware_concurrency());
       if (hw < 2) [[unlikely]] {
         hw = 2;

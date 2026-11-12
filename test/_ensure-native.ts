@@ -19,7 +19,7 @@ export default function setup(): void {
   if (!built) {
     throw new Error(
       "fast-fs-hash native addon is not built.\n" +
-        "  Run `npm run build:native` first, or set FAST_FS_HASH_NO_NATIVE=1 to skip the native paths."
+        "  Run `npm run build:native` first, or set FAST_FS_HASH_NO_NATIVE=1 to skip the native paths.",
     );
   }
 }

@@ -9,7 +9,9 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterAll, expect, test } from "vitest";
+
+import { afterAll, expect, test } from "vite-plus/test";
+
 import {
   definePrecookedBundles,
   forgetPublishedManifests,
@@ -62,7 +64,7 @@ async function loadInWorker(slot: string, targets: string[]): Promise<Seen> {
       // claimed — every module under the project would look like a second instance.
       { name: "local", entries: { "#local-entry": path.join(LOCAL, "b.mjs") }, watch: false },
     ],
-    { cacheDir: path.join(testCacheDir(), slot), registerHooks: true }
+    { cacheDir: path.join(testCacheDir(), slot), registerHooks: true },
   );
   await precooked({ handle }).configResolved?.();
   const env = workerEnvFor(handle.cacheDir);

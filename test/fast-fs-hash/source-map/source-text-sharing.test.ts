@@ -15,7 +15,9 @@ import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { afterAll, beforeAll, expect, test } from "vitest";
+
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+
 import { sharedSourceTextSync } from "../../../packages/fast-fs-hash/src/loader-cache";
 import { tmpRoot } from "../_tmp-root";
 
@@ -98,7 +100,7 @@ test("several isolates share one buffer, and exiting while holding it is safe", 
           live.push(w);
           w.once("message", resolve);
           w.once("error", reject);
-        })
+        }),
       );
     }
 

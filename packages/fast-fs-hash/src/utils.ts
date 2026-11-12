@@ -343,7 +343,7 @@ function _isUnderRoot(path: string, dirLen: number, allowed: string, allowedLen:
       return false;
     }
   }
-  return dirLen === allowedLen || path.charCodeAt(allowedLen) === 0x2f /* '/' */;
+  return dirLen === allowedLen || path.charCodeAt(allowedLen) === 0x2f; /* '/' */
 }
 
 /**

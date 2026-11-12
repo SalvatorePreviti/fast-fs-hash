@@ -8,8 +8,7 @@
  */
 
 import { utimes } from "node:fs/promises";
-import type { FileHashCache } from "./FileHashCache";
-import { FileHashCacheSession } from "./FileHashCacheSession";
+
 import {
   H_FILE_COUNT,
   HEADER_SIZE,
@@ -48,6 +47,8 @@ import {
 } from "./file-hash-cache-internal";
 import type { FileHashCacheOptions, FileHashCacheWriteOptions } from "./file-hash-cache-types";
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
+import type { FileHashCache } from "./FileHashCache";
+import { FileHashCacheSession } from "./FileHashCacheSession";
 import { bufferAlloc } from "./functions";
 import { encodeNormalizedPaths, pathResolve, toRelativePath } from "./utils";
 import type { Watcher } from "./Watcher";
@@ -102,7 +103,7 @@ const EMPTY_FILES: readonly string[] = Object.freeze([]);
 function lazySlotPromise(
   map: Map<string, PathMutexSlot | null>,
   key: string,
-  current: PathMutexSlot | null
+  current: PathMutexSlot | null,
 ): Promise<void> {
   if (current !== null) {
     return current.p;
@@ -415,7 +416,7 @@ export class FileHashCacheInternal {
     signal: AbortSignal | null | undefined,
     lockTimeoutMs: number,
     acquireP: Promise<number>,
-    lockOnly: boolean
+    lockOnly: boolean,
   ): Promise<FileHashCacheSession> {
     const elapsed = await acquireP;
     if (elapsed < 0) {
@@ -449,7 +450,7 @@ export class FileHashCacheInternal {
     options: FileHashCacheWriteOptions | null,
     sig: AbortSignal | null | undefined,
     lockTimeoutMs: number,
-    useHeldFd: boolean
+    useHeldFd: boolean,
   ): Promise<boolean> {
     if (this.reuseMode && this.fileCount === 0) {
       throw new Error("FileHashCache: files must be set before writing");
@@ -479,7 +480,7 @@ export class FileHashCacheInternal {
         this.getRootPathBuf(),
         options?.compressedPayloads ?? null,
         options?.uncompressedPayloads ?? null,
-        useHeldFd
+        useHeldFd,
       );
     } finally {
       teardownCancel(sig, cancelCb);
@@ -661,7 +662,7 @@ export class FileHashCacheInternal {
     signal: AbortSignal | null | undefined,
     lockTimeoutMs: number,
     map: Map<string, PathMutexSlot | null>,
-    key: string
+    key: string,
   ): Promise<number> {
     // Fastest contended path: no signal AND no finite timeout. Tight `await prev`
     // loop with zero allocations beyond what `await` itself needs.
@@ -779,7 +780,7 @@ export class FileHashCacheInternal {
     signal: AbortSignal | null | undefined,
     lockTimeoutMs: number,
     map: Map<string, PathMutexSlot | null>,
-    key: string
+    key: string,
   ): Promise<number> {
     let totalElapsed = 0;
     let remaining = lockTimeoutMs;
@@ -838,7 +839,7 @@ export class FileHashCacheInternal {
   public async doOpen(
     signal: AbortSignal | null | undefined,
     lockTimeoutMs: number,
-    elapsedWaitMs: number
+    elapsedWaitMs: number,
   ): Promise<FileHashCacheSession> {
     let dataBuf: Buffer;
     try {
@@ -875,7 +876,7 @@ export class FileHashCacheInternal {
             this.encodedPaths,
             this.getRootPathBuf(),
             dirtyBuf,
-            dirtyCount
+            dirtyCount,
           );
         } finally {
           teardownCancel(signal, cancelCb);
@@ -890,7 +891,7 @@ export class FileHashCacheInternal {
           this.encodedPaths,
           this.getRootPathBuf(),
           dirtyBuf,
-          dirtyCount
+          dirtyCount,
         );
       }
 
@@ -958,7 +959,7 @@ export class FileHashCacheInternal {
   public async doOpenLockOnly(
     signal: AbortSignal | null | undefined,
     lockTimeoutMs: number,
-    elapsedWaitMs: number
+    elapsedWaitMs: number,
   ): Promise<FileHashCacheSession> {
     try {
       if (this.activeSession !== null) {

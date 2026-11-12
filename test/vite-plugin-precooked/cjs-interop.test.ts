@@ -1,6 +1,8 @@
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
@@ -45,7 +47,7 @@ describe("vite-plugin-precooked: CJS source interop", () => {
             bundles: [{ name: "cjs-default", entries: { "@precooked-fixtures/cjs-pkg": cjsEntry }, cache: false }],
           }),
         ],
-      }
+      },
     );
 
     // Regression: previously `default` was dropped because rolldown surfaced

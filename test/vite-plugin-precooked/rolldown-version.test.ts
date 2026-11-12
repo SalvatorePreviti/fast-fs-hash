@@ -7,7 +7,9 @@
  */
 
 import { createRequire } from "node:module";
-import { expect, it } from "vitest";
+
+import { expect, it } from "vite-plus/test";
+
 import { loadRolldownVersion } from "../../packages/vite-plugin-precooked/src/lazy-loaders.ts";
 
 it("reads a version that matches the module's VERSION", async () => {

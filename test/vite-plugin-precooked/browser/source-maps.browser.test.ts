@@ -8,7 +8,7 @@
 import type { EncodedSourceMap } from "@jridgewell/trace-mapping";
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 import { format } from "date-fns";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 
 test("thrown-error position maps back to a date-fns source through the served sourcemap", async () => {
   let stack = "";

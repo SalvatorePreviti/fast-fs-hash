@@ -1,5 +1,5 @@
 import { FileHashCache, normalizeFilePaths, toRelativePath } from "fast-fs-hash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 /** The reference: `normalizeFilePaths` is pure JS and is what Windows still runs. */
 function reference(root: string, files: readonly string[]): { kept: string[]; outside: string[] } {

@@ -7,8 +7,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const dir = path.resolve(import.meta.dirname, "fixtures/dual-pkg");
@@ -27,7 +29,7 @@ function host(slot: string, aliases: { find: string | RegExp; replacement: strin
         watch: false,
       },
     ],
-    { cacheDir: path.join(testCacheDir(), slot) }
+    { cacheDir: path.join(testCacheDir(), slot) },
   );
 }
 
@@ -43,7 +45,7 @@ function dualProject(entryCode: string) {
   mkdirSync(pkg, { recursive: true });
   writeFileSync(
     path.join(pkg, "package.json"),
-    JSON.stringify({ name: "dual", exports: { import: "./esm.mjs", require: "./cjs.cjs" } })
+    JSON.stringify({ name: "dual", exports: { import: "./esm.mjs", require: "./cjs.cjs" } }),
   );
   writeFileSync(path.join(pkg, "esm.mjs"), 'export const build = "esm";\n');
   writeFileSync(path.join(pkg, "cjs.cjs"), 'exports.build = "cjs";\n');
@@ -64,7 +66,7 @@ async function builtValue(root: string, find: string, transitivePackages: "exter
         watch: false,
       },
     ],
-    { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") }
+    { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") },
   );
   const file = await precookedNodeEntry(handle, "entry");
   return ((await import(pathToFileURL(file).href)) as { got?: unknown }).got;
@@ -90,7 +92,7 @@ describe("vite-plugin-precooked: aliases", () => {
 
   test("an alias that matches nothing leaves resolution alone", async () => {
     expect(await consumedBuild("miss", [{ find: "not-a-real-package", replacement: path.join(dir, "cjs.js") }])).toBe(
-      "esm"
+      "esm",
     );
   });
 
@@ -109,7 +111,7 @@ describe("vite-plugin-precooked: aliases", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(testCacheDir(), "alias-external") }
+      { cacheDir: path.join(testCacheDir(), "alias-external") },
     );
     const file = await precookedNodeEntry(handle, "@precooked-fixtures/dual-consumer");
     // Externalized to the aliased file, so the value is the aliased one and the artifact imports it

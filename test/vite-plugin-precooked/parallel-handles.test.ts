@@ -10,7 +10,9 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterAll, expect, test } from "vitest";
+
+import { afterAll, expect, test } from "vite-plus/test";
+
 import {
   definePrecookedBundles,
   forgetPublishedManifests,
@@ -76,7 +78,7 @@ test("two handles on different cache dirs both reach the worker", async () => {
         resolve(m);
       });
       w.once("error", reject);
-    }
+    },
   );
 
   expect(error).toBeUndefined();

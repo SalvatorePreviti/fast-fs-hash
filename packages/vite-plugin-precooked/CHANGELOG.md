@@ -61,5 +61,5 @@ based on rc.1 feedback.
 - **Coverage thresholds** enforced in CI (lines ≥ 85, functions ≥ 84,
   branches ≥ 72, statements ≥ 86).
 - **Legacy compat probe** (`VITE_LEGACY_PROBE=1`) installs vite@6.4.5
-  + vitest@4.1.12 in a side directory and runs the plugin end-to-end
-  to verify the supported-version floor.
+  - vitest@4.1.12 in a side directory and runs the plugin end-to-end
+    to verify the supported-version floor.

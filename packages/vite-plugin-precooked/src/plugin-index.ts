@@ -8,6 +8,7 @@
  * than a property of an object.
  */
 import { dirname } from "node:path";
+
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { VIRTUAL_PREFIX } from "./merge-plugin.ts";
 import { createPackageJsonReader, entryPackageRoot } from "./package-json.ts";
@@ -142,7 +143,7 @@ export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
   const resolveIdFilter =
     handle._declaredKeys.length > 0
       ? new RegExp(
-          `^(?:(?:${longestFirstAlternation(handle._declaredKeys, escapeRegex)})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`
+          `^(?:(?:${longestFirstAlternation(handle._declaredKeys, escapeRegex)})(?:/[^?#]*|(?=[?#]|$))|${escapedVirtualPrefix})`,
         )
       : new RegExp(`^${escapedVirtualPrefix}`);
 
@@ -153,7 +154,7 @@ export function createPluginIndex(handle: PrecookedBundlesHandle): PluginIndex {
   if (cherryRoots.length > 0) {
     const roots = longestFirstAlternation(
       cherryRoots.map((r) => r.root),
-      pathPattern
+      pathPattern,
     );
     loadAlternatives.push(`(?:${roots})${SEP_PATTERN}`);
   }

@@ -1,8 +1,10 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { createServer, normalizePath } from "vite";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 // Vitest's `fsModuleCache` reuses a module's transformed code across runs under a key it derives from
@@ -23,7 +25,7 @@ function writeFixture(): string {
   // The `*` pattern is no named subpath: `internal.mjs` is reachable only as a deep import into the chunk.
   writeFileSync(
     path.join(pkgRoot, "package.json"),
-    JSON.stringify({ name: SPECIFIER, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } })
+    JSON.stringify({ name: SPECIFIER, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } }),
   );
   return path.join(pkgRoot, "index.mjs");
 }
@@ -31,7 +33,7 @@ function writeFixture(): string {
 function makeHandle(entry: string) {
   return definePrecookedBundles(
     [{ name: "fsc", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false }],
-    { cacheDir: path.join(dir, "cache") }
+    { cacheDir: path.join(dir, "cache") },
   );
 }
 
@@ -75,11 +77,11 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
     await using first = makeHandle(entry);
     await using second = definePrecookedBundles(
       [{ name: "fsc", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false }],
-      { cacheDir: path.join(dir, "other-cache") }
+      { cacheDir: path.join(dir, "other-cache") },
     );
     const testFile = { id: path.join(dir, "a.test.ts") };
     expect(cacheKeyGeneratorOf(precooked({ handle: first }))(testFile)).not.toBe(
-      cacheKeyGeneratorOf(precooked({ handle: second }))(testFile)
+      cacheKeyGeneratorOf(precooked({ handle: second }))(testFile),
     );
   });
 
@@ -186,7 +188,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(dir, "cache") }
+      { cacheDir: path.join(dir, "cache") },
     );
 
     const internal = path.join(path.dirname(entry), "internal.mjs");
@@ -215,7 +217,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
 
     const vite = { resolve: async () => null };
     await expect(precooked({ handle }).resolveId?.handler.call(vite, proxyId)).rejects.toThrow(
-      `no longer holds "${SPECIFIER}/internal.mjs"`
+      `no longer holds "${SPECIFIER}/internal.mjs"`,
     );
   });
 
@@ -228,7 +230,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
       writeFileSync(path.join(pkgRoot, "index.mjs"), "export * from './deep.mjs';\n");
       writeFileSync(
         path.join(pkgRoot, "package.json"),
-        JSON.stringify({ name: `${SPECIFIER}-${name}`, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } })
+        JSON.stringify({ name: `${SPECIFIER}-${name}`, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } }),
       );
       return { specifier: `${SPECIFIER}-${name}`, entry: path.join(pkgRoot, "index.mjs") };
     });
@@ -243,7 +245,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(dir, "cache") }
+      { cacheDir: path.join(dir, "cache") },
     );
     const proxyId = (await precooked({ handle }).resolveId?.handler(`${b.specifier}/deep.mjs`, b.entry)) as string;
     expect(proxyId).toMatch(/^virtual:precook:/);
@@ -261,13 +263,13 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
     writeFileSync(path.join(pkgRoot, "index.mjs"), "export * from './internal.mjs';\n");
     writeFileSync(
       path.join(pkgRoot, "package.json"),
-      JSON.stringify({ name: SPECIFIER, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } })
+      JSON.stringify({ name: SPECIFIER, type: "module", exports: { ".": "./index.mjs", "./*": "./*" } }),
     );
     const importer = path.join(dir, "a.test.ts");
     writeFileSync(importer, "");
     await using other = definePrecookedBundles(
       [{ name: "first", entries: { "@precooked-fixtures/fsc-first": writeFixture() }, cache: false, watch: false }],
-      { cacheDir: path.join(dir, "cache") }
+      { cacheDir: path.join(dir, "cache") },
     );
     await using handle = definePrecookedBundles(
       [
@@ -279,7 +281,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(dir, "second-cache") }
+      { cacheDir: path.join(dir, "second-cache") },
     );
     const server = await createServer({
       configFile: false,
@@ -308,7 +310,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
     await using first = makeHandle(entry);
     await using second = definePrecookedBundles(
       [{ name: "fsc", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false }],
-      { cacheDir: path.join(dir, "second-cache") }
+      { cacheDir: path.join(dir, "second-cache") },
     );
     const secondPlugin = precooked({ handle: second });
     // Minted by the second instance, as an earlier run's importer vitest cached would hold it.
@@ -345,7 +347,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
         { name: "fsc", entries: { "@precooked-fixtures/fsc-other": otherEntry }, cache: false, watch: false },
         { name: "moved", entries: { [SPECIFIER]: entry }, subpaths: true, cache: false, watch: false },
       ],
-      { cacheDir: path.join(dir, "cache") }
+      { cacheDir: path.join(dir, "cache") },
     );
     const server = await createServer({
       configFile: false,
@@ -379,7 +381,7 @@ describe("vite-plugin-precooked: vitest's module cache", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(dir, "cache") }
+      { cacheDir: path.join(dir, "cache") },
     );
 
     const internal = path.join(path.dirname(entry), "internal.mjs");

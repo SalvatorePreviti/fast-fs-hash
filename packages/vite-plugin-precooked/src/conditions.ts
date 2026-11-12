@@ -1,4 +1,5 @@
 import type * as RolldownExperimentalNs from "rolldown/experimental";
+
 import type { ConditionsOption, PrecookedTarget } from "./define-bundles-types.ts";
 import { loadResolverCtor } from "./lazy-loaders.ts";
 import { isUnderNodeModules, safeRealpath } from "./path-utils.ts";
@@ -74,10 +75,7 @@ export class ResolvedConditions {
 }
 
 /** Normalize {@link ConditionsOption}. Handle-level names come first; an explicit list at either scope replaces the default. */
-export function resolveConditions(
-  perBundle?: ConditionsOption | undefined,
-  handleLevel?: ConditionsOption | undefined
-): ResolvedConditions {
+export function resolveConditions(perBundle?: ConditionsOption, handleLevel?: ConditionsOption): ResolvedConditions {
   const bundleNames = namesOf(perBundle);
   const handleNames = namesOf(handleLevel);
   const names =
@@ -227,7 +225,7 @@ async function resolveExtra(
   specifier: string,
   target: PrecookedTarget,
   kind: ImportKind | undefined,
-  cond: ResolvedConditions
+  cond: ResolvedConditions,
 ): Promise<string | undefined> {
   if (cond.names.length === 0) {
     return undefined;
@@ -245,7 +243,7 @@ export async function resolveWithConditions(
   specifier: string,
   target: PrecookedTarget,
   kind: ImportKind | undefined,
-  cond: ResolvedConditions
+  cond: ResolvedConditions,
 ): Promise<string | undefined> {
   return (
     (await resolveExtra(baseDir, specifier, target, kind, cond)) ??
@@ -263,7 +261,7 @@ export async function resolveConditionOverride(
   specifier: string,
   target: PrecookedTarget,
   kind: ImportKind | undefined,
-  cond: ResolvedConditions
+  cond: ResolvedConditions,
 ): Promise<string | undefined> {
   const extra = await resolveExtra(baseDir, specifier, target, kind, cond);
   if (extra === undefined) {

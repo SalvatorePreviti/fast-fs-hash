@@ -6,9 +6,11 @@
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import type { CjsResolutionOption } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const cjsEntry = path.resolve(import.meta.dirname, "fixtures/cjs-graph/entry.mjs");
@@ -25,7 +27,7 @@ function host(slot: string, cjsResolution: CjsResolutionOption) {
         watch: false,
       },
     ],
-    { cacheDir: path.join(testCacheDir(), slot) }
+    { cacheDir: path.join(testCacheDir(), slot) },
   );
 }
 
@@ -80,8 +82,8 @@ describe("vite-plugin-precooked: cjsResolution", () => {
   test("each form is its own cache entry", async () => {
     const names = await Promise.all(
       [true, false, ["dual-conditions"], ["dual-untouched"]].map(
-        async (opt, i) => (await host(`fp-${i}`, opt as CjsResolutionOption).resolve("cjs-host")).file
-      )
+        async (opt, i) => (await host(`fp-${i}`, opt as CjsResolutionOption).resolve("cjs-host")).file,
+      ),
     );
     expect(new Set(names).size).toBe(names.length);
   });

@@ -177,7 +177,7 @@ function generate() {
   }, 0);
 
   console.log(
-    `Generated ${allPaths.length} files in ${RAW_DATA_DIR} (${(totalSize / 1024 / 1024).toFixed(1)} MiB total)`
+    `Generated ${allPaths.length} files in ${RAW_DATA_DIR} (${(totalSize / 1024 / 1024).toFixed(1)} MiB total)`,
   );
 
   return { files: allPaths, modFilePath: _modFilePath, cacheDir };

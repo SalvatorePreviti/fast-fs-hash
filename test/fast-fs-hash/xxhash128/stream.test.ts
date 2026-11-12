@@ -18,7 +18,8 @@
  * - incremental feeding matches single-shot digest
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
+
 import { ALL_BACKENDS, hex, makeAsciiString, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
 
 setupFixtures("stream");

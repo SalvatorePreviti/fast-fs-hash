@@ -8,9 +8,11 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import type { ConditionsOption } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const LINKED = "@precooked-fixtures/linked";
@@ -57,7 +59,7 @@ beforeEach(() => {
       "src/index.cjs": "exports.origin = 'source-cjs';\n",
       "dist/index.mjs": "export const origin = 'dist-esm';\n",
       "dist/index.cjs": "exports.origin = 'dist-cjs';\n",
-    }
+    },
   );
   mkdirSync(path.join(projectDir, "node_modules", "@precooked-fixtures"), { recursive: true });
   symlinkSync(linkedDir, path.join(projectDir, "node_modules", LINKED), "dir");
@@ -69,13 +71,13 @@ beforeEach(() => {
     {
       "src/index.mjs": "export const origin = 'vendor-source';\n",
       "dist/index.mjs": "export const origin = 'vendor-dist';\n",
-    }
+    },
   );
 
   esmEntry = path.join(projectDir, "esm-entry.mjs");
   writeFileSync(
     esmEntry,
-    `export { origin as linked } from ${JSON.stringify(LINKED)};\nexport { origin as vendor } from 'vendor';\n`
+    `export { origin as linked } from ${JSON.stringify(LINKED)};\nexport { origin as vendor } from 'vendor';\n`,
   );
 
   // `require()` reaching the same package, via the ESM wrapper a CJS graph needs to expose names.
@@ -98,7 +100,7 @@ async function load(entry: string, conditions?: ConditionsOption): Promise<Origi
   const spec = "@precooked-fixtures/host";
   const handle = definePrecookedBundles(
     [{ name: "cond", entries: { [spec]: entry }, transitivePackages: "bundle", ...(conditions ? { conditions } : {}) }],
-    { projectRoot: projectDir, cacheDir: path.join(projectDir, ".cache") }
+    { projectRoot: projectDir, cacheDir: path.join(projectDir, ".cache") },
   );
   try {
     const file = await precookedNodeEntry(handle, spec);

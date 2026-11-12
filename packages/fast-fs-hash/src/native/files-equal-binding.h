@@ -16,8 +16,9 @@ namespace fast_fs_hash {
       return Napi::Value(env, nullptr);
     }
     auto deferred = Napi::Promise::Deferred::New(env);
-    auto * worker =
-      new FilesEqualWorker(env, deferred, info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value());
+    auto * worker = new FilesEqualWorker(
+      env, deferred, info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value()
+    );
     worker->Queue();
     return deferred.Promise();
   }

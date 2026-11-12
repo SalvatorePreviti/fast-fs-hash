@@ -77,7 +77,9 @@ namespace fast_fs_hash {
     /** Wait up to ms milliseconds. Returns true if signaled, false on timeout. */
     inline bool wait_for_ms(int ms) noexcept {
 #ifdef __APPLE__
-      return dispatch_semaphore_wait(this->sem_, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(ms) * 1000000)) == 0;
+      return dispatch_semaphore_wait(
+               this->sem_, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(ms) * 1000000)
+             ) == 0;
 #elif defined(_WIN32)
       return WaitForSingleObject(this->sem_, ms) == WAIT_OBJECT_0;
 #else

@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 let dir: string;
@@ -19,7 +21,7 @@ function makePkg(value: string): { entry: string; pkgRoot: string } {
   mkdirSync(pkgRoot, { recursive: true });
   writeFileSync(
     path.join(pkgRoot, "package.json"),
-    JSON.stringify({ name: "@precooked-fixtures/pkg", type: "module" })
+    JSON.stringify({ name: "@precooked-fixtures/pkg", type: "module" }),
   );
   const entry = path.join(pkgRoot, "index.mjs");
   writeFileSync(entry, `export const value = ${JSON.stringify(value)};\n`);
@@ -60,7 +62,7 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
 
     // Race against a hard timeout so a misbehaving watcher can't hang the test.
     const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000)
+      setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000),
     );
     await Promise.race([fired, timeout]);
 
@@ -68,13 +70,133 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     expect(events.some((c) => c.includes("v2"))).toBe(true);
   });
 
+  test.each([
+    { warm: false, label: "built" },
+    { warm: true, label: "served from the cache" },
+  ])("rebuilds for a source edit made while the watcher was starting (bundle $label)", async (c) => {
+    const entry = makePkg("v1").entry;
+    const cacheDir = path.join(dir, ".cache");
+    if (c.warm) {
+      await using warmup = definePrecookedBundles([{ name: "gap", entries: { "@precooked-fixtures/pkg": entry } }], {
+        cacheDir,
+      });
+      await warmup.resolve("gap");
+    }
+    let edited = false;
+    await using handle = definePrecookedBundles([{ name: "gap", entries: { "@precooked-fixtures/pkg": entry } }], {
+      cacheDir,
+      // The build has read its inputs and the watcher is not armed yet: its baseline will hold this edit.
+      onBundleBuilt: () => {
+        if (!edited) {
+          edited = true;
+          writeFileSync(entry, `export const value = "v2";\n`);
+        }
+      },
+    });
+    const sawV2 = new Promise<void>((resolve) => {
+      handle._subscribe("gap", (built) => {
+        if (readFileSync(built.file, "utf8").includes("v2")) {
+          resolve();
+        }
+      });
+    });
+
+    const first = await handle.resolve("gap");
+    const firstCode = readFileSync(first.file, "utf8");
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("no rebuild within 4s for the edit made while the watcher started")), 4000),
+    );
+    await Promise.race([sawV2, timeout]);
+
+    expect(firstCode).toContain("v1");
+  });
+
+  test("reloads nothing for a source touched with the same bytes while the watcher was starting", async () => {
+    const entry = makePkg("v1").entry;
+    let touched = false;
+    let started!: () => void;
+    const watcherStarted = new Promise<void>((resolve) => (started = resolve));
+    await using handle = definePrecookedBundles([{ name: "touch", entries: { "@precooked-fixtures/pkg": entry } }], {
+      cacheDir: path.join(dir, ".cache"),
+      logger: { debug: (message) => message === "watcher started" && started() },
+      onBundleBuilt: () => {
+        if (!touched) {
+          touched = true;
+          utimesSync(entry, new Date(), new Date(Date.now() + 5000)); // stats move, content does not
+        }
+      },
+    });
+    const seen: string[] = [];
+    const fired = new Promise<void>((resolve) => {
+      handle._subscribe("touch", (built) => {
+        seen.push(readFileSync(built.file, "utf8").includes("edited") ? "edited" : "start");
+        resolve();
+      });
+    });
+
+    await handle.resolve("touch");
+    await watcherStarted;
+    writeFileSync(entry, `export const value = "edited";\n`);
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000),
+    );
+    await Promise.race([fired, timeout]);
+
+    expect(seen[0]).toBe("edited");
+  });
+
+  test.each([
+    { cache: true, staleManifest: false, label: "cached" },
+    { cache: false, staleManifest: false, label: "cache: false" },
+    { cache: false, staleManifest: true, label: "cache: false over a manifest a cached build left" },
+  ])(
+    "reloads nothing when the watcher starts, the first bundle a listener gets being a later edit's ($label)",
+    async (c) => {
+      const entry = makePkg("v1").entry;
+      const cacheDir = path.join(dir, ".cache");
+      if (c.staleManifest) {
+        await using cached = definePrecookedBundles(
+          [{ name: "quiet", entries: { "@precooked-fixtures/pkg": entry } }],
+          {
+            cacheDir,
+          },
+        );
+        await cached.resolve("quiet");
+        writeFileSync(entry, `export const value = "v1b";\n`);
+      }
+      let started!: () => void;
+      const watcherStarted = new Promise<void>((resolve) => (started = resolve));
+      await using handle = definePrecookedBundles(
+        [{ name: "quiet", entries: { "@precooked-fixtures/pkg": entry }, cache: c.cache }],
+        { cacheDir, logger: { debug: (message) => message === "watcher started" && started() } },
+      );
+      const seen: string[] = [];
+      const fired = new Promise<void>((resolve) => {
+        handle._subscribe("quiet", (built) => {
+          seen.push(readFileSync(built.file, "utf8").includes("edited") ? "edited" : "start");
+          resolve();
+        });
+      });
+
+      await handle.resolve("quiet");
+      await watcherStarted;
+      writeFileSync(entry, `export const value = "edited";\n`);
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("watcher did not fire within 4s")), 4000),
+      );
+      await Promise.race([fired, timeout]);
+
+      expect(seen[0]).toBe("edited");
+    },
+  );
+
   test("subscribing does NOT trigger a build; the bundle stays lazy until resolve", async () => {
     const { entry } = makePkg("v1");
 
     let builds = 0;
     await using handle = definePrecookedBundles(
       [{ name: "lazy", entries: { "@precooked-fixtures/pkg": entry }, cache: false }],
-      { onBundleBuilt: () => (builds += 1) }
+      { onBundleBuilt: () => (builds += 1) },
     );
 
     // Passive subscribe — must not kick off a build.
@@ -116,7 +238,7 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     writeFileSync(entry, `export const value = "v2";\n`);
 
     const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("watcher did not re-arm within 4s")), 4000)
+      setTimeout(() => reject(new Error("watcher did not re-arm within 4s")), 4000),
     );
     await Promise.race([sawV2, timeout]);
     expect(seen.some((c) => c.includes("v2"))).toBe(true);

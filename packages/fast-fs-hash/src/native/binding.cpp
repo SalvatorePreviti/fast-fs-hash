@@ -66,7 +66,8 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
     "encodedPathsDigestFilesParallelTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesParallelTo)
   );
   exports.Set(
-    "encodedPathsDigestFilesSequentialTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesSequentialTo)
+    "encodedPathsDigestFilesSequentialTo",
+    Napi::Function::New(env, digest_functions::encodedPathsDigestFilesSequentialTo)
   );
   exports.Set("digestFileTo", Napi::Function::New(env, digest_functions::digestFileTo));
 

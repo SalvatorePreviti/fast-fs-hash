@@ -11,8 +11,10 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import { FileHashCache } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-abort-signal");
@@ -48,7 +50,7 @@ describe("AbortSignal cancellation", () => {
 
     const start = Date.now();
     using session = await new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 1 }).open(
-      ac.signal
+      ac.signal,
     );
     const elapsed = Date.now() - start;
     expect(session.status).toBe("lockFailed");
@@ -62,7 +64,7 @@ describe("AbortSignal cancellation", () => {
     const ac = new AbortController();
 
     using session = await new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 1 }).open(
-      ac.signal
+      ac.signal,
     );
     expect(session.status).not.toBe("lockFailed");
     expect(session.disposed).toBe(false);
@@ -94,7 +96,7 @@ describe("AbortSignal cancellation", () => {
     // Open with a signal, then abort before write
     const ac = new AbortController();
     const session = await new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 1 }).open(
-      ac.signal
+      ac.signal,
     );
     expect(session.status).not.toBe("lockFailed");
     expect(session.status).not.toBe("upToDate");

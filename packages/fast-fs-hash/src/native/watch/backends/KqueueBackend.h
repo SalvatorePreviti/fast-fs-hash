@@ -252,7 +252,8 @@ namespace fast_fs_hash {
       const auto vnodeOf = [this, &ev]() -> KVnode * {
         const auto it = this->byFd_.find(static_cast<int>(ev.ident));
         // Gone: closed earlier in this same drain, or its fd number reused by a vnode opened since.
-        return it != this->byFd_.end() && reinterpret_cast<uintptr_t>(ev.udata) == it->second->gen ? it->second : nullptr;
+        return it != this->byFd_.end() && reinterpret_cast<uintptr_t>(ev.udata) == it->second->gen ? it->second
+                                                                                                   : nullptr;
       };
       KVnode * vn = vnodeOf();
       if (!vn) {
@@ -278,7 +279,8 @@ namespace fast_fs_hash {
 
     void handleNodeEvent_(KNode * node, uint32_t ff, std::vector<RawEvent> & out) {
       if ((ff & (NOTE_DELETE | NOTE_RENAME)) && !(ff & NOTE_REVOKE) && this->namesVnode_(node)) {
-        ff &= ~static_cast<uint32_t>(NOTE_DELETE | NOTE_RENAME);  // about a name the object had before this path joined it
+        ff &=
+          ~static_cast<uint32_t>(NOTE_DELETE | NOTE_RENAME);  // about a name the object had before this path joined it
       }
       if (ff & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE)) {
         const std::string gone = node->path;  // the node is freed below
@@ -312,7 +314,7 @@ namespace fast_fs_hash {
       FileMeta & known = this->known_[node->path];
       if (known.differs(meta)) {
         known = meta;
-        out.push_back(RawEvent{node->path, WatchEventType::Update});
+        out.push_back(RawEvent{node->path, WatchEventType::Update, false, meta.size, meta.mtime_ns});
       }
     }
 
@@ -324,7 +326,8 @@ namespace fast_fs_hash {
       struct stat st;
       if (
         (follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) != 0 ||
-        std::pair<uint64_t, uint64_t>{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)} != node->vn->id
+        std::pair<uint64_t, uint64_t>{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)} !=
+          node->vn->id
       ) {
         return false;
       }
@@ -401,7 +404,9 @@ namespace fast_fs_hash {
             if (kn != this->known_.end() && kn->second.ino != static_cast<uint64_t>(st.st_ino)) {
               this->remove_(existing->second, out, false);
               this->add_(child, nullptr, this->known_);
-              out.push_back(RawEvent{child, WatchEventType::Update});
+              const auto added = this->known_.find(child);  // the watched object's fstat: what the next change meets
+              const FileMeta now = added != this->known_.end() ? added->second : poll_meta_from_stat_(st);
+              out.push_back(RawEvent{child, WatchEventType::Update, false, now.size, now.mtime_ns});
             }
           }
         }
@@ -552,7 +557,7 @@ namespace fast_fs_hash {
           info.meta.listedOnly = this->isListedMember_(path);  // as statWatchedFile_: a listed path's meta
           into[path] = info.meta;
           if (out) {
-            out->push_back(RawEvent{path, WatchEventType::Create});
+            out->push_back(RawEvent{path, WatchEventType::Create, false, info.meta.size, info.meta.mtime_ns});
           }
           continue;
         }
@@ -677,7 +682,8 @@ namespace fast_fs_hash {
         return true;
       }
       int fd = -1;
-      if (fdsHeld_.fetch_add(1, std::memory_order_relaxed) < this->fdBudget_) {  // reserved first: watchers on other threads
+      if (fdsHeld_.fetch_add(1, std::memory_order_relaxed) < this->fdBudget_) {  // reserved first: watchers on other
+                                                                                 // threads
         fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS | (follow ? 0 : O_NOFOLLOW));
       } else {
         errno = EMFILE;
@@ -744,7 +750,8 @@ namespace fast_fs_hash {
       if (
         emitDelete &&
         (!node->isDir ||
-         (this->directories_ && (this->isMember_(node->path) || watch_targets_cover(this->treeRoots_, nullptr, node->path))))
+         (this->directories_ &&
+          (this->isMember_(node->path) || watch_targets_cover(this->treeRoots_, nullptr, node->path))))
       ) {
         out.push_back(RawEvent{node->path, WatchEventType::Delete, node->isDir});
       }
@@ -848,7 +855,9 @@ namespace fast_fs_hash {
 
     /** Files mode: the nodes of removed members and roots closed, added ones opened and baselined silently (as at
      *  start()); kept nodes untouched, so nothing is reported for them. Leaves the nodes `arm_` would open. */
-    void retargetMembers_(const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers) {
+    void retargetMembers_(
+      const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers
+    ) {
       const auto & roots = *this->roots_;
       const auto & members = *this->members_;
       std::vector<RawEvent> none;

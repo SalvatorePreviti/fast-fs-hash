@@ -10,7 +10,9 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+
 import { cacheFiles, generationDirs } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
@@ -36,7 +38,7 @@ afterEach(() => {
 async function buildVariant(name: string, variant: number): Promise<string> {
   await using handle = definePrecookedBundles(
     [{ name, entries: { "@x/x": fixtureEntry }, extraFingerprint: `variant-${variant}` }],
-    { id: "app", cacheDir }
+    { id: "app", cacheDir },
   );
   return (await handle.resolve(name)).file;
 }

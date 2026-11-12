@@ -98,7 +98,8 @@ namespace fast_fs_hash {
       if (::GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
         s.present = true;
         s.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-        s.mtime = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        s.mtime =
+          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
         s.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
       }
       ::CloseHandle(h);
@@ -117,7 +118,8 @@ namespace fast_fs_hash {
     return s;
 #else
     struct stat st;
-    return (noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) == 0 ? git_stamp_of_(st) : GitFileStamp();
+    return (noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) == 0 ? git_stamp_of_(st)
+                                                                                    : GitFileStamp();
 #endif
   }
 
@@ -269,7 +271,8 @@ namespace fast_fs_hash {
         i = skipLine(i);
       } else if (ch == '[') {
         std::string name;
-        for (++i; i < n && (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '-' || text[i] == '.'); ++i) {
+        for (++i; i < n && (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '-' || text[i] == '.');
+             ++i) {
           name.push_back(lower(text[i]));
         }
         bool sub = false;  // `[core "x"]` is another section
@@ -340,8 +343,8 @@ namespace fast_fs_hash {
   }
 
   /** The git ignore files read, each parsed when first needed and again once a change is seen (or at `clear`): per
-   *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase. One
-   * mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
+   *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase.
+   * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
     explicit GitIgnoreCache(GitEnv env) :
@@ -352,6 +355,52 @@ namespace fast_fs_hash {
                                           : std::string()
       ),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
+
+    /** The `index.lock` paths of the work trees holding `roots`: each root's innermost folder with a `.git` (the
+     *  root itself included, `/` never), the lock in its git directory (a linked worktree's own), one per work tree. */
+    static std::vector<std::string> indexLocks(const std::vector<std::string> & roots) {
+      std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
+      std::set<std::string> tops;
+      std::vector<std::string> chain;
+      for (const std::string & root : roots) {
+        std::string folder = root;
+        std::string top;
+        chain.clear();
+        while (folder.size() > 1) {  // `/` is never a work tree's top, as for the ignore rules
+          const auto known = topOf.find(folder);
+          if (known != topOf.end()) {
+            top = known->second;
+            break;
+          }
+          chain.push_back(folder);
+          if (git_exists_(folder + "/.git")) {
+            top = folder;
+            break;
+          }
+          const size_t up = folder.rfind('/');
+          if (up == std::string::npos) {
+            break;  // a drive (`C:`)
+          }
+          folder.resize(up);
+        }
+        for (const std::string & walked : chain) {
+          topOf.emplace(walked, top);
+        }
+        if (!top.empty()) {
+          tops.insert(top);
+        }
+      }
+      std::vector<std::string> locks;
+      locks.reserve(tops.size());
+      StampedFiles read;
+      std::string gitDir;
+      std::string commonDir;
+      for (const std::string & top : tops) {
+        topDirs_(top, read, gitDir, commonDir);
+        locks.push_back(gitDir + "/index.lock");
+      }
+      return locks;
+    }
 
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
      *  per-thread memo of its frames keys on it. */
@@ -398,7 +447,8 @@ namespace fast_fs_hash {
           tops.push_back(start);
         }
         // In byte order `a/b-c` lies between `a/b` and `a/b/x`: the folders below follow `a/b/` itself.
-        for (auto it = this->tops_.lower_bound(below); it != this->tops_.end() && it->compare(0, below.size(), below) == 0;
+        for (auto it = this->tops_.lower_bound(below);
+             it != this->tops_.end() && it->compare(0, below.size(), below) == 0;
              ++it) {
           tops.push_back(*it);
         }
@@ -594,7 +644,9 @@ namespace fast_fs_hash {
           std::string gitDir;
           std::string commonDir;
           topDirs_(c->folder, fresh, gitDir, commonDir);
-          if (this->topConfig_(c->folder, gitDir, commonDir, fresh) == f.config && restamp_(f.topFiles, fresh, c->path)) {
+          if (
+            this->topConfig_(c->folder, gitDir, commonDir, fresh) == f.config && restamp_(f.topFiles, fresh, c->path)
+          ) {
             continue;
           }
           this->resetTop_(f);
@@ -711,7 +763,9 @@ namespace fast_fs_hash {
       f.topFiles.clear();
     }
 
-    static std::shared_ptr<const IgnoreRules> readRules_(const std::string & file, bool noFollow, GitFileStamp & stamp) {
+    static std::shared_ptr<const IgnoreRules> readRules_(
+      const std::string & file, bool noFollow, GitFileStamp & stamp
+    ) {
       std::string text;
       return git_read_file_(file, text, noFollow, &stamp) ? git_parse_rules_(text) : nullptr;
     }

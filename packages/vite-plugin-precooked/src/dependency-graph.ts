@@ -27,7 +27,7 @@ export interface SiblingPackage {
  */
 function siblingSpecifiersFor(
   cfg: PrecookedBundleConfig,
-  bundles: readonly PrecookedBundleConfig[]
+  bundles: readonly PrecookedBundleConfig[],
 ): ReadonlyMap<string, string> | undefined {
   const out = new Map<string, string>();
   for (let i = 0, len = bundles.length; i < len; ++i) {
@@ -61,7 +61,7 @@ function siblingSpecifiersFor(
  */
 function siblingPackagesFor(
   cfg: PrecookedBundleConfig,
-  bundles: readonly PrecookedBundleConfig[]
+  bundles: readonly PrecookedBundleConfig[],
 ): ReadonlyMap<string, SiblingPackage> | undefined {
   const out = new Map<string, SiblingPackage>();
   // A package this bundle declares any part of is its own: keeping a second copy on purpose is what

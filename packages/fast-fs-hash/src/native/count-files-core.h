@@ -83,7 +83,8 @@ namespace fast_fs_hash {
 #ifndef _WIN32
   /** Basename length. BSD/macOS carry it in the dirent, so no strlen is needed. */
   FSH_FORCE_INLINE size_t count_dirent_namlen_(const struct dirent * e) noexcept {
-#  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+#  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || \
+    defined(__DragonFly__)
     return e->d_namlen;
 #  else
     return ::strlen(e->d_name);

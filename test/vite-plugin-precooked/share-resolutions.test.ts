@@ -19,7 +19,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterAll, beforeAll, expect, test } from "vitest";
+
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+
 import {
   definePrecookedBundles,
   forgetPublishedManifests,
@@ -76,18 +78,18 @@ async function whichFileDidTheWorkerResolve(
   shareResolutions?: boolean,
   loadFirst?: string,
   /** A second handle on the same cache dir, so the two claims have to be merged into one manifest. */
-  sibling?: boolean
+  sibling?: boolean,
 ): Promise<string> {
   const cacheDir = path.join(testCacheDir(), slot);
   const handle = definePrecookedBundles(
     [{ name: slot, entries: { "@precooked-fixtures/hello-pkg": HELLO }, watch: false }],
-    { cacheDir, registerHooks: true, ...(shareResolutions === undefined ? {} : { shareResolutions }) }
+    { cacheDir, registerHooks: true, ...(shareResolutions === undefined ? {} : { shareResolutions }) },
   );
   await precooked({ handle }).configResolved?.();
   if (sibling) {
     const other = definePrecookedBundles(
       [{ name: slot + "-sibling", entries: { "@precooked-fixtures/hello-pkg": HELLO }, watch: false }],
-      { cacheDir, registerHooks: true }
+      { cacheDir, registerHooks: true },
     );
     await precooked({ handle: other }).configResolved?.();
   }
@@ -130,11 +132,11 @@ test("still shares when the load hook is what opened the addon", async () => {
   const setMain = fixture("resolve-probe-load-first");
   setMain("a.js");
   expect(await whichFileDidTheWorkerResolve("load-first-1", "resolve-probe-load-first", undefined, artifact)).toBe(
-    "a.js"
+    "a.js",
   );
   setMain("b.js");
   expect(await whichFileDidTheWorkerResolve("load-first-2", "resolve-probe-load-first", undefined, artifact)).toBe(
-    "a.js"
+    "a.js",
   );
 });
 

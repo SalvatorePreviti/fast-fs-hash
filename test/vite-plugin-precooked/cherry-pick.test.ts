@@ -2,8 +2,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const LINKED = "@precooked-fixtures/linked-lib";
@@ -62,7 +64,7 @@ describe("vite-plugin-precooked: cherry-pick (Reading B)", () => {
       writeFileSync(path.join(lib, "index.mjs"), "export { state } from './internal.mjs';\n");
       writeFileSync(
         path.join(lib, "package.json"),
-        JSON.stringify({ name: LINKED, type: "module", main: "index.mjs" })
+        JSON.stringify({ name: LINKED, type: "module", main: "index.mjs" }),
       );
       const scope = path.join(root, "app", "node_modules", path.dirname(LINKED));
       mkdirSync(scope, { recursive: true });
@@ -77,7 +79,7 @@ describe("vite-plugin-precooked: cherry-pick (Reading B)", () => {
             watch: false,
           },
         ],
-        { cacheDir: path.join(root, "cache") }
+        { cacheDir: path.join(root, "cache") },
       );
 
       const plugin = precooked({ handle });
@@ -108,7 +110,7 @@ describe("vite-plugin-precooked: cherry-pick (Reading B)", () => {
       writeFileSync(path.join(lib, "package.json"), JSON.stringify({ name: "attr-lib", type: "module" }));
       writeFileSync(
         path.join(lib, "index.mjs"),
-        'import data from "attr-ext/data.json" with { type: "json" };\nexport const v = data.v;\n'
+        'import data from "attr-ext/data.json" with { type: "json" };\nexport const v = data.v;\n',
       );
       await using handle = definePrecookedBundles(
         [
@@ -122,7 +124,7 @@ describe("vite-plugin-precooked: cherry-pick (Reading B)", () => {
           },
         ],
         // The cache inside the project, as by default: the artifact then names the external relatively.
-        { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") }
+        { projectRoot: root, cacheDir: path.join(root, "node_modules", ".precooked") },
       );
 
       const built = await handle.resolve("attr");

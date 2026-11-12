@@ -110,8 +110,8 @@ namespace fast_fs_hash {
     void closeHandles() override {}  // delivery uses the core's uv_async; no own handles
 
    private:
-    static constexpr FSEventStreamEventFlags DROP_FLAGS =
-      kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped;
+    static constexpr FSEventStreamEventFlags DROP_FLAGS = kFSEventStreamEventFlagMustScanSubDirs |
+      kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped;
 
     static void callback_(
       ConstFSEventStreamRef stream,
@@ -150,7 +150,8 @@ namespace fast_fs_hash {
       for (size_t i = 0; i < numEvents && !retired; ++i) {
         const char * p = paths[i];
         if (
-          cookieLen != 0 && ::strncmp(p, cookieDir.c_str(), cookieLen) == 0 && (p[cookieLen] == '/' || p[cookieLen] == '\0')
+          cookieLen != 0 && ::strncmp(p, cookieDir.c_str(), cookieLen) == 0 &&
+          (p[cookieLen] == '/' || p[cookieLen] == '\0')
         ) {
           char * end = nullptr;
           const uint64_t seq = p[cookieLen] == '/' ? std::strtoull(p + cookieLen + 1, &end, 10) : 0;
@@ -290,8 +291,8 @@ namespace fast_fs_hash {
 
     static void barrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->askBarrier_(); }
 
-    /** A rename at a root's real path (its folder or file moved, or its name's case changed): the root is checked at the
-     *  next root check (the link that keeps its path reaching it may come after this event). A folder above a root
+    /** A rename at a root's real path (its folder or file moved, or its name's case changed): the root is checked at
+     * the next root check (the link that keeps its path reaching it may come after this event). A folder above a root
      *  renamed sends no event here: checked at each barrier. */
     void noteRootRenamed_(const char * real) {
       if (!this->roots_) {
@@ -315,7 +316,9 @@ namespace fast_fs_hash {
     void checkResolutions_(bool barrier) {
       const bool every = barrier || this->checkEveryRoot_;
       this->checkEveryRoot_ = false;
-      if ((every || !this->renamedRoots_.empty()) && this->roots_ && this->rootRealIds_.size() == this->roots_->size()) {
+      if (
+        (every || !this->renamedRoots_.empty()) && this->roots_ && this->rootRealIds_.size() == this->roots_->size()
+      ) {
         std::vector<std::string> moved;
         std::vector<std::string> pending;  // renamed roots not reached by their path yet: checked again next time
         std::string listed;
@@ -583,11 +586,14 @@ namespace fast_fs_hash {
       this->gitEntryEvent_(path);
       // A listed file, or a listed file's folder, is watched whatever the rules say.
       const bool overrides = this->members_ && (this->members_->count(path) != 0 || this->isRoot_(path));
-      if ((!overrides && this->ignored_(path, isDir)) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))) {
+      if (
+        (!overrides && this->ignored_(path, isDir)) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))
+      ) {
         return;
       }
       std::string listed;
-      if (renamed && !this->isRoot_(path) && !this->isListedMember_(path) && !spelledOnDisk_(path, listed)) [[unlikely]] {
+      if (renamed && !this->isRoot_(path) && !this->isListedMember_(path) && !spelledOnDisk_(path, listed))
+        [[unlikely]] {
         // On a case- or normalization-insensitive volume the path stats under a spelling no listing gives. One the
         // backend recorded was renamed away (a case-only rename): it and what is under it are gone, the new spelling
         // has its own event. Any other (a save naming a listed file otherwise, a rename never recorded): the listed.

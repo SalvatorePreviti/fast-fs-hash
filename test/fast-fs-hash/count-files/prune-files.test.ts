@@ -8,8 +8,10 @@
 
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "prune-files");
@@ -55,7 +57,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i); // f5 newest … f0 oldest
         }
       },
-      { maxCount: 2 }
+      { maxCount: 2 },
     );
     expect(r).toEqual({ scanned: 6, deleted: 4, deletedBytes: 40n, errors: 0, kept: 2 });
   });
@@ -67,7 +69,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i);
         }
       },
-      { maxCount: 5 }
+      { maxCount: 5 },
     );
     expect(r.deleted).toBe(0);
     expect(r.deletedBytes).toBe(0n);
@@ -93,7 +95,7 @@ describe("pruneFiles", () => {
         file(dir, "old-b.log", 6, old);
         file(dir, "fresh.log", 5, fresh);
       },
-      { maxAgeMs: 60_000 }
+      { maxAgeMs: 60_000 },
     ); // older than 1 minute
     expect(r).toEqual({ scanned: 3, deleted: 2, deletedBytes: 10n, errors: 0, kept: 1 });
   });
@@ -106,7 +108,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.bin`, 30, 1_000_000 + i);
         }
       },
-      { maxTotalBytes: 70 }
+      { maxTotalBytes: 70 },
     );
     expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 60n, errors: 0, kept: 2 });
   });
@@ -120,7 +122,7 @@ describe("pruneFiles", () => {
         file(dir, "s1.mjs", 10, 1_000_100);
         file(dir, "s1.mjs.map", 3, 1_000_101);
       },
-      { group: [".mjs", ".mjs.map"], maxCount: 1 }
+      { group: [".mjs", ".mjs.map"], maxCount: 1 },
     );
     expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 13n, errors: 0, kept: 2 });
   });
@@ -182,7 +184,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i);
         }
       },
-      { maxCount: 1, maxDeletes: 2 }
+      { maxCount: 1, maxDeletes: 2 },
     );
     // 5 would be evicted, but only 2 deleted this call; the other 3 counted as kept.
     expect(r).toEqual({ scanned: 6, deleted: 2, deletedBytes: 20n, errors: 0, kept: 4 });
@@ -228,7 +230,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i);
         }
       },
-      { maxCount: 1, minEntries: 10 }
+      { maxCount: 1, minEntries: 10 },
     );
     expect(r).toEqual({ scanned: 0, deleted: 0, deletedBytes: 0n, errors: 0, kept: 0 });
   });
@@ -255,7 +257,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i);
         }
       },
-      { minFreeBytes: 1 }
+      { minFreeBytes: 1 },
     ); // any real volume has ≥ 1 byte free
     expect(r).toEqual({ scanned: 4, deleted: 0, deletedBytes: 0n, errors: 0, kept: 4 });
   });
@@ -267,7 +269,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i);
         }
       },
-      { minFreeBytes: Number.MAX_SAFE_INTEGER }
+      { minFreeBytes: Number.MAX_SAFE_INTEGER },
     ); // never satisfiable → evicts everything it is allowed to
     // …which is everything but the newest unit: a retention policy never empties
     // a directory, even under disk pressure. Use removeFiles for that.
@@ -282,7 +284,7 @@ describe("pruneFiles", () => {
           file(dir, `f${i}.log`, 10, 1_000_000 + i);
         }
       },
-      { maxCount: 3, maxTotalBytes: 25 }
+      { maxCount: 3, maxTotalBytes: 25 },
     );
     expect(r).toEqual({ scanned: 5, deleted: 3, deletedBytes: 30n, errors: 0, kept: 2 });
   });
@@ -331,7 +333,7 @@ describe("pruneFiles", () => {
             utimesSync(p, t, t);
           }
         },
-        { maxCount: 3 }
+        { maxCount: 3 },
       );
       expect(kept).toEqual(["f5.log", "f6.log", "f7.log"]);
     });
@@ -343,7 +345,7 @@ describe("pruneFiles", () => {
             file(dir, `f${i}.log`, 10, 1_000_000 + i);
           }
         },
-        { maxCount: 1, maxDeletes: 3 }
+        { maxCount: 1, maxDeletes: 3 },
       );
       expect(kept).toEqual(["f3.log", "f4.log", "f5.log", "f6.log", "f7.log"]);
     });
@@ -357,7 +359,7 @@ describe("pruneFiles", () => {
             file(dir, `f${i}.log`, 10, 1_001_000 + i);
           }
         },
-        { maxCount: 1 }
+        { maxCount: 1 },
       );
       expect(kept).toEqual(["f2.log", "old-link.log"]);
     });
@@ -586,7 +588,7 @@ describe("pruneFiles", () => {
             file(dir, `mine${i}.log`, 10, 1_000_000 + i);
           }
         },
-        { maxCount: 2, exclude: "mine*" }
+        { maxCount: 2, exclude: "mine*" },
       );
       // Never candidates at all: not scanned, not counted against the budget, not deleted.
       expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 20n, errors: 0, kept: 2 });
@@ -609,7 +611,7 @@ describe("pruneFiles", () => {
             file(dir, `f${i}.log`, 10, 1_000_000 + i);
           }
         },
-        { maxCount: 0, maxAgeMs: 1_000, keepNewest: false }
+        { maxCount: 0, maxAgeMs: 1_000, keepNewest: false },
       );
       expect(r.deleted).toBe(3);
       expect(r.kept).toBe(0);
@@ -640,7 +642,7 @@ describe("pruneFiles", () => {
             file(dir, `f${i}.bin`, 100, 1_000_000 + i);
           }
         },
-        { maxTotalBytes: 10 }
+        { maxTotalBytes: 10 },
       );
       expect(r.deleted).toBe(3);
       expect(r.kept).toBe(1);
@@ -653,7 +655,7 @@ describe("pruneFiles", () => {
             file(dir, `f${i}.log`, 10, 1_000_000 + i);
           }
         },
-        { maxCount: 0, maxAgeMs: 1 } // "everything is too old"
+        { maxCount: 0, maxAgeMs: 1 }, // "everything is too old"
       );
       expect(r.kept).toBe(1);
     });
@@ -698,7 +700,7 @@ describe("pruneFiles", () => {
             file(dir, `f${i}.log`, 10, 1_000_000 + i);
           }
         },
-        { maxCount: 1, keep: ["nope.log"] }
+        { maxCount: 1, keep: ["nope.log"] },
       );
       expect(r.deleted).toBe(3);
     });

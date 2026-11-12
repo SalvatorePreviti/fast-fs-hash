@@ -7,8 +7,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -18,7 +20,7 @@ function host(slot: string) {
     [{ name: "node-entry-host", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry }, watch: false }],
     {
       cacheDir: path.join(testCacheDir(), slot),
-    }
+    },
   );
 }
 
@@ -37,13 +39,13 @@ describe("vite-plugin-precooked: precookedNodeEntry", () => {
   test("the same specifier yields the same file, so callers can cache the path", async () => {
     const handle = host("stable");
     expect(await precookedNodeEntry(handle, "@precooked-fixtures/hello-pkg")).toBe(
-      await precookedNodeEntry(handle, "@precooked-fixtures/hello-pkg")
+      await precookedNodeEntry(handle, "@precooked-fixtures/hello-pkg"),
     );
   });
 
   test("an undeclared specifier is an error, not a file that fails later at import", async () => {
     await expect(precookedNodeEntry(host("undeclared"), "@precooked-fixtures/nope")).rejects.toThrow(
-      /no bundle declares/
+      /no bundle declares/,
     );
   });
 });

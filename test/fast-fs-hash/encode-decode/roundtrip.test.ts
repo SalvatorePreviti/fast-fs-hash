@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
+
 import { encodeFilePaths } from "../../../packages/fast-fs-hash/src/functions";
 import { decodeOracle } from "./_decode-oracle";
 

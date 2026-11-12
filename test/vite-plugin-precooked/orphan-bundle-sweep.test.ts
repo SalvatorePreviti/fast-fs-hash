@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import type { PrecookedBundlesHandle } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { cacheDirFor } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
@@ -29,7 +31,7 @@ describe("vite-plugin-precooked: orphaned bundle directories", () => {
   test("a directory no live handle declares is collected", async () => {
     const handle = definePrecookedBundles(
       [{ name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false }],
-      { cacheDir: cacheDirFor("orphan-sweep-collect") }
+      { cacheDir: cacheDirFor("orphan-sweep-collect") },
     );
     const stale = fakeBundleDir(handle, "renamed-away");
     expect(existsSync(stale)).toBe(true);
@@ -46,7 +48,7 @@ describe("vite-plugin-precooked: orphaned bundle directories", () => {
         { name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false },
         { name: "b", entries: { "pkg-b": pkgBEntry }, cache: false, watch: false },
       ],
-      { cacheDir: cacheDirFor("orphan-sweep-unbuilt") }
+      { cacheDir: cacheDirFor("orphan-sweep-unbuilt") },
     );
     // Left by an earlier run of the SAME config: still declared, so still live, however old it looks.
     const unbuilt = fakeBundleDir(handle, "b");
@@ -62,7 +64,7 @@ describe("vite-plugin-precooked: orphaned bundle directories", () => {
   test("a directory that is not one of ours is left alone", async () => {
     const handle = definePrecookedBundles(
       [{ name: "vendor", entries: { "vendor-lib": vendorEntry }, cache: false, watch: false }],
-      { cacheDir: cacheDirFor("orphan-sweep-foreign") }
+      { cacheDir: cacheDirFor("orphan-sweep-foreign") },
     );
     const foreign = path.join(handle.cacheDir, "someone-elses-cache");
     mkdirSync(path.join(foreign, "data"), { recursive: true });

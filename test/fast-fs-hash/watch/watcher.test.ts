@@ -1,5 +1,6 @@
 import { fork, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   linkSync,
@@ -15,9 +16,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
-import type { WatchBatch, WatchOptions } from "fast-fs-hash";
+
+import type { WatchBackend, WatchBatch, WatchOptions } from "fast-fs-hash";
 import { toComparablePath, WatchError, Watcher, watch } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
 
@@ -99,8 +102,17 @@ function has(batches: WatchBatch[], path: string, type?: string): boolean {
 /** Every event delivered, in arrival order, as `type path` relative to `dir`, a folder's path ending in `/`. */
 function seenIn(dir: string, batches: WatchBatch[]): string[] {
   return batches.flatMap((b) =>
-    b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`)
+    b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`),
   );
+}
+
+/** `p`'s 8.3 short spelling (Windows), or `p` where the volume makes none. */
+function shortPath(p: string): string {
+  const r = spawnSync("cmd.exe", ["/d", "/c", `for %I in ("${p}") do @echo %~sI`], {
+    encoding: "utf8",
+    windowsVerbatimArguments: true,
+  });
+  return r.stdout.trim() || p;
 }
 
 /** A WatchError's code; any other error (a listener's throw) by its message. */
@@ -189,7 +201,70 @@ for (const backend of WATCH_BACKENDS) {
         await waitFor(() => seenIn(dir, batches).length >= 2);
 
         expect(seenIn(dir, batches).sort()).toEqual(c.expected);
-      }
+      },
+    );
+
+    it.runIf(WINDOWS)(
+      "reports files reached through their 8.3 short names by their long names, without a flush()",
+      async (ctx) => {
+        const dir = freshDir();
+        const outside = join(dir, "..", `${basename(dir)}-out.txt`);
+        mkdirSync(join(dir, "a long folder name"));
+        mkdirSync(join(dir, "an ignored folder"));
+        writeFileSync(join(dir, "a long file name.txt"), "1");
+        writeFileSync(join(dir, "an ignored folder", "y.txt"), "1");
+        const file = shortPath(join(dir, "a long file name.txt"));
+        if (basename(file) === "a long file name.txt") {
+          ctx.skip("this volume makes no 8.3 names");
+        }
+        const batches = await startCollect(opts({ paths: dir, ignore: ["an ignored folder"] }));
+        const put = (path: string) => {
+          writeFileSync(outside, "1");
+          renameSync(outside, path); // in whole: a write after the create could be a second event
+        };
+        const steps: [() => void, string[]][] = [
+          [() => put(join(dir, "notes.txt~")), ["create notes.txt~"]],
+          [() => appendFileSync(file, "2"), ["update a long file name.txt"]],
+          [
+            () => {
+              appendFileSync(join(shortPath(join(dir, "an ignored folder")), "y.txt"), "2");
+              put(join(shortPath(join(dir, "a long folder name")), "x.txt"));
+            },
+            ["create a long folder name/x.txt"],
+          ],
+          [
+            () => renameSync(file, join(dir, "a long file name 2.txt")), // may take the alias the rename frees
+            ["create a long file name 2.txt", "delete a long file name.txt"],
+          ],
+          [() => rmSync(shortPath(join(dir, "a long file name 2.txt"))), ["delete a long file name 2.txt"]],
+          [() => put(join(dir, "end.txt")), ["create end.txt"]], // lands after anything the step before reported
+        ];
+        for (const [act, expected] of steps) {
+          const from = seenIn(dir, batches).length;
+          act();
+          await waitFor(() => seenIn(dir, batches).length >= from + expected.length);
+          expect(seenIn(dir, batches).slice(from).sort()).toEqual(expected);
+        }
+      },
+    );
+
+    it.runIf(WINDOWS)(
+      "reports a file root's writes made through its 8.3 short name, without a flush()",
+      async (ctx) => {
+        const dir = freshDir();
+        const root = join(dir, "a long file name.txt");
+        writeFileSync(root, "1");
+        const file = shortPath(root);
+        if (basename(file) === basename(root)) {
+          ctx.skip("this volume makes no 8.3 names");
+        }
+        const batches = await startCollect(opts({ paths: root }));
+
+        appendFileSync(file, "2");
+        await waitFor(() => seenIn(dir, batches).length > 0);
+
+        expect(seenIn(dir, batches)).toEqual(["update a long file name.txt"]);
+      },
     );
 
     it.skipIf(!CASE_INSENSITIVE).each([
@@ -228,7 +303,7 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
 
         expect(seenIn(dir, batches)).toEqual(["update Foo.txt", "update Foo.txt"]);
-      }
+      },
     );
 
     it("watches a folder moved in over a folder of the same name", async () => {
@@ -603,7 +678,7 @@ for (const backend of WATCH_BACKENDS) {
 
       // a is on the path x/L/a: a cycle, whichever root's walk meets it.
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(outer, e.path))}`)).sort()
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(outer, e.path))}`)).sort(),
       ).toEqual(["update x/L/s.txt", "update y.txt"]);
     });
 
@@ -658,7 +733,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort()
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort(),
       ).toEqual(["update L/b.log", "update M/a.log"]);
     });
 
@@ -818,7 +893,7 @@ for (const backend of WATCH_BACKENDS) {
             ["update a/f.txt", "update b/f.txt"],
           ],
         });
-      }
+      },
     );
 
     it.skipIf(!HAS_FIRMLINK)("watches a folder a symlink reaches through a firmlink, under the link", async () => {
@@ -879,7 +954,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort()
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort(),
       ).toEqual(["update r.txt", "update up/s.txt"]);
     });
 
@@ -969,7 +1044,7 @@ for (const backend of WATCH_BACKENDS) {
         await watchers[watchers.length - 1].flush();
 
         expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
-          ["update alias/f.txt", "update k/sub/f.txt"]
+          ["update alias/f.txt", "update k/sub/f.txt"],
         );
       });
 
@@ -985,7 +1060,7 @@ for (const backend of WATCH_BACKENDS) {
         await watchers[watchers.length - 1].flush();
 
         expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
-          ["update l1/f.txt", "update l2/f.txt"]
+          ["update l1/f.txt", "update l2/f.txt"],
         );
       });
 
@@ -1003,7 +1078,7 @@ for (const backend of WATCH_BACKENDS) {
         await watchers[watchers.length - 1].flush();
 
         expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
-          ["update lnk/t/g.txt", "update real/u/f.txt"]
+          ["update lnk/t/g.txt", "update real/u/f.txt"],
         );
       });
     });
@@ -1169,7 +1244,7 @@ for (const backend of WATCH_BACKENDS) {
         await watchers[watchers.length - 1].flush();
 
         expect(relEvents(batches, dir)).toEqual(["create x\\"]);
-      }
+      },
     );
 
     it("watches a nested root's own removal inside a folder an ignore glob matches (directories: true)", async () => {
@@ -1235,7 +1310,7 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       mkdirSync(join(dir, "gen"));
       const batches = await startCollect(
-        opts({ paths: dir, ignore: ["./dist/", "a/../gen", `../${basename(dir)}/x`] })
+        opts({ paths: dir, ignore: ["./dist/", "a/../gen", `../${basename(dir)}/x`] }),
       );
 
       writeFileSync(join(dir, "dist"), "x"); // `dist/` is the path `<root>/dist`, a file as well as a folder
@@ -1332,7 +1407,7 @@ for (const backend of WATCH_BACKENDS) {
           files: ["k/a.txt", "build/out.js", "out/c.txt"].map((f) => join(dir, f)),
           ignore: ["**/build", "k/*.txt", "a.txt", join(dir, "out")],
           ignoreRules: ["*.txt", "build/"],
-        })
+        }),
       );
 
       for (const f of ["k/a.txt", "build/out.js", "out/c.txt"]) {
@@ -1448,7 +1523,7 @@ for (const backend of WATCH_BACKENDS) {
         await watchers[watchers.length - 1].flush();
 
         expect(relEvents(batches, dir)).toEqual(["create y/b.txt"]);
-      }
+      },
     );
 
     it("reads a relative ignore string as a path or glob from the root, as @parcel/watcher does", async () => {
@@ -1470,7 +1545,7 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       mkdirSync(join(dir, "out"));
       const batches = await startCollect(
-        opts({ paths: dir, ignore: ["out", "*.tmp"], ignoreRules: ["!out", "!*.tmp"] })
+        opts({ paths: dir, ignore: ["out", "*.tmp"], ignoreRules: ["!out", "!*.tmp"] }),
       );
 
       writeFileSync(join(dir, "out", "a.js"), "1");
@@ -1552,7 +1627,7 @@ for (const backend of WATCH_BACKENDS) {
       mkdirSync(join(dir, "build"));
       writeFileSync(join(dir, "a.txt"), "1");
       const batches = await startCollect(
-        opts({ files: [join(dir, "build"), join(dir, "a.txt")], directories: true, ignoreRules: ["build/"] })
+        opts({ files: [join(dir, "build"), join(dir, "a.txt")], directories: true, ignoreRules: ["build/"] }),
       );
 
       rmSync(join(dir, "build"), { recursive: true });
@@ -1894,7 +1969,7 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       files(dir, { "tree/t.txt": "t", "m/a.txt": "a", "m/b.txt": "b" });
       const batches = await startCollect(
-        opts({ paths: join(dir, "tree"), files: [join(dir, "m", "a.txt")], gitignore: true })
+        opts({ paths: join(dir, "tree"), files: [join(dir, "m", "a.txt")], gitignore: true }),
       );
 
       await written(dir, { "m/.git/HEAD": "h", "m/b.txt": "b2", "m/c.txt": "c" });
@@ -2035,8 +2110,8 @@ for (const backend of WATCH_BACKENDS) {
         const events = batches.flatMap((b) =>
           b.events.map(
             (e) =>
-              `${e.type} ${e.path.startsWith(plainPath) ? `plain${e.path.slice(plainPath.length)}` : e.path.slice(dirPath.length + 1)}`
-          )
+              `${e.type} ${e.path.startsWith(plainPath) ? `plain${e.path.slice(plainPath.length)}` : e.path.slice(dirPath.length + 1)}`,
+          ),
         );
         expect(events.sort()).toEqual(["create a/2.md", "create b/3.tmp", "create b/sub/5.txt", "create plain/p.tmp"]);
       } finally {
@@ -2054,7 +2129,7 @@ for (const backend of WATCH_BACKENDS) {
         "cs/.gitignore": "*.LOG\n",
       });
       const batches = await startCollect(
-        opts({ paths: [join(dir, "ci"), join(dir, "cs")], gitignore: true, ignoreRules: ["*.TMP"] })
+        opts({ paths: [join(dir, "ci"), join(dir, "cs")], gitignore: true, ignoreRules: ["*.TMP"] }),
       );
 
       await written(dir, { "ci/a.log": "x", "ci/README.md": "x", "ci/b.tmp": "x", "ci/c.txt": "c", "cs/d.log": "d" });
@@ -2344,7 +2419,7 @@ for (const backend of WATCH_BACKENDS) {
           recreated: [...c.back, "create p/root/b.txt"],
           written: ["update p/root/b.txt"],
         });
-      }
+      },
     );
 
     it.each([
@@ -2391,7 +2466,7 @@ for (const backend of WATCH_BACKENDS) {
           toFolderRoot: aboutRoot(toFolder),
           after: seenIn(base, batches).slice(toFile.length + toFolder.length),
         }).toEqual({ ...expected, after: [] });
-      }
+      },
     );
 
     it.each([
@@ -2472,7 +2547,7 @@ for (const backend of WATCH_BACKENDS) {
         .flatMap((c) => [
           { ...c, mode: "paths" },
           { ...c, mode: "files" },
-        ])
+        ]),
     )(
       "keeps reporting the writes in a $mode watcher whose folder's real path moved while its path reaches it: $name",
       async (c) => {
@@ -2481,7 +2556,7 @@ for (const backend of WATCH_BACKENDS) {
         const root = join(base, c.root);
         writeFileSync(join(root, "a.txt"), "1");
         const batches = await startCollect(
-          opts(c.mode === "files" ? { files: [join(root, "a.txt")] } : { paths: [root] })
+          opts(c.mode === "files" ? { files: [join(root, "a.txt")] } : { paths: [root] }),
         );
         const w = watchers[watchers.length - 1];
 
@@ -2497,7 +2572,7 @@ for (const backend of WATCH_BACKENDS) {
           moved: [],
           written: c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
         });
-      }
+      },
     );
 
     it.each(
@@ -2523,7 +2598,7 @@ for (const backend of WATCH_BACKENDS) {
             renameSync(join(base, "P.tmp"), join(base, "P"));
           },
         },
-      ].filter((c) => !(c.swapsLink && WINDOWS))
+      ].filter((c) => !(c.swapsLink && WINDOWS)),
     )(
       "delivers the writes in a root whose own folder was renamed, its path still reaching it, without a flush(): $name",
       async (c) => {
@@ -2540,7 +2615,7 @@ for (const backend of WATCH_BACKENDS) {
         await waitFor(() => has(batches, join(root, "new.txt"), "create"));
 
         expect(seenIn(root, batches)).toEqual(["update a.txt", "create new.txt"]);
-      }
+      },
     );
 
     it.skipIf(WINDOWS).each([
@@ -2559,7 +2634,7 @@ for (const backend of WATCH_BACKENDS) {
         mkdirSync(outer);
         symlinkSync(join(base, "t1"), link);
         const batches = await startCollect(
-          opts({ paths: c.paths.map((p) => join(base, p)), followSymlinks: c.followSymlinks, directories: true })
+          opts({ paths: c.paths.map((p) => join(base, p)), followSymlinks: c.followSymlinks, directories: true }),
         );
         const w = watchers[watchers.length - 1];
 
@@ -2587,7 +2662,7 @@ for (const backend of WATCH_BACKENDS) {
           repointed: ["create outer/L/t2.txt", "delete outer/L/t1.txt"],
           relinked: ["create outer/L/t1.txt", "delete outer/L/t2.txt"],
         });
-      }
+      },
     );
 
     it.skipIf(WINDOWS).each([
@@ -2641,7 +2716,7 @@ for (const backend of WATCH_BACKENDS) {
           moved: ["create e/x.txt", "delete a/x.txt"],
           written: ["create e/y.txt"],
         });
-      }
+      },
     );
 
     it("reports a file created in a root and then listed as a root itself as created", async () => {
@@ -2871,7 +2946,7 @@ for (const backend of WATCH_BACKENDS) {
           retargeted: ["create link/b.txt", "delete link/a.txt"],
           written: ["update link/b.txt"],
         });
-      }
+      },
     );
 
     it("watches a symlink root to a file as the file it points at", async () => {
@@ -3065,7 +3140,7 @@ for (const backend of WATCH_BACKENDS) {
       const member = join(dir, "x", "link", "f.txt");
       const memberFolder = join(dir, "x", "link", "d");
       const batches = await startCollect(
-        opts({ files: [join(dir, "m.txt"), member, memberFolder], directories: true })
+        opts({ files: [join(dir, "m.txt"), member, memberFolder], directories: true }),
       );
       const w = watchers[watchers.length - 1];
       const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
@@ -3127,7 +3202,7 @@ for (const backend of WATCH_BACKENDS) {
           removed: ["delete m/link"],
           recreated: ["create m/link"],
         });
-      }
+      },
     );
 
     it("reports nothing for a listed member symlink touched itself, its target unchanged (directories: true)", async () => {
@@ -3209,7 +3284,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`)).sort()).toEqual(
-        ["update m/link", "update t/f.txt"]
+        ["update m/link", "update t/f.txt"],
       );
     });
 
@@ -3224,7 +3299,7 @@ for (const backend of WATCH_BACKENDS) {
           files: [join(dir, "x", "m.txt"), join(r, "a"), join(r, "b")],
           directories: true,
           followSymlinks: true,
-        })
+        }),
       );
       const w = watchers[watchers.length - 1];
       const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
@@ -3323,7 +3398,7 @@ for (const backend of WATCH_BACKENDS) {
       await watchers[watchers.length - 1].flush();
 
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)} ${e.isDir}`))
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)} ${e.isDir}`)),
       ).toEqual(["delete d true"]);
     });
 
@@ -3398,7 +3473,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))} ${e.isDir}`)).sort()
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))} ${e.isDir}`)).sort(),
       ).toEqual(["delete d true", "delete d/x.txt false"]);
     });
 
@@ -3418,7 +3493,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))} ${e.isDir}`))
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))} ${e.isDir}`)),
       ).toEqual(["delete L true"]);
     });
 
@@ -3459,7 +3534,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(folder, "x.txt"), "1");
       writeFileSync(join(dir, "f.txt"), "1");
       const batches = await startCollect(
-        opts({ files: [folder, join(folder, "x.txt"), join(dir, "f.txt")], directories: true })
+        opts({ files: [folder, join(folder, "x.txt"), join(dir, "f.txt")], directories: true }),
       );
       const w = watchers[watchers.length - 1];
       const step = async () => {
@@ -3490,7 +3565,7 @@ for (const backend of WATCH_BACKENDS) {
       symlinkSync(join(dir, "t"), link);
       writeFileSync(join(dir, "f.txt"), "1");
       const batches = await startCollect(
-        opts({ files: [link, join(link, "x.txt"), join(dir, "f.txt")], directories: true })
+        opts({ files: [link, join(link, "x.txt"), join(dir, "f.txt")], directories: true }),
       );
       const w = watchers[watchers.length - 1];
       await w.flush();
@@ -3501,7 +3576,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))} ${e.isDir}`))
+        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))} ${e.isDir}`)),
       ).toEqual(["delete L true"]);
     });
 
@@ -3908,7 +3983,7 @@ for (const backend of WATCH_BACKENDS) {
         symlinkSync(join(dir, "o"), join(dir, "t", "ln"));
         symlinkSync(join(dir, "o", "sub"), join(dir, "t", "ln2"));
         const batches = await startCollect(
-          opts({ paths: [join(dir, "t")], files: [join(dir, "o", "m.txt")], followSymlinks: true })
+          opts({ paths: [join(dir, "t")], files: [join(dir, "o", "m.txt")], followSymlinks: true }),
         );
         const w = watchers[watchers.length - 1];
 
@@ -3921,7 +3996,7 @@ for (const backend of WATCH_BACKENDS) {
           "update t/ln/sub/x.txt",
           "update t/ln2/x.txt",
         ]);
-      }
+      },
     );
 
     it("reports nothing for a listed file a tree root comes over and leaves, unchanged", async () => {
@@ -3981,7 +4056,7 @@ for (const backend of WATCH_BACKENDS) {
       const dir = layout();
       const sub = join(dir, "t", "sub");
       const batches = await startCollect(
-        opts({ paths: [join(dir, "t")], files: [join(dir, "o", "m.txt")], directories: true })
+        opts({ paths: [join(dir, "t")], files: [join(dir, "o", "m.txt")], directories: true }),
       );
       const w = watchers[watchers.length - 1];
       const step = async (act: () => void): Promise<string[]> => {
@@ -4126,7 +4201,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(deep, "x.log"), "1");
       writeFileSync(join(deep, "kept.txt"), "1");
       const batches = await startCollect(
-        opts({ paths: [join(dir, "t")], files: [join(deep, "x.log")], ignoreRules: ["*.log"] })
+        opts({ paths: [join(dir, "t")], files: [join(deep, "x.log")], ignoreRules: ["*.log"] }),
       );
       const w = watchers[watchers.length - 1];
 
@@ -4358,7 +4433,7 @@ for (const backend of WATCH_BACKENDS) {
     it("leading:true delivers the first change well before the debounce window", async () => {
       const dir = freshDir();
       const batches = await startCollect(
-        opts({ paths: dir, leading: true, debounceMs: 250, maxDebounceMs: 500, pollIntervalMs: 15 })
+        opts({ paths: dir, leading: true, debounceMs: 250, maxDebounceMs: 500, pollIntervalMs: 15 }),
       );
 
       const file = join(dir, "lead.txt");
@@ -4473,7 +4548,7 @@ for (const backend of WATCH_BACKENDS) {
             throw new Error("listener boom");
           },
           onError: (e) => errors.push(e),
-        })
+        }),
       );
       watchers.push(w);
       await w.start().flush();
@@ -4600,7 +4675,7 @@ for (const backend of WATCH_BACKENDS) {
         } finally {
           chmodSync(locked, 0o755);
         }
-      }
+      },
     );
   });
 
@@ -4758,7 +4833,7 @@ for (const backend of WATCH_BACKENDS) {
           aboutM: directories ? ["delete m/", "create m"] : ["create m"],
           written: ["update m"],
         });
-      }
+      },
     );
 
     it.each([true, false])(
@@ -4789,7 +4864,7 @@ for (const backend of WATCH_BACKENDS) {
           aboutM: directories ? ["delete m", "create m/"] : ["delete m"],
           written: ["update m/a.txt"],
         });
-      }
+      },
     );
 
     it("reports only the files of a folder removed and recreated at once, nothing for the folder (directories: true)", async () => {
@@ -4829,7 +4904,7 @@ for (const backend of WATCH_BACKENDS) {
             }
             --inFlight;
           },
-        })
+        }),
       );
       watchers.push(w);
       await w.start().flush();
@@ -4854,7 +4929,7 @@ for (const backend of WATCH_BACKENDS) {
             throw new Error("async boom");
           },
           onError: (e) => errors.push(e),
-        })
+        }),
       );
       watchers.push(w);
       await w.start().flush();
@@ -4899,7 +4974,7 @@ for (const backend of WATCH_BACKENDS) {
               throw new Error("boom, nobody listening");
             },
             // deliberately NO onError
-          })
+          }),
         );
         watchers.push(w);
         await w.start().flush();
@@ -5181,7 +5256,7 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
       } finally {
         chmodSync(locked, 0o755);
       }
-    }
+    },
   );
 
   it("polls the whole tree once it needs more open files than the process may hold, giving them back", () => {
@@ -5235,6 +5310,69 @@ describe("watcher API surface", () => {
     expect(resolved).toEqual([DEFAULT_BACKEND, DEFAULT_BACKEND, "poll", DEFAULT_BACKEND]);
   });
 
+  describe.skipIf(DEFAULT_BACKEND === "poll")("FAST_FS_HASH_WATCH_BACKEND", () => {
+    const saved = process.env.FAST_FS_HASH_WATCH_BACKEND;
+    afterEach(() => {
+      if (saved === undefined) {
+        delete process.env.FAST_FS_HASH_WATCH_BACKEND;
+      } else {
+        process.env.FAST_FS_HASH_WATCH_BACKEND = saved;
+      }
+    });
+
+    function made(backend?: WatchBackend): Watcher {
+      const w = new Watcher({ paths: freshDir(), ...(backend ? { backend } : {}) });
+      watchers.push(w);
+      return w;
+    }
+
+    it("picks the backend of each watcher made while it is set, over the backend option, its case ignored", async () => {
+      delete process.env.FAST_FS_HASH_WATCH_BACKEND;
+      const before = made();
+      process.env.FAST_FS_HASH_WATCH_BACKEND = "POLL";
+      const started = made();
+      await started.start().flush();
+      const overDefault = made("default").backend;
+      const overOwn = made(DEFAULT_BACKEND).backend;
+      process.env.FAST_FS_HASH_WATCH_BACKEND = "default";
+      const defaultOverPoll = made("poll").backend;
+      process.env.FAST_FS_HASH_WATCH_BACKEND = DEFAULT_BACKEND;
+      const ownOverPoll = made("poll").backend;
+
+      expect({
+        before: before.backend,
+        started: started.backend,
+        overDefault,
+        overOwn,
+        defaultOverPoll,
+        ownOverPoll,
+      }).toEqual({
+        before: DEFAULT_BACKEND,
+        started: "poll",
+        overDefault: "poll",
+        overOwn: "poll",
+        defaultOverPoll: DEFAULT_BACKEND,
+        ownOverPoll: DEFAULT_BACKEND,
+      });
+    });
+
+    it("is ignored when it names no backend this OS runs", () => {
+      const rows = [
+        { value: "", option: "poll" },
+        { value: "pol", option: "poll" },
+        { value: UNSUPPORTED_BACKEND, option: "poll" },
+        { value: " poll", option: undefined },
+        { value: "poll ", option: undefined },
+      ] as const;
+      const resolved = rows.map((row) => {
+        process.env.FAST_FS_HASH_WATCH_BACKEND = row.value;
+        return made(row.option).backend;
+      });
+
+      expect(resolved).toEqual(["poll", "poll", "poll", DEFAULT_BACKEND, DEFAULT_BACKEND]);
+    });
+  });
+
   it.skipIf(DEFAULT_BACKEND === "poll")(
     "delivers a write through the platform's own backend, not by polling",
     async () => {
@@ -5252,7 +5390,7 @@ describe("watcher API surface", () => {
         events: ["create a.txt"],
         backend: DEFAULT_BACKEND,
       });
-    }
+    },
   );
 
   it("stacks nested pause() calls, each lifted by one resume() and all by resume(true)", () => {

@@ -7,7 +7,7 @@ import {
   lz4DecompressBlockAsync,
   lz4DecompressBlockTo,
 } from "fast-fs-hash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 /** Fast buffer equality check — avoids vitest's slow deep comparison on large buffers. */
 function expectBuffersEqual(actual: Buffer | Uint8Array, expected: Buffer | Uint8Array): void {

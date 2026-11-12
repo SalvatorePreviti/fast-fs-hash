@@ -19,8 +19,9 @@
 import { mkdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { findProjectRoot, findProjectRootSync } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 // Place fixtures outside the fast-fs-hash repo so walks don't pick up its
 // real .git / package.json / tsconfig.json as ancestors.
@@ -329,7 +330,7 @@ describe("findProjectRoot [native]", () => {
       });
       const result = findProjectRootSync(
         path.join(base, "deeply/nested/stop/pkg/src"),
-        path.join(base, "deeply/nested/stop")
+        path.join(base, "deeply/nested/stop"),
       );
       expect(result.nearestPackageJson).toBe(path.join(base, "deeply/nested/stop/pkg/package.json"));
       // base's package.json is above stopPath (deeply/nested/stop) — excluded.

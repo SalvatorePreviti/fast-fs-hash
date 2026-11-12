@@ -7,8 +7,10 @@
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -54,7 +56,7 @@ describe("lz4ReadAndCompress (file → compressed buffer)", async () => {
       bench("Node.js readFile + zlib deflate", async () => {
         await nodeReadAndCompress(small.file);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -66,7 +68,7 @@ describe("lz4ReadAndCompress (file → compressed buffer)", async () => {
       bench("Node.js readFile + zlib deflate", async () => {
         await nodeReadAndCompress(medium.file);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -78,7 +80,7 @@ describe("lz4ReadAndCompress (file → compressed buffer)", async () => {
       bench("Node.js readFile + zlib deflate", async () => {
         await nodeReadAndCompress(large.file);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 });

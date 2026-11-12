@@ -379,7 +379,8 @@ namespace stream_functions {
         return Napi::Boolean::New(env, false);
       }
     }
-    Napi::TypeError::New(env, "Invalid stream state: expected object from streamAllocState()").ThrowAsJavaScriptException();
+    Napi::TypeError::New(env, "Invalid stream state: expected object from streamAllocState()")
+      .ThrowAsJavaScriptException();
     return Napi::Value(env, nullptr);
   }
 

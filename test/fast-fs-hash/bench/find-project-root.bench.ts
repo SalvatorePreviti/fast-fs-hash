@@ -15,8 +15,10 @@ import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { findProjectRoot, findProjectRootSync } from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const FIXTURE_DIR = path.join(tmpdir(), `fast-fs-hash-bench-find-project-root-${process.pid}`);
@@ -256,7 +258,7 @@ describe("findProjectRoot", () => {
       bench("Node.js (async, fs.stat)", async () => {
         await nodeFindProjectRoot(shallow.start);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -275,7 +277,7 @@ describe("findProjectRoot", () => {
       bench("Node.js (async, fs.stat)", async () => {
         await nodeFindProjectRoot(deep.start);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -288,7 +290,7 @@ describe("findProjectRoot", () => {
       bench("Node.js (sync, fs.statSync)", () => {
         nodeFindProjectRootSync(missing.start);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 });

@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, test } from "vitest";
+
+import { afterEach, beforeEach, describe, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 let originalCwd: string;
@@ -26,7 +28,7 @@ beforeEach(() => {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     path.join(pkgDir, "package.json"),
-    JSON.stringify({ name: "@x/p", type: "module", main: "./index.mjs" })
+    JSON.stringify({ name: "@x/p", type: "module", main: "./index.mjs" }),
   );
   entry = path.join(pkgDir, "index.mjs");
   writeFileSync(entry, "export const value = 'v1';\n");
@@ -53,7 +55,7 @@ describe("vite-plugin-precooked: watch reacts to config-file changes", () => {
           cache: false,
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
 
     await handle.resolve("p");
@@ -74,8 +76,8 @@ describe("vite-plugin-precooked: watch reacts to config-file changes", () => {
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error(`watcher did not fire on extraInputFiles change within ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
+          TIMEOUT_MS,
+        ),
       ),
     ]);
   });
@@ -89,7 +91,7 @@ describe("vite-plugin-precooked: watch reacts to config-file changes", () => {
           cache: false,
         },
       ],
-      { cacheDir, extraConfigFiles: [extraConfigFile] }
+      { cacheDir, extraConfigFiles: [extraConfigFile] },
     );
 
     await handle.resolve("p");
@@ -109,8 +111,8 @@ describe("vite-plugin-precooked: watch reacts to config-file changes", () => {
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error(`watcher did not fire on extraConfigFiles change within ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
+          TIMEOUT_MS,
+        ),
       ),
     ]);
   });
@@ -124,7 +126,7 @@ describe("vite-plugin-precooked: watch reacts to config-file changes", () => {
           cache: false,
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
 
     await handle.resolve("p");
@@ -144,8 +146,8 @@ describe("vite-plugin-precooked: watch reacts to config-file changes", () => {
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error(`watcher did not fire on tsconfig.json change within ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
+          TIMEOUT_MS,
+        ),
       ),
     ]);
   });

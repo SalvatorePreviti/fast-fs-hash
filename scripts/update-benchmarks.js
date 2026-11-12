@@ -13,14 +13,16 @@
  * run's output, when one exists.
  */
 
-import { execFileSync, execSync } from "node:child_process";
+import { execSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release } from "node:os";
 import { resolve } from "node:path";
+
 import {
   benchArgs,
   benchJsonPath,
   elapsed,
+  formatFileContent,
   logChanged,
   logError,
   logInfo,
@@ -31,22 +33,6 @@ import {
   readJson,
   runScript,
 } from "./lib/utils.js";
-
-const _prettierBin = resolve(ROOT_DIR, "node_modules/.bin/prettier");
-
-function formatMarkdown(content, filePath) {
-  try {
-    return execFileSync(_prettierBin, ["--stdin-filepath", filePath, "--parser", "markdown"], {
-      input: content,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      cwd: ROOT_DIR,
-      shell: process.platform === "win32",
-    });
-  } catch {
-    return content;
-  }
-}
 
 const t0 = performance.now();
 
@@ -915,40 +901,40 @@ readme = updateReadmeSection(
   readme,
   FILES_EQUAL_BENCHMARKS_START,
   FILES_EQUAL_BENCHMARKS_END,
-  filesEqualSections.join("\n")
+  filesEqualSections.join("\n"),
 );
 readme = updateReadmeSection(
   readme,
   FIND_PROJECT_ROOT_BENCHMARKS_START,
   FIND_PROJECT_ROOT_BENCHMARKS_END,
-  findProjectRootSections.join("\n")
+  findProjectRootSections.join("\n"),
 );
 readme = updateReadmeSection(
   readme,
   FIND_NEAREST_PROJECT_FILES_BENCHMARKS_START,
   FIND_NEAREST_PROJECT_FILES_BENCHMARKS_END,
-  findNearestProjectFilesSections.join("\n")
+  findNearestProjectFilesSections.join("\n"),
 );
 readme = updateReadmeSection(
   readme,
   COUNT_FILES_BENCHMARKS_START,
   COUNT_FILES_BENCHMARKS_END,
-  countFilesSections.join("\n")
+  countFilesSections.join("\n"),
 );
 readme = updateReadmeSection(readme, DIR_STATS_BENCHMARKS_START, DIR_STATS_BENCHMARKS_END, dirStatsSections.join("\n"));
 readme = updateReadmeSection(
   readme,
   PRUNE_FILES_BENCHMARKS_START,
   PRUNE_FILES_BENCHMARKS_END,
-  pruneFilesSections.join("\n")
+  pruneFilesSections.join("\n"),
 );
 readme = updateReadmeSection(
   readme,
   WATCH_SNAPSHOT_BENCHMARKS_START,
   WATCH_SNAPSHOT_BENCHMARKS_END,
-  watchSnapshotSections.join("\n")
+  watchSnapshotSections.join("\n"),
 );
-readme = formatMarkdown(readme, README);
+readme = formatFileContent(README, readme);
 
 const original = readFileSync(README, "utf8");
 if (CHECK) {

@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { lz4DecompressAndWrite, lz4DecompressBlock, lz4ReadAndCompress } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "lz4-read-and-compress");
@@ -195,11 +197,11 @@ describe("lz4DecompressAndWrite", () => {
         const srcPath = tmpFile(`dw-conc-src-${i}.bin`, content);
         const compressed = await lz4ReadAndCompress(srcPath);
         return { content, compressed, outPath: join(TMP_DIR, `dw-conc-out-${i}.bin`) };
-      })
+      }),
     );
 
     await Promise.all(
-      pairs.map((p) => lz4DecompressAndWrite(p.compressed.data, p.compressed.uncompressedSize, p.outPath))
+      pairs.map((p) => lz4DecompressAndWrite(p.compressed.data, p.compressed.uncompressedSize, p.outPath)),
     );
 
     for (const p of pairs) {

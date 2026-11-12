@@ -1,5 +1,6 @@
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import type {
   DefinePrecookedBundlesOptions,
   PrecookedBundleConfig,
@@ -11,7 +12,8 @@ import {
   definePrecookedBundles as definePrecookedBundlesReal,
   precooked as precookedReal,
 } from "vite-plugin-precooked";
-import { expect } from "vitest";
+import { expect } from "vite-plus/test";
+
 import { cacheDirFor } from "./_cache-dir.ts";
 
 /** Vitest's own entry, for `node` to run: `node_modules/.bin/vitest` is a shell shim Windows cannot spawn. */
@@ -47,7 +49,7 @@ export function testCacheDir(): string {
  */
 export function definePrecookedBundles(
   bundles: readonly PrecookedBundleConfig[],
-  options?: Partial<DefinePrecookedBundlesOptions>
+  options?: Partial<DefinePrecookedBundlesOptions>,
 ): PrecookedBundlesHandle {
   return definePrecookedBundlesReal(bundles, {
     ...options,

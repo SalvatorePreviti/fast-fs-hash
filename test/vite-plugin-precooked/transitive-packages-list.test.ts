@@ -5,8 +5,10 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
 import type { BuiltBundle, TransitivePackagesOption } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const cjsEntry = path.resolve(import.meta.dirname, "fixtures/cjs-graph/entry.mjs");
@@ -14,7 +16,7 @@ const cjsEntry = path.resolve(import.meta.dirname, "fixtures/cjs-graph/entry.mjs
 function host(slot: string, transitivePackages: TransitivePackagesOption) {
   return definePrecookedBundles(
     [{ name: "list-host", entries: { "@precooked-fixtures/cjs-graph": cjsEntry }, transitivePackages }],
-    { cacheDir: path.join(testCacheDir(), slot) }
+    { cacheDir: path.join(testCacheDir(), slot) },
   );
 }
 

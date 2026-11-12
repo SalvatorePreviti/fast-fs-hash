@@ -7,8 +7,9 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+
 import { explode } from "@precooked-fixtures/throwing-pkg";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 
 test("a forked child runs the precooked setup stub", () => {
   expect((globalThis as Record<string, unknown>).__forksSetupRan).toBe(true);

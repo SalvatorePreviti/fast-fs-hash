@@ -11,7 +11,9 @@
  */
 
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+
 import { definePrecookedBundles, precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
@@ -24,7 +26,7 @@ const handle = definePrecookedBundles(
     { name: "date-fns", entries: { "date-fns": dateFnsEntry }, cache: false, watch: false },
     { name: "jsdom", entries: { jsdom: jsdomEntry }, cache: false, watch: false },
   ],
-  { id: "bench-multi-external" }
+  { id: "bench-multi-external" },
 );
 
 export default defineConfig({

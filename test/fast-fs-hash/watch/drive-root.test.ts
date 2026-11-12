@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import type { WatchOptions } from "fast-fs-hash";
 import { GitIgnore, getWatchEventsSince, Watcher, writeWatchSnapshot } from "fast-fs-hash";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 
@@ -75,7 +77,7 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
           () => writeWhole(join(dir, "sub", "b.txt"), "22"),
           () => writeWhole(join(dir, "c.txt"), "1"),
           () => unlinkSync(join(dir, "a.txt")),
-        ])
+        ]),
       ).toEqual([[`update ${d}/a.txt`], [`update ${d}/sub/b.txt`], [`create ${d}/c.txt`], [`delete ${d}/a.txt`]]);
     });
 
@@ -86,7 +88,7 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
         await eventsPerStep(opts({ paths: drive, files: [`${drive}sub\\b.txt`] }), [
           () => writeWhole(join(dir, "sub", "b.txt"), "22"),
           () => writeWhole(join(dir, "a.txt"), "22"),
-        ])
+        ]),
       ).toEqual([[`update ${d}/sub/b.txt`], [`update ${d}/a.txt`]]);
     });
 
@@ -94,10 +96,10 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
       const { drive, dir } = substDrive();
       const d = drive.slice(0, 2);
       expect(
-        await eventsPerStep(opts({ files: [`${drive}a.txt`] }), [() => writeWhole(join(dir, "a.txt"), "22")])
+        await eventsPerStep(opts({ files: [`${drive}a.txt`] }), [() => writeWhole(join(dir, "a.txt"), "22")]),
       ).toEqual([[`update ${d}/a.txt`]]);
       expect(
-        await eventsPerStep(opts({ paths: `${drive}a.txt` }), [() => writeWhole(join(dir, "a.txt"), "333")])
+        await eventsPerStep(opts({ paths: `${drive}a.txt` }), [() => writeWhole(join(dir, "a.txt"), "333")]),
       ).toEqual([[`update ${d}/a.txt`]]);
     });
 
@@ -121,7 +123,7 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
           () => writeWhole(join(dir, "sub", "y.log"), "1"),
           () => writeWhole(join(dir, "a.txt"), "22"),
           () => writeWhole(join(dir, ".gitignore"), "/*.txt\n"), // another length: a rewrite can share its mtime
-        ])
+        ]),
       ).toEqual([
         [],
         [],
@@ -137,7 +139,7 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
         await eventsPerStep(opts({ paths: drive, ignore: [`${drive}sub`] }), [
           () => writeWhole(join(dir, "sub", "b.txt"), "22"),
           () => writeWhole(join(dir, "a.txt"), "22"),
-        ])
+        ]),
       ).toEqual([[], [`update ${d}/a.txt`]]);
     });
 
@@ -149,7 +151,7 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
         await eventsPerStep(opts({ paths: drive, directories: true }), [
           () => execFileSync("subst", [d, "/d"]),
           () => execFileSync("subst", [d, dir]),
-        ])
+        ]),
       ).toEqual([all.map((p) => `delete ${p}`), all.map((p) => `create ${p}`)]);
     });
 

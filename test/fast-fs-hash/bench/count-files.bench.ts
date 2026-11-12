@@ -15,8 +15,10 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-count-files-bench-${process.pid}`);
@@ -74,7 +76,7 @@ describe("countFiles", async () => {
       bench("native (async)", async () => void (await native.countFiles(FLAT, { onlyFiles: true }))),
       bench("Node.js (sync, readdir withFileTypes)", () => void nodeCountSync(FLAT, false)),
       bench("Node.js (async, readdir withFileTypes)", async () => void (await nodeCount(FLAT, false))),
-      opts
+      opts,
     );
   });
 
@@ -84,7 +86,7 @@ describe("countFiles", async () => {
       bench("native (async)", async () => void (await native.countFiles(TREE, { recursive: true, onlyFiles: true }))),
       bench("Node.js (sync, readdir recursive)", () => void nodeCountSync(TREE, true)),
       bench("Node.js (async, readdir recursive)", async () => void (await nodeCount(TREE, true))),
-      opts
+      opts,
     );
   });
 
@@ -96,7 +98,7 @@ describe("countFiles", async () => {
       bench("native (async)", async () => void (await native.countFiles(FLAT))),
       bench("Node.js (sync, readdir)", () => void readdirSync(FLAT).length),
       bench("Node.js (async, readdir)", async () => void (await readdir(FLAT)).length),
-      opts
+      opts,
     );
   });
 });

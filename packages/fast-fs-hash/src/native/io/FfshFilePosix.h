@@ -212,7 +212,8 @@ namespace fast_fs_hash {
      * @param cancel    Optional LockCancel — fire() sets fired_ flag; poll_lock_ exits within one sleep.
      * @return FfshFile with the locked fd, or invalid on failure.
      */
-    static FSH_NO_INLINE FfshFile open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
+    static FSH_NO_INLINE FfshFile
+    open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
       FfshFile f;
 
       if (!path || path[0] == '\0') [[unlikely]] {
@@ -480,7 +481,9 @@ namespace fast_fs_hash {
       ra.ra_count = static_cast<int>(len > 0 && len < RDADVISE_MAX ? len : RDADVISE_MAX);
       ::fcntl(this->fd, F_RDADVISE, &ra);
 #  else
-      ::posix_fadvise(this->fd, static_cast<off_t>(offset), static_cast<off_t>(len > 0 ? len : 0), POSIX_FADV_SEQUENTIAL);
+      ::posix_fadvise(
+        this->fd, static_cast<off_t>(offset), static_cast<off_t>(len > 0 ? len : 0), POSIX_FADV_SEQUENTIAL
+      );
 #  endif
     }
 
@@ -590,8 +593,8 @@ namespace fast_fs_hash {
 
       struct attrlist attrs{};
       attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
-      attrs.commonattr =
-        ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME;
+      attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID |
+        ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME;
       attrs.fileattr = ATTR_FILE_DATALENGTH;
 
       char * const buf = static_cast<char *>(buf_ptr);

@@ -4,7 +4,7 @@
  * only within one run.
  */
 
-import type { BenchRunOptions } from "vitest";
+import type { BenchRunOptions } from "vite-plus/test";
 
 /** `bench:ci` sets this: CI runs benches only to prove they execute — real
  *  timings are recorded separately by `update-benchmarks.js`. */

@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { artifactPathOf, definePrecookedBundles, precooked } from "./_precooked.ts";
 
 // Guards the core thesis: a worker importing a precooked package reads the single
@@ -30,13 +32,13 @@ describe("vite-plugin-precooked: precooked imports terminate at the bundle artif
     writeFileSync(entry, "export const greeting = 'from-source';\n");
     writeFileSync(
       path.join(pkgRoot, "package.json"),
-      JSON.stringify({ name: "@precooked-fixtures/noread-pkg", type: "module", exports: { ".": "./index.mjs" } })
+      JSON.stringify({ name: "@precooked-fixtures/noread-pkg", type: "module", exports: { ".": "./index.mjs" } }),
     );
 
     const cacheDir = path.join(dir, "cache");
     await using handle = definePrecookedBundles(
       [{ name: "noread", entries: { "@precooked-fixtures/noread-pkg": entry }, cache: false, watch: false }],
-      { cacheDir, prebuild: true }
+      { cacheDir, prebuild: true },
     );
     const plugin = precooked({ handle });
     await plugin.configResolved?.();

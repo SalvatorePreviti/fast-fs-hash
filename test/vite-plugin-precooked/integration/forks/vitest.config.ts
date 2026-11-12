@@ -5,7 +5,9 @@
  */
 
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+
 import {
   definePrecookedBundles,
   precooked,
@@ -27,7 +29,7 @@ const handle = definePrecookedBundles(
       watch: false,
     },
   ],
-  { id: "forks", cacheDir: cacheDirFor("integration-forks"), registerHooks: true }
+  { id: "forks", cacheDir: cacheDirFor("integration-forks"), registerHooks: true },
 );
 
 export default defineConfig({

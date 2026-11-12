@@ -5,8 +5,10 @@
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const dir = path.resolve(import.meta.dirname, "fixtures/dual-pkg");
@@ -23,7 +25,7 @@ function host(slot: string) {
         watch: false,
       },
     ],
-    { cacheDir: path.join(testCacheDir(), slot) }
+    { cacheDir: path.join(testCacheDir(), slot) },
   );
 }
 
@@ -59,7 +61,7 @@ describe("vite-plugin-precooked: wrapper entries", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(testCacheDir(), "wrapper") }
+      { cacheDir: path.join(testCacheDir(), "wrapper") },
     );
     const file = await precookedNodeEntry(handle, "dual-conditions");
 

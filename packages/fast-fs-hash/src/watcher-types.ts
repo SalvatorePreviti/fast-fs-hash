@@ -17,6 +17,15 @@ export interface WatchEvent {
    *  directories never `update`. A path that changes kind gets a `delete` of the old kind, then a `create` of the
    *  new (only the file's with `directories: false`). */
   readonly isDir: boolean;
+  /** With {@link WatchOptions.alwaysStat} (or {@link WatchSnapshotOptions.alwaysStat}), a file's `create` or `update`:
+   *  its size in bytes, as `fs.stat` reported it when the watcher saw the change (the last change, when the batch
+   *  merges several; one after the batch went comes in a later batch), or when `getWatchEventsSince` scanned.
+   *  `undefined` for a `delete` and a directory event; absent without the option. */
+  readonly size?: number | undefined;
+  /** With {@link WatchOptions.alwaysStat} (or {@link WatchSnapshotOptions.alwaysStat}), a file's `create` or
+   *  `update`: its modification time as `fs.Stats`' `mtimeMs` (milliseconds since 1970, negative before it, on Windows too), as of the change, like `size`.
+   *  `undefined` for a `delete` and a directory event; absent without the option. */
+  readonly mtimeMs?: number | undefined;
 }
 
 /**
@@ -24,6 +33,7 @@ export interface WatchEvent {
  * macOS, inotify on Linux, ReadDirectoryChangesW on Windows, kqueue on FreeBSD,
  * OpenBSD and DragonFly, and `"poll"` anywhere else. A name this OS cannot run
  * resolves to `"default"`; {@link Watcher.backend} reports the one in use.
+ * `FAST_FS_HASH_WATCH_BACKEND` overrides {@link WatchOptions.backend}.
  *
  * - `"poll"`: periodic stat scans. Correct everywhere, including network mounts where
  *   OS events are unreliable, at the cost of latency and CPU.
@@ -164,6 +174,23 @@ export interface WatchOptions {
   leading?: boolean;
   /** Hard cap in ms on how long debouncing may delay a batch. Default 300. */
   maxDebounceMs?: number;
+  /**
+   * Give each file `create` and `update` event the file's `size` and `mtimeMs` ({@link WatchEvent.size},
+   * {@link WatchEvent.mtimeMs}), from the stat the watcher judged the change by: no extra file system call. A
+   * `delete` and a directory event carry none. Default false: events hold `path`, `type` and `isDir` only.
+   */
+  alwaysStat?: boolean;
+  /**
+   * Hold delivery while git holds the index of a work tree holding the roots (`index.lock` exists in its git
+   * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch
+   * once it is released, at most 50 ms after (or `debounceMs`, if longer), instead of one batch per `maxDebounceMs`.
+   * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, found as the
+   * watcher starts and at each target change; repositories nested inside a tree are not checked. `flush()` delivers
+   * through the hold. A lock left behind by a git process that crashed holds delivery until it is removed (git itself
+   * refuses to run until then).
+   * Default false.
+   */
+  waitForGit?: boolean;
 
   /** Poll interval in ms for the poll/brute-force backend. Default 50. */
   pollIntervalMs?: number;
@@ -186,7 +213,11 @@ export interface WatchOptions {
    */
   directories?: boolean;
   /** The OS mechanism to watch with; see {@link WatchBackend}. Default `"default"`,
-   *  the platform's own. A name this OS cannot run falls back to `"default"`. */
+   *  the platform's own. A name this OS cannot run falls back to `"default"`.
+   *  The environment variable `FAST_FS_HASH_WATCH_BACKEND`, when it holds `"default"` or a backend
+   *  this OS runs (case ignored) as the watcher is made, replaces this option: a user can force
+   *  `"poll"` (a network mount, a container) in every tool built on this watcher. Any other value
+   *  is ignored. */
   backend?: WatchBackend;
 
   /**

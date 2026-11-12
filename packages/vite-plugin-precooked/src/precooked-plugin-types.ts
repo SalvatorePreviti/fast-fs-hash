@@ -20,7 +20,7 @@ export interface PrecookedPluginContext {
     | ((
         source: string,
         importer: string | undefined,
-        options: { skipSelf: boolean }
+        options: { skipSelf: boolean },
       ) => Promise<VitePluginPrecookedResolveResult | null>)
     | undefined;
 }
@@ -131,7 +131,7 @@ export interface VitePluginPrecooked {
   /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
     userConfig: VitePluginPrecookedUserConfig,
-    env?: { command?: "build" | "serve"; isSsrBuild?: boolean }
+    env?: { command?: "build" | "serve"; isSsrBuild?: boolean },
   ) => Record<string, unknown> | undefined;
   /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
   configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
@@ -144,7 +144,7 @@ export interface VitePluginPrecooked {
   resolveId?: VitePluginPrecookedHook<
     (
       source: string,
-      importer?: string
+      importer?: string,
     ) =>
       | string
       | VitePluginPrecookedResolveResult
@@ -159,7 +159,7 @@ export interface VitePluginPrecooked {
    */
   load?: VitePluginPrecookedHook<
     (
-      id: string
+      id: string,
     ) =>
       | string
       | VitePluginPrecookedLoadResult

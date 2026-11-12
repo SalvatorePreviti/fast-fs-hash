@@ -342,7 +342,10 @@ namespace fast_fs_hash {
    *  caller's stat read it, else read here) and those of the folders up to that root. False when `root` is one of
    *  those folders (a link back to an ancestor). */
   inline bool poll_walk_start_(
-    const std::string & root, const std::string & relBase, const std::pair<uint64_t, uint64_t> * known, PollWalkStart & start
+    const std::string & root,
+    const std::string & relBase,
+    const std::pair<uint64_t, uint64_t> * known,
+    PollWalkStart & start
   ) {
     if (known ? (start.id = *known, !poll_id_known_(start.id)) : !poll_dir_id_(root, start.id)) {
       return true;  // gone or of unknown id: the walk finds nothing, or guards nothing by it
@@ -383,7 +386,8 @@ namespace fast_fs_hash {
     Kind kind = NONE;
     bool isLink = false;
     uint64_t dev = 0;
-    uint64_t ino = 0;  // meta.ino, but for a plain Windows entry: its file index there, 0 in meta as poll_stat_ reads it
+    uint64_t ino =
+      0;  // meta.ino, but for a plain Windows entry: its file index there, 0 in meta as poll_stat_ reads it
     FileMeta meta;
   };
 
@@ -397,7 +401,9 @@ namespace fast_fs_hash {
 
   /** A stat result into a listing entry: kind, (dev, ino), metas. */
   FSH_FORCE_INLINE void poll_listed_from_stat_(const struct stat & st, PollListed & en) noexcept {
-    en.kind = S_ISDIR(st.st_mode) ? PollListed::DIRECTORY : S_ISREG(st.st_mode) ? PollListed::REGULAR : PollListed::OTHER;
+    en.kind = S_ISDIR(st.st_mode) ? PollListed::DIRECTORY
+      : S_ISREG(st.st_mode)       ? PollListed::REGULAR
+                                  : PollListed::OTHER;
     en.dev = static_cast<uint64_t>(st.st_dev);
     en.ino = static_cast<uint64_t>(st.st_ino);
     en.meta = poll_meta_from_stat_(st);
@@ -585,7 +591,8 @@ namespace fast_fs_hash {
       const std::string dirAbs = rel.empty() ? root : root + "/" + rel;
       std::pair<uint64_t, uint64_t> dirId{0, 0};
       bool belowLink = false;
-      // Opened as judged (by its parent's listing, the start by its caller): one no link then is listed only while none.
+      // Opened as judged (by its parent's listing, the start by its caller): one no link then is listed only while
+      // none.
       bool openFollows = rel.empty() && startFollows;
       if (follow) {
         dirId = frames.back().id;
@@ -710,9 +717,9 @@ namespace fast_fs_hash {
         const char * a = childAbs.c_str();
         return isDir < 0
           ? ign.entryIgnoredAnyKind(a, childAbs.size(), b.bases.data(), b.bases.size(), b.git.data(), b.git.size())
-          : static_cast<int>(
-              ign.entryIgnored(a, childAbs.size(), b.bases.data(), b.bases.size(), b.git.data(), b.git.size(), isDir != 0)
-            );
+          : static_cast<int>(ign.entryIgnored(
+              a, childAbs.size(), b.bases.data(), b.bases.size(), b.git.data(), b.git.size(), isDir != 0
+            ));
       };
 
       // A folder below a followed link may be reached again by another path: its listing is kept, ignored entries
@@ -835,9 +842,10 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** Visit one root (dir or single file) and every entry under it as `cb(abs, meta)`, folders too when `dirs`; following,
-   *  the cycle guard starts with the folders down from its outermost root. `belowRoot`: a folder a walk reached, not a
-   *  watcher root: a folder link there is entered only when following, and then in `links`; a link to a file is read. */
+  /** Visit one root (dir or single file) and every entry under it as `cb(abs, meta)`, folders too when `dirs`;
+   * following, the cycle guard starts with the folders down from its outermost root. `belowRoot`: a folder a walk
+   * reached, not a watcher root: a folder link there is entered only when following, and then in `links`; a link to a
+   * file is read. */
   template <typename Cb>
   inline void watch_scan_root_each(
     const std::string & root,
@@ -972,7 +980,7 @@ namespace fast_fs_hash {
     }
     if (it == known.end()) {
       known.emplace(path, meta);
-      out.push_back(RawEvent{path, WatchEventType::Create});
+      out.push_back(RawEvent{path, WatchEventType::Create, false, meta.size, meta.mtime_ns});
     } else {
       watch_emit_present(path, it->second, meta, out);
       it->second = meta;
@@ -1007,7 +1015,10 @@ namespace fast_fs_hash {
 
   /** Classify a directory `path` against `known` — create/delete only (dirs never "update"). */
   inline void watch_classify_dir(
-    std::unordered_map<std::string, FileMeta> & known, const std::string & path, bool follow, std::vector<RawEvent> & out
+    std::unordered_map<std::string, FileMeta> & known,
+    const std::string & path,
+    bool follow,
+    std::vector<RawEvent> & out
   ) {
     FileMeta meta;
     const bool exists = poll_stat_dir(path.c_str(), meta, follow);
@@ -1058,7 +1069,9 @@ namespace fast_fs_hash {
     if (ign.git) {
       ign.git->pathFrames(path.c_str(), path.size(), bases.at.back() - 1, git);
     }
-    if (ign.pathIgnored(path.c_str(), path.size(), bases.at.data(), bases.at.size(), git.data(), git.size(), false, isDir)) {
+    if (
+      ign.pathIgnored(path.c_str(), path.size(), bases.at.data(), bases.at.size(), git.data(), git.size(), false, isDir)
+    ) {
       return false;
     }
     if (!follow) {
@@ -1096,7 +1109,8 @@ namespace fast_fs_hash {
     if (!watch_targets_cover(tree, members, path)) {
       return false;
     }
-    return !m.listedOnly || (members && members->count(path) != 0) || watch_tree_reaches(ign, follow, *tree, path, m.isDir);
+    return !m.listedOnly || (members && members->count(path) != 0) ||
+      watch_tree_reaches(ign, follow, *tree, path, m.isDir);
   }
 
   /**
@@ -1137,7 +1151,8 @@ namespace fast_fs_hash {
      *  pool, diffs against it, so a change since that baseline is delivered. */
     void startFrom(WatchBaseline from) {
       this->snapshot_ = std::move(from.known);  // gen 0, older than every scan's: the first sweep sees each entry
-      this->scannedTreeRoots_ = std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
+      this->scannedTreeRoots_ =
+        std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
       this->scannedMembers_ = std::move(from.members);
       this->kickScan_();
       const uint32_t iv = this->w_->pollIntervalMs();
@@ -1185,7 +1200,8 @@ namespace fast_fs_hash {
         }
       }
       for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
-        it = covers_(cfg, cfg.treeRoots, cfg.members, it->first, it->second) ? std::next(it) : this->snapshot_.erase(it);
+        it =
+          covers_(cfg, cfg.treeRoots, cfg.members, it->first, it->second) ? std::next(it) : this->snapshot_.erase(it);
       }
       this->scannedTreeRoots_ = cfg.treeRoots;
       this->scannedMembers_ = cfg.members;
@@ -1318,7 +1334,7 @@ namespace fast_fs_hash {
         nm.gen = gen;
         this->snapshot_.emplace(abs, nm);
         if (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, m)) {
-          this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Create, m.isDir});
+          this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Create, m.isDir, m.size, m.mtime_ns});
         }
         return;
       }

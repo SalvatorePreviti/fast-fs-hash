@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, test } from "vitest";
+
+import { afterEach, describe, expect, test } from "vite-plus/test";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -50,7 +51,7 @@ const typecheck = async (source: string): Promise<void> => {
         "--skipLibCheck",
         file,
       ],
-      { cwd: REPO_ROOT }
+      { cwd: REPO_ROOT },
     );
   } catch (error) {
     // tsc reports on stdout, which execFile hides behind "Command failed".

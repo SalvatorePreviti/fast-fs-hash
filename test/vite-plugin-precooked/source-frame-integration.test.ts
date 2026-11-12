@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+
+import { describe, expect, test } from "vite-plus/test";
+
 import { VITEST_BIN } from "./_precooked.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");

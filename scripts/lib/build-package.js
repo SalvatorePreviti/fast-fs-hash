@@ -12,6 +12,7 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
+
 import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
 
 const execAsync = promisify(exec);
@@ -120,7 +121,7 @@ function collectValueExports(src) {
           trimmed
             .split(/\s+as\s+/)
             .pop()
-            .trim()
+            .trim(),
         );
       }
     }
@@ -135,7 +136,7 @@ function collectValueExports(src) {
           trimmed
             .split(/\s*:\s*/)
             .pop()
-            .trim()
+            .trim(),
         );
       }
     }
@@ -242,7 +243,7 @@ function verifyEsmWrapper(pkg, name, valueExports) {
   if (missing.length > 0) {
     throw new Error(
       `${pkg.name}: ESM wrapper for "${name}" is missing ${missing.length} export(s) the CJS bundle has: ` +
-        `${missing.join(", ")}. Teach collectValueExports the export form used in src/${name}.`
+        `${missing.join(", ")}. Teach collectValueExports the export form used in src/${name}.`,
     );
   }
 }

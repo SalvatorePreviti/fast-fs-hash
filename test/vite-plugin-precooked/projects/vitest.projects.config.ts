@@ -13,7 +13,9 @@
  * afterwards, and the child is a different process than the one that made it.
  */
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+
 import { definePrecookedBundles, precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 
 const cacheDir = process.env.PRECOOKED_TEST_CACHE_DIR;
@@ -26,7 +28,7 @@ const entry = path.resolve(import.meta.dirname, "../fixtures/hello-pkg/index.mjs
 // Module scope, so both projects below share one handle — and one build.
 const handle = definePrecookedBundles(
   [{ name: "shared", entries: { "@precooked-fixtures/hello-pkg": entry }, watch: false }],
-  { id: "projects", cacheDir, projectRoot: import.meta.dirname }
+  { id: "projects", cacheDir, projectRoot: import.meta.dirname },
 );
 
 const project = (name: string) => ({

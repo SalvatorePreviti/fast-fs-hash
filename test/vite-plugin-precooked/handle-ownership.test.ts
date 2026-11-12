@@ -7,7 +7,9 @@
  * whichever tears down first must not take the others' bundles with it.
  */
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;

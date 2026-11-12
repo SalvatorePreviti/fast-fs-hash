@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 const dateFnsEntry = path.resolve(import.meta.dirname, "../../node_modules/date-fns/index.js");
@@ -18,7 +20,7 @@ function makeFakeVendorEntry() {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     path.join(pkgDir, "package.json"),
-    JSON.stringify({ name: "@x/fake-vendor", type: "module", main: "./index.mjs" })
+    JSON.stringify({ name: "@x/fake-vendor", type: "module", main: "./index.mjs" }),
   );
   const entry = path.join(pkgDir, "index.mjs");
   writeFileSync(entry, `export const value = 1;\n`);
@@ -107,7 +109,7 @@ describe("vite-plugin-precooked: watch auto-default for vendor packages", () => 
     await Promise.race([
       fired,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("watcher did not fire — explicit `watch: true` was ignored")), 4000)
+        setTimeout(() => reject(new Error("watcher did not fire — explicit `watch: true` was ignored")), 4000),
       ),
     ]);
   });
@@ -142,7 +144,7 @@ describe("vite-plugin-precooked: watch auto-default for vendor packages", () => 
     await Promise.race([
       fired,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("watcher did not fire — explicit `watch: true` was ignored")), 4000)
+        setTimeout(() => reject(new Error("watcher did not fire — explicit `watch: true` was ignored")), 4000),
       ),
     ]);
   });

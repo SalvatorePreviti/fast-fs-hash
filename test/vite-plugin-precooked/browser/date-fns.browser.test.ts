@@ -1,5 +1,5 @@
 import { addDays, format } from "date-fns";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 
 // If the client branch were wrong, the proxy would import a `file://` URL the
 // browser can't fetch, or the Node setup file would throw at load — either way

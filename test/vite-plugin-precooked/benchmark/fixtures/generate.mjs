@@ -78,7 +78,7 @@ for (let i = 0; i < FILE_COUNT; i++) {
   for (let j = 0; j < PER_FILE; j++) {
     picks.push(FNS[(i * PER_FILE + j) % FNS.length]);
   }
-  // Sorted imports keep biome's organize-imports happy.
+  // Sorted, as the formatter's import sorting would leave them.
   const sortedDateFns = [...picks].sort();
   const lines = [];
   lines.push(`import { ${sortedDateFns.join(", ")} } from "date-fns";`);
@@ -87,7 +87,7 @@ for (let i = 0; i < FILE_COUNT; i++) {
   lines.push(`test("file-${i.toString().padStart(2, "0")} exercises ${picks.length} date-fns functions", () => {`);
   lines.push(`  const d1 = new Date(2024, 0, 1);`);
   // Reference d2 once at the top so files whose picks happen to use only
-  // d1 in their bodies don't trip biome's noUnusedVariables.
+  // d1 in their bodies don't trip a linter's no-unused-vars.
   lines.push(`  const d2 = new Date(2024, 5, 15);`);
   lines.push(`  void d2;`);
   for (const fn of picks) {

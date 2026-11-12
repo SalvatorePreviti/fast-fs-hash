@@ -5,7 +5,8 @@
  * different bytes run to run.
  */
 
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
+
 import { orderedWalk } from "../../packages/vite-plugin-precooked/src/async-utils.ts";
 
 /** Deterministic PRNG, so a failure reproduces. */
@@ -59,7 +60,7 @@ async function concurrentOrder(g: Map<string, string[]>, roots: string[], jitter
           queue.push(dep);
         }
       }
-    }
+    },
   );
   return committed;
 }
@@ -94,8 +95,8 @@ test("rejects with the first load failure", async () => {
       (id) => (id === "b" ? Promise.reject(boom) : Promise.resolve(undefined)),
       (id) => {
         committed.push(id);
-      }
-    )
+      },
+    ),
   ).rejects.toBe(boom);
   expect(committed).not.toContain("c");
 });
@@ -108,7 +109,7 @@ test("resolves immediately on an empty queue", async () => {
       () => Promise.reject(new Error("must not load")),
       () => {
         throw new Error("must not commit");
-      }
-    )
+      },
+    ),
   ).resolves.toBeUndefined();
 });

@@ -15,7 +15,9 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -36,12 +38,12 @@ async function installCall(sourceMaps: unknown, target?: "node" | "browser"): Pr
   // Its own cache dir: the `.map` test below asserts on directory contents, and these builds emit maps.
   await using handle = definePrecookedBundles(
     [{ name: "sm", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry }, watch: false }],
-    { sourceMaps: sourceMaps as never, cacheDir: path.join(testCacheDir(), `install-${String(sourceMaps)}-${target}`) }
+    { sourceMaps: sourceMaps as never, cacheDir: path.join(testCacheDir(), `install-${String(sourceMaps)}-${target}`) },
   );
   const built = await handle.resolve("sm", target);
   // Minified output, so the argument is `!0`/`!1` rather than a keyword.
   const arg = readFileSync(built.file, "utf8").match(
-    /installPrecookedSourceMaps as (\w+)[\s\S]*?\1\((!0|!1|true|false)\)/
+    /installPrecookedSourceMaps as (\w+)[\s\S]*?\1\((!0|!1|true|false)\)/,
   )?.[2];
   return arg === undefined ? undefined : arg === "!0" || arg === "true";
 }

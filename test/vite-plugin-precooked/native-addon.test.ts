@@ -6,8 +6,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const nativeEntry = path.resolve(import.meta.dirname, "fixtures/native-pkg/index.js");
@@ -23,7 +25,7 @@ function host(slot: string) {
         watch: false,
       },
     ],
-    { cacheDir: path.join(testCacheDir(), slot) }
+    { cacheDir: path.join(testCacheDir(), slot) },
   );
 }
 
@@ -74,7 +76,7 @@ describe("vite-plugin-precooked: native addons", () => {
           watch: false,
         },
       ],
-      { cacheDir: path.join(dir, "cache") }
+      { cacheDir: path.join(dir, "cache") },
     );
     const ns = (await import(pathToFileURL(await precookedNodeEntry(handle, "entry")).href)) as {
       loadAddon?: () => unknown;

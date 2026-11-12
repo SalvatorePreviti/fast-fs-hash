@@ -12,10 +12,11 @@
  */
 
 import { Worker } from "node:worker_threads";
+
 import { clearLeases, releaseLease, tryLease, withLease } from "fast-fs-hash";
 // Not a public export — see its @internal note.
 import { leaseCount } from "fast-fs-hash/lease";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 let n = 0;
 const uniq = (): string => `test-key-${process.pid}-${Date.now()}-${++n}`;
@@ -179,8 +180,8 @@ describe("sharing across worker_threads", () => {
             });
             w.on("error", reject);
             w.on("exit", () => (got === undefined ? reject(new Error("worker sent nothing")) : resolve(got)));
-          })
-      )
+          }),
+      ),
     );
   }
 

@@ -1,5 +1,9 @@
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
+
 import { FileHashCache, findCommonRootPath } from "fast-fs-hash";
+
+import type { BuildBundleOptions } from "./build-bundle.ts";
 import { buildBundle } from "./build-bundle.ts";
 import type {
   BuiltBundle,
@@ -38,6 +42,12 @@ export const PRECOOK_INFIX = "precook";
  */
 const ARTIFACT_BASENAME = `bundle.${PRECOOK_INFIX}.mjs`;
 const INPUTS_BASENAME = "bundle.fsh";
+/** Rewritten as a build starts: its ctime is the filesystem's clock then, the clock input ctimes come from. */
+const FENCE_BASENAME = "build.fence";
+/** A source changing while its bundle builds builds it again, at most this many times in all. */
+const MAX_BUILD_ATTEMPTS = 3;
+/** How many 1 ms waits the fence takes, at most, for the file clock to pass its first tick. */
+const FENCE_TICK_TRIES = 50;
 
 /**
  * Where a bundle's files live: `<cacheDir>/<bundle>/<target>/`, `cacheDir` already carrying the
@@ -150,7 +160,7 @@ function builtFromPayload(
   name: string,
   file: string,
   compressedPayloads: readonly Buffer[],
-  sessionFiles: readonly string[]
+  sessionFiles: readonly string[],
 ): BuiltBundle | undefined {
   const metaBuf = compressedPayloads[0];
   if (!metaBuf) {
@@ -254,7 +264,16 @@ function collectInputFiles(file: string, sessionFiles: readonly string[]): Set<s
  */
 export interface BundleCacheSlot {
   cache: FileHashCache | null;
+  /**
+   * What the manifest on disk says about the bundle last returned: `certified` (a hit, or written from that build),
+   * `none` (not written: `cache: false`, inputs outside the root, a write that failed; one left on disk is an older
+   * build's), `stale` (a source moved during every attempt: the bundle is older than its sources).
+   */
+  record: BundleRecord;
 }
+
+/** See {@link BundleCacheSlot.record}. */
+export type BundleRecord = "certified" | "none" | "stale";
 
 /**
  * The bundle's retained cache, configured for this build.
@@ -268,7 +287,7 @@ function bundleCache(
   slot: BundleCacheSlot,
   cachePath: string,
   rootPath: string,
-  fingerprint: Uint8Array
+  fingerprint: Uint8Array,
 ): FileHashCache {
   const cache = slot.cache;
   if (!cache) {
@@ -334,22 +353,98 @@ async function writeManifest(
   cache: FileHashCache,
   session: Awaited<ReturnType<FileHashCache["open"]>>,
   built: BuiltBundle,
-  ctx: ResolveWithCacheCtx
-): Promise<void> {
+  ctx: ResolveWithCacheCtx,
+): Promise<boolean> {
   // An input outside `rootPath` cannot be tracked, so a manifest written now
   // would report `upToDate` forever however that file changes — a stale bundle,
   // served silently. Rebuilding every run is the lesser evil. Reachable via
   // `npm link` / `file:` deps that resolve above the project root.
   const untracked = cache.filesOutsideRoot;
   if (untracked.length === 0) {
-    await session.write(payloadFromBuilt(built));
+    return await session.write(payloadFromBuilt(built));
   } else {
     ctx.logger?.warn?.(
       `bundle "${built.name}": ${untracked.length} input(s) resolve outside ${cache.rootPath} and cannot be ` +
         `change-tracked, so this bundle is not cached across runs. Widen \`projectRoot\` to cover them.`,
-      { name: built.name, untracked: untracked.slice(0, 8) }
+      { name: built.name, untracked: untracked.slice(0, 8) },
     );
+    return false;
   }
+}
+
+/**
+ * A source changed after the build read it: the artifact is not built from what is on disk, and a manifest written
+ * now would certify it until that file changes again. Built again, up to {@link MAX_BUILD_ATTEMPTS} times; `moved`
+ * says the last build's sources moved too, and its manifest must not be written.
+ */
+async function buildUntilSettled(
+  config: PrecookedBundleConfig,
+  options: BuildBundleOptions,
+  dir: string,
+  logger: PrecookedLogger | undefined,
+): Promise<{ built: BuiltBundle; moved: boolean }> {
+  let last: BuiltBundle | undefined;
+  for (let attempt = 1; ; ++attempt) {
+    const fence = await writeBuildFence(dir);
+    let built: BuiltBundle;
+    try {
+      built = await buildBundle(config, options);
+    } catch (err) {
+      if (last === undefined) {
+        throw err;
+      }
+      // A retry failed (a source went): the last complete build is served, its artifact the one on disk.
+      logger?.warn?.(
+        `bundle "${config.name}": a source changed during the build and building it again failed; ` +
+          "serving the previous build, not recorded as cached",
+        { name: config.name, error: err },
+      );
+      return { built: last, moved: true };
+    }
+    const moved = fence !== null && inputMovedSince(built.inputFiles, options.watchExtras, fence);
+    if (!moved || attempt === MAX_BUILD_ATTEMPTS) {
+      return { built, moved };
+    }
+    last = built;
+    logger?.debug?.("a source changed during the build: building again", { name: config.name });
+  }
+}
+
+/** The fence's ctime (ns), null when unwritable. File times tick coarsely (ms on Linux, ~16 ms on Windows): rewritten
+ *  until its time leaves the first tick, so a source written just before the build reads older; on a coarser
+ *  filesystem the first time stands (a rebuild more). */
+async function writeBuildFence(dir: string): Promise<bigint | null> {
+  const fence = join(dir, FENCE_BASENAME);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(fence, "");
+    const first = statSync(fence, { bigint: true }).ctimeNs;
+    for (let i = 0; i < FENCE_TICK_TRIES; ++i) {
+      await new Promise((r) => setTimeout(r, 1));
+      writeFileSync(fence, "");
+      const now = statSync(fence, { bigint: true }).ctimeNs;
+      if (now > first) {
+        return now;
+      }
+    }
+    return first;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an input changed at or after the fence (ctime: no tool sets it back, as `cp -p` sets mtimes), or a module
+ * the build read went. An extra input file that does not exist moved nothing: it may never have existed.
+ */
+function inputMovedSince(inputs: ReadonlySet<string>, extras: readonly string[] | null, fence: bigint): boolean {
+  for (const file of inputs) {
+    const st = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (st === undefined ? extras === null || !extras.includes(file) : st.ctimeNs >= fence) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -411,6 +506,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
     if (!skipCacheCheck && (status === "upToDate" || status === "statsDirty")) {
       const cached = builtFromPayload(name, bundleFile, session.compressedPayloads, session.files);
       if (cached) {
+        ctx.cacheSlot.record = "certified";
         if (status === "statsDirty") {
           try {
             // Re-stamp the manifest so the next open is `upToDate` and skips the
@@ -443,7 +539,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       watchExtras = merged;
     }
 
-    const built = await buildBundle(config, {
+    const buildOptions: BuildBundleOptions = {
       file: bundleFile,
       cacheDir,
       projectRoot,
@@ -460,7 +556,8 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       onUndeclaredSubpath: ctx.onUndeclaredSubpath,
       readNearestPackageJson,
       watchExtras,
-    });
+    };
+    const { built, moved } = await buildUntilSettled(config, buildOptions, dir, ctx.logger);
 
     // Track the .mjs/.map artifacts (so external deletion/edit invalidates)
     // alongside the input set; builtFromPayload excludes them on read. Set even
@@ -479,13 +576,17 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
 
     // Write the .fsh manifest only when caching is enabled — `cache: false`
     // skips the read-side hit-check, so the fingerprint would never be read.
-    if (!skipCacheCheck && session.status !== "lockFailed") {
+    let record: BundleRecord = moved ? "stale" : "none";
+    if (!skipCacheCheck && session.status !== "lockFailed" && !moved) {
       try {
-        await writeManifest(cache, session, built, ctx);
+        if (await writeManifest(cache, session, built, ctx)) {
+          record = "certified";
+        }
       } catch {
         // Cache write failures must not break the build.
       }
     }
+    ctx.cacheSlot.record = record;
     return built;
   } finally {
     session[Symbol.dispose]();

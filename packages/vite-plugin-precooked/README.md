@@ -100,8 +100,9 @@ want to pin its version yourself.
 ```ts
 // vitest.config.ts
 import { createRequire } from "node:module";
-import { defineConfig } from "vitest/config";
+
 import { precooked } from "vite-plugin-precooked";
+import { defineConfig } from "vitest/config";
 
 const require = createRequire(import.meta.url);
 
@@ -139,8 +140,9 @@ every plugin instance:
 ```ts
 // vitest.config.ts
 import { createRequire } from "node:module";
-import { defineConfig } from "vitest/config";
+
 import { definePrecookedBundles, precooked } from "vite-plugin-precooked";
+import { defineConfig } from "vitest/config";
 
 const require = createRequire(import.meta.url);
 
@@ -154,7 +156,7 @@ const handle = definePrecookedBundles(
       },
     },
   ],
-  { id: "deps" }
+  { id: "deps" },
 );
 
 export default defineConfig({
@@ -283,7 +285,7 @@ node_modules/.precooked/
 ```
 
 Nothing here grows. The configuration that produced a bundle is recorded
-*inside* `bundle.fsh`, so changing it makes the entry **stale** and the
+_inside_ `bundle.fsh`, so changing it makes the entry **stale** and the
 bundle rebuilds into the same directory rather than naming a second copy
 beside it — which is why there is no retention policy to tune, and why a
 dependent can bake a proxy path into its own artifact and never rebuild
@@ -338,7 +340,7 @@ export interface VitePluginPrecooked {
   /** Contributes the worker setup file, the artifact externals list and `optimizeDeps.exclude`. */
   config?: (
     userConfig: VitePluginPrecookedUserConfig,
-    env?: { command?: "build" | "serve"; isSsrBuild?: boolean }
+    env?: { command?: "build" | "serve"; isSsrBuild?: boolean },
   ) => Record<string, unknown>;
   /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
   configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
@@ -351,7 +353,7 @@ export interface VitePluginPrecooked {
   resolveId?: VitePluginPrecookedHook<
     (
       source: string,
-      importer?: string
+      importer?: string,
     ) =>
       | string
       | VitePluginPrecookedResolveResult
@@ -366,7 +368,7 @@ export interface VitePluginPrecooked {
    */
   load?: VitePluginPrecookedHook<
     (
-      id: string
+      id: string,
     ) =>
       | string
       | VitePluginPrecookedLoadResult
@@ -383,7 +385,7 @@ export interface VitePluginPrecooked {
 }
 ```
 
-```ts
+````ts
 /** One precooked bundle: what goes in it, and how it is built and cached. */
 export interface PrecookedBundleConfig {
   /** Identifier used for diagnostics and virtual module ids. Must be unique within a handle. */
@@ -469,7 +471,10 @@ export interface PrecookedBundleConfig {
   vendor?: boolean;
   /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
   rolldown?: RolldownConfigure;
-  /** Disable disk caching for this bundle. Default `true`. */
+  /**
+   * Disable disk caching for this bundle. Default `true`. Without the cache there is no record of the sources a
+   * build read, so a source edited while the watcher is starting rebuilds only at the next change.
+   */
   cache?: boolean;
   /** Extra values mixed into this bundle's fingerprint. */
   extraFingerprint?: ExtraFingerprint;
@@ -496,7 +501,7 @@ export interface PrecookedBundleConfig {
    */
   prebuild?: boolean;
 }
-```
+````
 
 ```ts
 /** Handle-level settings: defaults for every bundle, plus where and how the cache lives. */
@@ -668,13 +673,13 @@ export interface DefinePrecookedBundlesOptions {
    * are swallowed (forwarded to {@link logger}) so they never break
    * the build pipeline.
    */
-  onBundleBuilt?: ((bundle: BuiltBundle, context: PrecookedBuildContext) => void);
+  onBundleBuilt?: (bundle: BuiltBundle, context: PrecookedBuildContext) => void;
   /**
    * Called when a build fails. Side-effect channel; the error is also
    * propagated to whoever awaited the failing `resolve()`. Throws are
    * swallowed (forwarded to {@link logger}).
    */
-  onBundleError?: ((error: unknown, context: PrecookedErrorContext) => void);
+  onBundleError?: (error: unknown, context: PrecookedErrorContext) => void;
 }
 ```
 
@@ -995,7 +1000,7 @@ export type TransitivePackagesDecision = "bundle" | "external";
  */
 export type TransitivePackagesResolver = (
   id: string,
-  importer: string | undefined
+  importer: string | undefined,
 ) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
 ```
 
@@ -1057,7 +1062,7 @@ export type PrecookedImportOverride = "inline" | "external";
  * Sync: it sits on the resolve path of every module in the graph, and a boundary violation should fail
  * before anything waits on it.
  */
-// biome-ignore lint/suspicious/noConfusingVoidType: a check-only hook ends in `if (bad) throw`, which infers `void`; without it every one needs a `return undefined` that says nothing.
+// `void` too: a check-only hook ends in `if (bad) throw`, which infers `void`; without it every one needs a `return undefined` that says nothing.
 export type PrecookedImportHook = (info: PrecookedImport) => PrecookedImportOverride | undefined | void;
 ```
 
@@ -1090,13 +1095,13 @@ export type PrecookedBundleListener = (built: BuiltBundle) => void;
  */
 export interface PrecookedLogger {
   /** Per-build detail: build start, cache decisions, watcher lifecycle. */
-  debug?: ((message: string, context?: Record<string, unknown>) => void);
+  debug?: (message: string, context?: Record<string, unknown>) => void;
   /** Build completed, with duration and cache-hit status. */
-  info?: ((message: string, context?: Record<string, unknown>) => void);
+  info?: (message: string, context?: Record<string, unknown>) => void;
   /** Degraded but non-fatal — e.g. inputs outside `rootPath` make a bundle uncacheable. */
-  warn?: ((message: string, context?: Record<string, unknown>) => void);
+  warn?: (message: string, context?: Record<string, unknown>) => void;
   /** A build, watcher or user callback threw. */
-  error?: ((message: string, error: unknown, context?: Record<string, unknown>) => void);
+  error?: (message: string, error: unknown, context?: Record<string, unknown>) => void;
 }
 ```
 
@@ -1296,7 +1301,7 @@ that asked to be bundled.
 Precooking a package splits it in two whenever something reaches it from
 **outside vite's graph**. A `require()` inside a module vite externalised
 never enters vite's resolution at all — Node resolves it — so no plugin
-hook can redirect it *there*. Both copies work; only their module-level
+hook can redirect it _there_. Both copies work; only their module-level
 state diverges, silently and far from the cause.
 
 `registerHooks` closes it from the other side: node's own resolve hook
@@ -1454,7 +1459,7 @@ The dependent's artifact imports a proxy named after the dependency's.
 That name is stable across every rebuild of the dependency, so **a
 dependent never rebuilds when its dependency changes** — in watch mode
 it is told to reload, which is all an external import needs. Only a
-change to the dependency's *configuration* moves the artifact, and that
+change to the dependency's _configuration_ moves the artifact, and that
 invalidates the dependent through the proxy it tracked as a build input.
 
 The import is **relative**, unlike every other external in an artifact:
@@ -1481,7 +1486,7 @@ declare that specifier in your own `entries`:
 
 #### Cycles
 
-Two bundles that import *each other's* entries deadlock, since each
+Two bundles that import _each other's_ entries deadlock, since each
 waits on the other to build. Packages that import each other in a loop
 are a design problem on their own, so this is left as a hang rather than
 paid for with a wait-for check on every build — if a build stops making
@@ -1546,6 +1551,10 @@ Set `watch: true` explicitly when precooking an in-repo source tree
 you want to edit-and-rerun against, or `false` to skip watching a
 generated source tree you never edit by hand.
 
+A source edited while the watcher is starting, after the build read it,
+still rebuilds the bundle; with `cache: false` it does so only at the
+next change, as no record of what the build read is kept.
+
 #### Memory in a long watch session
 
 Every rolldown build leaves native memory behind that neither
@@ -1593,7 +1602,10 @@ on (default `true`): the fingerprint folds in your `entries` paths,
 your `rolldown` configurer's source, `extraFingerprint`, project
 markers (root `package.json` + `tsconfig.json`), and tracked
 `extraInputFiles` — so the cache invalidates correctly whenever
-anything that affects output changes.
+anything that affects output changes. A source edited while its bundle
+is building is built again (up to three times in all); a build whose
+sources changed while it ran is not recorded as cached, so the next run
+builds it again.
 
 To wipe the on-disk cache: `rm -rf node_modules/.precooked`. To drop
 in-memory state but keep the disk cache (next run stays a fast hit):
@@ -1632,11 +1644,11 @@ void pruneNodeCompileCache();
 ```
 
 It evicts whole build directories by age, never entries inside one:
-an entry's mtime is when it was *compiled*, so the hottest entry in a
+an entry's mtime is when it was _compiled_, so the hottest entry in a
 warm cache is also its oldest, and age inside a directory would evict
 precisely backwards. The directory this process is using is pinned and
 can never be evicted, however old; its mtime is refreshed so "old"
-means *unused* rather than merely fully warm. Gated on disk to once a
+means _unused_ rather than merely fully warm. Gated on disk to once a
 day by default, so calling it on every run is free, and a no-op when
 no compile cache is configured.
 
@@ -1645,7 +1657,7 @@ no compile cache is configured.
 On by default. Under isolation a vitest worker natively loads ~70 files
 and ~1 MB of `node_modules` before it runs a line of test — vitest's own
 chunks, chai, the expect and runner packages — and it does that once per
-*test file*. V8 keeps each module's source for as long as the module
+_test file_. V8 keeps each module's source for as long as the module
 lives, so that is ~1 ms and ~1.3 MB of isolate heap, per file, per
 worker. `shareSourceText` serves it from the same process-wide buffer
 the artifacts already come from: ~0.05 ms and no heap.
@@ -1680,7 +1692,7 @@ not eager: the runtime has no static imports and opens the addon only on
 the first hook that needs one.
 
 One consequence, by construction: precooked's hooks are registered first
-and therefore run *last* (node runs them in reverse registration order),
+and therefore run _last_ (node runs them in reverse registration order),
 so your own `load` hook registered normally still runs first and can
 still transform the text.
 
@@ -1704,7 +1716,7 @@ before it is used, so a dependency that was deleted or moved is never
 handed back. Measured over a vitest worker with the preload in place:
 161 bare specifiers costing 15.4 ms, down to 83 costing 7.2 ms.
 
-The one thing that check cannot see is a package appearing *nearer* on
+The one thing that check cannot see is a package appearing _nearer_ on
 the walk than the one cached, which takes an `npm install` while the
 process is running. That is the same contract vite's own resolver cache
 has — and why it asks you to restart the dev server after installing.
@@ -1806,7 +1818,7 @@ npm run build                  # native addon + both packages
 npm run build:precooked        # just this package's bundle
 npm run test:precooked         # vitest run, this package only
 npm run typecheck              # all projects
-npm run lint                   # biome + clang-format
+npm run lint                   # vp check + clang-format
 npm run bench:precooked        # vitest bench, this package only
 npm run smoke-test:precooked   # pack + install + import the dist
 ```

@@ -61,7 +61,8 @@ namespace fast_fs_hash {
   static Napi::Value bindCountFilesSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
-      Napi::TypeError::New(env, "countFilesSync: dir must be a string or an array of strings").ThrowAsJavaScriptException();
+      Napi::TypeError::New(env, "countFilesSync: dir must be a string or an array of strings")
+        .ThrowAsJavaScriptException();
       return env.Undefined();
     }
     const std::vector<std::string> dirs = count_read_dirs_(info[0]);
@@ -111,7 +112,8 @@ namespace fast_fs_hash {
   static Napi::Value bindDirStatsSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
-      Napi::TypeError::New(env, "dirStatsSync: dir must be a string or an array of strings").ThrowAsJavaScriptException();
+      Napi::TypeError::New(env, "dirStatsSync: dir must be a string or an array of strings")
+        .ThrowAsJavaScriptException();
       return env.Undefined();
     }
     const std::vector<std::string> dirs = count_read_dirs_(info[0]);
@@ -132,8 +134,8 @@ namespace fast_fs_hash {
     return dir_stats_object(env, result);
   }
 
-  /** dirStats(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → Promise<{ count, files, dirs,
-   * others, bytes }>
+  /** dirStats(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → Promise<{ count, files,
+   * dirs, others, bytes }>
    */
   static Napi::Value bindDirStats(const Napi::CallbackInfo & info) {
     auto env = info.Env();

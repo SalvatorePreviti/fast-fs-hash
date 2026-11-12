@@ -7,8 +7,10 @@
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+
 import * as native from "fast-fs-hash";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {
@@ -49,6 +51,6 @@ test("digestFilesParallel", async ({ bench }) => {
     bench("Node.js crypto (md5)", async () => {
       await rawNodeCryptoHash(files);
     }),
-    getBenchOptions()
+    getBenchOptions(),
   );
 });

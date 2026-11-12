@@ -17,9 +17,10 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+
 import ts from "typescript";
 
-import { ROOT_DIR as rootDir } from "../lib/utils.js";
+import { formatFileContent, ROOT_DIR as rootDir } from "../lib/utils.js";
 
 const README = resolve(rootDir, "packages/vite-plugin-precooked/README.md");
 
@@ -209,7 +210,7 @@ function main() {
   }
   const before = readme.slice(0, startIdx + START_MARKER.length);
   const after = readme.slice(endIdx);
-  const next = before + "\n\n" + body + "\n\n" + after;
+  const next = formatFileContent(README, before + "\n\n" + body + "\n\n" + after);
   if (next === readme) {
     console.log("README types section unchanged.");
     return;

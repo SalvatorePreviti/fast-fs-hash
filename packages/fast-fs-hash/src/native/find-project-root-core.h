@@ -710,7 +710,8 @@ namespace fast_fs_hash {
       *mtime_ns_out =
         static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
 #  else
-      *mtime_ns_out = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+      *mtime_ns_out =
+        static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
 #  endif
       return true;
 #endif
@@ -853,7 +854,8 @@ namespace fast_fs_hash {
       // above gitRoot), they're part of a superproject we don't belong to.
       // The gitRoot directory itself is still in-bounds and may contribute
       // both nearest* and root* values.
-      const bool in_repo = !git_bounded || (out.gitRoot.size() == buf_len && memcmp(out.gitRoot.data(), buf, buf_len) == 0);
+      const bool in_repo =
+        !git_bounded || (out.gitRoot.size() == buf_len && memcmp(out.gitRoot.data(), buf, buf_len) == 0);
 
       if (in_repo) {
         // Probe package.json

@@ -976,7 +976,8 @@ namespace fast_fs_hash {
 
       // Phase 1: dir-clustered work (large directories via platform bulk-stat).
       // Returns early if matchResult / cancel / shutdown aborts the worker.
-      if (this->processStatDirJobs_(resolver, maxSegCap, readBuf, bulkData) == ReconcileAction::ABORT_BATCH) [[unlikely]] {
+      if (this->processStatDirJobs_(resolver, maxSegCap, readBuf, bulkData) == ReconcileAction::ABORT_BATCH)
+        [[unlikely]] {
         goto done;
       }
 

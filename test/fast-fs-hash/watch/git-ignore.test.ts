@@ -1,9 +1,11 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+
 import type { WatchBatch } from "fast-fs-hash";
 import { GitIgnore, Watcher } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "git-ignore");
@@ -54,7 +56,7 @@ describe("Watcher.isIgnored", () => {
       await w.flush();
       expect(leftOut(dir, rels, (p) => w.isIgnored(p))).toEqual(expected);
       const delivered = new Set(
-        batches.flatMap((b) => b.events.map((e) => relative(dir, e.path).replaceAll("\\", "/")))
+        batches.flatMap((b) => b.events.map((e) => relative(dir, e.path).replaceAll("\\", "/"))),
       );
       expect(rels.filter((rel) => !delivered.has(rel))).toEqual(expected);
     } finally {
@@ -92,7 +94,7 @@ describe("Watcher.isIgnored", () => {
     const w = new Watcher({ paths: dir });
 
     expect([w.isIgnored(join(dir, "a/out")), w.isIgnored(join(dir, "b/out")), w.isIgnored(join(dir, "c/out"))]).toEqual(
-      [true, false, false]
+      [true, false, false],
     );
     expect([w.isIgnored(join(dir, "a/out"), false), w.isIgnored(join(dir, "b/out"), true)]).toEqual([false, true]);
     expect(w.isIgnored(join(dir, "missing.tmp"))).toBe(true);
@@ -156,7 +158,7 @@ describe("GitIgnore", () => {
       const outside = new GitIgnore({ root: plain });
       const off = new GitIgnore({ root: repo, gitignore: false });
       expect([outside.isIgnored(join(plain, "node_modules", "m.js")), outside.isIgnored(join(plain, "a.tmp"))]).toEqual(
-        [true, false]
+        [true, false],
       );
       expect([off.isIgnored(join(repo, "node_modules", "m.js")), off.isIgnored(join(repo, "a.tmp"))]).toEqual([
         true,

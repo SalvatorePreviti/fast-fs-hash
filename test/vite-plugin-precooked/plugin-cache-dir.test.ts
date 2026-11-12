@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import type { PrecookedBundlesHandle } from "vite-plugin-precooked";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { precooked } from "./_precooked.ts";
 

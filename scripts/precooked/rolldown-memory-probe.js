@@ -29,7 +29,7 @@ function makeTree() {
   for (let i = 0; i < MODULES; ++i) {
     writeFileSync(
       path.join(dir, `m${i}.js`),
-      `export const v${i} = ${i};\nexport function f${i}() { return v${i} * 2; }\n`
+      `export const v${i} = ${i};\nexport function f${i}() { return v${i} * 2; }\n`,
     );
     names.push(`export * from './m${i}.js';`);
   }

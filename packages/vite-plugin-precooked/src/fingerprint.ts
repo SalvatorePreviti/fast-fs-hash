@@ -1,4 +1,5 @@
 import { digestString, toRelativePath } from "fast-fs-hash";
+
 import type {
   CjsResolutionOption,
   ExtraFingerprint,
@@ -171,7 +172,7 @@ export interface BundleFingerprintInput {
  */
 export async function computeBundleFingerprint(
   config: PrecookedBundleConfig,
-  input: BundleFingerprintInput
+  input: BundleFingerprintInput,
 ): Promise<Uint8Array> {
   // Hoist fields read repeatedly below out of the property-lookup chain.
   const root = input.projectMarkers.projectRoot;

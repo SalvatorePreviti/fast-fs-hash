@@ -11,13 +11,15 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import type {
   PrecookedBuildContext,
   PrecookedErrorContext,
   PrecookedLogger,
   PrecookedRolldownOptions,
 } from "vite-plugin-precooked";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
@@ -43,7 +45,7 @@ describe("handle.warmup()", () => {
         { name: "a", entries: { "@x/a": fixtureEntry }, cache: false },
         { name: "b", entries: { "@x/b": fixtureEntry }, cache: false },
       ],
-      { cacheDir }
+      { cacheDir },
     );
     const built = await handle.warmup();
     expect(built).toHaveLength(2);
@@ -149,7 +151,7 @@ describe("handle.invalidateDisk(name?)", () => {
         { name: "a", entries: { "@x/a": fixtureEntry } },
         { name: "b", entries: { "@x/b": fixtureEntry } },
       ],
-      { cacheDir }
+      { cacheDir },
     );
     await handle.warmup();
     await handle.dispose();
@@ -159,7 +161,7 @@ describe("handle.invalidateDisk(name?)", () => {
         { name: "a", entries: { "@x/a": fixtureEntry } },
         { name: "b", entries: { "@x/b": fixtureEntry } },
       ],
-      { cacheDir }
+      { cacheDir },
     );
     const removed = await handle2.invalidateDisk();
     expect(removed).toBe(2); // one generation per bundle
@@ -191,7 +193,7 @@ describe("onBundleBuilt / onBundleError callbacks", () => {
         onBundleBuilt: (built, context) => {
           events.push({ name: built.name, context });
         },
-      }
+      },
     );
     await handle.resolve("x");
     expect(events).toHaveLength(1);
@@ -237,7 +239,7 @@ describe("onBundleBuilt / onBundleError callbacks", () => {
         onBundleError: (err, context) => {
           errors.push({ err, context });
         },
-      }
+      },
     );
     await expect(handle.resolve("x")).rejects.toThrow();
     expect(errors).toHaveLength(1);
@@ -254,7 +256,7 @@ describe("onBundleBuilt / onBundleError callbacks", () => {
         onBundleBuilt: () => {
           throw new Error("user callback boom");
         },
-      }
+      },
     );
     // The throw inside onBundleBuilt should be swallowed; resolve still succeeds.
     await expect(handle.resolve("x")).resolves.toBeDefined();
@@ -270,7 +272,7 @@ describe("logger option", () => {
     };
     await using handle = definePrecookedBundles(
       [{ name: "x", entries: { "@x/x": fixtureEntry }, cache: false, watch: false }],
-      { cacheDir, logger }
+      { cacheDir, logger },
     );
     await handle.resolve("x");
     expect(calls.some((c) => c.level === "debug" && c.msg.includes("build start"))).toBe(true);
@@ -285,7 +287,7 @@ describe("logger option", () => {
     const bogusEntry = path.join(dir, "does-not-exist.mjs");
     await using handle = definePrecookedBundles(
       [{ name: "x", entries: { "@x/x": bogusEntry }, cache: false, watch: false }],
-      { cacheDir, logger }
+      { cacheDir, logger },
     );
     await expect(handle.resolve("x")).rejects.toThrow();
     expect(errs.some((e) => e.msg.includes("build failed"))).toBe(true);
@@ -302,14 +304,14 @@ describe("logger option", () => {
       };
       await using handle = definePrecookedBundles(
         [{ name: "x", entries: { "@x/x": fixtureEntry }, cache: false, watch: false }],
-        { cacheDir, logger }
+        { cacheDir, logger },
       );
       await handle.resolve("x");
       expect(myLog.length).toBeGreaterThan(0);
       // The default-debug logger writes to console.error; the user
       // logger should suppress it.
       const precookedConsoleCalls = consoleSpy.mock.calls.filter(
-        (args) => typeof args[0] === "string" && args[0].startsWith("[precooked")
+        (args) => typeof args[0] === "string" && args[0].startsWith("[precooked"),
       );
       expect(precookedConsoleCalls).toHaveLength(0);
     } finally {
@@ -331,11 +333,11 @@ describe("PRECOOKED_DEBUG=1 default logger", () => {
     try {
       await using handle = definePrecookedBundles(
         [{ name: "x", entries: { "@x/x": fixtureEntry }, cache: false, watch: false }],
-        { cacheDir }
+        { cacheDir },
       );
       await handle.resolve("x");
       const precookedCalls = consoleSpy.mock.calls.filter(
-        (args) => typeof args[0] === "string" && args[0].startsWith("[precooked")
+        (args) => typeof args[0] === "string" && args[0].startsWith("[precooked"),
       );
       expect(precookedCalls.length).toBeGreaterThan(0);
     } finally {
@@ -363,11 +365,11 @@ describe("PRECOOKED_DEBUG=1 default logger", () => {
               watch: false,
             },
           ],
-          { cacheDir }
+          { cacheDir },
         );
         await handle.resolve(`x_${value || "empty"}`);
         const precookedCalls = consoleSpy.mock.calls.filter(
-          (args) => typeof args[0] === "string" && args[0].startsWith("[precooked")
+          (args) => typeof args[0] === "string" && args[0].startsWith("[precooked"),
         );
         expect(precookedCalls).toHaveLength(0);
       } finally {

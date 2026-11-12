@@ -15,7 +15,7 @@
  * - Files at boundary sizes
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { ALL_BACKENDS, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
 
@@ -119,7 +119,7 @@ describe.each(ALL_BACKENDS)("%s backend", (_name, backend) => {
     paths: readonly string[],
     expectedHashes: readonly Buffer[],
     throwOnError = true,
-    concurrency = 0
+    concurrency = 0,
   ): Promise<boolean> {
     if (paths.length !== expectedHashes.length) {
       return false;
@@ -249,7 +249,7 @@ describe.each(ALL_BACKENDS)("%s backend", (_name, backend) => {
       const pExist = writeFixture("verify-mix-exist2.bin", makeBuffer(512));
       const pMissing = "/tmp/verify-mix-missing2-xyz.bin";
       expect(await verifyFilesParallel([pExist, pMissing], [hashBuf(H_512), Buffer.alloc(16, 0x42)], false)).toBe(
-        false
+        false,
       );
     });
 
@@ -260,7 +260,7 @@ describe.each(ALL_BACKENDS)("%s backend", (_name, backend) => {
     it("mix: existing + missing rejects with throwOnError (default)", async () => {
       const pExist = writeFixture("verify-throw-mix.bin", makeBuffer(512));
       await expect(
-        verifyFilesParallel([pExist, "/no/such/file"], [hashBuf(H_512), Buffer.alloc(16)])
+        verifyFilesParallel([pExist, "/no/such/file"], [hashBuf(H_512), Buffer.alloc(16)]),
       ).rejects.toThrow();
     });
 

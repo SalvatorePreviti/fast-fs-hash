@@ -201,7 +201,8 @@ namespace fast_fs_hash {
       const uint32_t uncCount = prevHdr->uncompressedPayloadItemCount;
       const uint32_t uncLen = prevHdr->uncompressedPayloadsLen;
 
-      this->newBuf_ = buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, newFc, compCount, compLen, uncCount, uncLen);
+      this->newBuf_ =
+        buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, newFc, compCount, compLen, uncCount, uncLen);
 
       if (!this->newBuf_) {
         this->signalAndClose_("cacheWrite: failed to build dataBuf");
@@ -351,7 +352,8 @@ namespace fast_fs_hash {
           entries[i].ino &= INO_VALUE_MASK;
         }
         const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
-        const size_t bodyTotal = static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
+        const size_t bodyTotal =
+          static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
         this->writeSuccess_ =
           compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
         return;

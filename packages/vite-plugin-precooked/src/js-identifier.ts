@@ -12,9 +12,9 @@ const LOWER = 4;
  */
 const CHARS = new Uint8Array(128 /** one past the last ASCII code unit */);
 for (let c = 0; c < 128; ++c) {
-  const lower = c >= 97 /** a */ && c <= 122 /** z */;
-  const start = lower || (c >= 65 /** A */ && c <= 90) /** Z */ || c === 36 /** $ */ || c === 95 /** _ */;
-  const digit = c >= 48 /** 0 */ && c <= 57 /** 9 */;
+  const lower = c >= 97 /** a */ && c <= 122; /** z */
+  const start = lower || (c >= 65 /** A */ && c <= 90) /** Z */ || c === 36 /** $ */ || c === 95; /** _ */
+  const digit = c >= 48 /** 0 */ && c <= 57; /** 9 */
   CHARS[c] = (start ? START : 0) | (start || digit ? CONTINUE : 0) | (lower ? LOWER : 0);
 }
 

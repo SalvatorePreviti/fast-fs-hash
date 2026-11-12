@@ -2,49 +2,48 @@ DisableFormat: false
 BasedOnStyle: Chromium
 IndentWidth: 2
 UseTab: Never
-ColumnLimit: 125
+ColumnLimit: 120
 NamespaceIndentation: All
 AlignAfterOpenBracket: BlockIndent
-AlignConsecutiveAssignments: false
-AlignConsecutiveBitFields: false
-AlignConsecutiveDeclarations: false
-AlignConsecutiveMacros: false
-AlignTrailingComments: false
+AlignConsecutiveAssignments: None
+AlignConsecutiveBitFields: None
+AlignConsecutiveDeclarations: None
+AlignConsecutiveMacros: None
+AlignTrailingComments:
+  Kind: Never
 AlignEscapedNewlines: Left
-AlignOperands: false
+AlignOperands: DontAlign
 BitFieldColonSpacing: After
 AllowShortEnumsOnASingleLine: true
-AllowShortBlocksOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
 AllowShortCaseLabelsOnASingleLine: true
 AlwaysBreakBeforeMultilineStrings: true
-AllowShortFunctionsOnASingleLine: true
-AllowShortIfStatementsOnASingleLine: true
-AllowShortLambdasOnASingleLine: false
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLambdasOnASingleLine: None
 AllowShortLoopsOnASingleLine: false
-AlwaysBreakAfterDefinitionReturnType: false
+BreakAfterReturnType: None
 AllowAllArgumentsOnNextLine: true
-AllowAllConstructorInitializersOnNextLine: true
 AllowAllParametersOfDeclarationOnNextLine: true
-AlwaysBreakTemplateDeclarations: true
+BreakTemplateDeclarations: Yes
 BreakBeforeTernaryOperators: true
-ConstructorInitializerAllOnOneLineOrOnePerLine: true
+PackConstructorInitializers: NextLine
 ConstructorInitializerIndentWidth: 2
 ContinuationIndentWidth: 2
 LambdaBodyIndentation: Signature
 PointerAlignment: Middle
-BinPackParameters: false
+BinPackParameters: OnePerLine
 BinPackArguments: false
 MaxEmptyLinesToKeep: 1
 BreakBeforeBraces: Attach
-BreakBeforeConceptDeclarations: true
+BreakBeforeConceptDeclarations: Always
 BreakConstructorInitializers: AfterColon
 BreakInheritanceList: AfterColon
 IndentPPDirectives: AfterHash
-SortIncludes: false
-SortUsingDeclarations: true
+SortIncludes:
+  Enabled: false
+SortUsingDeclarations: LexicographicNumeric
 
 ---
 Language: JavaScript
 DisableFormat: true
-ColumnLimit: 120
-JavaScriptQuotes: Single

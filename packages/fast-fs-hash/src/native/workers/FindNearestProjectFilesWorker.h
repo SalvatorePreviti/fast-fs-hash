@@ -51,7 +51,9 @@ namespace fast_fs_hash {
       stopPath_(std::move(stopPath)) {}
 
     void Execute() override {
-      walkNearestProjectFiles(this->startPath_.c_str(), this->homePath_.c_str(), this->stopPath_.c_str(), this->result_);
+      walkNearestProjectFiles(
+        this->startPath_.c_str(), this->homePath_.c_str(), this->stopPath_.c_str(), this->result_
+      );
       if (this->result_.error) {
         this->signal(this->result_.error);
         return;

@@ -1,6 +1,8 @@
 import { utimesSync, writeFileSync } from "node:fs";
+
 import { FileHashCache } from "fast-fs-hash";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath, fixtureFile } = setupCacheTestDir("fhc-write-new");
@@ -133,7 +135,7 @@ describe("FileHashCache.overwrite [native]", () => {
       const files = [fixtureFile("a.txt")];
 
       expect(
-        () => new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, fingerprint: new Uint8Array(8) })
+        () => new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, fingerprint: new Uint8Array(8) }),
       ).toThrow("16 bytes");
     });
   });

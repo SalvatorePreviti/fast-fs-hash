@@ -4,8 +4,10 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import * as fsh from "fast-fs-hash";
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, beforeAll } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 export type BackendInstance = typeof fsh;

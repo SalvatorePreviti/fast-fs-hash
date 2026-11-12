@@ -8,8 +8,10 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
@@ -34,7 +36,7 @@ async function build(slot: string, options: BuildOptions): Promise<{ code: strin
         ...(options.sourceMaps === undefined ? {} : { sourceMaps: options.sourceMaps as never }),
       },
     ],
-    { cacheDir }
+    { cacheDir },
   );
   const built = await handle.resolve("v");
   return { code: readFileSync(built.file, "utf8"), files: cacheFiles(cacheDir) };
@@ -97,7 +99,7 @@ describe("vite-plugin-precooked: vendor option", () => {
             sourceMaps: "none",
           },
         ],
-        { cacheDir }
+        { cacheDir },
       );
       return (await handle.resolve("v")).fromCache;
     };

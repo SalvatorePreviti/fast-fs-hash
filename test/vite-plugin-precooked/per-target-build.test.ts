@@ -1,6 +1,8 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, test } from "vitest";
+
+import { describe, expect, test } from "vite-plus/test";
+
 import { artifactPathOf, definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const entry = path.resolve(import.meta.dirname, "fixtures/platform-remap-pkg/index.mjs");

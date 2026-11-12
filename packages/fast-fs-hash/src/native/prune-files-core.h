@@ -106,7 +106,9 @@ namespace fast_fs_hash {
   /** Group key = the full path with the LONGEST matching `groupSuffixes` entry removed
    *  (so `.mjs.map` wins over `.map`); no match ⇒ the path is its own key. The directory
    *  is part of the key so equal basenames under different roots stay distinct units. */
-  inline std::string prune_group_key_(const std::string & path, size_t nameOff, const std::vector<std::string> & suffixes) {
+  inline std::string prune_group_key_(
+    const std::string & path, size_t nameOff, const std::vector<std::string> & suffixes
+  ) {
     const size_t len = path.size();
     const size_t nameLen = len - nameOff;  // a suffix must fit inside the basename
     size_t best = 0;
@@ -191,7 +193,9 @@ namespace fast_fs_hash {
       if (!count_name_matches_(e.name, e.nameLen, filter)) {
         return;
       }
-      out.push_back(PruneEntry{dir + "/" + std::string(e.name, e.nameLen), e.mtimeNs / 1000000ULL, e.size, dir.size() + 1});
+      out.push_back(
+        PruneEntry{dir + "/" + std::string(e.name, e.nameLen), e.mtimeNs / 1000000ULL, e.size, dir.size() + 1}
+      );
     });
   }
 #  endif
@@ -700,7 +704,9 @@ namespace fast_fs_hash {
     const std::string * key_;
   };
 
-  inline void prune_files_run(const std::vector<std::string> & roots, const PruneOptions & o, PruneResult & res) noexcept {
+  inline void prune_files_run(
+    const std::vector<std::string> & roots, const PruneOptions & o, PruneResult & res
+  ) noexcept {
     // Gates, cheapest first. The lease is a process-global claim (free, forgotten on
     // restart); the stamp is its on-disk counterpart (one stat, survives restarts).
     // Both are taken here rather than in JS so a failure below cannot leak them.
@@ -882,7 +888,8 @@ namespace fast_fs_hash {
     uint64_t freed = 0;  // bytes that eviction will free (for the free-space target)
     for (size_t i = 0, n = units.size(); i < n; ++i) {
       const PruneUnit & u = units[i];
-      bool ev = o.removeAll || (o.maxCount != 0 && i >= o.maxCount) || (o.olderThanMs != 0 && u.mtimeMs < o.olderThanMs) ||
+      bool ev = o.removeAll || (o.maxCount != 0 && i >= o.maxCount) ||
+        (o.olderThanMs != 0 && u.mtimeMs < o.olderThanMs) ||
         (o.maxTotalBytes != 0 && running + u.size > o.maxTotalBytes);
       // Protection floor: a unit this fresh is never surplus, whatever the budgets
       // say. Its bytes still count toward `running`, so the budget can be exceeded
@@ -892,7 +899,8 @@ namespace fast_fs_hash {
       // is meant to bound. `keepNewest: false` drops that floor, for candidates already
       // known dead; `removeFiles` (removeAll) is the way to delete everything.
       if (
-        ev && !o.removeAll && ((o.keepNewest && i == 0) || u.pinned || (o.newerThanMs != 0 && u.mtimeMs >= o.newerThanMs))
+        ev && !o.removeAll &&
+        ((o.keepNewest && i == 0) || u.pinned || (o.newerThanMs != 0 && u.mtimeMs >= o.newerThanMs))
       ) {
         ev = false;
       }
@@ -910,7 +918,9 @@ namespace fast_fs_hash {
       uint64_t freeNow;
       if (prune_free_bytes_(roots[0], freeNow)) {
         for (size_t k = units.size(); k-- > 0 && freeNow + freed < o.minFreeBytes;) {
-          if ((o.keepNewest && k == 0) || units[k].pinned || (o.newerThanMs != 0 && units[k].mtimeMs >= o.newerThanMs)) {
+          if (
+            (o.keepNewest && k == 0) || units[k].pinned || (o.newerThanMs != 0 && units[k].mtimeMs >= o.newerThanMs)
+          ) {
             continue;  // the newest unit, pins and the floor hold under disk pressure too
           }
           if (!evict[k]) {

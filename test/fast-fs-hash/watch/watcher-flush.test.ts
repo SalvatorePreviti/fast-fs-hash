@@ -1,5 +1,6 @@
 import { fork } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -8,14 +9,17 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
+
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
 import { watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
@@ -136,7 +140,7 @@ for (const backend of WATCH_BACKENDS) {
               await new Promise((r) => setImmediate(r));
               log.push(`end ${name}`);
             },
-          })
+          }),
         )
       ).w;
 
@@ -209,7 +213,7 @@ for (const backend of WATCH_BACKENDS) {
               throw new Error("boom");
             },
             onError: (e) => errors.push(e),
-          })
+          }),
         )
       ).w;
 
@@ -292,7 +296,7 @@ for (const backend of WATCH_BACKENDS) {
               calledInside.push(...names([b]));
             }
           },
-        })
+        }),
       );
       await osTurn();
 
@@ -797,7 +801,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(names(batches).sort()).toEqual(
-        ["create g.txt", "create n.txt", "delete f.txt", "delete o.txt", `delete ${basename(other)}`].sort()
+        ["create g.txt", "create n.txt", "delete f.txt", "delete o.txt", `delete ${basename(other)}`].sort(),
       );
     });
 
@@ -1009,7 +1013,7 @@ for (const backend of WATCH_BACKENDS) {
 
         const last = [lastEventOf(batches, "x.txt"), lastEventOf(batches, "y.txt")];
         expect(last.filter((e) => e?.startsWith("delete"))).toEqual([]);
-      }
+      },
     );
 
     it("delivers each flushed change in its own batch to a sync listener", async () => {
@@ -1136,6 +1140,327 @@ for (const backend of WATCH_BACKENDS) {
       expect({ whilePaused, afterResume: names(batches) }).toEqual({ whilePaused: [], afterResume: ["create a.txt"] });
     });
 
+    it("holds changes while git holds the work tree's index lock, delivering them once it is gone (waitForGit)", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, ".git"));
+      const lock = join(dir, ".git", "index.lock");
+      writeFileSync(lock, "");
+      const timing = { paths: dir, debounceMs: 2, maxDebounceMs: 5 };
+      const { w, batches } = await started(opts({ ...timing, waitForGit: true }));
+      const plain = await started(opts(timing));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await held(w, join(dir, "a.txt"));
+      await waitUntil(() => plain.batches.length > 0); // without the option it went out past its debounce
+      const plainSaw = names(plain.batches);
+      await osTurn();
+      const whileLocked = names(batches);
+      writeFileSync(join(dir, "b.txt"), "1");
+      await held(w, join(dir, "b.txt"));
+      rmSync(lock);
+      await waitUntil(() => batches.length > 0);
+
+      expect({ plainSaw, whileLocked, batches: batches.length, events: names(batches).sort() }).toEqual({
+        plainSaw: ["create a.txt"],
+        whileLocked: [],
+        batches: 1,
+        events: ["create a.txt", "create b.txt"],
+      });
+    });
+
+    it("delivers on flush() what git's index lock holds (waitForGit)", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, ".git"));
+      writeFileSync(join(dir, ".git", "index.lock"), "");
+      const { w, batches } = await started(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5, waitForGit: true }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await held(w, join(dir, "a.txt"));
+      await osTurn();
+      const whileLocked = names(batches);
+      await w.flush();
+
+      expect({ whileLocked, flushed: names(batches) }).toEqual({ whileLocked: [], flushed: ["create a.txt"] });
+    });
+
+    it("holds for the index lock of a root's enclosing work tree, a listed file's and a linked worktree's (waitForGit)", async () => {
+      const top = freshDir();
+      mkdirSync(join(top, ".git"));
+      mkdirSync(join(top, "sub", "deep"), { recursive: true });
+      mkdirSync(join(top, "sub2"));
+      const listed = join(top, "sub", "m.txt");
+      const listed2 = join(top, "sub2", "n.txt");
+      writeFileSync(listed, "1");
+      writeFileSync(listed2, "1");
+      const worktree = freshDir();
+      const gitDir = join(freshDir(), "worktrees", "wt");
+      mkdirSync(gitDir, { recursive: true });
+      writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir.replaceAll("\\", "/")}\n`);
+      const locks = [join(top, ".git", "index.lock"), join(gitDir, "index.lock")];
+      for (const lock of locks) {
+        writeFileSync(lock, "");
+      }
+      const timing = { debounceMs: 2, maxDebounceMs: 5, waitForGit: true };
+      const below = await started(opts({ ...timing, paths: join(top, "sub", "deep") }));
+      const files = await started(opts({ ...timing, files: [listed, listed2] }));
+      const linked = await started(opts({ ...timing, paths: worktree }));
+
+      writeFileSync(join(top, "sub", "deep", "a.txt"), "1");
+      writeFileSync(listed, "22");
+      writeFileSync(listed2, "22");
+      writeFileSync(join(worktree, "c.txt"), "1");
+      await held(below.w, join(top, "sub", "deep", "a.txt"));
+      await held(files.w, listed);
+      await held(files.w, listed2);
+      await held(linked.w, join(worktree, "c.txt"));
+      await osTurn();
+      const whileLocked = [below, files, linked].map((s) => names(s.batches));
+      for (const lock of locks) {
+        rmSync(lock);
+      }
+      await waitUntil(() => [below, files, linked].every((s) => s.batches.length > 0));
+
+      expect({ whileLocked, after: [below, files, linked].map((s) => names(s.batches).sort()) }).toEqual({
+        whileLocked: [[], [], []],
+        after: [["create a.txt"], ["update m.txt", "update n.txt"], ["create c.txt"]],
+      });
+    });
+
+    it("delivers as without waitForGit a root no work tree holds", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ffh-nogit-")); // the checkout's own work tree holds every fixture
+      try {
+        const batches = (await started(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5, waitForGit: true })))
+          .batches;
+
+        writeFileSync(join(dir, "a.txt"), "1");
+        await waitUntil(() => batches.length > 0);
+
+        expect(names(batches)).toEqual(["create a.txt"]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("holds for the index lock of the work tree setPaths() moves it to (waitForGit)", async () => {
+      const first = freshDir();
+      mkdirSync(join(first, ".git"));
+      const second = freshDir();
+      mkdirSync(join(second, ".git"));
+      const lock = join(second, ".git", "index.lock");
+      writeFileSync(lock, "");
+      const timing = { paths: first, debounceMs: 2, maxDebounceMs: 5 };
+      const { w, batches } = await started(opts({ ...timing, waitForGit: true }));
+      const plain = await started(opts(timing));
+
+      w.setPaths([second]);
+      plain.w.setPaths([second]);
+      await w.flush();
+      await plain.w.flush();
+      writeFileSync(join(second, "a.txt"), "1");
+      await held(w, join(second, "a.txt"));
+      await waitUntil(() => plain.batches.length > 0); // without the option it went out past its debounce
+      await osTurn();
+      const whileLocked = names(batches);
+      rmSync(lock);
+      await waitUntil(() => batches.length > 0);
+
+      expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
+        plain: ["create a.txt"],
+        whileLocked: [],
+        after: ["create a.txt"],
+      });
+    });
+
+    it("reports events without size or mtimeMs when alwaysStat is off", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started(opts({ paths: dir }));
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => Object.keys(e)))).toEqual([["path", "type", "isDir"]]);
+    });
+
+    it("reports a created or written file's size and mtimeMs as fs.stat does (alwaysStat)", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      const empty = join(dir, "empty.txt");
+      const old = join(dir, "old.txt");
+      writeFileSync(old, "old");
+      const { w, batches } = await started(opts({ paths: dir, alwaysStat: true }));
+
+      writeFileSync(a, "12345");
+      writeFileSync(empty, "");
+      await w.flush();
+      const created = statted(batches.splice(0));
+      const createdWant = [statOf("create", a), statOf("create", empty)];
+      writeFileSync(a, "1234567890");
+      const oldMtime = new Date(-157766400123); // 1965: a Date, as Node turns a negative number into now
+      utimesSync(old, new Date(1000), oldMtime);
+      await w.flush();
+
+      expect({ created, written: statted(batches) }).toEqual({
+        created: createdWant,
+        // The time set, not fs.statSync's: Node on Windows wraps a time before 1970 by 2^32 seconds.
+        written: [statOf("update", a), { event: "update old.txt", size: 3, mtimeMs: oldMtime.getTime() }],
+      });
+    });
+
+    it("reports the last change's stats when one batch holds several changes to a file (alwaysStat)", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      const b = join(dir, "b.txt");
+      writeFileSync(b, "b");
+      const { w, batches } = await started(opts({ paths: dir, alwaysStat: true }));
+
+      writeFileSync(a, "1");
+      rmSync(b);
+      await held(w, a);
+      await held(w, b);
+      appendFileSync(a, "2345");
+      writeFileSync(b, "recreated");
+      await w.flush();
+
+      expect(statted(batches)).toEqual([statOf("create", a), statOf("update", b)]);
+    });
+
+    it("reports no stats for a deleted file or a folder, a folder a file replaced included (alwaysStat)", async () => {
+      const dir = freshDir();
+      const gone = join(dir, "gone.txt");
+      const m = join(dir, "m");
+      writeFileSync(gone, "1");
+      mkdirSync(m);
+      const { w, batches } = await started(opts({ paths: dir, directories: true, alwaysStat: true }));
+
+      rmSync(gone);
+      mkdirSync(join(dir, "made"));
+      rmSync(m, { recursive: true });
+      writeFileSync(m, "now a file");
+      await w.flush();
+
+      expect(statted(batches)).toEqual([
+        statOf("create", m),
+        unstatted("create", "made"),
+        unstatted("delete", "gone.txt"),
+        unstatted("delete", "m"),
+      ]);
+    });
+
+    it("reports the new file's stats for a file replaced by a rename over it (alwaysStat)", async () => {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      writeFileSync(a, "old");
+      const { w, batches } = await started(opts({ paths: dir, alwaysStat: true }));
+
+      writeFileSync(join(dir, "a.tmp"), "new content");
+      renameSync(join(dir, "a.tmp"), a);
+      await w.flush();
+
+      expect(statted(batches).filter((e) => e.event.endsWith(" a.txt"))).toEqual([statOf("update", a)]);
+    });
+
+    it("reports the stats of a listed file and of the file a root links to (alwaysStat)", async () => {
+      const dir = freshDir();
+      const listed = join(dir, "listed.txt");
+      const target = join(dir, "target.txt");
+      const link = join(freshDir(), "link.txt");
+      writeFileSync(listed, "1");
+      writeFileSync(target, "1");
+      symlinkSync(target, link);
+      const files = await started(opts({ files: [listed], alwaysStat: true }));
+      const linked = await started(opts({ paths: link, alwaysStat: true }));
+
+      writeFileSync(listed, "22");
+      writeFileSync(target, "333");
+      await files.w.flush();
+      await linked.w.flush();
+
+      expect({ files: statted(files.batches), linked: statted(linked.batches) }).toEqual({
+        files: [statOf("update", listed)],
+        linked: [statOf("update", link)],
+      });
+    });
+
+    it("keeps each event's own stats when a filter drops others (alwaysStat)", async () => {
+      const dir = freshDir();
+      const kept = ["a.txt", "c.txt", "e.txt"].map((n) => join(dir, n));
+      const { w, batches } = await started(
+        opts({ paths: dir, alwaysStat: true, filter: (p) => !/[bdf]\.txt$/.test(p) }),
+      );
+
+      for (const [i, n] of ["a", "b", "c", "d", "e", "f"].entries()) {
+        writeFileSync(join(dir, `${n}.txt`), "x".repeat(i + 1));
+      }
+      await w.flush();
+
+      expect(statted(batches)).toEqual(kept.map((f) => statOf("create", f)));
+    });
+
+    it("reports the stats of each file in a folder moved into a root (alwaysStat)", async () => {
+      const dir = freshDir();
+      const outside = join(freshDir(), "pkg");
+      mkdirSync(join(outside, "sub"), { recursive: true });
+      writeFileSync(join(outside, "a.txt"), "1");
+      writeFileSync(join(outside, "sub", "b.txt"), "22");
+      const { w, batches } = await started(opts({ paths: dir, alwaysStat: true }));
+
+      renameSync(outside, join(dir, "pkg"));
+      await w.flush();
+
+      expect(statted(batches)).toEqual([
+        statOf("create", join(dir, "pkg", "a.txt")),
+        statOf("create", join(dir, "pkg", "sub", "b.txt")),
+      ]);
+    });
+
+    it("reports the stats of a file a .gitignore edit stops ignoring (alwaysStat)", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, ".git")); // a work tree of its own: the checkout's rules stay out
+      writeFileSync(join(dir, ".gitignore"), "*.log\n");
+      const log = join(dir, "x.log");
+      writeFileSync(log, "1234");
+      const { w, batches } = await started(opts({ paths: dir, gitignore: true, alwaysStat: true }));
+
+      writeFileSync(join(dir, ".gitignore"), "*.tmp\n*.bak\n"); // another length: poll misses a same-length rewrite in one tick
+      await w.flush();
+
+      expect(statted(batches).filter((e) => e.event.endsWith(" x.log"))).toEqual([statOf("create", log)]);
+    });
+
+    it("reports the stats of the files setPaths() or a root made again brings in (alwaysStat)", async () => {
+      const dir = freshDir();
+      const unignored = join(dir, "sub", "x.ign");
+      mkdirSync(join(dir, "sub"));
+      writeFileSync(unignored, "1");
+      const glob = await started(opts({ paths: dir, ignore: ["sub/*.ign"], alwaysStat: true }));
+      const keptRoot = join(freshDir(), "r");
+      const other = freshDir();
+      const kept = await started(opts({ paths: [keptRoot, other], alwaysStat: true }));
+      const base = freshDir();
+      const again = join(base, "p", "root");
+      mkdirSync(again, { recursive: true });
+      writeFileSync(join(again, "a.txt"), "1");
+      const made = await started(opts({ paths: again, alwaysStat: true }));
+
+      glob.w.setPaths([join(dir, "sub")]);
+      await glob.w.flush();
+      mkdirSync(keptRoot);
+      writeFileSync(join(keptRoot, "a.txt"), "22");
+      kept.w.setPaths([keptRoot, other, freshDir()]);
+      await kept.w.flush();
+      rmSync(join(base, "p"), { recursive: true });
+      await made.w.flush();
+      mkdirSync(again, { recursive: true });
+      writeFileSync(join(again, "b.txt"), "333");
+      await made.w.flush();
+
+      expect({ glob: statted(glob.batches), kept: statted(kept.batches), made: statted(made.batches) }).toEqual({
+        glob: [statOf("create", unignored)],
+        kept: [statOf("create", join(keptRoot, "a.txt"))],
+        made: [statOf("create", join(again, "b.txt")), unstatted("delete", "a.txt")],
+      });
+    });
+
     it("reports nothing for a root dropped and added back while its change waited", async () => {
       const a = freshDir();
       const b = freshDir();
@@ -1173,7 +1498,7 @@ for (const backend of WATCH_BACKENDS) {
                 await new Promise<void>((r) => (release = r));
               }
             },
-          })
+          }),
         );
         if (hold === "paused") {
           w.pause();
@@ -1197,7 +1522,7 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
 
         expect(delivered).toEqual(hold === "paused" ? [] : ["create first.txt"]);
-      }
+      },
     );
 
     it("delivers a change another thread makes while setPaths() rebuilds", async () => {
@@ -1220,7 +1545,7 @@ for (const backend of WATCH_BACKENDS) {
              mkdirSync(workerData + "/sub");
              parentPort.postMessage(0);
            }, 10));`,
-          { eval: true, workerData: kept }
+          { eval: true, workerData: kept },
         );
         const written = new Promise((r) => writer.once("message", r));
         writer.postMessage(0);
@@ -1248,7 +1573,7 @@ for (const backend of WATCH_BACKENDS) {
             await new Promise((r) => setTimeout(r, 10));
             ++settled;
           },
-        })
+        }),
       );
       let writing = true;
       let n = 0;
@@ -1290,7 +1615,7 @@ for (const backend of WATCH_BACKENDS) {
             }
             await held(self, join(dir, `f${calls}.txt`)); // reaches the watcher while this listener is still busy
           },
-        })
+        }),
       );
       self = w;
 
@@ -1313,7 +1638,7 @@ for (const backend of WATCH_BACKENDS) {
             called();
             return new Promise<void>(() => {}); // never settles
           },
-        })
+        }),
       );
 
       writeFileSync(join(dir, "a.txt"), "1");
@@ -1339,7 +1664,7 @@ for (const backend of WATCH_BACKENDS) {
               await new Promise<void>((r) => (releaseFirst = r));
             }
           },
-        })
+        }),
       );
 
       // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
@@ -1378,7 +1703,7 @@ for (const backend of WATCH_BACKENDS) {
               await new Promise<void>((r) => (releaseFirst = r));
             }
           },
-        })
+        }),
       );
 
       // Renamed in whole: a file seen between its creation and its write would be delivered as created, then updated.
@@ -1653,6 +1978,29 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
   });
 });
 
+interface Statted {
+  event: string;
+  size: number | undefined;
+  mtimeMs: number | undefined;
+}
+
+/** Each event as `alwaysStat` reports it, sorted by `"<type> <name>"`. */
+function statted(batches: readonly WatchBatch[]): Statted[] {
+  return batches
+    .flatMap((b) => b.events.map((e) => ({ event: `${e.type} ${basename(e.path)}`, size: e.size, mtimeMs: e.mtimeMs })))
+    .sort((x, y) => (x.event < y.event ? -1 : x.event > y.event ? 1 : 0));
+}
+
+/** The event `type` of `file` carrying what fs.stat reports for it now. */
+function statOf(type: string, file: string): Statted {
+  const s = statSync(file);
+  return { event: `${type} ${basename(file)}`, size: s.size, mtimeMs: s.mtimeMs };
+}
+
+function unstatted(type: string, name: string): Statted {
+  return { event: `${type} ${name}`, size: undefined, mtimeMs: undefined };
+}
+
 /** The last event reported for `name`, as `"<type> <name>"`, or undefined. */
 function lastEventOf(batches: readonly WatchBatch[], name: string): string | undefined {
   return names(batches)
@@ -1670,7 +2018,7 @@ function osTurn(): Promise<void> {
 function holds(w: Watcher, path: string): boolean {
   const want = path.replaceAll("\\", "/");
   return watcherPendingPaths(w).some(
-    (p) => p === want || (process.platform === "win32" && p.toLowerCase() === want.toLowerCase())
+    (p) => p === want || (process.platform === "win32" && p.toLowerCase() === want.toLowerCase()),
   );
 }
 

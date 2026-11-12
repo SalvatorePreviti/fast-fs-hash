@@ -15,7 +15,7 @@
  *                { codes, backend, events: [by the first flush, by the second], freeFds: [before, after] } as JSON
  *                (freeFds counted with `countFds`);
  *                with `small`, then a second watcher on it: { again: { codes, backend } }.
- *   watch-drop: a watcher reporting ready; on a message, flush() and send { paths, overflow }.
+ *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
@@ -166,6 +166,7 @@ if (args.mode === "watch-drop") {
     await w.flush();
     process.send({ paths: paths.size, overflow }, () => w.close());
   });
+  await w.flush(); // ready once the baseline is taken: a change before it is part of it, not an event
   process.send("ready");
 }
 
@@ -180,7 +181,7 @@ if (args.mode === "trim-race") {
     await new Promise((resolve) => setTimeout(resolve, pauseMs));
 
     const digests = await Promise.all(
-      Array.from({ length: waveSize }, () => digestFile(args.filePath).then((buf) => buf.toString("hex")))
+      Array.from({ length: waveSize }, () => digestFile(args.filePath).then((buf) => buf.toString("hex"))),
     );
 
     for (const digest of digests) {

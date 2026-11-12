@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
+
 import type { WatchBatch } from "fast-fs-hash";
 import { getWatchEventsSince, writeWatchSnapshot } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-snap");
@@ -111,6 +113,44 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     expect(has(batch, b, "delete")).toBe(true);
     expect(has(batch, c, "create")).toBe(true);
     expect(batch.events.length).toBe(3);
+  });
+
+  it("gives each created or updated file its size and mtimeMs with alwaysStat, and no stats without it", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    const b = join(dir, "b.txt");
+    const c = join(dir, "c.txt");
+    writeFileSync(a, "a");
+    writeFileSync(b, "b");
+    const snap = join(TMP_DIR, "s-stat.snap");
+    await writeWatchSnapshot(dir, snap);
+
+    writeFileSync(a, "a-much-longer-content");
+    rmSync(b);
+    writeFileSync(c, "");
+    const statted = await getWatchEventsSince(dir, snap, { alwaysStat: true });
+    const plain = await getWatchEventsSince(dir, snap);
+
+    const seen = (batch: WatchBatch) =>
+      batch.events
+        .map((e) => ({ type: e.type, path: e.path, size: e.size, mtimeMs: e.mtimeMs }))
+        .sort((x, y) => (x.path < y.path ? -1 : 1));
+    const stats = (type: string, file: string) => {
+      const s = statSync(file);
+      return { type, path: toPosix(file), size: s.size, mtimeMs: s.mtimeMs };
+    };
+    expect({ statted: seen(statted), plain: plain.events.map((e) => Object.keys(e)) }).toEqual({
+      statted: [
+        stats("update", a),
+        { type: "delete", path: toPosix(b), size: undefined, mtimeMs: undefined },
+        stats("create", c),
+      ],
+      plain: [
+        ["path", "type", "isDir"],
+        ["path", "type", "isDir"],
+        ["path", "type", "isDir"],
+      ],
+    });
   });
 
   it("applies ignore, ignoreRules and the node_modules/.git defaults", async () => {
@@ -223,7 +263,7 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
       const batch = await getWatchEventsSince(dir, snap);
 
       expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`)).toEqual(["create sub/a.log"]);
-    }
+    },
   );
 
   it("returns an empty batch (not the raw events) when filter drops everything", async () => {

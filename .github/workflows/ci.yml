@@ -283,12 +283,12 @@ jobs:
             os: ubuntu-24.04
             use-docker: true
             docker-image: quay.io/pypa/manylinux_2_28_x86_64
-            docker-setup: 'curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)'
+            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)"
           - target: linux-arm64-gnu
             os: ubuntu-24.04-arm
             use-docker: true
             docker-image: quay.io/pypa/manylinux_2_28_aarch64
-            docker-setup: 'curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)'
+            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)"
 
           #  - Linux musl (build + test in Docker/Alpine on the matching-arch native runner)
           - target: linux-x64-musl
@@ -442,7 +442,7 @@ jobs:
           submodules: true
 
       - name: Start FreeBSD VM
-        uses: cross-platform-actions/action@v1.3.0
+        uses: cross-platform-actions/action@v1.7.0
         with:
           operating_system: freebsd
           version: "14.3"
@@ -455,18 +455,18 @@ jobs:
       - name: Build & test in FreeBSD VM
         shell: cpa.sh {0}
         run: |
-            # Refresh the VM's baked pkg catalog — the quarterly branch rotates
-            # and stale entries 404 (e.g. an old cmake build) without this.
-            # IGNORE_OSVERSION: the VM image's userland minor (14.3) lags the
-            # repo's build version (14.4), which pkg otherwise rejects with an
-            # interactive prompt that hangs on non-interactive stdin. `sudo env`
-            # sets it in the root child regardless of the sudoers env policy.
-            sudo env IGNORE_OSVERSION=yes pkg update -f
-            sudo env IGNORE_OSVERSION=yes pkg install -y cmake node22 npm-node22 git
-            ${{ env.NATIVE_INSTALL }}
-            npm run build:native
-            ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
-            ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci' || 'echo "Cross-build only — skipping tests"' }}
+          # Refresh the VM's baked pkg catalog — the quarterly branch rotates
+          # and stale entries 404 (e.g. an old cmake build) without this.
+          # IGNORE_OSVERSION: the VM image's userland minor (14.3) lags the
+          # repo's build version (14.4), which pkg otherwise rejects with an
+          # interactive prompt that hangs on non-interactive stdin. `sudo env`
+          # sets it in the root child regardless of the sudoers env policy.
+          sudo env IGNORE_OSVERSION=yes pkg update -f
+          sudo env IGNORE_OSVERSION=yes pkg install -y cmake node22 npm-node22 git
+          ${{ env.NATIVE_INSTALL }}
+          npm run build:native
+          ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
+          ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci' || 'echo "Cross-build only — skipping tests"' }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

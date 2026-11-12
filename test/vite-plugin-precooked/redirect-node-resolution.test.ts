@@ -16,7 +16,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterAll, expect, test } from "vitest";
+
+import { afterAll, expect, test } from "vite-plus/test";
+
 import {
   definePrecookedBundles,
   forgetPublishedManifests,
@@ -143,7 +145,7 @@ test("in a dev server, an exports subpath a rebuild adds lands on the artifact t
     await plugin.resolveId?.handler.call({}, "watched-pkg", undefined);
     const from = path.join(root, "index.js");
     expect(await resolveInWorker(workerEnvFor(cacheDir), from, "watched-pkg/extra")).toContain(
-      "ERR_PACKAGE_PATH_NOT_EXPORTED"
+      "ERR_PACKAGE_PATH_NOT_EXPORTED",
     );
 
     writeExports({ ".": "./index.js", "./extra": "./extra.js" });

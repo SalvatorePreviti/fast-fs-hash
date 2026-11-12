@@ -1,5 +1,5 @@
 import { hashesToHexArray, hashToHex } from "fast-fs-hash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 describe("hashToHex", () => {
   it("converts 16 zero bytes to 32 hex zeros", () => {

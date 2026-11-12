@@ -15,8 +15,9 @@
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { findNearestProjectFiles, findNearestProjectFilesSync } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 const TMP_DIR = path.join(tmpdir(), `fast-fs-hash-find-nearest-project-files-${process.pid}`);
 

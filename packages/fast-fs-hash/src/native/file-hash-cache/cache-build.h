@@ -28,7 +28,9 @@ namespace fast_fs_hash {
    * @param dataBuf     Existing in-memory cache buffer.
    * @return true if the file lists are identical.
    */
-  inline bool pathsMatch(const uint8_t * encoded, size_t encodedLen, uint32_t fileCount, const uint8_t * dataBuf) noexcept {
+  inline bool pathsMatch(
+    const uint8_t * encoded, size_t encodedLen, uint32_t fileCount, const uint8_t * dataBuf
+  ) noexcept {
     if (fileCount == 0 || fileCount > CACHE_MAX_FILE_COUNT) {
       return false;
     }

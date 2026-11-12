@@ -6,6 +6,7 @@
  */
 
 import { sep } from "node:path";
+
 import { findCommonRootPath, pathResolve } from "./utils";
 
 const SEP_CODE = sep.charCodeAt(0);
@@ -20,7 +21,7 @@ export function resolveDir(p: string): string {
 export function resolveRoot(
   instanceRootPath: string | null,
   files: Iterable<string> | null,
-  rootPath?: string | true | null
+  rootPath?: string | true | null,
 ): string {
   const rp = rootPath ?? instanceRootPath;
   if (typeof rp === "string") {

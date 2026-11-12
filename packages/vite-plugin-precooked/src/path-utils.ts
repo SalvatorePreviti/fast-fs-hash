@@ -9,6 +9,7 @@ import {
   resolve,
 } from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { toComparablePath } from "fast-fs-hash";
 
 // One canonical form across both packages: `Watcher` keys its watched set the same
@@ -95,7 +96,7 @@ function extensionKind(entryPoint: string): number {
   const key = ext3(
     entryPoint.charCodeAt(dot + 1) | 32,
     entryPoint.charCodeAt(dot + 2) | 32,
-    entryPoint.charCodeAt(dot + 3) | 32
+    entryPoint.charCodeAt(dot + 3) | 32,
   );
   if (n === 4) {
     return ((key << 8) | (entryPoint.charCodeAt(dot + 4) | 32)) === EXT_JSON ? EXT_JSON_LIKE : EXT_OTHER;

@@ -10,7 +10,9 @@
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+
+import { afterAll, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { testCacheDir, VITEST_BIN } from "./_precooked.ts";
 

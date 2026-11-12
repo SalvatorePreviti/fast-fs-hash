@@ -7,6 +7,7 @@
  */
 
 import { isAbsolute, posix, resolve, sep } from "node:path";
+
 import type {
   WatchNativeBatch,
   WatchNativeConfig,
@@ -62,15 +63,24 @@ const {
 /** This build's backends on this OS, the platform's default first; read at the first watcher, never at import. */
 let availableBackends: readonly WatchBackendName[] | undefined;
 
-/** `requested` when this OS runs it, else the platform's default (`"default"` and `undefined` included). */
+/** `FAST_FS_HASH_WATCH_BACKEND` (case ignored) when it is `"default"` or a backend this OS runs, else `requested`
+ *  when this OS runs it, else the platform's default (`"default"` and `undefined` included). */
 function resolveBackend(requested: WatchBackend | undefined): WatchBackendName {
   const available = (availableBackends ??= watchBackends());
+  const forced = process.env.FAST_FS_HASH_WATCH_BACKEND?.toLowerCase();
+  if (forced === "default") {
+    return available[0];
+  }
+  let found = available[0];
   for (let i = 0; i < available.length; ++i) {
-    if (available[i] === requested) {
+    if (available[i] === forced) {
       return available[i];
     }
+    if (available[i] === requested) {
+      found = available[i];
+    }
   }
-  return available[0];
+  return found;
 }
 
 const isWindows = sep === "\\";
@@ -188,7 +198,7 @@ function nativeIgnore(
   ignore: readonly string[] | undefined,
   ignoreRules: readonly string[] | undefined,
   gitignore: boolean | undefined,
-  depth: number | undefined
+  depth: number | undefined,
 ): WatchNativeIgnore {
   const paths: string[] = [];
   const final: string[] = [];
@@ -235,27 +245,53 @@ function gitEnv(): WatchNativeGitEnv {
 }
 
 /** Materialize the per-event objects from a columnar batch (lazy — only on `.events` access). */
-function buildWatchEvents(paths: readonly string[], types: Uint8Array, dirs: Uint8Array): readonly WatchEvent[] {
+function buildWatchEvents(
+  paths: readonly string[],
+  types: Uint8Array,
+  dirs: Uint8Array,
+  sizes: Float64Array | undefined,
+  mtimes: Float64Array | undefined,
+): readonly WatchEvent[] {
   const n = paths.length;
   if (n === 0) {
     return EMPTY_EVENTS; // frozen: the shared empty batches expose this array
   }
   const events: WatchEvent[] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    events[i] = { path: paths[i], type: TYPE_BY_CODE[types[i]], isDir: dirs[i] !== 0 };
+  if (sizes === undefined || mtimes === undefined) {
+    for (let i = 0; i < n; ++i) {
+      events[i] = { path: paths[i], type: TYPE_BY_CODE[types[i]], isDir: dirs[i] !== 0 };
+    }
+    return events;
+  }
+  for (let i = 0; i < n; ++i) {
+    const size = sizes[i];
+    const stated = !Number.isNaN(size); // NaN: an event without stats
+    events[i] = {
+      path: paths[i],
+      type: TYPE_BY_CODE[types[i]],
+      isDir: dirs[i] !== 0,
+      size: stated ? size : undefined,
+      mtimeMs: stated ? mtimes[i] : undefined,
+    };
   }
   return events;
 }
 
 /** Wrap columnar batch data with a lazy `events` getter so a paths-only consumer
  *  never pays to build the `WatchEvent[]`. */
-function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array): WatchBatch {
+function makeWatchBatch(
+  paths: string[],
+  types: Uint8Array,
+  dirs: Uint8Array,
+  sizes: Float64Array | undefined,
+  mtimes: Float64Array | undefined,
+): WatchBatch {
   let events: readonly WatchEvent[] | undefined;
   return {
     paths,
     overflow: false,
     get events(): readonly WatchEvent[] {
-      return (events ??= buildWatchEvents(paths, types, dirs));
+      return (events ??= buildWatchEvents(paths, types, dirs, sizes, mtimes));
     },
   };
 }
@@ -265,20 +301,23 @@ function makeWatchBatch(paths: string[], types: Uint8Array, dirs: Uint8Array): W
 // `batch.events` two shapes (data property vs accessor) at the same call site.
 
 /** Shared no-change result. */
-const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8);
+const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8, undefined, undefined);
 
 /** Apply `filter` + path de-normalization to a native columnar batch. */
 function postProcessBatch(
   native: WatchNativeBatch,
   filter: WatchFilter | undefined,
-  normalizePaths: boolean
+  normalizePaths: boolean,
 ): WatchBatch | null {
-  let { paths, types, dirs } = native;
+  let { paths, types, dirs, sizes, mtimes } = native;
   const n = paths.length;
   if (filter && n !== 0) {
     const keptPaths: string[] = [];
     const keptTypes: number[] = [];
     const keptDirs: number[] = [];
+    const stated = sizes !== undefined && mtimes !== undefined;
+    const keptSizes: number[] | undefined = stated ? [] : undefined; // alwaysStat only
+    const keptMtimes: number[] | undefined = stated ? [] : undefined;
     for (let i = 0; i < n; i++) {
       const path = paths[i];
       const isDir = dirs[i] !== 0;
@@ -286,12 +325,20 @@ function postProcessBatch(
         keptPaths.push(path);
         keptTypes.push(types[i]);
         keptDirs.push(dirs[i]);
+        if (keptSizes !== undefined && keptMtimes !== undefined && sizes !== undefined && mtimes !== undefined) {
+          keptSizes.push(sizes[i]);
+          keptMtimes.push(mtimes[i]);
+        }
       }
     }
     if (keptPaths.length !== n) {
       paths = keptPaths;
       types = Uint8Array.from(keptTypes);
       dirs = Uint8Array.from(keptDirs);
+      if (keptSizes !== undefined && keptMtimes !== undefined) {
+        sizes = Float64Array.from(keptSizes);
+        mtimes = Float64Array.from(keptMtimes);
+      }
     }
   }
   if (paths.length === 0) {
@@ -300,7 +347,7 @@ function postProcessBatch(
   if (!normalizePaths && isWindows) {
     paths = paths.map(fromPosix);
   }
-  return makeWatchBatch(paths, types, dirs);
+  return makeWatchBatch(paths, types, dirs, sizes, mtimes);
 }
 
 /** Set by Watcher's static block, which alone reads its handle. */
@@ -342,6 +389,8 @@ export class Watcher {
   #debounceMs: number;
   #maxDebounceMs: number;
   #leading: boolean;
+  #alwaysStat: boolean;
+  #waitForGit: boolean;
   #ref: boolean;
   #maxQueue: number;
   #backend: WatchBackendName;
@@ -370,6 +419,8 @@ export class Watcher {
     this.#debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.#maxDebounceMs = options.maxDebounceMs ?? DEFAULT_MAX_DEBOUNCE_MS;
     this.#leading = options.leading ?? false;
+    this.#alwaysStat = options.alwaysStat ?? false;
+    this.#waitForGit = options.waitForGit ?? false;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
     this.#signal = options.signal;
@@ -414,8 +465,10 @@ export class Watcher {
       debounceMs: this.#debounceMs,
       maxDebounceMs: this.#maxDebounceMs,
       leading: this.#leading,
+      alwaysStat: this.#alwaysStat,
       ref: this.#ref,
       backend: this.#backend,
+      waitForGit: this.#waitForGit,
     };
     this.#handle = watchStart(config, this.#onNativeChange, this.#onNativeError);
     this.#started = true;
@@ -743,8 +796,9 @@ export class Watcher {
     return Array.from(this.#members);
   }
 
-  /** The backend in use: {@link WatchOptions.backend} as resolved on this OS (`"default"`
-   *  and a name this OS cannot run both resolve to the platform's own), or `"poll"` once
+  /** The backend in use: {@link WatchOptions.backend} as resolved on this OS (`"default"` and a name
+   *  this OS cannot run both resolve to the platform's own) unless `FAST_FS_HASH_WATCH_BACKEND` names
+   *  `"default"` or a backend this OS runs (that one then), or `"poll"` once
    *  the watcher swapped to polling the whole tree: at the OS watch or descriptor limit
    *  (`ELIMIT`), or when the backend's own subscription cannot be created or read (at start
    *  too). A watch that fails on one folder (`EBACKEND`, such as a permission error) keeps the
@@ -917,6 +971,9 @@ export interface WatchSnapshotOptions {
   followSymlinks?: boolean;
   /** For {@link getWatchEventsSince}: emit forward-slash paths. Default true. */
   normalizePaths?: boolean;
+  /** For {@link getWatchEventsSince}: give each file `create` and `update` its `size` and `mtimeMs`, from the scan's
+   *  own stat, as {@link WatchOptions.alwaysStat} does. Default false. */
+  alwaysStat?: boolean;
 }
 
 /**
@@ -927,13 +984,13 @@ export interface WatchSnapshotOptions {
 export function writeWatchSnapshot(
   root: string,
   snapshotPath: string,
-  options?: WatchSnapshotOptions
+  options?: WatchSnapshotOptions,
 ): Promise<string> {
   return watchWriteSnapshot(
     toAbsPosix(root),
     resolve(snapshotPath),
     ignoreCreate(nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, options?.depth)),
-    options?.followSymlinks ?? false
+    options?.followSymlinks ?? false,
   );
 }
 
@@ -945,13 +1002,14 @@ export function writeWatchSnapshot(
 export async function getWatchEventsSince(
   root: string,
   snapshotPath: string,
-  options?: WatchSnapshotOptions
+  options?: WatchSnapshotOptions,
 ): Promise<WatchBatch> {
   const native = await watchEventsSince(
     toAbsPosix(root),
     resolve(snapshotPath),
     ignoreCreate(nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, options?.depth)),
-    options?.followSymlinks ?? false
+    options?.followSymlinks ?? false,
+    options?.alwaysStat ?? false,
   );
   // postProcessBatch returns null when nothing survived the filter: an empty result.
   return postProcessBatch(native, options?.filter, options?.normalizePaths ?? true) ?? EMPTY_BATCH;

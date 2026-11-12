@@ -16,7 +16,9 @@
  */
 
 import path from "node:path";
+
 import semver from "semver";
+
 import { elapsed, getPackage, logError, logInfo, logOk, logTitle, readJson, readPackageVersion } from "./lib/utils.js";
 
 const args = process.argv.slice(2);
@@ -45,7 +47,7 @@ if (!range) {
   if (!semver.satisfies(local, range, { includePrerelease: true })) {
     failures.push(
       `the workspace copy (${local}) does not satisfy "${range}" — ` +
-        `the whole suite runs against a version users would never get`
+        `the whole suite runs against a version users would never get`,
     );
   } else {
     logOk(`workspace fast-fs-hash ${local} satisfies the declared range`);
@@ -55,7 +57,7 @@ if (!range) {
     if (!semver.satisfies(versionArg, range, { includePrerelease: true })) {
       failures.push(
         `fast-fs-hash ${versionArg} is being published but does not satisfy "${range}" — ` +
-          `installing the plugin would silently pull an older fast-fs-hash`
+          `installing the plugin would silently pull an older fast-fs-hash`,
       );
     } else {
       logOk(`publish candidate ${versionArg} satisfies the declared range`);
@@ -83,7 +85,7 @@ if (!range) {
       failures.push(
         `no published fast-fs-hash version satisfies "${range}" — the plugin would be uninstallable.\n` +
           `      Publish fast-fs-hash first (target "both"), or widen the range.\n` +
-          `      Registry has ${published.length} versions, latest: ${published.slice(-3).join(", ")}`
+          `      Registry has ${published.length} versions, latest: ${published.slice(-3).join(", ")}`,
       );
     }
   }

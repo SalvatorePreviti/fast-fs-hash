@@ -11,8 +11,10 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+
 import { digestFilesParallel, FileHashCache, XxHash128Stream } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "./_tmp-root";
 
 //  - Known values (same as xxhash128.test.ts)
@@ -262,7 +264,7 @@ describe("Worker Threads", () => {
         },
         () => {
           resolvedEarly = true;
-        }
+        },
       );
       await new Promise((r) => setTimeout(r, 100));
       expect(resolvedEarly).toBe(false);

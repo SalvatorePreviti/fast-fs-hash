@@ -27,7 +27,9 @@ namespace fast_fs_hash {
   inline bool fsh_file_stamp(const char * path, FshFileStamp & out) noexcept {
 #ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA st;
-    if (!::GetFileAttributesExA(path, GetFileExInfoStandard, &st) || (st.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    if (
+      !::GetFileAttributesExA(path, GetFileExInfoStandard, &st) || (st.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+    ) {
       return false;
     }
     out.bytes = (static_cast<uint64_t>(st.nFileSizeHigh) << 32) | st.nFileSizeLow;

@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 let originalCwd: string;
@@ -86,7 +88,7 @@ describe("vite-plugin-precooked: extraConfigFiles (handle level)", () => {
             }),
           },
         ],
-        { cacheDir, extraConfigFiles: [configFile] }
+        { cacheDir, extraConfigFiles: [configFile] },
       );
 
     await make().resolve("a");
@@ -138,7 +140,7 @@ describe("vite-plugin-precooked: extraConfigFiles (handle level)", () => {
           }),
         },
       ],
-      { cacheDir, extraConfigFiles: supplier }
+      { cacheDir, extraConfigFiles: supplier },
     );
 
     await handle.resolve("a");
@@ -175,7 +177,7 @@ describe("vite-plugin-precooked: extraInputFiles (per-bundle)", () => {
             }),
           },
         ],
-        { cacheDir }
+        { cacheDir },
       );
 
     await make().resolve("a");
@@ -213,7 +215,7 @@ describe("vite-plugin-precooked: extraInputFiles (per-bundle)", () => {
           }),
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
 
     // Build once.
@@ -241,7 +243,7 @@ describe("vite-plugin-precooked: extraInputFiles (per-bundle)", () => {
           }),
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
 
     await handle.resolve("a");

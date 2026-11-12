@@ -49,7 +49,7 @@ rows.sort((a, b) => a.pct - b.pct);
 
 const fmt = (r) =>
   `${r.pct >= 0 ? "+" : ""}${r.pct.toFixed(1)}%  ${Math.round(r.base).toLocaleString()} → ${Math.round(
-    r.cur
+    r.cur,
   ).toLocaleString()} ops/s  (noise ±${r.noise.toFixed(1)}%)  ${r.name}`;
 
 const notable = rows.filter((r) => Math.abs(r.pct) >= minPct && Math.abs(r.pct) > r.noise);

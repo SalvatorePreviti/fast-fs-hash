@@ -11,8 +11,10 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { constants, enableCompileCache, getCompileCacheDir } from "node:module";
 import { basename, dirname, join } from "node:path";
+
 import { pruneNodeCompileCache, pruneNodeCompileCacheSync } from "fast-fs-hash";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "prune-compile-cache");

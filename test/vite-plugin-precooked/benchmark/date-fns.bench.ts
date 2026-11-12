@@ -18,8 +18,10 @@
  */
 
 import path from "node:path";
-import type { BenchRunOptions } from "vitest";
-import { test } from "vitest";
+
+import type { BenchRunOptions } from "vite-plus/test";
+import { test } from "vite-plus/test";
+
 import { BENCH_ROOT, runVitest, warmedBy } from "./bench-helpers.ts";
 
 const BENCH_OPTIONS: BenchRunOptions = {
@@ -41,6 +43,6 @@ test("vitest run — date-fns, 20 isolated workers", async ({ bench }) => {
     bench("precooked, warm cache", warmedBy(cachedConfig), async () => {
       await runVitest(cachedConfig);
     }),
-    BENCH_OPTIONS
+    BENCH_OPTIONS,
   );
 });

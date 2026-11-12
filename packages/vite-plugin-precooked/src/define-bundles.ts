@@ -1,5 +1,8 @@
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+
+import type { FileHashCache } from "fast-fs-hash";
 import { escapeGlob, findProjectRootSync, removeFiles } from "fast-fs-hash";
+
 import { drainBackground, memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
 import type { BundleCacheSlot } from "./cache.ts";
@@ -36,7 +39,7 @@ import { resolveShareSourceText, resolveSourceMaps, resolveWatchSetting } from "
 function validSegment(option: string, value: string): string {
   if (typeof value !== "string" || value.length === 0 || value !== value.replace(/[^\w.-]+/g, "")) {
     throw new Error(
-      `definePrecookedBundles: \`${option}\` must be a non-empty string of word characters, \`.\` or \`-\` (got ${JSON.stringify(value)})`
+      `definePrecookedBundles: \`${option}\` must be a non-empty string of word characters, \`.\` or \`-\` (got ${JSON.stringify(value)})`,
     );
   }
   return value;
@@ -54,7 +57,7 @@ const DEFAULT_WATCHER_LINGER_MS = 200;
  */
 export function definePrecookedBundles(
   bundles: readonly PrecookedBundleConfig[],
-  options: DefinePrecookedBundlesOptions
+  options: DefinePrecookedBundlesOptions,
 ): PrecookedBundlesHandle {
   if (bundles.length === 0) {
     throw new Error("definePrecookedBundles: must declare at least one bundle");
@@ -161,7 +164,7 @@ export function definePrecookedBundles(
   const cacheDir = join(cacheRoot, id, profile);
 
   const getProjectMarkers = memoizePromise(() =>
-    resolveProjectMarkers(projectRoot, rootInfo, options.extraConfigFiles)
+    resolveProjectMarkers(projectRoot, rootInfo, options.extraConfigFiles),
   );
 
   const getContextDigest = memoizePromise(async () => {
@@ -182,7 +185,7 @@ export function definePrecookedBundles(
   });
 
   const getExtraInputFiles = memoizePromiseByKey<readonly string[]>((name) =>
-    resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot)
+    resolveFilesSupplier(byName.get(name)?.extraInputFiles, projectRoot),
   );
 
   const { siblingsByName, siblingPackagesByName } = buildDependencyGraph(effectiveBundles);
@@ -225,7 +228,7 @@ export function definePrecookedBundles(
     importerDir: string,
     specifier: string,
     target: PrecookedTarget,
-    name: string
+    name: string,
   ): Promise<string | undefined> =>
     resolveWithConditions(importerDir, specifier, target, undefined, conditionsOf(name));
 
@@ -268,7 +271,7 @@ export function definePrecookedBundles(
     cfg: PrecookedBundleConfig,
     fromWatch: boolean,
     target: PrecookedTarget,
-    cacheSlot: BundleCacheSlot
+    cacheSlot: BundleCacheSlot,
   ): Promise<BuiltBundle> => {
     const startedAt = performance.now();
     const cfgName = cfg.name;
@@ -343,7 +346,7 @@ export function definePrecookedBundles(
               `from the artifact everything else loads. Nothing downstream can detect that: both copies ` +
               `work. Fix it by declaring the subpath in ${JSON.stringify(owner)}'s \`entries\`, turning on ` +
               `its \`subpaths\`, or importing through a specifier it already declares.`,
-            { name: cfgName, specifier, owner }
+            { name: cfgName, specifier, owner },
           ),
         autoDependencyProxies,
         globalConfigure: globalRolldown,
@@ -374,7 +377,7 @@ export function definePrecookedBundles(
       });
       if (onBuiltCb) {
         invokeUserCallback("onBundleBuilt", () =>
-          onBuiltCb(built, { name: cfgName, durationMs, fromCache: built.fromCache, fromWatch })
+          onBuiltCb(built, { name: cfgName, durationMs, fromCache: built.fromCache, fromWatch }),
         );
       }
       return built;
@@ -413,7 +416,7 @@ export function definePrecookedBundles(
     const cfg = requireBundle(name);
     // Created before the first build so every build of this state, and the
     // watcher it arms, share one cache instance.
-    const cacheSlot: BundleCacheSlot = { cache: null };
+    const cacheSlot: BundleCacheSlot = { cache: null, record: "none" };
     const initial = buildOnce(cfg, /* fromWatch */ false, target, cacheSlot);
     const st: BundleState = {
       cfg,
@@ -554,17 +557,57 @@ export function definePrecookedBundles(
       if (watchAborted(st, key)) {
         cache.closeWatcher();
         st.watching = false;
+        return;
       }
     } catch (err) {
       // Watcher failed to start; bundle stays usable without live updates.
       logger?.error?.("watcher failed to start", err, { name: st.name });
       st.watching = false;
+      return;
+    }
+    await rebuildIfMovedWhileArming(st, key, cache);
+    if (!watchAborted(st, key)) {
+      logger?.debug?.("watcher started", { name: st.name });
+    }
+  };
+
+  /** An input edited between the build's read and the watcher's baseline is no event; once the baseline exists the
+   *  cache's `open()` re-stats every input against the manifest the build certified and says whether one changed. A
+   *  build with no manifest of its own has nothing to compare; one older than its sources (`stale`) is rebuilt. */
+  const rebuildIfMovedWhileArming = async (st: BundleState, key: string, cache: FileHashCache): Promise<void> => {
+    const watcher = cache.watcher;
+    if (!watcher) {
+      return;
+    }
+    watcher.pause(); // the check and its rebuild run alone; what changes meanwhile is delivered after
+    try {
+      await watcher.flush(); // the baseline is taken, and what came after it was delivered and rebuilt
+      const record = st.cacheSlot.record;
+      if (watchAborted(st, key) || record === "none") {
+        return;
+      }
+      let moved = record === "stale";
+      if (!moved) {
+        const session = await cache.open();
+        moved = session.status === "changed";
+        session.close();
+      }
+      if (moved && !watchAborted(st, key)) {
+        await rebuildFromWatch(st, key);
+      }
+    } catch (err) {
+      logger?.error?.("watcher start check failed", err, { name: st.name });
+    } finally {
+      watcher.resume();
     }
   };
 
   const stopWatching = (st: BundleState): void => {
     st.watching = false;
-    st.cacheSlot.cache?.closeWatcher();
+    if (st.cacheSlot.cache?.watching) {
+      st.cacheSlot.cache.closeWatcher();
+      logger?.debug?.("watcher stopped", { name: st.name });
+    }
   };
 
   /** Drop in-memory state for one state key. Idempotent. */

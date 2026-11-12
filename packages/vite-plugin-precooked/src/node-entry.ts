@@ -3,6 +3,7 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
 import {
   digestString,
   escapeGlob,
@@ -11,6 +12,7 @@ import {
   WRITE_FILE_FAILED,
   writeFileAtomicIfChanged,
 } from "fast-fs-hash";
+
 import { trackBackground } from "./async-utils.ts";
 import type { BuiltBundle, PrecookedBundlesHandle, PrecookedTarget } from "./define-bundles-types.ts";
 import type { SubpathInfo } from "./merge-plugin.ts";
@@ -117,7 +119,7 @@ export function writeNodeEntry(
   publisher: symbol,
   built: BuiltBundle,
   specifier: string,
-  moduleFile?: string
+  moduleFile?: string,
 ): Promise<string> {
   const file = nodeEntryPath(built.file, specifier);
   // Before the dedup, not inside the write: two handles with the same configuration produce the same
@@ -156,7 +158,7 @@ async function writeNodeEntryNow(
   built: BuiltBundle,
   specifier: string,
   file: string,
-  moduleFile: string | undefined
+  moduleFile: string | undefined,
 ): Promise<string> {
   const sub =
     built.subpaths.get(specifier) ?? (moduleFile === undefined ? undefined : reachedModule(built, moduleFile));
@@ -189,7 +191,7 @@ async function writeNodeEntryNow(
 export async function precookedNodeEntry(
   handle: PrecookedBundlesHandle,
   specifier: string,
-  target?: PrecookedTarget
+  target?: PrecookedTarget,
 ): Promise<string> {
   // `hasOwn`, not `in`: `entries` is user config, so `in` would answer for `toString` too.
   const bundle = handle.bundles.find((b) => Object.hasOwn(b.entries, specifier));
@@ -400,7 +402,7 @@ async function reapDeadManifests(cacheDir: string): Promise<void> {
       } catch {
         // Another run got there first, or it is not ours to delete.
       }
-    })
+    }),
   );
 }
 
@@ -445,7 +447,7 @@ async function sweepOrphanBundles(cacheDir: string, declaredAtSchedule: Readonly
       } catch {
         // Half-written or not ours to read: leaving it out can only make the sweep keep more.
       }
-    })
+    }),
   );
   const orphans = entries.filter((e) => e.isDirectory() && !keep.has(e.name));
   if (orphans.length === 0) {

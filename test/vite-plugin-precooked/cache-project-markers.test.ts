@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 /**
@@ -24,7 +26,7 @@ function makeFakeProject() {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     path.join(pkgDir, "package.json"),
-    JSON.stringify({ name: "@precooked-fixtures/proj-pkg", type: "module", main: "./index.mjs" })
+    JSON.stringify({ name: "@precooked-fixtures/proj-pkg", type: "module", main: "./index.mjs" }),
   );
   const entry = path.join(pkgDir, "index.mjs");
   writeFileSync(entry, `export const value = 1;\n`);
@@ -69,7 +71,7 @@ function makeHandle(buildCounter: { n: number }) {
         }),
       },
     ],
-    { cacheDir }
+    { cacheDir },
   );
 }
 
@@ -102,7 +104,7 @@ describe("vite-plugin-precooked: project markers participate in cache invalidati
     await new Promise((r) => setTimeout(r, 1100));
     writeFileSync(
       path.join(projectDir, "package.json"),
-      JSON.stringify({ name: "consumer-project", version: "2.0.0" })
+      JSON.stringify({ name: "consumer-project", version: "2.0.0" }),
     );
 
     counter.n = 0;
@@ -162,7 +164,7 @@ describe("vite-plugin-precooked: project markers participate in cache invalidati
             }),
           },
         ],
-        { cacheDir, projectRoot: pkgRoot, logger: { warn: (m: string) => void warnings.push(m) } }
+        { cacheDir, projectRoot: pkgRoot, logger: { warn: (m: string) => void warnings.push(m) } },
       );
       await handle.resolve("deep");
     };

@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import type { RolldownOptions } from "rolldown";
+
 import type {
   BuiltBundle,
   PrecookedAlias,
@@ -42,7 +44,7 @@ const SLASH = 47;
 export async function expandSubpaths(
   config: PrecookedBundleConfig,
   resolveSubpath: (importerDir: string, specifier: string) => Promise<string | undefined>,
-  readNearestPackageJson: ReadNearestPackageJson
+  readNearestPackageJson: ReadNearestPackageJson,
 ): Promise<PrecookedBundleConfig> {
   const subpathsOpt: SubpathsOption = config.subpaths ?? false;
   if (subpathsOpt === false) {
@@ -68,7 +70,7 @@ export async function expandSubpaths(
         if (resolved) {
           expanded[subSpecifier] = resolved;
         }
-      })
+      }),
     );
   };
 
@@ -179,7 +181,7 @@ const KEEP_NAMES = { function: true, class: true } as const;
  *  as the externals. A linked checkout is outside it, where absolute is the only stable answer. */
 const setupIntro = (allExternal: boolean, outDir: string, projectRoot: string): string =>
   `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(
-    relativeUnder(projectRoot, outDir, SETUP_IMPL) ?? SETUP_SPECIFIER
+    relativeUnder(projectRoot, outDir, SETUP_IMPL) ?? SETUP_SPECIFIER,
   )};\n__precookedInstall(${allExternal});\n`;
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {

@@ -7,8 +7,10 @@
 
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "prune-dirs");

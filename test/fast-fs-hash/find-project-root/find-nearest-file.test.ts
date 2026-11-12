@@ -7,8 +7,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { findNearestFile, findNearestFileSync } from "fast-fs-hash";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 
 // realpath'd as the OS resolves it: the walker canonicalizes, so `/var/…` comes back as `/private/var/…` on macOS,
 // and a short name (`RUNNER~1`) in its long form on Windows, which the JS realpathSync keeps.

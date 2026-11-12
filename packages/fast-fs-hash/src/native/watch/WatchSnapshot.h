@@ -116,13 +116,15 @@ namespace fast_fs_hash {
       std::string root,
       std::string snapshotPath,
       std::shared_ptr<const IgnoreSet> ignore,
-      bool follow
+      bool follow,
+      bool alwaysStat
     ) :
       AddonWorker(env, deferred),
       root_(std::move(root)),
       snapshotPath_(std::move(snapshotPath)),
       ignore_(std::move(ignore)),
-      follow_(follow) {}
+      follow_(follow),
+      alwaysStat_(alwaysStat) {}
 
     void Execute() override {
       std::unordered_map<std::string, FileMeta> oldSnap;
@@ -145,7 +147,7 @@ namespace fast_fs_hash {
 
     void OnOK() override {
       Napi::Env env(this->env);
-      this->deferred.Resolve(watch_build_batch(env, this->events_));
+      this->deferred.Resolve(watch_build_batch(env, this->events_, this->alwaysStat_));
     }
 
    private:
@@ -153,6 +155,7 @@ namespace fast_fs_hash {
     std::string snapshotPath_;
     std::shared_ptr<const IgnoreSet> ignore_;
     bool follow_;
+    bool alwaysStat_;
     std::vector<RawEvent> events_;
   };
 

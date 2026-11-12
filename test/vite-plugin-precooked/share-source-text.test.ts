@@ -16,7 +16,9 @@ import { mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterAll, beforeAll, expect, test } from "vitest";
+
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+
 import { sharedSourceTextSync } from "../../packages/fast-fs-hash/src/loader-cache.ts";
 import {
   definePrecookedBundles,
@@ -78,7 +80,7 @@ async function whichTextDidTheWorkerSee(slot: string, shareSourceText?: boolean 
   const cacheDir = path.join(testCacheDir(), slot);
   const handle = definePrecookedBundles(
     [{ name: slot, entries: { "@precooked-fixtures/hello-pkg": HELLO }, watch: false }],
-    { cacheDir, registerHooks: true, ...(shareSourceText === undefined ? {} : { shareSourceText }) }
+    { cacheDir, registerHooks: true, ...(shareSourceText === undefined ? {} : { shareSourceText }) },
   );
   // Publishes the manifest the worker reads — which is how the option reaches it.
   await precooked({ handle }).configResolved?.();

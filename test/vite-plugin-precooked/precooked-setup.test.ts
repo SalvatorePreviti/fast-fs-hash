@@ -10,8 +10,10 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
 import { precookedSetup } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
 const fixtureEntry = path.resolve(import.meta.dirname, "fixtures/hello-pkg/index.mjs");
@@ -24,7 +26,7 @@ function setupHost(slot: string, registerHooks = false) {
   const cacheDir = path.join(testCacheDir(), slot);
   const handle = definePrecookedBundles(
     [{ name: "stub-host", entries: { "@precooked-fixtures/hello-pkg": fixtureEntry }, watch: false }],
-    { cacheDir, registerHooks }
+    { cacheDir, registerHooks },
   );
   return { handle, plugin: precooked({ handle }), cacheDir };
 }
@@ -90,7 +92,7 @@ describe("vite-plugin-precooked: precookedSetup", () => {
     const cacheDir = path.join(testCacheDir(), "hash-specifier");
     const handle = definePrecookedBundles(
       [{ name: "setup", entries: { "#vitest-setup": fixtureEntry }, watch: false }],
-      { cacheDir, registerHooks: false }
+      { cacheDir, registerHooks: false },
     );
     const plugin = precooked({ handle });
 

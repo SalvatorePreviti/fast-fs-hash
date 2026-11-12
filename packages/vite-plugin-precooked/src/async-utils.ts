@@ -20,7 +20,7 @@ export function trackBackground(task: Promise<unknown>): void {
 /** Settle everything {@link trackBackground} is holding, including work those tasks start in turn. */
 export async function drainBackground(): Promise<void> {
   while (background.size > 0) {
-    await Promise.allSettled([...background]);
+    await Promise.allSettled(background);
   }
 }
 
@@ -59,7 +59,7 @@ export async function orderedWalk<T>(
   queue: string[],
   limit: number,
   load: (id: string) => Promise<T>,
-  commit: (id: string, value: T) => void
+  commit: (id: string, value: T) => void,
 ): Promise<void> {
   const results = new Map<number, T>();
   let started = 0;
@@ -80,7 +80,7 @@ export async function orderedWalk<T>(
           (err) => {
             failed = true;
             reject(err);
-          }
+          },
         );
       }
     };

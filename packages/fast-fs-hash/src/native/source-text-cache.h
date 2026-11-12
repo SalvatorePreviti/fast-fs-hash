@@ -75,8 +75,8 @@ namespace fast_fs_hash {
       }
       // Overlongs and surrogates rejected too: both would produce a string V8 cannot represent faithfully.
       if (
-        !ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || (width == 2 && cp < 0x80) || (width == 3 && cp < 0x800) ||
-        (width == 4 && cp < 0x10000)
+        !ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || (width == 2 && cp < 0x80) ||
+        (width == 3 && cp < 0x800) || (width == 4 && cp < 0x10000)
       ) {
         dst[out++] = 0xFFFD;
         ++i;

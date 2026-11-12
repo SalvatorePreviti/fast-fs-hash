@@ -12,7 +12,9 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles } from "./_precooked.ts";
 
@@ -52,7 +54,7 @@ describe("vite-plugin-precooked: cache corruption recovery", () => {
             }),
           },
         ],
-        { cacheDir }
+        { cacheDir },
       );
 
     {

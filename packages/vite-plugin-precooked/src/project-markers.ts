@@ -1,6 +1,8 @@
 import { resolve as resolvePath } from "node:path";
+
 import type { ProjectRoot } from "fast-fs-hash";
 import { toRelativePath } from "fast-fs-hash";
+
 import { safeRealpath } from "./path-utils.ts";
 
 /** Static-list-or-thunk supplier for `extraConfigFiles` / `extraInputFiles`. */
@@ -66,7 +68,7 @@ export async function resolveFilesSupplier(supplier: FilesSupplier | undefined, 
 export async function resolveProjectMarkers(
   projectRoot: string,
   rootInfo: ProjectRoot,
-  extraConfigFiles: FilesSupplier | undefined
+  extraConfigFiles: FilesSupplier | undefined,
 ): Promise<ProjectMarkers> {
   const auto = collectMarkerFiles(rootInfo);
   const extras = await resolveFilesSupplier(extraConfigFiles, projectRoot);

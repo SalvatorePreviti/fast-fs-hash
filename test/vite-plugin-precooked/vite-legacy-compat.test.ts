@@ -21,7 +21,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, test } from "vitest";
+
+import { afterAll, beforeAll, describe, test } from "vite-plus/test";
 
 const ENABLED = process.env.VITE_LEGACY_PROBE === "1";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
@@ -54,7 +55,7 @@ beforeAll(() => {
 
   writeFileSync(
     path.join(workDir, "package.json"),
-    JSON.stringify({ name: "vp-legacy-probe", private: true, type: "module" }, null, 2)
+    JSON.stringify({ name: "vp-legacy-probe", private: true, type: "module" }, null, 2),
   );
 
   execFileSync(
@@ -74,7 +75,7 @@ beforeAll(() => {
       "vitest@4.1.12",
       "rolldown@1.3.0",
     ],
-    { cwd: workDir, encoding: "utf8" }
+    { cwd: workDir, encoding: "utf8" },
   );
 
   // Fixture package every scenario below precooks.
@@ -82,11 +83,11 @@ beforeAll(() => {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     path.join(pkgDir, "package.json"),
-    JSON.stringify({ name: "@legacy/pkg", type: "module", main: "./index.mjs" })
+    JSON.stringify({ name: "@legacy/pkg", type: "module", main: "./index.mjs" }),
   );
   writeFileSync(
     path.join(pkgDir, "index.mjs"),
-    ["export const greeting = 'hello from legacy';", "export const add = (a, b) => a + b;", ""].join("\n")
+    ["export const greeting = 'hello from legacy';", "export const add = (a, b) => a + b;", ""].join("\n"),
   );
 }, 180_000);
 
@@ -117,7 +118,7 @@ describe.skipIf(!ENABLED)("[VITE_LEGACY_PROBE=1 only] vite-plugin-precooked: vit
         "  test: { include: ['*.test.mjs'], isolate: false },",
         "};",
         "",
-      ].join("\n")
+      ].join("\n"),
     );
 
     writeFileSync(
@@ -132,7 +133,7 @@ describe.skipIf(!ENABLED)("[VITE_LEGACY_PROBE=1 only] vite-plugin-precooked: vit
         "  });",
         "});",
         "",
-      ].join("\n")
+      ].join("\n"),
     );
 
     // If the plugin breaks the worker, this throws (non-zero exit).

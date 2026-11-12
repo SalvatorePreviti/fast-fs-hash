@@ -10,10 +10,12 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { encode } from "@jridgewell/sourcemap-codec";
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 import { SourceMap } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "source-map");
@@ -59,8 +61,8 @@ describe("SourceMap.parse", () => {
           ],
           [],
           [[4, 1, 9, 0]],
-        ])
-      )
+        ]),
+      ),
     );
     expect(map.file).toBe("out.js");
     expect(map.sourceRoot).toBe("");
@@ -87,7 +89,7 @@ describe("SourceMap.parse", () => {
         sources: ["src/café — 😀/a.ts", 'we"ird\\path.ts'],
         names: ["tab\there"],
         mappings: encode([[[0, 1, 0, 0, 0]]] as never),
-      })
+      }),
     );
     expect(map.sources).toEqual(["src/café — 😀/a.ts", 'we"ird\\path.ts']);
     expect(map.names).toEqual(["tab\there"]);
@@ -129,7 +131,7 @@ describe("SourceMap.parse", () => {
         sources: ["a.js"],
         names: [],
         mappings: Array.from({ length: count }, () => "A").join(","),
-      })
+      }),
     );
     expect(map.segmentCount).toBe(count);
     expect(map.lineCount).toBe(1);
@@ -143,7 +145,7 @@ describe("SourceMap.parse", () => {
         sources: ["a.js"],
         names: [],
         mappings: Array.from({ length: rows }, () => Array.from({ length: perRow }, () => "A").join(",")).join(";"),
-      })
+      }),
     );
     expect(multi.segmentCount).toBe(rows * perRow);
     expect(multi.lineCount).toBe(rows);
@@ -165,7 +167,7 @@ describe("SourceMap.parse", () => {
     expect(() => SourceMap.parse('{"version":4294967299,"mappings":""}')).toThrow(/unsupported source map version/);
     // a delta that carries a field out of [0, INT32_MAX]
     expect(() => SourceMap.parse('{"version":3,"sources":["a"],"mappings":"AAAA,AAhgggggE"}')).toThrow(
-      /malformed mappings/
+      /malformed mappings/,
     );
     expect(() => SourceMap.parse('{"version":3,"sections":[]}')).toThrow(/sectioned .* not supported/);
   });
@@ -233,8 +235,8 @@ describe("SourceMap.originalPositionFor", () => {
             [4, 1, 2, 2],
             [4, 0, 3, 3],
           ],
-        ])
-      )
+        ]),
+      ),
     );
     expect(map.originalPositionFor(1, 4)).toEqual({ source: "src/a.ts", line: 2, column: 1, name: null });
     map.dispose();
@@ -441,7 +443,7 @@ describe("SourceMap.openFor / openForSync", () => {
   it("decodes an inline base64 data: map", async () => {
     const js = generated(
       "inline.js",
-      `data:application/json;charset=utf-8;base64,${Buffer.from(JSON.stringify(doc)).toString("base64")}`
+      `data:application/json;charset=utf-8;base64,${Buffer.from(JSON.stringify(doc)).toString("base64")}`,
     );
     for (const map of [SourceMap.openForSync(js), await SourceMap.openFor(js)]) {
       expect(map?.originalPositionFor(1, 0)?.line).toBe(7);
@@ -474,7 +476,7 @@ describe("SourceMap.openFor / openForSync", () => {
     });
     const js = generated(
       "big-inline.js",
-      `data:application/json;base64,${Buffer.from(JSON.stringify(big)).toString("base64")}`
+      `data:application/json;base64,${Buffer.from(JSON.stringify(big)).toString("base64")}`,
     );
     const map = SourceMap.openForSync(js);
     expect(map?.originalPositionFor(1, 0)?.line).toBe(7);
@@ -508,7 +510,7 @@ describe("SourceMap.openFor / openForSync", () => {
 describe("SourceMap.sourceContentFor", () => {
   it("returns embedded content by index or by source path", () => {
     const map = SourceMap.parse(
-      JSON.stringify(makeMap([[[0, 0, 0, 0]]], { sourcesContent: ["const a = 1;\n", 'const b = "é";\n'] }))
+      JSON.stringify(makeMap([[[0, 0, 0, 0]]], { sourcesContent: ["const a = 1;\n", 'const b = "é";\n'] })),
     );
     expect(map.hasSourcesContent).toBe(true);
     expect(map.sourceContentFor(0)).toBe("const a = 1;\n");

@@ -22,6 +22,7 @@
  */
 
 #include "../core/AddonData.h"
+#include "WatchGitIgnore.h"
 #include "WatchGlob.h"
 #include "WatchTypes.h"
 
@@ -210,13 +211,15 @@ namespace fast_fs_hash {
     void setOnChange(Napi::Function fn) { this->onChange_ = Napi::Persistent(fn); }
     void setOnError(Napi::Function fn) { this->onError_ = Napi::Persistent(fn); }
 
-    /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say. */
+    /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say; `waitForGit` holds
+     *  delivery while git holds the index of a work tree holding them. */
     void configure(
       std::vector<std::string> treeRoots,
       std::shared_ptr<const std::unordered_set<std::string>> members,
       std::shared_ptr<const IgnoreSet> ignore,
       bool followSymlinks,
-      bool directories
+      bool directories,
+      bool waitForGit
     ) {
       if (!ignore) {
         ignore = std::make_shared<const IgnoreSet>();
@@ -225,6 +228,10 @@ namespace fast_fs_hash {
       watch_drop_ignored_targets(*ignore, treeRoots, members, nullptr);
       auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
       auto roots = watch_subscribed_roots(tree, members.get());
+      this->waitForGit_ = waitForGit;
+      if (waitForGit) {
+        this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
+      }
       std::lock_guard<std::mutex> lk(this->cfgMu_);
       this->treeRoots_ = std::move(tree);
       this->roots_ = std::move(roots);
@@ -234,11 +241,14 @@ namespace fast_fs_hash {
       this->directories_ = directories;
     }
 
-    void setTiming(uint32_t pollIntervalMs, uint32_t debounceMs, uint32_t maxDebounceMs, bool leading) noexcept {
+    void setDelivery(
+      uint32_t pollIntervalMs, uint32_t debounceMs, uint32_t maxDebounceMs, bool leading, bool alwaysStat
+    ) noexcept {
       this->pollIntervalMs_ = pollIntervalMs ? pollIntervalMs : WATCH_DEFAULT_POLL_INTERVAL_MS;
       this->debounceMs_ = debounceMs;
       this->maxDebounceMs_ = maxDebounceMs;
       this->leading_ = leading;
+      this->alwaysStat_ = alwaysStat;
     }
 
     void attachBackend(std::unique_ptr<IWatchBackend> backend, std::string name) noexcept {
@@ -274,14 +284,18 @@ namespace fast_fs_hash {
      *  A membership-only change still needs a notify: the snapshot backends
      *  baseline from the member set, and kqueue registers an fd per member, so
      *  neither can be left describing the previous set. */
-    void updateTargets(std::vector<std::string> treeRoots, std::shared_ptr<const std::unordered_set<std::string>> members) {
+    void updateTargets(
+      std::vector<std::string> treeRoots, std::shared_ptr<const std::unordered_set<std::string>> members
+    ) {
       watch_sort_roots(treeRoots);
       std::shared_ptr<const std::unordered_set<std::string>> keptBefore;
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
         keptBefore = this->members_;
       }
-      watch_drop_ignored_targets(*this->ignore_, treeRoots, members, keptBefore.get());  // ignore_: set once, by configure
+      watch_drop_ignored_targets(
+        *this->ignore_, treeRoots, members, keptBefore.get()
+      );  // ignore_: set once, by configure
       auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
       auto roots = watch_subscribed_roots(tree, members.get());
       bool rootsChanged;  // a tree root, or a folder subscribed
@@ -297,6 +311,9 @@ namespace fast_fs_hash {
       const bool starting = this->starting_();
       if (this->backend_ && !starting) {
         this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
+      }
+      if (this->waitForGit_ && rootsChanged) {
+        this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
       }
       {
         std::lock_guard<std::mutex> lk(this->cfgMu_);
@@ -341,7 +358,7 @@ namespace fast_fs_hash {
         inboxed.swap(this->inbox_);
       }
       for (const auto & e : inboxed) {
-        this->merge_(e.path, e.type, e.isDir);
+        this->merge_(e);
       }
       for (auto it = this->pending_.begin(); it != this->pending_.end();) {
         it = watch_targets_cover(treeRoots, members, it->first) ? std::next(it) : this->pending_.erase(it);
@@ -521,7 +538,7 @@ namespace fast_fs_hash {
         return;
       }
       for (const auto & e : evs) {
-        this->merge_(e.path, e.type, e.isDir);
+        this->merge_(e);
       }
       this->armDebounce_();
     }
@@ -534,7 +551,7 @@ namespace fast_fs_hash {
         return;
       }
       for (const auto & e : evs) {
-        this->merge_(e.path, e.type, e.isDir);
+        this->merge_(e);
       }
       uv_async_send(&this->deliverAsync_);  // drainInbox_ ingests nothing more, then arms the debounce
     }
@@ -547,7 +564,9 @@ namespace fast_fs_hash {
         if (this->inbox_.empty()) {
           this->inbox_ = std::move(evs);
         } else {
-          this->inbox_.insert(this->inbox_.end(), std::make_move_iterator(evs.begin()), std::make_move_iterator(evs.end()));
+          this->inbox_.insert(
+            this->inbox_.end(), std::make_move_iterator(evs.begin()), std::make_move_iterator(evs.end())
+          );
         }
       }
       uv_async_send(&this->deliverAsync_);
@@ -765,21 +784,23 @@ namespace fast_fs_hash {
 
     // ---- Coalescing + delivery (loop thread) ----
 
-    void merge_(const std::string & path, WatchEventType type, bool isDir) {
-      auto it = this->pending_.find(path);
+    void merge_(const RawEvent & e) {
+      const bool isDir = e.isDir;
+      auto it = this->pending_.find(e.path);
       if (it == this->pending_.end()) {
         if (this->pending_.empty()) {
           this->debounceExpired_ = false;  // a new burst: what came due before it is gone (delivered or undone)
         }
-        it = this->pending_.emplace(path, PendingEvent{}).first;
+        it = this->pending_.emplace(e.path, PendingEvent{}).first;
       }
       WatchEventType & slot = isDir ? it->second.dir : it->second.file;
-      switch (type) {
+      switch (e.type) {
         case WatchEventType::Create:
           if (slot != WatchEventType::Delete) [[likely]] {
             slot = WatchEventType::Create;
           } else {
-            slot = isDir ? WatchEventType::None : WatchEventType::Update;  // a folder recreated: directories never update
+            slot =
+              isDir ? WatchEventType::None : WatchEventType::Update;  // a folder recreated: directories never update
           }
           break;
         case WatchEventType::Delete:
@@ -791,6 +812,10 @@ namespace fast_fs_hash {
           }
           break;
         default: break;
+      }
+      if (!isDir && e.type != WatchEventType::Delete) {
+        it->second.size = e.size;  // the latest stat: a create or update merged into this one reports it
+        it->second.mtime_ns = e.mtime_ns;
       }
       if (it->second.file == WatchEventType::None && it->second.dir == WatchEventType::None) [[unlikely]] {
         this->pending_.erase(it);
@@ -834,6 +859,10 @@ namespace fast_fs_hash {
       if (this->busy_ || !(barrierDue || (this->debounceExpired_ && !this->paused_))) {
         return;  // held: the settle (setHold), the barrier or the timer comes back
       }
+      if (!barrierDue && !this->pending_.empty() && this->gitLocked_()) [[unlikely]] {
+        uv_timer_start(&this->debounceTimer_, debounce_timer_cb_, WATCH_GIT_LOCK_CHECK_MS, 0);
+        return;  // git is writing the work tree: what it does under the lock goes as one batch
+      }
       uv_timer_stop(&this->debounceTimer_);
       this->debounceActive_ = false;
       this->debounceExpired_ = false;
@@ -850,7 +879,7 @@ namespace fast_fs_hash {
           out.push_back(RawEvent{kv.first, pe.dir, true});
         }
         if (pe.file != WatchEventType::None) [[likely]] {
-          out.push_back(RawEvent{kv.first, pe.file, false});
+          out.push_back(RawEvent{kv.first, pe.file, false, pe.size, pe.mtime_ns});
         }
         if (pe.dir != WatchEventType::None && !dirFirst) [[unlikely]] {
           out.push_back(RawEvent{kv.first, pe.dir, true});
@@ -863,10 +892,19 @@ namespace fast_fs_hash {
       this->deliver_(out);
     }
 
+    bool gitLocked_() const {
+      for (const std::string & lock : this->gitLocks_) {
+        if (git_exists_(lock)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     void deliver_(const std::vector<RawEvent> & evs) {
       Napi::Env env(this->env_);
       Napi::HandleScope scope(env);
-      auto batch = watch_build_batch(env, evs);
+      auto batch = watch_build_batch(env, evs, this->alwaysStat_);
       if (batch.IsEmpty()) [[unlikely]] {
         return;
       }
@@ -927,6 +965,7 @@ namespace fast_fs_hash {
     uint32_t debounceMs_ = WATCH_DEFAULT_DEBOUNCE_MS;
     uint32_t maxDebounceMs_ = WATCH_DEFAULT_MAX_DEBOUNCE_MS;
     bool leading_ = false;
+    bool alwaysStat_ = false;  // batches carry each file create's and update's size and mtime
 
    public:
     uint32_t pollIntervalMs() const noexcept { return this->pollIntervalMs_; }
@@ -946,6 +985,8 @@ namespace fast_fs_hash {
     bool paused_ = false;  // JS pause(): only a flush() delivers
     bool busy_ = false;  // an async onChange is settling: nothing is delivered
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
+    bool waitForGit_ = false;  // hold a due burst while one of gitLocks_ exists
+    std::vector<std::string> gitLocks_;  // index.lock of each work tree holding roots_ (configure, updateTargets)
     std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
     bool refRequested_ = false;  // the caller's ref(); a pending barrier refs as well
 
@@ -954,6 +995,8 @@ namespace fast_fs_hash {
     struct PendingEvent {
       WatchEventType file = WatchEventType::None;
       WatchEventType dir = WatchEventType::None;
+      uint64_t size = 0;  // the file's, as RawEvent's
+      uint64_t mtime_ns = 0;
     };
     std::unordered_map<std::string, PendingEvent> pending_;
     bool debounceActive_ = false;

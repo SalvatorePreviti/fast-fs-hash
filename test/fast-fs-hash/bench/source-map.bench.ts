@@ -19,10 +19,12 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { encode } from "@jridgewell/sourcemap-codec";
 import { decodedMappings, originalPositionFor, TraceMap, traceSegment } from "@jridgewell/trace-mapping";
 import { SourceMap } from "fast-fs-hash";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-source-map-bench-${process.pid}`);
@@ -56,7 +58,7 @@ function buildFixture(): string {
       segs.push(
         rnd(8) === 0
           ? [column, sourceIndex, sourceLine, sourceColumn, rnd(names.length)]
-          : [column, sourceIndex, sourceLine, sourceColumn]
+          : [column, sourceIndex, sourceLine, sourceColumn],
       );
     }
     lines.push(segs);
@@ -93,7 +95,7 @@ test("source map — cold (parse + one stack trace)", async ({ bench }) => {
         originalPositionFor(map, { line, column });
       }
     }),
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
+    getBenchOptions({ warmupIterations: 2, time: 1500 }),
   );
 });
 
@@ -112,7 +114,7 @@ test("source map — cold from disk (read + parse + one stack trace)", async ({ 
         originalPositionFor(map, { line, column });
       }
     }),
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
+    getBenchOptions({ warmupIterations: 2, time: 1500 }),
   );
 });
 
@@ -127,7 +129,7 @@ test("source map — decode only (no lookups)", async ({ bench }) => {
     bench("@jridgewell/trace-mapping (JSON.parse + decodedMappings)", () => {
       decodedMappings(new TraceMap(JSON_DOC));
     }),
-    getBenchOptions({ warmupIterations: 2, time: 1500 })
+    getBenchOptions({ warmupIterations: 2, time: 1500 }),
   );
 });
 
@@ -160,6 +162,6 @@ test("source map — warm lookup (10 frames)", async ({ bench }) => {
         originalPositionFor(traceMap, { line, column });
       }
     }),
-    getBenchOptions()
+    getBenchOptions(),
   );
 });

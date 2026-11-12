@@ -13,6 +13,7 @@
 import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+
 import ansis from "ansis";
 
 //  - Paths
@@ -136,30 +137,26 @@ export function writeJson(filePath, obj) {
   fs.writeFileSync(filePath, formatJson(filePath, obj), "utf8");
 }
 
-const _biomeBin = path.resolve(ROOT_DIR, "node_modules/.bin/biome");
+const _vpBin = path.resolve(ROOT_DIR, "node_modules/.bin/vp");
 
-/**
- * Serialize an object to JSON and format it through biome.
- * Uses biome's stdin mode with --stdin-file-path so it picks up the project's
- * biome.json config (indentStyle, lineWidth, lineEnding, etc.).
- * @param {string} filePath Absolute path (used for biome config lookup, file is NOT read/written).
- * @param {unknown} obj The value to serialize.
- * @returns {string} Formatted JSON string (with trailing newline).
- */
-export function formatJson(filePath, obj) {
-  const raw = `${JSON.stringify(obj, null, 2)}\n`;
+/** `content` as `vp fmt` would format the file at `filePath` (never read), or unchanged when it cannot run. */
+export function formatFileContent(filePath, content) {
   try {
-    return execFileSync(_biomeBin, ["format", "--stdin-file-path", filePath], {
-      input: raw,
+    return execFileSync(_vpBin, ["fmt", "--stdin-filepath", filePath], {
+      input: content,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       cwd: ROOT_DIR,
       shell: process.platform === "win32",
     });
   } catch {
-    // Fallback: if biome isn't available, return raw JSON
-    return raw;
+    return content;
   }
+}
+
+/** `obj` as JSON, formatted as `vp fmt` would format the file at `filePath`. */
+export function formatJson(filePath, obj) {
+  return formatFileContent(filePath, `${JSON.stringify(obj, null, 2)}\n`);
 }
 
 //  - Version helper
@@ -267,7 +264,7 @@ export class SyncTracker {
   }
 
   /**
-   * Compare a JSON file formatted through biome.
+   * Compare a JSON file formatted as the project's formatter would.
    * Same CI/local behavior as syncFile.
    */
   syncJson(destPath, obj) {

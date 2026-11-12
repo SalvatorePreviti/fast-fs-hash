@@ -17,6 +17,7 @@
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+
 import { benchArgs, benchJsonPath, getPackage, PACKAGE_NAMES, ROOT_DIR } from "./lib/utils.js";
 
 const REPORT_DIR = "/tmp/fast-fs-hash-bench";

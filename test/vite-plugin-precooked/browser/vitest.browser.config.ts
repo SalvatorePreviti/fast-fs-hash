@@ -5,8 +5,10 @@
  * `/@fs/` proxy target (not `file://`), sourcemap URL + content, NO Node setup.
  */
 import path from "node:path";
-import { playwright } from "@vitest/browser-playwright";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+import { playwright } from "vite-plus/test/browser-playwright";
+
 import { precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 import { cacheDirFor } from "../_cache-dir.ts";
 

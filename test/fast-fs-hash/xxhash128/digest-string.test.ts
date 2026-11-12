@@ -15,7 +15,8 @@
  * We test each tier boundary with ASCII, 2-byte UTF-8, and 3-byte UTF-8.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
+
 import {
   ALL_BACKENDS,
   hex,

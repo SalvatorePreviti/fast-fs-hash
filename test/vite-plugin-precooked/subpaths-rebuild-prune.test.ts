@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 let dir: string;
@@ -28,7 +30,7 @@ function makePkg(): { entry: string; pkgJsonPath: string } {
         "./keep": "./keep.mjs",
         "./drop": "./drop.mjs",
       },
-    })
+    }),
   );
   writeFileSync(path.join(pkgRoot, "index.mjs"), "export const root = true;\n");
   writeFileSync(path.join(pkgRoot, "keep.mjs"), "export const keep = true;\n");
@@ -73,7 +75,7 @@ describe("vite-plugin-precooked: subpaths map pruning after rebuild", () => {
           ".": "./index.mjs",
           "./keep": "./keep.mjs",
         },
-      })
+      }),
     );
 
     handle.invalidate("prune");

@@ -1,7 +1,9 @@
 /// <reference types="node" />
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
 import { digestString, hashToHex, sharedResolutions, WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+
 import type { PrecookedBundlesHandle } from "./define-bundles-types.ts";
 import { refreshWorkerManifest, setWorkerManifestClaims, workerManifestFile } from "./node-entry.ts";
 import { createPackageJsonReader } from "./package-json.ts";
@@ -34,7 +36,7 @@ const published: Set<string> = ((globalThis as Record<symbol, unknown>)[PUBLISHE
  */
 export function workerManifestEnv(
   handle: Pick<RootsHost, "cacheDir" | "registerHooks">,
-  siblings: Set<string>
+  siblings: Set<string>,
 ): Record<string, string> {
   if (!handle.registerHooks) {
     return {};
@@ -239,6 +241,6 @@ export async function writeSetupStubs(handle: StubHost): Promise<void> {
       if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
         throw new Error(`precooked: could not write the setup stub ${JSON.stringify(file)}`);
       }
-    })
+    }),
   );
 }

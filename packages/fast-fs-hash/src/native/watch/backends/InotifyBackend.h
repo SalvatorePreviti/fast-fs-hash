@@ -171,8 +171,8 @@ namespace fast_fs_hash {
     }
 
    private:
-    static constexpr uint32_t WATCH_MASK = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO |
-      IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_EXCL_UNLINK;
+    static constexpr uint32_t WATCH_MASK = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM |
+      IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_EXCL_UNLINK;
 
     static void poll_cb_(uv_poll_t * h, int status, int) {
       auto * self = static_cast<InotifyBackend *>(h->data);
@@ -297,8 +297,8 @@ namespace fast_fs_hash {
       if (ignoredAnyKind < 0 && this->entryIgnored_(path, isDir)) [[unlikely]] {
         return;
       }
-      // With files listed too, the folder holding it may be a member's folder no tree reaches (inside an ignored folder,
-      // behind a link not followed).
+      // With files listed too, the folder holding it may be a member's folder no tree reaches (inside an ignored
+      // folder, behind a link not followed).
       if (!listed && this->members_ && !this->treeRoots_->empty() && !this->treeLists_(path)) {
         return;
       }
@@ -402,7 +402,9 @@ namespace fast_fs_hash {
 
     /** Files mode: the watches reArm_ would hold for the new targets (each root, each member link), only the added
      *  ones made and the rest dropped; added members stat'd silently, removed ones forgotten (rediffMembers_). */
-    void retargetMembers_(const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers) {
+    void retargetMembers_(
+      const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers
+    ) {
       std::vector<std::string> stale;  // a removed root or member link, or a folder an event's walk watched
       for (const auto & kv : this->dirToWd_) {
         if (!this->isRoot_(kv.first) && !(this->isListedMember_(kv.first) && this->followedLink_(kv.first))) {

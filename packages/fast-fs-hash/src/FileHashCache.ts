@@ -15,8 +15,6 @@
  * @module
  */
 
-import { AllDirty, FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
-import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import {
   cacheIsLocked,
@@ -35,6 +33,8 @@ import type {
   WatchCacheOptions,
 } from "./file-hash-cache-types";
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
+import { AllDirty, FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
+import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { bufferAlloc } from "./functions";
 import { pathResolve } from "./utils";
 import { Watcher } from "./Watcher";
@@ -512,7 +512,7 @@ export class FileHashCache {
   public static async waitUnlocked(
     cachePath: string,
     lockTimeoutMs?: number,
-    signal?: AbortSignal | null
+    signal?: AbortSignal | null,
   ): Promise<boolean> {
     // Static version needs a throwaway stateBuf just for the cancel flag.
     const sb = bufferAlloc(STATE_HEADER_SIZE);

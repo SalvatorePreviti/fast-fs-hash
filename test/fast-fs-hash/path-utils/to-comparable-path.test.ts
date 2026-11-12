@@ -5,8 +5,9 @@
  */
 
 import { sep } from "node:path";
+
 import { toComparablePath } from "fast-fs-hash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 const isWindows = sep === "\\";
 

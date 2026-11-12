@@ -8,7 +8,7 @@
 import { fromB } from "pkg-b";
 // @ts-expect-error -- same.
 import { shared } from "vendor-lib";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 
 test("a cross-bundle import resolves and loads in a real browser", () => {
   expect(fromB.marker).toBe("pkg-b-inlined-source");

@@ -7,8 +7,10 @@
  */
 
 import { resolve } from "node:path";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "../_bench-options";
 
 const benchOptions = getBenchOptions({ time: 100, warmupTime: 50, warmupIterations: 3 });

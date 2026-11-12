@@ -266,7 +266,8 @@ namespace fast_fs_hash {
           entries[i].ino &= INO_VALUE_MASK;
         }
         const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
-        const size_t bodyTotal = static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
+        const size_t bodyTotal =
+          static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
         this->writeSuccess_ =
           compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
         return;
@@ -274,7 +275,16 @@ namespace fast_fs_hash {
       // Fresh dataBuf: no existing compressed/uncompressed sections, so the
       // "previous" counts are all zero.
       this->writeSuccess_ = assembleAndWriteCache(
-        buf, hdr, fc, 0, 0, 0, this->compressedPayloads_, this->uncompressedPayloads_, this->lockedFile_, this->resultStat_
+        buf,
+        hdr,
+        fc,
+        0,
+        0,
+        0,
+        this->compressedPayloads_,
+        this->uncompressedPayloads_,
+        this->lockedFile_,
+        this->resultStat_
       );
     }
 

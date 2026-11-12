@@ -11,8 +11,10 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 function nodeCryptoMd5To(data: Buffer, out: Buffer): void {
@@ -33,7 +35,7 @@ describe("digestBufferTo() — in-memory buffer", () => {
       bench("Node.js crypto md5", () => {
         nodeCryptoMd5To(small, out);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -45,7 +47,7 @@ describe("digestBufferTo() — in-memory buffer", () => {
       bench("Node.js crypto md5", () => {
         nodeCryptoMd5To(medium, out);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -57,7 +59,7 @@ describe("digestBufferTo() — in-memory buffer", () => {
       bench("Node.js crypto md5", () => {
         nodeCryptoMd5To(large, out);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 });

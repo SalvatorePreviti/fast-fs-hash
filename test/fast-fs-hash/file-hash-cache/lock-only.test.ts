@@ -6,8 +6,10 @@
  */
 
 import { existsSync, statSync, writeFileSync } from "node:fs";
+
 import { FileHashCache } from "fast-fs-hash";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { childAlive, cleanupChildren, killChild, lockInChild } from "./_child-lock-utils";
 import { setupCacheTestDir } from "./_fixture-utils";
 

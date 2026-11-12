@@ -10,7 +10,8 @@
  *   4. State is usable again after the async operation completes (success or error).
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
+
 import { ALL_BACKENDS, hex, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
 
 setupFixtures("stream-busy");

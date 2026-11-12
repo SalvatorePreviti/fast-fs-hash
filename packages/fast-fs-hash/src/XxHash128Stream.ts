@@ -161,7 +161,7 @@ export class XxHash128Stream {
       this.#state,
       encodeFilePaths(paths),
       effectiveConcurrency(n, concurrency),
-      throwOnError
+      throwOnError,
     );
   }
 
@@ -251,7 +251,7 @@ export class XxHash128Stream {
       input,
       offset,
       length !== undefined ? length : input.byteLength - offset,
-      bufferAllocUnsafe(16)
+      bufferAllocUnsafe(16),
     ) as Buffer;
   }
 
@@ -264,7 +264,7 @@ export class XxHash128Stream {
   public static digestBufferTo<TOut extends Uint8Array = Buffer>(
     input: Uint8Array,
     out: TOut,
-    outOffset?: number
+    outOffset?: number,
   ): TOut {
     return digestBufferTo(input, out, outOffset) as TOut;
   }
@@ -282,7 +282,7 @@ export class XxHash128Stream {
     offset: number,
     length: number,
     out: TOut,
-    outOffset?: number
+    outOffset?: number,
   ): TOut {
     return digestBufferRangeTo(input, offset, length, out, outOffset) as TOut;
   }
@@ -325,7 +325,7 @@ export class XxHash128Stream {
     path: string,
     out: TOut,
     outOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut> {
     return digestFileTo(path, out, outOffset, throwOnError);
   }
@@ -340,7 +340,7 @@ export class XxHash128Stream {
       encodeFilePaths(paths),
       bufferAllocUnsafe(16),
       undefined,
-      throwOnError
+      throwOnError,
     ) as Promise<Buffer>;
   }
 
@@ -355,7 +355,7 @@ export class XxHash128Stream {
     paths: readonly string[],
     out: TOut,
     outOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut> {
     return encodedPathsDigestFilesSequentialTo(encodeFilePaths(paths), out, outOffset, throwOnError) as Promise<TOut>;
   }
@@ -369,14 +369,14 @@ export class XxHash128Stream {
   public static digestFilesParallel(
     paths: readonly string[],
     concurrency = 0,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<Buffer> {
     return encodedPathsDigestFilesParallelTo(
       encodeFilePaths(paths),
       effectiveConcurrency(paths.length, concurrency),
       bufferAllocUnsafe(16),
       undefined,
-      throwOnError
+      throwOnError,
     ) as Promise<Buffer>;
   }
 
@@ -393,14 +393,14 @@ export class XxHash128Stream {
     out: TOut,
     outOffset?: number,
     concurrency = 0,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut> {
     return encodedPathsDigestFilesParallelTo(
       encodeFilePaths(paths),
       effectiveConcurrency(paths.length, concurrency),
       out,
       outOffset,
-      throwOnError
+      throwOnError,
     ) as Promise<TOut>;
   }
 }

@@ -1,6 +1,8 @@
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll } from "vitest";
+
+import { afterAll, beforeAll } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 export interface CacheTestDirs {

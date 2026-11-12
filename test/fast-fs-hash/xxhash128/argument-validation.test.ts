@@ -11,6 +11,7 @@
  */
 
 import { Buffer } from "node:buffer";
+
 import {
   digestBuffer,
   digestBufferRange,
@@ -26,7 +27,7 @@ import {
   lz4ReadAndCompress,
   XxHash128Stream,
 } from "fast-fs-hash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 const NOT_A_STRING = [123, null, undefined, {}, [], true, Buffer.alloc(4)];
 const NOT_A_TYPEDARRAY = [123, null, undefined, {}, "str", true];

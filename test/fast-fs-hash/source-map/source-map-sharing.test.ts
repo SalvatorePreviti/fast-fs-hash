@@ -15,8 +15,10 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+
 import { encode } from "@jridgewell/sourcemap-codec";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, expect, test } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "source-map-sharing");
@@ -36,7 +38,7 @@ function writeBigMap(): string {
   const file = join(ROOT, "big.js.map");
   writeFileSync(
     file,
-    JSON.stringify({ version: 3, file: "big.js", sources: ["a.ts", "b.ts"], names: [], mappings: encode(lines) })
+    JSON.stringify({ version: 3, file: "big.js", sources: ["a.ts", "b.ts"], names: [], mappings: encode(lines) }),
   );
   return file;
 }

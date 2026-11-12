@@ -20,7 +20,13 @@ namespace lz4_functions {
 
   /** Extract (ptr, len) from a typed array arg, applying optional offset+length range. */
   static FSH_FORCE_INLINE bool resolveRange(
-    napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, int lenArg, const uint8_t *& ptr, size_t & len
+    napi_env env,
+    const Napi::CallbackInfo & info,
+    int argIdx,
+    int offArg,
+    int lenArg,
+    const uint8_t *& ptr,
+    size_t & len
   ) {
     if (!fsh_require_typedarray(env, info[argIdx], "lz4: input must be a TypedArray")) {
       return false;
@@ -216,7 +222,8 @@ namespace lz4_functions {
     return outBuf;
   }
 
-  /** lz4DecompressBlockTo(input, uncompressedSize, output, outputOffset?, inputOffset?, inputLength?) → bytes written */
+  /** lz4DecompressBlockTo(input, uncompressedSize, output, outputOffset?, inputOffset?, inputLength?) → bytes written
+   */
   static Napi::Value lz4DecompressBlockTo(const Napi::CallbackInfo & info) {
     auto env = info.Env();
 
@@ -239,7 +246,8 @@ namespace lz4_functions {
       return Napi::Number::New(env, 0);
     }
     if (static_cast<size_t>(uncompSize) > dstAvail) [[unlikely]] {
-      Napi::RangeError::New(env, "lz4DecompressBlockTo: uncompressedSize exceeds output space").ThrowAsJavaScriptException();
+      Napi::RangeError::New(env, "lz4DecompressBlockTo: uncompressedSize exceeds output space")
+        .ThrowAsJavaScriptException();
       return Napi::Value(env, nullptr);
     }
     if (srcLen > static_cast<size_t>(INT32_MAX)) [[unlikely]] {
@@ -372,7 +380,8 @@ namespace lz4_functions {
         this->signal();
         return;
       }
-      if (this->len_ > static_cast<size_t>(INT32_MAX) || this->uncompSize_ > static_cast<uint32_t>(INT32_MAX)) [[unlikely]] {
+      if (this->len_ > static_cast<size_t>(INT32_MAX) || this->uncompSize_ > static_cast<uint32_t>(INT32_MAX))
+        [[unlikely]] {
         this->signal("lz4DecompressBlockAsync: size exceeds INT_MAX");
         return;
       }
@@ -457,7 +466,8 @@ namespace lz4_functions {
     }
 
     auto deferred = Napi::Promise::Deferred::New(env);
-    auto * worker = new Lz4DecompressWorker(env, deferred, Napi::ObjectReference::New(input, 1), src, srcLen, uncompSize);
+    auto * worker =
+      new Lz4DecompressWorker(env, deferred, Napi::ObjectReference::New(input, 1), src, srcLen, uncompSize);
     worker->Queue();
     return deferred.Promise();
   }

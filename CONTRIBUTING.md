@@ -52,7 +52,7 @@ The plugin's browser, integration and benchmark suites have their own standalone
 ## Lint, format and types
 
 ```bash
-npm run lint       # biome over the repo + clang-format over the C++
+npm run lint       # vp check (format, lint, types) + clang-format over the C++
 npm run lint:fix
 npm run typecheck  # all four tsconfig projects, in parallel
 ```

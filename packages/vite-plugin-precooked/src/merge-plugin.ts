@@ -128,7 +128,7 @@ function classifyEntryExports(
   all: readonly string[] | undefined,
   entryIndex: number,
   readNearestPackageJson: ReadNearestPackageJson,
-  inputFormat: ModuleInputFormat
+  inputFormat: ModuleInputFormat,
 ): ClassifiedEntry {
   const names = all ?? [];
   const len = names.length;
@@ -198,7 +198,7 @@ function emitExportGroup(out: string, exports: readonly SubpathExport[], target:
 function emitMergedSource(
   uniqueEntryPaths: readonly string[],
   classified: readonly ClassifiedEntry[],
-  nativeDefaultIdx: number
+  nativeDefaultIdx: number,
 ): string {
   let out = "";
   for (let i = 0, len = uniqueEntryPaths.length; i < len; ++i) {
@@ -250,7 +250,7 @@ function enqueueDeps(
   queue: string[],
   visited: Set<string>,
   externalIds: ReadonlySet<string>,
-  parseModuleId: ParseModuleId
+  parseModuleId: ParseModuleId,
 ): void {
   const push = (id: string): void => {
     if (visited.has(id) || id.charCodeAt(0) === 0 || isNodeBuiltin(id)) {
@@ -360,7 +360,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         // we can walk the graph; else we need only each entry's own exports.
         const declaredCount = uniqueEntryPaths.length;
         const infos = await Promise.all(
-          uniqueEntryPaths.map((id) => this.load({ id, resolveDependencies: cherryPick }))
+          uniqueEntryPaths.map((id) => this.load({ id, resolveDependencies: cherryPick })),
         );
         for (let i = 0; i < declaredCount; ++i) {
           classified[i] = classifyEntryExports(
@@ -368,7 +368,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
             infos[i]?.exports,
             i,
             readNearestPackageJson,
-            infos[i]?.inputFormat
+            infos[i]?.inputFormat,
           );
         }
         // A lone wildcard+default entry can own the chunk's native `default`,
@@ -406,13 +406,13 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
                   info?.exports,
                   idx,
                   readNearestPackageJson,
-                  info?.inputFormat
+                  info?.inputFormat,
                 );
               }
               if (info) {
                 enqueueDeps(info, queue, visited, externalIds, parseModuleId);
               }
-            }
+            },
           );
         }
         return emitMergedSource(uniqueEntryPaths, classified, nativeDefaultIdx);
@@ -437,7 +437,7 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
         const idx = entryIndexByPath.get(entries[specifier] as string);
         if (idx === undefined) {
           throw new Error(
-            `vite-plugin-precooked: internal merge invariant failed for specifier ${JSON.stringify(specifier)}`
+            `vite-plugin-precooked: internal merge invariant failed for specifier ${JSON.stringify(specifier)}`,
           );
         }
         subpathInfo.set(specifier, infoByEntryIdx[idx] as SubpathInfo);

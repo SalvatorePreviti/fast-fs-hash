@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
 import type { BuiltBundle, PrecookedImport } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const fixturesDir = path.resolve(import.meta.dirname, "fixtures/cross-bundle");
@@ -123,7 +125,7 @@ describe("vite-plugin-precooked: onImport", () => {
 
     const error = await handle.resolve("b").then(
       () => undefined,
-      (err: unknown) => err as Error
+      (err: unknown) => err as Error,
     );
     expect(error?.message).toContain(why);
     // The consumer's own detail survives — here, which file did it.
@@ -197,7 +199,7 @@ describe("vite-plugin-precooked: onImport", () => {
           },
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
     await expect(strict.resolve("b")).rejects.toThrow("vendor-lib is not allowed here");
   });

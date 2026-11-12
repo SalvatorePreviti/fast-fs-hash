@@ -10,7 +10,9 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterAll, beforeAll, expect, test } from "vitest";
+
+import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, testCacheDir } from "./_precooked.ts";
 
 const ROOT = path.join(testCacheDir(), "register-hooks");
@@ -21,7 +23,7 @@ const RUNTIME = path.resolve(import.meta.dirname, "../../packages/vite-plugin-pr
 const MARKS = "✅🖍️⏳❌";
 const SOURCE = `export const marks = ${JSON.stringify(MARKS)};\n${Array.from(
   { length: 20000 },
-  (_, i) => `const pad${i} = 'x'.repeat(1);\n`
+  (_, i) => `const pad${i} = 'x'.repeat(1);\n`,
 ).join("")}`;
 
 beforeAll(() => {

@@ -1,5 +1,8 @@
 import path from "node:path";
-import { configDefaults, defineConfig } from "vitest/config";
+
+import { configDefaults, defineConfig } from "vite-plus";
+
+import style from "./vite.style.js";
 
 const root = import.meta.dirname;
 const ffhSrc = (file: string) => path.resolve(root, "packages/fast-fs-hash/src", file);
@@ -30,6 +33,7 @@ delete process.env.NODE_COMPILE_CACHE;
 delete process.env.NODE_DISABLE_COMPILE_CACHE;
 
 export default defineConfig({
+  ...style,
   test: {
     watch: false,
     projects: [
@@ -68,7 +72,7 @@ export default defineConfig({
             // package entry would otherwise swallow its own subpaths.
             "vite-plugin-precooked/fast-fs-hash": path.resolve(
               root,
-              "packages/vite-plugin-precooked/src/fast-fs-hash.mjs"
+              "packages/vite-plugin-precooked/src/fast-fs-hash.mjs",
             ),
             "vite-plugin-precooked": path.resolve(root, "packages/vite-plugin-precooked/src/index.ts"),
             ...fastFsHashAlias,
@@ -114,5 +118,37 @@ export default defineConfig({
         },
       },
     },
+  },
+  resolve: { tsconfigPaths: true },
+  fmt: {
+    ...style.fmt,
+    ignorePatterns: [
+      ...(style.fmt?.ignorePatterns ?? []),
+      "**/dist",
+      "**/coverage",
+      "**/*.tsbuildinfo",
+      "**/build",
+      "**/npm",
+      "**/deps",
+      // Test inputs: the plugin and its tests read them as written (import order, line numbers).
+      "**/fixtures/**",
+      "**/fixtures-*/**",
+    ],
+  },
+  lint: {
+    ...style.lint,
+    ignorePatterns: [
+      ...(style.lint?.ignorePatterns ?? []),
+      "**/dist",
+      "**/coverage",
+      "**/*.tsbuildinfo",
+      "**/build",
+      "**/npm",
+      "**/deps",
+      // Test inputs: the plugin and its tests read them as written (import order, line numbers).
+      "**/fixtures/**",
+      "**/fixtures-*/**",
+    ],
+    rules: { ...style.lint?.rules, "unicorn/prefer-math-min-max": "off" },
   },
 });

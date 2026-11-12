@@ -9,10 +9,10 @@ plugin built on top of it.
 
 ## Packages
 
-| Package | Version | Description |
-| --- | --- | --- |
-| [fast-fs-hash](packages/fast-fs-hash) | [![npm](https://img.shields.io/npm/v/fast-fs-hash)](https://www.npmjs.com/package/fast-fs-hash) | Blazing fast filesystem hashing for Node.js — xxHash3-128 via a native C++ addon, a binary file-hash cache, and a cross-platform file watcher. Zero dependencies. |
-| [vite-plugin-precooked](packages/vite-plugin-precooked) | [![npm](https://img.shields.io/npm/v/vite-plugin-precooked)](https://www.npmjs.com/package/vite-plugin-precooked) | Precook heavy dependencies into virtual modules so Vitest workers skip per-file disk reads, parses and evaluations. |
+| Package                                                 | Version                                                                                                           | Description                                                                                                                                                       |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [fast-fs-hash](packages/fast-fs-hash)                   | [![npm](https://img.shields.io/npm/v/fast-fs-hash)](https://www.npmjs.com/package/fast-fs-hash)                   | Blazing fast filesystem hashing for Node.js — xxHash3-128 via a native C++ addon, a binary file-hash cache, and a cross-platform file watcher. Zero dependencies. |
+| [vite-plugin-precooked](packages/vite-plugin-precooked) | [![npm](https://img.shields.io/npm/v/vite-plugin-precooked)](https://www.npmjs.com/package/vite-plugin-precooked) | Precook heavy dependencies into virtual modules so Vitest workers skip per-file disk reads, parses and evaluations.                                               |
 
 Each package has its own README, its own version counter, and is released independently — see
 [CONTRIBUTING.md](CONTRIBUTING.md).

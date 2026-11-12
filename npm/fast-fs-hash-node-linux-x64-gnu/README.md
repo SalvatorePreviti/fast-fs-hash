@@ -242,8 +242,9 @@ export async function build() {
 When the file list is known upfront, pass it to the constructor:
 
 ```ts
-import { FileHashCache } from "fast-fs-hash";
 import { globSync } from "node:fs";
+
+import { FileHashCache } from "fast-fs-hash";
 
 const cache = new FileHashCache({
   cachePath: ".cache/build.fsh",
@@ -376,9 +377,7 @@ if (session.status !== "upToDate") {
 
   for (const entry of entries) {
     if (entry.changed) {
-      console.log(
-        `Changed: ${entry.path} (${entry.size} bytes, hash: ${entry.contentHashHex})`,
-      );
+      console.log(`Changed: ${entry.path} (${entry.size} bytes, hash: ${entry.contentHashHex})`);
     }
   }
 
@@ -629,7 +628,9 @@ await writeWatchSnapshot("./src", ".cache/watch.snap");
 const batch = await getWatchEventsSince("./src", ".cache/watch.snap"); // create/update/delete since
 ```
 
-Change detection is stat-metadata based (size / mtime / inode) — more accurate than mtime-only.
+Change detection is stat-metadata based (size / mtime / inode) — more accurate than mtime-only. With
+`{ alwaysStat: true }`, `getWatchEventsSince` gives each file `create` and `update` its `size` and `mtimeMs`, as the
+watcher's option does.
 
 Both calls walk the tree in one native pass, reading each entry's type, mtime, inode and size from the
 directory enumeration itself rather than issuing a `stat` per file. This is the same walk the poll
@@ -685,28 +686,30 @@ cache.closeWatcher(); // when done
 
 ### Watcher options
 
-| Option           | Type                         | Default | Description                                                                  |
-| ---------------- | ---------------------------- | ------- | ---------------------------------------------------------------------------- |
-| `paths`          | `string \| string[]`         | —       | Directories (recursive) and/or files to watch.                               |
-| `files`          | `string[]`                   | —       | Files watched whatever the rules say, each through its own folder alone.     |
-| `ignore`         | `string[]`                   | —       | Paths and globs not to watch, like @parcel/watcher.                          |
-| `ignoreRules`    | `string[]`                   | —       | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo. |
-| `gitignore`      | `boolean`                    | `true`  | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`). |
-| `depth`          | `number`                     | —       | Levels of folders below each root to watch (`0`: the root's own entries).    |
-| `filter`         | `(path, isDir) => boolean`   | —       | Delivers only the events it returns true for (still walked and watched).     |
-| `debounceMs`     | `number`                     | `30`    | Debounce window before a batch is delivered.                                 |
-| `maxDebounceMs`  | `number`                     | `300`   | Hard cap on how long debouncing may delay a batch.                           |
-| `leading`        | `boolean`                    | `false` | Deliver the first change of a burst immediately, then debounce.              |
-| `normalizePaths` | `boolean`                    | `true`  | Emit forward-slash, absolute paths.                                          |
-| `followSymlinks` | `boolean`                    | `false` | Follow symlinks: every path to a file; a symlink root or member always.      |
-| `directories`    | `boolean`                    | `false` | Also emit directory create/delete (`isDir`). Supported on all backends.      |
-| `backend`        | `WatchBackend`               | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).             |
-| `pollIntervalMs` | `number`                     | `50`    | Poll interval for the poll/fallback backend.                                 |
-| `maxQueue`       | `number`                     | `4096`  | Max batches buffered for a `for await` consumer before oldest drop→overflow. |
-| `ref`            | `boolean`                    | `false` | Keep the process alive while watching.                                       |
-| `signal`         | `AbortSignal`                | —       | Close the watcher on abort, as `close()`; already aborted, `start()` throws. |
-| `onChange`       | `(batch) => void`            | —       | Change listener (also attachable via `.on("change", …)`).                    |
-| `onError`        | `(err) => void`              | —       | Error listener.                                                              |
+| Option           | Type                       | Default     | Description                                                                                           |
+| ---------------- | -------------------------- | ----------- | ----------------------------------------------------------------------------------------------------- |
+| `paths`          | `string \| string[]`       | —           | Directories (recursive) and/or files to watch.                                                        |
+| `files`          | `string[]`                 | —           | Files watched whatever the rules say, each through its own folder alone.                              |
+| `ignore`         | `string[]`                 | —           | Paths and globs not to watch, like @parcel/watcher.                                                   |
+| `ignoreRules`    | `string[]`                 | —           | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                         |
+| `gitignore`      | `boolean`                  | `true`      | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                          |
+| `depth`          | `number`                   | —           | Levels of folders below each root to watch (`0`: the root's own entries).                             |
+| `filter`         | `(path, isDir) => boolean` | —           | Delivers only the events it returns true for (still walked and watched).                              |
+| `debounceMs`     | `number`                   | `30`        | Debounce window before a batch is delivered.                                                          |
+| `maxDebounceMs`  | `number`                   | `300`       | Hard cap on how long debouncing may delay a batch.                                                    |
+| `leading`        | `boolean`                  | `false`     | Deliver the first change of a burst immediately, then debounce.                                       |
+| `waitForGit`     | `boolean`                  | `false`     | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below. |
+| `alwaysStat`     | `boolean`                  | `false`     | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                           |
+| `normalizePaths` | `boolean`                  | `true`      | Emit forward-slash, absolute paths.                                                                   |
+| `followSymlinks` | `boolean`                  | `false`     | Follow symlinks: every path to a file; a symlink root or member always.                               |
+| `directories`    | `boolean`                  | `false`     | Also emit directory create/delete (`isDir`). Supported on all backends.                               |
+| `backend`        | `WatchBackend`             | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).                                          |
+| `pollIntervalMs` | `number`                   | `50`        | Poll interval for the poll/fallback backend.                                                          |
+| `maxQueue`       | `number`                   | `4096`      | Max batches buffered for a `for await` consumer before oldest drop→overflow.                          |
+| `ref`            | `boolean`                  | `false`     | Keep the process alive while watching.                                                                |
+| `signal`         | `AbortSignal`              | —           | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                          |
+| `onChange`       | `(batch) => void`          | —           | Change listener (also attachable via `.on("change", …)`).                                             |
+| `onError`        | `(err) => void`            | —           | Error listener.                                                                                       |
 
 Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], paths: string[], overflow: boolean }`.
 There is no rename event: a file moved is a `delete` of its old path and a `create` of its new one, and so is a folder
@@ -714,6 +717,10 @@ moved, for each file in it and, with `directories`, for the folder itself. A pat
 folder replaced by a file, or back) is a `delete` of the old kind, then a `create` of the new, so a batch may name it
 twice; with `directories` off only the file's half is reported. Within one batch a file deleted and created again is
 an `update`, and a folder deleted and created again reports only its files' changes.
+
+With `alwaysStat: true`, each file `create` and `update` event also carries `size` (bytes) and `mtimeMs` (as
+`fs.Stats.mtimeMs`), from the stat the watcher judged the change by, with no extra file system call: the values as of
+the change, the last one when a batch merges several. A `delete` and a folder event have both `undefined`.
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
 paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped without blocking (`w.start()` /
@@ -724,6 +731,13 @@ flight. Each `flush()` rescans the roots with the `"poll"` backend (re-stating e
 and with `"fsevents"` for a root on another volume than the temp folder or when no private temp directory can be made.
 With `"windows"`, a write to a file still held open (by any program, this one too) is reported once it is closed, as
 Windows reports it only then: a `flush()` before does not wait for it.
+
+With `waitForGit: true`, nothing is delivered while git holds the index of the work tree holding a root or listed file
+(its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
+at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
+branch. The work tree is the innermost folder holding `.git` at or above each root, found at `start()` and at each
+change of the roots; a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
+left behind by a crashed git process holds delivery until it is removed, as it stops git itself.
 
 A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed
 with its parent folder) as a `delete` of each file under it, one missing at start or created again later as a `create`
@@ -761,6 +775,11 @@ see it only at the next change of the roots.
 FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows, kqueue on FreeBSD, OpenBSD and DragonFly. A name
 the OS cannot run falls back to `"default"`.
 
+The environment variable `FAST_FS_HASH_WATCH_BACKEND` overrides `backend` for every watcher made while it is set, so a
+user can force polling in any tool built on this watcher (a network mount, a container, WSL):
+`FAST_FS_HASH_WATCH_BACKEND=poll`. It takes `default` or a backend the OS runs, case ignored; any other value (a
+backend of another OS too) is ignored.
+
 On Windows:
 
 - A watched folder, or any folder above it, can be renamed or deleted while watched; the watcher picks it up again.
@@ -781,14 +800,14 @@ for access to that app's data, again at each start of the process.
 
 On a network volume (NFS, SMB) the event backends may miss the changes made from other machines; `"poll"` sees them.
 
-| `backend`    | Where                         | Notes                                                                                |
-| ------------ | ----------------------------- | ------------------------------------------------------------------------------------ |
-| `"default"`  | everywhere                    | The platform's own; recommended.                                                     |
-| `"fsevents"` | macOS                         | The macOS default.                                                                   |
-| `"inotify"`  | Linux                         | The Linux default.                                                                   |
-| `"windows"`  | Windows                       | ReadDirectoryChangesW; the Windows default.                                          |
-| `"kqueue"`   | FreeBSD, OpenBSD, DragonFly, macOS | The BSD default. On macOS an opt-in, **not recommended**: see below.            |
-| `"poll"`     | everywhere                    | Periodic stat scans (`pollIntervalMs`): for network mounts with unreliable events.  |
+| `backend`    | Where                              | Notes                                                                              |
+| ------------ | ---------------------------------- | ---------------------------------------------------------------------------------- |
+| `"default"`  | everywhere                         | The platform's own; recommended.                                                   |
+| `"fsevents"` | macOS                              | The macOS default.                                                                 |
+| `"inotify"`  | Linux                              | The Linux default.                                                                 |
+| `"windows"`  | Windows                            | ReadDirectoryChangesW; the Windows default.                                        |
+| `"kqueue"`   | FreeBSD, OpenBSD, DragonFly, macOS | The BSD default. On macOS an opt-in, **not recommended**: see below.               |
+| `"poll"`     | everywhere                         | Periodic stat scans (`pollIntervalMs`): for network mounts with unreliable events. |
 
 > **kqueue on macOS is not recommended.** kqueue watches a tree by opening every file and directory in it. Its
 > watchers together hold at most half the process's descriptor limit; a tree needing more reports `ELIMIT` and is
@@ -798,9 +817,9 @@ On a network volume (NFS, SMB) the event backends may miss the changes made from
 
 `onError` receives a `WatchError` for backend problems — an `Error` subclass with a `code`:
 
-| `code`     | Meaning                                                                                                |
-| ---------- | ------------------------------------------------------------------------------------------------------ |
-| `EBACKEND` | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`. |
+| `code`     | Meaning                                                                                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EBACKEND` | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`.                                                |
 | `ELIMIT`   | The OS watch or descriptor limit was hit (inotify's `fs.inotify.max_user_watches`, kqueue's descriptors): the watcher gives back every watch it held and polls the whole tree from then on; `watcher.backend` reads `"poll"`. |
 
 Each code is reported once per backend. A file or folder removed while it is being watched, or a root that does not
@@ -904,11 +923,7 @@ hood, but they are fully usable on their own.
 ```ts
 import { digestFilesParallel, hashToHex } from "fast-fs-hash";
 
-const digest = await digestFilesParallel([
-  "package.json",
-  "src/index.ts",
-  "src/utils.ts",
-]);
+const digest = await digestFilesParallel(["package.json", "src/index.ts", "src/utils.ts"]);
 console.log("Aggregate:", hashToHex(digest));
 ```
 
@@ -1076,11 +1091,7 @@ compressed data and pass it to the decompression function.
 <!-- LZ4_BENCHMARKS:END -->
 
 ```ts
-import {
-  lz4CompressBlock,
-  lz4DecompressBlock,
-  lz4CompressBound,
-} from "fast-fs-hash";
+import { lz4CompressBlock, lz4DecompressBlock, lz4CompressBound } from "fast-fs-hash";
 
 const input = Buffer.from("Hello, LZ4!");
 const compressed = lz4CompressBlock(input);
@@ -1112,11 +1123,7 @@ console.log(decompressed.toString()); // "Hello, LZ4!"
 no JS-thread I/O, no intermediate Buffer allocation visible to the event loop.
 
 ```ts
-import {
-  lz4ReadAndCompress,
-  lz4DecompressAndWrite,
-  lz4DecompressBlock,
-} from "fast-fs-hash";
+import { lz4ReadAndCompress, lz4DecompressAndWrite, lz4DecompressBlock } from "fast-fs-hash";
 
 const { data, uncompressedSize } = await lz4ReadAndCompress("large-file.bin");
 console.log(`Compressed ${uncompressedSize} → ${data.length} bytes`);
@@ -1148,10 +1155,10 @@ across them and the native addon is loaded once.
 
 On a real 4.6 MB rolldown map (1131 sources, 222 generated lines × ~3900 segments each):
 
-| Reading the map                | Cold open + 10 lookups | Retained             |
-| ------------------------------ | ---------------------- | -------------------- |
-| `SourceMap`                    | **4.2 ms**             | ~17 MB native        |
-| A typical JS reader            | 20–23 ms               | ~170 MB of JS heap   |
+| Reading the map     | Cold open + 10 lookups | Retained           |
+| ------------------- | ---------------------- | ------------------ |
+| `SourceMap`         | **4.2 ms**             | ~17 MB native      |
+| A typical JS reader | 20–23 ms               | ~170 MB of JS heap |
 
 **Read the next paragraph before reaching for it as a general speed-up.** Per-query, native
 _loses_: a single `originalPositionFor` costs ~20 ns of N-API floor plus ~20 ns marshalling before
@@ -1228,9 +1235,9 @@ import { sharedSourceTextSync } from "fast-fs-hash/loader-cache";
 const text = sharedSourceTextSync("/abs/path/to/bundle.mjs");
 ```
 
-| Function                     | Description                                       |
-| ---------------------------- | ------------------------------------------------- |
-| `sharedSourceTextSync(path)` | Process-wide shared text → `string \| undefined`  |
+| Function                     | Description                                      |
+| ---------------------------- | ------------------------------------------------ |
+| `sharedSourceTextSync(path)` | Process-wide shared text → `string \| undefined` |
 
 Only worth it for text several isolates load, which is exactly what a module load hook sees. For a
 one-off read, `fs.readFileSync` is cheaper: V8 copies short strings rather than externalizing them,
@@ -1388,10 +1395,10 @@ if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
 }
 ```
 
-| Function                               | Description                                              |
-| -------------------------------------- | -------------------------------------------------------- |
-| `writeFileAtomic(path, data)`          | Temp file + rename → `Promise<WriteFileAtomicResult>`    |
-| `writeFileAtomicIfChanged(path, data)` | Same write, skipped when the file already holds it       |
+| Function                               | Description                                           |
+| -------------------------------------- | ----------------------------------------------------- |
+| `writeFileAtomic(path, data)`          | Temp file + rename → `Promise<WriteFileAtomicResult>` |
+| `writeFileAtomicIfChanged(path, data)` | Same write, skipped when the file already holds it    |
 
 `data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an
 `ArrayBuffer`. It is copied before the write is queued, so the caller may reuse the buffer
@@ -1521,10 +1528,7 @@ that does not exist is walked from its longest existing ancestor as written.
 <!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:END -->
 
 ```ts
-import {
-  findNearestProjectFiles,
-  findNearestProjectFilesSync,
-} from "fast-fs-hash";
+import { findNearestProjectFiles, findNearestProjectFilesSync } from "fast-fs-hash";
 
 // Sync (recommended for startup-time / build-tool use)
 const info = findNearestProjectFilesSync(import.meta.dirname);
@@ -1568,17 +1572,17 @@ const pkg = content ? JSON.parse(content.toString("utf8")) : undefined;
 const cfg = findNearestFileSync(dir, ["vite.config.ts", "vite.config.js"]);
 ```
 
-| Function | Description |
-| -------------------------------------------- | ------------------------------------------------------ |
-| `findNearestFile(startPath, names, options?)` | Walk up on a pool thread → `Promise<NearestFile>` |
+| Function                                          | Description                                        |
+| ------------------------------------------------- | -------------------------------------------------- |
+| `findNearestFile(startPath, names, options?)`     | Walk up on a pool thread → `Promise<NearestFile>`  |
 | `findNearestFileSync(startPath, names, options?)` | Blocking variant — tens of µs on a warm filesystem |
 
 `names` is a single name or an array in priority order. `options`:
 
-| Option     | Type      | Default | Description                                                              |
-| ---------- | --------- | ------- | ------------------------------------------------------------------------ |
-| `stopPath` | `string`  | —       | Stop at this directory (or any strict ancestor) without probing it.      |
-| `read`     | `boolean` | `false` | Also return the matched file's bytes, read during the same walk.         |
+| Option     | Type      | Default | Description                                                         |
+| ---------- | --------- | ------- | ------------------------------------------------------------------- |
+| `stopPath` | `string`  | —       | Stop at this directory (or any strict ancestor) without probing it. |
+| `read`     | `boolean` | `false` | Also return the matched file's bytes, read during the same walk.    |
 
 `NearestFile` is `{ path: string | null; content: Buffer | null }`. `path` is `null` when nothing
 matched. `content` is non-`null` only when `read` was requested **and** the read succeeded — a match
@@ -1747,9 +1751,7 @@ console.log(`${count} entries (${files} files, ${dirs} dirs), ${bytes} bytes`); 
 
 // Total size of just the .js bundles
 const js = await dirStats("dist", { recursive: true, extensions: "js" });
-console.log(
-  `${(Number(js.bytes) / 1e6).toFixed(1)} MB across ${js.files} files`,
-);
+console.log(`${(Number(js.bytes) / 1e6).toFixed(1)} MB across ${js.files} files`);
 
 // Sync variant
 const here = dirStatsSync(".");
@@ -1939,10 +1941,10 @@ day, and an on-disk gate of one sweep per day — so calling it on every process
 `maxTotalBytes`, `minIntervalMs` or `dryRun` to tighten it. With no compile cache and no `dir` it
 returns `{ ...zeros, skipped: true }` without touching anything.
 
-| Function                              | Description                                            |
-| ------------------------------------- | ------------------------------------------------------ |
-| `pruneNodeCompileCache(options?)`     | Sweep on the pool thread → `Promise<PruneResult>`      |
-| `pruneNodeCompileCacheSync(options?)` | Sweep synchronously → `PruneResult`                    |
+| Function                              | Description                                       |
+| ------------------------------------- | ------------------------------------------------- |
+| `pruneNodeCompileCache(options?)`     | Sweep on the pool thread → `Promise<PruneResult>` |
+| `pruneNodeCompileCacheSync(options?)` | Sweep synchronously → `PruneResult`               |
 
 ### removeFiles / removeFilesSync
 
@@ -2020,11 +2022,11 @@ await pruneFiles(cacheDir, {
   match: artifactGlobs(names),
   group: [".mjs", ".mjs.map", ".fsh"],
   maxAgeMs: 30 * 24 * 60 * 60_000, // reclaim orphans
-  maxTotalBytes: 1 << 30,          // ceiling for the pathological case
-  minAgeMs: 24 * 60 * 60_000,      // …but nothing from today
+  maxTotalBytes: 1 << 30, // ceiling for the pathological case
+  minAgeMs: 24 * 60 * 60_000, // …but nothing from today
   keep: [currentArtifact, `${currentArtifact}.map`, manifest],
-  leaseMs: 5_000,                  // once per burst, in this process
-  minIntervalMs: 20 * 60_000,      // once per 20 min, across processes
+  leaseMs: 5_000, // once per burst, in this process
+  minIntervalMs: 20 * 60_000, // once per 20 min, across processes
 });
 ```
 
@@ -2079,21 +2081,17 @@ import { withLease } from "fast-fs-hash";
 
 // Only one of these actually prunes; the other waits for it and resolves to undefined.
 const [a, b] = await Promise.all([
-  withLease(`prune:${cacheDir}`, 60 * 60_000, () =>
-    pruneFiles(cacheDir, opts),
-  ),
-  withLease(`prune:${cacheDir}`, 60 * 60_000, () =>
-    pruneFiles(cacheDir, opts),
-  ),
+  withLease(`prune:${cacheDir}`, 60 * 60_000, () => pruneFiles(cacheDir, opts)),
+  withLease(`prune:${cacheDir}`, 60 * 60_000, () => pruneFiles(cacheDir, opts)),
 ]);
 ```
 
-| Function                        | Description                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `tryLease(key, ttlMs)`          | `true` exactly once per interval, process-wide. The winner owns the work; everyone else must skip.         |
+| Function                    | Description                                                                                                |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `tryLease(key, ttlMs)`      | `true` exactly once per interval, process-wide. The winner owns the work; everyone else must skip.         |
 | `withLease(key, ttlMs, fn)` | Run `fn` at most once per interval. Resolves to `fn`'s value for the caller that ran it, else `undefined`. |
-| `releaseLease(key)`          | Drop a lease so the next caller retries instead of waiting out the interval.                               |
-| `clearLeases()`            | Drop every lease, in every thread. Intended for tests.                                                     |
+| `releaseLease(key)`         | Drop a lease so the next caller retries instead of waiting out the interval.                               |
+| `clearLeases()`             | Drop every lease, in every thread. Intended for tests.                                                     |
 
 ### Global Leases notes
 
@@ -2114,16 +2112,16 @@ const [a, b] = await Promise.all([
 
 ## Utility Functions
 
-| Function                                             | Description                                                          |
-| ---------------------------------------------------- | -------------------------------------------------------------------- |
-| `hashToHex(digest)`                                  | Convert a 16-byte digest to a 32-char hex string                     |
-| `hashesToHexArray(digests)`                          | Convert an array of digests to hex strings                           |
-| `findCommonRootPath(files, baseRoot?, allowedRoot?)` | Longest common parent directory of file paths                        |
+| Function                                             | Description                                                                             |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `hashToHex(digest)`                                  | Convert a 16-byte digest to a 32-char hex string                                        |
+| `hashesToHexArray(digests)`                          | Convert an array of digests to hex strings                                              |
+| `findCommonRootPath(files, baseRoot?, allowedRoot?)` | Longest common parent directory of file paths                                           |
 | `normalizeFilePaths(rootPath, files, rejected?)`     | Resolve, sort, deduplicate paths relative to root; `rejected` collects those outside it |
-| `toRelativePath(rootPath, filePath)`                 | Single path → clean unix-style relative path (or null)               |
-| `toComparablePath(path)`                             | Canonical key for comparing paths from different subsystems          |
-| `escapeGlob(text)`                                   | Escape literal text for use inside a glob pattern                    |
-| `threadPoolTrim()`                                   | Wake idle native pool threads so they self-terminate and free memory |
+| `toRelativePath(rootPath, filePath)`                 | Single path → clean unix-style relative path (or null)                                  |
+| `toComparablePath(path)`                             | Canonical key for comparing paths from different subsystems                             |
+| `escapeGlob(text)`                                   | Escape literal text for use inside a glob pattern                                       |
+| `threadPoolTrim()`                                   | Wake idle native pool threads so they self-terminate and free memory                    |
 
 `toComparablePath` exists for one specific failure: on Windows a bundler's module ids, a resolver's
 output and user-supplied paths disagree on separator (`\` vs `/`) and drive-letter case, so
@@ -2136,10 +2134,11 @@ since `/` is already the separator and paths are case-sensitive), and it is the 
 
 ## Environment Variables
 
-| Variable                            | Default     | Description                                                                                                                                                     |
-| ----------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FAST_FS_HASH_ISA`                  | auto-detect | Override SIMD variant: `avx512`, `avx2`, or `baseline` (x64 only)                                                                                               |
-| `FAST_FS_HASH_POOL_IDLE_TIMEOUT_MS` | `15000`     | Idle timeout for native pool threads (1–3600000 ms). Threads self-terminate after this duration with no work. They respawn automatically when new work arrives. |
+| Variable                            | Default     | Description                                                                                                                                                            |
+| ----------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FAST_FS_HASH_ISA`                  | auto-detect | Override SIMD variant: `avx512`, `avx2`, or `baseline` (x64 only)                                                                                                      |
+| `FAST_FS_HASH_POOL_IDLE_TIMEOUT_MS` | `15000`     | Idle timeout for native pool threads (1–3600000 ms). Threads self-terminate after this duration with no work. They respawn automatically when new work arrives.        |
+| `FAST_FS_HASH_WATCH_BACKEND`        | unset       | Forces the watcher's backend over the `backend` option: `poll`, `default` or another [backend](#watcher-backends) the OS runs, case ignored; other values are ignored. |
 
 ---
 

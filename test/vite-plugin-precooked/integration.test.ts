@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, test } from "vitest";
+
+import { describe, test } from "vite-plus/test";
+
 import { cacheDirFor } from "./_cache-dir.ts";
 import { VITEST_BIN } from "./_precooked.ts";
 
@@ -37,7 +39,7 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
       // lands in, and only the runner a test file actually runs on answers it the way a user sees it.
       runChild(CHAIN_CONFIG, { PRECOOKED_POOL: pool });
     },
-    60_000
+    60_000,
   );
 
   test.each(["threads", "forks"])(
@@ -56,7 +58,7 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
         });
       }
     },
-    3 * 60_000
+    3 * 60_000,
   );
 
   test(
@@ -67,7 +69,7 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
       mkdirSync(path.join(pkg, "src"), { recursive: true });
       writeFileSync(
         path.join(pkg, "package.json"),
-        JSON.stringify({ name: "rebuilt-lib", type: "module", exports: { ".": "./index.mjs", "./*": "./src/*.mjs" } })
+        JSON.stringify({ name: "rebuilt-lib", type: "module", exports: { ".": "./index.mjs", "./*": "./src/*.mjs" } }),
       );
       writeFileSync(path.join(pkg, "src", "deep.mjs"), 'export const deep = "deep-source";\n');
       writeFileSync(path.join(pkg, "index.mjs"), 'export { deep } from "./src/deep.mjs";\n');
@@ -75,7 +77,7 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
         // `.mjs`: written under the suite's tmp folder, where the type check would otherwise pick it up.
         path.join(root, "deep.spec.mjs"),
         'import { deep } from "rebuilt-lib/deep";\nimport { expect, test } from "vitest";\n' +
-          'test("deep", () => { expect(deep).toBe("deep-source"); });\n'
+          'test("deep", () => { expect(deep).toBe("deep-source"); });\n',
       );
       const env = { PRECOOKED_FIXTURE_ROOT: root };
 
@@ -83,7 +85,7 @@ describe("vite-plugin-precooked: integration (child vitest with the plugin loade
       writeFileSync(path.join(pkg, "index.mjs"), "export const other = 1;\n");
       runChild(MODULE_CACHE_REBUILD_CONFIG, env); // rebuilt without it; the spec comes from the cache
     },
-    2 * 60_000
+    2 * 60_000,
   );
 
   test("a project aliasing a declared package back to source keeps loading it as source", () => {

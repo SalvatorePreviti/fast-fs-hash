@@ -1,7 +1,9 @@
 import path from "node:path";
+
 import type { Plugin as RolldownPlugin } from "rolldown";
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = import.meta.dirname;
@@ -64,7 +66,7 @@ describe("vite-plugin-precooked: rolldown configurer", () => {
           order.push("handle");
           return defaults;
         },
-      }
+      },
     );
 
     const consumerEntry = path.resolve(dir, "fixtures/consumer.mjs");

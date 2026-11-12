@@ -111,9 +111,10 @@ namespace fast_fs_hash {
         // Transfer ownership of outBuf_ to the JS Buffer
         uint8_t * buf = this->outBuf_;
         this->outBuf_ = nullptr;
-        auto result = Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) {
-          free(p);
-        });
+        auto result =
+          Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) {
+            free(p);
+          });
 
         // Create result object: { data: Buffer, uncompressedSize: number }
         auto obj = Napi::Object::New(env);

@@ -4,7 +4,9 @@
  */
 
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+
 import { precooked } from "../../../../packages/vite-plugin-precooked/src/index.ts";
 
 const root = process.env.PRECOOKED_FIXTURE_ROOT as string;

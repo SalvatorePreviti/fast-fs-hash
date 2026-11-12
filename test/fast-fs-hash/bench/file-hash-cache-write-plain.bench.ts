@@ -12,8 +12,10 @@
  */
 
 import path from "node:path";
+
 import { FileHashCache } from "fast-fs-hash";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
+
 import { IO_BENCH_OPTS } from "./_bench-options";
 
 const { generate } = require("./generate-raw-data.cjs") as {

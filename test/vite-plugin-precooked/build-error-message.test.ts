@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles } from "./_precooked.ts";
 
 let dir: string;
@@ -19,7 +21,7 @@ describe("vite-plugin-precooked: build-failure ergonomics", () => {
     const entry = path.join(dir, "does-not-exist.mjs");
     const handle = definePrecookedBundles(
       [{ name: "brokenbundle", entries: { "@precooked-fixtures/broken": entry }, cache: false, watch: false }],
-      { cacheDir: path.join(dir, "cache"), logger: silent }
+      { cacheDir: path.join(dir, "cache"), logger: silent },
     );
     try {
       let caught: unknown;

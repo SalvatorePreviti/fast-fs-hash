@@ -4,6 +4,7 @@
  * else: these settle once per handle and are never consulted again.
  */
 import { resolve as resolvePath } from "node:path";
+
 import type {
   PrecookedBundleConfig,
   PrecookedBundlesHandle,
@@ -40,7 +41,7 @@ const NO_SHARED_PATHS: readonly string[] = [];
  */
 export function resolveShareSourceText(
   option: boolean | readonly string[] | undefined,
-  projectRoot: string
+  projectRoot: string,
 ): PrecookedBundlesHandle["shareSourceText"] {
   if (option === false) {
     return { nodeModules: false, paths: NO_SHARED_PATHS };
@@ -65,7 +66,7 @@ export function resolveSourceMaps(
   perBundle: SourceMapsOption | undefined,
   handleLevel: SourceMapsOption | undefined,
   target: PrecookedTarget,
-  vendor?: boolean | undefined
+  vendor?: boolean,
 ): ResolvedSourceMaps {
   // `vendor` moves the starting point only, so an explicit setting at either scope still wins.
   const out: ResolvedSourceMaps = {

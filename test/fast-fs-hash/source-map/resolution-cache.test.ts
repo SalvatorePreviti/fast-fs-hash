@@ -13,7 +13,9 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+
+import { afterAll, beforeAll, beforeEach, expect, test } from "vite-plus/test";
+
 import { sharedResolutions } from "../../../packages/fast-fs-hash/src/loader-cache";
 import { tmpRoot } from "../_tmp-root";
 

@@ -7,8 +7,10 @@
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import { FileHashCache } from "fast-fs-hash";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 import { cleanupChildren, killChild, lockInChild } from "./_child-lock-utils";
 
@@ -51,7 +53,7 @@ describe("AbortSignal cancellation (cross-process)", () => {
       setTimeout(() => ac.abort(), 0);
 
       using session = await new FileHashCache({ cachePath: cp, files, rootPath: FIXTURE_DIR, version: 1 }).open(
-        ac.signal
+        ac.signal,
       );
       expect(session.status).toBe("lockFailed");
     } finally {

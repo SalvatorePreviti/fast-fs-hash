@@ -180,7 +180,8 @@ namespace fast_fs_hash {
       if (plen == 0) {
         // Empty path — rejected, like the `!filePath` guard in toRelativePath.
       } else if (
-        plen > rlen + 1 && p[rlen] == '/' && memcmp(p, root, rlen) == 0 && !norm_scan(p + rlen + 1, plen - rlen - 1, supp)
+        plen > rlen + 1 && p[rlen] == '/' && memcmp(p, root, rlen) == 0 &&
+        !norm_scan(p + rlen + 1, plen - rlen - 1, supp)
       ) {
         rel = p + rlen + 1;
         rellen = plen - rlen - 1;

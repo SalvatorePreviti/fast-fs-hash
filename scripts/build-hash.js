@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { glob } from "node:fs/promises";
 import path from "node:path";
+
 import {
   elapsed,
   formatJson,
@@ -174,7 +175,7 @@ function diffHashMaps(label, current, previous) {
       diffs.push(
         cur.bytes !== prev.bytes
           ? `${label}/${relPath}: changed (${prev.bytes}B -> ${cur.bytes}B, ${deltaStr})`
-          : `${label}/${relPath}: changed (${cur.bytes}B)`
+          : `${label}/${relPath}: changed (${cur.bytes}B)`,
       );
     } else if (cur.bytes !== prev.bytes) {
       diffs.push(`${label}/${relPath}: size differs — expected ${prev.bytes}B, got ${cur.bytes}B`);

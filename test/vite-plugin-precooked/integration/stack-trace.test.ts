@@ -28,7 +28,7 @@
 import { explode } from "@precooked-fixtures/throwing-pkg";
 import type { ExplodeOptions } from "@precooked-fixtures/ts-throwing-pkg";
 import { tsExplode } from "@precooked-fixtures/ts-throwing-pkg";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 
 describe("vite-plugin-precooked: stack traces map back to original source", () => {
   test("a throw inside a precooked package shows the original on-disk file in error.stack", () => {

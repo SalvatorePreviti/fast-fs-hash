@@ -1,8 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -26,7 +28,7 @@ describe("vite-plugin-precooked: cache payload shape", () => {
           entries: { "@precooked-fixtures/hello-pkg": fixtureEntry },
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
 
     await runnerImport(consumerEntry, {

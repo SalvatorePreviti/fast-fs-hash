@@ -1,7 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { sep } from "node:path";
+
 import { FileHashCache } from "fast-fs-hash";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath: cp, fixtureFile: fx } = setupCacheTestDir("fhc-flows-rs");

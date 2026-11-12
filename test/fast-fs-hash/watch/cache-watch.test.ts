@@ -1,8 +1,10 @@
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Watcher } from "fast-fs-hash";
+
+import type { WatchBatch, Watcher } from "fast-fs-hash";
 import { FileHashCache, toComparablePath, watch } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "cache-watch");
@@ -117,6 +119,28 @@ describe("FileHashCache.watch()", () => {
     write(a, "a-changed-longer");
     await waitFor(() => seen > 0);
     expect(seen).toBeGreaterThan(0);
+  });
+
+  it("forwards a changed file's size and mtimeMs to onChange with alwaysStat", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c2s.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+    const batches: WatchBatch[] = [];
+    const w = await watchSettled(cache, { ...FAST, alwaysStat: true, onChange: (b) => batches.push(b) });
+
+    writeFileSync(a, "a-changed-longer");
+    await w.flush();
+
+    const s = statSync(a);
+    expect(batches.flatMap((b) => b.events).at(-1)).toEqual({
+      path: toComparablePath(a),
+      type: "update",
+      isDir: false,
+      size: s.size,
+      mtimeMs: s.mtimeMs,
+    });
   });
 
   it("awaits an async onChange, so handlers never overlap", async () => {

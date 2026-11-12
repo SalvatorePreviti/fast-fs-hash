@@ -21,7 +21,9 @@ namespace digest_functions {
   /**
    * Check that outOffset + 16 fits in out_len. If not, throw RangeError and return false.
    */
-  static FSH_FORCE_INLINE bool checkOutputBounds(napi_env env, size_t outOffset, size_t out_len, const char * func_name) {
+  static FSH_FORCE_INLINE bool checkOutputBounds(
+    napi_env env, size_t outOffset, size_t out_len, const char * func_name
+  ) {
     if (outOffset > out_len || out_len - outOffset < 16) [[unlikely]] {
       char msg[128];
       snprintf(msg, sizeof(msg), "%s: outOffset + 16 exceeds output buffer size", func_name);
@@ -60,7 +62,8 @@ namespace digest_functions {
     }
 
     XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset), XXH3_128bits(buf_ptr, buf_len)
+      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset),
+      XXH3_128bits(buf_ptr, buf_len)
     );
     return info[1];
   }
@@ -97,7 +100,8 @@ namespace digest_functions {
     // Subtractive form avoids offset+length wrapping on 32-bit size_t builds
     // (matches streamAddBuffer). buf_len == 0 → any nonzero length/offset fails.
     if (length > buf_len || offset > buf_len - length) [[unlikely]] {
-      Napi::RangeError::New(env, "digestBufferRangeTo: offset + length exceeds buffer size").ThrowAsJavaScriptException();
+      Napi::RangeError::New(env, "digestBufferRangeTo: offset + length exceeds buffer size")
+        .ThrowAsJavaScriptException();
       return Napi::Value(env, nullptr);
     }
     if (!checkOutputBounds(env, outOffset, out_len, "digestBufferRangeTo")) {
@@ -135,7 +139,8 @@ namespace digest_functions {
     }
 
     XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset), fast_hash_string(env, info[0], 0)
+      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + outOffset),
+      fast_hash_string(env, info[0], 0)
     );
     return info[1];
   }

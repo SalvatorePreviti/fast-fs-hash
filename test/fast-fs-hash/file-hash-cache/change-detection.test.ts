@@ -6,9 +6,11 @@
  */
 
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+
 import type { FileHashCacheSession } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath, fixtureFile } = setupCacheTestDir("fhc-change");
@@ -25,7 +27,7 @@ async function withCache<T>(
   cp: string,
   files: Iterable<string> | null,
   opts: { rootPath?: string; version?: number; fingerprint?: Uint8Array | null },
-  run: (session: FileHashCacheSession, cache: FileHashCache) => Promise<T> | T
+  run: (session: FileHashCacheSession, cache: FileHashCache) => Promise<T> | T,
 ): Promise<T> {
   const cache = new FileHashCache({
     cachePath: cp,

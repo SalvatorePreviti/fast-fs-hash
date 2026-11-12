@@ -8,10 +8,6 @@
  * @module
  */
 
-import type { FileHashCache } from "./FileHashCache";
-import { FileHashCacheEntries } from "./FileHashCacheEntries";
-import type { FileHashCacheInternal } from "./FileHashCacheInternal";
-import { AllDirty } from "./FileHashCacheInternal";
 import {
   H_FINGERPRINT_BYTE,
   H_PAYLOAD0_BYTE,
@@ -37,6 +33,10 @@ import {
   toAbsolutePaths,
 } from "./file-hash-cache-internal";
 import type { CacheStatus, FileHashCacheWriteOptions } from "./file-hash-cache-types";
+import type { FileHashCache } from "./FileHashCache";
+import { FileHashCacheEntries } from "./FileHashCacheEntries";
+import type { FileHashCacheInternal } from "./FileHashCacheInternal";
+import { AllDirty } from "./FileHashCacheInternal";
 
 /** Payload values land in a float64 header slot, so anything non-finite is rejected here. */
 function validatePayloadValue(value: number | undefined, name: string): void {
@@ -109,7 +109,7 @@ export class FileHashCacheSession {
     stateBuf: Buffer,
     openRootPath: string,
     lockTimeoutMs: number,
-    internal: FileHashCacheInternal
+    internal: FileHashCacheInternal,
   ) {
     this.#internal = internal;
     this.#state = 0;
@@ -390,7 +390,7 @@ export class FileHashCacheSession {
           options ?? null,
           signal ?? null,
           options?.lockTimeoutMs ?? this.#lockTimeoutMs,
-          true
+          true,
         );
       } finally {
         // Close the held fd here, not in close(): a reject BEFORE the C++ write

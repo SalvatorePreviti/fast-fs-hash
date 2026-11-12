@@ -7,7 +7,8 @@
  * Uses describe.each(ALL_BACKENDS) to run all tests against every backend.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
+
 import { ALL_BACKENDS, hex, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
 
 //  - Fixtures

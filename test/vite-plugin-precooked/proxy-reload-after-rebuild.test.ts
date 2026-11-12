@@ -4,8 +4,10 @@
  * <virtual id>", naming a specifier the test imported perfectly legally.
  */
 import path from "node:path";
+
 import type { PrecookedBundlesHandle } from "vite-plugin-precooked";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const SPEC = "@precooked-fixtures/two-internals";

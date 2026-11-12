@@ -2,7 +2,50 @@
   "name": "fast-fs-hash",
   "version": "0.0.4",
   "description": "Blazing fast filesystem hashing library for Node.js",
+  "keywords": [
+    "cache-invalidation",
+    "fast",
+    "fast-fs-hash",
+    "file-hash",
+    "filesystem",
+    "glob",
+    "hash",
+    "napi",
+    "native",
+    "xxhash"
+  ],
+  "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash/tree/main/packages/fast-fs-hash#readme",
+  "bugs": {
+    "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
+  },
+  "license": "MIT",
+  "author": "Salvatore Previti",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SalvatorePreviti/fast-fs-hash.git",
+    "directory": "packages/fast-fs-hash"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "NOTICES.md",
+    "dist/index.mjs",
+    "dist/index.d.ts",
+    "dist/index.cjs",
+    "dist/index.d.cts",
+    "dist/source-map.mjs",
+    "dist/source-map.cjs",
+    "dist/source-map.d.ts",
+    "dist/source-map.d.cts",
+    "dist/loader-cache.mjs",
+    "dist/loader-cache.cjs",
+    "dist/loader-cache.d.ts",
+    "dist/loader-cache.d.cts",
+    "dist/_shared-SourceMap.cjs",
+    "dist/_shared-init-native.cjs"
+  ],
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
@@ -39,54 +82,11 @@
     },
     "./package.json": "./package.json"
   },
-  "files": [
-    "README.md",
-    "LICENSE",
-    "NOTICES.md",
-    "dist/index.mjs",
-    "dist/index.d.ts",
-    "dist/index.cjs",
-    "dist/index.d.cts",
-    "dist/source-map.mjs",
-    "dist/source-map.cjs",
-    "dist/source-map.d.ts",
-    "dist/source-map.d.cts",
-    "dist/loader-cache.mjs",
-    "dist/loader-cache.cjs",
-    "dist/loader-cache.d.ts",
-    "dist/loader-cache.d.cts",
-    "dist/_shared-SourceMap.cjs",
-    "dist/_shared-init-native.cjs"
-  ],
-  "keywords": [
-    "fast-fs-hash",
-    "hash",
-    "filesystem",
-    "fast",
-    "xxhash",
-    "native",
-    "glob",
-    "cache-invalidation",
-    "file-hash",
-    "napi"
-  ],
-  "sideEffects": false,
-  "license": "MIT",
-  "author": "Salvatore Previti",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/SalvatorePreviti/fast-fs-hash.git",
-    "directory": "packages/fast-fs-hash"
-  },
-  "homepage": "https://github.com/SalvatorePreviti/fast-fs-hash/tree/main/packages/fast-fs-hash#readme",
-  "bugs": {
-    "url": "https://github.com/SalvatorePreviti/fast-fs-hash/issues"
-  },
-  "engines": {
-    "node": ">=22.21.0"
-  },
   "devDependencies": {
     "cmake-js": "^8.0.0",
     "node-addon-api": "^8.9.2"
+  },
+  "engines": {
+    "node": ">=22.21.0"
   }
 }

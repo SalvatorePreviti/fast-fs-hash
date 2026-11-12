@@ -53,7 +53,8 @@ namespace fast_fs_hash {
         break;
       }
     }
-    const napi_status st = ascii ? napi_create_string_latin1(env, s, n, &out) : napi_create_string_utf8(env, s, n, &out);
+    const napi_status st =
+      ascii ? napi_create_string_latin1(env, s, n, &out) : napi_create_string_utf8(env, s, n, &out);
     if (st != napi_ok) [[unlikely]] {
       napi_get_null(env, &out);
     }
@@ -347,8 +348,8 @@ namespace fast_fs_hash {
     if (
       napi_get_typedarray_info(env, info[1], &inType, &inLength, &inData, nullptr, nullptr) != napi_ok ||
       napi_get_typedarray_info(env, info[2], &outType, &outLength, &outData, nullptr, nullptr) != napi_ok ||
-      inType != napi_int32_array || outType != napi_int32_array || count < 0 || static_cast<size_t>(count) * 2 > inLength ||
-      static_cast<size_t>(count) * 4 > outLength
+      inType != napi_int32_array || outType != napi_int32_array || count < 0 ||
+      static_cast<size_t>(count) * 2 > inLength || static_cast<size_t>(count) * 4 > outLength
     ) [[unlikely]] {
       napi_throw_type_error(env, nullptr, "SourceMap: positions/out must be Int32Arrays large enough for count");
       return Napi::Value(env, nullptr);

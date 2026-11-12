@@ -398,7 +398,7 @@ function checkSecondInstance(url, parentURL) {
       `node loaded ${url} directly, but ${specifier} is precooked — this graph has two instances of it,` +
         ` and any module-level state in it is now split.${parentURL ? `\n  Reached from: ${parentURL}` : ""}` +
         `\n  Fix it where the importer resolves: point it at an ESM build so vite owns it, or precook it too.`,
-      "PrecookedTwoInstances"
+      "PrecookedTwoInstances",
     );
     return;
   }

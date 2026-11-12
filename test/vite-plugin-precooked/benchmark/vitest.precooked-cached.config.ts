@@ -5,7 +5,9 @@
  */
 
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+
+import { defineConfig } from "vite-plus";
+
 import { definePrecookedBundles, precooked } from "../../../packages/vite-plugin-precooked/src/index.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
@@ -23,7 +25,7 @@ const handle = definePrecookedBundles(
       watch: false,
     },
   ],
-  { id: "bench-cached", cacheDir }
+  { id: "bench-cached", cacheDir },
 );
 
 export default defineConfig({

@@ -2,10 +2,12 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import { runnerImport } from "vite";
 import type { BuiltBundle, PrecookedBundleConfig } from "vite-plugin-precooked";
 import { precookedNodeEntry } from "vite-plugin-precooked";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+
 import { cacheFiles } from "./_cache-dir.ts";
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
@@ -158,7 +160,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
         { name: "vendor", entries: { "vendor-lib": entry }, watch: false },
         { name: "b", entries: { "pkg-b": localB }, watch: false },
       ],
-      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") },
     );
 
     const cold = await handle.resolve("b");
@@ -194,7 +196,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
         { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: false },
         { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
       ],
-      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") },
     );
 
     const first = await handle.resolve("b");
@@ -218,7 +220,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
         { name: "vend", entries: { "vendor-lib": entry }, ...portable },
         { name: "bb", entries: { "pkg-b": localB }, ...portable },
       ],
-      { projectRoot: dir, cacheDir }
+      { projectRoot: dir, cacheDir },
     );
 
     const built = await handle.resolve("bb");
@@ -248,7 +250,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
         { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: true },
         { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
       ],
-      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") },
     );
 
     const vendorFirst = await handle.resolve("vendor");
@@ -295,7 +297,7 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
         { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: true },
         { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
       ],
-      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") }
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") },
     );
 
     // `b` first: the auto edge is only discovered while building it.

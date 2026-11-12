@@ -11,8 +11,10 @@ import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:f
 import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { findNearestFile, findNearestFileSync } from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const FIXTURE_DIR = path.join(tmpdir(), `fast-fs-hash-bench-find-nearest-file-${process.pid}`);
@@ -110,7 +112,7 @@ describe("findNearestFile", () => {
       bench("Node.js (async, fs.stat)", async () => {
         await nodeFind(shallow.start, ONE, false);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -125,7 +127,7 @@ describe("findNearestFile", () => {
       bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(deep.start, ONE, false);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -137,7 +139,7 @@ describe("findNearestFile", () => {
       bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(deep.start, THREE, false);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -152,7 +154,7 @@ describe("findNearestFile", () => {
       bench("Node.js (sync, fs.statSync + readFileSync)", () => {
         nodeFindSync(deep.start, ONE, true);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 
@@ -164,7 +166,7 @@ describe("findNearestFile", () => {
       bench("Node.js (sync, fs.statSync)", () => {
         nodeFindSync(shallow.root, ONE, false);
       }),
-      getBenchOptions()
+      getBenchOptions(),
     );
   });
 });

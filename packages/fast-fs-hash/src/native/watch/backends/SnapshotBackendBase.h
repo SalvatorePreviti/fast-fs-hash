@@ -171,8 +171,8 @@ namespace fast_fs_hash {
       return slash != std::string::npos && slash != 0 && this->treeWalks_(path.substr(0, slash));
     }
 
-    /** Whether a target change from `old` mixes the kinds: trees and listed files on either side, or files listed on one
-     *  side only. Its walk units and its members' entries then meet at shared paths, so every target is walked again
+    /** Whether a target change from `old` mixes the kinds: trees and listed files on either side, or files listed on
+     * one side only. Its walk units and its members' entries then meet at shared paths, so every target is walked again
      *  and diffed by coverage (diffKept_), never per unit (rediffUnits_) or per member (rediffMembers_). */
     bool mixedChange_(const WatchBaseline & old) const {
       const bool oldBoth = old.members && old.treeRoots && !old.treeRoots->empty();
@@ -194,7 +194,9 @@ namespace fast_fs_hash {
         }
         auto it = old.known.find(kv.first);
         if (it == old.known.end()) {
-          out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+          out.push_back(
+            RawEvent{kv.first, WatchEventType::Create, kv.second.isDir, kv.second.size, kv.second.mtime_ns}
+          );
         } else {
           watch_emit_present(kv.first, it->second, kv.second, out);
         }
@@ -247,7 +249,9 @@ namespace fast_fs_hash {
       if (ign.git) {
         ign.git->pathFrames(root.c_str(), root.size(), top.size(), git);
       }
-      return !ign.prunedBelow(root.c_str(), root.size(), top.size(), b.at.data(), b.at.size(), git.data(), git.size(), true);
+      return !ign.prunedBelow(
+        root.c_str(), root.size(), top.size(), b.at.data(), b.at.size(), git.data(), git.size(), true
+      );
     }
 
     /** Path order: bytes compared with '/' lowest, so the paths under a folder follow it with nothing between. */
@@ -405,7 +409,9 @@ namespace fast_fs_hash {
         const auto it = before.find(kv.first);
         if (it == before.end()) {
           if (watch_targets_cover(oldRoots, nullptr, kv.first)) {
-            out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+            out.push_back(
+              RawEvent{kv.first, WatchEventType::Create, kv.second.isDir, kv.second.size, kv.second.mtime_ns}
+            );
           }
         } else {
           watch_emit_present(kv.first, it->second, kv.second, out);
@@ -488,7 +494,9 @@ namespace fast_fs_hash {
     void rescanAllAndDiff_(std::vector<RawEvent> & out, WalkLinks * links = nullptr) {
       std::unordered_map<std::string, FileMeta> fresh;
       if (this->treeRoots_ && !this->treeRoots_->empty()) {
-        watch_scan_roots(*this->treeRoots_, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, false, links);
+        watch_scan_roots(
+          *this->treeRoots_, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, false, links
+        );
       }
       if (this->members_) {
         this->scanMembers_(fresh);
@@ -575,7 +583,14 @@ namespace fast_fs_hash {
              it != tree.end() && it->compare(0, prefix.size(), prefix) == 0;
              ++it) {
           watch_scan_root(
-            *it, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, watch_walk_scope(tree, *it), false, links
+            *it,
+            this->ignoreOrEmpty(),
+            this->follow_,
+            fresh,
+            this->directories_,
+            watch_walk_scope(tree, *it),
+            false,
+            links
           );
         }
       }
@@ -598,8 +613,8 @@ namespace fast_fs_hash {
       return below;
     }
 
-    /** Scoped {@link rescanAllAndDiff_}: the subtrees of `dirs` (sorted; trees and members) rescanned and their `known_`
-     *  entries diffed, in one pass over `known_`. `links`: the links the walks met there, followed or dangling;
+    /** Scoped {@link rescanAllAndDiff_}: the subtrees of `dirs` (sorted; trees and members) rescanned and their
+     * `known_` entries diffed, in one pass over `known_`. `links`: the links the walks met there, followed or dangling;
      *  `ownTreeOnly`: tree roots below them left to their own subscription and the root checks. */
     void rescanSubtreesAndDiff_(
       const std::vector<std::string> & dirs,
@@ -626,7 +641,9 @@ namespace fast_fs_hash {
       for (const auto & kv : fresh) {
         auto it = this->known_.find(kv.first);
         if (it == this->known_.end()) {
-          out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+          out.push_back(
+            RawEvent{kv.first, WatchEventType::Create, kv.second.isDir, kv.second.size, kv.second.mtime_ns}
+          );
         } else {
           watch_emit_present(kv.first, it->second, kv.second, out);
         }
@@ -1028,9 +1045,10 @@ namespace fast_fs_hash {
       }
     };
 
-    /** Each followed link's cuts, from followed_, roots_ and rootReal_ (every writer of those calls it): the realpath of
-     *  each folder on the link's own path, from its outermost root down, that lies inside its target. A folder's realpath is
-     * its root's, each step down appending a name, or a followed link's target where the step is one: no syscall. */
+    /** Each followed link's cuts, from followed_, roots_ and rootReal_ (every writer of those calls it): the realpath
+     * of each folder on the link's own path, from its outermost root down, that lies inside its target. A folder's
+     * realpath is its root's, each step down appending a name, or a followed link's target where the step is one: no
+     * syscall. */
     void deriveCuts_() {
       this->followCuts_.clear();
       if (!this->roots_ || this->rootReal_.size() != this->roots_->size()) {
@@ -1089,8 +1107,9 @@ namespace fast_fs_hash {
         if (end != len && cpath[end] != '/') {
           continue;
         }
-        const auto range =
-          std::equal_range(this->byTarget_.begin(), this->byTarget_.end(), end, FollowedTargetLess{this->followed_, cpath});
+        const auto range = std::equal_range(
+          this->byTarget_.begin(), this->byTarget_.end(), end, FollowedTargetLess{this->followed_, cpath}
+        );
         for (auto it = range.first; it != range.second; ++it) {
           const auto & f = this->followed_[*it];
           if (this->spelledThrough_(f, cpath)) {

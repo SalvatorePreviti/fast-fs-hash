@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { precooked } from "./_precooked.ts";
 
 let dir: string;
@@ -37,7 +39,7 @@ describe("vite-plugin-precooked: slot-name collision", () => {
     const consumer = path.join(dir, "consumer.mjs");
     writeFileSync(
       consumer,
-      `import def0 from "pkg0";\nimport { "weird-name" as weird } from "pkg13";\nexport const result = { def0, weird };\n`
+      `import def0 from "pkg0";\nimport { "weird-name" as weird } from "pkg13";\nexport const result = { def0, weird };\n`,
     );
 
     const { module } = await runnerImport<{ result: { def0: string; weird: string } }>(consumer, {

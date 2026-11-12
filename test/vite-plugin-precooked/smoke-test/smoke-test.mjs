@@ -103,7 +103,7 @@ async function main() {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     join(pkgDir, "package.json"),
-    JSON.stringify({ name: "@smoke/pkg", type: "module", main: "./index.mjs" })
+    JSON.stringify({ name: "@smoke/pkg", type: "module", main: "./index.mjs" }),
   );
   // Fixture exercises the intrinsics rewriter: import.meta.url should be
   // pinned to the original on-disk path even after bundling.
@@ -114,7 +114,7 @@ async function main() {
       "export const originalUrl = import.meta.url;",
       "export const originalDirname = import.meta.dirname;",
       "",
-    ].join("\n")
+    ].join("\n"),
   );
 
   const cacheDir = join(tmp, "cache");
@@ -140,7 +140,7 @@ async function main() {
           }),
         },
       ],
-      { cacheDir }
+      { cacheDir },
     );
 
   // First resolve — cold build.
@@ -148,7 +148,7 @@ async function main() {
   try {
     const built1 = await handle1.resolve("smoke");
     check("built.name === 'smoke'", built1.name === "smoke", `got ${JSON.stringify(built1.name)}`);
-    check("built.file ends with '.precook.mjs'", /\.precook\.mjs$/.test(built1.file), built1.file);
+    check("built.file ends with '.precook.mjs'", built1.file.endsWith(".precook.mjs"), built1.file);
     check("built.subpaths has the entry specifier", built1.subpaths.has("@smoke/pkg"));
     check("built.inputFiles has at least one file", built1.inputFiles.size >= 1);
     check("first resolve triggered exactly one build", buildCount === 1, `buildCount=${buildCount}`);
@@ -169,7 +169,7 @@ async function main() {
       check(
         "intrinsics: import.meta.url pins to original file",
         mod1[urlExport] === expected,
-        `expected ${expected} got ${mod1[urlExport]}`
+        `expected ${expected} got ${mod1[urlExport]}`,
       );
     } else {
       check("intrinsics: import.meta.url export present", false, `keys=${JSON.stringify(keys1)}`);
@@ -189,7 +189,7 @@ async function main() {
   const handle2 = makeHandle();
   try {
     const built2 = await handle2.resolve("smoke");
-    check("second resolve produces the same artifact path", /\.precook\.mjs$/.test(built2.file));
+    check("second resolve produces the same artifact path", built2.file.endsWith(".precook.mjs"));
     check("disk cache hit: no rebuild on second handle", buildCount === 0, `buildCount=${buildCount}`);
   } finally {
     await handle2.dispose();
@@ -202,15 +202,15 @@ async function main() {
   const cacheFiles = generation ? readdirSync(join(cacheDir, generation.name)) : [];
   check(
     "the generation contains a .fsh input record",
-    cacheFiles.some((f) => f.endsWith(".fsh"))
+    cacheFiles.some((f) => f.endsWith(".fsh")),
   );
   check(
     "the generation contains a .precook.mjs bundle file",
-    cacheFiles.some((f) => f.endsWith(".precook.mjs"))
+    cacheFiles.some((f) => f.endsWith(".precook.mjs")),
   );
   check(
     "the generation contains a .precook.mjs.map source map",
-    cacheFiles.some((f) => f.endsWith(".precook.mjs.map"))
+    cacheFiles.some((f) => f.endsWith(".precook.mjs.map")),
   );
 
   heading("");

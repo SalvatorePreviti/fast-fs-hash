@@ -350,7 +350,13 @@ namespace fast_fs_hash {
     /** pathIgnored before the path's kind is known: 1 or 0 when both kinds agree, -1 when a folder-only pattern
      *  decides (ask pathIgnored again with the kind). */
     int pathIgnoredAnyKind(
-      const char * absPath, size_t absLen, const uint32_t * bases, size_t n, const GitFrame * git, size_t gn, bool isRoot
+      const char * absPath,
+      size_t absLen,
+      const uint32_t * bases,
+      size_t n,
+      const GitFrame * git,
+      size_t gn,
+      bool isRoot
     ) const {
       const bool asFile = this->pathIgnored(absPath, absLen, bases, n, git, gn, isRoot, false);
       if (!this->hasDirOnly(git, gn)) {
@@ -384,7 +390,9 @@ namespace fast_fs_hash {
   }
 
   /** `path`'s bases among `roots` (sorted, so outermost first) into `out`. */
-  inline void watch_ignore_bases(const std::vector<std::string> & roots, const char * path, size_t len, IgnoreBases & out) {
+  inline void watch_ignore_bases(
+    const std::vector<std::string> & roots, const char * path, size_t len, IgnoreBases & out
+  ) {
     out.at.clear();
     out.isRoot = false;
     for (const auto & r : roots) {

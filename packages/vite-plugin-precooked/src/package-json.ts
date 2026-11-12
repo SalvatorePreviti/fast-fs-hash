@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
+
 import { findNearestProjectFilesSync } from "fast-fs-hash";
+
 import { toComparablePath } from "./path-utils.ts";
 
 interface NearestPackageJson {

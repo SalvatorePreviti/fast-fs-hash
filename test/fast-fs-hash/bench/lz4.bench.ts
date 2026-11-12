@@ -7,13 +7,15 @@
  */
 
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+
 import { lz4CompressBlock, lz4DecompressBlock } from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 function makeTestData(size: number): Buffer {
   const chunk = Buffer.from(
-    'import { readFileSync } from "node:fs";\nconst data = readFileSync("package.json", "utf8");\nconsole.log(JSON.parse(data).name);\nexport function processFile(path: string) { return path; }\n'
+    'import { readFileSync } from "node:fs";\nconst data = readFileSync("package.json", "utf8");\nconsole.log(JSON.parse(data).name);\nexport function processFile(path: string) { return path; }\n',
   );
   const buf = Buffer.alloc(size);
   for (let i = 0; i < size; i += chunk.length) {
@@ -44,7 +46,7 @@ for (const { label, size } of sizes) {
         bench(`Node.js deflate level=1 [${deflateRatio}%]`, () => {
           deflateRawSync(input, { level: 1 });
         }),
-        getBenchOptions()
+        getBenchOptions(),
       );
     });
 
@@ -56,7 +58,7 @@ for (const { label, size } of sizes) {
         bench("Node.js deflate", () => {
           inflateRawSync(deflateCompressed);
         }),
-        getBenchOptions()
+        getBenchOptions(),
       );
     });
   });

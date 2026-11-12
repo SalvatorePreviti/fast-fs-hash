@@ -80,7 +80,8 @@ namespace fast_fs_hash {
   }
 
   /** ignoreCreate(spec) → handle, from `{ paths, final, depth, rules, defaults, gitignore }`: absolute paths, three
-   *  lists of gitignore lines, a level limit, and when git's own files are read the environment its config is found by. */
+   *  lists of gitignore lines, a level limit, and when git's own files are read the environment its config is found by.
+   */
   static Napi::Value bindIgnoreCreate(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto * h = new WatchIgnoreHandle();
@@ -161,7 +162,14 @@ namespace fast_fs_hash {
     }
     const auto judged = [&](bool isDir) {
       return ign.pathIgnored(
-        path.c_str(), path.size(), bases.at.data(), bases.at.size(), h->frames.data(), h->frames.size(), bases.isRoot, isDir
+        path.c_str(),
+        path.size(),
+        bases.at.data(),
+        bases.at.size(),
+        h->frames.data(),
+        h->frames.size(),
+        bases.isRoot,
+        isDir
       );
     };
     if (info[3].IsBoolean()) {
@@ -242,7 +250,7 @@ namespace fast_fs_hash {
    *
    * config = { roots[], files[]|null, ignore: an ignoreCreate handle,
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            directories, leading, ref, backend }
+   *            directories, leading, alwaysStat, ref, backend, waitForGit }
    * Paths are absolute, forward-slash normalized. `roots` are the trees to watch by
    * the rules; `files` (null: none) the files watched whatever the rules say.
    */
@@ -266,13 +274,15 @@ namespace fast_fs_hash {
       watch_members_(cfg.Get("files")),
       watch_ignore_(cfg.Get("ignore")),
       cfg.Get("followSymlinks").ToBoolean().Value(),
-      cfg.Get("directories").ToBoolean().Value()
+      cfg.Get("directories").ToBoolean().Value(),
+      cfg.Get("waitForGit").ToBoolean().Value()
     );
-    w->setTiming(
+    w->setDelivery(
       watch_read_u32_(cfg.Get("pollIntervalMs"), WATCH_DEFAULT_POLL_INTERVAL_MS),
       watch_read_u32_(cfg.Get("debounceMs"), WATCH_DEFAULT_DEBOUNCE_MS),
       watch_read_u32_(cfg.Get("maxDebounceMs"), WATCH_DEFAULT_MAX_DEBOUNCE_MS),
-      cfg.Get("leading").ToBoolean().Value()
+      cfg.Get("leading").ToBoolean().Value(),
+      cfg.Get("alwaysStat").ToBoolean().Value()
     );
     w->setRef(cfg.Get("ref").ToBoolean().Value());
 
@@ -335,7 +345,7 @@ namespace fast_fs_hash {
     return deferred.Promise();
   }
 
-  /** watchEventsSince(root, snapshotPath, ignore, followSymlinks) → Promise<batch> */
+  /** watchEventsSince(root, snapshotPath, ignore, followSymlinks, alwaysStat) → Promise<batch> */
   static Napi::Value bindWatchEventsSince(const Napi::CallbackInfo & info) {
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
@@ -345,7 +355,8 @@ namespace fast_fs_hash {
       watch_read_path_(info[0]),
       info[1].As<Napi::String>().Utf8Value(),
       watch_ignore_(info[2]),
-      info.Length() > 3 && info[3].ToBoolean().Value()
+      info.Length() > 3 && info[3].ToBoolean().Value(),
+      info.Length() > 4 && info[4].ToBoolean().Value()
     );
     worker->Queue();
     return deferred.Promise();

@@ -1,5 +1,5 @@
 /**
- * Lint runner — Biome (JS/TS/JSON) and clang-format (C++) in parallel.
+ * Lint runner — `vp check` (format, lint, types) and clang-format (C++) in parallel.
  *
  *   node scripts/lint.js           check only; non-zero exit on any diff
  *   node scripts/lint.js --write   fix in place
@@ -11,6 +11,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+
 import { logError, logInfo, logOk, ROOT_DIR } from "./lib/utils.js";
 
 const write = process.argv.includes("--write");
@@ -18,7 +19,7 @@ const isWin = process.platform === "win32";
 
 const NATIVE_DIR = path.resolve(ROOT_DIR, "packages/fast-fs-hash/src/native");
 const CPP_EXTS = new Set([".h", ".hpp", ".hh", ".c", ".cc", ".cpp", ".cxx"]);
-const BIOME_BIN = path.resolve(ROOT_DIR, "node_modules/.bin/biome");
+const VP_BIN = path.resolve(ROOT_DIR, "node_modules/.bin/vp");
 
 /** First `clang-format` on PATH, or null if absent. */
 function findClangFormat() {
@@ -48,10 +49,8 @@ function run(cmd, args) {
   });
 }
 
-// Biome + clang-format run concurrently; we await both and OR their exit codes.
-const tasks = [
-  run(BIOME_BIN, ["check", ...(write ? ["--write"] : []), "."]).then((code) => ({ label: "biome", code })),
-];
+// vp check + clang-format run concurrently; we await both and OR their exit codes.
+const tasks = [run(VP_BIN, ["check", ...(write ? ["--fix"] : [])]).then((code) => ({ label: "vp check", code }))];
 
 const clang = findClangFormat();
 if (clang) {

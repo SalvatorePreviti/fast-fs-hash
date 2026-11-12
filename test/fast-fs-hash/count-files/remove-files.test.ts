@@ -7,8 +7,10 @@
 
 import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { escapeGlob, removeFiles, removeFilesSync } from "fast-fs-hash";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
 import { tmpRoot } from "../_tmp-root";
 
 const ROOT = tmpRoot(join(__dirname, ".."), "remove-files");
@@ -38,7 +40,7 @@ type Result = { scanned: number; deleted: number; deletedBytes: bigint; errors: 
 /** Run both variants on identical twin trees, assert they agree, return the result + survivors. */
 async function remove(
   build: (dir: string) => void,
-  options?: Parameters<typeof removeFiles>[1]
+  options?: Parameters<typeof removeFiles>[1],
 ): Promise<{ result: Result; left: string[] }> {
   const a = freshDir();
   const s = freshDir();
@@ -60,7 +62,7 @@ describe("removeFiles", () => {
         file(d, "b.fsh");
         file(d, "keep.txt");
       },
-      { match: "*.fsh" }
+      { match: "*.fsh" },
     );
     expect(result.deleted).toBe(2);
     expect(result.kept).toBe(0);
@@ -76,7 +78,7 @@ describe("removeFiles", () => {
           file(d, `x${i}.tmp`);
         }
       },
-      { match: "*.tmp" }
+      { match: "*.tmp" },
     );
     expect(result.deleted).toBe(12);
     expect(result.kept).toBe(0);
@@ -90,7 +92,7 @@ describe("removeFiles", () => {
         file(d, "b.log");
         file(d, "c.txt");
       },
-      { extensions: "log" }
+      { extensions: "log" },
     );
     expect(left).toEqual(["c.txt"]);
   });
@@ -101,7 +103,7 @@ describe("removeFiles", () => {
         file(d, "a.fsh");
         file(d, "b.fsh");
       },
-      { match: "*.fsh", dryRun: true }
+      { match: "*.fsh", dryRun: true },
     );
     expect(result.deleted).toBe(2);
     expect(result.errors).toBe(0);
@@ -124,7 +126,7 @@ describe("removeFiles", () => {
         mkdirSync(join(d, "sub.fsh"));
         file(join(d, "sub.fsh"), "nested.fsh");
       },
-      { match: "*.fsh" }
+      { match: "*.fsh" },
     );
     expect(left).toEqual(["sub.fsh"]);
   });
@@ -135,7 +137,7 @@ describe("removeFiles", () => {
         file(d, "real.fsh");
         symlinkSync(join(d, "real.fsh"), join(d, "link.fsh"));
       },
-      { match: "*.fsh" }
+      { match: "*.fsh" },
     );
     expect(left).toEqual(["link.fsh"]);
   });
@@ -160,7 +162,7 @@ describe("removeFiles", () => {
         file(d, "bundle.fsh");
         file(d, "other.txt");
       },
-      { match: "bundle.*", group: [".mjs", ".mjs.map", ".fsh"] }
+      { match: "bundle.*", group: [".mjs", ".mjs.map", ".fsh"] },
     );
     expect(result.deleted).toBe(3);
     expect(left).toEqual(["other.txt"]);
@@ -206,7 +208,7 @@ describe("escapeGlob", () => {
         file(d, "a1.fsh"); // what an unescaped `a[1]` character class would match
         file(d, "other.fsh");
       },
-      { match: `${escapeGlob("a[1]")}.*` }
+      { match: `${escapeGlob("a[1]")}.*` },
     );
     expect(left).toEqual(["a1.fsh", "other.fsh"]);
   });

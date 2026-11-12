@@ -4,6 +4,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+
 import {
   WRITE_FILE_FAILED,
   WRITE_FILE_UNCHANGED,
@@ -11,7 +12,8 @@ import {
   writeFileAtomic,
   writeFileAtomicIfChanged,
 } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+
 import { tmpRoot } from "./_tmp-root";
 
 const ROOT = tmpRoot(import.meta.dirname, "write-file-atomic");

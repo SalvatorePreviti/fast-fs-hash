@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+
 import type * as RolldownExperimentalNs from "rolldown/experimental";
 
 let _rolldownPromise: Promise<typeof import("rolldown")> | undefined;
@@ -96,7 +97,7 @@ export function loadResolverCtor(): Promise<typeof RolldownExperimentalNs.Resolv
     if (!Ctor) {
       throw new Error(
         "vite-plugin-precooked: ResolverFactory is unavailable. It was not found on `rolldown` " +
-          "or `rolldown/experimental`. Update vite-plugin-precooked or pin a compatible rolldown version."
+          "or `rolldown/experimental`. Update vite-plugin-precooked or pin a compatible rolldown version.",
       );
     }
     return Ctor;

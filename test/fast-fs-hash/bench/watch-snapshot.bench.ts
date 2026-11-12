@@ -14,8 +14,10 @@ import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs
 import { readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import * as native from "fast-fs-hash";
-import { describe, test } from "vitest";
+import { describe, test } from "vite-plus/test";
+
 import { getBenchOptions } from "./_bench-options";
 
 const ROOT = join(tmpdir(), `fast-fs-hash-watch-snapshot-bench-${process.pid}`);
@@ -88,7 +90,7 @@ describe("watch snapshots", async () => {
       bench("native", async () => void (await native.writeWatchSnapshot(TREE, SNAPSHOT))),
       bench("Node.js (sync, readdir + statSync)", () => void nodeSnapshotSync(TREE)),
       bench("Node.js (async, readdir + stat)", async () => void (await nodeSnapshot(TREE))),
-      opts
+      opts,
     );
   });
 
@@ -96,7 +98,7 @@ describe("watch snapshots", async () => {
     await bench.compare(
       bench("native", async () => void (await native.getWatchEventsSince(TREE, SNAPSHOT))),
       bench("Node.js (sync, re-walk + diff)", () => void nodeDiffSync(TREE, previous)),
-      opts
+      opts,
     );
   });
 });

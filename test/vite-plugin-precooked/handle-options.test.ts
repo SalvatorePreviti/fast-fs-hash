@@ -8,10 +8,12 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
 // The real one, not `./_precooked.ts`: this file asserts on the DEFAULT
 // cacheDir, and every handle here roots at its own mkdtemp dir anyway.
 import { definePrecookedBundles } from "vite-plugin-precooked";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+
 import { testCacheDir } from "./_precooked.ts";
 
 let projectDir: string;
@@ -51,8 +53,8 @@ describe("vite-plugin-precooked: handle options", () => {
         realpathSync.native(projectDir),
         "node_modules/.precooked",
         "handle-options",
-        process.env.NODE_ENV ?? "default"
-      )
+        process.env.NODE_ENV ?? "default",
+      ),
     );
   });
 

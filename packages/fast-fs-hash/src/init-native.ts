@@ -7,6 +7,7 @@
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import type {
   DirStats,
@@ -60,9 +61,11 @@ export interface WatchNativeConfig {
   debounceMs: number;
   maxDebounceMs: number;
   leading: boolean;
+  alwaysStat: boolean;
   ref: boolean;
   /** A name from {@link BindingExportNative.watchBackends}. */
   backend: WatchBackendName;
+  waitForGit: boolean;
 }
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
@@ -72,6 +75,9 @@ export interface WatchNativeBatch {
   paths: string[];
   types: Uint8Array;
   dirs: Uint8Array;
+  /** With `alwaysStat` only: a file create's or update's size and mtimeMs, NaN for the other events. */
+  sizes?: Float64Array | undefined;
+  mtimes?: Float64Array | undefined;
 }
 
 /**
@@ -99,27 +105,27 @@ export interface BindingExportNative {
     offset: number,
     length: number,
     out: Uint8Array,
-    outOffset?: number
+    outOffset?: number,
   ): Uint8Array;
   digestStringTo(input: string, out: Uint8Array, outOffset?: number): Uint8Array;
   digestFileTo<TOut extends Uint8Array = Buffer>(
     path: string,
     out: TOut,
     outOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<TOut>;
   encodedPathsDigestFilesParallelTo(
     pathsBuf: Uint8Array,
     concurrency: number,
     output: Uint8Array,
     outputOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<Uint8Array>;
   encodedPathsDigestFilesSequentialTo(
     pathsBuf: Uint8Array,
     output: Uint8Array,
     outputOffset?: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<Uint8Array>;
   streamAllocState(seedLow: number, seedHigh: number): object;
   streamReset(state: object, seedLow: number, seedHigh: number): void;
@@ -131,7 +137,7 @@ export interface BindingExportNative {
     state: object,
     pathsBuf: Uint8Array,
     concurrency: number,
-    throwOnError?: boolean
+    throwOnError?: boolean,
   ): Promise<void>;
   streamAddFilesSequential(state: object, pathsBuf: Uint8Array, throwOnError?: boolean): Promise<void>;
   streamIsBusy(state: object): boolean;
@@ -142,7 +148,7 @@ export interface BindingExportNative {
     encodedPaths: Uint8Array,
     rootPath: Uint8Array,
     dirtyPaths?: Uint8Array | null,
-    dirtyCount?: number
+    dirtyCount?: number,
   ): Promise<Buffer>;
   cacheOpenLockOnly(stateBuf: Uint8Array, cachePath: Uint8Array): Promise<void>;
   cacheWrite(
@@ -151,7 +157,7 @@ export interface BindingExportNative {
     encodedPaths: Uint8Array | null,
     rootPath: Uint8Array,
     compressedPayloads: readonly Uint8Array[] | null | undefined,
-    uncompressedPayloads: readonly Uint8Array[] | null | undefined
+    uncompressedPayloads: readonly Uint8Array[] | null | undefined,
   ): Promise<number>;
   cacheWriteNew(
     stateBuf: Uint8Array,
@@ -160,7 +166,7 @@ export interface BindingExportNative {
     rootPath: Uint8Array,
     compressedPayloads: readonly Uint8Array[] | null | undefined,
     uncompressedPayloads: readonly Uint8Array[] | null | undefined,
-    useHeldFd?: boolean
+    useHeldFd?: boolean,
   ): Promise<number>;
   cacheClose(stateBuf: Uint8Array): boolean;
   cacheIsLocked(cachePath: string): boolean;
@@ -182,14 +188,14 @@ export interface BindingExportNative {
     names: readonly string[],
     homePath: string,
     stopPath: string,
-    read: boolean
+    read: boolean,
   ): Promise<NearestFile>;
   findNearestFileSync(
     startPath: string,
     names: readonly string[],
     homePath: string,
     stopPath: string,
-    read: boolean
+    read: boolean,
   ): NearestFile;
   countFiles(
     dir: string | readonly string[],
@@ -199,7 +205,7 @@ export interface BindingExportNative {
     recursive: boolean,
     onlyFiles: boolean,
     skipHidden: boolean,
-    exclude: readonly string[] | undefined
+    exclude: readonly string[] | undefined,
   ): Promise<number>;
   countFilesSync(
     dir: string | readonly string[],
@@ -209,7 +215,7 @@ export interface BindingExportNative {
     recursive: boolean,
     onlyFiles: boolean,
     skipHidden: boolean,
-    exclude: readonly string[] | undefined
+    exclude: readonly string[] | undefined,
   ): number;
   dirStats(
     dir: string | readonly string[],
@@ -219,7 +225,7 @@ export interface BindingExportNative {
     recursive: boolean,
     onlyFiles: boolean,
     skipHidden: boolean,
-    exclude: readonly string[] | undefined
+    exclude: readonly string[] | undefined,
   ): Promise<DirStats>;
   dirStatsSync(
     dir: string | readonly string[],
@@ -229,7 +235,7 @@ export interface BindingExportNative {
     recursive: boolean,
     onlyFiles: boolean,
     skipHidden: boolean,
-    exclude: readonly string[] | undefined
+    exclude: readonly string[] | undefined,
   ): DirStats;
   pruneFiles(
     dir: string | readonly string[],
@@ -253,7 +259,7 @@ export interface BindingExportNative {
     stampName: string,
     dirUnits: boolean,
     exclude: readonly string[] | undefined,
-    keepNewest: boolean
+    keepNewest: boolean,
   ): Promise<PruneResult>;
   pruneFilesSync(
     dir: string | readonly string[],
@@ -277,12 +283,12 @@ export interface BindingExportNative {
     stampName: string,
     dirUnits: boolean,
     exclude: readonly string[] | undefined,
-    keepNewest: boolean
+    keepNewest: boolean,
   ): PruneResult;
   watchStart(
     config: WatchNativeConfig,
     onChange: (batch: WatchNativeBatch) => void,
-    onError?: (error: Error) => void
+    onError?: (error: Error) => void,
   ): number;
   /** The backends this build runs on this OS, the platform's default first. */
   watchBackends(): WatchBackendName[];
@@ -300,13 +306,14 @@ export interface BindingExportNative {
     root: string,
     snapshotPath: string,
     ignore: WatchNativeIgnoreHandle,
-    followSymlinks: boolean
+    followSymlinks: boolean,
   ): Promise<string>;
   watchEventsSince(
     root: string,
     snapshotPath: string,
     ignore: WatchNativeIgnoreHandle,
-    followSymlinks: boolean
+    followSymlinks: boolean,
+    alwaysStat: boolean,
   ): Promise<WatchNativeBatch>;
   ignoreCreate(spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
   /** Whether the rules ignore `path` (absolute, forward-slash) under `roots`; `isDir` undefined: stat'ed when a
@@ -316,7 +323,7 @@ export interface BindingExportNative {
     path: string,
     roots: readonly string[],
     isDir: boolean | undefined,
-    follow: boolean
+    follow: boolean,
   ): boolean;
   /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
   ignoreClear(handle: WatchNativeIgnoreHandle): void;
@@ -350,7 +357,7 @@ export interface BindingExportNative {
     output: Uint8Array,
     outputOffset?: number,
     inputOffset?: number,
-    inputLength?: number
+    inputLength?: number,
   ): number;
   lz4CompressBlockAsync(input: Uint8Array, offset?: number, length?: number): Promise<Buffer>;
   lz4DecompressBlock(input: Uint8Array, uncompressedSize: number, offset?: number, length?: number): Buffer;
@@ -360,13 +367,13 @@ export interface BindingExportNative {
     output: Uint8Array,
     outputOffset?: number,
     inputOffset?: number,
-    inputLength?: number
+    inputLength?: number,
   ): number;
   lz4DecompressBlockAsync(
     input: Uint8Array,
     uncompressedSize: number,
     offset?: number,
-    length?: number
+    length?: number,
   ): Promise<Buffer>;
   lz4CompressBound(inputSize: number): number;
   lz4ReadAndCompress(path: string): Promise<{ data: Buffer; uncompressedSize: number }>;
@@ -390,7 +397,7 @@ function loadBinding(): BindingExportNative {
   const errors: string[] = [];
 
   const tryLoad = (
-    id: string
+    id: string,
   ): (BindingExportNative & { getCpuFeatures?: () => { avx2: boolean; avx512: boolean } }) | null => {
     try {
       return req(id);
@@ -433,7 +440,7 @@ function loadBinding(): BindingExportNative {
   if (!baseline) {
     const details = errors.length > 0 ? errors.join("\n  - ") : "no candidates found";
     throw new Error(
-      `fast-fs-hash: native binding unavailable. Ensure the correct platform-specific package is installed.\n  - ${details}`
+      `fast-fs-hash: native binding unavailable. Ensure the correct platform-specific package is installed.\n  - ${details}`,
     );
   }
 
@@ -495,7 +502,7 @@ function assertNativeAbi(b: BindingExportNative): void {
       `fast-fs-hash: native binding ABI mismatch — the compiled addon is out of sync with the JavaScript. ` +
         `Rebuild the native addon (\`npm run build:native\`). ` +
         `native: v${b.cacheAbiVersion} state=${b.cacheAbiStateHeaderSize} header=${b.cacheAbiHeaderSize}; ` +
-        `expected: v${CACHE_ABI_VERSION} state=${STATE_HEADER_SIZE} header=${HEADER_SIZE}.`
+        `expected: v${CACHE_ABI_VERSION} state=${STATE_HEADER_SIZE} header=${HEADER_SIZE}.`,
     );
   }
 }

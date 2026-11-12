@@ -24,7 +24,7 @@ depends on. The two version and publish independently.
   `integration/` and `browser/` suites with their own configs.
 - `test/tmp/` — gitignored scratch space, shared with the other package.
 - `scripts/` — shared tooling; this package's own generators are under `scripts/precooked/`.
-- `vitest.config.ts` — root config; one vitest *project* per package, so anything run through it
+- `vitest.config.ts` — root config; one vitest _project_ per package, so anything run through it
   needs `--project vite-plugin-precooked`.
 
 ## Version matrix
@@ -77,9 +77,9 @@ Tests in this repo prove **observable public behavior only** — never implement
 - **Package manager**: npm workspaces (`packages/*`).
 - **Node**: `>=22.21` — the addon uses N-API 10 external strings.
 - **Module type**: ESM throughout (`"type": "module"`).
-- **Linter**: biome (`npm run lint`, `npm run lint:fix`). Repo-wide; this package is held to
-  cognitive complexity 30 via a biome override, the other to 60.
-- **Formatter**: biome (`npm run format`).
+- **Linter**: Vite+ (oxlint through `vp check`: `npm run lint`, `npm run lint:fix`), repo-wide. Keep functions small
+  by hand: oxlint has no cognitive-complexity rule.
+- **Formatter**: Vite+ (oxfmt: `npm run format`).
 - **Type checker**: tsc (`npm run typecheck`) — runs every project.
 - **Bundler for the dependencies being precooked**: rolldown.
 - **Test runner**: vitest. Scoped commands: `npm run test:precooked`, `npm run bench:precooked`,

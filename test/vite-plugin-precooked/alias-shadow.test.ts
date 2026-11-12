@@ -1,6 +1,8 @@
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked } from "./_precooked.ts";
 
 const dir = path.resolve(import.meta.dirname, "fixtures/alias-shadow");
@@ -13,7 +15,7 @@ async function run(alias: { find: string | RegExp; replacement: string }[]) {
   const warnings: string[] = [];
   await using handle = definePrecookedBundles(
     [{ name: "shadow", entries: { "shadow-pkg": pkgEntry }, cache: false, watch: false }],
-    { logger: { warn: (message: string) => warnings.push(message) } }
+    { logger: { warn: (message: string) => warnings.push(message) } },
   );
   const { module: mod } = await runnerImport<{ servedBy: string }>(consumer, {
     configFile: false,

@@ -10,8 +10,10 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
 import { runnerImport } from "vite";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
+
 import { definePrecookedBundles, precooked, testCacheDir } from "./_precooked.ts";
 
 const dir = import.meta.dirname;

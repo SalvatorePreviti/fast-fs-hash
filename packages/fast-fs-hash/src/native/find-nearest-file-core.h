@@ -232,7 +232,9 @@ namespace fast_fs_hash {
 #endif
 
     for (int depth = 0; depth < MAX_DEPTH; ++depth) {
-      if (is_at_or_above_boundary(buf, buf_len, home, home_len) || is_at_or_above_boundary(buf, buf_len, stop, stop_len)) {
+      if (
+        is_at_or_above_boundary(buf, buf_len, home, home_len) || is_at_or_above_boundary(buf, buf_len, stop, stop_len)
+      ) {
         break;
       }
 

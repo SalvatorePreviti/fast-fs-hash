@@ -1,4 +1,5 @@
 import type { InputOptions, OutputOptions } from "rolldown";
+
 import type { SubpathMap } from "./merge-plugin.ts";
 
 /**
@@ -63,7 +64,7 @@ export type TransitivePackagesDecision = "bundle" | "external";
  */
 export type TransitivePackagesResolver = (
   id: string,
-  importer: string | undefined
+  importer: string | undefined,
 ) => TransitivePackagesDecision | undefined | Promise<TransitivePackagesDecision | undefined>;
 
 /**
@@ -94,7 +95,7 @@ export type TransitivePackagesOption =
  */
 export type CjsResolutionResolver = (
   id: string,
-  importer: string
+  importer: string,
 ) => boolean | undefined | Promise<boolean | undefined>;
 
 /**
@@ -247,7 +248,7 @@ export type PrecookedImportOverride = "inline" | "external";
  * Sync: it sits on the resolve path of every module in the graph, and a boundary violation should fail
  * before anything waits on it.
  */
-// biome-ignore lint/suspicious/noConfusingVoidType: a check-only hook ends in `if (bad) throw`, which infers `void`; without it every one needs a `return undefined` that says nothing.
+// `void` too: a check-only hook ends in `if (bad) throw`, which infers `void`; without it every one needs a `return undefined` that says nothing.
 export type PrecookedImportHook = (info: PrecookedImport) => PrecookedImportOverride | undefined | void;
 
 /** One precooked bundle: what goes in it, and how it is built and cached. */
@@ -335,7 +336,10 @@ export interface PrecookedBundleConfig {
   vendor?: boolean | undefined;
   /** Customize rolldown for this bundle. Composes after handle-level `rolldown`. */
   rolldown?: RolldownConfigure | undefined;
-  /** Disable disk caching for this bundle. Default `true`. */
+  /**
+   * Disable disk caching for this bundle. Default `true`. Without the cache there is no record of the sources a
+   * build read, so a source edited while the watcher is starting rebuilds only at the next change.
+   */
   cache?: boolean | undefined;
   /** Extra values mixed into this bundle's fingerprint. */
   extraFingerprint?: ExtraFingerprint | undefined;

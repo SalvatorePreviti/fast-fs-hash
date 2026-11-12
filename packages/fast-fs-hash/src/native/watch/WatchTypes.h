@@ -3,6 +3,7 @@
 
 #include "../includes.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -86,6 +87,8 @@ namespace fast_fs_hash {
     std::string path;  // absolute, forward-slash normalized
     WatchEventType type;
     bool isDir = false;
+    uint64_t size = 0;  // a file create's or update's: the stat it was judged by (alwaysStat)
+    uint64_t mtime_ns = 0;
   };
 
   /** `path` known as `old` and found as `now`: a change of kind is the old kind's delete and the new kind's create,
@@ -95,9 +98,9 @@ namespace fast_fs_hash {
   ) {
     if (old.isDir != now.isDir) [[unlikely]] {
       out.push_back(RawEvent{path, WatchEventType::Delete, old.isDir});
-      out.push_back(RawEvent{path, WatchEventType::Create, now.isDir});
+      out.push_back(RawEvent{path, WatchEventType::Create, now.isDir, now.size, now.mtime_ns});
     } else if (!now.isDir && old.differs(now)) {
-      out.push_back(RawEvent{path, WatchEventType::Update});
+      out.push_back(RawEvent{path, WatchEventType::Update, false, now.size, now.mtime_ns});
     }
   }
 
@@ -110,7 +113,7 @@ namespace fast_fs_hash {
     for (const auto & kv : cur) {
       auto it = oldSnap.find(kv.first);
       if (it == oldSnap.end()) {
-        out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir});
+        out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir, kv.second.size, kv.second.mtime_ns});
       } else {
         watch_emit_present(kv.first, it->second, kv.second, out);
       }
@@ -122,13 +125,20 @@ namespace fast_fs_hash {
     }
   }
 
-  /** Build the columnar JS batch shared by the live watcher and the snapshot path:
-   *  `{ paths: string[], types: Uint8Array (WatchEventType codes), dirs: Uint8Array
-   *  (0/1) }`. The per-event `WatchEvent[]` objects are materialized lazily
-   *  on the JS side — the paths-only hot path never pays for them, and this keeps the
-   *  N-API crossing to one string array + two bulk byte buffers instead of N objects
-   *  with 3 named-property sets each. */
-  inline Napi::Object watch_build_batch(Napi::Env env, const std::vector<RawEvent> & evs) {
+  /** `mtime_ns` as Node's `Stats.mtimeMs` gives it: whole seconds × 1e3 plus the nanoseconds / 1e6 (a time before 1970
+   *  signed: both parts negative give the same double as Node's floored seconds), from the Unix epoch (Windows
+   *  records FILETIME's, 1601's). */
+  inline double watch_mtime_ms(uint64_t mtimeNs) noexcept {
+#ifdef _WIN32
+    mtimeNs -= 11644473600ULL * 1000000000ULL;
+#endif
+    const int64_t ns = static_cast<int64_t>(mtimeNs);
+    return static_cast<double>(ns / 1000000000) * 1e3 + static_cast<double>(ns % 1000000000) / 1e6;
+  }
+
+  /** The columnar JS batch of the live watcher and the snapshot path: `{ paths, types (WatchEventType codes), dirs
+   *  (0/1) }`, with `stats` `sizes` and `mtimes` too; JS builds the `WatchEvent` objects only when they are read. */
+  inline Napi::Object watch_build_batch(Napi::Env env, const std::vector<RawEvent> & evs, bool stats = false) {
     const size_t n = evs.size();
     auto paths = Napi::Array::New(env, n);
     auto types = Napi::Uint8Array::New(env, n, napi_uint8_array);
@@ -147,6 +157,23 @@ namespace fast_fs_hash {
     batch.Set("paths", paths);
     batch.Set("types", types);
     batch.Set("dirs", dirs);
+    if (stats) {  // alwaysStat: a file create's or update's size and mtimeMs, NaN for the rest
+      auto sizes = Napi::Float64Array::New(env, n);
+      auto mtimes = Napi::Float64Array::New(env, n);
+      if (sizes.IsEmpty() || mtimes.IsEmpty()) [[unlikely]] {
+        return Napi::Object();
+      }
+      double * sizeData = sizes.Data();
+      double * mtimeData = mtimes.Data();
+      for (size_t i = 0; i < n; ++i) {
+        const RawEvent & e = evs[i];
+        const bool stated = !e.isDir && e.type != WatchEventType::Delete;
+        sizeData[i] = stated ? static_cast<double>(e.size) : NAN;
+        mtimeData[i] = stated ? watch_mtime_ms(e.mtime_ns) : NAN;
+      }
+      batch.Set("sizes", sizes);
+      batch.Set("mtimes", mtimes);
+    }
     return batch;
   }
 
@@ -154,6 +181,8 @@ namespace fast_fs_hash {
   static constexpr uint32_t WATCH_DEFAULT_POLL_INTERVAL_MS = 50;
   /** How often the core stats each root for a root removed or created (flush() checks at once too). */
   static constexpr uint32_t WATCH_PRESENCE_INTERVAL_MS = 500;
+  /** How often a burst held by a work tree's `index.lock` (`waitForGit`) checks whether git released it. */
+  static constexpr uint32_t WATCH_GIT_LOCK_CHECK_MS = 50;
   static constexpr uint32_t WATCH_DEFAULT_DEBOUNCE_MS = 30;
   static constexpr uint32_t WATCH_DEFAULT_MAX_DEBOUNCE_MS = 300;
 

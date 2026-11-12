@@ -19,6 +19,7 @@ import { utimes } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
+
 import { hashesToHexArray, hashToHex } from "./functions";
 import { binding } from "./init-native";
 import { releaseLease, tryLease } from "./lease";
@@ -133,7 +134,7 @@ export const digestBufferRange: (input: Uint8Array, offset: number, length?: num
 export const digestBufferTo: <TOut extends Uint8Array = Buffer>(
   input: Uint8Array,
   out: TOut,
-  outOffset?: number
+  outOffset?: number,
 ) => TOut = XxHash128Stream.digestBufferTo;
 
 /**
@@ -149,7 +150,7 @@ export const digestBufferRangeTo: <TOut extends Uint8Array = Buffer>(
   offset: number,
   length: number,
   out: TOut,
-  outOffset?: number
+  outOffset?: number,
 ) => TOut = XxHash128Stream.digestBufferRangeTo;
 
 /**
@@ -185,7 +186,7 @@ export const digestFileTo: <TOut extends Uint8Array = Buffer>(
   path: string,
   out: TOut,
   outOffset?: number,
-  throwOnError?: boolean
+  throwOnError?: boolean,
 ) => Promise<TOut> = XxHash128Stream.digestFileTo;
 
 /**
@@ -207,7 +208,7 @@ export const digestFilesSequentialTo: <TOut extends Uint8Array>(
   paths: readonly string[],
   out: TOut,
   outOffset?: number,
-  throwOnError?: boolean
+  throwOnError?: boolean,
 ) => Promise<TOut> = XxHash128Stream.digestFilesSequentialTo;
 
 /**
@@ -219,7 +220,7 @@ export const digestFilesSequentialTo: <TOut extends Uint8Array>(
 export const digestFilesParallel: (
   paths: readonly string[],
   concurrency?: number,
-  throwOnError?: boolean
+  throwOnError?: boolean,
 ) => Promise<Buffer> = XxHash128Stream.digestFilesParallel;
 
 /**
@@ -235,7 +236,7 @@ export const digestFilesParallelTo: <TOut extends Uint8Array>(
   out: TOut,
   outOffset?: number,
   concurrency?: number,
-  throwOnError?: boolean
+  throwOnError?: boolean,
 ) => Promise<TOut> = XxHash128Stream.digestFilesParallelTo;
 
 /**
@@ -266,7 +267,7 @@ export const lz4CompressBlockTo: (
   output: Uint8Array,
   outputOffset?: number,
   inputOffset?: number,
-  inputLength?: number
+  inputLength?: number,
 ) => number = binding.lz4CompressBlockTo;
 
 /**
@@ -291,7 +292,7 @@ export const lz4DecompressBlock: (
   input: Uint8Array,
   uncompressedSize: number,
   offset?: number,
-  length?: number
+  length?: number,
 ) => Buffer = binding.lz4DecompressBlock;
 
 /**
@@ -309,7 +310,7 @@ export const lz4DecompressBlockTo: (
   output: Uint8Array,
   outputOffset?: number,
   inputOffset?: number,
-  inputLength?: number
+  inputLength?: number,
 ) => number = binding.lz4DecompressBlockTo;
 
 /**
@@ -325,7 +326,7 @@ export const lz4DecompressBlockAsync: (
   input: Uint8Array,
   uncompressedSize: number,
   offset?: number,
-  length?: number
+  length?: number,
 ) => Promise<Buffer> = binding.lz4DecompressBlockAsync;
 
 /**
@@ -361,7 +362,7 @@ export const WRITE_FILE_RACED = 2;
 
 export const writeFileAtomic: (
   path: string,
-  data: string | ArrayBufferView | ArrayBuffer
+  data: string | ArrayBufferView | ArrayBuffer,
 ) => Promise<WriteFileAtomicResult> = binding.writeFileAtomic;
 
 /**
@@ -374,7 +375,7 @@ export const writeFileAtomic: (
  */
 export const writeFileAtomicIfChanged: (
   path: string,
-  data: string | ArrayBufferView | ArrayBuffer
+  data: string | ArrayBufferView | ArrayBuffer,
 ) => Promise<WriteFileAtomicResult> = binding.writeFileAtomicIfChanged;
 
 /**
@@ -492,7 +493,7 @@ function nearestNames(names: string | readonly string[]): readonly string[] {
 export async function findNearestFile(
   startPath: string,
   names: string | readonly string[],
-  options?: FindNearestFileOptions
+  options?: FindNearestFileOptions,
 ): Promise<NearestFile> {
   return nativeFindNearestFile(startPath, nearestNames(names), homedir(), options?.stopPath ?? "", !!options?.read);
 }
@@ -508,7 +509,7 @@ export async function findNearestFile(
 export function findNearestFileSync(
   startPath: string,
   names: string | readonly string[],
-  options?: FindNearestFileOptions
+  options?: FindNearestFileOptions,
 ): NearestFile {
   return nativeFindNearestFileSync(startPath, nearestNames(names), homedir(), options?.stopPath ?? "", !!options?.read);
 }
@@ -563,7 +564,7 @@ export function countFiles(dir: string | readonly string[], options?: CountFiles
     !!options?.recursive,
     !!options?.onlyFiles,
     !!options?.skipHidden,
-    countGlobs(options?.exclude)
+    countGlobs(options?.exclude),
   );
 }
 
@@ -582,7 +583,7 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
     !!options?.recursive,
     !!options?.onlyFiles,
     !!options?.skipHidden,
-    countGlobs(options?.exclude)
+    countGlobs(options?.exclude),
   );
 }
 
@@ -609,7 +610,7 @@ export function dirStats(dir: string | readonly string[], options?: CountFilesOp
     !!options?.recursive,
     !!options?.onlyFiles,
     !!options?.skipHidden,
-    countGlobs(options?.exclude)
+    countGlobs(options?.exclude),
   );
 }
 
@@ -627,7 +628,7 @@ export function dirStatsSync(dir: string | readonly string[], options?: CountFil
     !!options?.recursive,
     !!options?.onlyFiles,
     !!options?.skipHidden,
-    countGlobs(options?.exclude)
+    countGlobs(options?.exclude),
   );
 }
 
@@ -731,7 +732,7 @@ export function pruneFiles(dir: string | readonly string[], options?: PruneFiles
     pruneStampName(options),
     options?.unit === "dir",
     countGlobs(options?.exclude),
-    options?.keepNewest !== false
+    options?.keepNewest !== false,
   );
 }
 
@@ -765,7 +766,7 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
     pruneStampName(options),
     options?.unit === "dir",
     countGlobs(options?.exclude),
-    options?.keepNewest !== false
+    options?.keepNewest !== false,
   );
 }
 
@@ -810,7 +811,7 @@ export function removeFiles(dir: string | readonly string[], options?: RemoveFil
     "",
     options?.unit === "dir",
     countGlobs(options?.exclude),
-    true
+    true,
   );
 }
 
@@ -843,7 +844,7 @@ export function removeFilesSync(dir: string | readonly string[], options?: Remov
     "",
     options?.unit === "dir",
     countGlobs(options?.exclude),
-    true
+    true,
   );
 }
 
@@ -962,7 +963,7 @@ export async function digestFileToHex(path: string, throwOnError?: boolean): Pro
 export async function digestFilesToHexArray(
   paths: readonly string[],
   concurrency?: number,
-  throwOnError?: boolean
+  throwOnError?: boolean,
 ): Promise<string[]> {
   const n = paths.length;
   if (n === 0) {
@@ -1004,7 +1005,7 @@ export const lz4ReadAndCompress: (path: string) => Promise<Lz4ReadAndCompressRes
 export const lz4DecompressAndWrite: (
   compressedData: Uint8Array,
   uncompressedSize: number,
-  path: string
+  path: string,
 ) => Promise<boolean> = binding.lz4DecompressAndWrite;
 
 /**

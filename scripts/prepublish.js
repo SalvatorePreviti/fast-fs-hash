@@ -15,6 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+
 import {
   elapsed,
   formatJson,
@@ -45,5 +46,5 @@ mainPkg.optionalDependencies = optDeps;
 fs.writeFileSync(mainPkgPath, formatJson(mainPkgPath, mainPkg), "utf8");
 
 logOk(
-  `${path.relative(ROOT_DIR, mainPkgPath)} — ${Object.keys(optDeps).length} platform packages injected (${elapsed(t0)})`
+  `${path.relative(ROOT_DIR, mainPkgPath)} — ${Object.keys(optDeps).length} platform packages injected (${elapsed(t0)})`,
 );

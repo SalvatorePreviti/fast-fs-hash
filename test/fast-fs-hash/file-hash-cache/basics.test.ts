@@ -1,6 +1,8 @@
 import { utimesSync, writeFileSync } from "node:fs";
+
 import { FileHashCache } from "fast-fs-hash";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath, fixtureFile } = setupCacheTestDir("fhc-basics");
@@ -8,7 +10,7 @@ const { FIXTURE_DIR, cachePath, fixtureFile } = setupCacheTestDir("fhc-basics");
 function makeCache(
   cp: string,
   files: Iterable<string> | null,
-  options?: { rootPath?: string; version?: number; fingerprint?: Uint8Array | null }
+  options?: { rootPath?: string; version?: number; fingerprint?: Uint8Array | null },
 ): FileHashCache {
   return new FileHashCache({
     cachePath: cp,

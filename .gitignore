@@ -1,3 +1,5 @@
+*.tmp
+vite.config.*.timestamp-*
 node_modules/
 # Checked in on purpose: these fixtures model a real nested node_modules layout,
 # and the tests that resolve through them fail on a fresh clone without it.
@@ -52,3 +54,4 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vitest-attachments
 **/__screenshots__
+.vitest/
