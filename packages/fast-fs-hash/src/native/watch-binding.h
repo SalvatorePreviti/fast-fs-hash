@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_WATCH_BINDING_H
 #define _FAST_FS_HASH_WATCH_BINDING_H
 
+#include <algorithm>
+
 #include "napi-helpers.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/Watcher.h"
@@ -13,26 +15,26 @@
 
 namespace fast_fs_hash {
 
-  static std::vector<std::string> watch_read_string_array_(Napi::Value v) {
+  static std::vector<std::string> watch_read_string_array_(Napi::Value value) {
     std::vector<std::string> out;
-    if (!v.IsArray()) {
+    if (!value.IsArray()) {
       return out;
     }
-    auto arr = v.As<Napi::Array>();
+    const auto arr = value.As<Napi::Array>();
     const uint32_t n = arr.Length();
     out.reserve(n);
     for (uint32_t i = 0; i < n; ++i) {
-      Napi::Value e = arr.Get(i);
-      if (e.IsString()) {
-        out.push_back(e.As<Napi::String>().Utf8Value());
+      const Napi::Value item = arr.Get(i);
+      if (item.IsString()) {
+        out.push_back(item.As<Napi::String>().Utf8Value());
       }
     }
     return out;
   }
 
   /** Absolute paths from JS, each spelled as native code spells it (watch_native_path). */
-  static std::vector<std::string> watch_read_path_array_(Napi::Value v) {
-    std::vector<std::string> out = watch_read_string_array_(v);
+  static std::vector<std::string> watch_read_path_array_(Napi::Value value) {
+    std::vector<std::string> out = watch_read_string_array_(value);
     for (std::string & path : out) {
       watch_native_path(path);
     }
@@ -40,25 +42,25 @@ namespace fast_fs_hash {
   }
 
   /** An absolute path from JS (a string), spelled as native code spells it. */
-  static std::string watch_read_path_(Napi::Value v) {
-    std::string path = v.As<Napi::String>().Utf8Value();
+  static std::string watch_read_path_(Napi::Value value) {
+    std::string path = value.As<Napi::String>().Utf8Value();
     watch_native_path(path);
     return path;
   }
 
-  static FSH_FORCE_INLINE uint32_t watch_read_u32_(Napi::Value v, uint32_t dflt) {
-    if (!v.IsNumber()) {
+  static FSH_FORCE_INLINE uint32_t watch_read_u32_(Napi::Value value, uint32_t dflt) {
+    if (!value.IsNumber()) {
       return dflt;
     }
-    const uint64_t n = fsh_u64_saturating(v.As<Napi::Number>().DoubleValue());
+    const uint64_t n = fsh_u64_saturating(value.As<Napi::Number>().DoubleValue());
     return n > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(n);
   }
 
-  static std::shared_ptr<const std::unordered_set<std::string>> watch_members_(Napi::Value v) {
-    if (!v.IsArray()) {
+  static std::shared_ptr<const std::unordered_set<std::string>> watch_members_(Napi::Value value) {
+    if (!value.IsArray()) {
       return nullptr;
     }
-    auto vec = watch_read_path_array_(v);
+    auto vec = watch_read_path_array_(value);
     return std::make_shared<const std::unordered_set<std::string>>(vec.begin(), vec.end());
   }
 
@@ -69,26 +71,26 @@ namespace fast_fs_hash {
     std::vector<GitFrame> frames;
   };
 
-  static WatchIgnoreHandle * watch_ignore_handle_(Napi::Value v) {
-    return v.IsExternal() ? v.As<Napi::External<WatchIgnoreHandle>>().Data() : nullptr;
+  static WatchIgnoreHandle * watch_ignore_handle_(Napi::Value value) {
+    return value.IsExternal() ? value.As<Napi::External<WatchIgnoreHandle>>().Data() : nullptr;
   }
 
   /** The ignore set a handle holds, shared; an empty one for anything else. */
   static std::shared_ptr<IgnoreSet> watch_ignore_(Napi::Value handle) {
-    WatchIgnoreHandle * h = watch_ignore_handle_(handle);
-    return h ? h->set : std::make_shared<IgnoreSet>();
+    const WatchIgnoreHandle * ignoreHandle = watch_ignore_handle_(handle);
+    return (ignoreHandle != nullptr) ? ignoreHandle->set : std::make_shared<IgnoreSet>();
   }
 
   /** ignoreCreate(spec) → handle, from `{ paths, final, depth, rules, defaults, gitignore }`: absolute paths, three
    *  lists of gitignore lines, a level limit, and when git's own files are read the environment its config is found by.
    */
   static Napi::Value bindIgnoreCreate(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto * h = new WatchIgnoreHandle();
-    h->set = std::make_shared<IgnoreSet>();
-    IgnoreSet * ignore = h->set.get();
-    auto external = Napi::External<WatchIgnoreHandle>::New(env, h, [](Napi::Env, WatchIgnoreHandle * p) {
-      delete p;
+    const auto env = info.Env();
+    auto * ignoreHandle = new WatchIgnoreHandle();
+    ignoreHandle->set = std::make_shared<IgnoreSet>();
+    IgnoreSet * ignore = ignoreHandle->set.get();
+    auto external = Napi::External<WatchIgnoreHandle>::New(env, ignoreHandle, [](Napi::Env, WatchIgnoreHandle * owned) {
+      delete owned;
     });
     const Napi::Value spec = info[0];
     if (!spec.IsObject()) {
@@ -101,9 +103,9 @@ namespace fast_fs_hash {
     }
     const Napi::Value depth = obj.Get("depth");
     if (depth.IsNumber()) {
-      const double d = depth.As<Napi::Number>().DoubleValue();
-      if (d >= 0 && d < static_cast<double>(WATCH_NO_DEPTH)) {
-        ignore->depth = static_cast<uint32_t>(d);
+      const double depthValue = depth.As<Napi::Number>().DoubleValue();
+      if (depthValue >= 0 && depthValue < static_cast<double>(WATCH_NO_DEPTH)) {
+        ignore->depth = static_cast<uint32_t>(depthValue);
       }
     }
     for (const auto & line : watch_read_string_array_(obj.Get("rules"))) {
@@ -117,10 +119,10 @@ namespace fast_fs_hash {
       const auto gitEnv = git.As<Napi::Object>();
       const Napi::Value global = gitEnv.Get("configGlobal");
       ignore->git = std::make_shared<GitIgnoreCache>(GitEnv{
-        gitEnv.Get("home").As<Napi::String>().Utf8Value(),
-        gitEnv.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
-        global.IsString() ? global.As<Napi::String>().Utf8Value() : std::string(),
-        global.IsString(),
+        .home = gitEnv.Get("home").As<Napi::String>().Utf8Value(),
+        .xdgConfigHome = gitEnv.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
+        .configGlobal = global.IsString() ? global.As<Napi::String>().Utf8Value() : std::string(),
+        .hasConfigGlobal = global.IsString(),
       });
     }
     return external;
@@ -130,9 +132,9 @@ namespace fast_fs_hash {
    *  `roots`; `isDir` undefined: its kind is stat'ed (the target's when `follow`) only when a folder-only line
    *  decides. */
   static Napi::Value bindIgnoreTest(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    WatchIgnoreHandle * h = watch_ignore_handle_(info[0]);
-    if (!h) [[unlikely]] {
+    const auto env = info.Env();
+    WatchIgnoreHandle * ignoreHandle = watch_ignore_handle_(info[0]);
+    if (ignoreHandle == nullptr) [[unlikely]] {
       Napi::TypeError::New(env, "isIgnored: not an ignore handle").ThrowAsJavaScriptException();
       return env.Undefined();
     }
@@ -140,25 +142,25 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     const std::string path = watch_read_path_(info[1]);
-    IgnoreBases & bases = h->bases;
+    IgnoreBases & bases = ignoreHandle->bases;
     bases.at.clear();
     bases.isRoot = false;
     if (info[2].IsArray()) [[likely]] {
       const auto roots = info[2].As<Napi::Array>();
       const uint32_t n = roots.Length();
       for (uint32_t i = 0; i < n; ++i) {
-        const Napi::Value r = roots.Get(i);
-        if (r.IsString()) [[likely]] {
-          watch_ignore_base(watch_read_path_(r), path.c_str(), path.size(), bases);
+        const Napi::Value root = roots.Get(i);
+        if (root.IsString()) [[likely]] {
+          watch_ignore_base(watch_read_path_(root), path.c_str(), path.size(), bases);
         }
       }
       // The roots above one path nest, so by length is outermost first.
-      std::sort(bases.at.begin(), bases.at.end());
+      std::ranges::sort(bases.at);
     }
-    const IgnoreSet & ign = *h->set;
-    h->frames.clear();
+    const IgnoreSet & ign = *ignoreHandle->set;
+    ignoreHandle->frames.clear();
     if (ign.git && !bases.at.empty() && !bases.isRoot) {
-      ign.git->pathFrames(path.c_str(), path.size(), bases.at.back() - 1, h->frames);
+      ign.git->pathFrames(path.c_str(), path.size(), bases.at.back() - 1, ignoreHandle->frames);
     }
     const auto judged = [&](bool isDir) {
       return ign.pathIgnored(
@@ -166,8 +168,8 @@ namespace fast_fs_hash {
         path.size(),
         bases.at.data(),
         bases.at.size(),
-        h->frames.data(),
-        h->frames.size(),
+        ignoreHandle->frames.data(),
+        ignoreHandle->frames.size(),
         bases.isRoot,
         isDir
       );
@@ -175,11 +177,17 @@ namespace fast_fs_hash {
     if (info[3].IsBoolean()) {
       return Napi::Boolean::New(env, judged(info[3].As<Napi::Boolean>().Value()));
     }
-    const int v = ign.pathIgnoredAnyKind(
-      path.c_str(), path.size(), bases.at.data(), bases.at.size(), h->frames.data(), h->frames.size(), bases.isRoot
+    const int verdict = ign.pathIgnoredAnyKind(
+      path.c_str(),
+      path.size(),
+      bases.at.data(),
+      bases.at.size(),
+      ignoreHandle->frames.data(),
+      ignoreHandle->frames.size(),
+      bases.isRoot
     );
-    if (v >= 0) [[likely]] {
-      return Napi::Boolean::New(env, v != 0);
+    if (verdict >= 0) [[likely]] {
+      return Napi::Boolean::New(env, verdict != 0);
     }
     FileMeta meta;
     return Napi::Boolean::New(env, judged(poll_stat_dir(path.c_str(), meta, info[4].ToBoolean().Value())));
@@ -187,16 +195,16 @@ namespace fast_fs_hash {
 
   /** ignoreClear(handle) — forget every git file read. Only for a handle no watcher or snapshot shares. */
   static Napi::Value bindIgnoreClear(const Napi::CallbackInfo & info) {
-    WatchIgnoreHandle * h = watch_ignore_handle_(info[0]);
-    if (h && h->set->git) [[likely]] {
-      h->set->git->clear();
+    const WatchIgnoreHandle * ignoreHandle = watch_ignore_handle_(info[0]);
+    if ((ignoreHandle != nullptr) && ignoreHandle->set->git) [[likely]] {
+      ignoreHandle->set->git->clear();
     }
     return info.Env().Undefined();
   }
 
   /** The backends this build runs on this OS, the platform's default first; poll runs everywhere. */
   static constexpr const char * WATCH_BACKENDS[] = {
-#if defined(__APPLE__)
+#ifdef __APPLE__
     "fsevents",
     "kqueue",
 #elif defined(__linux__)
@@ -210,33 +218,33 @@ namespace fast_fs_hash {
   };
 
   /** Construct the backend `name` (one of WATCH_BACKENDS, resolved by the caller); poll otherwise. */
-  static std::unique_ptr<IWatchBackend> watch_make_backend_(const std::string & name, Watcher * w) {
-#if defined(__APPLE__)
+  static std::unique_ptr<IWatchBackend> watch_make_backend_(const std::string & name, Watcher * watcher) {
+#ifdef __APPLE__
     if (name == "fsevents") {
-      return std::make_unique<FSEventsBackend>(w);
+      return std::make_unique<FSEventsBackend>(watcher);
     }
 #endif
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
     if (name == "kqueue") {
-      return std::make_unique<KqueueBackend>(w);
+      return std::make_unique<KqueueBackend>(watcher);
     }
 #endif
-#if defined(__linux__)
+#ifdef __linux__
     if (name == "inotify") {
-      return std::make_unique<InotifyBackend>(w);
+      return std::make_unique<InotifyBackend>(watcher);
     }
 #endif
-#if defined(_WIN32)
+#ifdef _WIN32
     if (name == "windows") {
-      return std::make_unique<Win32Backend>(w);
+      return std::make_unique<Win32Backend>(watcher);
     }
 #endif
-    return std::make_unique<PollBackend>(w);
+    return std::make_unique<PollBackend>(watcher);
   }
 
   /** watchBackends() → string[]: WATCH_BACKENDS, the platform's default first. */
   static Napi::Value bindWatchBackends(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     constexpr size_t n = sizeof(WATCH_BACKENDS) / sizeof(WATCH_BACKENDS[0]);
     auto arr = Napi::Array::New(env, n);
     for (size_t i = 0; i < n; ++i) {
@@ -255,21 +263,21 @@ namespace fast_fs_hash {
    * the rules; `files` (null: none) the files watched whatever the rules say.
    */
   static Napi::Value bindWatchStart(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (!addon) [[unlikely]] {
+    if (addon == nullptr) [[unlikely]] {
       return Napi::Number::New(env, WATCH_HANDLE_INVALID);
     }
 
-    auto cfg = info[0].As<Napi::Object>();
-    auto onChange = info[1].As<Napi::Function>();
+    const auto cfg = info[0].As<Napi::Object>();
+    const auto onChange = info[1].As<Napi::Function>();
 
-    auto * w = new Watcher(env, addon);
-    w->setOnChange(onChange);
+    auto * watcher = new Watcher(env, addon);
+    watcher->setOnChange(onChange);
     if (info.Length() > 2 && info[2].IsFunction()) {
-      w->setOnError(info[2].As<Napi::Function>());
+      watcher->setOnError(info[2].As<Napi::Function>());
     }
-    w->configure(
+    watcher->configure(
       watch_read_path_array_(cfg.Get("roots")),
       watch_members_(cfg.Get("files")),
       watch_ignore_(cfg.Get("ignore")),
@@ -277,34 +285,34 @@ namespace fast_fs_hash {
       cfg.Get("directories").ToBoolean().Value(),
       cfg.Get("waitForGit").ToBoolean().Value()
     );
-    w->setDelivery(
+    watcher->setDelivery(
       watch_read_u32_(cfg.Get("pollIntervalMs"), WATCH_DEFAULT_POLL_INTERVAL_MS),
       watch_read_u32_(cfg.Get("debounceMs"), WATCH_DEFAULT_DEBOUNCE_MS),
       watch_read_u32_(cfg.Get("maxDebounceMs"), WATCH_DEFAULT_MAX_DEBOUNCE_MS),
       cfg.Get("leading").ToBoolean().Value(),
       cfg.Get("alwaysStat").ToBoolean().Value()
     );
-    w->setRef(cfg.Get("ref").ToBoolean().Value());
+    watcher->setRef(cfg.Get("ref").ToBoolean().Value());
 
     std::string backend = cfg.Get("backend").ToString().Utf8Value();
     // Made before the name moves: arguments are evaluated in no set order (MSVC: right to left).
-    std::unique_ptr<IWatchBackend> made = watch_make_backend_(backend, w);
-    w->attachBackend(std::move(made), std::move(backend));
-    w->start();
+    std::unique_ptr<IWatchBackend> made = watch_make_backend_(backend, watcher);
+    watcher->attachBackend(std::move(made), std::move(backend));
+    watcher->start();
 
     const int32_t handle = addon->nextWatchHandle_++;
-    w->setHandleKey(handle);
-    addon->heldWatchers.emplace(handle, w);
+    watcher->setHandleKey(handle);
+    addon->heldWatchers.emplace(handle, watcher);
     return Napi::Number::New(env, handle);
   }
 
   /** watchClose(handle) — idempotent. */
   static Napi::Value bindWatchClose(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
+    if (addon != nullptr) [[likely]] {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
-      auto it = addon->heldWatchers.find(handle);
+      const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
         // Leave it in heldWatchers — close() begins the async handle teardown and the
         // watcher self-unregisters (+ self-deletes) in onHandleClosed. Keeping it
@@ -317,11 +325,11 @@ namespace fast_fs_hash {
 
   /** watchSetTargets(handle, roots[], files[]|null) — replace the trees and the files in place. */
   static Napi::Value bindWatchSetTargets(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
+    if (addon != nullptr) [[likely]] {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
-      auto it = addon->heldWatchers.find(handle);
+      const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
         it->second->updateTargets(watch_read_path_array_(info[1]), watch_members_(info[2]));
       }
@@ -331,8 +339,8 @@ namespace fast_fs_hash {
 
   /** watchWriteSnapshot(root, snapshotPath, ignore, followSymlinks) → Promise<string> */
   static Napi::Value bindWatchWriteSnapshot(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new WatchSnapshotWriteWorker(
       env,
       deferred,
@@ -347,8 +355,8 @@ namespace fast_fs_hash {
 
   /** watchEventsSince(root, snapshotPath, ignore, followSymlinks, alwaysStat) → Promise<batch> */
   static Napi::Value bindWatchEventsSince(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new WatchEventsSinceWorker(
       env,
       deferred,
@@ -364,14 +372,14 @@ namespace fast_fs_hash {
 
   /** watchFlush(handle) → Promise<void>, resolved once every change on disk before the call is delivered. */
   static Napi::Value bindWatchFlush(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto promise = deferred.Promise();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
-      auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+    if (addon != nullptr) [[likely]] {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
-        it->second->barrier(std::move(deferred));
+        it->second->barrier(deferred);
         return promise;
       }
     }
@@ -381,11 +389,11 @@ namespace fast_fs_hash {
 
   /** watchSetRef(handle, keepAlive) */
   static Napi::Value bindWatchSetRef(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
+    if (addon != nullptr) [[likely]] {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
-      auto it = addon->heldWatchers.find(handle);
+      const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
         it->second->setRef(info[1].ToBoolean().Value());
       }
@@ -395,11 +403,11 @@ namespace fast_fs_hash {
 
   /** `watchSetHold(handle, paused, busy)`: the JS pause and a settling async listener. */
   static Napi::Value bindWatchSetHold(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
+    if (addon != nullptr) [[likely]] {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
-      auto it = addon->heldWatchers.find(handle);
+      const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
         it->second->setHold(info[1].ToBoolean().Value(), info[2].ToBoolean().Value());
       }
@@ -409,10 +417,10 @@ namespace fast_fs_hash {
 
   /** `watchBackend(handle)` → the backend running now ("poll" once a limit swapped it), or undefined once closed. */
   static Napi::Value bindWatchBackend(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
-      auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+    if (addon != nullptr) [[likely]] {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
         return Napi::String::New(env, it->second->backendName());
       }
@@ -422,10 +430,10 @@ namespace fast_fs_hash {
 
   /** `watchPending(handle)` → the paths the core holds undelivered now (internal: the tests' "reached and held"). */
   static Napi::Value bindWatchPending(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
-      auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+    if (addon != nullptr) [[likely]] {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
         const std::vector<std::string> paths = it->second->pendingPaths();
         auto arr = Napi::Array::New(env, paths.size());

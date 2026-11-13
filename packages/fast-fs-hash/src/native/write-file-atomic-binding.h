@@ -14,19 +14,19 @@ namespace fast_fs_hash {
    * the original.
    */
   static Napi::Value bindWriteFileAtomicImpl(const Napi::CallbackInfo & info, bool onlyIfChanged) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (!fsh_require_string(env, info[0], "writeFileAtomic: path must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     std::string data;
     if (info[1].IsString()) {
       data = info[1].As<Napi::String>().Utf8Value();
     } else if (info[1].IsTypedArray()) {
-      auto view = info[1].As<Napi::TypedArray>();
+      const auto view = info[1].As<Napi::TypedArray>();
       const auto * bytes = static_cast<const char *>(view.ArrayBuffer().Data()) + view.ByteOffset();
       data.assign(bytes, view.ByteLength());
     } else if (info[1].IsDataView()) {
-      auto view = info[1].As<Napi::DataView>();
+      const auto view = info[1].As<Napi::DataView>();
       data.assign(static_cast<const char *>(view.Data()), view.ByteLength());
     } else if (info[1].IsArrayBuffer()) {
       auto buffer = info[1].As<Napi::ArrayBuffer>();
@@ -34,9 +34,9 @@ namespace fast_fs_hash {
     } else {
       Napi::TypeError::New(env, "writeFileAtomic: data must be a string, a buffer or an ArrayBuffer")
         .ThrowAsJavaScriptException();
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker =
       new WriteFileAtomicWorker(env, deferred, info[0].As<Napi::String>().Utf8Value(), std::move(data), onlyIfChanged);
     worker->Queue();

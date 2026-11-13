@@ -24,21 +24,21 @@ struct AlignedPtr : NonCopyable {
 
   ~AlignedPtr() noexcept { aligned_free(this->ptr); }
 
-  FSH_FORCE_INLINE AlignedPtr(AlignedPtr && o) noexcept : ptr(o.ptr) { o.ptr = nullptr; }
-  FSH_FORCE_INLINE AlignedPtr & operator=(AlignedPtr && o) noexcept {
-    if (this != &o) [[likely]] {
+  FSH_FORCE_INLINE AlignedPtr(AlignedPtr && other) noexcept : ptr(other.ptr) { other.ptr = nullptr; }
+  FSH_FORCE_INLINE AlignedPtr & operator=(AlignedPtr && other) noexcept {
+    if (this != &other) [[likely]] {
       aligned_free(this->ptr);
-      this->ptr = o.ptr;
-      o.ptr = nullptr;
+      this->ptr = other.ptr;
+      other.ptr = nullptr;
     }
     return *this;
   }
 
   FSH_FORCE_INLINE explicit operator bool() const noexcept { return this->ptr != nullptr; }
   FSH_FORCE_INLINE T * release() noexcept {
-    T * p = this->ptr;
+    T * old = this->ptr;
     this->ptr = nullptr;
-    return p;
+    return old;
   }
 };
 

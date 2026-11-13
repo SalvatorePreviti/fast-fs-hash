@@ -97,6 +97,17 @@ describe("removeFiles", () => {
     expect(left).toEqual(["c.txt"]);
   });
 
+  it("names each file it deleted with listDeleted, stalest first", async () => {
+    const dir = freshDir();
+    file(dir, "new.fsh", 4, 1_000_002);
+    file(dir, "old.fsh", 4, 1_000_000);
+    file(dir, "keep.txt", 4, 1_000_001);
+
+    const r = await removeFiles(dir, { match: "*.fsh", listDeleted: true });
+
+    expect(r.deletedPaths).toEqual([join(dir, "old.fsh"), join(dir, "new.fsh")]);
+  });
+
   it("dryRun reports without deleting", async () => {
     const { result, left } = await remove(
       (d) => {
@@ -233,7 +244,7 @@ describe("escapeGlob", () => {
   });
 
   it("leaves ordinary text untouched", () => {
-    expect(escapeGlob("ag-grid-community")).toBe("ag-grid-community");
+    expect(escapeGlob("vendor-lib-community")).toBe("vendor-lib-community");
     expect(escapeGlob("")).toBe("");
   });
 

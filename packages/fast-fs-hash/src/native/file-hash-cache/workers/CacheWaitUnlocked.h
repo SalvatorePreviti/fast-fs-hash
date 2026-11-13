@@ -26,20 +26,21 @@ namespace fast_fs_hash {
     ) :
       AddonWorker(env, deferred), timeoutMs_(timeoutMs), cachePath_(cachePath), cancelRef_(std::move(cancelRef)) {
       this->cancel_.cancelByte_ = cancelByte;
-      AddonData * d = this->addon;
-      if (d) {
-        d->active_cancels.add(&this->cancel_);
+      AddonData * addonData = this->addon;
+      if (addonData != nullptr) {
+        addonData->active_cancels.add(&this->cancel_);
       }
     }
 
     ~CacheWaitUnlocked() override {
-      AddonData * d = this->addon;
-      if (d) {
-        d->active_cancels.remove(&this->cancel_);
+      AddonData * addonData = this->addon;
+      if (addonData != nullptr) {
+        addonData->active_cancels.remove(&this->cancel_);
       }
       this->cancel_.fire();
     }
 
+   protected:
     void Execute() override {
       if (this->cancel_.is_fired() || this->addon->pool.is_shutdown()) [[unlikely]] {
         this->signal();

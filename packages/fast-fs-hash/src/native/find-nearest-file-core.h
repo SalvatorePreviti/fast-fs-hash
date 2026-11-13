@@ -41,7 +41,7 @@ namespace fast_fs_hash {
   /** Refuse to slurp something that is not a config file. Callers get `path` set
    *  and `content` empty with `readFailed`, so an oversize hit is distinguishable
    *  from a missing one. */
-  static constexpr uint64_t FIND_NEAREST_FILE_MAX_READ = 64ull * 1024 * 1024;
+  static constexpr uint64_t FIND_NEAREST_FILE_MAX_READ = 64ULL * 1024 * 1024;
 
   struct NearestFileResult {
     std::string path;  // absolute path of the match; empty when nothing was found
@@ -56,10 +56,10 @@ namespace fast_fs_hash {
   namespace find_nearest_file_detail {
 
     /** Outcome of probing one candidate name at one level. */
-    enum ProbeResult : int {
-      PROBE_MISS = 0,  // missing, or not a regular file
-      PROBE_READ = 1,  // regular file, contents in `out` (or no read requested)
-      PROBE_UNREADABLE = 2,  // regular file we could not open/read
+    enum class ProbeResult : uint8_t {
+      MISS = 0,  // missing, or not a regular file
+      READ = 1,  // regular file, contents in `out` (or no read requested)
+      UNREADABLE = 2,  // regular file we could not open/read
     };
 
 #ifdef _WIN32
@@ -109,14 +109,14 @@ namespace fast_fs_hash {
     /** Probe one candidate name. Win32 keeps stat-then-open: `CreateFileW`
      *  cannot open a directory without FILE_FLAG_BACKUP_SEMANTICS, so the
      *  attribute query is what distinguishes a shadowing directory from a hit. */
-    inline int probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {
+    inline ProbeResult probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {
       if (find_project_root_detail::stat_kind(path) != 1) {
-        return PROBE_MISS;
+        return ProbeResult::MISS;
       }
       if (!wantRead) {
-        return PROBE_READ;
+        return ProbeResult::READ;
       }
-      return read_whole_file(path, out) ? PROBE_READ : PROBE_UNREADABLE;
+      return read_whole_file(path, out) ? ProbeResult::READ : ProbeResult::UNREADABLE;
     }
 
 #else
@@ -143,27 +143,27 @@ namespace fast_fs_hash {
     /** Probe one candidate name. When reading, the `open` IS the probe — an
      *  fstat on the descriptor answers "regular file?" without walking the path
      *  a second time. O_NONBLOCK so a FIFO of the requested name cannot hang. */
-    inline int probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {
+    inline ProbeResult probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {
       if (!wantRead) {
-        return find_project_root_detail::stat_kind(path) == 1 ? PROBE_READ : PROBE_MISS;
+        return find_project_root_detail::stat_kind(path) == 1 ? ProbeResult::READ : ProbeResult::MISS;
       }
       const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
       if (fd < 0) {
         if (errno != EACCES && errno != EPERM) {
-          return PROBE_MISS;
+          return ProbeResult::MISS;
         }
         // A file we may not open is still a hit, reported without content.
-        return find_project_root_detail::stat_kind(path) == 1 ? PROBE_UNREADABLE : PROBE_MISS;
+        return find_project_root_detail::stat_kind(path) == 1 ? ProbeResult::UNREADABLE : ProbeResult::MISS;
       }
       struct stat st;
       if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         ::close(fd);
-        return PROBE_MISS;
+        return ProbeResult::MISS;
       }
-      const uint64_t size = static_cast<uint64_t>(st.st_size);
+      const auto size = static_cast<uint64_t>(st.st_size);
       const bool ok = size <= FIND_NEAREST_FILE_MAX_READ && read_fd(fd, static_cast<size_t>(size), out);
       ::close(fd);
-      return ok ? PROBE_READ : PROBE_UNREADABLE;
+      return ok ? ProbeResult::READ : ProbeResult::UNREADABLE;
     }
 
 #endif
@@ -185,7 +185,7 @@ namespace fast_fs_hash {
   ) noexcept {
     using namespace find_project_root_detail;
 
-    if (!input || !*input) {
+    if ((input == nullptr) || ((*input) == 0)) {
       out.error = "findNearestFile: start path is empty";
       return;
     }
@@ -248,11 +248,12 @@ namespace fast_fs_hash {
         memcpy(buf + buf_len + 1, name.data(), name_len);
         buf[tip] = '\0';
 
-        const int probe = find_nearest_file_detail::probe_candidate(buf, wantRead, out.content);
-        if (probe != find_nearest_file_detail::PROBE_MISS) {
+        const find_nearest_file_detail::ProbeResult probe =
+          find_nearest_file_detail::probe_candidate(buf, wantRead, out.content);
+        if (probe != find_nearest_file_detail::ProbeResult::MISS) {
           out.path.assign(buf, tip);
           out.found = true;
-          out.readFailed = probe == find_nearest_file_detail::PROBE_UNREADABLE;
+          out.readFailed = probe == find_nearest_file_detail::ProbeResult::UNREADABLE;
           buf[buf_len] = '\0';
           return;
         }

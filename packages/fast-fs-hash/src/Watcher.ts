@@ -90,10 +90,7 @@ const DEFAULT_MAX_DEBOUNCE_MS = 300;
 const DEFAULT_POLL_INTERVAL_MS = 50;
 const DEFAULT_MAX_QUEUE = 4096;
 
-/** Frozen, not just shared: these instances are handed to every consumer, so an
- *  in-place `push`/`sort` on one would corrupt all later ones. */
-const EMPTY_EVENTS: readonly WatchEvent[] = Object.freeze([]);
-const EMPTY_PATHS = Object.freeze([]) as unknown as string[];
+const NO_ROOTS: readonly string[] = [];
 const EMPTY_U8 = new Uint8Array(0);
 
 /** WatchEventType by native code (1=create, 2=update, 3=delete); index 0 (None) is never emitted. */
@@ -253,9 +250,6 @@ function buildWatchEvents(
   mtimes: Float64Array | undefined,
 ): readonly WatchEvent[] {
   const n = paths.length;
-  if (n === 0) {
-    return EMPTY_EVENTS; // frozen: the shared empty batches expose this array
-  }
   const events: WatchEvent[] = new Array(n);
   if (sizes === undefined || mtimes === undefined) {
     for (let i = 0; i < n; ++i) {
@@ -295,13 +289,6 @@ function makeWatchBatch(
     },
   };
 }
-
-// Built through the same factory as real batches so every WatchBatch a consumer
-// touches has one hidden class — a frozen object literal here would give
-// `batch.events` two shapes (data property vs accessor) at the same call site.
-
-/** Shared no-change result. */
-const EMPTY_BATCH: WatchBatch = makeWatchBatch(EMPTY_PATHS, EMPTY_U8, EMPTY_U8, undefined, undefined);
 
 /** Apply `filter` + path de-normalization to a native columnar batch. */
 function postProcessBatch(
@@ -833,7 +820,7 @@ export class Watcher {
    */
   public isIgnored(path: string, isDir?: boolean): boolean {
     const abs = toAbsPosix(path);
-    const roots = this.#members.has(abs) ? EMPTY_PATHS : this.#roots; // a listed file: only absolute paths reach it
+    const roots = this.#members.has(abs) ? NO_ROOTS : this.#roots; // a listed file: only absolute paths reach it
     return ignoreTest(this.#ignore, abs, roots, isDir, this.#followSymlinks);
   }
 
@@ -1031,7 +1018,11 @@ export async function getWatchEventsSince(
     options?.alwaysStat ?? false,
   );
   // postProcessBatch returns null when nothing survived the filter: an empty result.
-  return postProcessBatch(native, options?.filter, options?.normalizePaths ?? true) ?? EMPTY_BATCH;
+  // Each no-change result its own, as each other one: a consumer's change to one never reaches the next.
+  return (
+    postProcessBatch(native, options?.filter, options?.normalizePaths ?? true) ??
+    makeWatchBatch([], EMPTY_U8, EMPTY_U8, undefined, undefined)
+  );
 }
 
 /**

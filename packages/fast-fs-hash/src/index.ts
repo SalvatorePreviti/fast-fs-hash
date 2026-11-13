@@ -566,7 +566,8 @@ function pruneDirs(dir: string | readonly string[]): string | string[] {
  * Tolerant: a missing or unreadable directory counts as `0` rather than throwing.
  *
  * @param dir Directory to scan — or an array of directories, whose counts are
- *   summed in a single scan (with a shared `max` budget). Resolved to absolute paths.
+ *   summed as given in a single scan (with a shared `max` budget): a directory listed twice counts twice, and
+ *   with `recursive` so does one inside another listed one. Resolved to absolute paths.
  * @param options Filtering and traversal options.
  */
 export function countFiles(dir: string | readonly string[], options?: CountFilesOptions): Promise<number> {
@@ -612,7 +613,8 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
  * entry is tallied; `onlyFiles`/`skipHidden` narrow the set. `bytes` always sums
  * regular-file sizes only. Tolerant: a missing or unreadable directory yields all-zeros.
  *
- * @param dir Directory to scan — or an array of directories, whose stats are summed.
+ * @param dir Directory to scan — or an array of directories, whose stats are summed as given, as
+ *   {@link countFiles} sums them.
  * @param options Filtering and traversal options.
  */
 export function dirStats(dir: string | readonly string[], options?: CountFilesOptions): Promise<DirStats> {
@@ -723,6 +725,7 @@ function prune<R>(
     false,
     options?.unit === "dir",
     options?.keepNewest !== false,
+    !!options?.listDeleted,
   );
 }
 
@@ -755,6 +758,7 @@ function remove<R>(
     true,
     options?.unit === "dir",
     true,
+    !!options?.listDeleted,
   );
 }
 
@@ -877,11 +881,34 @@ function compileCacheArgs(plan: { dir: string; live?: string }, o: PruneCompileC
   return [plan.dir, options] as const;
 }
 
+/** The live directory's sweep under {@link PruneCompileCacheOptions.maxLiveBytes}, or `undefined` when none runs. */
+function compileCacheLiveArgs(
+  plan: { dir: string; live?: string },
+  o: PruneCompileCacheOptions | undefined,
+  root: PruneResult,
+): readonly [string, PruneFilesOptions] | undefined {
+  const maxLiveBytes = o?.maxLiveBytes;
+  if (maxLiveBytes === undefined || plan.live === undefined || root.skipped) {
+    return undefined;
+  }
+  return [plan.live, { maxTotalBytes: maxLiveBytes, ...(o?.dryRun !== undefined && { dryRun: o.dryRun }) }];
+}
+
+/** `root` with the live directory's counts added. */
+function addPruneResult(root: PruneResult, live: PruneResult): PruneResult {
+  root.scanned += live.scanned;
+  root.deleted += live.deleted;
+  root.deletedBytes += live.deletedBytes;
+  root.errors += live.errors;
+  root.kept += live.kept;
+  return root;
+}
+
 /**
  * Reclaim node's V8 compile cache (`NODE_COMPILE_CACHE`): one directory per node build,
  * and an upgrade orphans the previous one permanently — nothing in node ever deletes it.
  *
- * Evicts whole build directories by age, never files inside one: an entry's mtime is when
+ * Evicts whole build directories by age, by default never files inside one (see `maxLiveBytes`): an entry's mtime is when
  * it was *compiled*, so the hottest entry in a warm cache is also the oldest, and age
  * inside a directory would evict precisely backwards. The directory this process is using
  * is pinned outright and can never be evicted, however old — a year on one node version
@@ -905,7 +932,9 @@ export async function pruneNodeCompileCache(options?: PruneCompileCacheOptions):
     const now = new Date();
     await promises.utimes(plan.live, now, now).catch(() => {}); // Best-effort: a read-only cache still prunes.
   }
-  return pruneFiles(...compileCacheArgs(plan, options));
+  const root = await pruneFiles(...compileCacheArgs(plan, options));
+  const live = compileCacheLiveArgs(plan, options, root);
+  return live === undefined ? root : addPruneResult(root, await pruneFiles(...live));
 }
 
 /**
@@ -926,7 +955,9 @@ export function pruneNodeCompileCacheSync(options?: PruneCompileCacheOptions): P
       // Best-effort, exactly as in the async variant.
     }
   }
-  return pruneFilesSync(...compileCacheArgs(plan, options));
+  const root = pruneFilesSync(...compileCacheArgs(plan, options));
+  const live = compileCacheLiveArgs(plan, options, root);
+  return live === undefined ? root : addPruneResult(root, pruneFilesSync(...live));
 }
 
 /**

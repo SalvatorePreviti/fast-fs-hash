@@ -67,29 +67,30 @@ namespace fast_fs_hash {
       lockedFile_(std::move(heldFile)),
       pathsRef_(std::move(pathsRef)),
       stateRef_(std::move(stateRef)) {
-      if (fingerprint) {
+      if (fingerprint != nullptr) {
         memcpy(&this->fingerprint_, fingerprint, 16);
       }
       this->cancel_.cancelByte_ = state->cancelByte();
-      AddonData * d = this->addon;
-      if (d) {
-        d->active_cancels.add(&this->cancel_);
+      AddonData * addonData = this->addon;
+      if (addonData != nullptr) {
+        addonData->active_cancels.add(&this->cancel_);
       }
     }
 
     ~CacheWriteNew() override {
-      AddonData * d = this->addon;
-      if (d) {
-        d->active_cancels.remove(&this->cancel_);
+      AddonData * addonData = this->addon;
+      if (addonData != nullptr) {
+        addonData->active_cancels.remove(&this->cancel_);
       }
       this->cancel_.fire();
     }
 
     void Start() { this->Queue(); }
 
+   protected:
     void Execute() override {
-      AddonData * d = this->addon;
-      if (this->cancel_.is_fired() || d->pool.is_shutdown()) [[unlikely]] {
+      const AddonData * addonData = this->addon;
+      if (this->cancel_.is_fired() || addonData->pool.is_shutdown()) [[unlikely]] {
         // A held fd (lock-only promote-to-write) must be unlocked BEFORE we
         // signal JS, same as every other exit — signalAndClose_ is a no-op
         // when no fd is held (open-and-lock path hasn't run yet).
@@ -109,12 +110,12 @@ namespace fast_fs_hash {
     }
 
     void OnOK() override {
-      auto e = Napi::Env(this->env);
+      const auto napiEnv = Napi::Env(this->env);
       if (this->writeSuccess_) {
         this->state_->cacheFileStat0 = this->resultStat_[0];
         this->state_->cacheFileStat1 = this->resultStat_[1];
       }
-      this->deferred.Resolve(Napi::Number::New(e, this->writeSuccess_ ? 0 : -1));
+      this->deferred.Resolve(Napi::Number::New(napiEnv, this->writeSuccess_ ? 0 : -1));
     }
 
    private:
@@ -156,7 +157,7 @@ namespace fast_fs_hash {
     /** Root directory fd shared by all hash workers. Opened once per
      *  CacheWriteNew run on the libuv thread, instead of once per worker
      *  thread. Saves (threadCount - 1) openat syscalls per call. */
-    DirFd runDirFd_{};
+    DirFd runDirFd_;
 
     OwnedBuf<> dataBuf_;
 
@@ -164,8 +165,8 @@ namespace fast_fs_hash {
 
     struct Job : ForkJob<Job, MAX_CACHE_IO_THREADS> {
       CacheWriteNew * owner;
-      void forkWork() noexcept { hashProc_(this->owner); }
-      void forkDone() noexcept { onHashDone_(this->owner); }
+      void forkWork() const noexcept { hashProc_(this->owner); }
+      void forkDone() const noexcept { onHashDone_(this->owner); }
     };
     Job job_;
 
@@ -173,7 +174,7 @@ namespace fast_fs_hash {
     Napi::ObjectReference stateRef_;
 
     static_assert(
-      READ_BUFFER_SIZE + sizeof(PathResolver) <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
+      READ_BUFFER_SIZE + sizeof(PathResolver) <= ThreadPool::THREAD_STACK_SIZE - (64 * 1024),
       "buffers exceed pool thread usable stack"
     );
 
@@ -192,9 +193,9 @@ namespace fast_fs_hash {
     }
 
     void doWriteNew_() noexcept {
-      const uint32_t fc = this->fileCount_;
+      const uint32_t fileCount = this->fileCount_;
 
-      this->dataBuf_ = buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, fc);
+      this->dataBuf_ = buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, fileCount);
       if (!this->dataBuf_) [[unlikely]] {
         this->signalAndClose_("CacheWriteNew: failed to build dataBuf");
         return;
@@ -210,7 +211,7 @@ namespace fast_fs_hash {
         hdr->fingerprint = this->fingerprint_;
       }
 
-      if (fc == 0) {
+      if (fileCount == 0) {
         this->writeFile_(this->dataBuf_.ptr, hdr, 0);
         this->signalAndClose_();
         return;
@@ -222,22 +223,22 @@ namespace fast_fs_hash {
       }
 
       uint8_t * buf = this->dataBuf_.ptr;
-      this->writerFc_ = fc;
+      this->writerFc_ = fileCount;
       // Fresh build: no uncompressed or compressed sections in dataBuf yet, so
       // all offsets use 0 for those counts. writeFile_ fills them at write time.
       this->runEntries_ = entriesOf(buf, 0, 0);
-      this->runPathEnds_ = pathEndsOf(buf, fc, 0, 0, 0);
-      this->runPackedPaths_ = pathsOf(buf, fc, 0, 0, 0);
+      this->runPathEnds_ = pathEndsOf(buf, fileCount, 0, 0, 0);
+      this->runPackedPaths_ = pathsOf(buf, fileCount, 0, 0, 0);
       this->runPackedPathsSize_ = hdr->pathsLen;
 
-      int threadCount = ThreadPool::compute_threads(0, fc, MAX_CACHE_IO_THREADS, 4);
-      this->workBatch_ = computeBatchSize(threadCount, fc);
+      int threadCount = ThreadPool::compute_threads(0, fileCount, MAX_CACHE_IO_THREADS, 4);
+      this->workBatch_ = computeBatchSize(threadCount, fileCount);
       this->nextIndex_.store(0, std::memory_order_relaxed);
 
       // Open the root directory fd ONCE on this thread, instead of once per
       // worker thread. processHash_ workers read from runDirFd_ instead of
       // opening their own DirFd. Saves (threadCount - 1) openat syscalls.
-      this->runDirFd_ = DirFd(this->rootPath_, fc);
+      this->runDirFd_ = DirFd(this->rootPath_, fileCount);
 
       this->job_.owner = this;
       this->addon->pool.submit(this->job_, threadCount);
@@ -251,7 +252,7 @@ namespace fast_fs_hash {
       self->signalAndClose_();
     }
 
-    void writeFile_(uint8_t * buf, CacheHeader * hdr, uint32_t fc) noexcept {
+    void writeFile_(uint8_t * buf, CacheHeader * hdr, uint32_t fileCount) noexcept {
       // Fast path (the common no-payload write): the dataBuf body is already
       // [entries][pathEnds][paths] in exact on-disk order (built with
       // compCount=0), so assembleAndWriteCache's separate body buffer + full
@@ -264,12 +265,12 @@ namespace fast_fs_hash {
         hdr->uncompressedPayloadItemCount = 0;
         hdr->uncompressedPayloadsLen = 0;
         CacheEntry * entries = entriesOf(buf, 0, 0);
-        for (uint32_t i = 0; i < fc; ++i) {
+        for (uint32_t i = 0; i < fileCount; ++i) {
           entries[i].ino &= INO_VALUE_MASK;
         }
         const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
         const size_t bodyTotal =
-          static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
+          (static_cast<size_t>(fileCount) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE)) + hdr->pathsLen;
         this->writeSuccess_ = compressAndWriteCache(
           hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_, this->statsSinceNs_
         );
@@ -280,7 +281,7 @@ namespace fast_fs_hash {
       this->writeSuccess_ = assembleAndWriteCache(
         buf,
         hdr,
-        fc,
+        fileCount,
         0,
         0,
         0,
@@ -306,7 +307,7 @@ namespace fast_fs_hash {
       const uint8_t * FSH_RESTRICT const packedPaths = this->runPackedPaths_;
       const size_t packedPathsSize = this->runPackedPathsSize_;
       const FfshFile::LockCancel * cancel = &this->cancel_;
-      ThreadPool & pool = this->addon->pool;
+      const ThreadPool & pool = this->addon->pool;
 
       const char * rootPath = this->rootPath_;
       const size_t rootPathLen = this->rootPathLen_;

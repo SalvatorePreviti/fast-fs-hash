@@ -22,10 +22,10 @@ namespace stream_functions {
   struct StreamBusyGuard {
     uint8_t * state_ptr;
 
-    explicit FSH_FORCE_INLINE StreamBusyGuard(uint8_t * p) noexcept : state_ptr(p) {}
+    explicit FSH_FORCE_INLINE StreamBusyGuard(uint8_t * state) noexcept : state_ptr(state) {}
 
     FSH_FORCE_INLINE ~StreamBusyGuard() noexcept {
-      if (this->state_ptr) {
+      if (this->state_ptr != nullptr) {
         fast_fs_hash::clearStreamBusy(this->state_ptr);
       }
     }
@@ -56,11 +56,11 @@ namespace stream_functions {
    */
   static constexpr size_t TOTAL_STATE_ALLOC = sizeof(XXH3_state_t) + sizeof(uint64_t);
 
-  static FSH_FORCE_INLINE uint64_t * tagOf(void * p) noexcept {
-    return reinterpret_cast<uint64_t *>(static_cast<uint8_t *>(p) + sizeof(XXH3_state_t));
+  static FSH_FORCE_INLINE uint64_t * tagOf(void * state) noexcept {
+    return reinterpret_cast<uint64_t *>(static_cast<uint8_t *>(state) + sizeof(XXH3_state_t));
   }
 
-  static void freeState(Napi::Env, void * p) { aligned_free(p); }
+  static void freeState(Napi::Env, void * state) { aligned_free(state); }
 
   /**
    * Extract and validate XXH3_state_t* from a napi_value (expected External).
@@ -69,7 +69,7 @@ namespace stream_functions {
    */
   static FSH_FORCE_INLINE XXH3_state_t * getState(napi_env env, napi_value val) {
     void * ptr = nullptr;
-    if (napi_get_value_external(env, val, &ptr) != napi_ok || !ptr) [[unlikely]] {
+    if (napi_get_value_external(env, val, &ptr) != napi_ok || (ptr == nullptr)) [[unlikely]] {
       Napi::TypeError::New(env, "Invalid stream state: expected object from streamAllocState()")
         .ThrowAsJavaScriptException();
       return nullptr;
@@ -95,7 +95,7 @@ namespace stream_functions {
    */
   static FSH_FORCE_INLINE uint8_t * acquireStateForAsync(napi_env env, napi_value val) {
     void * ptr = nullptr;
-    if (napi_get_value_external(env, val, &ptr) != napi_ok || !ptr) [[unlikely]] {
+    if (napi_get_value_external(env, val, &ptr) != napi_ok || (ptr == nullptr)) [[unlikely]] {
       Napi::TypeError::New(env, "Invalid stream state: expected object from streamAllocState()")
         .ThrowAsJavaScriptException();
       return nullptr;
@@ -117,20 +117,20 @@ namespace stream_functions {
 
   /** streamAllocState(seedLow, seedHigh) → External (tagged, 64-byte aligned) */
   static Napi::Value streamAllocState(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
 
     auto * state = static_cast<XXH3_state_t *>(aligned_malloc(STATE_ALIGNMENT, TOTAL_STATE_ALLOC));
-    if (!state) [[unlikely]] {
+    if (state == nullptr) [[unlikely]] {
       Napi::Error::New(env, "streamAllocState: out of memory").ThrowAsJavaScriptException();
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     *tagOf(state) = MAGIC_IDLE;
 
-    uint32_t lo = 0, hi = 0;
-    napi_get_value_uint32(env, info[0], &lo);
-    napi_get_value_uint32(env, info[1], &hi);
-    uint64_t seed = (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
+    uint32_t low = 0, high = 0;
+    napi_get_value_uint32(env, info[0], &low);
+    napi_get_value_uint32(env, info[1], &high);
+    const uint64_t seed = (static_cast<uint64_t>(high) << 32) | static_cast<uint64_t>(low);
 
     XXH3_128bits_reset_withSeed(state, seed);
 
@@ -142,14 +142,14 @@ namespace stream_functions {
     napi_env env = info.Env();
 
     auto * state = getState(env, info[0]);
-    if (!state) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (state == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
 
-    uint32_t lo = 0, hi = 0;
-    napi_get_value_uint32(env, info[1], &lo);
-    napi_get_value_uint32(env, info[2], &hi);
-    uint64_t seed = (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
+    uint32_t low = 0, high = 0;
+    napi_get_value_uint32(env, info[1], &low);
+    napi_get_value_uint32(env, info[2], &high);
+    const uint64_t seed = (static_cast<uint64_t>(high) << 32) | static_cast<uint64_t>(low);
 
     XXH3_128bits_reset_withSeed(state, seed);
     return Napi::Env(env).Undefined();
@@ -160,14 +160,14 @@ namespace stream_functions {
     napi_env env = info.Env();
 
     auto * state = getState(env, info[0]);
-    if (!state) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (state == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
 
     uint8_t * buf_ptr = nullptr;
     size_t buf_len = 0;
     if (!fsh_get_bytes(env, info[1], "streamAddBuffer: buf must be a Uint8Array", buf_ptr, buf_len)) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     // Fast path: no offset/length args — hash entire buffer
@@ -185,7 +185,7 @@ namespace stream_functions {
         env, info[3], "streamAddBuffer: offset + length must lie inside buf", buf_len - offset, buf_len - offset, length
       )
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     XXH3_128bits_update(state, buf_ptr + offset, length);
     return Napi::Env(env).Undefined();
@@ -195,12 +195,12 @@ namespace stream_functions {
   static Napi::Value streamAddString(const Napi::CallbackInfo & info) {
     napi_env env = info.Env();
     auto * state = getState(env, info[0]);
-    if (!state) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (state == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
 
     if (!fsh_require_string(env, info[1], "streamAddString: str must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     // Fast path: try small buffer only (covers vast majority of strings).
@@ -229,9 +229,9 @@ namespace stream_functions {
   static Napi::Value streamDigestTo(const Napi::CallbackInfo & info) {
     napi_env env = info.Env();
 
-    auto * state = getState(env, info[0]);
-    if (!state) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    const auto * state = getState(env, info[0]);
+    if (state == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
 
     uint8_t * out_ptr = nullptr;
@@ -239,13 +239,15 @@ namespace stream_functions {
     size_t offset = 0;
     if (
       !fsh_get_bytes(env, info[1], "streamDigestTo: out must be a Uint8Array", out_ptr, out_len) ||
+      // each argument is the count its parameter names
+      // NOLINTNEXTLINE(readability-suspicious-call-argument)
       !fsh_get_index(env, info[2], "streamDigestTo: offset must be an integer inside out", out_len, 0, offset)
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     if (out_len - offset < 16) [[unlikely]] {
       Napi::RangeError::New(env, "streamDigestTo: offset + 16 exceeds output buffer size").ThrowAsJavaScriptException();
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(out_ptr + offset), XXH3_128bits_digest(state));
@@ -254,16 +256,16 @@ namespace stream_functions {
 
   /** streamAddFile(state, path, throwOnError?) → Promise<void> */
   static Napi::Value streamAddFile(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * state_ptr = acquireStateForAsync(env, info[0]);
-    if (!state_ptr) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (state_ptr == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
     StreamBusyGuard busy_guard(state_ptr);
 
     // Before the deferred: the guard's destructor clears `busy` on this early return.
     if (!fsh_require_string(env, info[1], "streamAddFile: path must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     bool throw_on_error = true;
@@ -271,7 +273,7 @@ namespace stream_functions {
       napi_get_value_bool(env, info[2], &throw_on_error);
     }
 
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new UpdateFileWorker(
       env,
       deferred,
@@ -287,17 +289,17 @@ namespace stream_functions {
 
   /** streamAddFilesParallel(state, pathsBuf, concurrency, throwOnError?) → Promise<null> */
   static Napi::Value streamAddFilesParallel(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * state_ptr = acquireStateForAsync(env, info[0]);
-    if (!state_ptr) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (state_ptr == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
     StreamBusyGuard busy_guard(state_ptr);
 
     uint8_t * paths_ptr = nullptr;
     size_t paths_len = 0;
     if (!fsh_get_bytes(env, info[1], "streamAddFilesParallel: pathsBuf must be a Uint8Array", paths_ptr, paths_len)) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     bool throw_on_error = true;
@@ -305,8 +307,8 @@ namespace stream_functions {
       napi_get_value_bool(env, info[3], &throw_on_error);
     }
 
-    auto paths = info[1].As<Napi::Uint8Array>();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto paths = info[1].As<Napi::Uint8Array>();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new InstanceHashWorker(
       env,
       deferred,
@@ -323,20 +325,20 @@ namespace stream_functions {
 
   /** streamAddFilesSequential(state, pathsBuf, throwOnError) → Promise<null> */
   static Napi::Value streamAddFilesSequential(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * state_ptr = acquireStateForAsync(env, info[0]);
-    if (!state_ptr) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (state_ptr == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
     StreamBusyGuard busy_guard(state_ptr);
 
     uint8_t * paths_ptr = nullptr;
     size_t paths_len = 0;
     if (!fsh_get_bytes(env, info[1], "streamAddFilesSequential: pathsBuf must be a Uint8Array", paths_ptr, paths_len)) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
-    auto paths = info[1].As<Napi::Uint8Array>();
+    const auto paths = info[1].As<Napi::Uint8Array>();
 
     bool throw_on_error = true;
     if (info.Length() > 2) {
@@ -344,7 +346,7 @@ namespace stream_functions {
       napi_get_value_bool(env, val, &throw_on_error);
     }
 
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new HashSequentialWorker(env, deferred, throw_on_error);
     worker->setState(Napi::ObjectReference::New(info[0].As<Napi::Object>(), 1), state_ptr);
     worker->setPaths(Napi::ObjectReference::New(paths, 1), paths_ptr, paths_len);
@@ -355,9 +357,9 @@ namespace stream_functions {
 
   /** streamIsBusy(state) → boolean — true if an async operation is in flight. */
   static Napi::Value streamIsBusy(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     void * ptr = nullptr;
-    if (napi_get_value_external(env, info[0], &ptr) == napi_ok && ptr) [[likely]] {
+    if (napi_get_value_external(env, info[0], &ptr) == napi_ok && (ptr != nullptr)) [[likely]] {
       const uint64_t tag = *tagOf(ptr);
       if (tag == MAGIC_BUSY) {
         return Napi::Boolean::New(env, true);
@@ -368,21 +370,21 @@ namespace stream_functions {
     }
     Napi::TypeError::New(env, "Invalid stream state: expected object from streamAllocState()")
       .ThrowAsJavaScriptException();
-    return Napi::Value(env, nullptr);
+    return {env, nullptr};
   }
 
   /** streamClone(dst, src) → void — copies src hash state into dst (both must be allocated states) */
   static Napi::Value streamClone(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
 
     auto * dst_state = getState(env, info[0]);
-    if (!dst_state) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    if (dst_state == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
 
-    auto * src_state = getState(env, info[1]);
-    if (!src_state) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+    const auto * src_state = getState(env, info[1]);
+    if (src_state == nullptr) [[unlikely]] {
+      return {env, nullptr};
     }
 
     XXH3_copyState(dst_state, src_state);

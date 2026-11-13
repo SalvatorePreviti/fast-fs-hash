@@ -29,8 +29,8 @@ inline void InstanceHashWorker::Execute() {
   this->worker_.init(this->paths_index_.segments, fileCount, this->output_.ptr);
   this->worker_.throwOnError = this->throw_on_error_;
 
-  auto * d = this->addon;
-  this->worker_.run(d->pool, this->concurrency_, onHashDone_, this);
+  auto * addonData = this->addon;
+  this->worker_.run(addonData->pool, this->concurrency_, onHashDone_, this);
 }
 
 inline void InstanceHashWorker::onHashDone_(void * raw) {
@@ -52,14 +52,14 @@ inline void InstanceHashWorker::onHashDone_(void * raw) {
 
 inline void InstanceHashWorker::OnOK() {
   fast_fs_hash::clearStreamBusy(this->state_ptr_);
-  auto env = Napi::Env(this->env);
-  Napi::HandleScope scope(env);
+  const auto env = Napi::Env(this->env);
+  const Napi::HandleScope scope(env);
   this->deferred.Resolve(env.Null());
 }
 
-inline void InstanceHashWorker::OnError(const Napi::Error & e) {
+inline void InstanceHashWorker::OnError(const Napi::Error & error) {
   fast_fs_hash::clearStreamBusy(this->state_ptr_);
-  this->deferred.Reject(e.Value());
+  this->deferred.Reject(error.Value());
 }
 
 #endif

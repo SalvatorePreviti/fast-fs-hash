@@ -31,13 +31,13 @@
 #  include <dirent.h>
 #  include <dispatch/dispatch.h>
 #  include <fcntl.h>
+#  include <algorithm>
 #  include <map>
 #  include <signal.h>
 #  include <sys/attr.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 
-#  include <algorithm>
 #  include <atomic>
 #  include <cerrno>
 #  include <climits>  // IWYU pragma: keep (PATH_MAX)
@@ -54,16 +54,31 @@ namespace fast_fs_hash {
 
   class FSEventsBackend final : public SnapshotBackendBase {
    public:
-    explicit FSEventsBackend(Watcher * w) noexcept : SnapshotBackendBase(w) {
-      this->queue_ = dispatch_queue_create("fast_fs_hash.fsevents", DISPATCH_QUEUE_SERIAL);
+    explicit FSEventsBackend(Watcher * watcher) noexcept :
+      SnapshotBackendBase(watcher), queue_(dispatch_queue_create("fast_fs_hash.fsevents", DISPATCH_QUEUE_SERIAL)) {
+      if (const char * envMs = ::getenv("FAST_FS_HASH_FSEVENTS_STALL_MS")) {
+        const uint64_t parsed = std::strtoull(envMs, nullptr, 10);
+        this->stallMs_ = parsed != 0 && parsed <= 3600000 ? parsed : this->stallMs_;  // a typo or 0 keeps the default
+      }
+      this->stallTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, this->queue_);
+      if (this->stallTimer_ != nullptr) {
+        dispatch_set_context(this->stallTimer_, this);
+        dispatch_source_set_event_handler_f(this->stallTimer_, &stall_cb_);
+        dispatch_source_set_timer(this->stallTimer_, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+        dispatch_resume(this->stallTimer_);
+      }
     }
 
     ~FSEventsBackend() override {
       this->teardownStream_();
+      if (this->stallTimer_ != nullptr) {
+        dispatch_release(this->stallTimer_);  // cancelled by the teardown, on the queue
+        this->stallTimer_ = nullptr;
+      }
       if (!this->cookieDir_.empty()) {
         fsevents_remove_dir_(this->cookieDir_);
       }
-      if (this->queue_) {
+      if (this->queue_ != nullptr) {
         dispatch_release(this->queue_);
         this->queue_ = nullptr;
       }
@@ -72,7 +87,7 @@ namespace fast_fs_hash {
     /** The stream starts, then the walk, on the queue; no barrier is asked of the backend before started(). */
     void start() override {
       this->makeCookieDir_();
-      SwitchCall call{this, nullptr, false, false};
+      SwitchCall call{.self = this, .moved = nullptr, .newStream = false, .retiring = false};
       dispatch_sync_f(this->queue_, &call, &switch_cb_);
     }
 
@@ -110,6 +125,8 @@ namespace fast_fs_hash {
     void closeHandles() override {}  // delivery uses the core's uv_async; no own handles
 
    private:
+    // the OS or library flags are int macros
+    // NOLINTNEXTLINE(bugprone-signed-bitwise)
     static constexpr FSEventStreamEventFlags DROP_FLAGS = kFSEventStreamEventFlagMustScanSubDirs |
       kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped;
 
@@ -122,17 +139,17 @@ namespace fast_fs_hash {
       const FSEventStreamEventId[]
     ) {
       auto * self = static_cast<FSEventsBackend *>(info);
-      auto ** paths = static_cast<char **>(eventPaths);
+      auto * const * paths = static_cast<char **>(eventPaths);
       const bool current = stream == self->stream_;
       uint64_t retireAt = 0;  // a retiring stream's: the first cookie number that retires it
       if (!current) {
-        const auto r = std::find_if(self->retiring_.begin(), self->retiring_.end(), [&](const RetiringStream & s) {
-          return s.stream == stream;
+        const auto found = std::ranges::find_if(self->retiring_, [&](const RetiringStream & retiringStream) {
+          return retiringStream.stream == stream;
         });
-        if (r == self->retiring_.end()) {
+        if (found == self->retiring_.end()) {
           return;  // stopped earlier in this queue's run
         }
-        retireAt = r->retireAt;
+        retireAt = found->retireAt;
       }
       bool dropped = false;
       for (size_t i = 0; i < numEvents && !dropped; ++i) {
@@ -148,23 +165,24 @@ namespace fast_fs_hash {
       uint64_t met = 0;
       bool retired = false;
       for (size_t i = 0; i < numEvents && !retired; ++i) {
-        const char * p = paths[i];
+        const char * eventPath = paths[i];
         if (
-          cookieLen != 0 && ::strncmp(p, cookieDir.c_str(), cookieLen) == 0 &&
-          (p[cookieLen] == '/' || p[cookieLen] == '\0')
+          cookieLen != 0 && ::strncmp(eventPath, cookieDir.c_str(), cookieLen) == 0 &&
+          (eventPath[cookieLen] == '/' || eventPath[cookieLen] == '\0')
         ) {
           char * end = nullptr;
-          const uint64_t seq = p[cookieLen] == '/' ? std::strtoull(p + cookieLen + 1, &end, 10) : 0;
-          if (end && *end == '-') {  // `<seq>-<n>`: anything else in the folder is not a cookie
-            ::unlink(p);
+          const uint64_t seq = eventPath[cookieLen] == '/' ? std::strtoull(eventPath + cookieLen + 1, &end, 10) : 0;
+          if ((end != nullptr) && *end == '-') {  // `<seq>-<n>`: anything else in the folder is not a cookie
+            ::unlink(eventPath);
             met = seq > met ? seq : met;
             // What follows the cookie, the newer stream holds: a retiring stream stops at it.
             retired = !current && std::strtoull(end + 1, nullptr, 10) >= retireAt;
           }
-        } else if (!dropped && (cookieBase.empty() || !watch_path_under(p, cookieBase))) {  // others' cookies too
-          self->handleOne_(p, flags[i], !current, out, reconcileDirs, scratch);
-          if (current && (flags[i] & kFSEventStreamEventFlagItemRenamed)) [[unlikely]] {
-            self->noteRootRenamed_(p);
+        } else if (!dropped && (cookieBase.empty() || !watch_path_under(eventPath, cookieBase))) {  // others' cookies
+                                                                                                    // too
+          self->handleOne_(eventPath, flags[i], !current, out, reconcileDirs, scratch);
+          if (current && ((flags[i] & kFSEventStreamEventFlagItemRenamed) != 0U)) [[unlikely]] {
+            self->noteRootRenamed_(eventPath);
           }
         }
       }
@@ -184,8 +202,8 @@ namespace fast_fs_hash {
         // dir cost a single scan; nested dirs stay harmless (the second scan diffs
         // the already-adopted known_). known_ was updated by the per-file handling
         // above, so this adds no duplicates.
-        std::sort(reconcileDirs.begin(), reconcileDirs.end());
-        reconcileDirs.erase(std::unique(reconcileDirs.begin(), reconcileDirs.end()), reconcileDirs.end());
+        std::ranges::sort(reconcileDirs);
+        reconcileDirs.erase(std::ranges::unique(reconcileDirs).begin(), reconcileDirs.end());
         self->refilter_(reconcileDirs, out);
       }
       self->pushEvents_(out);
@@ -194,11 +212,12 @@ namespace fast_fs_hash {
       } else if (current && met != 0) {
         self->seenSeq_ = met > self->seenSeq_ ? met : self->seenSeq_;
         if (self->retiring_.empty()) {
-          self->w_->barrierMet(self->seenSeq_);
+          self->meet_(self->seenSeq_);
         }
       }
     }
 
+   protected:
     /** Rescan `dirs` (sorted, unique) into `out`: their files, the links followed there and the member links. */
     void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {
       bool restreamed = false;
@@ -215,6 +234,7 @@ namespace fast_fs_hash {
       }
     }
 
+   private:
     /** A retiring stream reported its cookie: everything after it the newer stream holds. The
      *  barriers the current stream saw meanwhile are met once no older stream is left. */
     void retire_(ConstFSEventStreamRef stream) {
@@ -226,14 +246,14 @@ namespace fast_fs_hash {
         }
       }
       if (this->retiring_.empty() && this->seenSeq_ != 0) {
-        this->w_->barrierMet(this->seenSeq_);
+        this->meet_(this->seenSeq_);
       }
     }
 
     /** Stop every retiring stream (on the queue): what they could still report is on disk now. */
     void stopRetiring_() {
-      for (const auto & r : this->retiring_) {
-        fsevents_stop_(r.stream);
+      for (const auto & retiring : this->retiring_) {
+        fsevents_stop_(retiring.stream);
       }
       this->retiring_.clear();
     }
@@ -242,6 +262,7 @@ namespace fast_fs_hash {
      *  started: their changes are on disk by then. `dropped`: the OS lost events, a member link's re-point too. */
     void rescanAndMeet_(bool dropped) {
       const uint64_t asked = this->w_->barrierAsked();
+      this->answeredSeq_ = asked;  // a later ask of it needs no second rescan; a restream below resets it
       this->stopRetiring_();
       std::vector<RawEvent> out;
       bool restreamed = false;
@@ -267,7 +288,7 @@ namespace fast_fs_hash {
       }
       this->pushEvents_(out);
       if (asked != 0) {
-        this->w_->barrierMet(asked);
+        this->meet_(asked);
       }
       if (restreamed) {
         this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced
@@ -275,17 +296,21 @@ namespace fast_fs_hash {
     }
 
     /** requestBarrier on the queue, for the highest barrier asked by now: a cookie the current stream will see,
-     *  written after that barrier was asked, already covers it and every earlier one. */
+     *  written after that barrier was asked, or a rescan since, already covers it and every earlier one. */
     void askBarrier_() {
       if (this->stopped_) {
         return;  // queued by a block that ran beside close(): the core may be going
       }
       const uint64_t seq = this->w_->barrierAsked();
-      if (!this->stream_) {
-        this->w_->barrierMet(seq);  // nothing is watched
-      } else if (seq != this->cookieSeq_) {
+      if (this->stream_ == nullptr) {
+        this->meet_(seq);  // nothing is watched
+      } else if (seq != this->answeredSeq_) {
         if (!this->crossVolume_ && this->writeCookie_(seq)) {
-          this->cookieSeq_ = seq;
+          this->answeredSeq_ = seq;
+          this->cookieSeq_ = seq > this->cookieSeq_ ? seq : this->cookieSeq_;
+          if (!this->stallArmed_ && seq > this->metSeq_) {
+            this->armStall_();  // from the first cookie a barrier waits on: a newer one never postpones it
+          }
         } else {
           this->rescanAndMeet_(false);
         }
@@ -293,6 +318,53 @@ namespace fast_fs_hash {
     }
 
     static void barrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->askBarrier_(); }
+
+    /** Barrier `seq` met (on the queue): the stall clock stops once no barrier waits on a cookie, else restarts when
+     *  this met a newer barrier (a cookie reported again, as its unlink is, is no progress). */
+    void meet_(uint64_t seq) {
+      const bool progress = seq > this->metSeq_;
+      this->metSeq_ = progress ? seq : this->metSeq_;
+      if (this->metSeq_ >= this->cookieSeq_) {
+        this->stallArmed_ = false;
+        if (this->stallTimer_ != nullptr) {
+          dispatch_source_set_timer(this->stallTimer_, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+        }
+      } else if (progress) {
+        this->armStall_();
+      }
+      this->w_->barrierMet(seq);
+    }
+
+    void armStall_() {
+      this->stallArmed_ = true;
+      if (this->stallTimer_ != nullptr) {
+        const auto ns = static_cast<int64_t>(this->stallMs_ * NSEC_PER_MSEC);
+        dispatch_source_set_timer(
+          this->stallTimer_, dispatch_time(DISPATCH_TIME_NOW, ns), DISPATCH_TIME_FOREVER, NSEC_PER_MSEC
+        );
+      }
+    }
+
+    /** No cookie met for `stallMs_`: fseventsd stopped delivering (restarted or wedged), and a retiring stream that
+     *  never reports its cookie would hold every barrier back. Every stream stops outright; a new one starts and
+     *  every root is rescanned, which meets every barrier asked (as watchman's cookie timeout answers a query). */
+    static void stall_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      const bool armed = self->stallArmed_;
+      self->stallArmed_ = false;  // a fire ends the clock: the next cookie a barrier waits on starts it again
+      if (!armed || self->stopped_ || self->metSeq_ >= self->cookieSeq_) {
+        return;
+      }
+      self->stopRetiring_();
+      if (self->stream_ != nullptr) {
+        fsevents_stop_(self->stream_);
+        self->stream_ = nullptr;
+      }
+      self->answeredSeq_ = UNANSWERED;
+      self->buildStream_();
+      self->checkEveryRoot_ = true;
+      self->rescanAndMeet_(true);
+    }
 
     /** A rename at a root's real path (its folder or file moved, or its name's case changed): the root is checked at
      * the next root check (the link that keeps its path reaching it may come after this event). A folder above a root
@@ -303,10 +375,10 @@ namespace fast_fs_hash {
       }
       const size_t len = ::strlen(real);
       for (size_t i = 0; i < this->rootReal_.size() && i < this->roots_->size(); ++i) {
-        const std::string & r = this->rootReal_[i];
-        if (r.size() == len && std::memcmp(r.data(), real, len) == 0) [[unlikely]] {
+        const std::string & rootReal = this->rootReal_[i];
+        if (rootReal.size() == len && std::memcmp(rootReal.data(), real, len) == 0) [[unlikely]] {
           const std::string & root = (*this->roots_)[i];
-          if (std::find(this->renamedRoots_.begin(), this->renamedRoots_.end(), root) == this->renamedRoots_.end()) {
+          if (std::ranges::find(this->renamedRoots_, root) == this->renamedRoots_.end()) {
             this->renamedRoots_.push_back(root);
           }
         }
@@ -332,12 +404,13 @@ namespace fast_fs_hash {
         for (size_t i = 0; i < this->roots_->size(); ++i) {
           const std::string & root = (*this->roots_)[i];
           const auto id = this->rootRealIds_[i];
-          const bool renamed =
-            std::find(this->renamedRoots_.begin(), this->renamedRoots_.end(), root) != this->renamedRoots_.end();
+          const bool renamed = std::ranges::find(this->renamedRoots_, root) != this->renamedRoots_.end();
           if (
             (every || renamed) && id.second != 0 &&
-            (::lstat(this->rootReal_[i].c_str(), &st) != 0 || static_cast<uint64_t>(st.st_dev) != id.first ||
-             static_cast<uint64_t>(st.st_ino) != id.second ||
+            (::lstat(this->rootReal_[i].c_str(), &st) != 0 ||
+             // the device as stored: dev_t is signed on macOS, kept sign-extended in a uint64_t
+             // NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
+             static_cast<uint64_t>(st.st_dev) != id.first || static_cast<uint64_t>(st.st_ino) != id.second ||
              (renamed && !spelledOnDisk_(this->rootReal_[i], listed)))  // its name's case changed: its real path did
           ) [[unlikely]] {
             std::string real;
@@ -355,7 +428,7 @@ namespace fast_fs_hash {
         }
         this->renamedRoots_ = std::move(pending);
         if (!moved.empty()) [[unlikely]] {
-          SwitchCall call{this, &moved, false, false};
+          SwitchCall call{.self = this, .moved = &moved, .newStream = false, .retiring = false};
           switch_cb_(&call);
           if (call.newStream) {
             this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced
@@ -398,8 +471,8 @@ namespace fast_fs_hash {
     /** `$TMPDIR/fast-fs-hash-barrier/<pid>-XXXXXX`, physical (as FSEvents reports it).
      *  The first per process removes the directories of processes no longer alive. */
     void makeCookieDir_() {
-      const char * t = ::getenv("TMPDIR");
-      std::string base = (t && *t) ? t : "/tmp";
+      const char * tmpDir = ::getenv("TMPDIR");
+      std::string base = ((tmpDir != nullptr) && ((*tmpDir) != 0)) ? tmpDir : "/tmp";
       while (base.size() > 1 && base.back() == '/') {
         base.pop_back();
       }
@@ -428,30 +501,30 @@ namespace fast_fs_hash {
     }
 
     static void fsevents_remove_dir_(const std::string & dir) {
-      if (DIR * d = ::opendir(dir.c_str())) {
-        while (const struct dirent * e = ::readdir(d)) {
-          if (e->d_name[0] != '.') {
-            ::unlink((dir + "/" + e->d_name).c_str());
+      if (DIR * dirStream = ::opendir(dir.c_str())) {
+        while (const struct dirent * entry = ::readdir(dirStream)) {
+          if (entry->d_name[0] != '.') {
+            ::unlink((dir + "/" + entry->d_name).c_str());
           }
         }
-        ::closedir(d);
+        ::closedir(dirStream);
       }
       ::rmdir(dir.c_str());
     }
 
     static void fsevents_sweep_dead_(const std::string & base) {
-      DIR * d = ::opendir(base.c_str());
-      if (!d) {
+      DIR * dirStream = ::opendir(base.c_str());
+      if (dirStream == nullptr) {
         return;
       }
       std::vector<std::string> dead;
-      while (const struct dirent * e = ::readdir(d)) {
-        const long pid = std::strtol(e->d_name, nullptr, 10);
+      while (const struct dirent * entry = ::readdir(dirStream)) {
+        const long pid = std::strtol(entry->d_name, nullptr, 10);
         if (pid > 0 && pid != ::getpid() && ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH) {
-          dead.push_back(base + "/" + e->d_name);
+          dead.push_back(base + "/" + entry->d_name);
         }
       }
-      ::closedir(d);
+      ::closedir(dirStream);
       for (const auto & dir : dead) {
         fsevents_remove_dir_(dir);
       }
@@ -501,24 +574,26 @@ namespace fast_fs_hash {
       this->deriveCuts_();
     }
 
+   protected:
     /** A running stream is replaced by one watching the followed targets too (restream_). */
     bool watchExtra_() override {
-      if (!this->stream_) {
+      if (this->stream_ == nullptr) {
         return false;
       }
       this->restream_();
       return true;
     }
 
+   private:
     /** A new stream beside the current one, which retires at a cookie named after the new one started. */
     void restream_() {
-      this->cookieSeq_ = NO_COOKIE;  // the new stream never sees a cookie written before it started
-      if (this->stream_) {
-        this->retiring_.push_back(RetiringStream{this->stream_, 0});
+      this->answeredSeq_ = UNANSWERED;  // the stream replaced retires only at a cookie written from now on
+      if (this->stream_ != nullptr) {
+        this->retiring_.push_back(RetiringStream{.stream = this->stream_, .retireAt = 0});
         this->stream_ = nullptr;
       }
       this->buildStream_();
-      if (!this->stream_) {
+      if (this->stream_ == nullptr) {
         this->stopRetiring_();  // nothing is watched now
       } else if (!this->retiring_.empty()) {
         this->retiring_.back().retireAt = this->cookieNames_.load();
@@ -545,6 +620,8 @@ namespace fast_fs_hash {
       // Per-child file events cover a folder's content; only a structural change (create/remove/rename) moves a
       // subtree without them, a followed link's too (rescanned as a folder). Other non-file events are skipped.
       constexpr FSEventStreamEventFlags STRUCTURAL =
+        // the OS or library flags are int macros
+        // NOLINTNEXTLINE(bugprone-signed-bitwise)
         kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed;
       const bool isDir = (flags & kFSEventStreamEventFlagItemIsDir) != 0 ||
         ((this->follow_ || this->members_) && (flags & kFSEventStreamEventFlagItemIsSymlink) != 0);
@@ -557,8 +634,8 @@ namespace fast_fs_hash {
         this->handleLogical_(path, isDir, renamed, retiring, out, reconcileDirs);
       });
       size_t spellings = 0;
-      for (const auto & m : this->pathRemap_) {
-        spellings += watch_path_under(cpath, m.first) ? 1 : 0;
+      for (const auto & remap : this->pathRemap_) {
+        spellings += watch_path_under(cpath, remap.first) ? 1 : 0;
       }
       if (spellings == 0) {
         scratch.assign(cpath);
@@ -567,10 +644,10 @@ namespace fast_fs_hash {
         }
         return;
       }
-      for (const auto & m : this->pathRemap_) {
-        if (watch_path_under(cpath, m.first)) {
-          scratch.assign(m.second);
-          scratch.append(cpath + m.first.size());
+      for (const auto & remap : this->pathRemap_) {
+        if (watch_path_under(cpath, remap.first)) {
+          scratch.assign(remap.second);
+          scratch.append(cpath + remap.first.size());
           if ((spellings == 1 && !followed) || watch_targets_cover(this->roots_, nullptr, scratch)) {
             this->handleLogical_(scratch, isDir, renamed, retiring, out, reconcileDirs);
           }
@@ -591,7 +668,7 @@ namespace fast_fs_hash {
     ) {
       this->gitEntryEvent_(path);
       // A listed file, or a listed file's folder, is watched whatever the rules say.
-      const bool overrides = this->members_ && (this->members_->count(path) != 0 || this->isRoot_(path));
+      const bool overrides = this->members_ && (this->members_->contains(path) || this->isRoot_(path));
       if (
         (!overrides && this->ignored_(path, isDir)) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))
       ) {
@@ -675,19 +752,19 @@ namespace fast_fs_hash {
           unlinked.push_back(&root);  // not symlinked — the overwhelmingly common case
           continue;
         }
-        size_t p = phys.size();
-        size_t l = root.size();
-        while (p > 0 && l > 0 && phys[p - 1] == root[l - 1]) {
-          --p;
-          --l;
+        size_t physPos = phys.size();
+        size_t rootPos = root.size();
+        while (physPos > 0 && rootPos > 0 && phys[physPos - 1] == root[rootPos - 1]) {
+          --physPos;
+          --rootPos;
         }
         // Re-extend both by the same matched run to land on a '/', so the boundary
         // test in watch_path_under cannot reject a prefix that stopped mid-segment.
-        while (p < phys.size() && phys[p] != '/') {
-          ++p;
-          ++l;
+        while (physPos < phys.size() && phys[physPos] != '/') {
+          ++physPos;
+          ++rootPos;
         }
-        this->pathRemap_.emplace_back(phys.substr(0, p), root.substr(0, l));
+        this->pathRemap_.emplace_back(phys.substr(0, physPos), root.substr(0, rootPos));
       }
       const size_t linked = this->pathRemap_.size();
       for (const std::string * root : unlinked) {
@@ -699,16 +776,18 @@ namespace fast_fs_hash {
           }
         }
       }
-      std::sort(this->pathRemap_.begin(), this->pathRemap_.end());  // a covering entry before the ones it covers
+      std::ranges::sort(this->pathRemap_);  // a covering entry before the ones it covers
       size_t kept = 0;
       for (size_t i = 0; i < this->pathRemap_.size(); ++i) {
-        const auto & e = this->pathRemap_[i];
+        const auto & remap = this->pathRemap_[i];
         bool same = false;
         for (size_t k = 0; k < kept && !same; ++k) {
-          const auto & c = this->pathRemap_[k];
-          same = watch_path_under(e.first.c_str(), c.first) && e.second.compare(0, c.second.size(), c.second) == 0 &&
-            e.first.size() - c.first.size() == e.second.size() - c.second.size() &&
-            e.first.compare(c.first.size(), std::string::npos, e.second, c.second.size(), std::string::npos) == 0;
+          const auto & other = this->pathRemap_[k];
+          same = watch_path_under(remap.first.c_str(), other.first) && remap.second.starts_with(other.second) &&
+            remap.first.size() - other.first.size() == remap.second.size() - other.second.size() &&
+            remap.first.compare(
+              other.first.size(), std::string::npos, remap.second, other.second.size(), std::string::npos
+            ) == 0;
         }
         if (!same) {
           if (kept != i) {
@@ -729,10 +808,10 @@ namespace fast_fs_hash {
 
       CFMutableArrayRef cfPaths = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
       if (!this->cookieDir_.empty()) {
-        CFStringRef s = CFStringCreateWithCString(nullptr, this->cookieDir_.c_str(), kCFStringEncodingUTF8);
-        if (s) {
-          CFArrayAppendValue(cfPaths, s);
-          CFRelease(s);
+        CFStringRef cfPath = CFStringCreateWithCString(nullptr, this->cookieDir_.c_str(), kCFStringEncodingUTF8);
+        if (cfPath != nullptr) {
+          CFArrayAppendValue(cfPaths, cfPath);
+          CFRelease(cfPath);
         }
       }
       this->watchedExtra_ = this->wantedExtra_();
@@ -740,10 +819,10 @@ namespace fast_fs_hash {
       struct stat rst;
       for (const std::vector<std::string> * paths : {this->roots_.get(), &std::as_const(this->watchedExtra_)}) {
         for (const auto & path : *paths) {
-          CFStringRef s = CFStringCreateWithCString(nullptr, path.c_str(), kCFStringEncodingUTF8);
-          if (s) {
-            CFArrayAppendValue(cfPaths, s);
-            CFRelease(s);
+          CFStringRef cfPath = CFStringCreateWithCString(nullptr, path.c_str(), kCFStringEncodingUTF8);
+          if (cfPath != nullptr) {
+            CFArrayAppendValue(cfPaths, cfPath);
+            CFRelease(cfPath);
           }
           if (!this->crossVolume_ && ::stat(path.c_str(), &rst) == 0 && rst.st_dev != this->cookieDev_) {
             this->crossVolume_ = true;
@@ -764,13 +843,13 @@ namespace fast_fs_hash {
       );
       CFRelease(cfPaths);
 
-      if (!this->stream_) {
+      if (this->stream_ == nullptr) {
         this->w_->reportError("fast-fs-hash: FSEventStreamCreate failed");
         this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
         return;
       }
       FSEventStreamSetDispatchQueue(this->stream_, this->queue_);
-      if (!FSEventStreamStart(this->stream_)) {
+      if (FSEventStreamStart(this->stream_) == 0U) {
         this->w_->reportError("fast-fs-hash: FSEventStreamStart failed");
         this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
         FSEventStreamInvalidate(this->stream_);
@@ -791,8 +870,11 @@ namespace fast_fs_hash {
     static void teardown_cb_(void * ctx) {
       auto * self = static_cast<FSEventsBackend *>(ctx);
       self->stopped_ = true;  // no later block reaches the core
+      if (self->stallTimer_ != nullptr) {
+        dispatch_source_cancel(self->stallTimer_);
+      }
       self->stopRetiring_();
-      if (self->stream_) {
+      if (self->stream_ != nullptr) {
         fsevents_stop_(self->stream_);
         self->stream_ = nullptr;
       }
@@ -809,7 +891,7 @@ namespace fast_fs_hash {
      *  started retires the older one and re-asks an outstanding barrier the new stream never saw (met at
      *  once with nothing watched). */
     void switch_(const std::vector<std::string> * moved) {
-      SwitchCall call{this, moved, false, false};
+      SwitchCall call{.self = this, .moved = moved, .newStream = false, .retiring = false};
       dispatch_sync_f(this->queue_, &call, &switch_cb_);
       if (call.newStream && (call.retiring || this->w_->barrierOutstanding() != 0)) {
         this->requestBarrier(this->w_->barrierAsked());
@@ -820,22 +902,22 @@ namespace fast_fs_hash {
       auto * call = static_cast<SwitchCall *>(ctx);
       FSEventsBackend * self = call->self;
       // What the running stream watches; none at start.
-      WatchBaseline old{{}, self->roots_, self->members_, self->treeRoots_};
+      WatchBaseline old{.known = {}, .roots = self->roots_, .members = self->members_, .treeRoots = self->treeRoots_};
       self->refreshConfig_();
       self->excludeCookieBase_();
       const bool started = old.roots != nullptr;
-      const bool presenceRewalk = call->moved && self->members_;  // members listed: every root re-walked
+      const bool presenceRewalk = (call->moved != nullptr) && self->members_;  // members listed: every root re-walked
       // A presence move in tree mode needs a new stream only where a root now resolves elsewhere.
       const bool newStream = !started || presenceRewalk || !self->roots_ || *old.roots != *self->roots_ ||
-        (call->moved && self->realMoved_(*call->moved));
+        ((call->moved != nullptr) && self->realMoved_(*call->moved));
       std::vector<std::string> memberAdded;  // files mode: the member links new or re-pointed
       bool memberLinksMoved = false;
       if (self->members_) {
         // Before a new stream: it streams their targets. Files mode before: only the members added are read (a kept
         // member's re-point is its own event).
         const std::unordered_set<std::string> * kept = old.members && !presenceRewalk ? old.members.get() : nullptr;
-        memberLinksMoved = self->takeMemberLinks_(memberAdded, [kept](const std::string & m) {
-          return !kept || !kept->count(m);
+        memberLinksMoved = self->takeMemberLinks_(memberAdded, [kept](const std::string & member) {
+          return !kept || !kept->contains(member);
         });
       } else if (!self->follow_) {
         self->setFollowed_({});
@@ -853,7 +935,7 @@ namespace fast_fs_hash {
       bool rewalked = true;
       if (!started) {
         self->baselineKnown_(walkLinks);
-      } else if (presenceRewalk || (walkLinks && newStream) || self->mixedChange_(old)) {
+      } else if (presenceRewalk || ((walkLinks != nullptr) && newStream) || self->mixedChange_(old)) {
         old.known = std::move(self->known_);
         self->baselineKnown_(walkLinks);
         self->diffKept_(old, out);
@@ -867,8 +949,8 @@ namespace fast_fs_hash {
         rewalked = false;
       }
       std::vector<std::string> added;
-      const bool restreamed =
-        (rewalked && walkLinks && self->refollow_(nullptr, links, added) && self->followTargets_(added, out)) ||
+      const bool restreamed = (rewalked && (walkLinks != nullptr) && self->refollow_(nullptr, links, added) &&
+                               self->followTargets_(added, out)) ||
         (memberLinksMoved && !newStream && self->followTargets_(memberAdded, out));
       self->pushEvents_(out);
       call->newStream = newStream || restreamed;  // switch_ asks the cookie retiring the stream replaced
@@ -880,7 +962,7 @@ namespace fast_fs_hash {
       std::string real;
       for (size_t i = 0; i < this->roots_->size(); ++i) {
         const std::string & root = (*this->roots_)[i];
-        if (std::find(moved.begin(), moved.end(), root) != moved.end()) {
+        if (std::ranges::find(moved, root) != moved.end()) {
           watch_realpath(root.c_str(), real);
           if (this->rootReal_[i] != real) {
             return true;
@@ -909,9 +991,14 @@ namespace fast_fs_hash {
     std::string cookieBasePhys_;
     dev_t cookieDev_ = 0;  // the cookie directory's volume
     bool crossVolume_ = false;  // a streamed path (root or followed target) lies on another volume than the cookie dir
-    static constexpr uint64_t NO_COOKIE = UINT64_MAX;  // barriers count from 1; 0 is none asked yet
-    uint64_t cookieSeq_ = NO_COOKIE;  // the barrier the last cookie written for the current stream covers (queue)
+    static constexpr uint64_t UNANSWERED = UINT64_MAX;  // barriers count from 1; 0 is none asked yet
+    uint64_t answeredSeq_ = UNANSWERED;  // the last barrier answered for this stream, by cookie or rescan (queue)
     std::atomic<uint64_t> cookieNames_{0};  // the `-<n>` suffix of a cookie name (loop thread and queue)
+    uint64_t cookieSeq_ = 0;  // the highest barrier a cookie was written for (queue)
+    uint64_t metSeq_ = 0;  // the highest barrier this backend met (queue)
+    uint64_t stallMs_ = 10000;  // a cookie normally arrives in milliseconds; FAST_FS_HASH_FSEVENTS_STALL_MS sets it
+    bool stallArmed_ = false;  // stallTimer_ runs: a barrier waits on a cookie (queue)
+    dispatch_source_t stallTimer_ = nullptr;
     // `known_` (from SnapshotBackendBase) is written on the stream's queue, or on the loop
     // thread once the stream is stopped (the swap to poll): never beside a callback, so no lock.
   };

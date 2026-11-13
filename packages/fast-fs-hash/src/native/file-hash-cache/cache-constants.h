@@ -6,7 +6,7 @@
 namespace fast_fs_hash {
 
   /** Stat-match aggregate result across all worker threads. Ordered by severity. */
-  enum class MatchResult : uint32_t {
+  enum class MatchResult : uint8_t {
     OK = 0,  // all entries matched
     STAT_DIRTY = 1,  // stat metadata changed but content hash still matches
     CHANGED = 2,  // content changed (size or hash mismatch)
@@ -31,12 +31,12 @@ namespace fast_fs_hash {
   static constexpr uint64_t CACHE_S_HAS_OLD = 2ULL << INO_STATE_SHIFT;
   static constexpr uint64_t CACHE_S_STAT_DONE = 3ULL << INO_STATE_SHIFT;
 
-  static constexpr uint32_t CACHE_MAX_FILE_COUNT = 1048576u;  // 1M files
-  static constexpr uint32_t CACHE_MAX_PATHS_LEN = 128u << 20;  // 128 MiB
-  static constexpr uint32_t CACHE_MAX_COMPRESSED_PAYLOADS = 128u << 20;  // 128 MiB
-  static constexpr uint32_t CACHE_MAX_UNCOMPRESSED_PAYLOADS = 128u << 20;  // 128 MiB
-  static constexpr size_t CACHE_MAX_BODY_SIZE = 512u << 20;  // 512 MiB (total body)
-  static constexpr size_t CACHE_MAX_FILE_SIZE = 512u << 20;  // 512 MiB (on-disk file)
+  static constexpr uint32_t CACHE_MAX_FILE_COUNT = 1048576U;  // 1M files
+  static constexpr uint32_t CACHE_MAX_PATHS_LEN = 128U << 20;  // 128 MiB
+  static constexpr uint32_t CACHE_MAX_COMPRESSED_PAYLOADS = 128U << 20;  // 128 MiB
+  static constexpr uint32_t CACHE_MAX_UNCOMPRESSED_PAYLOADS = 128U << 20;  // 128 MiB
+  static constexpr size_t CACHE_MAX_BODY_SIZE = 512U << 20;  // 512 MiB (total body)
+  static constexpr size_t CACHE_MAX_FILE_SIZE = 512U << 20;  // 512 MiB (on-disk file)
 
   /** Below this, the DirFd open()+close() costs more than the path resolutions it saves. */
   static constexpr size_t MIN_DIR_FD_FILES = 4;

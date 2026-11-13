@@ -46,22 +46,24 @@ namespace fast_fs_hash {
   };
 
   /**
-   * Enumerate the open directory `fd` (left open), `cb(const BulkDirEntry &)` per entry but "." and "..", as lstat
-   * types them; a `bool` `cb` returning false ends the scan, a success. False when the volume has no bulk support or a
-   * scan fails midway: the caller discards what `cb` accumulated and reads the directory with readdir.
+   * Enumerate the open directory `fd` (left open), `onEntry(const BulkDirEntry &)` per entry but "." and "..", as lstat
+   * types them; a `bool` `onEntry` returning false ends the scan, a success. False when the volume has no bulk support
+   * or a scan fails midway: the caller discards what `onEntry` accumulated and reads the directory with readdir.
    */
   template <typename Cb>
-  inline bool fsh_bulk_scan_fd(int fd, Cb && cb) noexcept {
-    struct attrlist al;
-    memset(&al, 0, sizeof(al));
-    al.bitmapcount = ATTR_BIT_MAP_COUNT;
-    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FILEID;
-    al.dirattr = ATTR_DIR_MOUNTSTATUS;
-    al.fileattr = ATTR_FILE_DATALENGTH;
+  // called once per entry: forwarding would move it on the first call
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+  inline bool fsh_bulk_scan_fd(int fd, Cb && onEntry) noexcept {
+    struct attrlist attrs;
+    memset(&attrs, 0, sizeof(attrs));
+    attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+    attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FILEID;
+    attrs.dirattr = ATTR_DIR_MOUNTSTATUS;
+    attrs.fileattr = ATTR_FILE_DATALENGTH;
 
     char buf[32 * 1024];  // ~200 small records per syscall
     for (;;) {
-      const int n = ::getattrlistbulk(fd, &al, buf, sizeof(buf), 0);
+      const int n = ::getattrlistbulk(fd, &attrs, buf, sizeof(buf), 0);
       if (n < 0) {
         if (errno == EINTR) {
           continue;
@@ -83,7 +85,7 @@ namespace fast_fs_hash {
         // the dir attrs (directories only), then the file attrs (regular files only); memcpy for alignment.
         attribute_set_t returned;
         memcpy(&returned, record + sizeof(uint32_t), sizeof(returned));
-        const char * fc = record + sizeof(uint32_t) + sizeof(attribute_set_t);
+        const char * fieldCursor = record + sizeof(uint32_t) + sizeof(attribute_set_t);
         // The layout below holds only for the attributes asked; a volume returning fewer gets readdir instead.
         constexpr attrgroup_t COMMON = ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FILEID;
         constexpr size_t FIXED = sizeof(uint32_t) + sizeof(attribute_set_t) + sizeof(attrreference_t) +
@@ -93,56 +95,56 @@ namespace fast_fs_hash {
         }
 
         attrreference_t nameRef;
-        memcpy(&nameRef, fc, sizeof(nameRef));
-        if (nameRef.attr_dataoffset < 0 || fc + nameRef.attr_dataoffset + nameRef.attr_length > cursor) {
+        memcpy(&nameRef, fieldCursor, sizeof(nameRef));
+        if (nameRef.attr_dataoffset < 0 || fieldCursor + nameRef.attr_dataoffset + nameRef.attr_length > cursor) {
           return false;
         }
-        BulkDirEntry e;
-        e.name = fc + nameRef.attr_dataoffset;
-        e.nameLen = nameRef.attr_length > 0 ? nameRef.attr_length - 1 : 0;  // length includes the NUL
-        fc += sizeof(attrreference_t);
+        BulkDirEntry entry;
+        entry.name = fieldCursor + nameRef.attr_dataoffset;
+        entry.nameLen = nameRef.attr_length > 0 ? nameRef.attr_length - 1 : 0;  // length includes the NUL
+        fieldCursor += sizeof(attrreference_t);
 
         fsobj_type_t objType;
-        memcpy(&objType, fc, sizeof(objType));
-        fc += sizeof(objType);
+        memcpy(&objType, fieldCursor, sizeof(objType));
+        fieldCursor += sizeof(objType);
 
         struct timespec mtime;
-        memcpy(&mtime, fc, sizeof(mtime));
-        fc += sizeof(mtime);
-        e.mtimeNs = static_cast<uint64_t>(mtime.tv_sec) * 1000000000ULL + static_cast<uint64_t>(mtime.tv_nsec);
+        memcpy(&mtime, fieldCursor, sizeof(mtime));
+        fieldCursor += sizeof(mtime);
+        entry.mtimeNs = (static_cast<uint64_t>(mtime.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(mtime.tv_nsec);
 
-        memcpy(&e.ino, fc, sizeof(e.ino));
-        fc += sizeof(e.ino);
+        memcpy(&entry.ino, fieldCursor, sizeof(entry.ino));
+        fieldCursor += sizeof(entry.ino);
 
-        e.size = 0;
-        e.mountPoint = false;
+        entry.size = 0;
+        entry.mountPoint = false;
         if (objType == VDIR) {
-          e.kind = 1;
-          if (!(returned.dirattr & ATTR_DIR_MOUNTSTATUS) || fc + sizeof(uint32_t) > cursor) {
+          entry.kind = 1;
+          if (!(returned.dirattr & ATTR_DIR_MOUNTSTATUS) || fieldCursor + sizeof(uint32_t) > cursor) {
             return false;  // a scan that cannot tell mount points is no listing to trust a walk on
           }
           uint32_t mountStatus;
-          memcpy(&mountStatus, fc, sizeof(mountStatus));
-          e.mountPoint = (mountStatus & DIR_MNTSTATUS_MNTPOINT) != 0;
+          memcpy(&mountStatus, fieldCursor, sizeof(mountStatus));
+          entry.mountPoint = (mountStatus & DIR_MNTSTATUS_MNTPOINT) != 0;
         } else if (objType == VREG) {
-          e.kind = 2;
+          entry.kind = 2;
           // ATTR_FILE_DATALENGTH is only present for regular files; for anything
           // else the record ends after FILEID, so it must not be read.
-          if (!(returned.fileattr & ATTR_FILE_DATALENGTH) || fc + sizeof(off_t) > cursor) {
+          if (!(returned.fileattr & ATTR_FILE_DATALENGTH) || fieldCursor + sizeof(off_t) > cursor) {
             return false;
           }
           off_t dataLength;
-          memcpy(&dataLength, fc, sizeof(dataLength));
-          e.size = static_cast<uint64_t>(dataLength);
+          memcpy(&dataLength, fieldCursor, sizeof(dataLength));
+          entry.size = static_cast<uint64_t>(dataLength);
         } else {
-          e.kind = 3;
+          entry.kind = 3;
         }
-        if constexpr (std::is_same_v<decltype(cb(e)), bool>) {
-          if (!cb(e)) {
+        if constexpr (std::is_same_v<decltype(onEntry(entry)), bool>) {
+          if (!onEntry(entry)) {
             return true;
           }
         } else {
-          cb(e);
+          onEntry(entry);
         }
       }
     }
@@ -151,12 +153,14 @@ namespace fast_fs_hash {
 
   /** {@link fsh_bulk_scan_fd} over the directory at `path`. */
   template <typename Cb>
-  inline bool fsh_bulk_scan_dir(const char * path, Cb && cb) noexcept {
+  // called once per entry: forwarding would move it on the first call
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+  inline bool fsh_bulk_scan_dir(const char * path, Cb && onEntry) noexcept {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
     if (fd < 0) {
       return false;
     }
-    const bool ok = fsh_bulk_scan_fd(fd, cb);
+    const bool ok = fsh_bulk_scan_fd(fd, onEntry);
     ::close(fd);
     return ok;
   }

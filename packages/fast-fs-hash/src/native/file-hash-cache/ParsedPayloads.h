@@ -42,7 +42,7 @@ namespace fast_fs_hash {
         return;
       }
 
-      auto arr = info[arg_index].As<Napi::Array>();
+      const auto arr = info[arg_index].As<Napi::Array>();
       const uint32_t len = arr.Length();
       if (len == 0) {
         return;
@@ -56,7 +56,7 @@ namespace fast_fs_hash {
       this->refs.reserve(len);
       size_t total_size = 0;
       for (uint32_t i = 0; i < len; ++i) {
-        auto item = arr.Get(i);
+        const auto item = arr.Get(i);
         if (!item.IsTypedArray()) [[unlikely]] {
           this->items_buf.reset();
           this->refs.clear();
@@ -67,10 +67,10 @@ namespace fast_fs_hash {
           Napi::TypeError::New(info.Env(), msg).ThrowAsJavaScriptException();
           return;
         }
-        auto ta = item.As<Napi::Uint8Array>();
-        slices[i] = {ta.Data(), ta.ByteLength()};
-        this->refs.push_back(Napi::ObjectReference::New(ta, 1));
-        total_size += ta.ByteLength();
+        auto bytes = item.As<Napi::Uint8Array>();
+        slices[i] = {.ptr = bytes.Data(), .len = bytes.ByteLength()};
+        this->refs.emplace_back(Napi::ObjectReference::New(bytes, 1));
+        total_size += bytes.ByteLength();
         if (total_size > max_total) [[unlikely]] {
           this->items_buf.reset();
           this->refs.clear();

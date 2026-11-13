@@ -17,34 +17,34 @@ namespace fast_fs_hash {
 
   /** findNearestProjectFilesSync(startPath, homePath?, stopPath?) → NearestProjectFiles */
   static Napi::Value bindFindNearestProjectFilesSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (info.Length() < 1 || !info[0].IsString()) {
       Napi::TypeError::New(env, "findNearestProjectFilesSync: startPath must be a string").ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    std::string startPath = info[0].As<Napi::String>().Utf8Value();
-    std::string homePath = extractStringArg(info, 1);
-    std::string stopPath = extractStringArg(info, 2);
+    const std::string startPath = info[0].As<Napi::String>().Utf8Value();
+    const std::string homePath = extractStringArg(info, 1);
+    const std::string stopPath = extractStringArg(info, 2);
 
     NearestProjectFilesResult result;
     walkNearestProjectFiles(startPath.c_str(), homePath.c_str(), stopPath.c_str(), result);
-    if (result.error) {
+    if (result.error != nullptr) {
       Napi::Error::New(env, result.error).ThrowAsJavaScriptException();
       return env.Undefined();
     }
 
     napi_value obj = buildNearestProjectFilesObject(env, result);
-    if (!obj) {
+    if (obj == nullptr) {
       Napi::Error::New(env, "findNearestProjectFiles: failed to build result object").ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    return Napi::Value(env, obj);
+    return {env, obj};
   }
 
   /** findNearestProjectFiles(startPath, homePath?, stopPath?) → Promise<NearestProjectFiles> */
   static Napi::Value bindFindNearestProjectFiles(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     if (info.Length() < 1 || !info[0].IsString()) {
       deferred.Reject(Napi::TypeError::New(env, "findNearestProjectFiles: startPath must be a string").Value());
       return deferred.Promise();

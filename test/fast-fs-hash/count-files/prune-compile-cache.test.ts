@@ -8,7 +8,7 @@
  * per process, and vitest gives each test file its own worker, so this stays local.
  */
 
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { constants, enableCompileCache, getCompileCacheDir } from "node:module";
 import { basename, dirname, join } from "node:path";
 
@@ -69,7 +69,14 @@ afterAll(() => {
 
 describe("pruneNodeCompileCache", () => {
   it("does nothing at all when the process has no compile cache and no dir is given", () => {
-    expect(BEFORE_ENABLING).toEqual({ scanned: 0, deleted: 0, deletedBytes: 0n, errors: 0, kept: 0, skipped: true });
+    expect(BEFORE_ENABLING).toEqual({
+      scanned: 0,
+      deleted: 0,
+      deletedBytes: 0n,
+      errors: 0,
+      kept: 0,
+      skipped: true,
+    });
   });
 
   it("defaults to the root of the directory node is using", async () => {
@@ -157,6 +164,92 @@ describe("pruneNodeCompileCache", () => {
 
     sibling(root, "c", 1_000_200);
     expect((await pruneNodeCompileCache(opts)).skipped).toBe(true);
+  });
+
+  describe("maxLiveBytes", () => {
+    /** Two stand-in entries in the live directory, older than anything node wrote there, and its other bytes. */
+    const entries = (): { a: string; b: string; others: number; files: number } => {
+      const a = join(LIVE, "fake-a");
+      const b = join(LIVE, "fake-b");
+      writeFileSync(a, Buffer.alloc(1000, 0x61));
+      writeFileSync(b, Buffer.alloc(1000, 0x61));
+      utimesSync(a, 1_000_000, 1_000_000);
+      utimesSync(b, 1_000_100, 1_000_100);
+      let others = 0;
+      let files = 0;
+      for (const name of readdirSync(LIVE)) {
+        const st = statSync(join(LIVE, name));
+        files += st.isFile() ? 1 : 0;
+        others += name === "fake-a" || name === "fake-b" || !st.isFile() ? 0 : st.size;
+      }
+      return { a, b, others, files };
+    };
+
+    afterEach(() => {
+      rmSync(join(LIVE, "fake-a"), { force: true });
+      rmSync(join(LIVE, "fake-b"), { force: true });
+    });
+
+    it("caps the live directory's entries, oldest first, and leaves them alone without it", async () => {
+      const { a, b, others, files } = entries();
+
+      const unbounded = await pruneNodeCompileCache(UNGATED);
+      const kept = [existsSync(a), existsSync(b)];
+      const capped = await pruneNodeCompileCache({ ...UNGATED, maxLiveBytes: others + 1000 });
+
+      // The root's one unit (the live directory, pinned) plus the live directory's files.
+      expect([unbounded.deleted, kept, capped, existsSync(a), existsSync(b)]).toEqual([
+        0,
+        [true, true],
+        { scanned: 1 + files, deleted: 1, deletedBytes: 1000n, errors: 0, kept: files },
+        false,
+        true,
+      ]);
+    });
+
+    // chmod blocks no unlink for root (the CI containers) nor on Windows.
+    const POSIX_USER = process.platform !== "win32" && process.getuid?.() !== 0;
+
+    it.skipIf(!POSIX_USER)("counts a live entry it cannot delete in errors", async () => {
+      const { a, b } = entries();
+      chmodSync(LIVE, 0o555);
+      let capped;
+      try {
+        capped = await pruneNodeCompileCache({ ...UNGATED, maxLiveBytes: 1 });
+      } finally {
+        chmodSync(LIVE, 0o755);
+      }
+
+      expect([capped.errors > 0, capped.deleted, existsSync(a), existsSync(b)]).toEqual([true, 0, true, true]);
+    });
+
+    it("caps nothing in a root given by dir, where no directory is live", async () => {
+      const root = foreignRoot();
+      sibling(root, "a", nowSec());
+
+      const r = await pruneNodeCompileCache({ dir: root, minIntervalMs: 0, maxLiveBytes: 1 });
+
+      expect(r).toEqual({ scanned: 1, deleted: 0, deletedBytes: 0n, errors: 0, kept: 1 });
+    });
+
+    it("caps nothing when the interval skipped the sweep, nor under dryRun (sync variant)", () => {
+      const { a, b, others } = entries();
+      const gated = { minIntervalMs: 60_000, maxLiveBytes: others + 1000 };
+
+      const dry = pruneNodeCompileCacheSync({ ...gated, dryRun: true });
+      const first = pruneNodeCompileCacheSync(gated);
+      writeFileSync(a, Buffer.alloc(1000, 0x61));
+      utimesSync(a, 1_000_000, 1_000_000);
+      const second = pruneNodeCompileCacheSync(gated);
+
+      expect([dry.deleted, first.deleted, second.skipped, existsSync(a), existsSync(b)]).toEqual([
+        1,
+        1,
+        true,
+        true,
+        true,
+      ]);
+    });
   });
 
   it("agrees between the sync and async variants", () => {

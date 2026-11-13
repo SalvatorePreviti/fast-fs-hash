@@ -43,7 +43,6 @@ import {
   encodeRootPath,
   type EncodedFilesTarget,
   extractEncodedPaths,
-  NO_FILES,
   setupCancel,
   teardownCancel,
   toAbsolutePaths,
@@ -126,9 +125,6 @@ const leakedLocks = new FinalizationRegistry<HeldLock>((held) => {
     cacheClose(sb);
   }
 });
-
-/** Shared frozen empty file list — returned by `files` for an explicit empty set. */
-const EMPTY_FILES: readonly string[] = Object.freeze([]);
 
 /**
  * Get (or lazily allocate) the wait slot for an entry that may currently be
@@ -261,8 +257,8 @@ export class CacheConfig implements EncodedFilesTarget {
 
   /** The file list as absolute paths, or `null` in reuse mode with nothing adopted. Decoded on first use. */
   public getFiles(): readonly string[] | null {
-    if (this.fileCount === 0) {
-      return this.reuseMode ? null : EMPTY_FILES;
+    if (this.takesDiskList) {
+      return null;
     }
     if (this.#filesOf !== this.encodedPaths) {
       this.#files = toAbsolutePaths(this.rootPath, decodeEncodedPaths(this.encodedPaths, this.fileCount));
@@ -335,7 +331,7 @@ export class FileHashCacheInternal {
       root,
       emptyBuf(),
       0,
-      NO_FILES,
+      [],
       !files,
       (version ?? 0) >>> 0,
       copyFingerprint(validateFingerprint(fingerprint)),

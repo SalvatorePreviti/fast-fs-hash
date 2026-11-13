@@ -6,13 +6,13 @@ The active package is `packages/vite-plugin-precooked`.
 
 ## What the plugin does
 
-When a user runs vitest on a project that imports heavy packages (e.g. `ag-grid-community`, `ag-grid-enterprise`):
+When a user runs vitest on a project that imports heavy packages (e.g. `@mui/material`, `@mui/x-data-grid`):
 
 1. **Once, in the vitest parent process**, the plugin bundles the configured packages with rolldown.
 2. **Workers fetch the bundled output** through vitest's transform pipeline (which RPCs back to the parent). Workers never read `node_modules` for these packages, never re-parse them, never re-evaluate them.
 3. **Across runs**, fast-fs-hash content-addresses the bundle output on disk so cold starts skip the rebuild when inputs haven't changed.
 
-The performance claim is "zero disk reads in workers for prebundled packages." First target: a vitest project using ag-grid where ~300s of per-run import time is recoverable.
+The performance claim is "zero disk reads in workers for prebundled packages." First target: a large vitest project where ~300 s of per-run import time is recoverable.
 
 ## Repo layout
 
@@ -43,7 +43,7 @@ runs in CI).
 
 - **Per-file `__dirname` / `__filename` / `import.meta.url` identity**: each source file sees its original on-disk path even after bundling. The existing implementation is non-trivial and works; lift it largely as-is rather than rewrite.
 - **Subpath resolution covers all forms**: bare deep path (`pkg/a/b/c`), CJS `require` of same, and relative paths that land inside the package's source tree (`../../packages/pkg/a/b/c`). Symlink-aware via realpath.
-- **Multiple entry points with merging**: a package that re-exports another (e.g., `ag-grid-enterprise` re-exporting `ag-grid-community`) must be configurable as one merged bundle that both bare specifiers resolve to.
+- **Multiple entry points with merging**: a package that re-exports another (e.g., `@mui/x-data-grid-pro` re-exporting `@mui/x-data-grid`) must be configurable as one merged bundle that both bare specifiers resolve to.
 - **Package aliasing**: multiple package names can point to the same bundle.
 - **fast-fs-hash content-addressed disk cache**: parent-side only; cold-start optimization, not a worker synchronization primitive.
 - **Vitest watch mode**: invalidation handled in the parent; vitest's existing reload pipeline notifies workers.
@@ -57,7 +57,7 @@ runs in CI).
 
 **Out of scope:**
 
-- **HMR for individual source files inside a precooked bundle**. Edits to a precooked package's sources trigger a full bundle rebuild via the handle's watcher; vite's HMR pipeline picks up the new bundle file as a unit. Granular per-source HMR through the merged-module + proxy boundary is a non-trivial design that has no real user demand yet.
+- **HMR for individual source files inside a precooked bundle**. Edits to a precooked package's sources trigger a full bundle rebuild via the handle's watcher; the plugin drops the old build from each dev server environment and sends a `full-reload` to those that served it, except on vitest's own servers (those vitest calls `configureVitest` on: vitest warns that a reload of its browser tester page disrupts the run). Granular per-source HMR through the merged-module + proxy boundary is a non-trivial design that has no real user demand yet.
 - **`virtualize` mode as a separate concept from bundling**: deps are precooked into virtual modules; how they got there is an implementation detail.
 - **Per-bundle `outDir` configuration**: one cache location chosen by the plugin.
 - **`disabled: true` flag**: if you don't want the plugin, don't include it.
@@ -79,7 +79,8 @@ Tests in this repo prove **observable public behavior only** — never implement
 - **Module type**: ESM throughout (`"type": "module"`).
 - **Linter**: Vite+ (oxlint through `vp check`: `npm run lint`, `npm run lint:fix`), repo-wide. Keep functions small
   by hand: oxlint has no cognitive-complexity rule.
-- **Formatter**: Vite+ (oxfmt: `npm run format`).
+- **Formatter**: Vite+ (`vp fmt`: `npm run fmt`), never `oxfmt` called directly: it misses the `fmt` settings in
+  vite.config.ts and rewrites lines.
 - **Type checker**: tsc (`npm run typecheck`) — runs every project.
 - **Bundler for the dependencies being precooked**: rolldown.
 - **Test runner**: vitest. Scoped commands: `npm run test:precooked`, `npm run bench:precooked`,

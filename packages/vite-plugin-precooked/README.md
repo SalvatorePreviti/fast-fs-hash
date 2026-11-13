@@ -274,12 +274,12 @@ the bundle name — never of the configuration's hash:
 node_modules/.precooked/
   app/                             # the handle's `id`
     test/                          # `profile` — NODE_ENV by default
-      ag-grid/                     # bundle name
+      vendor/                      # bundle name
         node/                      # target: `node` and `browser` never share
           bundle.precook.mjs       # the artifact workers import()
           bundle.precook.mjs.map
           bundle.fsh               # tracked inputs, their hashes, the fingerprint
-          entry.ag-grid-community.<h>.mjs  # one proxy per exposed specifier
+          entry.vendor-lib.<h>.mjs # one proxy per exposed specifier
       node-entry.manifest.<pid>.json   # run-scoped, for the worker runtime
       setup-stub.<specifier>.<h>.mjs   # named in vitest's `setupFiles`
 ```
@@ -378,7 +378,7 @@ export interface VitePluginPrecooked {
   >;
   /** Tells vitest's `fsModuleCache` what the served modules depend on beyond their own source. */
   configureVitest?: (context: VitePluginPrecookedVitestContext) => void;
-  /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
+  /** Subscribes to rebuilds, so a dev server drops the old build and reloads what served it. */
   configureServer?: (server: VitePluginPrecookedServer) => void;
   /** Drops those subscriptions. */
   closeBundle?: () => void;
@@ -412,8 +412,8 @@ export interface PrecookedBundleConfig {
    *
    * ```ts
    * onImport({ specifier, importer, placement }) {
-   *   if (placement !== "sibling" && specifier === "ag-grid-enterprise") {
-   *     throw new Error(`${importer} pulls enterprise into the community chunk — every file that
+   *   if (placement !== "sibling" && specifier === "vendor-lib-pro") {
+   *     throw new Error(`${importer} pulls vendor-lib-pro into the vendor-lib chunk — every file that
    *       imports the harness would then evaluate it. Import it from the test file instead.`);
    *   }
    * }
@@ -428,7 +428,8 @@ export interface PrecookedBundleConfig {
    * (`undefined`) one is a build error.
    * - `"empty"`: every `.css` collapses to one module exporting `""` — what vite hands a `css: false`
    *   test run, so a package that injects its stylesheet at runtime behaves the same bundled.
-   * - `"inline"`: each file's text, as its own default-exported string.
+   * - `"inline"`: each file's text, as its own default-exported string; a stylesheet is an input like any source,
+   *   so editing it rebuilds the bundle (watch, disk cache).
    */
   css?: "empty" | "inline";
   /** Aliases applied inside this bundle. See {@link PrecookedAlias}. Composes after handle-level. */
@@ -492,7 +493,11 @@ export interface PrecookedBundleConfig {
   /**
    * Watch the bundle's source files. When omitted, defaults to `true`
    * unless every entry resolves inside `node_modules` (vendor packages
-   * don't change mid-session).
+   * don't change mid-session). A rebuild a source change starts waits while git holds the work tree's index lock
+   * (a checkout, a rebase): one per git operation. A lock a crashed git left holds them until it is removed.
+   * On a file system that sends no change events (a container's bind mount, WSL, a network mount), set
+   * `FAST_FS_HASH_WATCH_BACKEND=poll`: vite's `server.watch.usePolling` and `CHOKIDAR_USEPOLLING` reach only vite's own
+   * watcher.
    */
   watch?: boolean;
   /**
@@ -813,13 +818,16 @@ export interface PrecookedBundlesHandle {
    * `invalidate(name)` drops one bundle (throws on unknown name);
    * `invalidate({ filePath })` drops every bundle whose `inputFiles`
    * contains `filePath`. None of these forms touch the disk cache —
-   * use {@link invalidateDisk} for that.
+   * use {@link invalidateDisk} for that. While a dev server uses the handle, a dropped bundle is built again at once,
+   * as after a watch rebuild, and the pages of a plain `vite` dev server that loaded it reload; otherwise it builds at
+   * its next import.
    */
   invalidate(target?: string | InvalidateByFile): void;
   /**
    * Delete the on-disk generations of `name` (or of every bundle when called without args) and drop
    * in-memory state for the same. Returns the count of generations removed, each a directory holding
-   * that configuration's artifact, source map, input record and proxies.
+   * that configuration's artifact, source map, input record and proxies. While a dev server uses the handle, a dropped
+   * bundle is built again once they are removed, as {@link invalidate} does.
    */
   invalidateDisk(name?: string): Promise<number>;
   /** Eagerly build every declared bundle in parallel. */
@@ -1644,7 +1652,7 @@ thread pool — call it anywhere in your config:
 void pruneNodeCompileCache();
 ```
 
-It evicts whole build directories by age, never entries inside one:
+It evicts whole build directories by age, by default never entries inside one:
 an entry's mtime is when it was _compiled_, so the hottest entry in a
 warm cache is also its oldest, and age inside a directory would evict
 precisely backwards. The directory this process is using is pinned and
@@ -1781,8 +1789,8 @@ The package is bundled — cooked — before workers ever look at it.
 Yes. Bare-specifier imports route through the precooked bundle in
 `vite dev`, `vite build` (lib + SSR + browser), and vitest workers.
 Per-file HMR for sources _inside_ a precooked bundle is not
-implemented — edits trigger a full bundle rebuild and vite reloads
-the artifact as a unit.
+implemented — edits trigger a full bundle rebuild, and the dev server
+reloads the pages that loaded the bundle.
 
 **Does it work with `vmThreads` / `forks` / `threads` pools?**
 Yes, across all three.
@@ -1806,8 +1814,8 @@ would need rewriting at the caller's source location. Precooked
 packages should not use `import.meta.glob`.
 
 **Per-source HMR through the proxy?**
-Not implemented. The watcher rebuilds the whole bundle and vite picks
-it up as a unit.
+Not implemented. The watcher rebuilds the whole bundle, and the pages
+that loaded it reload.
 
 ---
 

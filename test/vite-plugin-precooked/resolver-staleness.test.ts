@@ -17,6 +17,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import type { PrecookedBundlesHandle } from "vite-plugin-precooked";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 
 import { definePrecookedBundles } from "./_precooked.ts";
@@ -62,35 +63,62 @@ afterEach(() => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-test("a dependency's rewritten package.json is honoured by the next build, not answered from a stale resolver", async () => {
-  await using handle = definePrecookedBundles(
-    [
-      {
-        name: "stale",
-        entries: { [SPEC]: entry },
-        transitivePackages: "bundle",
-        conditions: { names: ["source"], firstPartyOnly: false },
-        // `cache: false` so the rebuild is a real one — this is about resolution, not the disk cache.
-        cache: false,
-        watch: false,
-      },
-    ],
-    { projectRoot: projectDir, cacheDir: path.join(projectDir, ".cache") },
-  );
+test.each([
+  { call: "invalidate", drop: async (handle: PrecookedBundlesHandle) => handle.invalidate() },
+  { call: "invalidateDisk", drop: (handle: PrecookedBundlesHandle) => handle.invalidateDisk() },
+])(
+  "a dependency's rewritten package.json is honoured by the build after $call(), not answered from a stale resolver",
+  async (c) => {
+    await using handle = definePrecookedBundles(
+      [
+        {
+          name: "stale",
+          entries: { [SPEC]: entry },
+          transitivePackages: "bundle",
+          conditions: { names: ["source"], firstPartyOnly: false },
+          // `cache: false` so the rebuild is a real one — this is about resolution, not the disk cache.
+          cache: false,
+          watch: false,
+        },
+      ],
+      { projectRoot: projectDir, cacheDir: path.join(projectDir, ".cache") },
+    );
 
-  // Asserted on the artifact rather than by importing it: the fingerprint is stable across these
-  // rebuilds, so both builds write the same path and node's ESM cache would replay the first one.
-  const artifact = async (): Promise<string> => readFileSync((await handle.resolve("stale")).file, "utf8");
+    // Asserted on the artifact rather than by importing it: the fingerprint is stable across these
+    // rebuilds, so both builds write the same path and node's ESM cache would replay the first one.
+    const artifact = async (): Promise<string> => readFileSync((await handle.resolve("stale")).file, "utf8");
 
-  const first = await artifact();
-  expect(first).toContain("PRECOOKED_ORIGIN_A");
-  expect(first).not.toContain("PRECOOKED_ORIGIN_DIST");
+    const first = await artifact();
+    expect(first).toContain("PRECOOKED_ORIGIN_A");
+    expect(first).not.toContain("PRECOOKED_ORIGIN_DIST");
 
-  // What an install does: the manifest now points somewhere else.
+    // What an install does: the manifest now points somewhere else.
+    writeDep("./src-b.mjs");
+    await c.drop(handle);
+
+    const rebuilt = await artifact();
+    expect(rebuilt).toContain("PRECOOKED_ORIGIN_B");
+    expect(rebuilt).not.toContain("PRECOOKED_ORIGIN_A");
+  },
+);
+
+test("invalidate(name) of a bundle not built yet still drops the stale resolvers another bundle's build left", async () => {
+  const bundle = (name: string) => ({
+    name,
+    entries: { [`${SPEC}-${name}`]: entry },
+    transitivePackages: "bundle" as const,
+    conditions: { names: ["source"], firstPartyOnly: false },
+    cache: false,
+    watch: false,
+  });
+  await using handle = definePrecookedBundles([bundle("built"), bundle("unbuilt")], {
+    projectRoot: projectDir,
+    cacheDir: path.join(projectDir, ".cache"),
+  });
+  await handle.resolve("built");
+
   writeDep("./src-b.mjs");
-  handle.invalidate();
+  handle.invalidate("unbuilt");
 
-  const rebuilt = await artifact();
-  expect(rebuilt).toContain("PRECOOKED_ORIGIN_B");
-  expect(rebuilt).not.toContain("PRECOOKED_ORIGIN_A");
+  expect(readFileSync((await handle.resolve("unbuilt")).file, "utf8")).toContain("PRECOOKED_ORIGIN_B");
 });

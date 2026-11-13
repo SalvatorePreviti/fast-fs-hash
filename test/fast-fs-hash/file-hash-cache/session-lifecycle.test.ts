@@ -3,7 +3,8 @@
  * it does to the cache, and what its writes store.
  */
 
-import { utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { rmSync, utimesSync, writeFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -105,20 +106,27 @@ describe("a session's state", () => {
     expect([locked, await second.write()]).toEqual([true, true]);
   });
 
-  it("close() during write() cancels it: the write reports false and the file keeps what it had", async () => {
-    const path = cp();
-    // Enough files that the write is still hashing when close() runs, whenever its worker starts.
-    const files = Array.from({ length: 200 }, (_, i) => fx(`many-${i}.txt`));
-    for (const f of files) {
-      writeFileSync(f, f);
-    }
-    const cache = new FileHashCache({ cachePath: path, files, rootPath: FIXTURE_DIR });
-    const s = await cache.open();
-    const writing = s.write();
-    s.close();
-    const reader = new FileHashCache({ cachePath: path, files, rootPath: FIXTURE_DIR });
-    expect([await writing, cache.needsOpen, await statusOf(reader)]).toEqual([false, true, "missing"]);
-  });
+  // A FIFO's open blocks until a writer opens it: the write is still hashing when close() runs, however fast it is.
+  it.skipIf(process.platform === "win32")(
+    "close() during write() cancels it: the write reports false and the file keeps what it had",
+    async () => {
+      const path = cp();
+      const fifo = fx("close-during-write.fifo");
+      rmSync(fifo, { force: true });
+      execFileSync("mkfifo", [fifo]);
+      const files = [fx("a.txt"), fifo];
+      const cache = new FileHashCache({ cachePath: path, files, rootPath: FIXTURE_DIR });
+      const s = await cache.open();
+      const writing = s.write();
+      s.close();
+      const writer = spawn("sh", ["-c", ': > "$0"', fifo]); // blocks until the hash opens the FIFO, if it ever does
+      const result = await writing;
+      writer.kill();
+      rmSync(fifo);
+      const reader = make(path);
+      expect([result, cache.needsOpen, await statusOf(reader)]).toEqual([false, true, "missing"]);
+    },
+  );
 
   it("a lock-only session is closed once its write ends", async () => {
     const cache = make(cp(), { version: 3 });

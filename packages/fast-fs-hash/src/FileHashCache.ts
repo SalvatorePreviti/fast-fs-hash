@@ -22,7 +22,6 @@ import {
   emptyBuf,
   encodeFilesInto,
   encodeRootPath,
-  NO_FILES,
   setupCancel,
   teardownCancel,
 } from "./file-hash-cache-internal";
@@ -244,7 +243,7 @@ export class FileHashCache {
       next.reuseMode = true;
       next.encodedPaths = emptyBuf();
       next.fileCount = 0;
-      next.outsideRoot = NO_FILES;
+      next.outsideRoot = [];
     }
     i.config = next;
     i.invalidateAll();

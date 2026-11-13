@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +24,7 @@ import type { ReadNearestPackageJson } from "./package-json.ts";
 import { importSpecifier, relativeUnder } from "./path-utils.ts";
 import {
   buildAliasPlugin,
-  buildCssPlugin,
+  buildEmptyCssPlugin,
   buildExternalsPlugin,
   buildIntrinsicsPlugin,
   buildNativeAddonPlugin,
@@ -247,8 +246,8 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
   if (conditions.names.length > 0 || cjsResolution) {
     plugins.push(buildResolutionPlugin({ target, conditions, cjsResolution }));
   }
-  if (config.css) {
-    plugins.push(buildCssPlugin(config.css, (f) => readFile(f, "utf8")));
+  if (config.css === "empty") {
+    plugins.push(buildEmptyCssPlugin());
   }
   // Loaded up front so the intrinsics plugin can prepend its banner through
   // rust's MagicString: the sourcemap then stays exact on line 1, where a plain
@@ -272,6 +271,8 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
     // ARTIFACT's dir, not the importer's, so a native addon silently resolves to nothing. Externals
     // are named by absolute path here precisely so the artifact can live anywhere.
     makeAbsoluteExternalsRelative: false,
+    // A stylesheet as its text: a real module, so the build tracks it as an input like any source.
+    ...(config.css === "inline" ? { moduleTypes: { ".css": "text" as const } } : {}),
     logLevel: "warn",
     plugins,
     optimization: { inlineConst: { mode: "smart", pass: 1 }, pifeForModuleWrappers: true },
@@ -291,7 +292,7 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       // not a redundant safety net, it is the only `require` some modules get: `preservePaths: false`
       // installs no banner at all, and a literal `require("x")` rolldown cannot resolve (an optional
       // dep in a try/catch) stays a runtime call the transform leaves alone. Turning it off cost
-      // ag-grid3's suite 580 workers, every one of them "require is not defined".
+      // a large suite 580 workers, every one of them "require is not defined".
       // One merged chunk is the invariant: this inlines internal `import()`
       // instead of splitting into sibling chunks (each a fresh worker disk read
       // + parse, defeating the point); external dynamic imports stay external.

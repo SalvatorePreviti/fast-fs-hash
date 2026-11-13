@@ -22,10 +22,10 @@ static constexpr size_t STRING_LARGE_BUF = 65536;
  * effect — otherwise a bad arg hashes as "" or queues work behind a discarded promise.
  */
 
-/** Throws a TypeError naming `what` unless `v` is a string. */
-static FSH_FORCE_INLINE bool fsh_require_string(napi_env env, napi_value v, const char * what) {
-  napi_valuetype t;
-  if (napi_typeof(env, v, &t) == napi_ok && t == napi_string) [[likely]] {
+/** Throws a TypeError naming `what` unless `value` is a string. */
+static FSH_FORCE_INLINE bool fsh_require_string(napi_env env, napi_value value, const char * what) {
+  napi_valuetype type;
+  if (napi_typeof(env, value, &type) == napi_ok && type == napi_string) [[likely]] {
     return true;
   }
   napi_throw_type_error(env, nullptr, what);
@@ -41,19 +41,19 @@ static FSH_FORCE_INLINE uint64_t fsh_u64_saturating(double value) noexcept {
 }
 
 /**
- * The bytes of `v`, a TypedArray of byte elements (Uint8Array, Buffer, Int8Array, Uint8ClampedArray), into `data` and
- * `len`; else a TypeError naming `what`. Wider elements are refused, not read by element count: their bytes would
+ * The bytes of `value`, a TypedArray of byte elements (Uint8Array, Buffer, Int8Array, Uint8ClampedArray), into `data`
+ * and `len`; else a TypeError naming `what`. Wider elements are refused, not read by element count: their bytes would
  * follow the host's byte order. A DataView is refused too.
  */
 static FSH_FORCE_INLINE bool fsh_get_bytes(
-  napi_env env, napi_value v, const char * what, uint8_t *& data, size_t & len
+  napi_env env, napi_value value, const char * what, uint8_t *& data, size_t & len
 ) {
   bool is_ta = false;
   napi_typedarray_type type = napi_uint8_array;
   void * ptr = nullptr;
   if (
-    napi_is_typedarray(env, v, &is_ta) == napi_ok && is_ta &&
-    napi_get_typedarray_info(env, v, &type, &len, &ptr, nullptr, nullptr) == napi_ok &&
+    napi_is_typedarray(env, value, &is_ta) == napi_ok && is_ta &&
+    napi_get_typedarray_info(env, value, &type, &len, &ptr, nullptr, nullptr) == napi_ok &&
     (type == napi_uint8_array || type == napi_int8_array || type == napi_uint8_clamped_array)
   ) [[likely]] {
     data = static_cast<uint8_t *>(ptr);
@@ -69,28 +69,28 @@ static FSH_FORCE_INLINE bool fsh_get_bytes(
  * or truncated.
  */
 static FSH_FORCE_INLINE bool fsh_get_index(
-  napi_env env, napi_value v, const char * what, size_t max, size_t dflt, size_t & out
+  napi_env env, napi_value value, const char * what, size_t max, size_t dflt, size_t & out
 ) {
-  napi_valuetype t = napi_undefined;
-  if (v == nullptr || (napi_typeof(env, v, &t) == napi_ok && t == napi_undefined)) {
+  napi_valuetype type = napi_undefined;
+  if (value == nullptr || (napi_typeof(env, value, &type) == napi_ok && type == napi_undefined)) {
     out = dflt;
     return true;
   }
-  if (t != napi_number) [[unlikely]] {
+  if (type != napi_number) [[unlikely]] {
     napi_throw_type_error(env, nullptr, what);
     return false;
   }
-  double d = 0;
-  napi_get_value_double(env, v, &d);
+  double number = 0;
+  napi_get_value_double(env, value, &number);
   // 2^53 first: past it a double holds no fraction to test, and SIZE_MAX as a double rounds up to an invalid cast
   if (
-    !(d >= 0) || d > 9007199254740991.0 || d > static_cast<double>(max) ||
-    d != static_cast<double>(static_cast<uint64_t>(d))
+    !(number >= 0) || number > 9007199254740991.0 || number > static_cast<double>(max) ||
+    number != static_cast<double>(static_cast<uint64_t>(number))
   ) [[unlikely]] {
     napi_throw_range_error(env, nullptr, what);
     return false;
   }
-  out = static_cast<size_t>(d);
+  out = static_cast<size_t>(number);
   return true;
 }
 
@@ -138,7 +138,7 @@ FSH_NO_INLINE static size_t fast_encode_string(
   }
 
   auto * heap_buf = static_cast<char *>(malloc(utf8_len + 1));
-  if (!heap_buf) [[unlikely]] {
+  if (heap_buf == nullptr) [[unlikely]] {
     out_ptr = small_buf;
     return 0;
   }
@@ -150,6 +150,8 @@ FSH_NO_INLINE static size_t fast_encode_string(
 /** Free the encoded string buffer if it was heap-allocated. */
 static FSH_FORCE_INLINE void cleanup_string_buf(const char * data, const char * small_buf, const char * large_buf) {
   if (data != small_buf && data != large_buf) [[unlikely]] {
+    // free takes void *: this function owns the memory
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     free(const_cast<char *>(data));
   }
 }
@@ -185,7 +187,7 @@ FSH_NO_INLINE static XXH128_hash_t fast_hash_string(napi_env env, napi_value str
   }
 
   auto * heap = static_cast<char *>(malloc(utf8_len + 1));
-  if (!heap) [[unlikely]] {
+  if (heap == nullptr) [[unlikely]] {
     return XXH3_128bits_withSeed(reinterpret_cast<const uint8_t *>(buf), written, seed);
   }
   napi_get_value_string_utf8(env, str_val, heap, utf8_len + 1, &written);

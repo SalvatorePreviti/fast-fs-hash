@@ -19,35 +19,35 @@
 namespace fast_fs_hash {
 
   /** Read a JS string array into a vector (non-strings skipped). */
-  static std::vector<std::string> count_read_string_array_(Napi::Value v) {
+  static std::vector<std::string> count_read_string_array_(Napi::Value value) {
     std::vector<std::string> out;
-    if (!v.IsArray()) {
+    if (!value.IsArray()) {
       return out;
     }
-    auto arr = v.As<Napi::Array>();
+    const auto arr = value.As<Napi::Array>();
     const uint32_t n = arr.Length();
     out.reserve(n);
     for (uint32_t i = 0; i < n; ++i) {
-      Napi::Value e = arr.Get(i);
-      if (e.IsString()) {
-        out.push_back(e.As<Napi::String>().Utf8Value());
+      const Napi::Value item = arr.Get(i);
+      if (item.IsString()) {
+        out.push_back(item.As<Napi::String>().Utf8Value());
       }
     }
     return out;
   }
 
   /** Read the `dir` arg as a single string or an array of strings into a roots vector. */
-  static std::vector<std::string> count_read_dirs_(Napi::Value v) {
-    if (v.IsString()) {
+  static std::vector<std::string> count_read_dirs_(Napi::Value value) {
+    if (value.IsString()) {
       std::vector<std::string> out;
-      out.push_back(v.As<Napi::String>().Utf8Value());
+      out.push_back(value.As<Napi::String>().Utf8Value());
       return out;
     }
-    return count_read_string_array_(v);  // array (or empty for anything else)
+    return count_read_string_array_(value);  // array (or empty for anything else)
   }
 
-  static FSH_FORCE_INLINE uint64_t count_read_max_(Napi::Value v) {
-    return v.IsNumber() ? fsh_u64_saturating(v.As<Napi::Number>().DoubleValue()) : 0;
+  static FSH_FORCE_INLINE uint64_t count_read_max_(Napi::Value value) {
+    return value.IsNumber() ? fsh_u64_saturating(value.As<Napi::Number>().DoubleValue()) : 0;
   }
 
   static FSH_FORCE_INLINE bool count_read_bool_(const Napi::CallbackInfo & info, size_t i) {
@@ -56,7 +56,7 @@ namespace fast_fs_hash {
 
   /** countFilesSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → number */
   static Napi::Value bindCountFilesSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
       Napi::TypeError::New(env, "countFilesSync: dir must be a string or an array of strings")
         .ThrowAsJavaScriptException();
@@ -66,24 +66,24 @@ namespace fast_fs_hash {
     const std::vector<std::string> globs = count_read_string_array_(info[1]);
     const std::vector<std::string> exts = count_read_string_array_(info[2]);
     const std::vector<std::string> exclude = count_read_string_array_(info[7]);
-    const CountFilesOptions o{
-      &globs,
-      &exts,
-      &exclude,
-      count_read_max_(info[3]),
-      count_read_bool_(info, 4),
-      count_read_bool_(info, 5),
-      count_read_bool_(info, 6)
+    const CountFilesOptions opts{
+      .globs = &globs,
+      .exts = &exts,
+      .excludeGlobs = &exclude,
+      .max = count_read_max_(info[3]),
+      .recursive = count_read_bool_(info, 4),
+      .onlyFiles = count_read_bool_(info, 5),
+      .skipHidden = count_read_bool_(info, 6),
     };
     CountFilesResult result;
-    count_files_run(dirs, o, result);
+    count_files_run(dirs, opts, result);
     return Napi::Number::New(env, static_cast<double>(result.count));
   }
 
   /** countFiles(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → Promise<number> */
   static Napi::Value bindCountFiles(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
       deferred.Reject(Napi::TypeError::New(env, "countFiles: dir must be a string or an array of strings").Value());
       return deferred.Promise();
@@ -107,7 +107,7 @@ namespace fast_fs_hash {
   /** dirStatsSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → { count, files, dirs,
    * others, bytes } */
   static Napi::Value bindDirStatsSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
       Napi::TypeError::New(env, "dirStatsSync: dir must be a string or an array of strings")
         .ThrowAsJavaScriptException();
@@ -117,17 +117,17 @@ namespace fast_fs_hash {
     const std::vector<std::string> globs = count_read_string_array_(info[1]);
     const std::vector<std::string> exts = count_read_string_array_(info[2]);
     const std::vector<std::string> exclude = count_read_string_array_(info[7]);
-    const CountFilesOptions o{
-      &globs,
-      &exts,
-      &exclude,
-      count_read_max_(info[3]),
-      count_read_bool_(info, 4),
-      count_read_bool_(info, 5),
-      count_read_bool_(info, 6)
+    const CountFilesOptions opts{
+      .globs = &globs,
+      .exts = &exts,
+      .excludeGlobs = &exclude,
+      .max = count_read_max_(info[3]),
+      .recursive = count_read_bool_(info, 4),
+      .onlyFiles = count_read_bool_(info, 5),
+      .skipHidden = count_read_bool_(info, 6),
     };
     DirStatsResult result;
-    dir_stats_run(dirs, o, result);
+    dir_stats_run(dirs, opts, result);
     return dir_stats_object(env, result);
   }
 
@@ -135,8 +135,8 @@ namespace fast_fs_hash {
    * dirs, others, bytes }>
    */
   static Napi::Value bindDirStats(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
       deferred.Reject(Napi::TypeError::New(env, "dirStats: dir must be a string or an array of strings").Value());
       return deferred.Promise();

@@ -25,10 +25,13 @@ namespace fast_fs_hash {
 
   /** NUL-terminated UTF-8 path from a Uint8Array arg, read zero-copy. Returns ""
    *  for a missing/empty buffer so callers never dereference null. */
-  static FSH_FORCE_INLINE const char * cachePathArg(napi_env env, napi_value v) noexcept {
+  static FSH_FORCE_INLINE const char * cachePathArg(napi_env env, napi_value value) noexcept {
     size_t len = 0;
     void * data = nullptr;
-    if (napi_get_typedarray_info(env, v, nullptr, &len, &data, nullptr, nullptr) != napi_ok || !data || len == 0) {
+    if (
+      napi_get_typedarray_info(env, value, nullptr, &len, &data, nullptr, nullptr) != napi_ok || (data == nullptr) ||
+      len == 0
+    ) {
       return "";
     }
     return static_cast<const char *>(data);
@@ -43,16 +46,16 @@ namespace fast_fs_hash {
    * Writes status, fileHandle, cacheFileStat0/1, racySinceNs/racyWrittenNs to stateBuf on completion.
    */
   inline Napi::Value bindCacheOpen(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
 
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 4 || !info[2].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
-      auto buf = Napi::Buffer<uint8_t>::New(env, CacheHeader::SIZE);
+    if ((state == nullptr) || info.Length() < 4 || !info[2].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
+      const auto buf = Napi::Buffer<uint8_t>::New(env, CacheHeader::SIZE);
       memset(buf.Data(), 0, CacheHeader::SIZE);
-      if (state) {
+      if (state != nullptr) {
         state->status = static_cast<uint32_t>(CacheStatus::MISSING);
         state->fileHandle = FFSH_FILE_HANDLE_INVALID;
       }
@@ -129,13 +132,13 @@ namespace fast_fs_hash {
    * Writes status (MISSING on success — lock held, nothing read; else LOCK_FAILED) and fileHandle.
    */
   inline Napi::Value bindCacheOpenLockOnly(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
 
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state) [[unlikely]] {
+    if (state == nullptr) [[unlikely]] {
       deferred.Resolve(env.Undefined());
       return deferred.Promise();
     }
@@ -159,13 +162,13 @@ namespace fast_fs_hash {
    * Writes cacheFileStat0/1 to stateBuf on success.
    */
   inline Napi::Value bindCacheWrite(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
 
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 6 || !info[1].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
+    if ((state == nullptr) || info.Length() < 6 || !info[1].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
       deferred.Resolve(Napi::Number::New(env, -1));
       return deferred.Promise();
     }
@@ -211,7 +214,7 @@ namespace fast_fs_hash {
       const int32_t fileHandle = state->fileHandle;
       state->fileHandle = FFSH_FILE_HANDLE_INVALID;
       auto * addon = AddonData::get(env);
-      if (addon) [[likely]] {
+      if (addon != nullptr) [[likely]] {
         lockedFile = addon->takeHeldFile(fileHandle);
       }
     }
@@ -257,13 +260,13 @@ namespace fast_fs_hash {
    * lock. The held fd is consumed regardless of write outcome.
    */
   inline Napi::Value bindCacheWriteNew(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
 
     Napi::ObjectReference stateRef;
     CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state || info.Length() < 6 || !info[2].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
+    if ((state == nullptr) || info.Length() < 6 || !info[2].IsTypedArray() || !info[3].IsTypedArray()) [[unlikely]] {
       deferred.Resolve(Napi::Number::New(env, -1));
       return deferred.Promise();
     }
@@ -301,7 +304,7 @@ namespace fast_fs_hash {
       const int32_t fileHandle = state->fileHandle;
       state->fileHandle = FFSH_FILE_HANDLE_INVALID;
       auto * addon = AddonData::get(env);
-      if (addon) [[likely]] {
+      if (addon != nullptr) [[likely]] {
         heldFile = addon->takeHeldFile(fileHandle);
       }
     }
@@ -355,7 +358,7 @@ namespace fast_fs_hash {
     }
     state->fileHandle = FFSH_FILE_HANDLE_INVALID;
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
+    if (addon != nullptr) [[likely]] {
       addon->closeHeldFile(handle);
     }
     return Napi::Boolean::New(env, true);
@@ -380,13 +383,13 @@ namespace fast_fs_hash {
    * Reads cancelFlag from stateBuf.
    */
   inline Napi::Value bindCacheWaitUnlocked(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
 
     Napi::ObjectReference stateRef;
-    CacheStateBuf * state = parseStateBuf(info, stateRef);
+    const CacheStateBuf * state = parseStateBuf(info, stateRef);
 
-    if (!state) [[unlikely]] {
+    if (state == nullptr) [[unlikely]] {
       deferred.Resolve(Napi::Boolean::New(env, false));
       return deferred.Promise();
     }
@@ -454,7 +457,7 @@ namespace fast_fs_hash {
     auto * state = stateOf(buf.Data());
     state->cancelFlag = 1;
     auto * addon = AddonData::get(env);
-    if (addon) [[likely]] {
+    if (addon != nullptr) [[likely]] {
       addon->active_cancels.fire_by_cancel_byte(state->cancelByte());
     }
     return env.Undefined();

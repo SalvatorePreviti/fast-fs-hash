@@ -98,7 +98,7 @@
  *  Enables vectorized loads/stores without alignment checks on the hot path. */
 template <size_t N, typename T>
 FSH_FORCE_INLINE constexpr T * assume_aligned(T * ptr) noexcept {
-#if defined(__cpp_lib_assume_aligned)
+#ifdef __cpp_lib_assume_aligned
   return std::assume_aligned<N>(ptr);
 #elif defined(__GNUC__) || defined(__clang__)
   return static_cast<T *>(__builtin_assume_aligned(ptr, N));
@@ -109,15 +109,15 @@ FSH_FORCE_INLINE constexpr T * assume_aligned(T * ptr) noexcept {
 
 /** Portable aligned allocation (posix_memalign / _aligned_malloc). */
 FSH_FORCE_INLINE void * aligned_malloc(size_t alignment, size_t size) noexcept {
-  void * p;
+  void * ptr;
 #ifdef _MSC_VER
-  p = _aligned_malloc(size, alignment);
+  ptr = _aligned_malloc(size, alignment);
 #else
-  if (posix_memalign(&p, alignment, size) != 0) [[unlikely]] {
+  if (posix_memalign(&ptr, alignment, size) != 0) [[unlikely]] {
     return nullptr;
   }
 #endif
-  return p;
+  return ptr;
 }
 
 /** Portable free for memory allocated with aligned_malloc. */

@@ -533,17 +533,45 @@ describe("vite-plugin-precooked: disk cache", () => {
     // every run, forever.
     const entry = path.join(cacheDir, "reexport-only.mjs");
     writeFileSync(entry, `export { basename } from "node:path";\n`);
-    const build = async (): Promise<boolean> => {
+    const build = async () => {
       await using handle = definePrecookedBundles([{ name: "thin", entries: { thin: entry }, watch: false }], {
         cacheDir,
         projectRoot: cacheDir,
       });
-      return (await handle.resolve("thin")).fromCache;
+      const built = await handle.resolve("thin");
+      return { fromCache: built.fromCache, sourceMapFile: built.sourceMapFile };
     };
 
-    expect(await build()).toBe(false);
+    expect(await build()).toEqual({ fromCache: false, sourceMapFile: undefined });
     expect(cacheFiles(cacheDir).some((f) => f.endsWith(".precook.mjs.map"))).toBe(false);
-    expect(await build()).toBe(true);
+    expect(await build()).toEqual({ fromCache: true, sourceMapFile: undefined });
+  });
+
+  test("a bundle served from the disk cache names the same inputs and source map as the build that wrote it", async () => {
+    const entry = path.join(cacheDir, "hit-entry.mjs");
+    writeFileSync(entry, `export const value = 1;\n`);
+    const build = async () => {
+      await using handle = definePrecookedBundles([{ name: "hit", entries: { hit: entry }, watch: false }], {
+        cacheDir,
+        projectRoot: cacheDir,
+      });
+      const built = await handle.resolve("hit");
+      const inputFiles = [...built.inputFiles].sort();
+      return { file: built.file, fromCache: built.fromCache, inputFiles, sourceMapFile: built.sourceMapFile };
+    };
+
+    const written = await build();
+    const served = await build();
+
+    expect({ written: written.fromCache, served: served.fromCache }).toEqual({ written: false, served: true });
+    expect({ inputFiles: served.inputFiles, sourceMapFile: served.sourceMapFile }).toEqual({
+      inputFiles: [realpathSync(entry)],
+      sourceMapFile: `${written.file}.map`,
+    });
+    expect({ inputFiles: written.inputFiles, sourceMapFile: written.sourceMapFile }).toEqual({
+      inputFiles: [realpathSync(entry)],
+      sourceMapFile: `${written.file}.map`,
+    });
   });
 
   test("a config change is `stale`: one rebuild into the SAME path, then warm again", async () => {

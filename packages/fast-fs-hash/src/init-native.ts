@@ -114,6 +114,7 @@ export type NativePruneArgs = [
   removeAll: boolean,
   dirUnits: boolean,
   keepNewest: boolean,
+  listDeleted: boolean,
 ];
 
 /**

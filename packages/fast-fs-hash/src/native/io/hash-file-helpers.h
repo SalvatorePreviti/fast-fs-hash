@@ -18,7 +18,7 @@ namespace fast_fs_hash {
    *  putting the 576-byte XXH3_state_t on every caller's stack frame. */
   template <typename File>
   static FSH_NO_INLINE void hash_large_file(
-    File & rf, Hash128 & dest, unsigned char * rbuf, size_t initial_bytes, size_t rbs
+    File & file, Hash128 & dest, unsigned char * rbuf, size_t initial_bytes, size_t rbs
   ) noexcept {
     // Readahead is issued by the caller (stat_and_hash_file) with the exact size
     // before the first read — don't re-issue a blind to-EOF hint here.
@@ -26,34 +26,34 @@ namespace fast_fs_hash {
     XXH3_128bits_reset(&state);
     XXH3_128bits_update(&state, rbuf, initial_bytes);
     for (;;) {
-      const int64_t nr = rf.read(rbuf, rbs);
-      if (nr <= 0) [[unlikely]] {
-        if (nr == 0) [[likely]] {
+      const int64_t readLen = file.read(rbuf, rbs);
+      if (readLen <= 0) [[unlikely]] {
+        if (readLen == 0) [[likely]] {
           dest.from_xxh128_canonical(XXH3_128bits_digest(&state));
         } else {
           dest.set_zero();
         }
         return;
       }
-      XXH3_128bits_update(&state, rbuf, static_cast<size_t>(nr));
+      XXH3_128bits_update(&state, rbuf, static_cast<size_t>(readLen));
     }
   }
 
   /** Hash an already-open file. Small files (< rbs) are hashed in one shot;
    *  large files fall through to the out-of-line streaming path. */
   template <typename File>
-  static FSH_FORCE_INLINE void hash_open_file(File & rf, Hash128 & dest, unsigned char * rbuf, size_t rbs) noexcept {
-    const int64_t n = rf.read_at_most(rbuf, rbs);
+  static FSH_FORCE_INLINE void hash_open_file(File & file, Hash128 & dest, unsigned char * rbuf, size_t rbs) noexcept {
+    const int64_t n = file.read_at_most(rbuf, rbs);
     if (n < 0) [[unlikely]] {
       dest.set_zero();
       return;
     }
-    const size_t bytes = static_cast<size_t>(n);
+    const auto bytes = static_cast<size_t>(n);
     if (bytes < rbs) [[likely]] {
       dest.from_xxh128_canonical(XXH3_128bits(rbuf, bytes));
       return;
     }
-    hash_large_file(rf, dest, rbuf, rbs, rbs);
+    hash_large_file(file, dest, rbuf, rbs, rbs);
   }
 
   /** Like hash_open_file but the file size is already known (e.g. from a preceding
@@ -61,10 +61,10 @@ namespace fast_fs_hash {
    *  EOF-confirming read() that a to-`rbs` read of a smaller file would issue. */
   template <typename File>
   static FSH_FORCE_INLINE void hash_open_file_sized(
-    File & rf, Hash128 & dest, unsigned char * rbuf, size_t rbs, uint64_t size
+    File & file, Hash128 & dest, unsigned char * rbuf, size_t rbs, uint64_t size
   ) noexcept {
     if (size <= rbs) {
-      const int64_t n = rf.read_at_most(rbuf, static_cast<size_t>(size));
+      const int64_t n = file.read_at_most(rbuf, static_cast<size_t>(size));
       if (n < 0) [[unlikely]] {
         dest.set_zero();
         return;
@@ -72,7 +72,7 @@ namespace fast_fs_hash {
       dest.from_xxh128_canonical(XXH3_128bits(rbuf, static_cast<size_t>(n)));
       return;
     }
-    hash_open_file(rf, dest, rbuf, rbs);
+    hash_open_file(file, dest, rbuf, rbs);
   }
 
 }  // namespace fast_fs_hash

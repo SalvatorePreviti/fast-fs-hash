@@ -278,8 +278,8 @@ export interface PrecookedBundleConfig {
    *
    * ```ts
    * onImport({ specifier, importer, placement }) {
-   *   if (placement !== "sibling" && specifier === "ag-grid-enterprise") {
-   *     throw new Error(`${importer} pulls enterprise into the community chunk — every file that
+   *   if (placement !== "sibling" && specifier === "vendor-lib-pro") {
+   *     throw new Error(`${importer} pulls vendor-lib-pro into the vendor-lib chunk — every file that
    *       imports the harness would then evaluate it. Import it from the test file instead.`);
    *   }
    * }
@@ -294,7 +294,8 @@ export interface PrecookedBundleConfig {
    * (`undefined`) one is a build error.
    * - `"empty"`: every `.css` collapses to one module exporting `""` — what vite hands a `css: false`
    *   test run, so a package that injects its stylesheet at runtime behaves the same bundled.
-   * - `"inline"`: each file's text, as its own default-exported string.
+   * - `"inline"`: each file's text, as its own default-exported string; a stylesheet is an input like any source,
+   *   so editing it rebuilds the bundle (watch, disk cache).
    */
   css?: "empty" | "inline" | undefined;
   /** Aliases applied inside this bundle. See {@link PrecookedAlias}. Composes after handle-level. */
@@ -358,7 +359,11 @@ export interface PrecookedBundleConfig {
   /**
    * Watch the bundle's source files. When omitted, defaults to `true`
    * unless every entry resolves inside `node_modules` (vendor packages
-   * don't change mid-session).
+   * don't change mid-session). A rebuild a source change starts waits while git holds the work tree's index lock
+   * (a checkout, a rebase): one per git operation. A lock a crashed git left holds them until it is removed.
+   * On a file system that sends no change events (a container's bind mount, WSL, a network mount), set
+   * `FAST_FS_HASH_WATCH_BACKEND=poll`: vite's `server.watch.usePolling` and `CHOKIDAR_USEPOLLING` reach only vite's own
+   * watcher.
    */
   watch?: boolean | undefined;
   /**
@@ -667,13 +672,16 @@ export interface PrecookedBundlesHandle {
    * `invalidate(name)` drops one bundle (throws on unknown name);
    * `invalidate({ filePath })` drops every bundle whose `inputFiles`
    * contains `filePath`. None of these forms touch the disk cache —
-   * use {@link invalidateDisk} for that.
+   * use {@link invalidateDisk} for that. While a dev server uses the handle, a dropped bundle is built again at once,
+   * as after a watch rebuild, and the pages of a plain `vite` dev server that loaded it reload; otherwise it builds at
+   * its next import.
    */
   invalidate(target?: string | InvalidateByFile): void;
   /**
    * Delete the on-disk generations of `name` (or of every bundle when called without args) and drop
    * in-memory state for the same. Returns the count of generations removed, each a directory holding
-   * that configuration's artifact, source map, input record and proxies.
+   * that configuration's artifact, source map, input record and proxies. While a dev server uses the handle, a dropped
+   * bundle is built again once they are removed, as {@link invalidate} does.
    */
   invalidateDisk(name?: string): Promise<number>;
   /** Eagerly build every declared bundle in parallel. */

@@ -26,7 +26,7 @@ namespace digest_functions {
   ) {
     if (outOffset > out_len || out_len - outOffset < 16) [[unlikely]] {
       char msg[128];
-      snprintf(msg, sizeof(msg), "%s: outOffset + 16 exceeds output buffer size", func_name);
+      (void)snprintf(msg, sizeof(msg), "%s: outOffset + 16 exceeds output buffer size", func_name);
       Napi::RangeError::New(env, msg).ThrowAsJavaScriptException();
       return false;
     }
@@ -47,7 +47,7 @@ namespace digest_functions {
       !fsh_get_index(env, info[2], "digestBufferTo: outOffset must be an integer inside out", out_len, 0, outOffset) ||
       !checkOutputBounds(env, outOffset, out_len, "digestBufferTo")
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     XXH128_canonicalFromHash(
       reinterpret_cast<XXH128_canonical_t *>(out_ptr + outOffset), XXH3_128bits(buf_ptr, buf_len)
@@ -82,7 +82,7 @@ namespace digest_functions {
       ) ||
       !checkOutputBounds(env, outOffset, out_len, "digestBufferRangeTo")
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     XXH128_canonicalFromHash(
       reinterpret_cast<XXH128_canonical_t *>(out_ptr + outOffset), XXH3_128bits(buf_ptr + offset, length)
@@ -102,7 +102,7 @@ namespace digest_functions {
       !fsh_get_index(env, info[2], "digestStringTo: outOffset must be an integer inside out", out_len, 0, outOffset) ||
       !checkOutputBounds(env, outOffset, out_len, "digestStringTo")
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     XXH128_canonicalFromHash(
       reinterpret_cast<XXH128_canonical_t *>(out_ptr + outOffset), fast_hash_string(env, info[0], 0)
@@ -112,7 +112,7 @@ namespace digest_functions {
 
   /** digestFileTo(path, out, outOffset?, throwOnError?) → Promise<out> */
   static Napi::Value digestFileTo(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
 
     uint8_t * out_ptr = nullptr;
     size_t out_len = 0;
@@ -123,16 +123,16 @@ namespace digest_functions {
       !fsh_get_index(env, info[2], "digestFileTo: outOffset must be an integer inside out", out_len, 0, outOffset) ||
       !checkOutputBounds(env, outOffset, out_len, "digestFileTo")
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
-    auto out = info[1].As<Napi::Uint8Array>();
+    const auto out = info[1].As<Napi::Uint8Array>();
 
     bool throw_on_error = true;
     if (info.Length() > 3) {
       napi_get_value_bool(env, info[3], &throw_on_error);
     }
 
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new HashFileWorker(env, deferred, info[0].As<Napi::String>().Utf8Value(), throw_on_error);
     worker->setExternalOutput(outOffset, Napi::ObjectReference::New(out, 1));
     worker->Queue();
@@ -141,7 +141,7 @@ namespace digest_functions {
 
   /** encodedPathsDigestFilesParallelTo(pathsBuf, concurrency, output, outputOffset?, throwOnError?) → Promise */
   static Napi::Value encodedPathsDigestFilesParallelTo(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
 
     uint8_t * paths_ptr = nullptr;
     size_t paths_len = 0;
@@ -164,12 +164,12 @@ namespace digest_functions {
         outputOffset
       )
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
-    auto paths = info[0].As<Napi::Uint8Array>();
-    int concurrency = info[1].As<Napi::Number>().Int32Value();
-    auto output = info[2].As<Napi::Uint8Array>();
+    const auto paths = info[0].As<Napi::Uint8Array>();
+    const int concurrency = info[1].As<Napi::Number>().Int32Value();
+    const auto output = info[2].As<Napi::Uint8Array>();
 
     bool throw_on_error = true;
     if (info.Length() > 4) {
@@ -178,7 +178,7 @@ namespace digest_functions {
 
     const size_t available = output_len - outputOffset;
 
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new StaticHashFilesWorker(env, deferred, concurrency, throw_on_error);
     worker->setPaths(Napi::ObjectReference::New(paths, 1), paths_ptr, paths_len);
     worker->setExternalOutput(outputOffset, available, Napi::ObjectReference::New(output, 1));
@@ -188,7 +188,7 @@ namespace digest_functions {
 
   /** encodedPathsDigestFilesSequentialTo(pathsBuf, output, outputOffset?, throwOnError?) → Promise<output> */
   static Napi::Value encodedPathsDigestFilesSequentialTo(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
 
     uint8_t * paths_ptr = nullptr;
     size_t paths_len = 0;
@@ -211,11 +211,11 @@ namespace digest_functions {
         outputOffset
       )
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
-    auto paths = info[0].As<Napi::Uint8Array>();
-    auto output = info[1].As<Napi::Uint8Array>();
+    const auto paths = info[0].As<Napi::Uint8Array>();
+    const auto output = info[1].As<Napi::Uint8Array>();
 
     bool throw_on_error = true;
     if (info.Length() > 3) {
@@ -224,7 +224,7 @@ namespace digest_functions {
 
     const size_t available = output_len - outputOffset;
 
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new HashSequentialWorker(env, deferred, throw_on_error);
     worker->setPaths(Napi::ObjectReference::New(paths, 1), paths_ptr, paths_len);
     worker->setExternalOutput(outputOffset, available, Napi::ObjectReference::New(output, 1));

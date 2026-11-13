@@ -36,9 +36,6 @@ export const {
   normalizeEncodePaths,
 } = binding;
 
-/** Shared empty list — `outsideRoot` is read far more often than it is non-empty. */
-export const NO_FILES: readonly string[] = Object.freeze([]);
-
 let _emptyBufCached: Buffer | undefined;
 export function emptyBuf(): Buffer {
   return (_emptyBufCached ??= bufferAlloc(0));
@@ -134,9 +131,9 @@ export function encodeFilesInto(target: EncodedFilesTarget, root: string, files:
   const raw = Array.isArray(files) ? (files as string[]) : Array.from(files);
   const n = raw.length;
   if (n === 0) {
-    target.encodedPaths = emptyBuf();
+    target.encodedPaths = bufferAlloc(0); // its own: it keys the decoded list, which the caller may change
     target.fileCount = 0;
-    target.outsideRoot = NO_FILES;
+    target.outsideRoot = [];
     return;
   }
 
@@ -145,18 +142,16 @@ export function encodeFilesInto(target: EncodedFilesTarget, root: string, files:
     target.encodedPaths = normalizeEncodePaths(encodeRootPath(root), encodeNormalizedPaths(raw), out);
     target.fileCount = out[0] as number;
     const rejectedCount = out[1] as number;
-    let outside: readonly string[] = NO_FILES;
+    const outside: string[] = [];
     if (rejectedCount > 0) {
-      const list: string[] = [];
       for (let i = 0; i < rejectedCount; ++i) {
         // Missing only if a path held a NUL and so split into extra segments —
         // input that corrupts the encoding either way.
         const p = raw[out[2 + i] as number];
         if (p !== undefined) {
-          list.push(p);
+          outside.push(p);
         }
       }
-      outside = list;
     }
     target.outsideRoot = outside;
     return;
@@ -166,7 +161,7 @@ export function encodeFilesInto(target: EncodedFilesTarget, root: string, files:
   const normalized = normalizeFilePaths(root, raw, rejected);
   target.encodedPaths = encodeNormalizedPaths(normalized);
   target.fileCount = normalized.length;
-  target.outsideRoot = rejected.length > 0 ? rejected : NO_FILES;
+  target.outsideRoot = rejected;
 }
 
 /** Encode rootPath as a null-terminated UTF-8 buffer for zero-copy C++ reads

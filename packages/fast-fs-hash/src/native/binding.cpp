@@ -1,4 +1,8 @@
+#include <napi.h>
+
+#include "AddonData.h"
 #include "digest-functions.h"
+#include "file-hash-cache-format.h"
 #include "stream-functions.h"
 #include "lz4-functions.h"
 #include "files-equal-binding.h"
@@ -22,174 +26,180 @@
 #  include "cpu-isa.h"
 #endif
 
-static Napi::Value poolTrim(const Napi::CallbackInfo & info) {
-  auto * addon = fast_fs_hash::AddonData::get(info.Env());
-  if (addon) [[likely]] {
-    addon->pool.trim();
+namespace {
+
+  Napi::Value poolTrim(const Napi::CallbackInfo & info) {
+    auto * addon = fast_fs_hash::AddonData::get(info.Env());
+    if (addon != nullptr) [[likely]] {
+      addon->pool.trim();
+    }
+    return info.Env().Undefined();
   }
-  return info.Env().Undefined();
-}
 
-/** Which optimized builds this CPU and OS can run: `avx2` the x86-64-v3 one, `avx512` the v4 one. */
-static Napi::Value getCpuFeatures(const Napi::CallbackInfo & info) {
-  auto env = info.Env();
-  auto obj = Napi::Object::New(env);
+  /** Which optimized builds this CPU and OS can run: `avx2` the x86-64-v3 one, `avx512` the v4 one. */
+  Napi::Value getCpuFeatures(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    auto obj = Napi::Object::New(env);
 #if defined(__x86_64__) || defined(_M_X64)
-  const int level = fast_fs_hash::fsh_x86_level(fast_fs_hash::fsh_read_cpuid());
+    const int level = fast_fs_hash::fsh_x86_level(fast_fs_hash::fsh_read_cpuid());
 #else
-  const int level = 0;
+    const int level = 0;
 #endif
-  obj.Set("avx2", Napi::Boolean::New(env, level >= 3));
-  obj.Set("avx512", Napi::Boolean::New(env, level >= 4));
-  return obj;
-}
+    obj.Set("avx2", Napi::Boolean::New(env, level >= 3));
+    obj.Set("avx512", Napi::Boolean::New(env, level >= 4));
+    return obj;
+  }
 
-static Napi::Object Init(Napi::Env env, Napi::Object exports) {
-  fast_fs_hash::AddonData::init(env);
+  Napi::Object Init(Napi::Env env, Napi::Object exports) {
+    fast_fs_hash::AddonData::init(env);
 
-  // CPU feature detection (used by init-native.ts to pick the right ISA variant)
-  exports.Set("getCpuFeatures", Napi::Function::New(env, getCpuFeatures));
+    // CPU feature detection (used by init-native.ts to pick the right ISA variant)
+    exports.Set("getCpuFeatures", Napi::Function::New(env, getCpuFeatures));
 
-  // Digest functions (seed=0, optional outOffset)
-  exports.Set("digestBufferTo", Napi::Function::New(env, digest_functions::digestBufferTo));
-  exports.Set("digestBufferRangeTo", Napi::Function::New(env, digest_functions::digestBufferRangeTo));
-  exports.Set("digestStringTo", Napi::Function::New(env, digest_functions::digestStringTo));
+    // Digest functions (seed=0, optional outOffset)
+    exports.Set("digestBufferTo", Napi::Function::New(env, digest_functions::digestBufferTo));
+    exports.Set("digestBufferRangeTo", Napi::Function::New(env, digest_functions::digestBufferRangeTo));
+    exports.Set("digestStringTo", Napi::Function::New(env, digest_functions::digestStringTo));
 
-  // File-hashing functions (standalone)
-  exports.Set(
-    "encodedPathsDigestFilesParallelTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesParallelTo)
-  );
-  exports.Set(
-    "encodedPathsDigestFilesSequentialTo",
-    Napi::Function::New(env, digest_functions::encodedPathsDigestFilesSequentialTo)
-  );
-  exports.Set("digestFileTo", Napi::Function::New(env, digest_functions::digestFileTo));
+    // File-hashing functions (standalone)
+    exports.Set(
+      "encodedPathsDigestFilesParallelTo", Napi::Function::New(env, digest_functions::encodedPathsDigestFilesParallelTo)
+    );
+    exports.Set(
+      "encodedPathsDigestFilesSequentialTo",
+      Napi::Function::New(env, digest_functions::encodedPathsDigestFilesSequentialTo)
+    );
+    exports.Set("digestFileTo", Napi::Function::New(env, digest_functions::digestFileTo));
 
-  // Stream functions (state-buffer based, no ObjectWrap)
-  exports.Set("streamAllocState", Napi::Function::New(env, stream_functions::streamAllocState));
-  exports.Set("streamReset", Napi::Function::New(env, stream_functions::streamReset));
-  exports.Set("streamAddBuffer", Napi::Function::New(env, stream_functions::streamAddBuffer));
-  exports.Set("streamAddString", Napi::Function::New(env, stream_functions::streamAddString));
-  exports.Set("streamDigestTo", Napi::Function::New(env, stream_functions::streamDigestTo));
-  exports.Set("streamAddFile", Napi::Function::New(env, stream_functions::streamAddFile));
-  exports.Set("streamAddFilesParallel", Napi::Function::New(env, stream_functions::streamAddFilesParallel));
-  exports.Set("streamAddFilesSequential", Napi::Function::New(env, stream_functions::streamAddFilesSequential));
-  exports.Set("streamIsBusy", Napi::Function::New(env, stream_functions::streamIsBusy));
-  exports.Set("streamClone", Napi::Function::New(env, stream_functions::streamClone));
+    // Stream functions (state-buffer based, no ObjectWrap)
+    exports.Set("streamAllocState", Napi::Function::New(env, stream_functions::streamAllocState));
+    exports.Set("streamReset", Napi::Function::New(env, stream_functions::streamReset));
+    exports.Set("streamAddBuffer", Napi::Function::New(env, stream_functions::streamAddBuffer));
+    exports.Set("streamAddString", Napi::Function::New(env, stream_functions::streamAddString));
+    exports.Set("streamDigestTo", Napi::Function::New(env, stream_functions::streamDigestTo));
+    exports.Set("streamAddFile", Napi::Function::New(env, stream_functions::streamAddFile));
+    exports.Set("streamAddFilesParallel", Napi::Function::New(env, stream_functions::streamAddFilesParallel));
+    exports.Set("streamAddFilesSequential", Napi::Function::New(env, stream_functions::streamAddFilesSequential));
+    exports.Set("streamIsBusy", Napi::Function::New(env, stream_functions::streamIsBusy));
+    exports.Set("streamClone", Napi::Function::New(env, stream_functions::streamClone));
 
-  // Cache functions (always-locking: open acquires lock, write uses locked fd)
-  exports.Set("cacheOpen", Napi::Function::New(env, fast_fs_hash::bindCacheOpen));
-  exports.Set("cacheOpenLockOnly", Napi::Function::New(env, fast_fs_hash::bindCacheOpenLockOnly));
-  exports.Set("cacheWrite", Napi::Function::New(env, fast_fs_hash::bindCacheWrite));
-  exports.Set("cacheWriteNew", Napi::Function::New(env, fast_fs_hash::bindCacheWriteNew));
+    // Cache functions (always-locking: open acquires lock, write uses locked fd)
+    exports.Set("cacheOpen", Napi::Function::New(env, fast_fs_hash::bindCacheOpen));
+    exports.Set("cacheOpenLockOnly", Napi::Function::New(env, fast_fs_hash::bindCacheOpenLockOnly));
+    exports.Set("cacheWrite", Napi::Function::New(env, fast_fs_hash::bindCacheWrite));
+    exports.Set("cacheWriteNew", Napi::Function::New(env, fast_fs_hash::bindCacheWriteNew));
 
-  // ABI guard — JS asserts these against its own constants at load, so a stale
-  // native binary paired with newer JS fails loudly instead of misreading fields.
-  exports.Set("cacheAbiVersion", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CACHE_ABI_VERSION)));
-  exports.Set(
-    "cacheAbiStateHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheStateBuf::HEADER_SIZE))
-  );
-  exports.Set("cacheAbiHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheHeader::SIZE)));
+    // ABI guard — JS asserts these against its own constants at load, so a stale
+    // native binary paired with newer JS fails loudly instead of misreading fields.
+    exports.Set("cacheAbiVersion", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CACHE_ABI_VERSION)));
+    exports.Set(
+      "cacheAbiStateHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheStateBuf::HEADER_SIZE))
+    );
+    exports.Set("cacheAbiHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheHeader::SIZE)));
 
-  // Cache close / query / cancel
-  exports.Set("cacheClose", Napi::Function::New(env, fast_fs_hash::bindCacheClose));
-  exports.Set("cacheIsLocked", Napi::Function::New(env, fast_fs_hash::bindCacheIsLocked));
-  exports.Set("cacheWaitUnlocked", Napi::Function::New(env, fast_fs_hash::bindCacheWaitUnlocked));
-  exports.Set("cacheFireCancel", Napi::Function::New(env, fast_fs_hash::bindCacheFireCancel));
-  exports.Set("cacheStatHash", Napi::Function::New(env, fast_fs_hash::bindCacheStatHash));
+    // Cache close / query / cancel
+    exports.Set("cacheClose", Napi::Function::New(env, fast_fs_hash::bindCacheClose));
+    exports.Set("cacheIsLocked", Napi::Function::New(env, fast_fs_hash::bindCacheIsLocked));
+    exports.Set("cacheWaitUnlocked", Napi::Function::New(env, fast_fs_hash::bindCacheWaitUnlocked));
+    exports.Set("cacheFireCancel", Napi::Function::New(env, fast_fs_hash::bindCacheFireCancel));
+    exports.Set("cacheStatHash", Napi::Function::New(env, fast_fs_hash::bindCacheStatHash));
 
-  // File comparison
-  exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
-  exports.Set("writeFileAtomic", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomic));
-  exports.Set("writeFileAtomicIfChanged", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicIfChanged));
+    // File comparison
+    exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
+    exports.Set("writeFileAtomic", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomic));
+    exports.Set("writeFileAtomicIfChanged", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicIfChanged));
 
-  // Path normalization (relativize + sort + dedup over the encoded buffer)
-  exports.Set("normalizeEncodePaths", Napi::Function::New(env, fast_fs_hash::bindNormalizeEncodePaths));
+    // Path normalization (relativize + sort + dedup over the encoded buffer)
+    exports.Set("normalizeEncodePaths", Napi::Function::New(env, fast_fs_hash::bindNormalizeEncodePaths));
 
-  // Project root discovery
-  exports.Set("findProjectRoot", Napi::Function::New(env, fast_fs_hash::bindFindProjectRoot));
-  exports.Set("findProjectRootSync", Napi::Function::New(env, fast_fs_hash::bindFindProjectRootSync));
+    // Project root discovery
+    exports.Set("findProjectRoot", Napi::Function::New(env, fast_fs_hash::bindFindProjectRoot));
+    exports.Set("findProjectRootSync", Napi::Function::New(env, fast_fs_hash::bindFindProjectRootSync));
 
-  // Nearest project files (faster — no gitRoot / no root* / early-exit)
-  exports.Set("findNearestProjectFiles", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFiles));
-  exports.Set("findNearestProjectFilesSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFilesSync));
-  exports.Set("findNearestFile", Napi::Function::New(env, fast_fs_hash::bindFindNearestFile));
-  exports.Set("findNearestFileSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestFileSync));
+    // Nearest project files (faster — no gitRoot / no root* / early-exit)
+    exports.Set("findNearestProjectFiles", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFiles));
+    exports.Set("findNearestProjectFilesSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestProjectFilesSync));
+    exports.Set("findNearestFile", Napi::Function::New(env, fast_fs_hash::bindFindNearestFile));
+    exports.Set("findNearestFileSync", Napi::Function::New(env, fast_fs_hash::bindFindNearestFileSync));
 
-  // Directory file counting (readdir/FindFirstFile with glob/extension filters + early-exit)
-  exports.Set("countFiles", Napi::Function::New(env, fast_fs_hash::bindCountFiles));
-  exports.Set("countFilesSync", Napi::Function::New(env, fast_fs_hash::bindCountFilesSync));
+    // Directory file counting (readdir/FindFirstFile with glob/extension filters + early-exit)
+    exports.Set("countFiles", Napi::Function::New(env, fast_fs_hash::bindCountFiles));
+    exports.Set("countFilesSync", Napi::Function::New(env, fast_fs_hash::bindCountFilesSync));
 
-  // Directory stats: count + summed size (bigint)
-  exports.Set("dirStats", Napi::Function::New(env, fast_fs_hash::bindDirStats));
-  exports.Set("dirStatsSync", Napi::Function::New(env, fast_fs_hash::bindDirStatsSync));
+    // Directory stats: count + summed size (bigint)
+    exports.Set("dirStats", Napi::Function::New(env, fast_fs_hash::bindDirStats));
+    exports.Set("dirStatsSync", Napi::Function::New(env, fast_fs_hash::bindDirStatsSync));
 
-  // Directory pruning: delete surplus files by count/age/size/free-space policy
-  exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
-  exports.Set("pruneFilesSync", Napi::Function::New(env, fast_fs_hash::bindPruneFilesSync));
+    // Directory pruning: delete surplus files by count/age/size/free-space policy
+    exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
+    exports.Set("pruneFilesSync", Napi::Function::New(env, fast_fs_hash::bindPruneFilesSync));
 
-  // Source maps
-  exports.Set("sourceMapOpen", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpen));
-  exports.Set("sourceMapOpenSync", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpenSync));
-  exports.Set("sourceMapParse", Napi::Function::New(env, fast_fs_hash::bindSourceMapParse));
-  exports.Set("sourceMapMeta", Napi::Function::New(env, fast_fs_hash::bindSourceMapMeta));
-  exports.Set("sourceMapQuery", Napi::Function::New(env, fast_fs_hash::bindSourceMapQuery));
-  exports.Set("sourceMapQueryMany", Napi::Function::New(env, fast_fs_hash::bindSourceMapQueryMany));
-  exports.Set("sourceMapStringAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapStringAt));
-  exports.Set("sourceMapStrings", Napi::Function::New(env, fast_fs_hash::bindSourceMapStrings));
-  exports.Set("sourceMapContentAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapContentAt));
-  exports.Set("sourceMapClose", Napi::Function::New(env, fast_fs_hash::bindSourceMapClose));
+    // Source maps
+    exports.Set("sourceMapOpen", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpen));
+    exports.Set("sourceMapOpenSync", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpenSync));
+    exports.Set("sourceMapParse", Napi::Function::New(env, fast_fs_hash::bindSourceMapParse));
+    exports.Set("sourceMapMeta", Napi::Function::New(env, fast_fs_hash::bindSourceMapMeta));
+    exports.Set("sourceMapQuery", Napi::Function::New(env, fast_fs_hash::bindSourceMapQuery));
+    exports.Set("sourceMapQueryMany", Napi::Function::New(env, fast_fs_hash::bindSourceMapQueryMany));
+    exports.Set("sourceMapStringAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapStringAt));
+    exports.Set("sourceMapStrings", Napi::Function::New(env, fast_fs_hash::bindSourceMapStrings));
+    exports.Set("sourceMapContentAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapContentAt));
+    exports.Set("sourceMapClose", Napi::Function::New(env, fast_fs_hash::bindSourceMapClose));
 
-  // Shared source text
-  exports.Set("sourceTextSync", Napi::Function::New(env, fast_fs_hash::bindSourceTextSync));
-  exports.Set("resolutionsOpen", Napi::Function::New(env, fast_fs_hash::bindResolutionsOpen));
-  exports.Set("resolutionsGet", Napi::Function::New(env, fast_fs_hash::bindResolutionsGet));
-  exports.Set("resolutionsSet", Napi::Function::New(env, fast_fs_hash::bindResolutionsSet));
-  exports.Set("resolutionsClear", Napi::Function::New(env, fast_fs_hash::bindResolutionsClear));
+    // Shared source text
+    exports.Set("sourceTextSync", Napi::Function::New(env, fast_fs_hash::bindSourceTextSync));
+    exports.Set("resolutionsOpen", Napi::Function::New(env, fast_fs_hash::bindResolutionsOpen));
+    exports.Set("resolutionsGet", Napi::Function::New(env, fast_fs_hash::bindResolutionsGet));
+    exports.Set("resolutionsSet", Napi::Function::New(env, fast_fs_hash::bindResolutionsSet));
+    exports.Set("resolutionsClear", Napi::Function::New(env, fast_fs_hash::bindResolutionsClear));
 
-  // File watcher
-  exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));
-  exports.Set("watchBackends", Napi::Function::New(env, fast_fs_hash::bindWatchBackends));
-  exports.Set("watchClose", Napi::Function::New(env, fast_fs_hash::bindWatchClose));
-  exports.Set("watchSetTargets", Napi::Function::New(env, fast_fs_hash::bindWatchSetTargets));
-  exports.Set("watchSetRef", Napi::Function::New(env, fast_fs_hash::bindWatchSetRef));
-  exports.Set("watchSetHold", Napi::Function::New(env, fast_fs_hash::bindWatchSetHold));
-  exports.Set("watchBackend", Napi::Function::New(env, fast_fs_hash::bindWatchBackend));
-  exports.Set("watchFlush", Napi::Function::New(env, fast_fs_hash::bindWatchFlush));
-  exports.Set("watchPending", Napi::Function::New(env, fast_fs_hash::bindWatchPending));
-  exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
-  exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
-  exports.Set("ignoreCreate", Napi::Function::New(env, fast_fs_hash::bindIgnoreCreate));
-  exports.Set("ignoreTest", Napi::Function::New(env, fast_fs_hash::bindIgnoreTest));
-  exports.Set("ignoreClear", Napi::Function::New(env, fast_fs_hash::bindIgnoreClear));
+    // File watcher
+    exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));
+    exports.Set("watchBackends", Napi::Function::New(env, fast_fs_hash::bindWatchBackends));
+    exports.Set("watchClose", Napi::Function::New(env, fast_fs_hash::bindWatchClose));
+    exports.Set("watchSetTargets", Napi::Function::New(env, fast_fs_hash::bindWatchSetTargets));
+    exports.Set("watchSetRef", Napi::Function::New(env, fast_fs_hash::bindWatchSetRef));
+    exports.Set("watchSetHold", Napi::Function::New(env, fast_fs_hash::bindWatchSetHold));
+    exports.Set("watchBackend", Napi::Function::New(env, fast_fs_hash::bindWatchBackend));
+    exports.Set("watchFlush", Napi::Function::New(env, fast_fs_hash::bindWatchFlush));
+    exports.Set("watchPending", Napi::Function::New(env, fast_fs_hash::bindWatchPending));
+    exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));
+    exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
+    exports.Set("ignoreCreate", Napi::Function::New(env, fast_fs_hash::bindIgnoreCreate));
+    exports.Set("ignoreTest", Napi::Function::New(env, fast_fs_hash::bindIgnoreTest));
+    exports.Set("ignoreClear", Napi::Function::New(env, fast_fs_hash::bindIgnoreClear));
 
-  // Process-global lease registry (shared across worker_threads)
-  exports.Set("leaseClaim", Napi::Function::New(env, fast_fs_hash::bindLeaseClaim));
-  exports.Set("leaseRelease", Napi::Function::New(env, fast_fs_hash::bindLeaseRelease));
-  exports.Set("leaseSize", Napi::Function::New(env, fast_fs_hash::bindLeaseSize));
-  exports.Set("leaseClear", Napi::Function::New(env, fast_fs_hash::bindLeaseClear));
+    // Process-global lease registry (shared across worker_threads)
+    exports.Set("leaseClaim", Napi::Function::New(env, fast_fs_hash::bindLeaseClaim));
+    exports.Set("leaseRelease", Napi::Function::New(env, fast_fs_hash::bindLeaseRelease));
+    exports.Set("leaseSize", Napi::Function::New(env, fast_fs_hash::bindLeaseSize));
+    exports.Set("leaseClear", Napi::Function::New(env, fast_fs_hash::bindLeaseClear));
 
-  // Pool management
-  exports.Set("poolTrim", Napi::Function::New(env, poolTrim));
+    // Pool management
+    exports.Set("poolTrim", Napi::Function::New(env, poolTrim));
 
-  // LZ4 block compression
-  exports.Set("lz4CompressBlock", Napi::Function::New(env, lz4_functions::lz4CompressBlock));
-  exports.Set("lz4CompressBlockTo", Napi::Function::New(env, lz4_functions::lz4CompressBlockTo));
-  exports.Set("lz4CompressBlockAsync", Napi::Function::New(env, lz4_functions::lz4CompressBlockAsync));
-  exports.Set("lz4DecompressBlock", Napi::Function::New(env, lz4_functions::lz4DecompressBlock));
-  exports.Set("lz4DecompressBlockTo", Napi::Function::New(env, lz4_functions::lz4DecompressBlockTo));
-  exports.Set("lz4DecompressBlockAsync", Napi::Function::New(env, lz4_functions::lz4DecompressBlockAsync));
-  exports.Set("lz4CompressBound", Napi::Function::New(env, lz4_functions::lz4CompressBound));
-  exports.Set("lz4ReadAndCompress", Napi::Function::New(env, lz4_functions::lz4CompressFile));
-  exports.Set("lz4DecompressAndWrite", Napi::Function::New(env, lz4_functions::lz4DecompressAndWrite));
+    // LZ4 block compression
+    exports.Set("lz4CompressBlock", Napi::Function::New(env, lz4_functions::lz4CompressBlock));
+    exports.Set("lz4CompressBlockTo", Napi::Function::New(env, lz4_functions::lz4CompressBlockTo));
+    exports.Set("lz4CompressBlockAsync", Napi::Function::New(env, lz4_functions::lz4CompressBlockAsync));
+    exports.Set("lz4DecompressBlock", Napi::Function::New(env, lz4_functions::lz4DecompressBlock));
+    exports.Set("lz4DecompressBlockTo", Napi::Function::New(env, lz4_functions::lz4DecompressBlockTo));
+    exports.Set("lz4DecompressBlockAsync", Napi::Function::New(env, lz4_functions::lz4DecompressBlockAsync));
+    exports.Set("lz4CompressBound", Napi::Function::New(env, lz4_functions::lz4CompressBound));
+    exports.Set("lz4ReadAndCompress", Napi::Function::New(env, lz4_functions::lz4CompressFile));
+    exports.Set("lz4DecompressAndWrite", Napi::Function::New(env, lz4_functions::lz4DecompressAndWrite));
 
-  return exports;
-}
+    return exports;
+  }
+
+}  // namespace
 
 #if defined(__GNUC__) || defined(__clang__)
 #  pragma GCC visibility push(default)
 #endif
 
+// the macro defines the module's static entry point
+// NOLINTNEXTLINE(misc-use-anonymous-namespace,misc-include-cleaner)
 NODE_API_MODULE(fast_fs_hash, Init)
 
 #if defined(__GNUC__) || defined(__clang__)

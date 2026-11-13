@@ -16,24 +16,24 @@ namespace fast_fs_hash {
   /** Build `{ path, content }` from a NearestFileResult. `path` is null when
    *  nothing matched; `content` is null unless a read was asked for AND succeeded,
    *  so a found-but-unreadable file is distinguishable from a miss. */
-  inline napi_value buildNearestFileObject(napi_env env, const NearestFileResult & r, bool wantRead) noexcept {
+  inline napi_value buildNearestFileObject(napi_env env, const NearestFileResult & result, bool wantRead) noexcept {
     napi_value obj;
     if (napi_create_object(env, &obj) != napi_ok) {
       return nullptr;
     }
 
     napi_value pathValue;
-    if (!r.found || napi_create_string_utf8(env, r.path.data(), r.path.size(), &pathValue) != napi_ok) {
+    if (!result.found || napi_create_string_utf8(env, result.path.data(), result.path.size(), &pathValue) != napi_ok) {
       napi_get_null(env, &pathValue);
     }
     napi_set_named_property(env, obj, "path", pathValue);
 
     napi_value contentValue;
-    if (!wantRead || !r.found || r.readFailed) {
+    if (!wantRead || !result.found || result.readFailed) {
       napi_get_null(env, &contentValue);
     } else {
       void * data = nullptr;
-      if (napi_create_buffer_copy(env, r.content.size(), r.content.data(), &data, &contentValue) != napi_ok) {
+      if (napi_create_buffer_copy(env, result.content.size(), result.content.data(), &data, &contentValue) != napi_ok) {
         napi_get_null(env, &contentValue);
       }
     }
@@ -60,6 +60,7 @@ namespace fast_fs_hash {
       stopPath_(std::move(stopPath)),
       wantRead_(wantRead) {}
 
+   protected:
     void Execute() override {
       walkNearestFile(
         this->startPath_.c_str(),
@@ -69,7 +70,7 @@ namespace fast_fs_hash {
         this->wantRead_,
         this->result_
       );
-      if (this->result_.error) {
+      if (this->result_.error != nullptr) {
         this->signal(this->result_.error);
         return;
       }
@@ -78,7 +79,7 @@ namespace fast_fs_hash {
 
     void OnOK() override {
       napi_value obj = buildNearestFileObject(this->env, this->result_, this->wantRead_);
-      if (!obj) {
+      if (obj == nullptr) {
         this->deferred.Reject(
           Napi::Error::New(Napi::Env(this->env), "findNearestFile: failed to build result object").Value()
         );

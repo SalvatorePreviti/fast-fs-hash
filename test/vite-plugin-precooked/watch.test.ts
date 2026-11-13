@@ -190,6 +190,38 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     },
   );
 
+  test("rebuilds once git releases its index lock, never for a half-done checkout", async () => {
+    mkdirSync(path.join(dir, ".git"));
+    const lock = path.join(dir, ".git", "index.lock");
+    const entry = makePkg("v1").entry;
+    let started!: () => void;
+    const watcherStarted = new Promise<void>((resolve) => (started = resolve));
+    await using handle = definePrecookedBundles(
+      [{ name: "git-pkg", entries: { "@precooked-fixtures/pkg": entry }, cache: false }],
+      { watchDebounceMs: 0, logger: { debug: (message) => message === "watcher started" && started() } },
+    );
+    const firstRebuild = new Promise<string>((resolve) => {
+      const unsubscribe = handle._subscribe("git-pkg", (built) => {
+        unsubscribe();
+        resolve(readFileSync(built.file, "utf8"));
+      });
+    });
+    await handle.resolve("git-pkg");
+    await watcherStarted;
+
+    writeFileSync(lock, "");
+    writeFileSync(entry, `export const value = "v2";\n`);
+    await new Promise((r) => setTimeout(r, 200)); // time for a watcher not waiting on git to rebuild v2
+    writeFileSync(entry, `export const value = "v3";\n`);
+    rmSync(lock);
+
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("no rebuild within 4s of the lock's release")), 4000),
+    );
+    const code = await Promise.race([firstRebuild, timeout]);
+    expect({ v2: code.includes("v2"), v3: code.includes("v3") }).toEqual({ v2: false, v3: true });
+  });
+
   test("subscribing does NOT trigger a build; the bundle stays lazy until resolve", async () => {
     const { entry } = makePkg("v1");
 
@@ -290,6 +322,23 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     const second = await handle.resolve("inv");
     expect(readFileSync(second.file, "utf8")).toContain("b");
     expect(second).not.toBe(first); // fresh BuiltBundle instance
+  });
+
+  test("invalidate(name) of a bundle nothing serves builds nothing until its next resolve", async () => {
+    const entry = makePkg("a").entry;
+    const builds: string[] = [];
+    await using handle = definePrecookedBundles(
+      [{ name: "lazy", entries: { "@precooked-fixtures/pkg": entry }, cache: false, watch: false }],
+      { onBundleBuilt: (_built, context) => builds.push(context.name) },
+    );
+    await handle.resolve("lazy");
+
+    handle.invalidate("lazy");
+    handle.invalidate("lazy");
+    await handle.resolve("lazy");
+    await new Promise((resolve) => setImmediate(resolve)); // past the resolved build's own callbacks
+
+    expect(builds).toEqual(["lazy", "lazy"]);
   });
 
   test("invalidate() with no args drops every bundle", async () => {

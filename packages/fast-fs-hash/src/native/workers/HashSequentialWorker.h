@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_HASH_SEQUENTIAL_WORKER_H
 #define _FAST_FS_HASH_HASH_SEQUENTIAL_WORKER_H
 
+#include <utility>
+
 #include "includes.h"
 #include "AlignedPtr.h"
 #include "PathIndex.h"
@@ -53,6 +55,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     this->has_external_ = true;
   }
 
+ protected:
   void Execute() override {
     const bool is_static = this->has_external_;
 
@@ -61,7 +64,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
       return;
     }
 
-    PathIndex paths(this->paths_data_, this->paths_len_);
+    const PathIndex paths(this->paths_data_, this->paths_len_);
     if (paths.oom()) [[unlikely]] {
       this->signal("hashFilesSequential: out of memory");
       return;
@@ -90,7 +93,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
       XXH3_copyState(state, instance);
     }
 
-    AlignedPtr<uint8_t> rbuf(64, fast_fs_hash::READ_BUFFER_SIZE);
+    const AlignedPtr<uint8_t> rbuf(64, fast_fs_hash::READ_BUFFER_SIZE);
     if (!rbuf) [[unlikely]] {
       this->signal("hashFilesSequential: out of memory");
       return;
@@ -124,7 +127,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
         if (n == 0) {
           break;
         }
-        if (!advised && n == static_cast<int64_t>(fast_fs_hash::READ_BUFFER_SIZE)) [[unlikely]] {
+        if (!advised && std::cmp_equal(n, fast_fs_hash::READ_BUFFER_SIZE)) [[unlikely]] {
           // First read filled the buffer → large file: prefetch the remainder to EOF.
           file.advise_read(static_cast<int64_t>(fast_fs_hash::READ_BUFFER_SIZE), 0);
           advised = true;
@@ -143,20 +146,20 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
   }
 
   void OnOK() override {
-    if (this->state_ptr_) {
+    if (this->state_ptr_ != nullptr) {
       fast_fs_hash::clearStreamBusy(this->state_ptr_);
     }
-    auto env = Napi::Env(this->env);
-    Napi::HandleScope scope(env);
+    const auto env = Napi::Env(this->env);
+    const Napi::HandleScope scope(env);
 
     if (this->has_external_) {
       // Copy the digest into the live backing store on the JS thread — it may
       // have been detached/resized while pending; re-check bounds.
       auto out = this->external_ref_.Value().As<Napi::Uint8Array>();
-      uint8_t * p = out.Data();
+      uint8_t * bytes = out.Data();
       const size_t len = out.ByteLength();
-      if (p && static_cast<size_t>(this->external_offset_) + 16 <= len) {
-        memcpy(p + this->external_offset_, this->digest_, 16);
+      if ((bytes != nullptr) && static_cast<size_t>(this->external_offset_) + 16 <= len) {
+        memcpy(bytes + this->external_offset_, this->digest_, 16);
       }
       this->deferred.Resolve(out);
     } else {
@@ -164,11 +167,11 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     }
   }
 
-  void OnError(const Napi::Error & e) override {
-    if (this->state_ptr_) {
+  void OnError(const Napi::Error & error) override {
+    if (this->state_ptr_ != nullptr) {
       fast_fs_hash::clearStreamBusy(this->state_ptr_);
     }
-    this->deferred.Reject(e.Value());
+    this->deferred.Reject(error.Value());
   }
 
  private:

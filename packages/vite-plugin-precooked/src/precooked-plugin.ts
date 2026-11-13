@@ -24,6 +24,7 @@ import type {
   PrecookedOptions,
   PrecookedPluginContext,
   VitePluginPrecooked,
+  VitePluginPrecookedModuleNode,
   VitePluginPrecookedResolvedConfig,
   VitePluginPrecookedResolveResult,
   VitePluginPrecookedUserConfig,
@@ -37,8 +38,8 @@ import { publishWorkerManifest, workerExecArgv, workerManifestEnv, writeSetupStu
  * Vite's alias stage runs before EVERY plugin, `enforce: "pre"` included, so such an alias wins and
  * the package is never offered to precooked at all. Not inlined, not duplicated — simply not
  * precooked: no artifact, no error, every test still green, and the only trace a transform time
- * nobody was watching. That is how `ag-grid-enterprise` stopped being precooked the moment it moved
- * into a bundle of its own and fell off the consumer's hand-written strip-list.
+ * nobody was watching. That is how a package stops being precooked the moment it moves into a
+ * bundle of its own and falls off the consumer's hand-written strip-list.
  *
  * A warning rather than a fix or a failure, and both halves of that are deliberate. Nothing here can
  * fix it: a path into the package is served from the chunk only when vite's resolver routes the
@@ -150,10 +151,9 @@ interface TargetState {
   specifiersByBundle: Map<string, Set<string>>;
   moduleMapsByBundle: Map<string, ModuleMap>;
   /**
-   * Specifiers this target has already failed to resolve, from any importer. Without it every repeat
-   * import of a deep path that is not in the chunk re-runs the whole miss — a resolver call and a `realpath`
-   * syscall — and a miss is answered on every single import, since only hits are cached below.
-   * Dropped whenever a build republishes, which is the only thing that can change the answer.
+   * Misses no importer can change (no owner, a bundle exposing no modules, or the owner's own resolution landing
+   * outside the chunk), dropped when a build republishes. One the importer's `node_modules` answers is not kept: an
+   * install changes it, not a rebuild.
    */
   unresolved: Set<string>;
   /** Shares an in-flight build+populate across concurrent resolveId calls. */
@@ -248,6 +248,8 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
   let isBuild = false;
   // Set in `config`: whether it was vitest that configured this instance.
   let vitestConfigured = false;
+  // Set when vitest calls `configureVitest`: this instance's server is vitest's, whose runs a reload would disrupt.
+  let vitestServer = false;
 
   // Both lookups below run per resolve; the handle's array is a linear scan.
   const bundlesByName = new Map(handle.bundles.map((b) => [b.name, b] as const));
@@ -438,6 +440,12 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       entrySpecifierLists.set(entrySpecifier, list);
     }
     return list;
+  };
+
+  /** The bundle a file served as a path proxy belongs to: a declared entry file's, else its cherry-pick root's. */
+  const ownerNameOfPath = (file: string): string | undefined => {
+    const entrySpecifier = specifierByEntryFile.get(toComparablePath(file));
+    return entrySpecifier === undefined ? cherryRootForFile(file)?.name : ownerOfSource(entrySpecifier)?.name;
   };
 
   /**
@@ -805,6 +813,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
      * other key carries what `resolveId`'s answers depend on, which an importer's cached code embeds.
      */
     configureVitest(context: VitePluginPrecookedVitestContext) {
+      vitestServer = true;
       const define = context.defineCacheKeyGenerator ?? context.experimental_defineCacheKeyGenerator;
       let resolutionKey: string | undefined;
       define?.((module) => {
@@ -912,13 +921,11 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
     },
 
     /**
-     * Subscribe to handle-level rebuild events. A dev server may serve both a
-     * server (SSR) and a client environment, so subscribe each name for both
-     * targets; the callback refreshes that target's maps and invalidates its
-     * server module graph. Passive subscriptions on an unused target are inert.
+     * Subscribe each name for both targets (a dev server may serve SSR and a client): a rebuild refreshes that
+     * target's maps, drops the old build from its environments and reloads those that served it.
      */
     configureServer(server: Parameters<NonNullable<VitePluginPrecooked["configureServer"]>>[0]) {
-      const graph = server.moduleGraph;
+      const environments = Object.values(server.environments);
       const names = handle._names;
       const devModes: ProxyMode[] = ["server", "client-dev"];
       for (let i = 0, len = names.length; i < len; ++i) {
@@ -934,10 +941,28 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
               publishRedirects(ts, name, built).catch((err: unknown) =>
                 handle._logger?.error?.("publishing a rebuilt bundle's redirects failed", err, { name }),
               );
-              for (const specifier of built.subpaths.keys()) {
-                const mod = graph.getModuleById(proxyIdPrefix + specifier);
-                if (mod) {
-                  graph.invalidateModule(mod);
+              // What this target's environments serve from the old build (the bundle, its proxies, paths into it), and
+              // a reload of each that served any, as vite does when its own prebundled dependencies change.
+              const builtFile = toComparablePath(built.file);
+              for (let e = 0; e < environments.length; ++e) {
+                const env = environments[e] as (typeof environments)[number];
+                if (modeFor(env.config.consumer) !== ts.mode) {
+                  continue;
+                }
+                const graph = env.moduleGraph;
+                const seen = new Set<VitePluginPrecookedModuleNode>();
+                for (const [id, mod] of graph.idToModuleMap) {
+                  const file = mod.file;
+                  if (
+                    id.startsWith(proxyIdPrefix) ||
+                    (file !== null && (toComparablePath(file) === builtFile || ownerNameOfPath(file) === name))
+                  ) {
+                    graph.invalidateModule(mod, seen);
+                  }
+                }
+                // Not on vitest's server: vitest warns that a reload of its browser tester page disrupts the run.
+                if (seen.size > 0 && !vitestServer) {
+                  env.hot.send({ type: "full-reload", path: "*" });
                 }
               }
             },

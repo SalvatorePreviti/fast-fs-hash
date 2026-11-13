@@ -51,7 +51,7 @@ namespace fast_fs_hash {
       return FfshFile(wp.data);
     }
 #else
-    FSH_FORCE_INLINE FfshFile open(const char * path) const noexcept { return FfshFile(path); }
+    static FSH_FORCE_INLINE FfshFile open(const char * path) noexcept { return FfshFile(path); }
 #endif
   };
 
@@ -64,6 +64,8 @@ namespace fast_fs_hash {
    * Each thread hashes a batch of files, writing 128-bit xxHash digests
    * to a shared output buffer. Work-stealing via atomic nextIndex.
    */
+  // nextIndex starts its own cache line on purpose: the workers' fetch_add stays off the fields every thread reads
+  // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
   struct HashFilesWorker {
     // Cache line 0: read-only config (set once by run(), read by all threads)
     const char * const * segments = nullptr;
@@ -84,12 +86,12 @@ namespace fast_fs_hash {
       void (*onDone)(void *);
       void * onDoneArg;
 
-      void forkWork() noexcept {
+      void forkWork() const noexcept {
         alignas(64) unsigned char rbuf[READ_BUFFER_SIZE];
         this->owner->processFiles(rbuf);
       }
-      void forkDone() noexcept {
-        if (this->onDone) {
+      void forkDone() const noexcept {
+        if (this->onDone != nullptr) {
           this->onDone(this->onDoneArg);
         }
       }
@@ -107,53 +109,51 @@ namespace fast_fs_hash {
       this->job_.onDone = on_done;
       this->job_.onDoneArg = done_arg;
 
-      int tc = ThreadPool::compute_threads(concurrency, this->fileCount, MAX_HASH_THREADS, 4);
+      int threads = ThreadPool::compute_threads(concurrency, this->fileCount, MAX_HASH_THREADS, 4);
 
-      const size_t batch = std::clamp(this->fileCount / static_cast<size_t>(tc * 4), size_t{1}, size_t{32});
+      const size_t batch = std::clamp(this->fileCount / static_cast<size_t>(threads * 4), size_t{1}, size_t{32});
 
       {
         const int maxUseful = static_cast<int>((this->fileCount + batch - 1) / batch);
-        if (tc > maxUseful) {
-          tc = maxUseful;
-        }
-        if (tc < 1) [[unlikely]] {
-          tc = 1;
+        threads = std::min(threads, maxUseful);
+        if (threads < 1) [[unlikely]] {
+          threads = 1;
         }
       }
 
       this->workBatch = batch;
       this->nextIndex.store(0, std::memory_order_relaxed);
 
-      pool.submit(this->job_, tc);
+      pool.submit(this->job_, threads);
     }
 
     /** Per-thread work loop. `rbuf_raw` is stack-allocated by the pool thread. */
     FSH_FORCE_INLINE void processFiles(unsigned char * rbuf_raw) const {
       unsigned char * FSH_RESTRICT const rbuf = assume_aligned<64>(rbuf_raw);
-      const size_t fc = this->fileCount;
-      const size_t wb = this->workBatch;
+      const size_t count = this->fileCount;
+      const size_t batch = this->workBatch;
       uint8_t * FSH_RESTRICT const out = assume_aligned<OUTPUT_ALIGNMENT>(this->outputData);
       const char * const * FSH_RESTRICT const segs = this->segments;
       const bool toe = this->throwOnError;
       const ThreadPool * pool = this->pool_;
 
-      FileOpener opener;
+      const FileOpener opener;
 
       for (;;) {
         if (pool->is_shutdown()) [[unlikely]] {
           break;
         }
-        const size_t base = this->nextIndex.fetch_add(wb, std::memory_order_relaxed);
-        if (base >= fc) [[unlikely]] {
+        const size_t base = this->nextIndex.fetch_add(batch, std::memory_order_relaxed);
+        if (base >= count) [[unlikely]] {
           break;
         }
-        const size_t batchEnd = base + wb < fc ? base + wb : fc;
+        const size_t batchEnd = base + batch < count ? base + batch : count;
 
-        FSH_PREFETCH_W(out + base * 16);
+        FSH_PREFETCH_W(out + (base * 16));
 
         for (size_t idx = base; idx < batchEnd; ++idx) {
           const char * const path = segs[idx];
-          uint8_t * const dest = out + idx * 16;
+          uint8_t * const dest = out + (idx * 16);
 
           if (idx + 1 < batchEnd) [[likely]] {
             FSH_PREFETCH(segs[idx + 1]);
@@ -165,7 +165,7 @@ namespace fast_fs_hash {
             continue;
           }
 
-          FfshFile file = opener.open(path);
+          FfshFile file = fast_fs_hash::FileOpener::open(path);
           if (!file) [[unlikely]] {
             memset(dest, 0, 16);
             if (toe) {
@@ -183,7 +183,7 @@ namespace fast_fs_hash {
             continue;
           }
 
-          const size_t bytes = static_cast<size_t>(n);
+          const auto bytes = static_cast<size_t>(n);
           if (bytes < READ_BUFFER_SIZE) [[likely]] {
             XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(dest), XXH3_128bits(rbuf, bytes));
             continue;

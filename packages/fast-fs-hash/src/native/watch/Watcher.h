@@ -51,12 +51,15 @@ namespace fast_fs_hash {
     }
     if (members) {
       std::shared_ptr<std::unordered_set<std::string>> kept;  // a copy only once a member is dropped
-      for (const auto & m : *members) {
-        if ((!keptBefore || !keptBefore->count(m)) && ignore.prefixMatches(m.c_str(), m.size())) {
+      for (const auto & member : *members) {
+        if (
+          ((keptBefore == nullptr) || !keptBefore->contains(member)) &&
+          ignore.prefixMatches(member.c_str(), member.size())
+        ) {
           if (!kept) {
             kept = std::make_shared<std::unordered_set<std::string>>(*members);
           }
-          kept->erase(m);
+          kept->erase(member);
         }
       }
       if (kept) {
@@ -64,13 +67,13 @@ namespace fast_fs_hash {
       }
     }
     roots.erase(
-      std::remove_if(
-        roots.begin(),
-        roots.end(),
-        [&ignore](const std::string & r) {
-          return ignore.prefixMatches(r.c_str(), r.size());
+      std::ranges::remove_if(
+        roots,
+
+        [&ignore](const std::string & root) {
+          return ignore.prefixMatches(root.c_str(), root.size());
         }
-      ),
+      ).begin(),
       roots.end()
     );
   }
@@ -80,17 +83,17 @@ namespace fast_fs_hash {
   inline std::shared_ptr<const std::vector<std::string>> watch_subscribed_roots(
     const std::shared_ptr<const std::vector<std::string>> & treeRoots, const std::unordered_set<std::string> * members
   ) {
-    if (!members || members->empty()) {
+    if ((members == nullptr) || members->empty()) {
       return treeRoots;
     }
     std::vector<std::string> all(*treeRoots);
     all.reserve(treeRoots->size() + members->size());
-    for (const auto & m : *members) {
-      const size_t slash = m.rfind('/');
-      all.emplace_back(slash != 0 && slash != std::string::npos ? m.substr(0, slash) : std::string("/"));
+    for (const auto & member : *members) {
+      const size_t slash = member.rfind('/');
+      all.emplace_back(slash != 0 && slash != std::string::npos ? member.substr(0, slash) : std::string("/"));
     }
     watch_sort_roots(all);
-    all.erase(std::unique(all.begin(), all.end()), all.end());
+    all.erase(std::ranges::unique(all).begin(), all.end());
     return std::make_shared<const std::vector<std::string>>(std::move(all));
   }
 
@@ -217,8 +220,8 @@ namespace fast_fs_hash {
 
     // ---- Configuration (JS thread) ----
 
-    void setOnChange(Napi::Function fn) { this->onChange_ = Napi::Persistent(fn); }
-    void setOnError(Napi::Function fn) { this->onError_ = Napi::Persistent(fn); }
+    void setOnChange(Napi::Function callback) { this->onChange_ = Napi::Persistent(callback); }
+    void setOnError(Napi::Function callback) { this->onError_ = Napi::Persistent(callback); }
 
     /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say; `waitForGit` holds
      *  delivery while git holds the index of a work tree holding them. */
@@ -241,7 +244,7 @@ namespace fast_fs_hash {
       if (waitForGit) {
         this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
       }
-      std::lock_guard<std::mutex> lk(this->cfgMu_);
+      const std::scoped_lock lk(this->cfgMu_);
       this->treeRoots_ = std::move(tree);
       this->roots_ = std::move(roots);
       this->members_ = std::move(members);
@@ -253,7 +256,7 @@ namespace fast_fs_hash {
     void setDelivery(
       uint32_t pollIntervalMs, uint32_t debounceMs, uint32_t maxDebounceMs, bool leading, bool alwaysStat
     ) noexcept {
-      this->pollIntervalMs_ = pollIntervalMs ? pollIntervalMs : WATCH_DEFAULT_POLL_INTERVAL_MS;
+      this->pollIntervalMs_ = (pollIntervalMs != 0U) ? pollIntervalMs : WATCH_DEFAULT_POLL_INTERVAL_MS;
       this->debounceMs_ = debounceMs;
       this->maxDebounceMs_ = maxDebounceMs;
       this->leading_ = leading;
@@ -299,18 +302,18 @@ namespace fast_fs_hash {
       watch_sort_roots(treeRoots);
       std::shared_ptr<const std::unordered_set<std::string>> keptBefore;
       {
-        std::lock_guard<std::mutex> lk(this->cfgMu_);
+        const std::scoped_lock lk(this->cfgMu_);
         keptBefore = this->members_;
       }
       watch_drop_ignored_targets(
         *this->ignore_, treeRoots, members, keptBefore.get()
       );  // ignore_: set once, by configure
-      auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
+      const auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
       auto roots = watch_subscribed_roots(tree, members.get());
       bool rootsChanged;  // a tree root, or a folder subscribed
       bool membersChanged;
       {
-        std::lock_guard<std::mutex> lk(this->cfgMu_);
+        const std::scoped_lock lk(this->cfgMu_);
         rootsChanged = *this->treeRoots_ != *tree || *this->roots_ != *roots;
         membersChanged = members ? !this->members_ || *this->members_ != *members : this->members_ != nullptr;
       }
@@ -325,7 +328,7 @@ namespace fast_fs_hash {
         this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
       }
       {
-        std::lock_guard<std::mutex> lk(this->cfgMu_);
+        const std::scoped_lock lk(this->cfgMu_);
         this->treeRoots_ = tree;
         this->roots_ = std::move(roots);
         this->members_ = members;
@@ -363,11 +366,11 @@ namespace fast_fs_hash {
     ) {
       std::vector<RawEvent> inboxed;
       {
-        std::lock_guard<std::mutex> lk(this->inboxMu_);
+        const std::scoped_lock lk(this->inboxMu_);
         inboxed.swap(this->inbox_);
       }
-      for (const auto & e : inboxed) {
-        this->merge_(e);
+      for (const auto & event : inboxed) {
+        this->merge_(event);
       }
       for (auto it = this->pending_.begin(); it != this->pending_.end();) {
         it = watch_targets_cover(treeRoots, members, it->first) ? std::next(it) : this->pending_.erase(it);
@@ -424,16 +427,16 @@ namespace fast_fs_hash {
       this->onError_.Reset();
     }
 
-    /** Resolve `d` once every change on disk before this call has been delivered
+    /** Resolve `deferred` once every change on disk before this call has been delivered
      *  (the debounce bypassed). Resolved at once when closing; resolved by close(). */
-    void barrier(Napi::Promise::Deferred d) {
+    void barrier(Napi::Promise::Deferred deferred) {
       if (this->closing_) {
-        d.Resolve(Napi::Env(this->env_).Undefined());
+        deferred.Resolve(Napi::Env(this->env_).Undefined());
         return;
       }
       const uint64_t seq = this->barrierAsked_.load(std::memory_order_relaxed) + 1;
       this->barrierAsked_.store(seq, std::memory_order_release);
-      this->barriers_.emplace_back(seq, std::move(d));
+      this->barriers_.emplace_back(seq, deferred);
       this->updateRef_();  // a pending barrier keeps the process alive until it resolves
       if (this->starting_()) {
         return;  // asked of the backend once its baseline is taken (finishStart_)
@@ -467,10 +470,8 @@ namespace fast_fs_hash {
         return;  // met by a backend missing what is past its limit: the poll's first scan meets it
       }
       {
-        std::lock_guard<std::mutex> lk(this->inboxMu_);
-        if (seq > this->inboxBarrierMet_) {
-          this->inboxBarrierMet_ = seq;
-        }
+        const std::scoped_lock lk(this->inboxMu_);
+        this->inboxBarrierMet_ = std::max(seq, this->inboxBarrierMet_);
       }
       uv_async_send(&this->deliverAsync_);
     }
@@ -486,7 +487,10 @@ namespace fast_fs_hash {
       this->pending_.clear();
       this->detachRefs();
       if (this->starting_()) {
-        return;  // the pool task still uses the backend: finishStart_ stops it
+        // The pool task still uses the backend: finishStart_ stops it. Its walk may end at the next folder (an atomic
+        // flag), as nothing it gathers is delivered.
+        this->backend_->cancelWalks();
+        return;
       }
       this->stopBackend_();
       // The watcher stays in AddonData::heldWatchers until its uv handles finish
@@ -531,17 +535,17 @@ namespace fast_fs_hash {
 
     WatchConfigSnapshot snapshotConfig() {
       static const std::shared_ptr<const IgnoreSet> noIgnore = std::make_shared<const IgnoreSet>();
-      std::lock_guard<std::mutex> lk(this->cfgMu_);
+      const std::scoped_lock lk(this->cfgMu_);
       // Files only (members and no tree root): every root is a member's folder, watched shallowly, and the members
       // are already the ones the ignore set keeps (watch_drop_ignored_targets): no ignore applies.
       const bool filesOnly = this->members_ && this->treeRoots_->empty();
       return {
-        this->roots_,
-        this->members_,
-        filesOnly ? noIgnore : this->ignore_,
-        this->followSymlinks_,
-        this->directories_,
-        this->treeRoots_,
+        .roots = this->roots_,
+        .members = this->members_,
+        .ignore = filesOnly ? noIgnore : this->ignore_,
+        .followSymlinks = this->followSymlinks_,
+        .directories = this->directories_,
+        .treeRoots = this->treeRoots_,
       };
     }
 
@@ -550,8 +554,8 @@ namespace fast_fs_hash {
       if (this->closing_) {
         return;
       }
-      for (const auto & e : evs) {
-        this->merge_(e);
+      for (const auto & event : evs) {
+        this->merge_(event);
       }
       this->armDebounce_();
     }
@@ -563,8 +567,8 @@ namespace fast_fs_hash {
       if (this->closing_ || evs.empty()) {
         return;
       }
-      for (const auto & e : evs) {
-        this->merge_(e);
+      for (const auto & event : evs) {
+        this->merge_(event);
       }
       uv_async_send(&this->deliverAsync_);  // drainInbox_ ingests nothing more, then arms the debounce
     }
@@ -573,7 +577,7 @@ namespace fast_fs_hash {
      *  them at its next turn, after what the inbox already holds. */
     void pushEventsFromBackendThread(std::vector<RawEvent> evs) {
       {
-        std::lock_guard<std::mutex> lk(this->inboxMu_);
+        const std::scoped_lock lk(this->inboxMu_);
         if (this->inbox_.empty()) {
           this->inbox_ = std::move(evs);
         } else {
@@ -589,8 +593,8 @@ namespace fast_fs_hash {
      *  `code` becomes the `WatchError.code` on the JS side (default "EBACKEND"). */
     void reportError(std::string msg, std::string code = "EBACKEND") {
       {
-        std::lock_guard<std::mutex> lk(this->inboxMu_);
-        this->errorInbox_.push_back({std::move(msg), std::move(code)});
+        const std::scoped_lock lk(this->inboxMu_);
+        this->errorInbox_.emplace_back(std::move(msg), std::move(code));
       }
       uv_async_send(&this->deliverAsync_);
     }
@@ -606,7 +610,7 @@ namespace fast_fs_hash {
    private:
     friend struct AddonData;
 
-    static void deliver_async_cb_(uv_async_t * h) { static_cast<Watcher *>(h->data)->drainInbox_(); }
+    static void deliver_async_cb_(uv_async_t * handle) { static_cast<Watcher *>(handle->data)->drainInbox_(); }
 
     /** Replace the backend by a PollBackend seeded with its baseline (defined in PollBackend.h). */
     void swapToPoll_();
@@ -617,7 +621,7 @@ namespace fast_fs_hash {
       if (this->startState_.load(std::memory_order_relaxed) != START_IDLE) {
         bool done;
         {
-          std::lock_guard<std::mutex> lk(this->inboxMu_);  // the task has sent and left the watcher once DONE shows
+          const std::scoped_lock lk(this->inboxMu_);  // the task has sent and left the watcher once DONE shows
           done = this->startState_.load(std::memory_order_relaxed) == START_DONE;
         }
         if (done) {
@@ -632,21 +636,19 @@ namespace fast_fs_hash {
       std::vector<std::pair<std::string, std::string>> errs;
       uint64_t met;
       {
-        std::lock_guard<std::mutex> lk(this->inboxMu_);
+        const std::scoped_lock lk(this->inboxMu_);
         evs.swap(this->inbox_);
         errs.swap(this->errorInbox_);
         met = this->inboxBarrierMet_;
       }
-      for (auto & e : errs) {
-        this->deliverError_(e.first, e.second);
+      for (const auto & error : errs) {
+        this->deliverError_(error.first, error.second);
       }
       this->ingest(evs);
       if (this->closing_) {
         return;  // closing resolved every barrier already
       }
-      if (met > this->barrierMet_) {
-        this->barrierMet_ = met;
-      }
+      this->barrierMet_ = std::max(met, this->barrierMet_);
       this->deliverDue_();  // a JS onChange may close() us here
       if (!this->closing_ && this->barrierDelivered_ > this->barrierResolved_) {
         this->barrierResolved_ = this->barrierDelivered_;
@@ -685,8 +687,8 @@ namespace fast_fs_hash {
       if (this->barriers_.empty()) {
         return;
       }
-      Napi::Env env(this->env_);
-      Napi::HandleScope scope(env);
+      const Napi::Env env(this->env_);
+      const Napi::HandleScope scope(env);
       // A uv callback has no microtask checkpoint: the scope runs the reactions when it closes.
       // A terminating env (a worker exiting) refuses it: its promises go with it.
       napi_value resource;
@@ -700,11 +702,11 @@ namespace fast_fs_hash {
         return;
       }
       size_t kept = 0;
-      for (auto & b : this->barriers_) {
-        if (b.first <= upTo) {
-          b.second.Resolve(env.Undefined());
+      for (auto & barrier : this->barriers_) {
+        if (barrier.first <= upTo) {
+          barrier.second.Resolve(env.Undefined());
         } else {
-          this->barriers_[kept++] = std::move(b);
+          this->barriers_[kept++] = std::move(barrier);
         }
       }
       this->barriers_.erase(this->barriers_.begin() + static_cast<ptrdiff_t>(kept), this->barriers_.end());
@@ -713,20 +715,20 @@ namespace fast_fs_hash {
     }
 
     void updateRef_() noexcept {
-      auto h = reinterpret_cast<uv_handle_t *>(&this->deliverAsync_);
+      auto * handle = reinterpret_cast<uv_handle_t *>(&this->deliverAsync_);
       if (this->refRequested_ || !this->barriers_.empty()) {
-        uv_ref(h);
+        uv_ref(handle);
       } else {
-        uv_unref(h);
+        uv_unref(handle);
       }
     }
 
-    static void presence_timer_cb_(uv_timer_t * h) {
-      auto * w = static_cast<Watcher *>(h->data);
-      if (w->backend_) {
-        w->backend_->drainForTargetChange();
+    static void presence_timer_cb_(uv_timer_t * handle) {
+      auto * self = static_cast<Watcher *>(handle->data);
+      if (self->backend_) {
+        self->backend_->drainForTargetChange();
       }
-      w->checkPresence_(false);
+      self->checkPresence_(false);
     }
 
     /** Start, a target change: record each added root silently, check each kept one as checkPresence_ does;
@@ -737,11 +739,11 @@ namespace fast_fs_hash {
      *  changed, the root's own path included. Defined in PollBackend.h. */
     void checkPresence_(bool barrier);
 
-    static void debounce_timer_cb_(uv_timer_t * h) {
-      auto * w = static_cast<Watcher *>(h->data);
-      w->debounceActive_ = false;
-      w->debounceExpired_ = true;
-      w->deliverDue_();
+    static void debounce_timer_cb_(uv_timer_t * handle) {
+      auto * self = static_cast<Watcher *>(handle->data);
+      self->debounceActive_ = false;
+      self->debounceExpired_ = true;
+      self->deliverDue_();
     }
 
     /** One of this watcher's uv handles finished closing. When the last closes,
@@ -750,11 +752,11 @@ namespace fast_fs_hash {
      *  Public because backend close callbacks (in other classes) invoke it. */
    public:
     void onHandleClosed(IWatchBackend * from = nullptr) noexcept {
-      if (from && from != this->backend_.get()) {
+      if ((from != nullptr) && from != this->backend_.get()) {
         for (auto it = this->retired_.begin(); it != this->retired_.end(); ++it) {
           if (it->first.get() == from) {
             if (--it->second == 0) {
-              this->retired_.erase(it);  // its destructor closes the fds, giving back the watches
+              this->retired_.erase(it);  // its destructor closes what beginStop left open (kqueue: only kq_)
             }
             break;
           }
@@ -775,8 +777,8 @@ namespace fast_fs_hash {
     }
 
    private:
-    static void core_handle_closed_(uv_handle_t * h) {
-      static_cast<Watcher *>(h->data)->onHandleClosed();  // core handles: data == Watcher*
+    static void core_handle_closed_(uv_handle_t * handle) {
+      static_cast<Watcher *>(handle->data)->onHandleClosed();  // core handles: data == Watcher*
     }
 
     void beginHandleClose_() {
@@ -797,17 +799,17 @@ namespace fast_fs_hash {
 
     // ---- Coalescing + delivery (loop thread) ----
 
-    void merge_(const RawEvent & e) {
-      const bool isDir = e.isDir;
-      auto it = this->pending_.find(e.path);
+    void merge_(const RawEvent & event) {
+      const bool isDir = event.isDir;
+      auto it = this->pending_.find(event.path);
       if (it == this->pending_.end()) {
         if (this->pending_.empty()) {
           this->debounceExpired_ = false;  // a new burst: what came due before it is gone (delivered or undone)
         }
-        it = this->pending_.emplace(e.path, PendingEvent{}).first;
+        it = this->pending_.emplace(event.path, PendingEvent{}).first;
       }
       WatchEventType & slot = isDir ? it->second.dir : it->second.file;
-      switch (e.type) {
+      switch (event.type) {
         case WatchEventType::Create:
           if (slot != WatchEventType::Delete) [[likely]] {
             slot = WatchEventType::Create;
@@ -826,9 +828,9 @@ namespace fast_fs_hash {
           break;
         default: break;
       }
-      if (!isDir && e.type != WatchEventType::Delete) {
-        it->second.size = e.size;  // the latest stat: a create or update merged into this one reports it
-        it->second.mtime_ns = e.mtime_ns;
+      if (!isDir && event.type != WatchEventType::Delete) {
+        it->second.size = event.size;  // the latest stat: a create or update merged into this one reports it
+        it->second.mtime_ns = event.mtime_ns;
       }
       if (it->second.file == WatchEventType::None && it->second.dir == WatchEventType::None) [[unlikely]] {
         this->pending_.erase(it);
@@ -855,9 +857,7 @@ namespace fast_fs_hash {
       const uint64_t elapsed = now - this->burstStart_;
       uint64_t delay = this->debounceMs_;
       const uint64_t cap = elapsed >= this->maxDebounceMs_ ? 0 : this->maxDebounceMs_ - elapsed;
-      if (delay > cap) {
-        delay = cap;
-      }
+      delay = std::min(delay, cap);
       uv_timer_start(&this->debounceTimer_, debounce_timer_cb_, delay, 0);
     }
 
@@ -870,7 +870,7 @@ namespace fast_fs_hash {
       }
       const uint64_t met = this->barrierMet_;
       const bool barrierDue = met > this->barrierDelivered_;
-      if (this->busy_ || !(barrierDue || (this->debounceExpired_ && !this->paused_))) {
+      if (this->busy_ || (!barrierDue && (!this->debounceExpired_ || this->paused_))) {
         return;  // held: the settle (setHold), the barrier or the timer comes back
       }
       if (!barrierDue && !this->pending_.empty() && this->gitLocked_()) [[unlikely]] {
@@ -886,17 +886,25 @@ namespace fast_fs_hash {
       }
       std::vector<RawEvent> out;
       out.reserve(this->pending_.size());
-      for (auto & kv : this->pending_) {
-        const PendingEvent pe = kv.second;
-        const bool dirFirst = pe.dir == WatchEventType::Delete;  // a kind change: the old kind's delete first
+      for (const auto & kv : this->pending_) {
+        const PendingEvent pending = kv.second;
+        const bool dirFirst = pending.dir == WatchEventType::Delete;  // a kind change: the old kind's delete first
         if (dirFirst) [[unlikely]] {
-          out.push_back(RawEvent{kv.first, pe.dir, true});
+          out.push_back(RawEvent{.path = kv.first, .type = pending.dir, .isDir = true});
         }
-        if (pe.file != WatchEventType::None) [[likely]] {
-          out.push_back(RawEvent{kv.first, pe.file, false, pe.size, pe.mtime_ns});
+        if (pending.file != WatchEventType::None) [[likely]] {
+          out.push_back(
+            RawEvent{
+              .path = kv.first,
+              .type = pending.file,
+              .isDir = false,
+              .size = pending.size,
+              .mtime_ns = pending.mtime_ns,
+            }
+          );
         }
-        if (pe.dir != WatchEventType::None && !dirFirst) [[unlikely]] {
-          out.push_back(RawEvent{kv.first, pe.dir, true});
+        if (pending.dir != WatchEventType::None && !dirFirst) [[unlikely]] {
+          out.push_back(RawEvent{.path = kv.first, .type = pending.dir, .isDir = true});
         }
       }
       this->pending_.clear();
@@ -907,18 +915,15 @@ namespace fast_fs_hash {
     }
 
     bool gitLocked_() const {
-      for (const std::string & lock : this->gitLocks_) {
-        if (git_exists_(lock)) {
-          return true;
-        }
-      }
-      return false;
+      return std::ranges::any_of(this->gitLocks_, [](const std::string & lock) {
+        return git_exists_(lock);
+      });
     }
 
     void deliver_(const std::vector<RawEvent> & evs) {
-      Napi::Env env(this->env_);
-      Napi::HandleScope scope(env);
-      auto batch = watch_build_batch(env, evs, this->alwaysStat_);
+      const Napi::Env env(this->env_);
+      const Napi::HandleScope scope(env);
+      const auto batch = watch_build_batch(env, evs, this->alwaysStat_);
       if (batch.IsEmpty()) [[unlikely]] {
         return;
       }
@@ -926,7 +931,7 @@ namespace fast_fs_hash {
       this->onChange_.MakeCallback(env.Global(), {batch}, this->addon_->async_context_);
 
       if (env.IsExceptionPending()) [[unlikely]] {
-        Napi::Error pendingError = env.GetAndClearPendingException();
+        const Napi::Error pendingError = env.GetAndClearPendingException();
         napi_fatal_exception(env, pendingError.Value());
       }
     }
@@ -935,14 +940,14 @@ namespace fast_fs_hash {
       if (this->onError_.IsEmpty()) {
         return;
       }
-      Napi::Env env(this->env_);
-      Napi::HandleScope scope(env);
-      auto errObj = Napi::Error::New(env, msg);
+      const Napi::Env env(this->env_);
+      const Napi::HandleScope scope(env);
+      const auto errObj = Napi::Error::New(env, msg);
       errObj.Set("code", Napi::String::New(env, code));  // surfaced as WatchError.code in JS
-      auto err = errObj.Value();
+      const auto err = errObj.Value();
       this->onError_.MakeCallback(env.Global(), {err}, this->addon_->async_context_);
       if (env.IsExceptionPending()) [[unlikely]] {
-        Napi::Error pendingError = env.GetAndClearPendingException();
+        const Napi::Error pendingError = env.GetAndClearPendingException();
         napi_fatal_exception(env, pendingError.Value());
       }
     }
@@ -1026,12 +1031,12 @@ namespace fast_fs_hash {
     struct StartTask : AddonTask {
       Watcher * w = nullptr;
       void run() noexcept override {
-        Watcher * w = this->w;
-        w->backend_->start();
+        Watcher * watcher = this->w;
+        watcher->backend_->start();
         // Under inboxMu_: drainInbox_ reads DONE there, so no close it leads to can free the watcher before the send.
-        std::lock_guard<std::mutex> lk(w->inboxMu_);
-        w->startState_.store(START_DONE, std::memory_order_release);
-        uv_async_send(&w->deliverAsync_);
+        const std::scoped_lock lk(watcher->inboxMu_);
+        watcher->startState_.store(START_DONE, std::memory_order_release);
+        uv_async_send(&watcher->deliverAsync_);
       }
     };
     StartTask startTask_;

@@ -1,6 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 
 import type { WatchOptions } from "fast-fs-hash";
 import { GitIgnore, getWatchEventsSince, Watcher, writeWatchSnapshot } from "fast-fs-hash";
@@ -9,7 +18,8 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 
-// A tree at a drive root, on a `subst` drive over a fresh folder (Windows only: no other platform has drive roots).
+// A tree at a volume root: on Windows a `subst` drive over a fresh folder; on POSIX `/` itself, its rules keeping
+// only one fresh folder.
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "drive-root");
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100, gitignore: false } as const;
 
@@ -198,4 +208,122 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
       `update ${d}/a.txt`,
     ]);
   });
+});
+
+/** A fresh folder (its real path) holding a.txt and sub/b.txt. */
+function freshFolder(): string {
+  const dir = join(TMP_DIR, `p${dirSeq++}`);
+  mkdirSync(join(dir, "sub"), { recursive: true });
+  writeFileSync(join(dir, "a.txt"), "1");
+  writeFileSync(join(dir, "sub", "b.txt"), "1");
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return realpathSync.native(dir);
+}
+
+/** gitignore lines that, under `/`, ignore everything but the folders down to `dir` and what is in it. */
+function keepOnly(dir: string): string[] {
+  const parts = dir.split("/").filter(Boolean);
+  const rules = ["/*"];
+  for (let i = 1; i <= parts.length; ++i) {
+    const p = `/${parts.slice(0, i).join("/")}`;
+    rules.push(`!${p}`);
+    if (i < parts.length) {
+      rules.push(`${p}/*`);
+    }
+  }
+  return rules;
+}
+
+describe.runIf(process.platform !== "win32")("POSIX /", () => {
+  for (const backend of WATCH_BACKENDS) {
+    const opts = (extra: Partial<WatchOptions>): WatchOptions => ({ backend, ...FAST, ...extra });
+
+    it(`[${backend}] reports changes in a tree at / under one slash, its anchored rules and globs judged from /`, async () => {
+      const dir = freshFolder();
+      expect(
+        await eventsPerStep(opts({ paths: "/", ignoreRules: keepOnly(dir), ignore: [`${dir.slice(1)}/*.lo?`] }), [
+          () => writeWhole(join(dir, "a.txt"), "22"),
+          () => writeWhole(join(dir, "x.log"), "1"),
+          () => writeWhole(join(dir, "sub", "c.txt"), "1"),
+        ]),
+      ).toEqual([[`update ${dir}/a.txt`], [], [`create ${dir}/sub/c.txt`]]);
+    });
+
+    it(`[${backend}] judges an ignore glob under / and under a root nested in it from each`, async () => {
+      const dir = freshFolder();
+      expect(
+        await eventsPerStep(
+          opts({
+            paths: ["/", dir],
+            // the rules apply at the nested root too, where `/*` would ignore its own files
+            ignoreRules: [...keepOnly(dir), "!/x.log", "!/y.txt", "!/z.md"],
+            ignore: ["*.lo?", `${dir.slice(1)}/*.tx?`],
+          }),
+          [
+            () => writeWhole(join(dir, "x.log"), "1"),
+            () => writeWhole(join(dir, "y.txt"), "1"),
+            () => writeWhole(join(dir, "z.md"), "1"),
+          ],
+        ),
+      ).toEqual([[], [], [`create ${dir}/z.md`]]);
+    });
+
+    it(`[${backend}] reports a file listed under a tree at / once, with the tree's changes`, async () => {
+      const dir = freshFolder();
+      expect(
+        await eventsPerStep(opts({ paths: "/", ignoreRules: keepOnly(dir), files: [join(dir, "sub", "b.txt")] }), [
+          () => writeWhole(join(dir, "sub", "b.txt"), "22"),
+          () => writeWhole(join(dir, "sub", "c.txt"), "1"),
+        ]),
+      ).toEqual([[`update ${dir}/sub/b.txt`], [`create ${dir}/sub/c.txt`]]);
+    });
+
+    it(`[${backend}] reports a followed folder link's files under a root nested in /, and the link's own path`, async () => {
+      const dir = freshFolder();
+      symlinkSync(join(dir, "sub"), join(dir, "l"));
+      expect(
+        await eventsPerStep(
+          opts({
+            paths: ["/", dir],
+            followSymlinks: true,
+            ignoreRules: [...keepOnly(dir), "!/sub", "!/l"],
+          }),
+          [() => writeWhole(join(dir, "sub", "c.txt"), "1")],
+        ),
+      ).toEqual([[`create ${dir}/l/c.txt`, `create ${dir}/sub/c.txt`]]);
+    });
+
+    it(`[${backend}] reports a write under a root reached through a symlink, nested in /, under both roots`, async () => {
+      const dir = freshFolder();
+      const link = join(dirname(dir), `link${dirSeq++}`);
+      symlinkSync(dir, link);
+      cleanups.push(() => unlinkSync(link));
+      expect(
+        await eventsPerStep(opts({ paths: ["/", link], ignoreRules: [...keepOnly(dir), "!/a.txt"] }), [
+          () => writeWhole(join(dir, "a.txt"), "22"),
+        ]),
+      ).toEqual([[`update ${dir}/a.txt`, `update ${link}/a.txt`].sort()]);
+    });
+
+    it(`[${backend}] never follows a link to a folder above a root nested in /, added by setPaths()`, async () => {
+      const dir = freshFolder();
+      const side = join(dirname(dir), `side${dirSeq++}.txt`);
+      writeFileSync(side, "1");
+      cleanups.push(() => rmSync(side, { force: true }));
+      symlinkSync(dirname(dir), join(dir, "up"));
+      const seen: string[] = [];
+      const w = new Watcher({
+        ...opts({ paths: "/", followSymlinks: true, ignoreRules: [...keepOnly(dir), "!/up", "!/sub", "!/a.txt"] }),
+        onChange: (b) => seen.push(...b.events.map((e) => `${e.type} ${e.path}`)),
+      });
+      cleanups.push(() => w.close());
+      await w.start().flush();
+      seen.length = 0;
+      w.setPaths(["/", dir]);
+      await w.flush();
+      writeWhole(join(dir, "sub", "c.txt"), "1");
+      await w.flush();
+      expect(seen.sort()).toEqual([`create ${dir}/sub/c.txt`]);
+    });
+  }
 });

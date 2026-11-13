@@ -547,6 +547,8 @@ export function definePrecookedBundles(
       // watcher's too — an async onChange is awaited, so rebuilds can't overlap.
       cache.watch({
         debounceMs: rebuildDebounceMs,
+        // One rebuild per git operation (a checkout, a rebase), never one of a half-switched tree.
+        waitForGit: true,
         // The bundle's own artifacts are tracked (so an external delete
         // invalidates) and live here — but waking on them would make every build
         // retrigger itself.
@@ -610,7 +612,6 @@ export function definePrecookedBundles(
     }
   };
 
-  /** Drop in-memory state for one state key. Idempotent. */
   /** An invalidation says "something changed" without saying what: assume a manifest did, so the
    *  next build rebuilds the resolvers rather than trusting oxc's cache of the old one. */
   let resolversSuspect = false;
@@ -618,8 +619,8 @@ export function definePrecookedBundles(
   // No cascade to dependents: they import this bundle externally, at a proxy path that outlives its
   // every rebuild, so their own artifacts stay correct. Watch mode tells them to reload — see
   // `notifyDependents` — and that is all they need.
+  /** Drop in-memory state for one state key. Idempotent. */
   function _invalidateKey(key: string): void {
-    resolversSuspect = true;
     const st = states.get(key);
     if (!st) {
       return;
@@ -640,6 +641,27 @@ export function definePrecookedBundles(
   function _invalidateName(name: string): void {
     _invalidateKey(stateKey(name, "node"));
     _invalidateKey(stateKey(name, "browser"));
+  }
+
+  /**
+   * After `invalidate()` dropped `st`, build it again at once when something listens (a dev server serving it), and
+   * hand the build over as a watch rebuild does: no import would ask for it, the plugin answering from its records.
+   */
+  function _rebuildForListeners(st: BundleState): void {
+    const key = stateKey(st.name, st.target);
+    if (listenerCount(key) === 0) {
+      return;
+    }
+    const next = ensureState(st.name, st.target);
+    next.current.then(
+      (built) => {
+        if (!disposed && states.get(key) === next) {
+          emit(key, built);
+          notifyDependents(st.name, st.target);
+        }
+      },
+      () => undefined, // a failed build is the next resolve()'s to report
+    );
   }
 
   const handle: PrecookedBundlesHandle = {
@@ -665,24 +687,25 @@ export function definePrecookedBundles(
       if (disposed) {
         return;
       }
+      resolversSuspect = true;
+      let dropped: BundleState[];
       if (target === undefined) {
-        // Snapshot keys: _invalidateKey mutates the map.
-        for (const k of Array.from(states.keys())) {
-          _invalidateKey(k);
-        }
-        return;
-      }
-      if (typeof target === "string") {
+        dropped = Array.from(states.values());
+      } else if (typeof target === "string") {
         requireBundle(target);
-        _invalidateName(target);
-        return;
+        dropped = Array.from(states.values()).filter((st) => st.name === target);
+      } else {
+        const filePath = isAbsolute(target.filePath) ? target.filePath : resolvePath(projectRoot, target.filePath);
+        dropped = Array.from(states.values()).filter((st) => {
+          const files = st.latest?.inputFiles;
+          return files !== undefined && inputFilesContain(files, filePath);
+        });
       }
-      const filePath = isAbsolute(target.filePath) ? target.filePath : resolvePath(projectRoot, target.filePath);
-      for (const [key, st] of states) {
-        const files = st.latest?.inputFiles;
-        if (files && inputFilesContain(files, filePath)) {
-          _invalidateKey(key);
-        }
+      for (const st of dropped) {
+        _invalidateKey(stateKey(st.name, st.target));
+      }
+      for (const st of dropped) {
+        _rebuildForListeners(st);
       }
     },
 
@@ -692,13 +715,19 @@ export function definePrecookedBundles(
       }
       // Drop in-memory state first so the next resolve() rebuilds
       // instead of returning a BuiltBundle whose `file` we're unlinking.
+      resolversSuspect = true;
       const targets = name === undefined ? names : [name];
+      const dropped = Array.from(states.values()).filter((st) => targets.includes(st.name));
       for (const n of targets) {
         _invalidateName(n);
       }
       // One native pass over the dir instead of readdir + RegExp + N unlinks. Tolerant of a missing
       // cacheDir, and never touches another bundle's directory.
       const { deleted } = await removeFiles(cacheDir, { unit: "dir", match: targets.map(escapeGlob) });
+      // Only now: a rebuild writing into the directories being removed would lose its artifact.
+      for (const st of dropped) {
+        _rebuildForListeners(st);
+      }
       return deleted;
     },
 

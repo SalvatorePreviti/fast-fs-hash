@@ -47,12 +47,12 @@ namespace fast_fs_hash {
     out.ino = static_cast<uint64_t>(st.st_ino);
 #  ifdef __APPLE__
     out.mtime =
-      static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+      (static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
     out.ctime =
-      static_cast<uint64_t>(st.st_ctimespec.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_ctimespec.tv_nsec);
+      (static_cast<uint64_t>(st.st_ctimespec.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_ctimespec.tv_nsec);
 #  else
-    out.mtime = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_mtim.tv_nsec);
-    out.ctime = static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_ctim.tv_nsec);
+    out.mtime = (static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+    out.ctime = (static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_ctim.tv_nsec);
 #  endif
 #endif
     return true;
@@ -68,11 +68,11 @@ namespace fast_fs_hash {
     ::GetSystemTimeAsFileTime(&ft);
     return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
 #else
-    struct timespec ts;
-    if (::clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+    struct timespec spec;
+    if (::clock_gettime(CLOCK_REALTIME, &spec) != 0) {
       return 0;
     }
-    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+    return (static_cast<uint64_t>(spec.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(spec.tv_nsec);
 #endif
   }
 
@@ -80,7 +80,7 @@ namespace fast_fs_hash {
 #ifdef _WIN32
   inline constexpr uint64_t FSH_STAMP_TICKS_PER_SEC = 10000000ull;
 #else
-  inline constexpr uint64_t FSH_STAMP_TICKS_PER_SEC = 1000000000ull;
+  inline constexpr uint64_t FSH_STAMP_TICKS_PER_SEC = 1000000000ULL;
 #endif
 
   /**

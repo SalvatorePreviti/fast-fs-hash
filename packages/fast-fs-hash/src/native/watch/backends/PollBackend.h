@@ -65,6 +65,8 @@ namespace fast_fs_hash {
     const std::vector<std::string> * roots = nullptr;
     IgnoreBases start;
     const std::atomic<bool> * stop = nullptr;  // once true, the walk ends before its next folder: the backend stops
+    // Set when a root lies under another: the roots this walk entered, by index in `roots`, whose own walks it covers.
+    std::vector<char> * reached = nullptr;
   };
 
   inline WatchWalkScope watch_walk_scope(const std::vector<std::string> & roots, const std::string & start) {
@@ -74,41 +76,86 @@ namespace fast_fs_hash {
     return scope;
   }
 
+  /** Each root's walk scope into `scopes`, ending at `stop`, and `reached` zeroed, one per root; when a root lies
+   *  under another, each scope notes there the roots its walk enters. */
+  inline void watch_walk_scopes(
+    const std::vector<std::string> & roots,
+    const std::atomic<bool> * stop,
+    std::vector<WatchWalkScope> & scopes,
+    std::vector<char> & reached
+  ) {
+    scopes.clear();
+    scopes.reserve(roots.size());
+    bool nested = false;
+    for (const auto & root : roots) {
+      scopes.push_back(watch_walk_scope(roots, root));
+      scopes.back().stop = stop;
+      nested = nested || !scopes.back().start.at.empty();
+    }
+    reached.assign(roots.size(), 0);
+    if (nested) [[unlikely]] {
+      for (auto & scope : scopes) {
+        scope.reached = &reached;
+      }
+    }
+  }
+
   /** What judges the entries of each folder a walk lists, by index: the root bases (the start's, one more under each
    *  root it enters) and the git frames of the folder's work tree (one more under each `.gitignore` it lists, anew
-   *  under each `.git`). */
+   *  under each `.git`); and the roots the walk enters, noted in the scope's `reached`. */
   struct PollWalkBases {
     struct Set {
       std::vector<uint32_t> bases;
       std::vector<GitFrame> git;
     };
     std::vector<Set> sets;
-    const std::vector<std::string> * roots = nullptr;  // null: no root below the start moves a verdict
+    const std::vector<std::string> * roots = nullptr;  // null: no root below the start to stack or note
+    bool stack = false;  // a root below the start moves the verdicts under it
+    std::vector<char> * reached = nullptr;
     GitIgnoreCache * git = nullptr;
     const IgnoreSet * ignoreSet = nullptr;
 
     PollWalkBases(const IgnoreSet & ign, const WatchWalkScope & scope, const std::string & start) : ignoreSet(&ign) {
       Set & first = this->sets.emplace_back();
       first.bases = scope.start.at;
-      if (scope.start.isRoot || !scope.roots) {
+      if (scope.start.isRoot || (scope.roots == nullptr)) {
         first.bases.push_back(static_cast<uint32_t>(start.size() + (start.back() == '/' ? 0 : 1)));
       }
-      if (scope.roots && scope.roots->size() > 1 && ign.hasAnchored()) {
-        this->roots = scope.roots;
+      if (
+        (scope.roots != nullptr) && scope.roots->size() > 1 && ((scope.reached != nullptr) || ign.rootsMoveVerdicts())
+      ) [[unlikely]] {
+        const std::vector<std::string> & all = *scope.roots;
+        const std::string below = watch_below_prefix(start);
+        const auto first = std::ranges::lower_bound(all, below);
+        if (first != all.end() && first->starts_with(below)) {
+          this->roots = scope.roots;
+          this->stack = ign.rootsMoveVerdicts();
+          this->reached = scope.reached;
+        }
       }
       this->git = ign.git.get();
-      if (this->git) {
+      if (this->git != nullptr) {
         this->git->checkTopsFrom(start);
       }
-      const size_t up = start.rfind('/');
-      if (this->git && up != std::string::npos && up != 0) {
-        this->git->folderFrames(start.substr(0, up), first.git);  // the start's own files come with its listing
+      const size_t slash = start.rfind('/');
+      if ((this->git != nullptr) && slash != std::string::npos && slash != 0) {
+        this->git->folderFrames(start.substr(0, slash), first.git);  // the start's own files come with its listing
       }
     }
 
-    /** The set stacked for `child`, a folder listed under one of set `parent`. */
+    /** The set stacked for `child`, a folder the walk enters listed under one of set `parent`. */
     uint32_t enter(uint32_t parent, const std::string & child) {
-      if (!this->roots || !std::binary_search(this->roots->begin(), this->roots->end(), child)) [[likely]] {
+      if (this->roots == nullptr) [[likely]] {
+        return parent;
+      }
+      const auto it = std::ranges::lower_bound(*this->roots, child);
+      if (it == this->roots->end() || *it != child) [[likely]] {
+        return parent;
+      }
+      if (this->reached != nullptr) {
+        (*this->reached)[static_cast<size_t>(it - this->roots->begin())] = 1;
+      }
+      if (!this->stack) {
         return parent;
       }
       Set next = this->sets[parent];
@@ -121,7 +168,7 @@ namespace fast_fs_hash {
      *  (a `.gitignore` outside every work tree is not git's). A `.gitignore` that set ignores is noted to the cache:
      *  git reads it, and no event reports it. */
     uint32_t listed(uint32_t set, const std::string & folder, bool hasGit, bool hasGitignore) {
-      if (!this->git || (!hasGit && (!hasGitignore || this->sets[set].git.empty()))) [[likely]] {
+      if ((this->git == nullptr) || (!hasGit && (!hasGitignore || this->sets[set].git.empty()))) [[likely]] {
         return set;
       }
       Set next;
@@ -131,12 +178,18 @@ namespace fast_fs_hash {
         this->sets.push_back(std::move(next));
         set = static_cast<uint32_t>(this->sets.size() - 1);
       }
-      const Set & s = this->sets[set];
-      if (hasGitignore && !s.git.empty()) {
+      const Set & baseSet = this->sets[set];
+      if (hasGitignore && !baseSet.git.empty()) {
         const std::string file = folder + "/.gitignore";
         if (
           this->ignoreSet->entryIgnored(
-            file.c_str(), file.size(), s.bases.data(), s.bases.size(), s.git.data(), s.git.size(), false
+            file.c_str(),
+            file.size(),
+            baseSet.bases.data(),
+            baseSet.bases.size(),
+            baseSet.git.data(),
+            baseSet.git.size(),
+            false
           )
         ) [[unlikely]] {
           this->git->noteGitignoreUnwatched(folder);
@@ -149,16 +202,17 @@ namespace fast_fs_hash {
 #ifndef _WIN32
 
   FSH_FORCE_INLINE FileMeta poll_meta_from_stat_(const struct stat & st) noexcept {
-    FileMeta m;
-#  if defined(__APPLE__)
-    m.mtime_ns =
-      static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+    FileMeta meta;
+#  ifdef __APPLE__
+    meta.mtime_ns =
+      (static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
 #  else
-    m.mtime_ns = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+    meta.mtime_ns =
+      (static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtim.tv_nsec);
 #  endif
-    m.size = static_cast<uint64_t>(st.st_size);
-    m.ino = static_cast<uint64_t>(st.st_ino);
-    return m;
+    meta.size = static_cast<uint64_t>(st.st_size);
+    meta.ino = static_cast<uint64_t>(st.st_ino);
+    return meta;
   }
 
   /** Stat one path. Returns true if it is a regular file (meta filled). */
@@ -349,18 +403,22 @@ namespace fast_fs_hash {
     const std::pair<uint64_t, uint64_t> * known,
     PollWalkStart & start
   ) {
-    if (known ? (start.id = *known, !poll_id_known_(start.id)) : !poll_dir_id_(root, start.id)) {
+    if (known != nullptr) {
+      start.id = *known;
+    }
+    if ((known != nullptr) ? !poll_id_known_(start.id) : !poll_dir_id_(root, start.id)) {
       return true;  // gone or of unknown id: the walk finds nothing, or guards nothing by it
     }
-    std::string up = root;
-    for (size_t n = relBase.empty() ? 0 : std::count(relBase.begin(), relBase.end(), '/') + 1; n > 0; --n) {
-      const size_t len = watch_parent_folder_len(up);
+    std::string above = root;
+    for (size_t levels = relBase.empty() ? 0 : std::count(relBase.begin(), relBase.end(), '/') + 1; levels > 0;
+         --levels) {
+      const size_t len = watch_parent_folder_len(above);
       if (len == 0) {
         break;
       }
-      up.resize(len);
+      above.resize(len);
       std::pair<uint64_t, uint64_t> id;
-      if (poll_dir_id_(up, id)) {
+      if (poll_dir_id_(above, id)) {
         if (id == start.id) {
           return false;
         }
@@ -383,9 +441,9 @@ namespace fast_fs_hash {
   /** One folder entry as a walk listed it: kind, link flag, the id the cycle guard reads and the meta reported, kept
    *  to replay for another path. */
   struct PollListed {
-    enum Kind : uint8_t { NONE, DIRECTORY, REGULAR, OTHER };  // NONE: the stat failed (a dangling link)
+    enum class Kind : uint8_t { NONE, DIRECTORY, REGULAR, OTHER };  // NONE: the stat failed (a dangling link)
     std::string name;
-    Kind kind = NONE;
+    Kind kind = Kind::NONE;
     bool isLink = false;
     uint64_t dev = 0;
     uint64_t ino =
@@ -402,14 +460,14 @@ namespace fast_fs_hash {
   };
 
   /** A stat result into a listing entry: kind, (dev, ino), metas. */
-  FSH_FORCE_INLINE void poll_listed_from_stat_(const struct stat & st, PollListed & en) noexcept {
-    en.kind = S_ISDIR(st.st_mode) ? PollListed::DIRECTORY
-      : S_ISREG(st.st_mode)       ? PollListed::REGULAR
-                                  : PollListed::OTHER;
-    en.dev = static_cast<uint64_t>(st.st_dev);
-    en.ino = static_cast<uint64_t>(st.st_ino);
-    en.meta = poll_meta_from_stat_(st);
-    en.meta.isDir = en.kind == PollListed::DIRECTORY;
+  FSH_FORCE_INLINE void poll_listed_from_stat_(const struct stat & st, PollListed & listed) noexcept {
+    listed.kind = S_ISDIR(st.st_mode) ? PollListed::Kind::DIRECTORY
+      : S_ISREG(st.st_mode)           ? PollListed::Kind::REGULAR
+                                      : PollListed::Kind::OTHER;
+    listed.dev = static_cast<uint64_t>(st.st_dev);
+    listed.ino = static_cast<uint64_t>(st.st_ino);
+    listed.meta = poll_meta_from_stat_(st);
+    listed.meta.isDir = listed.kind == PollListed::Kind::DIRECTORY;
   }
 
 #else  // _WIN32
@@ -523,15 +581,15 @@ namespace fast_fs_hash {
     if (e.attrs & FILE_ATTRIBUTE_REPARSE_POINT) [[unlikely]] {
       en.isLink = true;
       if (!follow) {
-        en.kind = PollListed::OTHER;
+        en.kind = PollListed::Kind::OTHER;
       } else if (poll_stat_target_(poll_widen_(childAbs), en.meta, &en.dev)) {
-        en.kind = en.meta.isDir ? PollListed::DIRECTORY : PollListed::REGULAR;
+        en.kind = en.meta.isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
         en.ino = en.meta.ino;
       }
       return;
     }
     const bool isDir = (e.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    en.kind = isDir ? PollListed::DIRECTORY : PollListed::REGULAR;
+    en.kind = isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
     en.dev = dirDev;
     en.ino = e.fileId;
     en.meta.isDir = isDir;
@@ -541,7 +599,7 @@ namespace fast_fs_hash {
 
 #endif  // _WIN32
 
-  /** Iterative walk under `root`; cb(absPath, relPath, FileMeta) per regular file, per folder too when `dirs`;
+  /** Iterative walk under `root`; onEntry(absPath, relPath, FileMeta) per regular file, per folder too when `dirs`;
    *  `shallow`: `root`'s direct entries only. Following: `links` gets each link followed or dangling; `start` (its
    *  folders moved from) seeds the cycle guard. */
   template <typename Cb>
@@ -549,7 +607,9 @@ namespace fast_fs_hash {
     const std::string & root,
     const IgnoreSet & ign,
     bool follow,
-    Cb && cb,
+    // called once per entry: forwarding would move it on the first call
+    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+    Cb && onEntry,
     bool dirs = false,
     const WatchWalkScope & scope = WatchWalkScope(),
     bool shallow = false,
@@ -559,6 +619,7 @@ namespace fast_fs_hash {
   ) {
     std::vector<std::string> stack;
     stack.emplace_back();  // "" = the root directory itself
+    const std::string below = watch_below_prefix(root);  // each entry's path is below + its relative path
     PollWalkBases bases(ign, scope, root);
     std::vector<uint32_t> stackBases{0};  // each stacked folder's set in `bases`
 
@@ -570,10 +631,12 @@ namespace fast_fs_hash {
     std::map<std::pair<uint64_t, uint64_t>, std::vector<PollListed>> listings;  // folders below a followed link
     if (follow) {
       above = std::move(start->above);
-      frames.push_back(PollFrame{0, start->id, false, false});  // its dev is its plain entries' on Windows
+      frames.push_back(
+        PollFrame{.depth = 0, .id = start->id, .belowLink = false, .link = false}
+      );  // its dev is its plain entries' on Windows
     }
 
-#if defined(__APPLE__)
+#ifdef __APPLE__
     // Staging buffer for one directory's bulk records: appended once, iterated
     // once, never looked up — so a vector, not a map. Cleared (not destroyed)
     // between directories, which keeps its capacity and makes steady-state
@@ -593,7 +656,7 @@ namespace fast_fs_hash {
       stack.pop_back();
       uint32_t dirBases = stackBases.back();  // the set stacked with it, then its entries' once its listing is read
       stackBases.pop_back();
-      const std::string dirAbs = rel.empty() ? root : root + "/" + rel;
+      const std::string dirAbs = rel.empty() ? root : below + rel;
       std::pair<uint64_t, uint64_t> dirId{0, 0};
       bool belowLink = false;
       // Opened as judged (by its parent's listing, the start by its caller): one no link then is listed only while
@@ -608,12 +671,12 @@ namespace fast_fs_hash {
         frames.pop_back();
       }
 
-#if defined(__APPLE__)
+#ifdef __APPLE__
       // Bulk enumeration carries mtime/size/ino, replacing one lstat per entry.
       // Only when !follow: the cycle guard needs st_dev, which the bulk record
       // does not carry, and following a link needs the target's stat anyway.
       // Entries stage locally so an unsupported volume can fall back cleanly
-      // without having already emitted half the directory through `cb`.
+      // without having already emitted half the directory through `onEntry`.
       if (!follow) {
         staged.clear();
         bool hasGit = false;
@@ -622,40 +685,40 @@ namespace fast_fs_hash {
         if (bulkFd < 0) {
           continue;
         }
-        const bool ok = fsh_bulk_scan_fd(bulkFd, [&](const BulkDirEntry & be) {
-          if (be.nameLen == 4 && memcmp(be.name, ".git", 4) == 0) {
+        const bool ok = fsh_bulk_scan_fd(bulkFd, [&](const BulkDirEntry & bulk) {
+          if (bulk.nameLen == 4 && memcmp(bulk.name, ".git", 4) == 0) {
             hasGit = true;
-          } else if (be.nameLen == 10 && memcmp(be.name, ".gitignore", 10) == 0) {
+          } else if (bulk.nameLen == 10 && memcmp(bulk.name, ".gitignore", 10) == 0) {
             hasGitignore = true;
           }
-          if (be.kind != 1 && be.kind != 2) {
+          if (bulk.kind != 1 && bulk.kind != 2) {
             return;  // symlinks and specials are skipped, as lstat + S_ISREG does
           }
           std::string childRel =
-            rel.empty() ? std::string(be.name, be.nameLen) : rel + "/" + std::string(be.name, be.nameLen);
-          FileMeta m;
-          m.mtime_ns = be.mtimeNs;
-          m.size = be.kind == 2 ? be.size : 0;
-          m.ino = be.ino;
-          m.isDir = be.kind == 1;
-          staged.emplace_back(std::move(childRel), m);
+            rel.empty() ? std::string(bulk.name, bulk.nameLen) : rel + "/" + std::string(bulk.name, bulk.nameLen);
+          FileMeta meta;
+          meta.mtime_ns = bulk.mtimeNs;
+          meta.size = bulk.kind == 2 ? bulk.size : 0;
+          meta.ino = bulk.ino;
+          meta.isDir = bulk.kind == 1;
+          staged.emplace_back(std::move(childRel), meta);
         });
         ::close(bulkFd);
         if (ok) {
           dirBases = bases.listed(dirBases, dirAbs, hasGit, hasGitignore);
-          for (auto & entry : staged) {
+          for (const auto & entry : staged) {
             const std::string & childRel = entry.first;
-            const std::string childAbs = root + "/" + childRel;
+            const std::string childAbs = below + childRel;
             if (!ign.empty()) {
-              const PollWalkBases::Set & b = bases.sets[dirBases];
+              const PollWalkBases::Set & baseSet = bases.sets[dirBases];
               if (
                 ign.entryIgnored(
                   childAbs.c_str(),
                   childAbs.size(),
-                  b.bases.data(),
-                  b.bases.size(),
-                  b.git.data(),
-                  b.git.size(),
+                  baseSet.bases.data(),
+                  baseSet.bases.size(),
+                  baseSet.git.data(),
+                  baseSet.git.size(),
                   entry.second.isDir
                 )
               ) {
@@ -664,14 +727,14 @@ namespace fast_fs_hash {
             }
             if (entry.second.isDir) {
               if (dirs) {
-                cb(childAbs, childRel, entry.second);
+                onEntry(childAbs, childRel, entry.second);
               }
               if (!shallow) {
                 stack.push_back(childRel);
                 stackBases.push_back(bases.enter(dirBases, childAbs));
               }
             } else {
-              cb(childAbs, childRel, entry.second);
+              onEntry(childAbs, childRel, entry.second);
             }
           }
           continue;
@@ -680,37 +743,46 @@ namespace fast_fs_hash {
 #endif
 
       // One entry as the folder's listing gives it, under this folder's path: every per-path decision is here.
-      const auto visit = [&](std::string && childRel, const std::string & childAbs, const PollListed & en) {
-        if (en.kind == PollListed::NONE) {
-          if (links && en.isLink) {
-            links->push_back(WalkLink{childAbs, 0, 0, false});  // dangling: followed once its target appears
+      const auto visit = [&](std::string && childRel, const std::string & childAbs, const PollListed & listed) {
+        if (listed.kind == PollListed::Kind::NONE) {
+          if (links && listed.isLink) {
+            links->push_back(
+              WalkLink{.path = childAbs, .dev = 0, .ino = 0, .isDir = false}
+            );  // dangling: followed once its target appears
           }
-        } else if (en.kind == PollListed::DIRECTORY) {
-          const std::pair<uint64_t, uint64_t> id{en.dev, en.ino};
+        } else if (listed.kind == PollListed::Kind::DIRECTORY) {
+          const std::pair<uint64_t, uint64_t> id{listed.dev, listed.ino};
           if (
             follow && poll_id_known_(id) &&
-            (above.count(id) || std::find(path.begin(), path.end(), id) != path.end() || id == ign.folder)
+            (above.contains(id) || std::ranges::find(path, id) != path.end() || id == ign.folder)
           ) {
             return;  // a symlink back to a folder on its own path (a cycle), or the folder no walk enters
           }
-          if (links && en.isLink) {
-            links->push_back(WalkLink{childAbs, id.first, id.second, true});
+          if (links && listed.isLink) {
+            links->push_back(WalkLink{.path = childAbs, .dev = id.first, .ino = id.second, .isDir = true});
           }
           if (dirs) {
-            cb(childAbs, childRel, en.meta);
+            onEntry(childAbs, childRel, listed.meta);
           }
           if (!shallow) {
             stack.push_back(std::move(childRel));
             stackBases.push_back(bases.enter(dirBases, childAbs));
             if (follow) {
-              frames.push_back(PollFrame{path.size(), id, belowLink || en.isLink, en.isLink});
+              frames.push_back(
+                PollFrame{
+                  .depth = path.size(),
+                  .id = id,
+                  .belowLink = belowLink || listed.isLink,
+                  .link = listed.isLink,
+                }
+              );
             }
           }
-        } else if (en.kind == PollListed::REGULAR) {
-          if (links && en.isLink) {
-            links->push_back(WalkLink{childAbs, en.dev, en.ino, false});
+        } else if (listed.kind == PollListed::Kind::REGULAR) {
+          if (links && listed.isLink) {
+            links->push_back(WalkLink{.path = childAbs, .dev = listed.dev, .ino = listed.ino, .isDir = false});
           }
-          cb(childAbs, childRel, en.meta);
+          onEntry(childAbs, childRel, listed.meta);
         }
         // Symlinks (when !follow) and other special files are skipped.
       };
@@ -718,13 +790,25 @@ namespace fast_fs_hash {
         if (ign.empty()) {
           return 0;
         }
-        const PollWalkBases::Set & b = bases.sets[dirBases];
-        const char * a = childAbs.c_str();
-        return isDir < 0
-          ? ign.entryIgnoredAnyKind(a, childAbs.size(), b.bases.data(), b.bases.size(), b.git.data(), b.git.size())
-          : static_cast<int>(ign.entryIgnored(
-              a, childAbs.size(), b.bases.data(), b.bases.size(), b.git.data(), b.git.size(), isDir != 0
-            ));
+        const PollWalkBases::Set & baseSet = bases.sets[dirBases];
+        const char * absPtr = childAbs.c_str();
+        return isDir < 0 ? ign.entryIgnoredAnyKind(
+                             absPtr,
+                             childAbs.size(),
+                             baseSet.bases.data(),
+                             baseSet.bases.size(),
+                             baseSet.git.data(),
+                             baseSet.git.size()
+                           )
+                         : static_cast<int>(ign.entryIgnored(
+                             absPtr,
+                             childAbs.size(),
+                             baseSet.bases.data(),
+                             baseSet.bases.size(),
+                             baseSet.git.data(),
+                             baseSet.git.size(),
+                             isDir != 0
+                           ));
       };
 
       // A folder below a followed link may be reached again by another path: its listing is kept, ignored entries
@@ -734,16 +818,16 @@ namespace fast_fs_hash {
       if (kept != listings.end()) {
         bool hasGit = false;
         bool hasGitignore = false;
-        for (const PollListed & en : kept->second) {
-          hasGit = hasGit || en.name == ".git";
-          hasGitignore = hasGitignore || en.name == ".gitignore";
+        for (const PollListed & listed : kept->second) {
+          hasGit = hasGit || listed.name == ".git";
+          hasGitignore = hasGitignore || listed.name == ".gitignore";
         }
         dirBases = bases.listed(dirBases, dirAbs, hasGit, hasGitignore);
-        for (const PollListed & en : kept->second) {
-          std::string childRel = rel.empty() ? en.name : rel + "/" + en.name;
-          const std::string childAbs = root + "/" + childRel;
-          if (!ignored(childAbs, en.kind == PollListed::DIRECTORY)) {
-            visit(std::move(childRel), childAbs, en);
+        for (const PollListed & listed : kept->second) {
+          std::string childRel = rel.empty() ? listed.name : rel + "/" + listed.name;
+          const std::string childAbs = below + childRel;
+          if (!ignored(childAbs, listed.kind == PollListed::Kind::DIRECTORY)) {
+            visit(std::move(childRel), childAbs, listed);
           }
         }
         continue;
@@ -757,21 +841,21 @@ namespace fast_fs_hash {
       if (openFd < 0) {
         continue;
       }
-      DIR * d = ::fdopendir(openFd);
-      if (!d) [[unlikely]] {
+      DIR * dir = ::fdopendir(openFd);
+      if (!dir) [[unlikely]] {
         ::close(openFd);
         continue;
       }
-      const int dfd = ::dirfd(d);
+      const int dfd = ::dirfd(dir);
       names.clear();
-      for (struct dirent * e; (e = ::readdir(d)) != nullptr;) {
-        const char * name = e->d_name;
+      for (struct dirent * entry; (entry = ::readdir(dir)) != nullptr;) {
+        const char * name = entry->d_name;
         if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
           continue;  // skip "." and ".."
         }
         hasGit = hasGit || std::strcmp(name, ".git") == 0;
         hasGitignore = hasGitignore || std::strcmp(name, ".gitignore") == 0;
-        names.push_back(PollDirEntry{name, e->d_type});
+        names.push_back(PollDirEntry{.name = name, .dType = entry->d_type});
       }
 #else
       if (!poll_list_dir_(dirAbs, openFollows, listBuf, names, hasGit, hasGitignore)) {
@@ -782,43 +866,43 @@ namespace fast_fs_hash {
       dirBases = bases.listed(dirBases, dirAbs, hasGit, hasGitignore);
       for (const PollDirEntry & listed : names) {
         std::string childRel = rel.empty() ? listed.name : rel + "/" + listed.name;
-        const std::string childAbs = root + "/" + childRel;
+        const std::string childAbs = below + childRel;
         const int ignoredAnyKind = ignored(childAbs, -1);
         bool skip = ignoredAnyKind > 0;
         if (skip && !listing) {
           continue;
         }
 
-        PollListed en;
+        PollListed entryInfo;
 #ifndef _WIN32
         const char * name = listed.name.c_str();
         struct stat st;
         if (::fstatat(dfd, name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0) {
-          poll_listed_from_stat_(st, en);
+          poll_listed_from_stat_(st, entryInfo);
         }
         // Following, a folder's link flag decides whether its listing is kept; otherwise only `links` asks.
         if (listed.dType == DT_LNK) {
-          en.isLink = true;
-        } else if (listed.dType == DT_UNKNOWN && (links || (follow && en.kind == PollListed::DIRECTORY))) {
+          entryInfo.isLink = true;
+        } else if (listed.dType == DT_UNKNOWN && (links || (follow && entryInfo.kind == PollListed::Kind::DIRECTORY))) {
           struct stat lst;
-          en.isLink = ::fstatat(dfd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode);
+          entryInfo.isLink = ::fstatat(dfd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode);
         }
 #else
-        poll_listed_from_entry_(listed, childAbs, follow, dirId.first, en);
+        poll_listed_from_entry_(listed, childAbs, follow, dirId.first, entryInfo);
 #endif
         if (ignoredAnyKind < 0) [[unlikely]] {
-          skip = ignored(childAbs, en.kind == PollListed::DIRECTORY) > 0;
+          skip = ignored(childAbs, entryInfo.kind == PollListed::Kind::DIRECTORY) > 0;
         }
         if (!skip) {
-          visit(std::move(childRel), childAbs, en);
+          visit(std::move(childRel), childAbs, entryInfo);
         }
         if (listing) {
-          en.name = listed.name;
-          listing->push_back(std::move(en));
+          entryInfo.name = listed.name;
+          listing->push_back(std::move(entryInfo));
         }
       }
 #ifndef _WIN32
-      ::closedir(d);
+      ::closedir(dir);
 #endif
     }
   }
@@ -829,25 +913,27 @@ namespace fast_fs_hash {
 #ifndef _WIN32
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) {
-      return PollListed::NONE;
+      return PollListed::Kind::NONE;
     }
     link = S_ISLNK(st.st_mode);
     if (link && ::stat(path.c_str(), &st) != 0) {
-      return PollListed::NONE;
+      return PollListed::Kind::NONE;
     }
     meta = poll_meta_from_stat_(st);
     meta.isDir = S_ISDIR(st.st_mode);
     dev = static_cast<uint64_t>(st.st_dev);
-    return meta.isDir ? PollListed::DIRECTORY : S_ISREG(st.st_mode) ? PollListed::REGULAR : PollListed::OTHER;
+    return meta.isDir       ? PollListed::Kind::DIRECTORY
+      : S_ISREG(st.st_mode) ? PollListed::Kind::REGULAR
+                            : PollListed::Kind::OTHER;
 #else
     if (!poll_stat_(path.c_str(), true, meta, &dev, &link)) {
-      return PollListed::NONE;
+      return PollListed::Kind::NONE;
     }
-    return meta.isDir ? PollListed::DIRECTORY : PollListed::REGULAR;
+    return meta.isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
 #endif
   }
 
-  /** Visit one root (dir or single file) and every entry under it as `cb(abs, meta)`, folders too when `dirs`;
+  /** Visit one root (dir or single file) and every entry under it as `onEntry(abs, meta)`, folders too when `dirs`;
    * following, the cycle guard starts with the folders down from its outermost root. `belowRoot`: a folder a walk
    * reached, not a watcher root: a folder link there is entered only when following, and then in `links`; a link to a
    * file is read. */
@@ -856,28 +942,32 @@ namespace fast_fs_hash {
     const std::string & root,
     const IgnoreSet & ign,
     bool follow,
-    Cb && cb,
+    // called once per entry: forwarding would move it on the first call
+    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+    Cb && onEntry,
     bool dirs = false,
     const WatchWalkScope & scope = WatchWalkScope(),
     bool shallow = false,
     WalkLinks * links = nullptr,
     bool belowRoot = false
   ) {
-    FileMeta rm;
+    FileMeta rootMeta;
     uint64_t rdev = 0;
     bool rlink = false;
-    const PollListed::Kind kind = poll_stat_start_(root, rm, rdev, rlink);
-    if (kind == PollListed::REGULAR) {
+    const PollListed::Kind kind = poll_stat_start_(root, rootMeta, rdev, rlink);
+    if (kind == PollListed::Kind::REGULAR) {
       if (belowRoot && links && rlink) {
-        links->push_back(WalkLink{root, rdev, rm.ino, false});
+        links->push_back(WalkLink{.path = root, .dev = rdev, .ino = rootMeta.ino, .isDir = false});
       }
-      cb(root, rm);
+      onEntry(root, rootMeta);
       return;
     }
-    if (kind != PollListed::DIRECTORY) {
+    if (kind != PollListed::Kind::DIRECTORY) {
       if (belowRoot && follow && links && rlink) {
-        const bool resolves = kind != PollListed::NONE;
-        links->push_back(WalkLink{root, resolves ? rdev : 0, resolves ? rm.ino : 0, false});
+        const bool resolves = kind != PollListed::Kind::NONE;
+        links->push_back(
+          WalkLink{.path = root, .dev = resolves ? rdev : 0, .ino = resolves ? rootMeta.ino : 0, .isDir = false}
+        );
       }
       return;
     }
@@ -890,7 +980,7 @@ namespace fast_fs_hash {
 #else
       const bool idRead = rlink;
 #endif
-      const std::pair<uint64_t, uint64_t> id{rdev, rm.ino};
+      const std::pair<uint64_t, uint64_t> id{rdev, rootMeta.ino};
       // Any start below its outermost root (a scoped rescan, a nested root) has the folders down to it on its path.
       if (!poll_walk_start_(
             root, scope.start.at.empty() ? std::string() : root.substr(scope.start.at[0]), idRead ? &id : nullptr, start
@@ -901,18 +991,18 @@ namespace fast_fs_hash {
         return;  // as a walk's listing never visits it
       }
       if (belowRoot && links && rlink) {
-        links->push_back(WalkLink{root, rdev, rm.ino, true});
+        links->push_back(WalkLink{.path = root, .dev = rdev, .ino = rootMeta.ino, .isDir = true});
       }
     }
     if (dirs) {
-      cb(root, rm);  // the root dir itself, so a modify on it isn't a spurious "create"
+      onEntry(root, rootMeta);  // the root dir itself, so a modify on it isn't a spurious "create"
     }
     poll_scan_tree(
       root,
       ign,
       follow,
-      [&](const std::string & abs, const std::string &, const FileMeta & m) {
-        cb(abs, m);
+      [&](const std::string & abs, const std::string &, const FileMeta & meta) {
+        onEntry(abs, meta);
       },
       dirs,
       scope,
@@ -940,8 +1030,8 @@ namespace fast_fs_hash {
       root,
       ign,
       follow,
-      [&](const std::string & abs, const FileMeta & m) {
-        out[abs] = m;
+      [&](const std::string & abs, const FileMeta & meta) {
+        out[abs] = meta;
       },
       dirs,
       scope,
@@ -962,10 +1052,13 @@ namespace fast_fs_hash {
     WalkLinks * links = nullptr,
     const std::atomic<bool> * stop = nullptr
   ) {
-    for (const auto & root : roots) {
-      WatchWalkScope scope = watch_walk_scope(roots, root);
-      scope.stop = stop;
-      watch_scan_root(root, ign, follow, out, dirs, scope, shallow, links);
+    std::vector<WatchWalkScope> scopes;
+    std::vector<char> reached;
+    watch_walk_scopes(roots, stop, scopes, reached);
+    for (size_t i = 0; i < roots.size(); ++i) {
+      if (reached[i] == 0) [[likely]] {  // a root another walk entered has its entries read
+        watch_scan_root(roots[i], ign, follow, out, dirs, scopes[i], shallow, links);
+      }
     }
   }
 
@@ -978,17 +1071,25 @@ namespace fast_fs_hash {
     const FileMeta & meta,
     std::vector<RawEvent> & out
   ) {
-    auto it = known.find(path);
+    const auto it = known.find(path);
     if (!exists) {
       if (it != known.end()) {
-        out.push_back(RawEvent{path, WatchEventType::Delete, it->second.isDir});
+        out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = it->second.isDir});
         known.erase(it);
       }
       return;
     }
     if (it == known.end()) {
       known.emplace(path, meta);
-      out.push_back(RawEvent{path, WatchEventType::Create, false, meta.size, meta.mtime_ns});
+      out.push_back(
+        RawEvent{
+          .path = path,
+          .type = WatchEventType::Create,
+          .isDir = false,
+          .size = meta.size,
+          .mtime_ns = meta.mtime_ns,
+        }
+      );
     } else {
       watch_emit_present(path, it->second, meta, out);
       it->second = meta;
@@ -1004,17 +1105,17 @@ namespace fast_fs_hash {
     const FileMeta & meta,
     std::vector<RawEvent> & out
   ) {
-    auto it = known.find(path);
+    const auto it = known.find(path);
     if (!exists) {
       if (it != known.end()) {
         known.erase(it);
-        out.push_back(RawEvent{path, WatchEventType::Delete, true});
+        out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = true});
       }
       return;
     }
     if (it == known.end()) {
       known.emplace(path, meta);
-      out.push_back(RawEvent{path, WatchEventType::Create, true});
+      out.push_back(RawEvent{.path = path, .type = WatchEventType::Create, .isDir = true});
     } else {
       watch_emit_present(path, it->second, meta, out);
       it->second = meta;
@@ -1036,7 +1137,7 @@ namespace fast_fs_hash {
 #ifndef _WIN32
   /** What a files-mode member's stat makes it: a file, or a folder when `directories` (meta filled); else none. */
   FSH_FORCE_INLINE bool poll_member_meta(const struct stat & st, bool directories, FileMeta & meta) noexcept {
-    if (!S_ISREG(st.st_mode) && !(directories && S_ISDIR(st.st_mode))) {
+    if (!S_ISREG(st.st_mode) && (!directories || !S_ISDIR(st.st_mode))) {
       return false;
     }
     meta = poll_meta_from_stat_(st);
@@ -1048,12 +1149,13 @@ namespace fast_fs_hash {
 
   /** Stat a files-mode member: a file, or a folder when `directories`, as the snapshot backends' baseline. A member
    *  the caller listed is followed when a symlink, as a root is. */
-  inline bool poll_stat_member(const std::string & m, bool directories, FileMeta & meta) noexcept {
+  inline bool poll_stat_member(const std::string & member, bool directories, FileMeta & meta) noexcept {
 #ifndef _WIN32
     struct stat st;
-    const bool found = ::stat(m.c_str(), &st) == 0 && poll_member_meta(st, directories, meta);
+    const bool found = ::stat(member.c_str(), &st) == 0 && poll_member_meta(st, directories, meta);
 #else
-    const bool found = poll_stat_file(m.c_str(), meta, true) || (directories && poll_stat_dir(m.c_str(), meta, true));
+    const bool found =
+      poll_stat_file(member.c_str(), meta, true) || (directories && poll_stat_dir(member.c_str(), meta, true));
 #endif
     meta.listedOnly = true;
     return found;
@@ -1104,21 +1206,21 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** Whether `tree` and `members` watch the entry `path`, `m` its meta: watch_targets_cover, and for an entry a listed
-   *  file's stat made (`listedOnly`), under a tree root but not listed there, whether the tree reaches it. */
+  /** Whether `tree` and `members` watch the entry `path`, `meta` its meta: watch_targets_cover, and for an entry a
+   * listed file's stat made (`listedOnly`), under a tree root but not listed there, whether the tree reaches it. */
   inline bool watch_targets_cover_entry(
     const IgnoreSet & ign,
     bool follow,
     const std::shared_ptr<const std::vector<std::string>> & tree,
     const std::shared_ptr<const std::unordered_set<std::string>> & members,
     const std::string & path,
-    const FileMeta & m
+    const FileMeta & meta
   ) {
     if (!watch_targets_cover(tree, members, path)) {
       return false;
     }
-    return !m.listedOnly || (members && members->count(path) != 0) ||
-      watch_tree_reaches(ign, follow, *tree, path, m.isDir);
+    return !meta.listedOnly || (members && members->contains(path)) ||
+      watch_tree_reaches(ign, follow, *tree, path, meta.isDir);
   }
 
   /**
@@ -1132,8 +1234,8 @@ namespace fast_fs_hash {
    */
   class PollBackend final : public IWatchBackend {
    public:
-    explicit PollBackend(Watcher * w) noexcept : w_(w) {
-      uv_loop_t * loop = w->loop();
+    explicit PollBackend(Watcher * watcher) noexcept : w_(watcher) {
+      uv_loop_t * loop = watcher->loop();
       uv_timer_init(loop, &this->pollTimer_);
       this->pollTimer_.data = this;
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->pollTimer_));
@@ -1151,8 +1253,8 @@ namespace fast_fs_hash {
     }
 
     void started() override {
-      const uint32_t iv = this->w_->pollIntervalMs();
-      uv_timer_start(&this->pollTimer_, poll_timer_cb_, iv, iv);
+      const uint32_t interval = this->w_->pollIntervalMs();
+      uv_timer_start(&this->pollTimer_, poll_timer_cb_, interval, interval);
     }
 
     /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
@@ -1163,8 +1265,8 @@ namespace fast_fs_hash {
         std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
       this->scannedMembers_ = std::move(from.members);
       this->kickScan_();
-      const uint32_t iv = this->w_->pollIntervalMs();
-      uv_timer_start(&this->pollTimer_, poll_timer_cb_, iv, iv);
+      const uint32_t interval = this->w_->pollIntervalMs();
+      uv_timer_start(&this->pollTimer_, poll_timer_cb_, interval, interval);
     }
 
     /** Nothing to rewatch: each scan reads every root by its path. */
@@ -1177,7 +1279,7 @@ namespace fast_fs_hash {
     /** Baseline what the new targets add before the call returns, as every backend does,
      *  so a change made right after is diffed by the next scan; forget what they drop. */
     void onTargetsChanged() override {
-      std::lock_guard<std::mutex> lk(this->scanMu_);  // waits out a scan in flight on the pool
+      const std::scoped_lock lk(this->scanMu_);  // waits out a scan in flight on the pool
       // A finished scan's results, which may be judged by the old targets, join pending_ before the core prunes it.
       std::vector<RawEvent> handed;
       handed.swap(this->scanEvents_);
@@ -1185,25 +1287,28 @@ namespace fast_fs_hash {
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       const auto oldTree = this->scannedTreeRoots_;
       const auto oldMembers = this->scannedMembers_;
-      auto baseline = [&](const std::string & abs, const FileMeta & m) {
-        if (!covers_(cfg, oldTree, oldMembers, abs, m)) {
-          FileMeta nm = m;
-          nm.gen = this->scanGen_;
-          this->snapshot_.emplace(abs, nm);  // absent only: a path the old targets watched keeps its meta
+      auto baseline = [&](const std::string & abs, const FileMeta & meta) {
+        if (!covers_(cfg, oldTree, oldMembers, abs, meta)) {
+          FileMeta fresh = meta;
+          fresh.gen = this->scanGen_;
+          this->snapshot_.emplace(abs, fresh);  // absent only: a path the old targets watched keeps its meta
         }
       };
-      for (const auto & root : *cfg.treeRoots) {
-        if (!watch_targets_cover(oldTree, nullptr, root)) {  // an old root's subtree has its baseline
-          watch_scan_root_each(
-            root, ignoreOf_(cfg), cfg.followSymlinks, baseline, cfg.directories, watch_walk_scope(*cfg.treeRoots, root)
-          );
+      const std::vector<std::string> & roots = *cfg.treeRoots;
+      std::vector<WatchWalkScope> scopes;
+      std::vector<char> reached;
+      watch_walk_scopes(roots, &this->walksStopped_, scopes, reached);
+      for (size_t i = 0; i < roots.size(); ++i) {
+        // An old root's subtree has its baseline; an entered root's entries came with its top's walk.
+        if (!watch_targets_cover(oldTree, nullptr, roots[i]) && (reached[i] == 0)) {
+          watch_scan_root_each(roots[i], ignoreOf_(cfg), cfg.followSymlinks, baseline, cfg.directories, scopes[i]);
         }
       }
       if (cfg.members) {
-        for (const auto & m : *cfg.members) {
+        for (const auto & member : *cfg.members) {
           FileMeta meta;
-          if ((!oldMembers || !oldMembers->count(m)) && poll_stat_member(m, cfg.directories, meta)) {
-            baseline(m, meta);
+          if ((!oldMembers || !oldMembers->contains(member)) && poll_stat_member(member, cfg.directories, meta)) {
+            baseline(member, meta);
           }
         }
       }
@@ -1222,6 +1327,8 @@ namespace fast_fs_hash {
       }  // else the running scan, done, starts the one covering it
     }
 
+    void cancelWalks() noexcept override { this->walksStopped_.store(true, std::memory_order_relaxed); }
+
     bool beginStop() override {
       this->stopRequested_ = true;
       uv_timer_stop(&this->pollTimer_);
@@ -1238,9 +1345,9 @@ namespace fast_fs_hash {
     /** Close callback for the poll backend's own handles (`.data` == this backend);
      *  recovers the Watcher and notifies it (the generic Watcher close cb can't be
      *  used — it would misread `.data` as a Watcher*). */
-    static void handle_closed_(uv_handle_t * h) {
-      auto * b = static_cast<PollBackend *>(h->data);
-      b->w_->onHandleClosed(b);
+    static void handle_closed_(uv_handle_t * handle) {
+      auto * self = static_cast<PollBackend *>(handle->data);
+      self->w_->onHandleClosed(self);
     }
 
    private:
@@ -1252,12 +1359,12 @@ namespace fast_fs_hash {
       }
     };
 
-    static void poll_timer_cb_(uv_timer_t * h) {
-      auto * b = static_cast<PollBackend *>(h->data);
-      if (b->stopRequested_ || b->scanBusy_) {
+    static void poll_timer_cb_(uv_timer_t * handle) {
+      auto * self = static_cast<PollBackend *>(handle->data);
+      if (self->stopRequested_ || self->scanBusy_) {
         return;
       }
-      b->kickScan_();
+      self->kickScan_();
     }
 
     void kickScan_() {
@@ -1266,36 +1373,36 @@ namespace fast_fs_hash {
       this->w_->addon()->pool.enqueue(this->scanTask_);
     }
 
-    static void scan_done_cb_(uv_async_t * h) {
-      auto * b = static_cast<PollBackend *>(h->data);
-      b->scanBusy_ = false;
-      std::vector<RawEvent> evs = std::move(b->scanEvents_);
-      b->scanEvents_.clear();
-      if (b->stopRequested_) {
-        b->w_->onBackendStopped();  // deferred close now that the scan settled
+    static void scan_done_cb_(uv_async_t * handle) {
+      auto * self = static_cast<PollBackend *>(handle->data);
+      self->scanBusy_ = false;
+      const std::vector<RawEvent> evs = std::move(self->scanEvents_);
+      self->scanEvents_.clear();
+      if (self->stopRequested_) {
+        self->w_->onBackendStopped();  // deferred close now that the scan settled
         return;
       }
-      const uint64_t covers = b->scanCovers_;  // before ingest: its JS may start another scan
+      const uint64_t covers = self->scanCovers_;  // before ingest: its JS may start another scan
       if (!evs.empty()) {
-        b->w_->ingest(evs);  // a leading-edge onChange may close us, or ask another barrier, here; an empty scan
-                             // never restarts the debounce of what is pending
+        self->w_->ingest(evs);  // a leading-edge onChange may close us, or ask another barrier, here; an empty scan
+                                // never restarts the debounce of what is pending
       }
-      if (covers != 0 && b->w_->barrierOutstanding() != 0) {
-        b->w_->barrierMet(covers);
+      if (covers != 0 && self->w_->barrierOutstanding() != 0) {
+        self->w_->barrierMet(covers);
       }
-      if (!b->stopRequested_ && !b->scanBusy_ && b->w_->barrierOutstanding() > covers) {
-        b->kickScan_();  // asked while this scan ran
+      if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
+        self->kickScan_();  // asked while this scan ran
       }
     }
 
     void scan_() {
-      std::lock_guard<std::mutex> lk(this->scanMu_);
+      const std::scoped_lock lk(this->scanMu_);
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       this->scanEvents_.clear();
       bool sameTargets = cfg.members == this->scannedMembers_ && cfg.treeRoots == this->scannedTreeRoots_;
       const bool trees = !cfg.treeRoots->empty();
       GitIgnoreCache * git = trees && cfg.ignore ? cfg.ignore->git.get() : nullptr;
-      if (git) {
+      if (git != nullptr) {
         std::vector<std::string> governed;  // every tree is walked: the rules a changed file gave are read anew there
         git->checkRuleFiles(*cfg.treeRoots, governed);
       }
@@ -1312,7 +1419,9 @@ namespace fast_fs_hash {
           for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
             if (it->second.gen != gen) {
               if (sameTargets || covers_(cfg, cfg.treeRoots, cfg.members, it->first, it->second)) {
-                this->scanEvents_.push_back(RawEvent{it->first, WatchEventType::Delete, it->second.isDir});
+                this->scanEvents_.push_back(
+                  RawEvent{.path = it->first, .type = WatchEventType::Delete, .isDir = it->second.isDir}
+                );
               }
               it = this->snapshot_.erase(it);
             } else {
@@ -1323,7 +1432,8 @@ namespace fast_fs_hash {
         this->scannedTreeRoots_ = cfg.treeRoots;
         this->scannedMembers_ = cfg.members;
         // A `.gitignore` changed: the walk judged its folder by the old rules, so it walks again under the new.
-        if (!git || !git_forget_changed(*git, this->scanEvents_, from, *cfg.treeRoots, nullptr)) [[likely]] {
+        if ((git == nullptr) || !git_forget_changed(*git, this->scanEvents_, from, *cfg.treeRoots, nullptr))
+          [[likely]] {
           break;
         }
         from = this->scanEvents_.size();
@@ -1334,40 +1444,50 @@ namespace fast_fs_hash {
     /** Stamp `abs` live with `gen`, emitting create/update against the snapshot: a path new to
      *  it is a create only where the last scan's targets watched it, else a silent baseline. */
     void visit_(
-      const WatchConfigSnapshot & cfg, const std::string & abs, const FileMeta & m, bool sameTargets, uint32_t gen
+      const WatchConfigSnapshot & cfg, const std::string & abs, const FileMeta & meta, bool sameTargets, uint32_t gen
     ) {
-      auto it = this->snapshot_.find(abs);
+      const auto it = this->snapshot_.find(abs);
       if (it == this->snapshot_.end()) {
-        FileMeta nm = m;
-        nm.gen = gen;
-        this->snapshot_.emplace(abs, nm);
-        if (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, m)) {
-          this->scanEvents_.push_back(RawEvent{abs, WatchEventType::Create, m.isDir, m.size, m.mtime_ns});
+        FileMeta fresh = meta;
+        fresh.gen = gen;
+        this->snapshot_.emplace(abs, fresh);
+        if (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, meta)) {
+          this->scanEvents_.push_back(
+            RawEvent{
+              .path = abs,
+              .type = WatchEventType::Create,
+              .isDir = meta.isDir,
+              .size = meta.size,
+              .mtime_ns = meta.mtime_ns,
+            }
+          );
         }
         return;
       }
-      watch_emit_present(abs, it->second, m, this->scanEvents_);
-      it->second = m;
+      watch_emit_present(abs, it->second, meta, this->scanEvents_);
+      it->second = meta;
       it->second.gen = gen;
     }
 
     /** Stat only the members: a missing one is deleted here, so an unchanged set needs no sweep. `afterWalk`: one the
      *  tree walk just stamped keeps the walk's meta (one source per scan). */
     void scanFiles_(const WatchConfigSnapshot & cfg, bool sameTargets, bool afterWalk, uint32_t gen) {
-      for (const auto & m : *cfg.members) {
+      for (const auto & member : *cfg.members) {
         if (afterWalk) {
-          const auto it = this->snapshot_.find(m);
+          const auto it = this->snapshot_.find(member);
           if (it != this->snapshot_.end() && it->second.gen == gen) {
             continue;
           }
         }
         FileMeta meta;
-        if (poll_stat_member(m, cfg.directories, meta)) {
-          this->visit_(cfg, m, meta, sameTargets, gen);
+        if (poll_stat_member(member, cfg.directories, meta)) {
+          this->visit_(cfg, member, meta, sameTargets, gen);
         } else if (sameTargets) {
-          auto it = this->snapshot_.find(m);
+          const auto it = this->snapshot_.find(member);
           if (it != this->snapshot_.end()) {
-            this->scanEvents_.push_back(RawEvent{m, WatchEventType::Delete, it->second.isDir});
+            this->scanEvents_.push_back(
+              RawEvent{.path = member, .type = WatchEventType::Delete, .isDir = it->second.isDir}
+            );
             this->snapshot_.erase(it);
           }
         }
@@ -1380,19 +1500,18 @@ namespace fast_fs_hash {
       const std::shared_ptr<const std::vector<std::string>> & rootsPtr = cfg.treeRoots;
       const std::vector<std::string> & roots = *rootsPtr;
       if (this->scopesOf_ != rootsPtr) {
-        this->scopes_.clear();
-        this->scopes_.reserve(roots.size());
-        for (const auto & root : roots) {
-          this->scopes_.push_back(watch_walk_scope(roots, root));
-        }
+        watch_walk_scopes(roots, &this->walksStopped_, this->scopes_, this->reached_);
         this->scopesOf_ = rootsPtr;
       }
-      auto visit = [&](const std::string & abs, const FileMeta & m) {
-        this->visit_(cfg, abs, m, sameTargets, gen);
+      std::ranges::fill(this->reached_, 0);
+      auto visit = [&](const std::string & abs, const FileMeta & meta) {
+        this->visit_(cfg, abs, meta, sameTargets, gen);
       };
       const IgnoreSet & ignore = ignoreOf_(cfg);
       for (size_t i = 0; i < roots.size(); ++i) {
-        watch_scan_root_each(roots[i], ignore, cfg.followSymlinks, visit, cfg.directories, this->scopes_[i]);
+        if (this->reached_[i] == 0) [[likely]] {  // an entered root's entries are visited
+          watch_scan_root_each(roots[i], ignore, cfg.followSymlinks, visit, cfg.directories, this->scopes_[i]);
+        }
       }
     }
 
@@ -1406,9 +1525,9 @@ namespace fast_fs_hash {
       const std::shared_ptr<const std::vector<std::string>> & tree,
       const std::shared_ptr<const std::unordered_set<std::string>> & members,
       const std::string & path,
-      const FileMeta & m
+      const FileMeta & meta
     ) {
-      return watch_targets_cover_entry(ignoreOf_(cfg), cfg.followSymlinks, tree, members, path, m);
+      return watch_targets_cover_entry(ignoreOf_(cfg), cfg.followSymlinks, tree, members, path, meta);
     }
 
     Watcher * w_;
@@ -1423,24 +1542,27 @@ namespace fast_fs_hash {
     std::shared_ptr<const std::vector<std::string>> scannedTreeRoots_;
     std::shared_ptr<const std::unordered_set<std::string>> scannedMembers_;
     std::vector<WatchWalkScope> scopes_;  // each root's walk scope among scopesOf_, which keeps them valid (scanTree_)
+    std::vector<char> reached_;  // the roots a tick's walks entered, one per root (watch_walk_scopes)
     std::shared_ptr<const std::vector<std::string>> scopesOf_;
     uint64_t scanCovers_ = 0;  // the barrier asked when the running scan started
     std::vector<RawEvent> scanEvents_;
     bool scanBusy_ = false;
     bool stopRequested_ = false;
+    /** cancelWalks: the scan on the pool ends before its next folder (the watcher is closing). */
+    std::atomic<bool> walksStopped_{false};
   };
 
   /** What is at `path` now: roots are followed, as every backend follows them. */
   inline WatchRootPresence watch_root_presence_(const std::string & path) {
 #ifndef _WIN32
     struct stat st;
-    if (::stat(path.c_str(), &st) != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+    if (::stat(path.c_str(), &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
       return {};
     }
     return {
-      S_ISDIR(st.st_mode) ? WatchRootKind::Dir : WatchRootKind::File,
-      static_cast<uint64_t>(st.st_dev),
-      static_cast<uint64_t>(st.st_ino)
+      .kind = S_ISDIR(st.st_mode) ? WatchRootKind::Dir : WatchRootKind::File,
+      .dev = static_cast<uint64_t>(st.st_dev),
+      .ino = static_cast<uint64_t>(st.st_ino),
     };
 #else
     FileMeta m;  // dev and ino only for a link root: another root's change of identity is seen only by its kind
@@ -1507,7 +1629,7 @@ namespace fast_fs_hash {
     WatchBaseline baseline = old->takeBaseline();  // what its unread events changed, the first scan's diff reports
     this->fallbackWanted_.store(false, std::memory_order_release);
     auto poll = std::make_unique<PollBackend>(this);
-    PollBackend * p = poll.get();
+    PollBackend * backend = poll.get();
     this->backend_ = std::move(poll);
     this->backendName_ = "poll";
     const int handles = old->handleCount();
@@ -1515,7 +1637,7 @@ namespace fast_fs_hash {
       old->closeHandles();  // onHandleClosed(old) frees it once they close
       this->retired_.emplace_back(std::move(old), handles);
     }
-    p->startFrom(std::move(baseline));
+    backend->startFrom(std::move(baseline));
   }
 
 }  // namespace fast_fs_hash

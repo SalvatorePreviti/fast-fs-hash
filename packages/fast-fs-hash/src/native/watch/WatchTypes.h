@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -49,6 +50,23 @@ namespace fast_fs_hash {
     return Napi::String::New(env, path);
   }
 
+  /** What every path below `folder` starts with: `folder + '/'`, or POSIX `/` itself (its children are `/name`). */
+  inline std::string watch_below_prefix(const std::string & folder) {
+    return !folder.empty() && folder.back() == '/' ? folder : folder + '/';
+  }
+
+  /** `folder`'s entry `name`: `folder + '/' + name`, POSIX `/` keeping its one slash. */
+  inline std::string watch_child_path(const std::string & folder, std::string_view name) {
+    std::string out;
+    out.reserve(folder.size() + 1 + name.size());
+    out.append(folder);
+    if (out.empty() || out.back() != '/') [[likely]] {
+      out.push_back('/');
+    }
+    out.append(name);
+    return out;
+  }
+
   /** The length of the folder holding `path` (absolute, `/`-separated; `/` keeps its slash); 0 for `/` or `X:`.
    *  Asked only of paths below a root: a share root `//srv/share` would give `//srv`. */
   inline size_t watch_parent_folder_len(const std::string & path) noexcept {
@@ -77,8 +95,8 @@ namespace fast_fs_hash {
     bool listedOnly = false;  // runtime only: read by a listed file's stat, not a tree walk (which may not reach it)
     uint32_t gen = 0;  // runtime only; poll backend's mark-and-sweep generation marker
 
-    FSH_FORCE_INLINE bool differs(const FileMeta & o) const noexcept {
-      return this->size != o.size || this->mtime_ns != o.mtime_ns || this->ino != o.ino;
+    FSH_FORCE_INLINE bool differs(const FileMeta & other) const noexcept {
+      return this->size != other.size || this->mtime_ns != other.mtime_ns || this->ino != other.ino;
     }
   };
 
@@ -97,10 +115,26 @@ namespace fast_fs_hash {
     const std::string & path, const FileMeta & old, const FileMeta & now, std::vector<RawEvent> & out
   ) {
     if (old.isDir != now.isDir) [[unlikely]] {
-      out.push_back(RawEvent{path, WatchEventType::Delete, old.isDir});
-      out.push_back(RawEvent{path, WatchEventType::Create, now.isDir, now.size, now.mtime_ns});
+      out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = old.isDir});
+      out.push_back(
+        RawEvent{
+          .path = path,
+          .type = WatchEventType::Create,
+          .isDir = now.isDir,
+          .size = now.size,
+          .mtime_ns = now.mtime_ns,
+        }
+      );
     } else if (!now.isDir && old.differs(now)) {
-      out.push_back(RawEvent{path, WatchEventType::Update, false, now.size, now.mtime_ns});
+      out.push_back(
+        RawEvent{
+          .path = path,
+          .type = WatchEventType::Update,
+          .isDir = false,
+          .size = now.size,
+          .mtime_ns = now.mtime_ns,
+        }
+      );
     }
   }
 
@@ -111,40 +145,54 @@ namespace fast_fs_hash {
     std::vector<RawEvent> & out
   ) {
     for (const auto & kv : cur) {
-      auto it = oldSnap.find(kv.first);
+      const auto it = oldSnap.find(kv.first);
       if (it == oldSnap.end()) {
-        out.push_back(RawEvent{kv.first, WatchEventType::Create, kv.second.isDir, kv.second.size, kv.second.mtime_ns});
+        out.push_back(
+          RawEvent{
+            .path = kv.first,
+            .type = WatchEventType::Create,
+            .isDir = kv.second.isDir,
+            .size = kv.second.size,
+            .mtime_ns = kv.second.mtime_ns,
+          }
+        );
       } else {
         watch_emit_present(kv.first, it->second, kv.second, out);
       }
     }
     for (const auto & kv : oldSnap) {
-      if (!cur.count(kv.first)) {
-        out.push_back(RawEvent{kv.first, WatchEventType::Delete, kv.second.isDir});
+      if (!cur.contains(kv.first)) {
+        out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
       }
     }
   }
 
-  /** `mtime_ns` as Node's `Stats.mtimeMs` gives it: whole seconds × 1e3 plus the nanoseconds / 1e6 (a time before 1970
-   *  signed: both parts negative give the same double as Node's floored seconds), from the Unix epoch (Windows
+  /** `mtime_ns` as Node's `Stats.mtimeMs` gives it: whole seconds × 1e3 plus the nanoseconds / 1e6, the seconds
+   *  floored and the nanoseconds in [0, 1e9) as `stat` reports a time before 1970, from the Unix epoch (Windows
    *  records FILETIME's, 1601's). */
   inline double watch_mtime_ms(uint64_t mtimeNs) noexcept {
 #ifdef _WIN32
     mtimeNs -= 11644473600ULL * 1000000000ULL;
 #endif
-    const int64_t ns = static_cast<int64_t>(mtimeNs);
-    return static_cast<double>(ns / 1000000000) * 1e3 + static_cast<double>(ns % 1000000000) / 1e6;
+    const auto ns = static_cast<int64_t>(mtimeNs);
+    int64_t sec = ns / 1000000000;
+    int64_t nsec = ns % 1000000000;
+    if (nsec < 0) [[unlikely]] {
+      nsec += 1000000000;
+      --sec;
+    }
+    return (static_cast<double>(sec) * 1e3) + (static_cast<double>(nsec) / 1e6);
   }
 
   /** The columnar JS batch of the live watcher and the snapshot path: `{ paths, types (WatchEventType codes), dirs
    *  (0/1) }`, with `stats` `sizes` and `mtimes` too; JS builds the `WatchEvent` objects only when they are read. */
   inline Napi::Object watch_build_batch(Napi::Env env, const std::vector<RawEvent> & evs, bool stats = false) {
     const size_t n = evs.size();
-    auto paths = Napi::Array::New(env, n);
+    const auto paths = Napi::Array::New(env, n);
     auto types = Napi::Uint8Array::New(env, n, napi_uint8_array);
     auto dirs = Napi::Uint8Array::New(env, n, napi_uint8_array);
     if (types.IsEmpty() || dirs.IsEmpty()) [[unlikely]] {
-      return Napi::Object();  // the env refuses JS (a worker terminating): no buffers to fill
+      return {};  // the env refuses JS (a worker terminating): no buffers to fill
     }
     uint8_t * typeData = types.Data();
     uint8_t * dirData = dirs.Data();
@@ -161,15 +209,15 @@ namespace fast_fs_hash {
       auto sizes = Napi::Float64Array::New(env, n);
       auto mtimes = Napi::Float64Array::New(env, n);
       if (sizes.IsEmpty() || mtimes.IsEmpty()) [[unlikely]] {
-        return Napi::Object();
+        return {};
       }
       double * sizeData = sizes.Data();
       double * mtimeData = mtimes.Data();
       for (size_t i = 0; i < n; ++i) {
-        const RawEvent & e = evs[i];
-        const bool stated = !e.isDir && e.type != WatchEventType::Delete;
-        sizeData[i] = stated ? static_cast<double>(e.size) : NAN;
-        mtimeData[i] = stated ? watch_mtime_ms(e.mtime_ns) : NAN;
+        const RawEvent & event = evs[i];
+        const bool stated = !event.isDir && event.type != WatchEventType::Delete;
+        sizeData[i] = stated ? static_cast<double>(event.size) : NAN;
+        mtimeData[i] = stated ? watch_mtime_ms(event.mtime_ns) : NAN;
       }
       batch.Set("sizes", sizes);
       batch.Set("mtimes", mtimes);
@@ -191,23 +239,23 @@ namespace fast_fs_hash {
 
   /** Whether `path` is the root `root` or under it (a root ending in `/`, POSIX `/`, covers every path). */
   inline bool watch_root_covers(const std::string & root, const std::string & path) noexcept {
-    return path.size() >= root.size() && path.compare(0, root.size(), root) == 0 &&
+    return path.size() >= root.size() && path.starts_with(root) &&
       (path.size() == root.size() || path[root.size()] == '/' || root.back() == '/');
   }
 
   /** A path's ancestors sort before it, so the roots covering a path come outermost first, whatever order the caller
    *  listed (ignore bases, watch_root_rel_base). */
-  inline void watch_sort_roots(std::vector<std::string> & roots) { std::sort(roots.begin(), roots.end()); }
+  inline void watch_sort_roots(std::vector<std::string> & roots) { std::ranges::sort(roots); }
 
   /** `path` relative to the first root strictly above it (empty when none): the folders a followSymlinks walk from
    *  there passed to reach it. `roots` sorted by watch_sort_roots. */
   inline std::string watch_root_rel_base(const std::vector<std::string> & roots, const std::string & path) {
-    for (const auto & t : roots) {
-      if (path.compare(0, t.size(), t) == 0 && path[t.size()] == '/') {  // equal: path[size()] is '\0'
-        return path.substr(t.size() + 1);
+    for (const auto & root : roots) {
+      if (path.size() > root.size() && watch_root_covers(root, path)) {
+        return path.substr(root.back() == '/' ? root.size() : root.size() + 1);
       }
     }
-    return std::string();
+    return {};
   }
 
   /** Whether targets may report `path`: a listed member, or at or under a tree root, the tree's rules not judged
@@ -217,12 +265,12 @@ namespace fast_fs_hash {
     const std::shared_ptr<const std::unordered_set<std::string>> & members,
     const std::string & path
   ) {
-    if (members && members->count(path) != 0) {
+    if (members && members->contains(path)) {
       return true;
     }
     if (treeRoots) {
-      for (const auto & r : *treeRoots) {
-        if (watch_root_covers(r, path)) {
+      for (const auto & root : *treeRoots) {
+        if (watch_root_covers(root, path)) {
           return true;
         }
       }

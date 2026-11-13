@@ -25,6 +25,8 @@ namespace fast_fs_hash {
 #  ifdef _MSC_VER
     __yield();
 #  else
+    // the spin-wait hint; MSVC and x86 take their intrinsics above
+    // NOLINTNEXTLINE(portability-no-assembler)
     __asm__ __volatile__("yield");
 #  endif
 #endif
@@ -39,8 +41,10 @@ namespace fast_fs_hash {
    */
   class Semaphore : NonCopyable {
    public:
-    inline Semaphore() noexcept {
+    Semaphore() noexcept {
 #ifdef __APPLE__
+      // sem_init builds a sem_t in place on Linux
+      // NOLINTNEXTLINE(cppcoreguidelines-prefer-member-initializer)
       this->sem_ = dispatch_semaphore_create(0);
 #elif defined(_WIN32)
       this->sem_ = CreateSemaphoreW(nullptr, 0, 0x7FFFFFFF, nullptr);
@@ -49,9 +53,9 @@ namespace fast_fs_hash {
 #endif
     }
 
-    inline ~Semaphore() noexcept {
+    ~Semaphore() noexcept {
 #ifdef __APPLE__
-      if (this->sem_) {
+      if (this->sem_ != nullptr) {
         dispatch_release(this->sem_);
       }
 #elif defined(_WIN32)
@@ -75,24 +79,24 @@ namespace fast_fs_hash {
     }
 
     /** Wait up to ms milliseconds. Returns true if signaled, false on timeout. */
-    inline bool wait_for_ms(int ms) noexcept {
+    bool wait_for_ms(int millis) noexcept {
 #ifdef __APPLE__
       return dispatch_semaphore_wait(
-               this->sem_, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(ms) * 1000000)
+               this->sem_, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(millis) * 1000000)
              ) == 0;
 #elif defined(_WIN32)
-      return WaitForSingleObject(this->sem_, ms) == WAIT_OBJECT_0;
+      return WaitForSingleObject(this->sem_, millis) == WAIT_OBJECT_0;
 #else
-      struct timespec ts;
-      clock_gettime(CLOCK_REALTIME, &ts);
-      ts.tv_sec += ms / 1000;
-      ts.tv_nsec += (ms % 1000) * 1000000L;
-      if (ts.tv_nsec >= 1000000000L) [[unlikely]] {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000L;
+      struct timespec deadline;
+      clock_gettime(CLOCK_REALTIME, &deadline);
+      deadline.tv_sec += millis / 1000;
+      deadline.tv_nsec += (millis % 1000) * 1000000L;
+      if (deadline.tv_nsec >= 1000000000L) [[unlikely]] {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
       }
       for (;;) {
-        if (sem_timedwait(&this->sem_, &ts) == 0) [[likely]] {
+        if (sem_timedwait(&this->sem_, &deadline) == 0) [[likely]] {
           return true;
         }
         if (errno != EINTR) [[likely]] {

@@ -26,7 +26,7 @@
 namespace fast_fs_hash {
 
   struct WatchBackendBase : IWatchBackend {
-    explicit WatchBackendBase(Watcher * w) noexcept : w_(w) {}
+    explicit WatchBackendBase(Watcher * watcher) noexcept : w_(watcher) {}
 
     /** Refresh the cached roots / ignore / follow / directories snapshot from the watcher. */
     void refreshConfig_() {
@@ -40,7 +40,7 @@ namespace fast_fs_hash {
     }
 
     /** True when `path` is in the watched set — always true in tree mode (no set). */
-    bool isMember_(const std::string & path) const { return !this->members_ || this->members_->count(path) != 0; }
+    bool isMember_(const std::string & path) const { return !this->members_ || this->members_->contains(path); }
 
     /** True when `path` is a watcher root (roots_ is sorted). */
     bool isRoot_(const std::string & path) const {
@@ -49,18 +49,25 @@ namespace fast_fs_hash {
 
     /** True when `path` is a files-mode member, a path the caller listed: a symlink there is followed whatever
      *  followSymlinks says, as a root's is. */
-    bool isListedMember_(const std::string & path) const { return this->members_ && this->members_->count(path) != 0; }
+    bool isListedMember_(const std::string & path) const { return this->members_ && this->members_->contains(path); }
 
     /** Whether an event's path is ignored, `isDir` its kind: judged under every root covering it, from the innermost
      *  one down. */
     bool ignored_(const std::string & abs, bool isDir) const {
       const IgnoreSet * ign = this->ignore_.get();
-      if (!ign || ign->empty()) {
+      if ((ign == nullptr) || ign->empty()) {
         return false;
       }
-      const IgnoreContext & c = this->context_(abs, true);
+      const IgnoreContext & context = this->context_(abs, true);
       return ign->pathIgnored(
-        abs.c_str(), abs.size(), c.bases.at.data(), c.bases.at.size(), c.git.data(), c.git.size(), c.bases.isRoot, isDir
+        abs.c_str(),
+        abs.size(),
+        context.bases.at.data(),
+        context.bases.at.size(),
+        context.git.data(),
+        context.git.size(),
+        context.bases.isRoot,
+        isDir
       );
     }
 
@@ -68,12 +75,18 @@ namespace fast_fs_hash {
      *  (ask ignored_ again with the kind). */
     int ignoredAnyKind_(const std::string & abs) const {
       const IgnoreSet * ign = this->ignore_.get();
-      if (!ign || ign->empty()) {
+      if ((ign == nullptr) || ign->empty()) {
         return 0;
       }
-      const IgnoreContext & c = this->context_(abs, true);
+      const IgnoreContext & context = this->context_(abs, true);
       return ign->pathIgnoredAnyKind(
-        abs.c_str(), abs.size(), c.bases.at.data(), c.bases.at.size(), c.git.data(), c.git.size(), c.bases.isRoot
+        abs.c_str(),
+        abs.size(),
+        context.bases.at.data(),
+        context.bases.at.size(),
+        context.git.data(),
+        context.git.size(),
+        context.bases.isRoot
       );
     }
 
@@ -81,23 +94,34 @@ namespace fast_fs_hash {
      *  entryIgnored_ again once known). */
     int entryIgnoredAnyKind_(const std::string & abs) const {
       const IgnoreSet * ign = this->ignore_.get();
-      if (!ign || ign->empty()) {
+      if ((ign == nullptr) || ign->empty()) {
         return 0;
       }
-      const IgnoreContext & c = this->context_(abs, false);
+      const IgnoreContext & context = this->context_(abs, false);
       return ign->entryIgnoredAnyKind(
-        abs.c_str(), abs.size(), c.bases.at.data(), c.bases.at.size(), c.git.data(), c.git.size()
+        abs.c_str(),
+        abs.size(),
+        context.bases.at.data(),
+        context.bases.at.size(),
+        context.git.data(),
+        context.git.size()
       );
     }
 
     bool entryIgnored_(const std::string & abs, bool isDir) const {
       const IgnoreSet * ign = this->ignore_.get();
-      if (!ign || ign->empty()) {
+      if ((ign == nullptr) || ign->empty()) {
         return false;
       }
-      const IgnoreContext & c = this->context_(abs, false);
+      const IgnoreContext & context = this->context_(abs, false);
       return ign->entryIgnored(
-        abs.c_str(), abs.size(), c.bases.at.data(), c.bases.at.size(), c.git.data(), c.git.size(), isDir
+        abs.c_str(),
+        abs.size(),
+        context.bases.at.data(),
+        context.bases.at.size(),
+        context.git.data(),
+        context.git.size(),
+        isDir
       );
     }
 
@@ -112,33 +136,33 @@ namespace fast_fs_hash {
     /** `abs`'s context in a per-thread buffer (walks run off the loop thread too): `whole`, the frames of every
      *  folder down from its innermost root (an event), else of its folder only (an entry, its folders kept). */
     const IgnoreContext & context_(const std::string & abs, bool whole) const {
-      thread_local IgnoreContext c;
+      thread_local IgnoreContext context;
       const IgnoreSet & ign = *this->ignore_;
       if (!this->treeRoots_ || !ign.hasRules()) {
-        c.bases.at.clear();
-        c.bases.isRoot = false;
-        c.git.clear();
-        c.gitOf = 0;
-        return c;
+        context.bases.at.clear();
+        context.bases.isRoot = false;
+        context.git.clear();
+        context.gitOf = 0;
+        return context;
       }
-      watch_ignore_bases(*this->treeRoots_, abs.c_str(), abs.size(), c.bases);  // a member's folder is no base
-      if (!ign.git || c.bases.at.empty()) {
-        c.git.clear();
-        c.gitOf = 0;
-        return c;
+      watch_ignore_bases(*this->treeRoots_, abs.c_str(), abs.size(), context.bases);  // a member's folder is no base
+      if (!ign.git || context.bases.at.empty()) {
+        context.git.clear();
+        context.gitOf = 0;
+        return context;
       }
       if (whole) {
-        c.gitOf = 0;
-        ign.git->pathFrames(abs.c_str(), abs.size(), c.bases.at.back() - 1, c.git);
-        return c;
+        context.gitOf = 0;
+        ign.git->pathFrames(abs.c_str(), abs.size(), context.bases.at.back() - 1, context.git);
+        return context;
       }
-      const size_t slash = abs.rfind('/');
-      if (c.gitOf != ign.git->id() || c.gitFolder.compare(0, std::string::npos, abs, 0, slash) != 0) {
-        c.gitFolder.assign(abs, 0, slash);
-        c.gitOf = ign.git->id();
-        ign.git->folderFrames(c.gitFolder, c.git);
+      const size_t slash = watch_parent_folder_len(abs);
+      if (context.gitOf != ign.git->id() || context.gitFolder.compare(0, std::string::npos, abs, 0, slash) != 0) {
+        context.gitFolder.assign(abs, 0, slash);
+        context.gitOf = ign.git->id();
+        ign.git->folderFrames(context.gitFolder, context.git);
       }
-      return c;
+      return context;
     }
 
     /** The cached ignore set, or a shared empty one when none is configured. */

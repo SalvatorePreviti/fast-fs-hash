@@ -17,6 +17,8 @@
 #include "AddonWorker.h"
 #include <lz4.h>
 
+#include <utility>
+
 namespace fast_fs_hash {
 
   class Lz4DecompressAndWriteWorker final : public AddonWorker {
@@ -37,6 +39,7 @@ namespace fast_fs_hash {
       uncompSize_(uncompSize),
       inputRef_(std::move(inputRef)) {}
 
+   protected:
     void Execute() override {
       // Decompress first (before touching the file)
       uint8_t * outBuf = nullptr;
@@ -49,7 +52,7 @@ namespace fast_fs_hash {
         }
 
         outBuf = static_cast<uint8_t *>(malloc(this->uncompSize_));
-        if (!outBuf) [[unlikely]] {
+        if (outBuf == nullptr) [[unlikely]] {
           this->signal("lz4DecompressAndWrite: out of memory");
           return;
         }
@@ -61,35 +64,34 @@ namespace fast_fs_hash {
           static_cast<int>(this->uncompSize_)
         );
 
-        if (result < 0 || static_cast<uint32_t>(result) != this->uncompSize_) [[unlikely]] {
+        if (result < 0 || std::cmp_not_equal(result, this->uncompSize_)) [[unlikely]] {
           free(outBuf);
           this->signal("lz4DecompressAndWrite: decompression failed");
           return;
         }
       }
 
-      FfshFile fh = FfshFile::open_rw(this->path_.c_str());
-      if (!fh) [[unlikely]] {
+      FfshFile file = FfshFile::open_rw(this->path_.c_str());
+      if (!file) [[unlikely]] {
         free(outBuf);
         this->signal("lz4DecompressAndWrite: failed to open file for writing");
         return;
       }
 
       // Truncate and seek to beginning
-      if (!fh.truncate(0) || !fh.seek(0)) [[unlikely]] {
+      if (!file.truncate(0) || !file.seek(0)) [[unlikely]] {
         free(outBuf);
         this->signal("lz4DecompressAndWrite: failed to truncate file");
         return;
       }
 
       // Write decompressed data
-      if (this->uncompSize_ > 0 && outBuf) {
-        if (!fh.write_all(outBuf, this->uncompSize_)) [[unlikely]] {
-          free(outBuf);
-          this->signal("lz4DecompressAndWrite: write error");
-          return;
-        }
+      if ((this->uncompSize_ > 0 && (outBuf != nullptr)) && (!file.write_all(outBuf, this->uncompSize_))) [[unlikely]] {
+        free(outBuf);
+        this->signal("lz4DecompressAndWrite: write error");
+        return;
       }
+
       free(outBuf);
 
       this->signal();

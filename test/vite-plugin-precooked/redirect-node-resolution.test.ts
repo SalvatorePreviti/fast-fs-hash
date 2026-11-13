@@ -141,7 +141,7 @@ test("in a dev server, an exports subpath a rebuild adds lands on the artifact t
     });
     const plugin = precooked({ handle });
     await plugin.configResolved?.();
-    plugin.configureServer?.({ moduleGraph: { getModuleById: () => undefined, invalidateModule: () => undefined } });
+    plugin.configureServer?.({ environments: {} });
     await plugin.resolveId?.handler.call({}, "watched-pkg", undefined);
     const from = path.join(root, "index.js");
     expect(await resolveInWorker(workerEnvFor(cacheDir), from, "watched-pkg/extra")).toContain(

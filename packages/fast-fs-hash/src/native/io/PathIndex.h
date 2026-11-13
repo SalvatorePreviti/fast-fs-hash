@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_PATH_INDEX_H
 #define _FAST_FS_HASH_PATH_INDEX_H
 
+#include <algorithm>
+
 #include "includes.h"
 
 /**
@@ -90,14 +92,14 @@ struct PathIndex : NonCopyable {
 
   PathIndex() noexcept : count(0), segments(nullptr), max_seg_len(0), oom_(false), has_unsafe_(false) {}
 
-  inline PathIndex(const uint8_t * buf, size_t len, size_t maxCount = SIZE_MAX) noexcept :
+  PathIndex(const uint8_t * buf, size_t len, size_t maxCount = SIZE_MAX) noexcept :
     count(0), segments(nullptr), max_seg_len(0), oom_(false), has_unsafe_(false) {
     this->init(buf, len, maxCount);
   }
 
   /** Initialize or re-initialize from a null-separated buffer. */
-  inline void init(const uint8_t * buf, size_t len, size_t maxCount = SIZE_MAX) noexcept {
-    free(this->segments);
+  void init(const uint8_t * buf, size_t len, size_t maxCount = SIZE_MAX) noexcept {
+    free(static_cast<void *>(this->segments));
     this->segments = nullptr;
     this->count = 0;
     this->max_seg_len = 0;
@@ -115,28 +117,28 @@ struct PathIndex : NonCopyable {
       // Bounded: exact upfront allocation (n + 1 slots: n pointers + sentinel),
       // single memchr fill pass tracking the longest segment.
       this->segments = static_cast<const char **>(malloc((maxCount + 1) * sizeof(const char *)));
-      if (!this->segments) [[unlikely]] {
+      if (this->segments == nullptr) [[unlikely]] {
         this->oom_ = true;
         return;
       }
+      // written through: *ptr++ = ... below
+      // NOLINTNEXTLINE(misc-const-correctness)
       const char ** dst = this->segments;
-      const char ** const dstEnd = this->segments + maxCount;
-      for (const uint8_t * p = buf; p < end && dst < dstEnd;) {
-        const uint8_t * nul = static_cast<const uint8_t *>(memchr(p, 0, static_cast<size_t>(end - p)));
-        if (!nul) {
+      const char * const * const dstEnd = this->segments + maxCount;
+      for (const uint8_t * cursor = buf; cursor < end && dst < dstEnd;) {
+        const auto * nul = static_cast<const uint8_t *>(memchr(cursor, 0, static_cast<size_t>(end - cursor)));
+        if (nul == nullptr) {
           break;
         }
-        *dst++ = reinterpret_cast<const char *>(p);
-        const size_t segLen = static_cast<size_t>(nul - p);
-        if (segLen > maxLen) {
-          maxLen = segLen;
-        }
+        *dst++ = reinterpret_cast<const char *>(cursor);
+        const auto segLen = static_cast<size_t>(nul - cursor);
+        maxLen = std::max(segLen, maxLen);
         if constexpr (ValidatePaths) {
-          if (!this->has_unsafe_ && is_unsafe_relative_path(p, segLen)) {
+          if (!this->has_unsafe_ && is_unsafe_relative_path(cursor, segLen)) {
             this->has_unsafe_ = true;
           }
         }
-        p = nul + 1;
+        cursor = nul + 1;
       }
       this->count = static_cast<size_t>(dst - this->segments);
     } else {
@@ -145,36 +147,35 @@ struct PathIndex : NonCopyable {
       const char ** segs = nullptr;
       size_t cap = 0;
       size_t cnt = 0;
-      for (const uint8_t * p = buf; p < end;) {
-        const uint8_t * nul = static_cast<const uint8_t *>(memchr(p, 0, static_cast<size_t>(end - p)));
-        if (!nul) {
+      for (const uint8_t * cursor = buf; cursor < end;) {
+        const auto * nul = static_cast<const uint8_t *>(memchr(cursor, 0, static_cast<size_t>(end - cursor)));
+        if (nul == nullptr) {
           break;
         }
         if (cnt == cap) {
-          const size_t newCap = cap ? cap * 2 : 16;
-          auto * grown = static_cast<const char **>(realloc(segs, (newCap + 1) * sizeof(const char *)));
-          if (!grown) [[unlikely]] {
-            free(segs);
+          const size_t newCap = (cap != 0U) ? cap * 2 : 16;
+          auto * grown =
+            static_cast<const char **>(realloc(static_cast<void *>(segs), (newCap + 1) * sizeof(const char *)));
+          if (grown == nullptr) [[unlikely]] {
+            free(static_cast<void *>(segs));
             this->oom_ = true;
             return;
           }
           segs = grown;
           cap = newCap;
         }
-        segs[cnt++] = reinterpret_cast<const char *>(p);
-        const size_t segLen = static_cast<size_t>(nul - p);
-        if (segLen > maxLen) {
-          maxLen = segLen;
-        }
+        segs[cnt++] = reinterpret_cast<const char *>(cursor);
+        const auto segLen = static_cast<size_t>(nul - cursor);
+        maxLen = std::max(segLen, maxLen);
         if constexpr (ValidatePaths) {
-          if (!this->has_unsafe_ && is_unsafe_relative_path(p, segLen)) {
+          if (!this->has_unsafe_ && is_unsafe_relative_path(cursor, segLen)) {
             this->has_unsafe_ = true;
           }
         }
-        p = nul + 1;
+        cursor = nul + 1;
       }
       if (cnt == 0) {
-        free(segs);
+        free(static_cast<void *>(segs));
         return;
       }
       this->segments = segs;
@@ -185,7 +186,7 @@ struct PathIndex : NonCopyable {
     this->segments[this->count] = nullptr;  // sentinel
   }
 
-  inline ~PathIndex() { free(this->segments); }
+  ~PathIndex() { free(static_cast<void *>(this->segments)); }
 
  private:
   bool oom_;

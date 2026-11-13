@@ -15,27 +15,27 @@ namespace fast_fs_hash {
 
   /** Build a JS NearestProjectFiles object from a NearestProjectFilesResult.
    *  Uses the napi C API directly to avoid per-key Napi::Object::Set overhead. */
-  inline napi_value buildNearestProjectFilesObject(napi_env env, const NearestProjectFilesResult & r) noexcept {
+  inline napi_value buildNearestProjectFilesObject(napi_env env, const NearestProjectFilesResult & result) noexcept {
     napi_value obj;
     if (napi_create_object(env, &obj) != napi_ok) {
       return nullptr;
     }
 
-    auto setField = [&](const char * key, const std::string & value) noexcept {
-      napi_value v;
+    const auto setField = [&](const char * key, const std::string & value) noexcept {
+      napi_value resultValue;
       if (value.empty()) {
-        napi_get_null(env, &v);
+        napi_get_null(env, &resultValue);
       } else {
-        if (napi_create_string_utf8(env, value.data(), value.size(), &v) != napi_ok) {
-          napi_get_null(env, &v);
+        if (napi_create_string_utf8(env, value.data(), value.size(), &resultValue) != napi_ok) {
+          napi_get_null(env, &resultValue);
         }
       }
-      napi_set_named_property(env, obj, key, v);
+      napi_set_named_property(env, obj, key, resultValue);
     };
 
-    setField("packageJson", r.packageJson);
-    setField("tsconfigJson", r.tsconfigJson);
-    setField("nodeModules", r.nodeModules);
+    setField("packageJson", result.packageJson);
+    setField("tsconfigJson", result.tsconfigJson);
+    setField("nodeModules", result.nodeModules);
 
     return obj;
   }
@@ -50,11 +50,12 @@ namespace fast_fs_hash {
       homePath_(std::move(homePath)),
       stopPath_(std::move(stopPath)) {}
 
+   protected:
     void Execute() override {
       walkNearestProjectFiles(
         this->startPath_.c_str(), this->homePath_.c_str(), this->stopPath_.c_str(), this->result_
       );
-      if (this->result_.error) {
+      if (this->result_.error != nullptr) {
         this->signal(this->result_.error);
         return;
       }
@@ -63,7 +64,7 @@ namespace fast_fs_hash {
 
     void OnOK() override {
       napi_value obj = buildNearestProjectFilesObject(this->env, this->result_);
-      if (!obj) {
+      if (obj == nullptr) {
         this->deferred.Reject(
           Napi::Error::New(Napi::Env(this->env), "findNearestProjectFiles: failed to build result object").Value()
         );

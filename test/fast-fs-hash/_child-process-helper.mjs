@@ -11,6 +11,8 @@
  *                  the process hangs until killed — the OS releases the lock on exit.
  *   watch-flush: an unref'd watcher with a flush() pending; sends { events } once it resolves.
  *   watch-error-codes: a watcher started and flushed once; prints its error codes as JSON.
+ *   watch-close-then-start: a watcher closed and another started at once on the same files; prints the second's
+ *                { backend, codes } as JSON.
  *   watch-limit: a watcher past its OS limit; writes files at once and another after a flush(), prints
  *                { codes, backend, events: [by the first flush, by the second], freeFds: [before, after] } as JSON
  *                (freeFds counted with `countFds`);
@@ -87,6 +89,23 @@ if (args.mode === "watch-error-codes") {
   w.close();
   const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify(codes)}\n`); // fd 1 is open; console.log would need a new fd, and none may be left
+}
+
+if (args.mode === "watch-close-then-start") {
+  // Watcher A closed, then B started on the same files in the same turn, the loop held while B's walk opens them
+  // (A's handles cannot finish closing meanwhile); prints B's { backend, codes } as JSON.
+  const a = watch({ paths: args.dir, backend: args.backend });
+  await a.flush();
+  a.close();
+  const codes = [];
+  const b = watch({ paths: args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
+  const until = Date.now() + 100;
+  while (Date.now() < until) {}
+  await b.flush();
+  const backend = b.backend;
+  b.close();
+  const { writeSync } = await import("node:fs");
+  writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
 }
 
 if (args.mode === "watch-limit") {

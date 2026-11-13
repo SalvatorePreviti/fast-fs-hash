@@ -226,6 +226,30 @@ describe("FileHashCache [native]", () => {
       expect(reuse.fileCount).toBe(2);
     });
 
+    it("keeps a caller's change to an empty list out of every other cache and every later assignment", () => {
+      const a = makeCache(cachePath("empty-a"), []);
+      Array.prototype.push.call(a.files, "MUTATED");
+      Array.prototype.push.call(a.filesOutsideRoot, "MUTATED");
+      const reuse = makeCache(cachePath("empty-reuse"), null);
+      Array.prototype.push.call(reuse.filesOutsideRoot, "MUTATED");
+      const unset = makeCache(cachePath("empty-unset"), []);
+      unset.files = null;
+      Array.prototype.push.call(unset.filesOutsideRoot, "MUTATED");
+
+      const b = makeCache(cachePath("empty-b"), []);
+      const c = makeCache(cachePath("empty-c"), null);
+      const d = makeCache(cachePath("empty-d"), []);
+      d.files = null;
+      a.files = [];
+      expect({
+        files: b.files,
+        outside: b.filesOutsideRoot,
+        reuseOutside: c.filesOutsideRoot,
+        unsetOutside: d.filesOutsideRoot,
+        reassigned: a.files,
+      }).toEqual({ files: [], outside: [], reuseOutside: [], unsetOutside: [], reassigned: [] });
+    });
+
     it("rejects a non-finite payload value without leaking the lock", async () => {
       const cp = cachePath("upd-uval-bad");
       const files = [fixtureFile("a.txt")];

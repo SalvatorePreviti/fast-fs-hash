@@ -21,7 +21,7 @@ namespace fast_fs_hash {
 
   /** findNearestFileSync(startPath, names[], homePath?, stopPath?, read?) */
   static Napi::Value bindFindNearestFileSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (info.Length() < 1 || !info[0].IsString()) {
       Napi::TypeError::New(env, "findNearestFileSync: startPath must be a string").ThrowAsJavaScriptException();
       return env.Undefined();
@@ -34,23 +34,23 @@ namespace fast_fs_hash {
 
     NearestFileResult result;
     walkNearestFile(startPath.c_str(), names, homePath.c_str(), stopPath.c_str(), wantRead, result);
-    if (result.error) {
+    if (result.error != nullptr) {
       Napi::Error::New(env, result.error).ThrowAsJavaScriptException();
       return env.Undefined();
     }
 
     napi_value obj = buildNearestFileObject(env, result, wantRead);
-    if (!obj) {
+    if (obj == nullptr) {
       Napi::Error::New(env, "findNearestFile: failed to build result object").ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    return Napi::Value(env, obj);
+    return {env, obj};
   }
 
   /** findNearestFile(startPath, names[], homePath?, stopPath?, read?) → Promise */
   static Napi::Value bindFindNearestFile(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     if (info.Length() < 1 || !info[0].IsString()) {
       deferred.Reject(Napi::TypeError::New(env, "findNearestFile: startPath must be a string").Value());
       return deferred.Promise();

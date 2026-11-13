@@ -54,7 +54,7 @@ namespace fast_fs_hash {
   ) noexcept {
     using namespace find_project_root_detail;
 
-    if (!input || !*input) {
+    if ((input == nullptr) || ((*input) == 0)) {
       out.error = "findNearestProjectFiles: start path is empty";
       return;
     }

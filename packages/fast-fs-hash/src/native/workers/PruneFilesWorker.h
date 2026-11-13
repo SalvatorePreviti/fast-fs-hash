@@ -14,16 +14,25 @@
 
 namespace fast_fs_hash {
 
-  /** Build the `{ scanned, deleted, deletedBytes, errors, kept }` result object (deletedBytes is a BigInt). */
-  inline Napi::Object prune_result_object(Napi::Env env, const PruneResult & r) {
+  /** Build the `{ scanned, deleted, deletedBytes, errors, kept }` result object (deletedBytes is a BigInt), with
+   *  `deletedPaths` when `listDeleted`. */
+  inline Napi::Object prune_result_object(Napi::Env env, const PruneResult & result, bool listDeleted) {
     Napi::Object obj = Napi::Object::New(env);
-    obj.Set("scanned", Napi::Number::New(env, static_cast<double>(r.scanned)));
-    obj.Set("deleted", Napi::Number::New(env, static_cast<double>(r.deleted)));
-    obj.Set("deletedBytes", Napi::BigInt::New(env, r.deletedBytes));
-    obj.Set("errors", Napi::Number::New(env, static_cast<double>(r.errors)));
-    obj.Set("kept", Napi::Number::New(env, static_cast<double>(r.kept)));
-    if (r.skipped) {
+    obj.Set("scanned", Napi::Number::New(env, static_cast<double>(result.scanned)));
+    obj.Set("deleted", Napi::Number::New(env, static_cast<double>(result.deleted)));
+    obj.Set("deletedBytes", Napi::BigInt::New(env, result.deletedBytes));
+    obj.Set("errors", Napi::Number::New(env, static_cast<double>(result.errors)));
+    obj.Set("kept", Napi::Number::New(env, static_cast<double>(result.kept)));
+    if (result.skipped) {
       obj.Set("skipped", Napi::Boolean::New(env, true));
+    }
+    if (listDeleted) [[unlikely]] {
+      const size_t n = result.deletedPaths.size();
+      const Napi::Array paths = Napi::Array::New(env, n);
+      for (size_t i = 0; i < n; ++i) {
+        paths.Set(static_cast<uint32_t>(i), Napi::String::New(env, result.deletedPaths[i]));
+      }
+      obj.Set("deletedPaths", paths);
     }
     return obj;
   }
@@ -35,12 +44,15 @@ namespace fast_fs_hash {
     ) :
       AddonWorker(env, deferred), dirs_(std::move(dirs)), options_(std::move(options)) {}
 
+   protected:
     void Execute() override {
       prune_files_run(this->dirs_, this->options_, this->result_);
       this->signal();
     }
 
-    void OnOK() override { this->deferred.Resolve(prune_result_object(Napi::Env(this->env), this->result_)); }
+    void OnOK() override {
+      this->deferred.Resolve(prune_result_object(Napi::Env(this->env), this->result_, this->options_.listDeleted));
+    }
 
    private:
     std::vector<std::string> dirs_;

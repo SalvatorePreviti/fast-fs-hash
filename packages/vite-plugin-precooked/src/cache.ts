@@ -174,7 +174,7 @@ function builtFromPayload(
     return undefined;
   }
   // Only the watch hook reads `inputFiles`, so build it on first access: a run with no watcher —
-  // every CI run, every one-shot `vitest run` — otherwise paid a `path.resolve` per tracked file
+  // every CI run, every one-shot `vitest run` — otherwise paid a pass over every tracked file
   // for a set nothing ever queries.
   let inputFiles: Set<string> | undefined;
   return {
@@ -223,12 +223,12 @@ function trackedFilesFor(bundleFile: string, built: BuiltBundle, autoProxies: Re
   return tracked;
 }
 
-/** The `.map` if the build tracked one, `undefined` if it emitted none. Same normalization as
+/** The `.map` if the build tracked one, `undefined` if it emitted none. Same comparison as
  *  {@link collectInputFiles}, which decides membership of the same list. */
 function trackedSourceMap(file: string, sessionFiles: readonly string[]): string | undefined {
   const artifactMap = resolvePath(file + ".map");
   for (let i = 0, len = sessionFiles.length; i < len; ++i) {
-    if (resolvePath(sessionFiles[i] as string) === artifactMap) {
+    if (sessionFiles[i] === artifactMap) {
       return file + ".map";
     }
   }
@@ -236,9 +236,9 @@ function trackedSourceMap(file: string, sessionFiles: readonly string[]): string
 }
 
 /**
- * Tracked files minus the two output artifacts. Compared via `path.resolve` so a Windows separator
- * / `.`-segment difference can't leave an artifact in the watch set, which would loop the watcher
- * on its own output.
+ * Tracked files minus the two output artifacts. The session's files are already in `path.resolve`'s form (the root
+ * plus a normalized relative path, in the platform's spelling), so only the artifact's two paths are resolved: an
+ * artifact left in the set would loop the watcher on its own output.
  */
 function collectInputFiles(file: string, sessionFiles: readonly string[]): Set<string> {
   const artifact = resolvePath(file);
@@ -246,8 +246,7 @@ function collectInputFiles(file: string, sessionFiles: readonly string[]): Set<s
   const inputFiles = new Set<string>();
   for (let i = 0, len = sessionFiles.length; i < len; ++i) {
     const f = sessionFiles[i] as string;
-    const r = resolvePath(f);
-    if (r !== artifact && r !== artifactMap) {
+    if (f !== artifact && f !== artifactMap) {
       inputFiles.add(f);
     }
   }

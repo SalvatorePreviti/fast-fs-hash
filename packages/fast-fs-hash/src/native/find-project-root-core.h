@@ -38,6 +38,7 @@
 #include "includes.h"
 #include <mutex>
 #include <string>
+#include <utility>
 
 #ifdef __APPLE__
 #  include <sys/attr.h>
@@ -148,7 +149,7 @@ namespace fast_fs_hash {
         return n;
       }
       // Relative — prepend CWD.
-      if (!getcwd(out, FSH_MAX_PATH)) {
+      if (getcwd(out, FSH_MAX_PATH) == nullptr) {
         return 0;
       }
       size_t cwd_len = strlen(out);
@@ -185,10 +186,10 @@ namespace fast_fs_hash {
      *  needs a separate stat for the type. Returns 0 when the path is missing
      *  or the volume does not report `ATTR_CMN_FULLPATH`; callers fall back. */
     inline size_t canonicalize_getattrlist(const char * input, char * out, bool & is_dir) noexcept {
-      struct attrlist al;
-      memset(&al, 0, sizeof(al));
-      al.bitmapcount = ATTR_BIT_MAP_COUNT;
-      al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
+      struct attrlist attrs;
+      memset(&attrs, 0, sizeof(attrs));
+      attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+      attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
 
       // Field order matches the attribute bit order; RETURNED_ATTRS is always first.
       struct __attribute__((aligned(4), packed)) AttrBuf {
@@ -197,22 +198,25 @@ namespace fast_fs_hash {
         fsobj_type_t objtype;
         attrreference_t path_ref;
         char path[FSH_MAX_PATH];
-      } ab;
+      } attrBuf;
 
-      if (::getattrlist(input, &al, &ab, sizeof(ab), FSOPT_REPORT_FULLSIZE) != 0 || ab.length > sizeof(ab)) {
+      if (
+        ::getattrlist(input, &attrs, &attrBuf, sizeof(attrBuf), FSOPT_REPORT_FULLSIZE) != 0 ||
+        attrBuf.length > sizeof(attrBuf)
+      ) {
         return 0;
       }
       constexpr attrgroup_t WANTED = ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
-      if ((ab.returned.commonattr & WANTED) != WANTED || ab.path_ref.attr_length < 2) {
+      if ((attrBuf.returned.commonattr & WANTED) != WANTED || attrBuf.path_ref.attr_length < 2) {
         return 0;
       }
-      const size_t n = ab.path_ref.attr_length - 1;  // attr_length counts the NUL
+      const size_t n = attrBuf.path_ref.attr_length - 1;  // attr_length counts the NUL
       if (n >= FSH_MAX_PATH) {
         return 0;
       }
-      memcpy(out, reinterpret_cast<const char *>(&ab.path_ref) + ab.path_ref.attr_dataoffset, n);
+      memcpy(out, reinterpret_cast<const char *>(&attrBuf.path_ref) + attrBuf.path_ref.attr_dataoffset, n);
       out[n] = '\0';
-      is_dir = ab.objtype == VDIR;
+      is_dir = attrBuf.objtype == VDIR;
       return n;
     }
 #endif
@@ -241,14 +245,14 @@ namespace fast_fs_hash {
       char link[sizeof("/proc/self/fd/") + 20];
       memcpy(link, "/proc/self/fd/", 14);
       char digits[20];
-      size_t d = 0;
-      for (int v = fd; d == 0 || v; v /= 10) {
-        digits[d++] = static_cast<char>('0' + v % 10);
+      size_t digitCount = 0;
+      for (int rest = fd; digitCount == 0 || (rest != 0); rest /= 10) {
+        digits[digitCount++] = static_cast<char>('0' + (rest % 10));
       }
-      for (size_t i = 0; i < d; ++i) {
-        link[14 + i] = digits[d - 1 - i];
+      for (size_t i = 0; i < digitCount; ++i) {
+        link[14 + i] = digits[digitCount - 1 - i];
       }
-      link[14 + d] = '\0';
+      link[14 + digitCount] = '\0';
 
       const ssize_t n = ::readlink(link, out, FSH_MAX_PATH - 1);
       struct stat st;
@@ -261,7 +265,7 @@ namespace fast_fs_hash {
       }
       // Unlinked mid-call: /proc appends a suffix that is not a path.
       constexpr size_t DELETED_LEN = sizeof(" (deleted)") - 1;
-      if (static_cast<size_t>(n) >= DELETED_LEN && memcmp(out + n - DELETED_LEN, " (deleted)", DELETED_LEN) == 0) {
+      if (std::cmp_greater_equal(n, DELETED_LEN) && memcmp(out + n - DELETED_LEN, " (deleted)", DELETED_LEN) == 0) {
         return 0;
       }
       out[n] = '\0';
@@ -327,8 +331,8 @@ namespace fast_fs_hash {
 #  endif
 #  if defined(__linux__) && defined(O_PATH)
       size_t depth = 0;
-      for (const char * c = input; *c; ++c) {
-        depth += *c == '/';
+      for (const char * cursor = input; *cursor != '\0'; ++cursor) {
+        depth += static_cast<size_t>(*cursor == '/');
       }
       if (depth >= PROC_CANONICALIZE_MIN_DEPTH) {
         if (const size_t n = canonicalize_proc_self_fd(input, out, is_dir)) {
@@ -337,7 +341,7 @@ namespace fast_fs_hash {
       }
 #  endif
       char tmp[FSH_MAX_PATH];
-      if (!realpath(input, tmp)) {
+      if (realpath(input, tmp) == nullptr) {
         return 0;
       }
       const size_t n = strnlen(tmp, FSH_MAX_PATH - 1);
@@ -394,6 +398,8 @@ namespace fast_fs_hash {
         len = parent;
         char canonical[FSH_MAX_PATH];
         bool dir = false;
+        // each argument is the count its parameter names
+        // NOLINTNEXTLINE(readability-suspicious-call-argument)
         const size_t n = canonicalize_existing(out, canonical, dir);
         if (n != 0 && dir) {
           memcpy(out, canonical, n + 1);
@@ -431,7 +437,7 @@ namespace fast_fs_hash {
     /** resolve_tolerant for a walk boundary, served from the cache above.
      *  Returns 0 for an empty boundary ("no boundary"). */
     inline size_t resolve_boundary(const char * input, char * out) noexcept {
-      if (!input || !*input) {
+      if ((input == nullptr) || ((*input) == 0)) {
         return 0;
       }
       bool is_dir = true;
@@ -442,7 +448,7 @@ namespace fast_fs_hash {
 
       BoundaryCache & cache = boundary_cache();
       {
-        std::lock_guard<std::mutex> lock(cache.mutex);
+        const std::scoped_lock lock(cache.mutex);
         for (size_t i = 0; i < BOUNDARY_CACHE_SIZE; ++i) {
           if (cache.in_len[i] == in_len && memcmp(cache.in[i], input, in_len) == 0) {
             memcpy(out, cache.out[i], cache.out_len[i] + 1);
@@ -456,7 +462,7 @@ namespace fast_fs_hash {
         return resolve_tolerant(input, out, is_dir);  // missing boundary: never cached
       }
       {
-        std::lock_guard<std::mutex> lock(cache.mutex);
+        const std::scoped_lock lock(cache.mutex);
         const size_t slot = cache.next++ % BOUNDARY_CACHE_SIZE;
         memcpy(cache.in[slot], input, in_len + 1);
         memcpy(cache.out[slot], out, n + 1);
@@ -479,36 +485,36 @@ namespace fast_fs_hash {
 
     /** Case-insensitive on Win32 and macOS, case-sensitive on Linux/BSD. On
      *  Win32 also normalizes `\` and `/` so they compare equal. */
-    inline bool path_equal(const char * a, size_t al, const char * b, size_t bl) noexcept {
-      if (al != bl) {
+    inline bool path_equal(const char * lhs, size_t lhsLen, const char * rhs, size_t rhsLen) noexcept {
+      if (lhsLen != rhsLen) {
         return false;
       }
       if constexpr (FS_CASE_INSENSITIVE) {
-        for (size_t i = 0; i < al; ++i) {
-          char ca = a[i];
-          char cb = b[i];
-          if (ca >= 'A' && ca <= 'Z') {
-            ca = static_cast<char>(ca + 32);
+        for (size_t i = 0; i < lhsLen; ++i) {
+          char lhsChar = lhs[i];
+          char rhsChar = rhs[i];
+          if (lhsChar >= 'A' && lhsChar <= 'Z') {
+            lhsChar = static_cast<char>(lhsChar + 32);
           }
-          if (cb >= 'A' && cb <= 'Z') {
-            cb = static_cast<char>(cb + 32);
+          if (rhsChar >= 'A' && rhsChar <= 'Z') {
+            rhsChar = static_cast<char>(rhsChar + 32);
           }
 #ifdef _WIN32
           // Normalize backslash vs forward-slash — both count as separators.
-          if (ca == '\\') {
-            ca = '/';
+          if (lhsChar == '\\') {
+            lhsChar = '/';
           }
-          if (cb == '\\') {
-            cb = '/';
+          if (rhsChar == '\\') {
+            rhsChar = '/';
           }
 #endif
-          if (ca != cb) {
+          if (lhsChar != rhsChar) {
             return false;
           }
         }
         return true;
       } else {
-        return memcmp(a, b, al) == 0;
+        return memcmp(lhs, rhs, lhsLen) == 0;
       }
     }
 
@@ -526,14 +532,9 @@ namespace fast_fs_hash {
       if (path_equal(dir, dir_len, boundary, boundary_len)) {
         return true;
       }
-      if (dir_len < boundary_len) {
-        // dir may be an ancestor of boundary:
-        //   boundary[0..dir_len] == dir AND boundary[dir_len] is a separator.
-        if (path_equal(dir, dir_len, boundary, dir_len) && (boundary[dir_len] == '/' || boundary[dir_len] == '\\')) {
-          return true;
-        }
-      }
-      return false;
+      // dir may be an ancestor of boundary: boundary[0..dir_len] == dir and boundary[dir_len] is a separator.
+      return dir_len < boundary_len && path_equal(dir, dir_len, boundary, dir_len) &&
+        (boundary[dir_len] == '/' || boundary[dir_len] == '\\');
     }
 
     /** True when `dir` is the filesystem root. POSIX: "/". Win32: "X:\" or "X:/". */
@@ -735,12 +736,12 @@ namespace fast_fs_hash {
       if (!S_ISREG(st.st_mode)) {
         return false;
       }
-#  if defined(__APPLE__)
-      *mtime_ns_out =
-        static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+#  ifdef __APPLE__
+      *mtime_ns_out = (static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL) +
+        static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
 #  else
       *mtime_ns_out =
-        static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+        (static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtim.tv_nsec);
 #  endif
       return true;
 #endif
@@ -814,7 +815,7 @@ namespace fast_fs_hash {
   ) noexcept {
     using namespace find_project_root_detail;
 
-    if (!input || !*input) {
+    if ((input == nullptr) || ((*input) == 0)) {
       out.error = "findProjectRoot: start path is empty";
       return;
     }

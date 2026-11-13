@@ -18,17 +18,19 @@
 #  include <unistd.h>
 #endif
 
+#include <utility>
+
 namespace fast_fs_hash {
 
   /**
    * What a write did, as the numbers `writeFileAtomic` resolves to. Negative is the only failure, so a
    * caller tests `< 0` rather than remembering which of the three successes it got.
    */
-  enum FshWriteFileResult : int32_t {
-    FSH_WRITE_FILE_FAILED = -1,
-    FSH_WRITE_FILE_UNCHANGED = 0,
-    FSH_WRITE_FILE_WRITTEN = 1,
-    FSH_WRITE_FILE_RACED = 2,
+  enum class FshWriteFileResult : int8_t {
+    FAILED = -1,
+    UNCHANGED = 0,
+    WRITTEN = 1,
+    RACED = 2,
   };
 
   /** This process, for the temp name — two runs share a cache directory and must not share temps. */
@@ -49,26 +51,26 @@ namespace fast_fs_hash {
    * read and the write that may follow it are one trip to the pool.
    */
   inline bool fsh_file_content_equals(const char * path, const char * data, size_t len) noexcept {
-    FfshFile fh(path);
-    if (!fh) {
+    FfshFile file(path);
+    if (!file) {
       return false;
     }
-    const int64_t size = fh.fsize();
-    if (size < 0 || static_cast<uint64_t>(size) != len) {
+    const int64_t size = file.fsize();
+    if (size < 0 || std::cmp_not_equal(size, len)) {
       return false;
     }
     char buf[8192];
-    size_t at = 0;
-    while (at < len) {
-      const size_t want = len - at < sizeof(buf) ? len - at : sizeof(buf);
-      const int64_t n = fh.read_at_most(buf, want);
-      if (n <= 0 || static_cast<size_t>(n) != want) {
+    size_t pos = 0;
+    while (pos < len) {
+      const size_t want = len - pos < sizeof(buf) ? len - pos : sizeof(buf);
+      const int64_t n = file.read_at_most(buf, want);
+      if (n <= 0 || std::cmp_not_equal(n, want)) {
         return false;
       }
-      if (memcmp(buf, data + at, want) != 0) {
+      if (memcmp(buf, data + pos, want) != 0) {
         return false;
       }
-      at += want;
+      pos += want;
     }
     return true;
   }
@@ -84,12 +86,16 @@ namespace fast_fs_hash {
       return path;
     }
     if (!S_ISLNK(st.st_mode)) {
+      // mode_t is 16 bits on macOS, unsigned int on Linux
+      // NOLINTNEXTLINE(readability-redundant-casting)
       mode = static_cast<int>(st.st_mode & 07777);
       return path;
     }
     if (::realpath(path, resolved) == nullptr || ::stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
       return path;
     }
+    // mode_t is 16 bits on macOS, unsigned int on Linux
+    // NOLINTNEXTLINE(readability-redundant-casting)
     mode = static_cast<int>(st.st_mode & 07777);
     return resolved;
   }
@@ -123,7 +129,7 @@ namespace fast_fs_hash {
    * costs more than the whole write.
    */
   inline const char * fsh_write_file_atomic(const char * path, const void * data, size_t len) noexcept {
-    if (!path || path[0] == '\0') [[unlikely]] {
+    if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
       return "writeFileAtomic: path must not be empty";
     }
 #ifndef _WIN32
@@ -135,21 +141,23 @@ namespace fast_fs_hash {
 #endif
     static std::atomic<uint64_t> seq{0};
     char tmp[FSH_MAX_PATH];
-    FfshFile f;
-    for (int attempt = 0; !f; ++attempt) {
+    FfshFile file;
+    for (int attempt = 0; !file; ++attempt) {
       if (attempt == 8) [[unlikely]] {
         return "writeFileAtomic: cannot create temp file";
       }
       const uint64_t parts[3] = {
-        static_cast<uint64_t>(fsh_current_pid()), seq.fetch_add(1, std::memory_order_relaxed), fsh_now_stamp()
+        static_cast<uint64_t>(fsh_current_pid()),
+        seq.fetch_add(1, std::memory_order_relaxed),
+        fsh_now_stamp(),
       };
       const int n =
         snprintf(tmp, sizeof(tmp), "%s.%08x.tmp", target, static_cast<unsigned>(XXH3_64bits(parts, sizeof(parts))));
       if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) [[unlikely]] {
         return "writeFileAtomic: path too long";
       }
-      f = FfshFile::create_new(tmp);  // creates parent directories
-      if (!f && !fsh_create_collided_()) [[unlikely]] {
+      file = FfshFile::create_new(tmp);  // creates parent directories
+      if (!file && !fsh_create_collided_()) [[unlikely]] {
         return "writeFileAtomic: cannot create temp file";
       }
     }
@@ -157,15 +165,15 @@ namespace fast_fs_hash {
     {
 #ifndef _WIN32
       if (mode >= 0) {
-        ::fchmod(f.fd, static_cast<mode_t>(mode));  // best-effort: a mode this user cannot set keeps the default
+        ::fchmod(file.fd, static_cast<mode_t>(mode));  // best-effort: a mode this user cannot set keeps the default
       }
 #endif
-      if (!f.write_all(static_cast<const uint8_t *>(data), len)) [[unlikely]] {
-        f.close();
+      if (!file.write_all(static_cast<const uint8_t *>(data), len)) [[unlikely]] {
+        file.close();
         FfshFile::unlink_file(tmp);
         return "writeFileAtomic: write failed";
       }
-      f.close();  // Windows cannot rename a file that is still open
+      file.close();  // Windows cannot rename a file that is still open
     }
 
     if (!FfshFile::rename_file(tmp, target)) [[unlikely]] {

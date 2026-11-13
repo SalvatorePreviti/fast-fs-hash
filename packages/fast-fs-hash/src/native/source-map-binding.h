@@ -44,25 +44,25 @@ namespace fast_fs_hash {
 
   /** ASCII goes through latin1 — V8 stores it one byte per character with no
    *  UTF-8 validation pass, which is the common case for paths and names. */
-  static FSH_FORCE_INLINE napi_value fsh_make_string(napi_env env, const char * s, size_t n) noexcept {
+  static FSH_FORCE_INLINE napi_value fsh_make_string(napi_env env, const char * text, size_t n) noexcept {
     napi_value out;
     bool ascii = true;
     for (size_t i = 0; i < n; ++i) {
-      if (static_cast<uint8_t>(s[i]) >= 0x80) {
+      if (static_cast<uint8_t>(text[i]) >= 0x80) {
         ascii = false;
         break;
       }
     }
     const napi_status st =
-      ascii ? napi_create_string_latin1(env, s, n, &out) : napi_create_string_utf8(env, s, n, &out);
+      ascii ? napi_create_string_latin1(env, text, n, &out) : napi_create_string_utf8(env, text, n, &out);
     if (st != napi_ok) [[unlikely]] {
       napi_get_null(env, &out);
     }
     return out;
   }
 
-  static FSH_FORCE_INLINE napi_value fsh_make_string(napi_env env, const std::string & s) noexcept {
-    return fsh_make_string(env, s.data(), s.size());
+  static FSH_FORCE_INLINE napi_value fsh_make_string(napi_env env, const std::string & text) noexcept {
+    return fsh_make_string(env, text.data(), text.size());
   }
 
   static void sourceMapFinalize(napi_env env, void * data, void *) {
@@ -83,7 +83,7 @@ namespace fast_fs_hash {
    */
   static napi_value sourceMapPublish(napi_env env, std::shared_ptr<const SourceMapData> data) noexcept {
     auto * handle = new (std::nothrow) SourceMapHandle();
-    if (!handle) [[unlikely]] {
+    if (handle == nullptr) [[unlikely]] {
       return nullptr;
     }
     handle->shared = std::move(data);
@@ -99,9 +99,9 @@ namespace fast_fs_hash {
   }
 
   /** Validate the External and return the live handle, or null (with a pending throw). */
-  static FSH_FORCE_INLINE SourceMapHandle * sourceMapUnwrap(napi_env env, napi_value v) noexcept {
+  static FSH_FORCE_INLINE SourceMapHandle * sourceMapUnwrap(napi_env env, napi_value value) noexcept {
     void * ptr = nullptr;
-    if (napi_get_value_external(env, v, &ptr) != napi_ok || !ptr) [[unlikely]] {
+    if (napi_get_value_external(env, value, &ptr) != napi_ok || (ptr == nullptr)) [[unlikely]] {
       napi_throw_type_error(env, nullptr, "SourceMap: invalid handle");
       return nullptr;
     }
@@ -115,11 +115,11 @@ namespace fast_fs_hash {
 
   /** sourceMapOpen(path) → Promise<External | null> */
   static Napi::Value bindSourceMapOpen(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (!fsh_require_string(env, info[0], "SourceMap.open: path must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new SourceMapOpenWorker(env, deferred, info[0].As<Napi::String>().Utf8Value(), &sourceMapPublish);
     worker->Queue();
     return deferred.Promise();
@@ -131,12 +131,12 @@ namespace fast_fs_hash {
     const char * err = nullptr;
     if (!source_map_parse(std::move(raw), data, err)) {
       char msg[256];
-      snprintf(msg, sizeof(msg), "%s: %s", what, err ? err : "invalid source map");
+      (void)snprintf(msg, sizeof(msg), "%s: %s", what, (err != nullptr) ? err : "invalid source map");
       napi_throw_error(env, nullptr, msg);
       return nullptr;
     }
     napi_value handle = sourceMapPublish(env, std::make_shared<const SourceMapData>(std::move(data)));
-    if (!handle) [[unlikely]] {
+    if (handle == nullptr) [[unlikely]] {
       napi_throw_error(env, nullptr, "SourceMap: out of memory");
     }
     return handle;
@@ -151,25 +151,25 @@ namespace fast_fs_hash {
    * malformed throws, since that is a caller naming a specific file that turned out not to be one.
    */
   static Napi::Value bindSourceMapOpenSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (!fsh_require_string(env, info[0], "SourceMap.openSync: path must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     const char * err = nullptr;
     auto decoded = SourceMapCache::open(info[0].As<Napi::String>().Utf8Value().c_str(), err);
     if (!decoded) {
-      if (err) {
+      if (err != nullptr) {
         char msg[256];
-        snprintf(msg, sizeof(msg), "SourceMap.openSync: %s", err);
+        (void)snprintf(msg, sizeof(msg), "SourceMap.openSync: %s", err);
         napi_throw_error(env, nullptr, msg);
-        return Napi::Value(env, nullptr);
+        return {env, nullptr};
       }
       return env.Undefined();  // no map to read
     }
     // Null, not a throw, if the wrapper cannot be allocated: the caller's fallback is an unmapped stack
     // trace, where an exception raised while formatting one would bury the error being reported.
     napi_value handle = sourceMapPublish(env, std::move(decoded));
-    return handle ? Napi::Value(env, handle) : env.Null();
+    return (handle != nullptr) ? Napi::Value(env, handle) : env.Null();
   }
 
   /** sourceMapParse(json: string | Uint8Array) → External */
@@ -192,12 +192,12 @@ namespace fast_fs_hash {
       size_t len = 0;
       napi_get_value_string_utf8(env, info[0], nullptr, 0, &len);
       if (tooBig(len)) {
-        return Napi::Value(env, nullptr);
+        return {env, nullptr};
       }
       raw = OwnedBuf<char>::alloc(len + SOURCE_MAP_PAD);
       if (!raw) [[unlikely]] {
         napi_throw_error(env, nullptr, "SourceMap.parse: out of memory");
-        return Napi::Value(env, nullptr);
+        return {env, nullptr};
       }
       size_t written = 0;
       napi_get_value_string_utf8(env, info[0], raw.ptr, len + 1, &written);
@@ -207,25 +207,25 @@ namespace fast_fs_hash {
       bool isTypedArray = false;
       if (napi_is_typedarray(env, info[0], &isTypedArray) != napi_ok || !isTypedArray) [[unlikely]] {
         napi_throw_type_error(env, nullptr, "SourceMap.parse: expected a string or Uint8Array");
-        return Napi::Value(env, nullptr);
+        return {env, nullptr};
       }
       // Copied rather than viewed: the handle may retain these bytes for
       // `sourcesContent`, and JS is free to mutate or detach its buffer.
       auto arr = info[0].As<Napi::Uint8Array>();
       if (tooBig(arr.ByteLength())) {
-        return Napi::Value(env, nullptr);
+        return {env, nullptr};
       }
       raw = OwnedBuf<char>::alloc(arr.ByteLength() + SOURCE_MAP_PAD);
       if (!raw) [[unlikely]] {
         napi_throw_error(env, nullptr, "SourceMap.parse: out of memory");
-        return Napi::Value(env, nullptr);
+        return {env, nullptr};
       }
       memcpy(raw.ptr, arr.Data(), arr.ByteLength());
       memset(raw.ptr + arr.ByteLength(), 0, SOURCE_MAP_PAD);
       raw.truncate(arr.ByteLength());
     }
 
-    return Napi::Value(env, sourceMapFromBuffer(env, std::move(raw), "SourceMap.parse"));
+    return {env, sourceMapFromBuffer(env, std::move(raw), "SourceMap.parse")};
   }
 
   /**
@@ -238,32 +238,32 @@ namespace fast_fs_hash {
    * unpacks it once per SourceMap and this shape never reaches a caller.
    */
   static Napi::Value bindSourceMapMeta(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
-    if (!handle) {
-      return Napi::Value(env, nullptr);
+    const auto env = info.Env();
+    const SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
+    if (handle == nullptr) {
+      return {env, nullptr};
     }
-    const SourceMapData & d = *handle->shared;
+    const SourceMapData & data = *handle->shared;
     napi_value arr;
     if (napi_create_array_with_length(env, 8, &arr) != napi_ok) [[unlikely]] {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
-    napi_value v;
-    napi_set_element(env, arr, 0, fsh_make_string(env, d.file));
-    napi_set_element(env, arr, 1, fsh_make_string(env, d.sourceRoot));
-    napi_create_double(env, static_cast<double>(d.sources.count()), &v);
-    napi_set_element(env, arr, 2, v);
-    napi_create_double(env, static_cast<double>(d.names.count()), &v);
-    napi_set_element(env, arr, 3, v);
-    napi_create_double(env, static_cast<double>(d.lineCount()), &v);
-    napi_set_element(env, arr, 4, v);
-    napi_create_double(env, static_cast<double>(d.generatedColumns.count), &v);
-    napi_set_element(env, arr, 5, v);
-    napi_get_boolean(env, !d.contentOffsets.empty(), &v);
-    napi_set_element(env, arr, 6, v);
-    napi_create_double(env, static_cast<double>(handle->reported), &v);
-    napi_set_element(env, arr, 7, v);
-    return Napi::Value(env, arr);
+    napi_value result;
+    napi_set_element(env, arr, 0, fsh_make_string(env, data.file));
+    napi_set_element(env, arr, 1, fsh_make_string(env, data.sourceRoot));
+    napi_create_double(env, static_cast<double>(data.sources.count()), &result);
+    napi_set_element(env, arr, 2, result);
+    napi_create_double(env, static_cast<double>(data.names.count()), &result);
+    napi_set_element(env, arr, 3, result);
+    napi_create_double(env, static_cast<double>(data.lineCount()), &result);
+    napi_set_element(env, arr, 4, result);
+    napi_create_double(env, static_cast<double>(data.generatedColumns.count), &result);
+    napi_set_element(env, arr, 5, result);
+    napi_get_boolean(env, !data.contentOffsets.empty(), &result);
+    napi_set_element(env, arr, 6, result);
+    napi_create_double(env, static_cast<double>(handle->reported), &result);
+    napi_set_element(env, arr, 7, result);
+    return {env, arr};
   }
 
   /**
@@ -283,10 +283,10 @@ namespace fast_fs_hash {
    * arguments. `sourceMapQueryMany` is the answer for a whole stack.
    */
   static Napi::Value bindSourceMapQuery(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
-    if (!handle) {
-      return Napi::Value(env, nullptr);
+    const auto env = info.Env();
+    const SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
+    if (handle == nullptr) {
+      return {env, nullptr};
     }
 
     napi_typedarray_type type;
@@ -299,7 +299,7 @@ namespace fast_fs_hash {
       type != napi_int32_array || offset < 0 || static_cast<size_t>(offset) + 4 > length
     ) [[unlikely]] {
       napi_throw_type_error(env, nullptr, "SourceMap: out must be an Int32Array with room for 4 elements at offset");
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
     int32_t line = 0;
@@ -311,7 +311,7 @@ namespace fast_fs_hash {
     }
 
     const SourceMapOrigin * origin = source_map_query((*handle->shared), static_cast<uint32_t>(line - 1), column);
-    if (!origin || origin->sourceIndex < 0) {
+    if ((origin == nullptr) || origin->sourceIndex < 0) {
       return Napi::Boolean::New(env, false);
     }
     int32_t * out = static_cast<int32_t *>(outData) + offset;
@@ -331,10 +331,10 @@ namespace fast_fs_hash {
    * a per-frame API spends more on the boundary than on the lookup.
    */
   static Napi::Value bindSourceMapQueryMany(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
-    if (!handle) {
-      return Napi::Value(env, nullptr);
+    const auto env = info.Env();
+    const SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
+    if (handle == nullptr) {
+      return {env, nullptr};
     }
 
     napi_typedarray_type inType;
@@ -352,19 +352,19 @@ namespace fast_fs_hash {
       static_cast<size_t>(count) * 2 > inLength || static_cast<size_t>(count) * 4 > outLength
     ) [[unlikely]] {
       napi_throw_type_error(env, nullptr, "SourceMap: positions/out must be Int32Arrays large enough for count");
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
 
-    const SourceMapData & d = *handle->shared;
-    const int32_t * positions = static_cast<const int32_t *>(inData);
-    int32_t * out = static_cast<int32_t *>(outData);
+    const SourceMapData & data = *handle->shared;
+    const auto * positions = static_cast<const int32_t *>(inData);
+    auto * out = static_cast<int32_t *>(outData);
     int32_t hits = 0;
     for (int32_t i = 0; i < count; ++i) {
       const int32_t line = positions[i * 2];
       const SourceMapOrigin * origin =
-        line < 1 ? nullptr : source_map_query(d, static_cast<uint32_t>(line - 1), positions[i * 2 + 1]);
-      int32_t * slot = out + i * 4;
-      if (!origin || origin->sourceIndex < 0) {
+        line < 1 ? nullptr : source_map_query(data, static_cast<uint32_t>(line - 1), positions[(i * 2) + 1]);
+      int32_t * slot = out + (i * 4);
+      if ((origin == nullptr) || origin->sourceIndex < 0) {
         slot[0] = -1;
         continue;
       }
@@ -379,10 +379,10 @@ namespace fast_fs_hash {
 
   /** sourceMapStringAt(handle, kind, index) → string | null. kind: 0 = source, 1 = name. */
   static Napi::Value bindSourceMapStringAt(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
-    if (!handle) {
-      return Napi::Value(env, nullptr);
+    const auto env = info.Env();
+    const SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
+    if (handle == nullptr) {
+      return {env, nullptr};
     }
     int32_t kind = 0;
     int32_t index = 0;
@@ -393,16 +393,16 @@ namespace fast_fs_hash {
       return env.Null();
     }
     size_t length;
-    const char * s = from.at(static_cast<size_t>(index), length);
-    return Napi::Value(env, fsh_make_string(env, s, length));
+    const char * text = from.at(static_cast<size_t>(index), length);
+    return {env, fsh_make_string(env, text, length)};
   }
 
   /** sourceMapStrings(handle, kind) → string[]. kind: 0 = source, 1 = name. */
   static Napi::Value bindSourceMapStrings(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
-    if (!handle) {
-      return Napi::Value(env, nullptr);
+    const auto env = info.Env();
+    const SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
+    if (handle == nullptr) {
+      return {env, nullptr};
     }
     int32_t kind = 0;
     napi_get_value_int32(env, info[1], &kind);
@@ -411,46 +411,46 @@ namespace fast_fs_hash {
     auto arr = Napi::Array::New(env, count);
     for (size_t i = 0; i < count; ++i) {
       size_t length;
-      const char * s = from.at(i, length);
-      arr.Set(static_cast<uint32_t>(i), Napi::Value(env, fsh_make_string(env, s, length)));
+      const char * text = from.at(i, length);
+      arr.Set(static_cast<uint32_t>(i), Napi::Value(env, fsh_make_string(env, text, length)));
     }
     return arr;
   }
 
   /** sourceMapContentAt(handle, index) → string | null (JSON-unescaped on demand). */
   static Napi::Value bindSourceMapContentAt(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
-    if (!handle) {
-      return Napi::Value(env, nullptr);
+    const auto env = info.Env();
+    const SourceMapHandle * handle = sourceMapUnwrap(env, info[0]);
+    if (handle == nullptr) {
+      return {env, nullptr};
     }
     int32_t index = 0;
     napi_get_value_int32(env, info[1], &index);
-    const SourceMapData & d = *handle->shared;
-    if (index < 0 || static_cast<size_t>(index) >= d.contentOffsets.size()) {
+    const SourceMapData & data = *handle->shared;
+    if (index < 0 || static_cast<size_t>(index) >= data.contentOffsets.size()) {
       return env.Null();
     }
-    const uint32_t offset = d.contentOffsets[static_cast<size_t>(index)];
-    if (offset == UINT32_MAX || !d.raw) {
+    const uint32_t offset = data.contentOffsets[static_cast<size_t>(index)];
+    if (offset == UINT32_MAX || !data.raw) {
       return env.Null();
     }
-    const char * s = d.raw.ptr + offset;
-    const size_t n = d.contentLengths[static_cast<size_t>(index)];
-    if (memchr(s, '\\', n) == nullptr) {
-      return Napi::Value(env, fsh_make_string(env, s, n));
+    const char * text = data.raw.ptr + offset;
+    const size_t n = data.contentLengths[static_cast<size_t>(index)];
+    if (memchr(text, '\\', n) == nullptr) {
+      return {env, fsh_make_string(env, text, n)};
     }
     std::string decoded;
-    if (!source_map_detail::unescape(s, n, decoded)) {
+    if (!source_map_detail::unescape(text, n, decoded)) {
       return env.Null();
     }
-    return Napi::Value(env, fsh_make_string(env, decoded));
+    return {env, fsh_make_string(env, decoded)};
   }
 
   /** sourceMapClose(handle) → void. Idempotent; the finalizer handles the rest. */
   static Napi::Value bindSourceMapClose(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     void * ptr = nullptr;
-    if (napi_get_value_external(env, info[0], &ptr) == napi_ok && ptr) {
+    if (napi_get_value_external(env, info[0], &ptr) == napi_ok && (ptr != nullptr)) {
       auto * handle = static_cast<SourceMapHandle *>(ptr);
       if (handle->magic == SOURCE_MAP_MAGIC) {
         handle->release(env);

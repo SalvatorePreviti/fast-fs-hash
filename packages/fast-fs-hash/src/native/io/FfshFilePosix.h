@@ -16,6 +16,8 @@
 #    include <sys/vnode.h>
 #  endif
 
+#  include <algorithm>
+
 namespace fast_fs_hash {
 
   /** Scatter-gather buffer descriptor — alias of POSIX `struct iovec` so we
@@ -49,6 +51,8 @@ namespace fast_fs_hash {
    *
    * On destruction: closes fd.
    */
+  // NOLINTBEGIN(readability-make-member-function-const): a method reading or writing the file the handle names is not
+  // const, though it leaves the handle itself as it was (as on Windows)
   class FfshFile : NonCopyable {
    public:
     int fd = -1;
@@ -61,21 +65,12 @@ namespace fast_fs_hash {
 
    public:
     /** Open by absolute path (UTF-8) for sequential reading. */
-    explicit FfshFile(const char * path) noexcept { this->fd = open_rd(path); }
+    explicit FfshFile(const char * path) noexcept : fd(open_rd(path)) {}
 
     /** Open relative to a directory fd via openat().
      *  Avoids a second full path resolution when the file has already been
      *  located relative to an open directory (e.g. from fstatat). */
-    FfshFile(int dir_fd, const char * rel_path) noexcept {
-#  ifdef __linux__
-      this->fd = openat_eintr_(dir_fd, rel_path, O_RDONLY | O_CLOEXEC | O_NOATIME);
-      if (this->fd < 0 && errno == EPERM) [[unlikely]] {
-        this->fd = openat_eintr_(dir_fd, rel_path, O_RDONLY | O_CLOEXEC);
-      }
-#  else
-      this->fd = openat_eintr_(dir_fd, rel_path, O_RDONLY | O_CLOEXEC);
-#  endif
-    }
+    FfshFile(int dir_fd, const char * rel_path) noexcept : fd(open_rd_at_(dir_fd, rel_path)) {}
 
     FfshFile() noexcept = default;
 
@@ -102,20 +97,20 @@ namespace fast_fs_hash {
 
     /** Close the fd. A held flock is dropped explicitly first (see locked_).
      *  Safe to call multiple times. */
-    inline void close() noexcept {
+    void close() noexcept {
       this->close_locked_();
       this->fd = -1;
     }
 
     /** Alias of close(): the lock release is now handled by the close
      *  chokepoint. Kept so lock-holding call sites read as intentional. */
-    inline void unlock_close() noexcept { this->close(); }
+    void unlock_close() noexcept { this->close(); }
 
     /** Release ownership of the fd without closing. Caller is responsible for closing. */
-    inline int release() noexcept {
-      const int f = this->fd;
+    int release() noexcept {
+      const int oldFd = this->fd;
       this->fd = -1;
-      return f;
+      return oldFd;
     }
 
     /**
@@ -140,7 +135,8 @@ namespace fast_fs_hash {
       LockCancelList * list_ = nullptr;
 
       bool is_fired() const noexcept {
-        return this->fired_.load(std::memory_order_acquire) || (this->cancelByte_ && *this->cancelByte_ != 0);
+        return this->fired_.load(std::memory_order_acquire) ||
+          ((this->cancelByte_ != nullptr) && *this->cancelByte_ != 0);
       }
 
       /** Signal cancellation. Safe to call from any thread, multiple times. */
@@ -154,46 +150,46 @@ namespace fast_fs_hash {
     struct LockCancelList {
       LockCancel * head_ = nullptr;
 
-      void add(LockCancel * c) noexcept {
-        c->list_ = this;
-        c->prev_ = nullptr;
-        c->next_ = this->head_;
-        if (this->head_) {
-          this->head_->prev_ = c;
+      void add(LockCancel * cancel) noexcept {
+        cancel->list_ = this;
+        cancel->prev_ = nullptr;
+        cancel->next_ = this->head_;
+        if (this->head_ != nullptr) {
+          this->head_->prev_ = cancel;
         }
-        this->head_ = c;
+        this->head_ = cancel;
       }
 
-      void remove(LockCancel * c) noexcept {
-        if (c->list_ != this) {
+      void remove(LockCancel * cancel) noexcept {
+        if (cancel->list_ != this) {
           return;
         }
-        if (c->prev_) {
-          c->prev_->next_ = c->next_;
+        if (cancel->prev_ != nullptr) {
+          cancel->prev_->next_ = cancel->next_;
         } else {
-          this->head_ = c->next_;
+          this->head_ = cancel->next_;
         }
-        if (c->next_) {
-          c->next_->prev_ = c->prev_;
+        if (cancel->next_ != nullptr) {
+          cancel->next_->prev_ = cancel->prev_;
         }
-        c->list_ = nullptr;
+        cancel->list_ = nullptr;
       }
 
       void fire_all() noexcept {
-        for (LockCancel * c = this->head_; c; c = c->next_) {
-          c->fire();
+        for (LockCancel * cancel = this->head_; cancel != nullptr; cancel = cancel->next_) {
+          cancel->fire();
         }
       }
 
       /** Find the LockCancel whose cancelByte_ matches the given pointer and fire it.
        *  Called from JS thread when AbortSignal fires (via cacheFireCancel). */
       bool fire_by_cancel_byte(const volatile uint8_t * cancelByte) noexcept {
-        if (!cancelByte) {
+        if (cancelByte == nullptr) {
           return false;
         }
-        for (LockCancel * c = this->head_; c; c = c->next_) {
-          if (c->cancelByte_ == cancelByte) {
-            c->fire();
+        for (LockCancel * cancel = this->head_; cancel != nullptr; cancel = cancel->next_) {
+          if (cancel->cancelByte_ == cancelByte) {
+            cancel->fire();
             return true;
           }
         }
@@ -214,76 +210,76 @@ namespace fast_fs_hash {
      */
     static FSH_NO_INLINE FfshFile
     open_locked(const char * path, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
-      FfshFile f;
+      FfshFile file;
 
-      if (!path || path[0] == '\0') [[unlikely]] {
-        return f;
+      if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
+        return file;
       }
       if (strlen(path) >= FSH_MAX_PATH) [[unlikely]] {
-        return f;
+        return file;
       }
 
-      f.fd = open_rw_mkdir_fd_(path);
-      if (f.fd < 0) [[unlikely]] {
-        return f;
+      file.fd = open_rw_mkdir_fd_(path);
+      if (file.fd < 0) [[unlikely]] {
+        return file;
       }
 
       if (timeoutMs == 0) {
-        if (flock_op_(f.fd, LOCK_EX | LOCK_NB) != 0) [[unlikely]] {
-          f.close();
-          return f;
+        if (flock_op_(file.fd, LOCK_EX | LOCK_NB) != 0) [[unlikely]] {
+          file.close();
+          return file;
         }
-      } else if (cancel) {
+      } else if (cancel != nullptr) {
         // Cancel present: poll with non-blocking flock + exponential backoff.
         // cacheFireCancel (called from JS) sets fired_ flag; poll_lock_ checks
         // is_fired() between attempts and exits within one sleep interval (≤25ms).
-        if (poll_lock_(f.fd, LOCK_EX, timeoutMs < 0 ? INT_MAX : timeoutMs, cancel) != 0) [[unlikely]] {
-          f.close();
-          return f;
+        if (poll_lock_(file.fd, LOCK_EX, timeoutMs < 0 ? INT_MAX : timeoutMs, cancel) != 0) [[unlikely]] {
+          file.close();
+          return file;
         }
       } else if (timeoutMs < 0) {
-        if (flock_op_(f.fd, LOCK_EX) != 0) [[unlikely]] {
-          f.close();
-          return f;
+        if (flock_op_(file.fd, LOCK_EX) != 0) [[unlikely]] {
+          file.close();
+          return file;
         }
       } else {
         // Finite timeout, no cancel: poll with backoff.
-        if (poll_lock_(f.fd, LOCK_EX, timeoutMs, nullptr) != 0) [[unlikely]] {
-          f.close();
-          return f;
+        if (poll_lock_(file.fd, LOCK_EX, timeoutMs, nullptr) != 0) [[unlikely]] {
+          file.close();
+          return file;
         }
       }
 
-      f.locked_ = true;
-      return f;
+      file.locked_ = true;
+      return file;
     }
 
     /** Open-or-create a file for read/write with mkdir-p. No locking. */
     static FSH_NO_INLINE FfshFile open_rw(const char * path) noexcept {
-      FfshFile f;
-      if (!path || path[0] == '\0') [[unlikely]] {
-        return f;
+      FfshFile file;
+      if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
+        return file;
       }
-      f.fd = open_rw_mkdir_fd_(path);
-      return f;
+      file.fd = open_rw_mkdir_fd_(path);
+      return file;
     }
 
     /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds. */
     static FSH_NO_INLINE FfshFile create_new(const char * path) noexcept {
-      FfshFile f;
-      if (!path || path[0] == '\0') [[unlikely]] {
-        return f;
+      FfshFile file;
+      if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
+        return file;
       }
-      f.fd = open_rw_mkdir_fd_(path, O_EXCL);
-      return f;
+      file.fd = open_rw_mkdir_fd_(path, O_EXCL);
+      return file;
     }
 
     /** Non-blocking check: returns true if the file is currently locked by another holder.
      *  Opens a fresh fd (a new OFD) and tries flock(LOCK_EX|LOCK_NB). Since flock locks
      *  are per-OFD, this correctly competes with holders in this process *and* in others.
      *  Releases the trial lock immediately on success (or via close on failure). */
-    static inline bool is_locked(const char * cachePath) noexcept {
-      if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
+    static bool is_locked(const char * cachePath) noexcept {
+      if ((cachePath == nullptr) || cachePath[0] == '\0') [[unlikely]] {
         return false;
       }
       const int fd = open_eintr_(cachePath, O_RDONLY | O_CLOEXEC);
@@ -312,7 +308,7 @@ namespace fast_fs_hash {
      * @return true if the file is (now) unlocked, false on timeout/cancel/error.
      */
     static FSH_COLD bool wait_unlocked(const char * cachePath, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
-      if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
+      if ((cachePath == nullptr) || cachePath[0] == '\0') [[unlikely]] {
         return true;
       }
       const int fd = open_eintr_(cachePath, O_RDONLY | O_CLOEXEC);
@@ -323,7 +319,7 @@ namespace fast_fs_hash {
       bool acquired = false;
       if (timeoutMs == 0) {
         acquired = flock_op_(fd, LOCK_SH | LOCK_NB) == 0;
-      } else if (cancel) {
+      } else if (cancel != nullptr) {
         // Cancel present: poll with non-blocking flock + backoff.
         // See open_locked comment — POSIX doesn't guarantee fd-close wakes blocked flock.
         acquired = poll_lock_(fd, LOCK_SH, timeoutMs < 0 ? INT_MAX : timeoutMs, cancel) == 0;
@@ -344,7 +340,7 @@ namespace fast_fs_hash {
      */
     FSH_FORCE_INLINE int64_t read(void * buf, size_t len) noexcept {
       for (;;) {
-        ssize_t n = ::read(this->fd, buf, len);
+        const ssize_t n = ::read(this->fd, buf, len);
         if (n >= 0) [[likely]] {
           return static_cast<int64_t>(n);
         }
@@ -361,9 +357,9 @@ namespace fast_fs_hash {
      */
     FSH_FORCE_INLINE int64_t read_at_most(void * buf, size_t len) noexcept {
       size_t total = 0;
-      auto * p = static_cast<unsigned char *>(buf);
+      auto * bytes = static_cast<unsigned char *>(buf);
       while (total < len) {
-        const int64_t n = this->read(p + total, len - total);
+        const int64_t n = this->read(bytes + total, len - total);
         if (n <= 0) [[unlikely]] {
           return total > 0 ? static_cast<int64_t>(total) : n;
         }
@@ -378,12 +374,14 @@ namespace fast_fs_hash {
      * to bound the kernel commitment per syscall; EINTR-safe.
      */
     FSH_FORCE_INLINE int64_t pread_at_most(void * buf, size_t len, size_t offset) noexcept {
-      static constexpr size_t PREAD_CHUNK = 512u << 10;  // 512 KiB
+      static constexpr size_t PREAD_CHUNK = 512U << 10;  // 512 KiB
       size_t total = 0;
-      auto * p = static_cast<unsigned char *>(buf);
+      auto * bytes = static_cast<unsigned char *>(buf);
       while (total < len) {
         const size_t want = len - total < PREAD_CHUNK ? len - total : PREAD_CHUNK;
-        const ssize_t n = ::pread(this->fd, p + total, want, static_cast<off_t>(offset + total));
+        // offset + total is computed in 64-bit size_t already
+        // NOLINTNEXTLINE(bugprone-misplaced-widening-cast)
+        const ssize_t n = ::pread(this->fd, bytes + total, want, static_cast<off_t>(offset + total));
         if (n > 0) [[likely]] {
           total += static_cast<size_t>(n);
           continue;
@@ -400,7 +398,7 @@ namespace fast_fs_hash {
     }
 
     /** Return the file size in bytes, or -1 on error. */
-    inline int64_t fsize() const noexcept {
+    int64_t fsize() const noexcept {
       struct stat st{};
       if (fstat_eintr_(this->fd, st) != 0) {
         return -1;
@@ -410,7 +408,7 @@ namespace fast_fs_hash {
 
     /** Write all bytes. Returns true on success.
      *  Retries on EINTR. Treats n <= 0 (other than EINTR) as fatal. */
-    inline bool write_all(const uint8_t * data, size_t len) noexcept {
+    bool write_all(const uint8_t * data, size_t len) noexcept {
       size_t total = 0;
       while (total < len) {
         const ssize_t n = ::write(this->fd, data + total, len - total);
@@ -432,11 +430,11 @@ namespace fast_fs_hash {
      *  Mutates the `iov` array on partial writes (advances/shrinks entries).
      *  Caller must pass a local/scratch copy. Retries on EINTR.
      *  `iovcnt` must be > 0 and within IOV_MAX. */
-    inline bool write_all_vec(FfshIoVec * iov, int iovcnt) noexcept {
+    bool write_all_vec(FfshIoVec * iov, int iovcnt) noexcept {
       while (iovcnt > 0) {
         const ssize_t n = ::writev(this->fd, iov, iovcnt);
         if (n > 0) [[likely]] {
-          size_t adv = static_cast<size_t>(n);
+          auto adv = static_cast<size_t>(n);
           while (iovcnt > 0 && adv >= iov[0].iov_len) {
             adv -= iov[0].iov_len;
             ++iov;
@@ -456,10 +454,10 @@ namespace fast_fs_hash {
     }
 
     /** Truncate the file to the given length. Returns true on success. */
-    inline bool truncate(size_t len) noexcept { return ftruncate_eintr_(this->fd, static_cast<off_t>(len)) == 0; }
+    bool truncate(size_t len) noexcept { return ftruncate_eintr_(this->fd, static_cast<off_t>(len)) == 0; }
 
     /** Pre-allocate contiguous space. Best-effort, failure is ignored. */
-    inline void preallocate(size_t len) noexcept {
+    void preallocate(size_t len) noexcept {
 #  if defined(__APPLE__) && defined(F_PREALLOCATE)
       fstore_t fst{};
       fst.fst_flags = F_ALLOCATECONTIG;  // try contiguous first
@@ -475,7 +473,7 @@ namespace fast_fs_hash {
     }
 
     /** Seek to a position from the beginning of the file. Returns true on success. */
-    inline bool seek(size_t offset) noexcept { return ::lseek(this->fd, static_cast<off_t>(offset), SEEK_SET) >= 0; }
+    bool seek(size_t offset) noexcept { return ::lseek(this->fd, static_cast<off_t>(offset), SEEK_SET) >= 0; }
 
     /** Advisory hint: prefetch [offset, offset+len) for sequential reading.
      *  Best-effort — issued only on the large-file streaming path so it never
@@ -486,10 +484,10 @@ namespace fast_fs_hash {
       // An unbounded (INT_MAX) F_RDADVISE is a net-negative prefetch — measurably
       // slower than no hint. Cap the "to EOF" (len<=0) case to a sane window.
       static constexpr int64_t RDADVISE_MAX = 64 * 1024 * 1024;
-      struct radvisory ra;
-      ra.ra_offset = static_cast<off_t>(offset);
-      ra.ra_count = static_cast<int>(len > 0 && len < RDADVISE_MAX ? len : RDADVISE_MAX);
-      ::fcntl(this->fd, F_RDADVISE, &ra);
+      struct radvisory advisory;
+      advisory.ra_offset = static_cast<off_t>(offset);
+      advisory.ra_count = static_cast<int>(len > 0 && len < RDADVISE_MAX ? len : RDADVISE_MAX);
+      ::fcntl(this->fd, F_RDADVISE, &advisory);
 #  else
       ::posix_fadvise(
         this->fd, static_cast<off_t>(offset), static_cast<off_t>(len > 0 ? len : 0), POSIX_FADV_SEQUENTIAL
@@ -498,13 +496,13 @@ namespace fast_fs_hash {
     }
 
     /** Close a raw fd. */
-    static inline void close_fd(int f) noexcept { ::close(f); }
+    static void close_fd(int fdToClose) noexcept { ::close(fdToClose); }
 
     /** Atomic replace. Only atomic within a filesystem — a temp file beside its target always is. */
-    static inline bool rename_file(const char * from, const char * to) noexcept { return ::rename(from, to) == 0; }
+    static bool rename_file(const char * from, const char * toPath) noexcept { return ::rename(from, toPath) == 0; }
 
     /** Best-effort delete; a file that is already gone is the wanted state. */
-    static inline void unlink_file(const char * path) noexcept { ::unlink(path); }
+    static void unlink_file(const char * path) noexcept { ::unlink(path); }
 
     /** fstatat: stat relative to a directory fd. Falls back to stat() when dir_fd < 0. */
     static FSH_FORCE_INLINE bool stat_into_at(int dir_fd, const char * path, CacheEntry & entry) noexcept {
@@ -574,7 +572,14 @@ namespace fast_fs_hash {
      */
     template <typename Cb>
     static FSH_NO_INLINE int bulk_stat_dir(
-      const char * dir_path, void * buf_ptr, size_t buf_size, size_t maxRecords, size_t bloatLimit, Cb && cb
+      const char * dir_path,
+      void * buf_ptr,
+      size_t buf_size,
+      size_t maxRecords,
+      size_t bloatLimit,
+      // called once per entry: forwarding would move it on the first call
+      // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+      Cb && onRecord
     ) noexcept {
       if (!buf_ptr || buf_size < BULK_BUF_MIN_SIZE) [[unlikely]] {
         return -1;
@@ -643,22 +648,22 @@ namespace fast_fs_hash {
             ::close(dir_fd);
             return -1;
           }
-          char * fc = record + sizeof(uint32_t) + sizeof(attribute_set_t);
+          char * fieldCursor = record + sizeof(uint32_t) + sizeof(attribute_set_t);
 
           // ATTR_CMN_NAME: attrreference_t = { int32_t attr_dataoffset; uint32_t attr_length }.
-          const attrreference_t name_ref = *reinterpret_cast<attrreference_t *>(fc);
-          if (name_ref.attr_dataoffset < 0 || fc + name_ref.attr_dataoffset + name_ref.attr_length > cursor)
+          const attrreference_t name_ref = *reinterpret_cast<attrreference_t *>(fieldCursor);
+          if (name_ref.attr_dataoffset < 0 || fieldCursor + name_ref.attr_dataoffset + name_ref.attr_length > cursor)
             [[unlikely]] {
             ::close(dir_fd);
             return -1;
           }
-          const char * name = reinterpret_cast<const char *>(fc) + name_ref.attr_dataoffset;
+          const char * name = reinterpret_cast<const char *>(fieldCursor) + name_ref.attr_dataoffset;
           // attr_length INCLUDES the trailing NUL.
           const size_t name_len = name_ref.attr_length > 0 ? name_ref.attr_length - 1 : 0;
-          fc += sizeof(attrreference_t);
+          fieldCursor += sizeof(attrreference_t);
 
-          const fsobj_type_t obj_type = *reinterpret_cast<fsobj_type_t *>(fc);
-          fc += sizeof(fsobj_type_t);
+          const fsobj_type_t obj_type = *reinterpret_cast<fsobj_type_t *>(fieldCursor);
+          fieldCursor += sizeof(fsobj_type_t);
 
           // Filter early on object type — for non-regular files the file
           // attributes (ATTR_FILE_DATALENGTH) may not be present in the
@@ -668,7 +673,7 @@ namespace fast_fs_hash {
           if (obj_type != VREG) {
             continue;
           }
-          constexpr size_t FULL = HEAD + 2 * sizeof(struct timespec) + sizeof(uint64_t) + sizeof(off_t);
+          constexpr size_t FULL = HEAD + (2 * sizeof(struct timespec)) + sizeof(uint64_t) + sizeof(off_t);
           if ((returned.fileattr & ATTR_FILE_DATALENGTH) == 0 || rec_len < FULL) [[unlikely]] {
             ::close(dir_fd);
             return -1;
@@ -678,22 +683,22 @@ namespace fast_fs_hash {
           // (bit 3), MODTIME (bit 10), CHGTIME (bit 11), FILEID (bit 25),
           // then file-attrs (DATALENGTH). The kernel packs them tightly with
           // no inter-field padding on macOS (verified via raw record dumps).
-          const struct timespec mtime = *reinterpret_cast<struct timespec *>(fc);
-          fc += sizeof(struct timespec);
+          const struct timespec mtime = *reinterpret_cast<struct timespec *>(fieldCursor);
+          fieldCursor += sizeof(struct timespec);
 
-          const struct timespec ctime = *reinterpret_cast<struct timespec *>(fc);
-          fc += sizeof(struct timespec);
+          const struct timespec ctime = *reinterpret_cast<struct timespec *>(fieldCursor);
+          fieldCursor += sizeof(struct timespec);
 
-          const uint64_t file_id = *reinterpret_cast<uint64_t *>(fc);
-          fc += sizeof(uint64_t);
+          const uint64_t file_id = *reinterpret_cast<uint64_t *>(fieldCursor);
+          fieldCursor += sizeof(uint64_t);
 
-          const off_t data_length = *reinterpret_cast<off_t *>(fc);
+          const off_t data_length = *reinterpret_cast<off_t *>(fieldCursor);
 
           const uint64_t mtime_ns =
-            static_cast<uint64_t>(mtime.tv_sec) * 1000000000ULL + static_cast<uint64_t>(mtime.tv_nsec);
+            (static_cast<uint64_t>(mtime.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(mtime.tv_nsec);
           const uint64_t ctime_ns =
-            static_cast<uint64_t>(ctime.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ctime.tv_nsec);
-          cb(name, name_len, file_id, mtime_ns, ctime_ns, static_cast<uint64_t>(data_length));
+            (static_cast<uint64_t>(ctime.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(ctime.tv_nsec);
+          onRecord(name, name_len, file_id, mtime_ns, ctime_ns, static_cast<uint64_t>(data_length));
           ++total;
         }
       }
@@ -704,13 +709,25 @@ namespace fast_fs_hash {
 #  endif  // __APPLE__
 
     /** Open a file for reading only (no lock). Returns raw fd, -1 on error. */
-    static inline int open_rd(const char * path) noexcept {
+    /** openat for sequential reading; on Linux without updating the access time where the caller may (EPERM: not
+     *  the file's owner). */
+    static int open_rd_at_(int dir_fd, const char * rel_path) noexcept {
 #  ifdef __linux__
-      int f = open_eintr_(path, O_RDONLY | O_CLOEXEC | O_NOATIME);
-      if (f < 0 && errno == EPERM) [[unlikely]] {
-        f = open_eintr_(path, O_RDONLY | O_CLOEXEC);
+      const int fd = openat_eintr_(dir_fd, rel_path, O_RDONLY | O_CLOEXEC | O_NOATIME);
+      if (fd >= 0 || errno != EPERM) [[likely]] {
+        return fd;
       }
-      return f;
+#  endif
+      return openat_eintr_(dir_fd, rel_path, O_RDONLY | O_CLOEXEC);
+    }
+
+    static int open_rd(const char * path) noexcept {
+#  ifdef __linux__
+      int fileFd = open_eintr_(path, O_RDONLY | O_CLOEXEC | O_NOATIME);
+      if (fileFd < 0 && errno == EPERM) [[unlikely]] {
+        fileFd = open_eintr_(path, O_RDONLY | O_CLOEXEC);
+      }
+      return fileFd;
 #  else
       return open_eintr_(path, O_RDONLY | O_CLOEXEC);
 #  endif
@@ -722,7 +739,7 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE void close_locked_() noexcept {
       if (this->fd >= 0) {
         if (this->locked_) {
-#  if defined(__APPLE__)
+#  ifdef __APPLE__
           // macOS release-on-close can lag a concurrent flock() probe, so unlock
           // synchronously. Linux/BSD drop the OFD lock in close() — skip the syscall.
           flock_op_(this->fd, LOCK_UN);
@@ -734,12 +751,12 @@ namespace fast_fs_hash {
     }
 
     /** Apply a flock(2) operation, retrying on EINTR.
-     *  `op` is one of LOCK_SH/LOCK_EX/LOCK_UN, optionally OR'd with LOCK_NB.
+     *  `operation` is one of LOCK_SH/LOCK_EX/LOCK_UN, optionally OR'd with LOCK_NB.
      *  Returns 0 on success, -1 on error (errno set). For LOCK_NB contention,
      *  errno is EWOULDBLOCK (== EAGAIN on every supported POSIX target). */
-    static FSH_FORCE_INLINE int flock_op_(int fd, int op) noexcept {
+    static FSH_FORCE_INLINE int flock_op_(int fd, int operation) noexcept {
       for (;;) {
-        const int rc = ::flock(fd, op);
+        const int rc = ::flock(fd, operation);
         if (rc == 0) [[likely]] {
           return 0;
         }
@@ -861,15 +878,15 @@ namespace fast_fs_hash {
      *  so we loop until the full duration has elapsed. Without this, a stray
      *  signal (libuv, SIGCHLD, etc.) would cut the backoff short and turn the
      *  poll loop into a busy spin. */
-    static FSH_COLD void poll_sleep_(int ms) noexcept {
-      struct timespec ts{};
-      ts.tv_sec = ms / 1000;
-      ts.tv_nsec = (ms % 1000) * 1000000L;
-      while (::nanosleep(&ts, &ts) != 0) {
+    static FSH_COLD void poll_sleep_(int millis) noexcept {
+      struct timespec delay{};
+      delay.tv_sec = millis / 1000;
+      delay.tv_nsec = (millis % 1000) * 1000000L;
+      while (::nanosleep(&delay, &delay) != 0) {
         if (errno != EINTR) {
           return;
         }
-        // ts now contains the remaining time — loop and sleep the rest.
+        // delay now holds the remaining time — loop and sleep the rest.
       }
     }
 
@@ -883,12 +900,14 @@ namespace fast_fs_hash {
      * @return 0 on success, -1 on timeout/cancel/error.
      */
     static FSH_COLD int poll_lock_(int fd, int lock_type, int timeoutMs, LockCancel * cancel = nullptr) noexcept {
-      if (cancel && cancel->is_fired()) [[unlikely]] {
+      if ((cancel != nullptr) && cancel->is_fired()) [[unlikely]] {
         return -1;
       }
       struct timespec start;
       clock_gettime(CLOCK_MONOTONIC, &start);
       int sleepMs = 1;
+      // the OS or library flags are int macros
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
       const int try_op = lock_type | LOCK_NB;
       for (;;) {
         if (::flock(fd, try_op) == 0) {
@@ -896,41 +915,37 @@ namespace fast_fs_hash {
         }
         // EWOULDBLOCK is the contention case. EAGAIN == EWOULDBLOCK on Linux/macOS/FreeBSD,
         // but check both names defensively. Anything else is a real error.
-        const int e = errno;
-        if (e != EWOULDBLOCK && e != EAGAIN && e != EINTR) [[unlikely]] {
+        const int err = errno;
+        if (err != EWOULDBLOCK && err != EAGAIN && err != EINTR) [[unlikely]] {
           return -1;
         }
-        if (cancel && cancel->is_fired()) [[unlikely]] {
+        if ((cancel != nullptr) && cancel->is_fired()) [[unlikely]] {
           return -1;
         }
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
-        const int64_t elapsedMs = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
+        const int64_t elapsedMs = ((now.tv_sec - start.tv_sec) * 1000) + ((now.tv_nsec - start.tv_nsec) / 1000000);
         if (elapsedMs >= static_cast<int64_t>(timeoutMs)) [[unlikely]] {
           return -1;
         }
         // Clamp sleep to remaining timeout so we don't overshoot
         const int remainMs = static_cast<int>(static_cast<int64_t>(timeoutMs) - elapsedMs);
         int actualSleep = sleepMs < remainMs ? sleepMs : remainMs;
-        if (actualSleep < 1) {
-          actualSleep = 1;
-        }
+        actualSleep = std::max(actualSleep, 1);
         poll_sleep_(actualSleep);
         // Advance the backoff interval (independent of clamping)
         if (sleepMs < 25) {
           sleepMs = sleepMs * 2;
-          if (sleepMs > 25) {
-            sleepMs = 25;
-          }
+          sleepMs = std::min(sleepMs, 25);
         }
       }
     }
 
-    static inline int open_rw_fd_(const char * path, int extra) noexcept {
+    static int open_rw_fd_(const char * path, int extra) noexcept {
       return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, 0666);
     }
 
-    static inline int mkdir_p(const char * path, size_t len) noexcept {
+    static int mkdir_p(const char * path, size_t len) noexcept {
       char buf[FSH_MAX_PATH];
       if (len >= sizeof(buf)) {
         return -1;
@@ -949,32 +964,32 @@ namespace fast_fs_hash {
       return (::mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
     }
 
-    static inline int open_rw_mkdir_fd_(const char * path, int extra = 0) noexcept {
-      int f = open_rw_fd_(path, extra);
-      if (f >= 0 || errno != ENOENT) [[likely]] {
-        return f;
+    static int open_rw_mkdir_fd_(const char * path, int extra = 0) noexcept {
+      int fileFd = open_rw_fd_(path, extra);
+      if (fileFd >= 0 || errno != ENOENT) [[likely]] {
+        return fileFd;
       }
       const size_t len = strlen(path);
       size_t sep = len;
       while (sep > 0 && path[sep - 1] != '/')
         --sep;
       if (sep > 1 && mkdir_p(path, sep - 1) == 0) {
-        f = open_rw_fd_(path, extra);
+        fileFd = open_rw_fd_(path, extra);
       }
-      return f;
+      return fileFd;
     }
 
     static FSH_FORCE_INLINE bool stat_from_struct_(const struct stat & st, CacheEntry & entry) noexcept {
-#  if defined(__APPLE__)
-      const uint64_t mtimeNs =
-        static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
-      const uint64_t ctimeNs =
-        static_cast<uint64_t>(st.st_ctimespec.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_ctimespec.tv_nsec);
+#  ifdef __APPLE__
+      const uint64_t mtimeNs = (static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL) +
+        static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+      const uint64_t ctimeNs = (static_cast<uint64_t>(st.st_ctimespec.tv_sec) * 1000000000ULL) +
+        static_cast<uint64_t>(st.st_ctimespec.tv_nsec);
 #  else
       const uint64_t mtimeNs =
-        static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+        (static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtim.tv_nsec);
       const uint64_t ctimeNs =
-        static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ULL + static_cast<uint64_t>(st.st_ctim.tv_nsec);
+        (static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_ctim.tv_nsec);
 #  endif
 
       entry.writeStat(
@@ -983,6 +998,7 @@ namespace fast_fs_hash {
       return true;
     }
   };
+  // NOLINTEND(readability-make-member-function-const)
 
   /** RAII directory fd for fstatat()/openat() — avoids repeated kernel path
    *  resolution of the root prefix. Skipped for small file counts where the
@@ -1074,28 +1090,28 @@ namespace fast_fs_hash {
 
     FSH_FORCE_INLINE FfshFile open_file() const noexcept {
       if (this->dir->fd >= 0) {
-        return FfshFile(this->dir->fd, this->path_buf + this->prefix_len);
+        return {this->dir->fd, this->path_buf + this->prefix_len};
       }
       return FfshFile(this->path_buf);
     }
 
     FSH_FORCE_INLINE void hash_file(Hash128 & dest, unsigned char * rbuf, size_t rbs) const noexcept {
-      FfshFile rf = this->open_file();
-      if (!rf) [[unlikely]] {
+      FfshFile file = this->open_file();
+      if (!file) [[unlikely]] {
         dest.set_zero();
         return;
       }
-      hash_open_file(rf, dest, rbuf, rbs);
+      hash_open_file(file, dest, rbuf, rbs);
     }
 
     /** hash_file when the size is already known (skips the EOF-confirming read). */
     FSH_FORCE_INLINE void hash_file(Hash128 & dest, unsigned char * rbuf, size_t rbs, uint64_t size) const noexcept {
-      FfshFile rf = this->open_file();
-      if (!rf) [[unlikely]] {
+      FfshFile file = this->open_file();
+      if (!file) [[unlikely]] {
         dest.set_zero();
         return;
       }
-      hash_open_file_sized(rf, dest, rbuf, rbs, size);
+      hash_open_file_sized(file, dest, rbuf, rbs, size);
     }
 
     /** Combined stat + hash: opens file once, fstats the fd, then reads and hashes.
@@ -1103,22 +1119,22 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE bool stat_and_hash_file(
       CacheEntry & entry, Hash128 & dest, unsigned char * rbuf, size_t rbs
     ) const noexcept {
-      FfshFile rf = this->open_file();
-      if (!rf) [[unlikely]] {
+      FfshFile file = this->open_file();
+      if (!file) [[unlikely]] {
         entry.clearStat();
         dest.set_zero();
         return false;
       }
-      if (!FfshFile::fstat_into(rf.fd, entry)) [[unlikely]] {
+      if (!FfshFile::fstat_into(file.fd, entry)) [[unlikely]] {
         dest.set_zero();
         return false;
       }
       // Exact readahead issued before the first read so prefetch overlaps hashing.
       // Gated on size so the small-file fast path pays no extra syscall.
       if (entry.size > rbs) {
-        rf.advise_read(0, static_cast<int64_t>(entry.size));
+        file.advise_read(0, static_cast<int64_t>(entry.size));
       }
-      hash_open_file_sized(rf, dest, rbuf, rbs, entry.size);
+      hash_open_file_sized(file, dest, rbuf, rbs, entry.size);
       return true;
     }
   };

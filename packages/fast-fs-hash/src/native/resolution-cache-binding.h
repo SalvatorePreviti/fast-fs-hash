@@ -17,15 +17,15 @@ namespace fast_fs_hash {
    * isolate that computed them.
    */
   static Napi::Value bindResolutionsOpen(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (!fsh_require_string(env, info[0], "sharedResolutions: name must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     auto * addon = AddonData::get(env);
-    if (!addon) {
+    if (addon == nullptr) {
       return env.Undefined();
     }
-    auto ns = ResolutionCache::open(info[0].As<Napi::String>().Utf8Value());
+    const auto ns = ResolutionCache::open(info[0].As<Napi::String>().Utf8Value());
     addon->holdResolutions(ns);
     return Napi::External<ResolutionNamespace>::New(env, ns.get());
   }
@@ -41,10 +41,10 @@ namespace fast_fs_hash {
 
   /** resolutionsGet(handle, key) → string | undefined. See {@link ResolutionNamespace::get}. */
   static Napi::Value bindResolutionsGet(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * ns = resolutionsOf(env, info[0], "sharedResolutions.get: handle must come from sharedResolutions()");
-    if (!ns || !fsh_require_string(env, info[1], "sharedResolutions.get: key must be a string")) {
-      return Napi::Value(env, nullptr);
+    if ((ns == nullptr) || !fsh_require_string(env, info[1], "sharedResolutions.get: key must be a string")) {
+      return {env, nullptr};
     }
     std::string url;
     if (!ns->get(info[1].As<Napi::String>().Utf8Value(), url)) {
@@ -55,14 +55,14 @@ namespace fast_fs_hash {
 
   /** resolutionsSet(handle, key, url, path) → void. See {@link ResolutionNamespace::set}. */
   static Napi::Value bindResolutionsSet(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * ns = resolutionsOf(env, info[0], "sharedResolutions.set: handle must come from sharedResolutions()");
     if (
-      !ns || !fsh_require_string(env, info[1], "sharedResolutions.set: key must be a string") ||
+      (ns == nullptr) || !fsh_require_string(env, info[1], "sharedResolutions.set: key must be a string") ||
       !fsh_require_string(env, info[2], "sharedResolutions.set: url must be a string") ||
       !fsh_require_string(env, info[3], "sharedResolutions.set: path must be a string")
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     ns->set(
       info[1].As<Napi::String>().Utf8Value(),
@@ -74,10 +74,10 @@ namespace fast_fs_hash {
 
   /** resolutionsClear(handle) → number, the count it dropped from THAT namespace. */
   static Napi::Value bindResolutionsClear(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     auto * ns = resolutionsOf(env, info[0], "sharedResolutions.clear: handle must come from sharedResolutions()");
-    if (!ns) {
-      return Napi::Value(env, nullptr);
+    if (ns == nullptr) {
+      return {env, nullptr};
     }
     return Napi::Number::New(env, static_cast<double>(ns->clear()));
   }

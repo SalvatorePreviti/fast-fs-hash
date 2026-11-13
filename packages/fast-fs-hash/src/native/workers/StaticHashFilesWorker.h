@@ -29,6 +29,7 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
     this->external_ref_ = std::move(ref);
   }
 
+ protected:
   void Execute() override {
     if (this->external_available_ < 16) [[unlikely]] {
       signal("digestFilesParallelTo: output buffer too small");
@@ -59,20 +60,20 @@ class StaticHashFilesWorker final : public fast_fs_hash::AddonWorker {
     this->worker_.init(this->paths_index_.segments, fileCount, this->tmp_.ptr);
     this->worker_.throwOnError = this->throw_on_error_;
 
-    auto * d = this->addon;
-    this->worker_.run(d->pool, this->concurrency_, onHashDone_, this);
+    auto * addonData = this->addon;
+    this->worker_.run(addonData->pool, this->concurrency_, onHashDone_, this);
   }
 
   void OnOK() override {
-    auto env = Napi::Env(this->env);
-    Napi::HandleScope scope(env);
+    const auto env = Napi::Env(this->env);
+    const Napi::HandleScope scope(env);
     // Copy the aggregate digest into the live backing store on the JS thread —
     // it may have been detached/resized while pending; re-check bounds.
     auto out = this->external_ref_.Value().As<Napi::Uint8Array>();
-    uint8_t * p = out.Data();
+    uint8_t * bytes = out.Data();
     const size_t len = out.ByteLength();
-    if (p && static_cast<size_t>(this->external_offset_) + 16 <= len) {
-      memcpy(p + this->external_offset_, this->digest_, 16);
+    if ((bytes != nullptr) && static_cast<size_t>(this->external_offset_) + 16 <= len) {
+      memcpy(bytes + this->external_offset_, this->digest_, 16);
     }
     this->deferred.Resolve(out);
   }

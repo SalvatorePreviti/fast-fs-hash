@@ -8,14 +8,14 @@ namespace fast_fs_hash {
 
   /** filesEqual(pathA, pathB) → Promise<boolean> */
   static Napi::Value bindFilesEqual(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (
       !fsh_require_string(env, info[0], "filesEqual: pathA must be a string") ||
       !fsh_require_string(env, info[1], "filesEqual: pathB must be a string")
     ) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new FilesEqualWorker(
       env, deferred, info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value()
     );

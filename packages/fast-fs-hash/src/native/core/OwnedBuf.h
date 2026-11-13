@@ -1,6 +1,8 @@
 #ifndef _FAST_FS_HASH_OWNED_BUF_H
 #define _FAST_FS_HASH_OWNED_BUF_H
 
+#include <algorithm>
+
 #include "includes.h"
 
 namespace fast_fs_hash {
@@ -18,59 +20,59 @@ namespace fast_fs_hash {
     T * ptr = nullptr;
     size_t len = 0;
 
-    inline OwnedBuf() noexcept = default;
+    OwnedBuf() noexcept = default;
 
     /** Allocate zeroed buffer of `count` elements (calloc). */
-    static inline OwnedBuf calloc(size_t count) noexcept {
-      OwnedBuf b;
+    static OwnedBuf calloc(size_t count) noexcept {
+      OwnedBuf buf;
       if (count > 0) {
-        b.ptr = static_cast<T *>(::calloc(count, sizeof(T)));
-        if (b.ptr) {
-          b.len = count;
+        buf.ptr = static_cast<T *>(::calloc(count, sizeof(T)));
+        if (buf.ptr) {
+          buf.len = count;
         }
       }
-      return b;
+      return buf;
     }
 
     /** Allocate uninitialized buffer of `count` elements (malloc). */
-    static inline OwnedBuf alloc(size_t count) noexcept {
-      OwnedBuf b;
+    static OwnedBuf alloc(size_t count) noexcept {
+      OwnedBuf buf;
       if (count > 0) {
         if constexpr (sizeof(T) > 1) {
           if (count > SIZE_MAX / sizeof(T)) [[unlikely]] {
-            return b;
+            return buf;
           }
         }
-        b.ptr = static_cast<T *>(::malloc(count * sizeof(T)));
-        if (b.ptr) {
-          b.len = count;
+        buf.ptr = static_cast<T *>(::malloc(count * sizeof(T)));
+        if (buf.ptr) {
+          buf.len = count;
         }
       }
-      return b;
+      return buf;
     }
 
     /** Take ownership of an existing malloc'd pointer. */
-    static inline OwnedBuf take(T * p, size_t count) noexcept {
-      OwnedBuf b;
-      b.ptr = p;
-      b.len = p ? count : 0;
-      return b;
+    static OwnedBuf take(T * owned, size_t count) noexcept {
+      OwnedBuf buf;
+      buf.ptr = owned;
+      buf.len = owned ? count : 0;
+      return buf;
     }
 
-    inline ~OwnedBuf() noexcept { ::free(this->ptr); }
+    ~OwnedBuf() noexcept { ::free(this->ptr); }
 
-    FSH_FORCE_INLINE OwnedBuf(OwnedBuf && o) noexcept : ptr(o.ptr), len(o.len) {
-      o.ptr = nullptr;
-      o.len = 0;
+    FSH_FORCE_INLINE OwnedBuf(OwnedBuf && other) noexcept : ptr(other.ptr), len(other.len) {
+      other.ptr = nullptr;
+      other.len = 0;
     }
 
-    FSH_FORCE_INLINE OwnedBuf & operator=(OwnedBuf && o) noexcept {
-      if (this != &o) [[likely]] {
+    FSH_FORCE_INLINE OwnedBuf & operator=(OwnedBuf && other) noexcept {
+      if (this != &other) [[likely]] {
         ::free(this->ptr);
-        this->ptr = o.ptr;
-        this->len = o.len;
-        o.ptr = nullptr;
-        o.len = 0;
+        this->ptr = other.ptr;
+        this->len = other.len;
+        other.ptr = nullptr;
+        other.len = 0;
       }
       return *this;
     }
@@ -78,15 +80,15 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE explicit operator bool() const noexcept { return this->ptr != nullptr; }
 
     /** Release ownership — caller must free(). */
-    inline T * release() noexcept {
-      T * p = this->ptr;
+    T * release() noexcept {
+      T * old = this->ptr;
       this->ptr = nullptr;
       this->len = 0;
-      return p;
+      return old;
     }
 
     /** Reset to empty, freeing the current buffer. */
-    inline void reset() noexcept {
+    void reset() noexcept {
       ::free(this->ptr);
       this->ptr = nullptr;
       this->len = 0;
@@ -95,11 +97,7 @@ namespace fast_fs_hash {
     /** Shrink the reported length without reallocating. The underlying alloc
      *  is unchanged — callers that need extra working space (e.g. LZ4
      *  in-place decompress margin) allocate larger and truncate after. */
-    FSH_FORCE_INLINE void truncate(size_t newLen) noexcept {
-      if (newLen < this->len) {
-        this->len = newLen;
-      }
-    }
+    FSH_FORCE_INLINE void truncate(size_t newLen) noexcept { this->len = std::min(newLen, this->len); }
   };
 
 }  // namespace fast_fs_hash

@@ -33,6 +33,12 @@ export interface PruneResult {
   /** `true` when a {@link PruneFilesOptions.leaseMs} lease was already held, so
    *  nothing was scanned or deleted. Absent (not `false`) on every other path. */
   skipped?: boolean;
+  /**
+   * With {@link PruneFilesOptions.listDeleted}: the absolute path of each file (each folder, under `unit: "dir"`)
+   * counted in `deleted`, in the order they were deleted, stalest first. Empty when the sweep was skipped. Absent
+   * unless asked.
+   */
+  deletedPaths?: string[];
 }
 
 /** Result of {@link dirStats} / {@link dirStatsSync}. */
@@ -111,6 +117,8 @@ export interface RemoveFilesOptions {
   maxDeletes?: number;
   /** Report what would be deleted without deleting anything. */
   dryRun?: boolean;
+  /** Name each deleted path in {@link PruneResult.deletedPaths}. See {@link PruneFilesOptions.listDeleted}. */
+  listDeleted?: boolean;
   /** Exclude dot-prefixed names. Default `true` — this API deletes, and eating a stray `.npmrc` is unrecoverable. */
   skipHidden?: boolean;
 }
@@ -260,6 +268,11 @@ export interface PruneFilesOptions {
   /** Report what would be deleted (`scanned`/`deleted`/`deletedBytes`) without deleting anything. */
   dryRun?: boolean;
   /**
+   * Name each deleted path in {@link PruneResult.deletedPaths} (with `dryRun`, each one that would be), so a tool can
+   * show a sweep item by item without walking the directory again. Default `false`: the common call builds no list.
+   */
+  listDeleted?: boolean;
+  /**
    * Exclude dot-prefixed names from the candidate set. Default `true` — unlike
    * {@link CountFilesOptions.skipHidden}, which defaults to `false`: this API
    * deletes, and eating a stray `.gitkeep`/`.npmrc` is unrecoverable. Set `false`
@@ -290,6 +303,15 @@ export interface PruneCompileCacheOptions {
   maxCount?: number;
   /** Also cap the root's total size. Costs a tree walk per directory to measure. */
   maxTotalBytes?: number | bigint;
+  /**
+   * Also cap the entries of the directory this process compiles into, which no other rule touches, to this many
+   * bytes, deleting the oldest first. It grows when the code compiled keeps changing path (tools copied into fresh
+   * temp folders, scratch worktrees). An entry records no source and its mtime is when it was compiled, so the oldest
+   * are often the entries used most: each one evicted is compiled again once. Runs only when the sweep runs (the
+   * interval and the lease gate it too); nothing to cap when no directory here is live. Its files add to the result's
+   * counts. `0`/omitted ⇒ no cap.
+   */
+  maxLiveBytes?: number | bigint;
   /** Re-sweep at most this often, remembered on disk across runs. Default 1 day. */
   minIntervalMs?: number;
   /** Report what would be deleted without deleting anything. */

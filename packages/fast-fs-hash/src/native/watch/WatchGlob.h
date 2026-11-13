@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_WATCH_GLOB_H
 
 #include "../includes.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -19,17 +20,19 @@ namespace fast_fs_hash {
   static constexpr int WATCH_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR;
 
   /** Whether two strings are equal ignoring ASCII case, as git's core.ignoreCase compares. */
-  inline bool watch_equal_fold(const char * a, const char * b) noexcept {
-    for (;; ++a, ++b) {
-      const unsigned char x = static_cast<unsigned char>(*a);
-      const unsigned char y = static_cast<unsigned char>(*b);
-      if (x != y) {
-        const unsigned char lx = x >= 'A' && x <= 'Z' ? static_cast<unsigned char>(x | 0x20) : x;
-        const unsigned char ly = y >= 'A' && y <= 'Z' ? static_cast<unsigned char>(y | 0x20) : y;
-        if (lx != ly) {
+  inline bool watch_equal_fold(const char * lhs, const char * rhs) noexcept {
+    for (;; ++lhs, ++rhs) {
+      const auto lhsChar = static_cast<unsigned char>(*lhs);
+      const auto rhsChar = static_cast<unsigned char>(*rhs);
+      if (lhsChar != rhsChar) {
+        const unsigned char lhsFold =
+          lhsChar >= 'A' && lhsChar <= 'Z' ? static_cast<unsigned char>(lhsChar | 0x20) : lhsChar;
+        const unsigned char rhsFold =
+          rhsChar >= 'A' && rhsChar <= 'Z' ? static_cast<unsigned char>(rhsChar | 0x20) : rhsChar;
+        if (lhsFold != rhsFold) {
           return false;
         }
-      } else if (x == 0) {
+      } else if (lhsChar == 0) {
         return true;
       }
     }
@@ -65,59 +68,59 @@ namespace fast_fs_hash {
           end = i + 1;
         }
       }
-      size_t at = 0;
+      size_t pos = 0;
       if (end == 0 || line[0] == '#') {
         return;
       }
-      IgnorePattern p;
+      IgnorePattern pattern;
       if (line[0] == '!') {
-        p.negated = true;
-        at = 1;
+        pattern.negated = true;
+        pos = 1;
       }
-      if (end > at && line[end - 1] == '/') {
-        p.dirOnly = true;
+      if (end > pos && line[end - 1] == '/') {
+        pattern.dirOnly = true;
         --end;
       }
-      if (end <= at) {
+      if (end <= pos) {
         return;
       }
-      const char * s = line.data() + at;
-      const size_t n = end - at;
+      const char * text = line.data() + pos;
+      const size_t n = end - pos;
       std::string norm;
       norm.reserve(n);
       bool literal = true;
       for (size_t i = 0; i < n;) {
-        const char c = s[i];
-        if (c == '\\' && i + 1 < n) {
-          norm.append(s + i, 2);
+        const char cur = text[i];
+        if (cur == '\\' && i + 1 < n) {
+          norm.append(text + i, 2);
           i += 2;
           literal = false;
-        } else if (c == '*') {
+        } else if (cur == '*') {
           size_t j = i;
-          while (j < n && s[j] == '*') {
+          while (j < n && text[j] == '*') {
             ++j;
           }
-          const bool bounded = (i == 0 || s[i - 1] == '/') && (j == n || s[j] == '/');
+          const bool bounded = (i == 0 || text[i - 1] == '/') && (j == n || text[j] == '/');
           norm.append(j - i >= 2 && bounded ? "**" : "*");
           i = j;
           literal = false;
         } else {
-          literal = literal && c != '?' && c != '[';
-          norm.push_back(c);
+          literal = literal && cur != '?' && cur != '[';
+          norm.push_back(cur);
           ++i;
         }
       }
-      p.literal = literal;
+      pattern.literal = literal;
       if (norm[0] == '/') {
-        p.glob = norm.substr(1);
-        p.anchored = true;
+        pattern.glob = norm.substr(1);
+        pattern.anchored = true;
       } else {
-        p.anchored = norm.find('/') != std::string::npos;
-        p.glob = std::move(norm);
+        pattern.anchored = norm.find('/') != std::string::npos;
+        pattern.glob = std::move(norm);
       }
-      this->hasDirOnly = this->hasDirOnly || p.dirOnly;
-      this->hasAnchored = this->hasAnchored || p.anchored;
-      this->patterns.push_back(std::move(p));
+      this->hasDirOnly = this->hasDirOnly || pattern.dirOnly;
+      this->hasAnchored = this->hasAnchored || pattern.anchored;
+      this->patterns.push_back(std::move(pattern));
     }
 
     /** The last pattern matching this one path decides it: +1 ignored, -1 kept by a negation, 0 none matched.
@@ -125,24 +128,31 @@ namespace fast_fs_hash {
     int verdict(const char * rel, bool isDir, bool fold = false) const noexcept {
       const char * name = nullptr;
       for (size_t i = this->patterns.size(); i-- > 0;) {
-        const IgnorePattern & p = this->patterns[i];
-        if (p.dirOnly && !isDir) {
+        const IgnorePattern & pattern = this->patterns[i];
+        if (pattern.dirOnly && !isDir) {
           continue;
         }
         const char * subject = rel;
-        if (!p.anchored) {
-          if (!name) {
+        if (!pattern.anchored) {
+          if (name == nullptr) {
             const char * slash = strrchr(rel, '/');
-            name = slash ? slash + 1 : rel;
+            name = (slash != nullptr) ? slash + 1 : rel;
           }
           subject = name;
         }
-        if (
-          p.literal
-            ? (fold ? watch_equal_fold(p.glob.c_str(), subject) : strcmp(p.glob.c_str(), subject) == 0)
-            : ::wildmatch(p.glob.c_str(), subject, fold ? WATCH_GLOB_FLAGS | WM_CASEFOLD : WATCH_GLOB_FLAGS) == WM_MATCH
-        ) {
-          return p.negated ? -1 : 1;
+        bool hit = false;
+        if (!pattern.literal) {
+          // wildmatch's flags are int macros
+          // NOLINTNEXTLINE(bugprone-signed-bitwise)
+          const int flags = fold ? WATCH_GLOB_FLAGS | WM_CASEFOLD : WATCH_GLOB_FLAGS;
+          hit = ::wildmatch(pattern.glob.c_str(), subject, flags) == WM_MATCH;
+        } else if (fold) {
+          hit = watch_equal_fold(pattern.glob.c_str(), subject);
+        } else {
+          hit = strcmp(pattern.glob.c_str(), subject) == 0;
+        }
+        if (hit) {
+          return pattern.negated ? -1 : 1;
         }
       }
       return 0;
@@ -203,11 +213,11 @@ namespace fast_fs_hash {
     }
 
     /** Whether a folder-only pattern may decide a path judged with these git frames. */
-    FSH_FORCE_INLINE bool hasDirOnly(const GitFrame * git, size_t gn) const noexcept {
+    FSH_FORCE_INLINE bool hasDirOnly(const GitFrame * git, size_t gitCount) const noexcept {
       if (this->finalRules.hasDirOnly || this->userRules.hasDirOnly || this->defaultRules.hasDirOnly) {
         return true;
       }
-      for (size_t k = 0; k < gn; ++k) {
+      for (size_t k = 0; k < gitCount; ++k) {
         if (git[k].rules && git[k].rules->hasDirOnly) {
           return true;
         }
@@ -215,25 +225,28 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** Whether a path's verdict depends on which root it is relative to: else the innermost base alone decides. */
+    /** Whether a rule's match depends on which root a path is relative to: else the innermost base alone decides. */
     FSH_FORCE_INLINE bool hasAnchored() const noexcept {
       return this->finalRules.hasAnchored || this->userRules.hasAnchored || this->defaultRules.hasAnchored;
     }
 
+    /** Whether a root below another moves verdicts under it: anchored rules, or a depth counted from the innermost. */
+    FSH_FORCE_INLINE bool rootsMoveVerdicts() const noexcept {
+      return this->hasAnchored() || this->depth != WATCH_NO_DEPTH;
+    }
+
     bool prefixMatches(const char * absPath, size_t absLen) const noexcept {
-      for (const auto & pre : this->prefixes) {
-        const size_t pl = pre.size();
-        if (absLen >= pl && memcmp(absPath, pre.data(), pl) == 0 && (absLen == pl || absPath[pl] == '/')) {
-          return true;
-        }
-      }
-      return false;
+      return std::ranges::any_of(this->prefixes, [absPath, absLen](const std::string & pre) {
+        const size_t prefixLen = pre.size();
+        return absLen >= prefixLen && memcmp(absPath, pre.data(), prefixLen) == 0 &&
+          (absLen == prefixLen || absPath[prefixLen] == '/');
+      });
     }
 
     /** The rules' verdict on one path, its folders above taken as kept; `n` ≥ 1; `git`: the frames of its own work
      *  tree that judge it (none: outside every work tree). */
     bool ruled(
-      const char * path, const uint32_t * bases, size_t n, const GitFrame * git, size_t gn, bool isDir
+      const char * path, const uint32_t * bases, size_t n, const GitFrame * git, size_t gitCount, bool isDir
     ) const noexcept {
       // Judged from the innermost root only: a nested root keeps its own levels.
       if (this->depth != WATCH_NO_DEPTH && watch_deeper_than_(path + bases[n - 1], this->depth)) [[unlikely]] {
@@ -248,40 +261,48 @@ namespace fast_fs_hash {
           return true;
         }
       }
-      const bool fold = gn != 0 && git[gn - 1].fold;  // a work tree's core.ignoreCase folds git's lines and -x's
+      const bool fold =
+        gitCount != 0 && git[gitCount - 1].fold;  // a work tree's core.ignoreCase folds git's lines and -x's
       for (size_t i = n; i-- > 0;) {
-        const int v = this->userRules.verdict(path + bases[i], isDir, fold);
-        if (v != 0) {
-          return v > 0;
+        const int result = this->userRules.verdict(path + bases[i], isDir, fold);
+        if (result != 0) {
+          return result > 0;
         }
       }
-      for (size_t k = gn; k-- > 0;) {
-        const int v = git[k].rules ? git[k].rules->verdict(path + git[k].base, isDir, fold) : 0;
-        if (v != 0) {
-          return v > 0;
+      for (size_t k = gitCount; k-- > 0;) {
+        const int result = git[k].rules ? git[k].rules->verdict(path + git[k].base, isDir, fold) : 0;
+        if (result != 0) {
+          return result > 0;
         }
       }
-      return gn == 0 && this->defaultRules.verdict(path + bases[n - 1], isDir) > 0;
+      return gitCount == 0 && this->defaultRules.verdict(path + bases[n - 1], isDir) > 0;
     }
 
     /** A walk's entry, its folders above already kept (a walk never enters an ignored one); `n` 0: under no root;
      *  `git`: its folder's frames. */
     bool entryIgnored(
-      const char * absPath, size_t absLen, const uint32_t * bases, size_t n, const GitFrame * git, size_t gn, bool isDir
+      const char * absPath,
+      size_t absLen,
+      const uint32_t * bases,
+      size_t n,
+      const GitFrame * git,
+      size_t gitCount,
+      bool isDir
     ) const noexcept {
-      return this->prefixMatches(absPath, absLen) || (n != 0 && this->ruled(absPath, bases, n, git, gn, isDir));
+      return this->prefixMatches(absPath, absLen) || (n != 0 && this->ruled(absPath, bases, n, git, gitCount, isDir));
     }
 
     /** entryIgnored before the entry's kind is known: 1 or 0 when both kinds agree, -1 when a folder-only pattern
      *  decides (ask entryIgnored again with the kind). */
     int entryIgnoredAnyKind(
-      const char * absPath, size_t absLen, const uint32_t * bases, size_t n, const GitFrame * git, size_t gn
+      const char * absPath, size_t absLen, const uint32_t * bases, size_t n, const GitFrame * git, size_t gitCount
     ) const noexcept {
-      const bool asFile = this->entryIgnored(absPath, absLen, bases, n, git, gn, false);
-      if (!this->hasDirOnly(git, gn)) {
-        return asFile;
+      const bool asFile = this->entryIgnored(absPath, absLen, bases, n, git, gitCount, false);
+      if (!this->hasDirOnly(git, gitCount)) {
+        return static_cast<int>(asFile);
       }
-      return asFile == this->entryIgnored(absPath, absLen, bases, n, git, gn, true) ? asFile : -1;
+      return asFile == this->entryIgnored(absPath, absLen, bases, n, git, gitCount, true) ? static_cast<int>(asFile)
+                                                                                          : -1;
     }
 
     /** Whether `path`, or a folder above it longer than `fromLen`, is ruled ignored, each by the root bases and the git
@@ -293,7 +314,7 @@ namespace fast_fs_hash {
       const uint32_t * bases,
       size_t n,
       const GitFrame * git,
-      size_t gn,
+      size_t gitCount,
       bool isDir
     ) const {
       std::string folder;
@@ -301,27 +322,27 @@ namespace fast_fs_hash {
         if (i != len && path[i] != '/') {
           continue;
         }
-        size_t m = n;
-        while (m != 0 && bases[m - 1] > i) {
-          --m;  // a root as long as the folder or longer is not above it
+        size_t basesAbove = n;
+        while (basesAbove != 0 && bases[basesAbove - 1] > i) {
+          --basesAbove;  // a root as long as the folder or longer is not above it
         }
         // Its work tree's frames: the innermost top above it, each of that tree's files above it.
-        size_t hi = gn;
-        while (hi != 0 && (git[hi - 1].base > i || git[hi - 1].top >= i)) {
-          --hi;
+        size_t framesEnd = gitCount;
+        while (framesEnd != 0 && (git[framesEnd - 1].base > i || git[framesEnd - 1].top >= i)) {
+          --framesEnd;
         }
-        size_t lo = hi;
-        while (lo != 0 && git[lo - 1].top == git[hi - 1].top) {
-          --lo;
+        size_t framesBegin = framesEnd;
+        while (framesBegin != 0 && git[framesBegin - 1].top == git[framesEnd - 1].top) {
+          --framesBegin;
         }
-        if (m == 0) {
+        if (basesAbove == 0) {
           continue;
         }
         if (i == len) {
-          return this->ruled(path, bases, m, git + lo, hi - lo, isDir);
+          return this->ruled(path, bases, basesAbove, git + framesBegin, framesEnd - framesBegin, isDir);
         }
         folder.assign(path, i);
-        if (this->ruled(folder.c_str(), bases, m, git + lo, hi - lo, true)) {
+        if (this->ruled(folder.c_str(), bases, basesAbove, git + framesBegin, framesEnd - framesBegin, true)) {
           return true;
         }
       }
@@ -336,7 +357,7 @@ namespace fast_fs_hash {
       const uint32_t * bases,
       size_t n,
       const GitFrame * git,
-      size_t gn,
+      size_t gitCount,
       bool isRoot,
       bool isDir
     ) const {
@@ -344,7 +365,7 @@ namespace fast_fs_hash {
         return true;
       }
       return n != 0 && !isRoot && this->hasRules() &&
-        this->prunedBelow(absPath, absLen, bases[n - 1] - 1, bases, n, git, gn, isDir);
+        this->prunedBelow(absPath, absLen, bases[n - 1] - 1, bases, n, git, gitCount, isDir);
     }
 
     /** pathIgnored before the path's kind is known: 1 or 0 when both kinds agree, -1 when a folder-only pattern
@@ -355,14 +376,16 @@ namespace fast_fs_hash {
       const uint32_t * bases,
       size_t n,
       const GitFrame * git,
-      size_t gn,
+      size_t gitCount,
       bool isRoot
     ) const {
-      const bool asFile = this->pathIgnored(absPath, absLen, bases, n, git, gn, isRoot, false);
-      if (!this->hasDirOnly(git, gn)) {
-        return asFile;
+      const bool asFile = this->pathIgnored(absPath, absLen, bases, n, git, gitCount, isRoot, false);
+      if (!this->hasDirOnly(git, gitCount)) {
+        return static_cast<int>(asFile);
       }
-      return asFile == this->pathIgnored(absPath, absLen, bases, n, git, gn, isRoot, true) ? asFile : -1;
+      return asFile == this->pathIgnored(absPath, absLen, bases, n, git, gitCount, isRoot, true)
+        ? static_cast<int>(asFile)
+        : -1;
     }
 
     FSH_FORCE_INLINE bool empty() const noexcept { return this->prefixes.empty() && !this->hasRules(); }
@@ -374,18 +397,18 @@ namespace fast_fs_hash {
     bool isRoot = false;
   };
 
-  /** The root `r`, when it is `path` or above it, added to `out`. */
-  inline void watch_ignore_base(const std::string & r, const char * path, size_t len, IgnoreBases & out) {
-    const size_t rl = r.size();
-    if (len < rl || memcmp(path, r.data(), rl) != 0) {
+  /** The root `root`, when it is `path` or above it, added to `out`. */
+  inline void watch_ignore_base(const std::string & root, const char * path, size_t len, IgnoreBases & out) {
+    const size_t rootLen = root.size();
+    if (len < rootLen || memcmp(path, root.data(), rootLen) != 0) {
       return;
     }
-    if (len == rl) {
+    if (len == rootLen) {
       out.isRoot = true;
-    } else if (r.back() == '/') {
-      out.at.push_back(static_cast<uint32_t>(rl));
-    } else if (path[rl] == '/') {
-      out.at.push_back(static_cast<uint32_t>(rl + 1));
+    } else if (root.back() == '/') {
+      out.at.push_back(static_cast<uint32_t>(rootLen));
+    } else if (path[rootLen] == '/') {
+      out.at.push_back(static_cast<uint32_t>(rootLen + 1));
     }
   }
 
@@ -395,8 +418,8 @@ namespace fast_fs_hash {
   ) {
     out.at.clear();
     out.isRoot = false;
-    for (const auto & r : roots) {
-      watch_ignore_base(r, path, len, out);
+    for (const auto & root : roots) {
+      watch_ignore_base(root, path, len, out);
     }
   }
 

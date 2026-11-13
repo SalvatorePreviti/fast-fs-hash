@@ -3,8 +3,8 @@
  *
  *   pruneFiles(dir, globs[], exts[], excludeGlobs[], groupSuffixes[], maxCount, olderThanMs, newerThanMs, keep[],
  *              leaseKey, leaseTtlNs, stampCutoffMs, stampName, maxTotalBytes, minFreeBytes, maxDeletes, minEntries,
- *              dryRun, skipHidden, removeAll, dirUnits, keepNewest)
- *     → Promise<{ scanned, deleted, deletedBytes, errors, kept, skipped? }>
+ *              dryRun, skipHidden, removeAll, dirUnits, keepNewest, listDeleted)
+ *     → Promise<{ scanned, deleted, deletedBytes, errors, kept, skipped?, deletedPaths? }>
  *   pruneFilesSync(...same args...) → same object
  *
  * Positional, in {@link PruneOptions}' field order (a named read per field would cost more than the calls a lease,
@@ -21,20 +21,35 @@
 
 namespace fast_fs_hash {
 
-  static std::string prune_read_string_(const Napi::Value & v) {
-    return v.IsString() ? v.As<Napi::String>().Utf8Value() : std::string();
+  static std::string prune_read_string_(const Napi::Value & value) {
+    return value.IsString() ? value.As<Napi::String>().Utf8Value() : std::string();
   }
 
-  /** Arguments 1-21 as {@link PruneOptions}, in its field order. */
+  /** Arguments 1-22 as {@link PruneOptions}, in its field order. */
   static PruneOptions prune_read_options_(const Napi::CallbackInfo & info) {
     return PruneOptions{
-      count_read_string_array_(info[1]), count_read_string_array_(info[2]), count_read_string_array_(info[3]),
-      count_read_string_array_(info[4]), count_read_max_(info[5]),          count_read_max_(info[6]),
-      count_read_max_(info[7]),          count_read_string_array_(info[8]), prune_read_string_(info[9]),
-      count_read_max_(info[10]),         count_read_max_(info[11]),         prune_read_string_(info[12]),
-      count_read_max_(info[13]),         count_read_max_(info[14]),         count_read_max_(info[15]),
-      count_read_max_(info[16]),         count_read_bool_(info, 17),        count_read_bool_(info, 18),
-      count_read_bool_(info, 19),        count_read_bool_(info, 20),        count_read_bool_(info, 21),
+      .globs = count_read_string_array_(info[1]),
+      .exts = count_read_string_array_(info[2]),
+      .excludeGlobs = count_read_string_array_(info[3]),
+      .groupSuffixes = count_read_string_array_(info[4]),
+      .maxCount = count_read_max_(info[5]),
+      .olderThanMs = count_read_max_(info[6]),
+      .newerThanMs = count_read_max_(info[7]),
+      .keep = count_read_string_array_(info[8]),
+      .leaseKey = prune_read_string_(info[9]),
+      .leaseTtlNs = count_read_max_(info[10]),
+      .stampCutoffMs = count_read_max_(info[11]),
+      .stampName = prune_read_string_(info[12]),
+      .maxTotalBytes = count_read_max_(info[13]),
+      .minFreeBytes = count_read_max_(info[14]),
+      .maxDeletes = count_read_max_(info[15]),
+      .minEntries = count_read_max_(info[16]),
+      .dryRun = count_read_bool_(info, 17),
+      .skipHidden = count_read_bool_(info, 18),
+      .removeAll = count_read_bool_(info, 19),
+      .dirUnits = count_read_bool_(info, 20),
+      .keepNewest = count_read_bool_(info, 21),
+      .listDeleted = count_read_bool_(info, 22),
     };
   }
 
@@ -44,22 +59,22 @@ namespace fast_fs_hash {
 
   /** pruneFilesSync(dir, ...options) */
   static Napi::Value bindPruneFilesSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (!prune_dir_arg_ok_(info)) {
       Napi::TypeError::New(env, "pruneFilesSync: dir must be a string or an array of strings")
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    const PruneOptions o = prune_read_options_(info);
+    const PruneOptions opts = prune_read_options_(info);
     PruneResult result;
-    prune_files_run(count_read_dirs_(info[0]), o, result);
-    return prune_result_object(env, result);
+    prune_files_run(count_read_dirs_(info[0]), opts, result);
+    return prune_result_object(env, result, opts.listDeleted);
   }
 
-  /** pruneFiles(dir, ...options) → Promise<{ scanned, deleted, deletedBytes, errors, kept, skipped? }> */
+  /** pruneFiles(dir, ...options) → Promise of pruneFilesSync's result object */
   static Napi::Value bindPruneFiles(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
-    auto deferred = Napi::Promise::Deferred::New(env);
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
     if (!prune_dir_arg_ok_(info)) {
       deferred.Reject(Napi::TypeError::New(env, "pruneFiles: dir must be a string or an array of strings").Value());
       return deferred.Promise();

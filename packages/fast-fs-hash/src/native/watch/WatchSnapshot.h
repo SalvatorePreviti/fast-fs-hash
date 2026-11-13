@@ -25,11 +25,11 @@ namespace fast_fs_hash {
 
   static constexpr char WATCH_SNAPSHOT_MAGIC[5] = {'F', 'S', 'H', 'W', '1'};
 
-  inline std::string watch_serialize(const std::unordered_map<std::string, FileMeta> & m) {
+  inline std::string watch_serialize(const std::unordered_map<std::string, FileMeta> & known) {
     std::string buf;
     buf.append(WATCH_SNAPSHOT_MAGIC, sizeof(WATCH_SNAPSHOT_MAGIC));
-    for (const auto & kv : m) {
-      const uint32_t len = static_cast<uint32_t>(kv.first.size());
+    for (const auto & kv : known) {
+      const auto len = static_cast<uint32_t>(kv.first.size());
       buf.append(reinterpret_cast<const char *>(&len), sizeof(len));
       buf.append(kv.first.data(), kv.first.size());
       buf.append(reinterpret_cast<const char *>(&kv.second.mtime_ns), sizeof(uint64_t));
@@ -48,19 +48,19 @@ namespace fast_fs_hash {
       uint32_t plen;
       memcpy(&plen, data + i, sizeof(plen));
       i += sizeof(plen);
-      if (i + plen + 3 * sizeof(uint64_t) > len) {
+      if (i + plen + (3 * sizeof(uint64_t)) > len) {
         break;
       }
-      std::string p(reinterpret_cast<const char *>(data + i), plen);
+      std::string path(reinterpret_cast<const char *>(data + i), plen);
       i += plen;
-      FileMeta m;
-      memcpy(&m.mtime_ns, data + i, sizeof(uint64_t));
+      FileMeta meta;
+      memcpy(&meta.mtime_ns, data + i, sizeof(uint64_t));
       i += sizeof(uint64_t);
-      memcpy(&m.size, data + i, sizeof(uint64_t));
+      memcpy(&meta.size, data + i, sizeof(uint64_t));
       i += sizeof(uint64_t);
-      memcpy(&m.ino, data + i, sizeof(uint64_t));
+      memcpy(&meta.ino, data + i, sizeof(uint64_t));
       i += sizeof(uint64_t);
-      out.emplace(std::move(p), m);
+      out.emplace(std::move(path), meta);
     }
   }
 
@@ -80,19 +80,21 @@ namespace fast_fs_hash {
       ignore_(std::move(ignore)),
       follow_(follow) {}
 
+   protected:
     void Execute() override {
-      std::unordered_map<std::string, FileMeta> m;
-      watch_scan_root(this->root_, *this->ignore_, this->follow_, m);
-      const std::string buf = watch_serialize(m);
-      FfshFile f = FfshFile::open_rw(this->snapshotPath_.c_str());
-      if (f) {
-        this->ok_ = f.write_all(reinterpret_cast<const uint8_t *>(buf.data()), buf.size()) && f.truncate(buf.size());
+      std::unordered_map<std::string, FileMeta> known;
+      watch_scan_root(this->root_, *this->ignore_, this->follow_, known);
+      const std::string buf = watch_serialize(known);
+      FfshFile file = FfshFile::open_rw(this->snapshotPath_.c_str());
+      if (file) {
+        this->ok_ =
+          file.write_all(reinterpret_cast<const uint8_t *>(buf.data()), buf.size()) && file.truncate(buf.size());
       }
       this->signal();
     }
 
     void OnOK() override {
-      Napi::Env env(this->env);
+      const Napi::Env env(this->env);
       if (this->ok_) {
         this->deferred.Resolve(Napi::String::New(env, this->snapshotPath_));
       } else {
@@ -126,16 +128,17 @@ namespace fast_fs_hash {
       follow_(follow),
       alwaysStat_(alwaysStat) {}
 
+   protected:
     void Execute() override {
       std::unordered_map<std::string, FileMeta> oldSnap;
-      FfshFile f(this->snapshotPath_.c_str());
-      if (f) {
-        const int64_t sz = f.fsize();
-        if (sz > 0) {
+      FfshFile file(this->snapshotPath_.c_str());
+      if (file) {
+        const int64_t size = file.fsize();
+        if (size > 0) {
           std::string buf;
-          buf.resize(static_cast<size_t>(sz));
-          if (f.read_at_most(&buf[0], static_cast<size_t>(sz)) == sz) {
-            watch_deserialize(reinterpret_cast<const uint8_t *>(buf.data()), static_cast<size_t>(sz), oldSnap);
+          buf.resize(static_cast<size_t>(size));
+          if (file.read_at_most(buf.data(), static_cast<size_t>(size)) == size) {
+            watch_deserialize(reinterpret_cast<const uint8_t *>(buf.data()), static_cast<size_t>(size), oldSnap);
           }
         }
       }
@@ -146,7 +149,7 @@ namespace fast_fs_hash {
     }
 
     void OnOK() override {
-      Napi::Env env(this->env);
+      const Napi::Env env(this->env);
       this->deferred.Resolve(watch_build_batch(env, this->events_, this->alwaysStat_));
     }
 

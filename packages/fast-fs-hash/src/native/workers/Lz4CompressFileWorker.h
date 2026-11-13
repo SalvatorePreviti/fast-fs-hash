@@ -19,6 +19,8 @@
 #include "AddonWorker.h"
 #include <lz4.h>
 
+#include <utility>
+
 namespace fast_fs_hash {
 
   class Lz4CompressFileWorker final : public AddonWorker {
@@ -27,24 +29,25 @@ namespace fast_fs_hash {
       AddonWorker(env, deferred), path_(std::move(path)) {}
 
     ~Lz4CompressFileWorker() override {
-      if (this->outBuf_) {
+      if (this->outBuf_ != nullptr) {
         free(this->outBuf_);
       }
-      if (this->fileBuf_) {
+      if (this->fileBuf_ != nullptr) {
         free(this->fileBuf_);
       }
     }
 
-    static constexpr size_t MAX_FILE_SIZE = 512u * 1024 * 1024;
+    static constexpr size_t MAX_FILE_SIZE = 512U * 1024 * 1024;
 
+   protected:
     void Execute() override {
-      FfshFile fh(this->path_.c_str());
-      if (!fh) [[unlikely]] {
+      FfshFile file(this->path_.c_str());
+      if (!file) [[unlikely]] {
         this->signal("lz4ReadAndCompress: cannot open file");
         return;
       }
 
-      const int64_t fileSize = fh.fsize();
+      const int64_t fileSize = file.fsize();
       if (fileSize < 0) [[unlikely]] {
         this->signal("lz4ReadAndCompress: cannot stat file");
         return;
@@ -56,24 +59,24 @@ namespace fast_fs_hash {
         this->signal();
         return;
       }
-      if (static_cast<uint64_t>(fileSize) > MAX_FILE_SIZE) [[unlikely]] {
+      if (std::cmp_greater(fileSize, MAX_FILE_SIZE)) [[unlikely]] {
         this->signal("lz4ReadAndCompress: file exceeds 512 MiB limit");
         return;
       }
 
-      const size_t fsize = static_cast<size_t>(fileSize);
+      const auto fsize = static_cast<size_t>(fileSize);
       this->fileSize_ = fsize;
 
       // Allocate file read buffer
       this->fileBuf_ = static_cast<uint8_t *>(malloc(fsize));
-      if (!this->fileBuf_) [[unlikely]] {
+      if (this->fileBuf_ == nullptr) [[unlikely]] {
         this->signal("lz4ReadAndCompress: out of memory (file buffer)");
         return;
       }
 
       // Read entire file
-      const int64_t nread = fh.read_at_most(this->fileBuf_, fsize);
-      if (nread < 0 || static_cast<size_t>(nread) != fsize) [[unlikely]] {
+      const int64_t nread = file.read_at_most(this->fileBuf_, fsize);
+      if (nread < 0 || std::cmp_not_equal(nread, fsize)) [[unlikely]] {
         this->signal("lz4ReadAndCompress: read error");
         return;
       }
@@ -82,7 +85,7 @@ namespace fast_fs_hash {
       const int srcSize = static_cast<int>(fsize);
       const int maxDst = LZ4_compressBound(srcSize);
       this->outBuf_ = static_cast<uint8_t *>(malloc(static_cast<size_t>(maxDst)));
-      if (!this->outBuf_) [[unlikely]] {
+      if (this->outBuf_ == nullptr) [[unlikely]] {
         this->signal("lz4ReadAndCompress: out of memory (output buffer)");
         return;
       }
@@ -104,26 +107,26 @@ namespace fast_fs_hash {
     }
 
     void OnOK() override {
-      auto env = Napi::Env(this->env);
-      Napi::HandleScope scope(env);
+      const auto env = Napi::Env(this->env);
+      const Napi::HandleScope scope(env);
 
-      if (this->outBuf_ && this->outLen_ > 0) {
+      if ((this->outBuf_ != nullptr) && this->outLen_ > 0) {
         // Transfer ownership of outBuf_ to the JS Buffer
         uint8_t * buf = this->outBuf_;
         this->outBuf_ = nullptr;
-        auto result =
-          Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * p) {
-            free(p);
+        const auto result =
+          Napi::Buffer<uint8_t>::New(env, buf, static_cast<size_t>(this->outLen_), [](Napi::Env, uint8_t * owned) {
+            free(owned);
           });
 
         // Create result object: { data: Buffer, uncompressedSize: number }
-        auto obj = Napi::Object::New(env);
+        const auto obj = Napi::Object::New(env);
         obj.Set("data", result);
         obj.Set("uncompressedSize", Napi::Number::New(env, static_cast<double>(this->fileSize_)));
         this->deferred.Resolve(obj);
       } else {
         // Empty file
-        auto obj = Napi::Object::New(env);
+        const auto obj = Napi::Object::New(env);
         obj.Set("data", Napi::Buffer<uint8_t>::New(env, 0));
         obj.Set("uncompressedSize", Napi::Number::New(env, 0));
         this->deferred.Resolve(obj);

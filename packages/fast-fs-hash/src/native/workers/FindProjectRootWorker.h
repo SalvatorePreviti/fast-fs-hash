@@ -18,33 +18,33 @@ namespace fast_fs_hash {
   /** Build a JS ProjectRoot object from a ProjectRootResult using the napi C API.
    *  Avoids per-key `Napi::Object::Set` overhead by pre-computing property names
    *  once and writing them via `napi_set_named_property`. */
-  inline napi_value buildProjectRootObject(napi_env env, const ProjectRootResult & r) noexcept {
+  inline napi_value buildProjectRootObject(napi_env env, const ProjectRootResult & result) noexcept {
     napi_value obj;
     if (napi_create_object(env, &obj) != napi_ok) {
       return nullptr;
     }
 
-    auto setField = [&](const char * key, const std::string & value) noexcept {
-      napi_value v;
+    const auto setField = [&](const char * key, const std::string & value) noexcept {
+      napi_value resultValue;
       if (value.empty()) {
-        napi_get_null(env, &v);
+        napi_get_null(env, &resultValue);
       } else {
-        if (napi_create_string_utf8(env, value.data(), value.size(), &v) != napi_ok) {
-          napi_get_null(env, &v);
+        if (napi_create_string_utf8(env, value.data(), value.size(), &resultValue) != napi_ok) {
+          napi_get_null(env, &resultValue);
         }
       }
-      napi_set_named_property(env, obj, key, v);
+      napi_set_named_property(env, obj, key, resultValue);
     };
 
-    setField("gitRoot", r.gitRoot);
-    setField("gitSuperRoot", r.gitSuperRoot);
-    setField("nearestPackageJson", r.nearestPackageJson);
-    setField("rootPackageJson", r.rootPackageJson);
-    setField("nearestTsconfigJson", r.nearestTsconfigJson);
-    setField("rootTsconfigJson", r.rootTsconfigJson);
-    setField("nearestNodeModules", r.nearestNodeModules);
-    setField("rootNodeModules", r.rootNodeModules);
-    setField("rootLockfile", r.rootLockfile);
+    setField("gitRoot", result.gitRoot);
+    setField("gitSuperRoot", result.gitSuperRoot);
+    setField("nearestPackageJson", result.nearestPackageJson);
+    setField("rootPackageJson", result.rootPackageJson);
+    setField("nearestTsconfigJson", result.nearestTsconfigJson);
+    setField("rootTsconfigJson", result.rootTsconfigJson);
+    setField("nearestNodeModules", result.nearestNodeModules);
+    setField("rootNodeModules", result.rootNodeModules);
+    setField("rootLockfile", result.rootLockfile);
 
     return obj;
   }
@@ -59,9 +59,10 @@ namespace fast_fs_hash {
       homePath_(std::move(homePath)),
       stopPath_(std::move(stopPath)) {}
 
+   protected:
     void Execute() override {
       walkProjectRoot(this->startPath_.c_str(), this->homePath_.c_str(), this->stopPath_.c_str(), this->result_);
-      if (this->result_.error) {
+      if (this->result_.error != nullptr) {
         this->signal(this->result_.error);
         return;
       }
@@ -70,7 +71,7 @@ namespace fast_fs_hash {
 
     void OnOK() override {
       napi_value obj = buildProjectRootObject(this->env, this->result_);
-      if (!obj) {
+      if (obj == nullptr) {
         this->deferred.Reject(
           Napi::Error::New(Napi::Env(this->env), "findProjectRoot: failed to build result object").Value()
         );

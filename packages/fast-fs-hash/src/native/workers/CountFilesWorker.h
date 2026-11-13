@@ -36,9 +36,18 @@ namespace fast_fs_hash {
       onlyFiles_(onlyFiles),
       skipHidden_(skipHidden) {}
 
+   protected:
     void Execute() override {
-      const CountFilesOptions o{&globs_, &exts_, &excludeGlobs_, max_, recursive_, onlyFiles_, skipHidden_};
-      count_files_run(dirs_, o, result_);
+      const CountFilesOptions opts{
+        .globs = &globs_,
+        .exts = &exts_,
+        .excludeGlobs = &excludeGlobs_,
+        .max = max_,
+        .recursive = recursive_,
+        .onlyFiles = onlyFiles_,
+        .skipHidden = skipHidden_,
+      };
+      count_files_run(dirs_, opts, result_);
       this->signal();
     }
 

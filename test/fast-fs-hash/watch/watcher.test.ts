@@ -2418,10 +2418,12 @@ for (const backend of WATCH_BACKENDS) {
     };
 
     it.each([
-      { directories: true, folder: ["delete p/root"], back: ["create p/root"] },
-      { directories: false, folder: [], back: [] },
+      { directories: true, removing: "p", folder: ["delete p/root"], back: ["create p/root"] },
+      { directories: false, removing: "p", folder: [], back: [] },
+      { directories: true, removing: "p/root", folder: ["delete p/root"], back: ["create p/root"] },
+      { directories: false, removing: "p/root", folder: [], back: [] },
     ])(
-      "reports a root removed with its parent, and watches it again once recreated (directories: $directories)",
+      "reports a root removed by removing $removing once, and watches it again once recreated (directories: $directories)",
       async (c) => {
         const base = freshDir();
         const root = join(base, "p", "root");
@@ -2431,11 +2433,13 @@ for (const backend of WATCH_BACKENDS) {
         const w = watchers[watchers.length - 1];
         const step = stepper(batches, base);
 
-        rmSync(join(base, "p"), { recursive: true });
+        rmSync(join(base, c.removing), { recursive: true });
+        await w.flush();
         await w.flush();
         const removed = step();
         mkdirSync(root, { recursive: true });
         writeFileSync(join(root, "b.txt"), "1");
+        await w.flush();
         await w.flush();
         const recreated = step();
         writeFileSync(join(root, "b.txt"), "22");
@@ -5271,6 +5275,21 @@ describe("regression fixes", () => {
 });
 
 describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS', () => {
+  it("gives a closed watcher's open files back at close(), so one started at once on them stays on kqueue", () => {
+    const dir = freshDir();
+    for (let i = 0; i < 20; ++i) {
+      writeFileSync(join(dir, `f${i}.txt`), "1");
+    }
+    // 64 files a process, half of them for every kqueue watcher: one watcher's 21 fit, two at once do not.
+    const args = JSON.stringify({ mode: "watch-close-then-start", dir, backend: "kqueue" });
+    const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+
+    expect(JSON.parse(r.stdout)).toEqual({ backend: "kqueue", codes: [] });
+  });
+
   it.skipIf(process.getuid?.() === 0)(
     "reports ELIMIT when the tree needs more open files than the process may hold, after a folder it may not read",
     () => {

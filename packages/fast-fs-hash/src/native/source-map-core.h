@@ -19,12 +19,13 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fast_fs_hash {
 
   /** Refuse to slurp something that is not a source map. */
-  static constexpr uint64_t SOURCE_MAP_MAX_BYTES = 512ull * 1024 * 1024;
+  static constexpr uint64_t SOURCE_MAP_MAX_BYTES = 512ULL * 1024 * 1024;
 
   /**
    * Ceiling on decoded segments. A segment costs 20 bytes across the two arrays,
@@ -32,7 +33,7 @@ namespace fast_fs_hash {
    * this a 512MB map would pin ~8GB of native heap for the life of the handle.
    * 64M segments (~1.3GB) is ~75x the largest map seen in practice.
    */
-  static constexpr size_t SOURCE_MAP_MAX_SEGMENTS = 64ull * 1024 * 1024;
+  static constexpr size_t SOURCE_MAP_MAX_SEGMENTS = 64ULL * 1024 * 1024;
 
   /** Zero-filled slack every source-map buffer carries past its length, so the
    *  VLQ decoder can read a whole field's worth of bytes without a bounds check
@@ -63,25 +64,25 @@ namespace fast_fs_hash {
     size_t count = 0;
     size_t cap = 0;
 
-    inline ~PodBuf() noexcept { ::free(this->items); }
+    ~PodBuf() noexcept { ::free(this->items); }
 
-    inline PodBuf() noexcept = default;
+    PodBuf() noexcept = default;
 
-    inline PodBuf(PodBuf && o) noexcept : items(o.items), count(o.count), cap(o.cap) {
-      o.items = nullptr;
-      o.count = 0;
-      o.cap = 0;
+    PodBuf(PodBuf && other) noexcept : items(other.items), count(other.count), cap(other.cap) {
+      other.items = nullptr;
+      other.count = 0;
+      other.cap = 0;
     }
 
-    inline PodBuf & operator=(PodBuf && o) noexcept {
-      if (this != &o) [[likely]] {
+    PodBuf & operator=(PodBuf && other) noexcept {
+      if (this != &other) [[likely]] {
         ::free(this->items);
-        this->items = o.items;
-        this->count = o.count;
-        this->cap = o.cap;
-        o.items = nullptr;
-        o.count = 0;
-        o.cap = 0;
+        this->items = other.items;
+        this->count = other.count;
+        this->cap = other.cap;
+        other.items = nullptr;
+        other.count = 0;
+        other.cap = 0;
       }
       return *this;
     }
@@ -100,7 +101,7 @@ namespace fast_fs_hash {
         return false;
       }
       T * grown = static_cast<T *>(::realloc(this->items, want * sizeof(T)));
-      if (!grown) [[unlikely]] {
+      if (grown == nullptr) [[unlikely]] {
         return false;
       }
       this->items = grown;
@@ -129,15 +130,17 @@ namespace fast_fs_hash {
       return this->data.data() + this->offsets[index];
     }
 
-    void push(const char * s, size_t n) {
+    void push(const char * src, size_t n) {
       if (this->offsets.empty()) {
         this->offsets.push_back(0);
       }
-      this->data.insert(this->data.end(), s, s + n);
+      this->data.insert(this->data.end(), src, src + n);
       this->offsets.push_back(static_cast<uint32_t>(this->data.size()));
     }
 
-    size_t memoryBytes() const noexcept { return this->data.capacity() + this->offsets.capacity() * sizeof(uint32_t); }
+    size_t memoryBytes() const noexcept {
+      return this->data.capacity() + (this->offsets.capacity() * sizeof(uint32_t));
+    }
   };
 
   struct SourceMapData {
@@ -174,9 +177,9 @@ namespace fast_fs_hash {
      *  handle. (V8 reports `memoryUsage().external` from ArrayBuffer backing
      *  stores only, so this is not visible there.) */
     size_t memoryBytes() const noexcept {
-      return this->generatedColumns.capacity() * sizeof(int32_t) + this->origins.capacity() * sizeof(SourceMapOrigin) +
-        this->lineStarts.capacity() * sizeof(uint32_t) + this->raw.len +
-        (this->contentOffsets.capacity() + this->contentLengths.capacity()) * sizeof(uint32_t) +
+      return (this->generatedColumns.capacity() * sizeof(int32_t)) +
+        (this->origins.capacity() * sizeof(SourceMapOrigin)) + (this->lineStarts.capacity() * sizeof(uint32_t)) +
+        this->raw.len + ((this->contentOffsets.capacity() + this->contentLengths.capacity()) * sizeof(uint32_t)) +
         this->sources.memoryBytes() + this->names.memoryBytes();
     }
   };
@@ -192,9 +195,9 @@ namespace fast_fs_hash {
      * validity check.
      */
     struct B64Table {
-      uint8_t v[256];
+      uint8_t v[256]{};
 
-      constexpr B64Table() : v() {
+      constexpr B64Table() {
         for (int i = 0; i < 256; ++i) {
           this->v[i] = 0x80;
         }
@@ -238,97 +241,99 @@ namespace fast_fs_hash {
      * extra live register outweighs the branches it removes).
      */
     static FSH_FORCE_INLINE bool zigzag_add(int32_t & acc, uint32_t value) noexcept {
-      const int32_t magnitude = static_cast<int32_t>(value >> 1);
+      const auto magnitude = static_cast<int32_t>(value >> 1);
       const int32_t sign = -static_cast<int32_t>(value & 1);
+      // the VLQ sign trick: sign is 0 or -1, magnitude non-negative
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
       const uint32_t sum = static_cast<uint32_t>(acc) + static_cast<uint32_t>((magnitude ^ sign) - sign);
       acc = static_cast<int32_t>(sum);
-      return (sum & 0x8000'0000u) == 0;
+      return (sum & 0x8000'0000U) == 0;
     }
 
-    static FSH_FORCE_INLINE bool vlq_at(const char *& p, int32_t & acc, uint32_t digit) noexcept {
+    static FSH_FORCE_INLINE bool vlq_at(const char *& cursor, int32_t & acc, uint32_t digit) noexcept {
       if (digit < 32) [[likely]] {  // a digit, and no continuation bit
-        ++p;
+        ++cursor;
         return zigzag_add(acc, digit);
       }
-      if (digit & 0x80) [[unlikely]] {  // not a base64 digit
+      if ((digit & 0x80) != 0U) [[unlikely]] {  // not a base64 digit
         return false;
       }
       uint32_t value = digit & 31;
       uint32_t shift = 5;
-      ++p;
+      ++cursor;
       for (;;) {
-        digit = B64.v[static_cast<uint8_t>(*p++)];
-        if ((digit & 0x80) || shift > 30) [[unlikely]] {
+        digit = B64.v[static_cast<uint8_t>(*cursor++)];
+        if (((digit & 0x80) != 0U) || shift > 30) [[unlikely]] {
           return false;
         }
         value |= (digit & 31) << shift;
         shift += 5;
-        if (!(digit & 32)) {
+        if ((digit & 32) == 0U) {
           break;
         }
       }
       return zigzag_add(acc, value);
     }
 
-    static FSH_FORCE_INLINE bool vlq(const char *& p, int32_t & acc) noexcept {
-      return vlq_at(p, acc, B64.v[static_cast<uint8_t>(*p)]);
+    static FSH_FORCE_INLINE bool vlq(const char *& cursor, int32_t & acc) noexcept {
+      return vlq_at(cursor, acc, B64.v[static_cast<uint8_t>(*cursor)]);
     }
 
     /** Append a code point as UTF-8. */
-    inline void append_utf8(std::string & out, uint32_t cp) {
-      if (cp < 0x80) {
-        out.push_back(static_cast<char>(cp));
-      } else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-      } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    inline void append_utf8(std::string & out, uint32_t codePoint) {
+      if (codePoint < 0x80) {
+        out.push_back(static_cast<char>(codePoint));
+      } else if (codePoint < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
+        out.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+      } else if (codePoint < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
       } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        out.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
       }
     }
 
-    inline bool hex4(const char * p, uint32_t & out) noexcept {
+    inline bool hex4(const char * digits, uint32_t & out) noexcept {
       out = 0;
       for (int i = 0; i < 4; ++i) {
-        const char c = p[i];
-        uint32_t d;
-        if (c >= '0' && c <= '9') {
-          d = static_cast<uint32_t>(c - '0');
-        } else if (c >= 'a' && c <= 'f') {
-          d = static_cast<uint32_t>(c - 'a' + 10);
-        } else if (c >= 'A' && c <= 'F') {
-          d = static_cast<uint32_t>(c - 'A' + 10);
+        const char hexChar = digits[i];
+        uint32_t nibble;
+        if (hexChar >= '0' && hexChar <= '9') {
+          nibble = static_cast<uint32_t>(hexChar - '0');
+        } else if (hexChar >= 'a' && hexChar <= 'f') {
+          nibble = static_cast<uint32_t>(hexChar - 'a' + 10);
+        } else if (hexChar >= 'A' && hexChar <= 'F') {
+          nibble = static_cast<uint32_t>(hexChar - 'A' + 10);
         } else {
           return false;
         }
-        out = (out << 4) | d;
+        out = (out << 4) | nibble;
       }
       return true;
     }
 
     /** Decode the escapes in a JSON string body (the span between the quotes). */
-    inline bool unescape(const char * s, size_t n, std::string & out) {
+    inline bool unescape(const char * escaped, size_t n, std::string & out) {
       out.clear();
       out.reserve(n);
-      const char * p = s;
-      const char * end = s + n;
-      while (p < end) {
-        const char c = *p++;
-        if (c != '\\') {
-          out.push_back(c);
+      const char * cursor = escaped;
+      const char * end = escaped + n;
+      while (cursor < end) {
+        const char cur = *cursor++;
+        if (cur != '\\') {
+          out.push_back(cur);
           continue;
         }
-        if (p >= end) {
+        if (cursor >= end) {
           return false;
         }
-        const char e = *p++;
-        switch (e) {
+        const char esc = *cursor++;
+        switch (esc) {
           case '"': out.push_back('"'); break;
           case '\\': out.push_back('\\'); break;
           case '/': out.push_back('/'); break;
@@ -338,21 +343,23 @@ namespace fast_fs_hash {
           case 'r': out.push_back('\r'); break;
           case 't': out.push_back('\t'); break;
           case 'u': {
-            uint32_t cp;
-            if (end - p < 4 || !hex4(p, cp)) {
+            uint32_t codePoint;
+            if (end - cursor < 4 || !hex4(cursor, codePoint)) {
               return false;
             }
-            p += 4;
+            cursor += 4;
             // Combine a surrogate pair when the low half follows, else emit the
             // lone surrogate as-is (WTF-8) rather than rejecting the whole map.
-            if (cp >= 0xD800 && cp <= 0xDBFF && end - p >= 6 && p[0] == '\\' && p[1] == 'u') {
-              uint32_t lo;
-              if (hex4(p + 2, lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                p += 6;
+            if (
+              codePoint >= 0xD800 && codePoint <= 0xDBFF && end - cursor >= 6 && cursor[0] == '\\' && cursor[1] == 'u'
+            ) {
+              uint32_t low;
+              if (hex4(cursor + 2, low) && low >= 0xDC00 && low <= 0xDFFF) {
+                codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00);
+                cursor += 6;
               }
             }
-            append_utf8(out, cp);
+            append_utf8(out, codePoint);
             break;
           }
           default: return false;
@@ -369,8 +376,8 @@ namespace fast_fs_hash {
 
       FSH_FORCE_INLINE void ws() noexcept {
         while (this->p < this->end) {
-          const char c = *this->p;
-          if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+          const char next = *this->p;
+          if (next == ' ' || next == '\n' || next == '\t' || next == '\r') {
             ++this->p;
           } else {
             break;
@@ -378,9 +385,9 @@ namespace fast_fs_hash {
         }
       }
 
-      FSH_FORCE_INLINE bool eat(char c) noexcept {
+      FSH_FORCE_INLINE bool eat(char want) noexcept {
         this->ws();
-        if (this->p < this->end && *this->p == c) {
+        if (this->p < this->end && *this->p == want) {
           ++this->p;
           return true;
         }
@@ -395,58 +402,60 @@ namespace fast_fs_hash {
        * apiece. Scanning 6.9MB of mappings a byte at a time measured 2.4ms; the
        * vectorized `memchr` in libc does the same in 0.2ms.
        */
-      bool stringSpan(const char *& s, size_t & n) noexcept {
+      bool stringSpan(const char *& spanStart, size_t & n) noexcept {
         this->ws();
         if (this->p >= this->end || *this->p != '"') {
           return false;
         }
         ++this->p;
         const char * const start = this->p;
-        const char * q = start;
+        const char * scan = start;
         for (;;) {
-          const void * hit = memchr(q, '"', static_cast<size_t>(this->end - q));
-          if (!hit) [[unlikely]] {
+          const void * hit = memchr(scan, '"', static_cast<size_t>(this->end - scan));
+          if (hit == nullptr) [[unlikely]] {
             return false;
           }
-          q = static_cast<const char *>(hit);
+          scan = static_cast<const char *>(hit);
           // A quote closes the string unless an odd run of backslashes escapes it.
-          const char * b = q;
-          while (b > start && b[-1] == '\\') {
-            --b;
+          const char * segStart = scan;
+          while (segStart > start && segStart[-1] == '\\') {
+            --segStart;
           }
-          if (((q - b) & 1) == 0) {
+          // parity of a non-negative count
+          // NOLINTNEXTLINE(bugprone-signed-bitwise)
+          if (((scan - segStart) & 1) == 0) {
             break;
           }
-          ++q;
+          ++scan;
         }
-        n = static_cast<size_t>(q - start);
-        s = start;
-        this->p = q + 1;
+        n = static_cast<size_t>(scan - start);
+        spanStart = start;
+        this->p = scan + 1;
         return true;
       }
 
       /** As {@link stringSpan}, plus whether the span holds any escape. Only for
        *  the short strings that are decoded eagerly — `mappings` and
        *  `sourcesContent` skip this second pass over megabytes. */
-      bool stringSpan(const char *& s, size_t & n, bool & escaped) noexcept {
-        if (!this->stringSpan(s, n)) {
+      bool stringSpan(const char *& spanStart, size_t & n, bool & escaped) noexcept {
+        if (!this->stringSpan(spanStart, n)) {
           return false;
         }
-        escaped = memchr(s, '\\', n) != nullptr;
+        escaped = memchr(spanStart, '\\', n) != nullptr;
         return true;
       }
 
       bool string(std::string & out) {
-        const char * s;
+        const char * span;
         size_t n;
         bool escaped;
-        if (!this->stringSpan(s, n, escaped)) {
+        if (!this->stringSpan(span, n, escaped)) {
           return false;
         }
         if (escaped) {
-          return unescape(s, n, out);
+          return unescape(span, n, out);
         }
-        out.assign(s, n);
+        out.assign(span, n);
         return true;
       }
 
@@ -459,14 +468,14 @@ namespace fast_fs_hash {
         if (this->p >= this->end) {
           return false;
         }
-        const char c = *this->p;
-        if (c == '"') {
-          const char * s;
+        const char next = *this->p;
+        if (next == '"') {
+          const char * span;
           size_t n;
-          return this->stringSpan(s, n);
+          return this->stringSpan(span, n);
         }
-        if (c == '{' || c == '[') {
-          const bool isObject = c == '{';
+        if (next == '{' || next == '[') {
+          const bool isObject = next == '{';
           const char close = isObject ? '}' : ']';
           ++this->p;
           this->ws();
@@ -476,9 +485,9 @@ namespace fast_fs_hash {
           }
           for (;;) {
             if (isObject) {
-              const char * s;
+              const char * span;
               size_t n;
-              if (!this->stringSpan(s, n) || !this->eat(':')) {
+              if (!this->stringSpan(span, n) || !this->eat(':')) {
                 return false;
               }
             }
@@ -502,8 +511,11 @@ namespace fast_fs_hash {
         }
         // number / true / false / null — run to the next structural character.
         while (this->p < this->end) {
-          const char d = *this->p;
-          if (d == ',' || d == '}' || d == ']' || d == ' ' || d == '\n' || d == '\t' || d == '\r') {
+          const char delim = *this->p;
+          if (
+            delim == ',' || delim == '}' || delim == ']' || delim == ' ' || delim == '\n' || delim == '\t' ||
+            delim == '\r'
+          ) {
             break;
           }
           ++this->p;
@@ -532,19 +544,19 @@ namespace fast_fs_hash {
             }
             out.push("", 0);
           } else {
-            const char * s;
+            const char * span;
             size_t n;
             bool escaped;
-            if (!this->stringSpan(s, n, escaped)) {
+            if (!this->stringSpan(span, n, escaped)) {
               return false;
             }
             if (escaped) [[unlikely]] {
-              if (!unescape(s, n, scratch)) {
+              if (!unescape(span, n, scratch)) {
                 return false;
               }
               out.push(scratch.data(), scratch.size());
             } else {
-              out.push(s, n);
+              out.push(span, n);
             }
           }
           this->ws();
@@ -564,8 +576,8 @@ namespace fast_fs_hash {
       }
     };
 
-    FSH_FORCE_INLINE bool key_is(const char * s, size_t n, const char * lit, size_t litLen) noexcept {
-      return n == litLen && memcmp(s, lit, litLen) == 0;
+    FSH_FORCE_INLINE bool key_is(const char * key, size_t n, const char * lit, size_t litLen) noexcept {
+      return n == litLen && memcmp(key, lit, litLen) == 0;
     }
 
     /**
@@ -605,37 +617,39 @@ namespace fast_fs_hash {
      *  out of order, and the query binary-searches. Sorting is per line and only
      *  when the decode saw a step backwards, so the allocations here never happen
      *  on a well-formed map. */
-    inline void sort_line(SourceMapData & d, size_t lineStart, size_t total) {
+    // sorts data's columns and origins in place, through its pointers
+    // NOLINTNEXTLINE(misc-const-correctness)
+    inline void sort_line(SourceMapData & data, size_t lineStart, size_t total) {
       const size_t n = total - lineStart;
       std::vector<uint32_t> order(n);
       for (size_t i = 0; i < n; ++i) {
         order[i] = static_cast<uint32_t>(i);
       }
-      const int32_t * cols = d.generatedColumns.items + lineStart;
-      std::stable_sort(order.begin(), order.end(), [cols](uint32_t a, uint32_t b) {
-        return cols[a] < cols[b];
+      const int32_t * cols = data.generatedColumns.items + lineStart;
+      std::ranges::stable_sort(order, [cols](uint32_t lhs, uint32_t rhs) {
+        return cols[lhs] < cols[rhs];
       });
 
       std::vector<int32_t> sortedCols(n);
       std::vector<SourceMapOrigin> sortedOrigins(n);
-      SourceMapOrigin * origins = d.origins.items + lineStart;
+      SourceMapOrigin * origins = data.origins.items + lineStart;
       for (size_t i = 0; i < n; ++i) {
         sortedCols[i] = cols[order[i]];
         sortedOrigins[i] = origins[order[i]];
       }
-      memcpy(d.generatedColumns.items + lineStart, sortedCols.data(), n * sizeof(int32_t));
+      memcpy(data.generatedColumns.items + lineStart, sortedCols.data(), n * sizeof(int32_t));
       memcpy(origins, sortedOrigins.data(), n * sizeof(SourceMapOrigin));
     }
 
     /**
-     * Decode the `mappings` field into `d.generatedColumns` / `d.origins` / `d.lineStarts`.
+     * Decode the `mappings` field into `data.generatedColumns` / `data.origins` / `data.lineStarts`.
      *
      * The separators are found by the VLQ decoder stopping on them rather than by
      * scanning ahead for the next `;` — one pass over the bytes, and no per-line
      * `memchr` call (a big map has tens of thousands of lines).
      */
-    inline bool decode_mappings(const char * p, size_t len, SourceMapData & d) {
-      const char * end = p + len;
+    inline bool decode_mappings(const char * cursor, size_t len, SourceMapData & data) {
+      const char * end = cursor + len;
       int32_t sourceIndex = 0;
       int32_t sourceLine = 0;
       int32_t sourceColumn = 0;
@@ -649,66 +663,70 @@ namespace fast_fs_hash {
       // without a regrow (which would copy tens of MB). Counting the separators
       // first to size this exactly was measured 0.7ms SLOWER than the ~10% of
       // address space it saves — an extra pass over the mappings is not free.
-      if (!d.generatedColumns.reserve(len / 5 + 16) || !d.origins.reserve(len / 5 + 16)) [[unlikely]] {
+      if (!data.generatedColumns.reserve((len / 5) + 16) || !data.origins.reserve((len / 5) + 16)) [[unlikely]] {
         return false;
       }
-      d.lineStarts.clear();
-      d.lineStarts.push_back(0);
+      data.lineStarts.clear();
+      data.lineStarts.push_back(0);
 
       // Segments land through cursors rather than an append call: the two arrays
       // advance in lockstep, so one bound check covers both, and the ends stay in
       // registers instead of being reloaded from the containers every segment.
-      int32_t * col = d.generatedColumns.items;
-      SourceMapOrigin * org = d.origins.items;
-      const int32_t * colLimit = col + d.generatedColumns.cap;
+      // written through: *ptr++ = ... below
+      // NOLINTNEXTLINE(misc-const-correctness)
+      int32_t * col = data.generatedColumns.items;
+      // written through: *ptr++ = ... below
+      // NOLINTNEXTLINE(misc-const-correctness)
+      SourceMapOrigin * org = data.origins.items;
+      const int32_t * colLimit = col + data.generatedColumns.cap;
 
-      while (p < end) {
+      while (cursor < end) {
         // The loop body runs once per segment, not once per separator: the `,`
         // that ends a segment is consumed below, so the only characters reaching
         // here that are not a field are `;` and malformed input.
-        uint32_t digit = B64.v[static_cast<uint8_t>(*p)];
-        if (digit & 0x80) [[unlikely]] {
-          const char c = *p;
-          if (c == ';') {
-            ++p;
-            const size_t total = static_cast<size_t>(col - d.generatedColumns.items);
+        uint32_t digit = B64.v[static_cast<uint8_t>(*cursor)];
+        if ((digit & 0x80) != 0U) [[unlikely]] {
+          const char next = *cursor;
+          if (next == ';') {
+            ++cursor;
+            const auto total = static_cast<size_t>(col - data.generatedColumns.items);
             if (!sorted) [[unlikely]] {
-              d.generatedColumns.count = total;
-              d.origins.count = total;
-              sort_line(d, lineStart, total);
+              data.generatedColumns.count = total;
+              data.origins.count = total;
+              sort_line(data, lineStart, total);
             }
             if (total > SOURCE_MAP_MAX_SEGMENTS) [[unlikely]] {
               return false;
             }
             lineStart = total;
-            d.lineStarts.push_back(static_cast<uint32_t>(lineStart));
+            data.lineStarts.push_back(static_cast<uint32_t>(lineStart));
             generatedColumn = 0;
             lastColumn = 0;
             sorted = true;
             continue;
           }
-          if (c == ',') {  // empty segment — not legal v3, but harmless to skip
-            ++p;
+          if (next == ',') {  // empty segment — not legal v3, but harmless to skip
+            ++cursor;
             continue;
           }
           return false;
         }
 
-        if (!vlq_at(p, generatedColumn, digit)) {
+        if (!vlq_at(cursor, generatedColumn, digit)) {
           return false;
         }
-        SourceMapOrigin origin{-1, 0, 0, -1};
-        digit = B64.v[static_cast<uint8_t>(*p)];
-        if (!(digit & 0x80)) {
-          if (!vlq_at(p, sourceIndex, digit) || !vlq(p, sourceLine) || !vlq(p, sourceColumn)) {
+        SourceMapOrigin origin{.sourceIndex = -1, .sourceLine = 0, .sourceColumn = 0, .nameIndex = -1};
+        digit = B64.v[static_cast<uint8_t>(*cursor)];
+        if ((digit & 0x80) == 0U) {
+          if (!vlq_at(cursor, sourceIndex, digit) || !vlq(cursor, sourceLine) || !vlq(cursor, sourceColumn)) {
             return false;
           }
           origin.sourceIndex = sourceIndex;
           origin.sourceLine = sourceLine;
           origin.sourceColumn = sourceColumn;
-          digit = B64.v[static_cast<uint8_t>(*p)];
-          if (!(digit & 0x80)) {
-            if (!vlq_at(p, nameIndex, digit)) {
+          digit = B64.v[static_cast<uint8_t>(*cursor)];
+          if ((digit & 0x80) == 0U) {
+            if (!vlq_at(cursor, nameIndex, digit)) {
               return false;
             }
             origin.nameIndex = nameIndex;
@@ -717,29 +735,29 @@ namespace fast_fs_hash {
         sorted &= generatedColumn >= lastColumn;
         lastColumn = generatedColumn;
         if (col == colLimit) [[unlikely]] {  // len/5 was short — a pathological map
-          const size_t n = static_cast<size_t>(col - d.generatedColumns.items);
-          if (!d.generatedColumns.reserve(n * 2 + 16) || !d.origins.reserve(n * 2 + 16)) [[unlikely]] {
+          const auto n = static_cast<size_t>(col - data.generatedColumns.items);
+          if (!data.generatedColumns.reserve((n * 2) + 16) || !data.origins.reserve((n * 2) + 16)) [[unlikely]] {
             return false;
           }
-          col = d.generatedColumns.items + n;
-          org = d.origins.items + n;
-          colLimit = d.generatedColumns.items + d.generatedColumns.cap;
+          col = data.generatedColumns.items + n;
+          org = data.origins.items + n;
+          colLimit = data.generatedColumns.items + data.generatedColumns.cap;
         }
         *col++ = generatedColumn;
         *org++ = origin;
-        p += *p == ',';  // branchless: a `;` or the end is left for the loop top
+        cursor += static_cast<int>(*cursor == ',');  // branchless: a `;` or the end is left for the loop top
       }
 
-      const size_t total = static_cast<size_t>(col - d.generatedColumns.items);
+      const auto total = static_cast<size_t>(col - data.generatedColumns.items);
       if (total > SOURCE_MAP_MAX_SEGMENTS) [[unlikely]] {
         return false;
       }
-      d.generatedColumns.count = total;
-      d.origins.count = total;
+      data.generatedColumns.count = total;
+      data.origins.count = total;
       if (!sorted) [[unlikely]] {
-        sort_line(d, lineStart, total);
+        sort_line(data, lineStart, total);
       }
-      d.lineStarts.push_back(static_cast<uint32_t>(total));
+      data.lineStarts.push_back(static_cast<uint32_t>(total));
       return true;
     }
 
@@ -754,15 +772,15 @@ namespace fast_fs_hash {
     using namespace source_map_detail;
 
     const char * data = raw.ptr;
-    JsonReader r{data, data + raw.len};
+    JsonReader reader{.p = data, .end = data + raw.len};
     if (
       raw.len >= 3 && static_cast<uint8_t>(data[0]) == 0xEF && static_cast<uint8_t>(data[1]) == 0xBB &&
       static_cast<uint8_t>(data[2]) == 0xBF
     ) {
-      r.p += 3;  // UTF-8 BOM
+      reader.p += 3;  // UTF-8 BOM
     }
 
-    if (!r.eat('{')) {
+    if (!reader.eat('{')) {
       err = "not a JSON object";
       return false;
     }
@@ -771,37 +789,38 @@ namespace fast_fs_hash {
     size_t mappingsLen = 0;
     bool hasContent = false;
 
-    r.ws();
-    if (r.p < r.end && *r.p == '}') {
-      ++r.p;
+    reader.ws();
+    if (reader.p < reader.end && *reader.p == '}') {
+      ++reader.p;
     } else {
       for (;;) {
         const char * key;
         size_t keyLen;
-        if (!r.stringSpan(key, keyLen) || !r.eat(':')) {
+        if (!reader.stringSpan(key, keyLen) || !reader.eat(':')) {
           err = "malformed JSON";
           return false;
         }
 
         bool ok;
         if (key_is(key, keyLen, "mappings", 8)) {
-          ok = r.stringSpan(mappings, mappingsLen);
+          ok = reader.stringSpan(mappings, mappingsLen);
         } else if (key_is(key, keyLen, "sources", 7)) {
-          ok = r.stringArray(out.sources);
+          ok = reader.stringArray(out.sources);
         } else if (key_is(key, keyLen, "names", 5)) {
-          ok = r.stringArray(out.names);
+          ok = reader.stringArray(out.names);
         } else if (key_is(key, keyLen, "file", 4)) {
-          ok = r.string(out.file);
+          ok = reader.string(out.file);
         } else if (key_is(key, keyLen, "sourceRoot", 10)) {
-          ok = r.string(out.sourceRoot);
+          ok = reader.string(out.sourceRoot);
         } else if (key_is(key, keyLen, "version", 7)) {
-          r.ws();
-          const char * numStart = r.p;
-          ok = r.skipValue();
+          reader.ws();
+          const char * numStart = reader.p;
+          ok = reader.skipValue();
           // Capped: an unbounded accumulator overflows int32 and lets a version
           // like 4294967299 wrap onto 3, slipping past the check below.
-          for (const char * v = numStart; v < r.p && *v >= '0' && *v <= '9' && out.version <= 1000; ++v) {
-            out.version = out.version * 10 + (*v - '0');
+          for (const char * digit = numStart; digit < reader.p && *digit >= '0' && *digit <= '9' && out.version <= 1000;
+               ++digit) {
+            out.version = (out.version * 10) + (*digit - '0');
           }
         } else if (key_is(key, keyLen, "sections", 8)) {
           err = "sectioned (index) source maps are not supported";
@@ -809,39 +828,39 @@ namespace fast_fs_hash {
         } else if (key_is(key, keyLen, "sourcesContent", 14)) {
           // Recorded as byte ranges, never decoded here — on a map that ships its
           // sources this is the bulk of the file and is usually never read.
-          ok = r.eat('[');
+          ok = reader.eat('[');
           if (ok) {
-            r.ws();
-            if (r.p < r.end && *r.p == ']') {
-              ++r.p;
+            reader.ws();
+            if (reader.p < reader.end && *reader.p == ']') {
+              ++reader.p;
             } else {
               for (;;) {
-                r.ws();
-                if (r.p < r.end && *r.p == '"') {
-                  const char * s;
+                reader.ws();
+                if (reader.p < reader.end && *reader.p == '"') {
+                  const char * span;
                   size_t n;
-                  if (!r.stringSpan(s, n)) {
+                  if (!reader.stringSpan(span, n)) {
                     ok = false;
                     break;
                   }
-                  out.contentOffsets.push_back(static_cast<uint32_t>(s - data));
+                  out.contentOffsets.push_back(static_cast<uint32_t>(span - data));
                   out.contentLengths.push_back(static_cast<uint32_t>(n));
                   hasContent = true;
                 } else {
-                  if (!r.skipValue()) {
+                  if (!reader.skipValue()) {
                     ok = false;
                     break;
                   }
                   out.contentOffsets.push_back(UINT32_MAX);
                   out.contentLengths.push_back(0);
                 }
-                r.ws();
-                if (r.p < r.end && *r.p == ',') {
-                  ++r.p;
+                reader.ws();
+                if (reader.p < reader.end && *reader.p == ',') {
+                  ++reader.p;
                   continue;
                 }
-                if (r.p < r.end && *r.p == ']') {
-                  ++r.p;
+                if (reader.p < reader.end && *reader.p == ']') {
+                  ++reader.p;
                   break;
                 }
                 ok = false;
@@ -850,7 +869,7 @@ namespace fast_fs_hash {
             }
           }
         } else {
-          ok = r.skipValue();
+          ok = reader.skipValue();
         }
 
         if (!ok) {
@@ -858,13 +877,13 @@ namespace fast_fs_hash {
           return false;
         }
 
-        r.ws();
-        if (r.p < r.end && *r.p == ',') {
-          ++r.p;
+        reader.ws();
+        if (reader.p < reader.end && *reader.p == ',') {
+          ++reader.p;
           continue;
         }
-        if (r.p < r.end && *r.p == '}') {
-          ++r.p;
+        if (reader.p < reader.end && *reader.p == '}') {
+          ++reader.p;
           break;
         }
         err = "malformed JSON";
@@ -880,9 +899,11 @@ namespace fast_fs_hash {
     // JSON escapes cannot appear in valid base64 VLQ, so the common path decodes
     // the raw span and only pays for unescaping if that fails.
     std::string unescaped;
-    if (!decode_mappings(mappings ? mappings : "", mappings ? mappingsLen : 0, out)) {
-      if (!mappings || memchr(mappings, '\\', mappingsLen) == nullptr || !unescape(mappings, mappingsLen, unescaped))
-        [[unlikely]] {
+    if (!decode_mappings((mappings != nullptr) ? mappings : "", (mappings != nullptr) ? mappingsLen : 0, out)) {
+      if (
+        (mappings == nullptr) || memchr(mappings, '\\', mappingsLen) == nullptr ||
+        !unescape(mappings, mappingsLen, unescaped)
+      ) [[unlikely]] {
         err = "malformed mappings";
         return false;
       }
@@ -913,24 +934,24 @@ namespace fast_fs_hash {
    * equal-column run — the same choice `@jridgewell/trace-mapping` makes, so
    * output matches the JS readers frame for frame.
    */
-  inline const SourceMapOrigin * source_map_query(const SourceMapData & d, uint32_t line0, int32_t column) noexcept {
-    if (static_cast<size_t>(line0) + 1 >= d.lineStarts.size() || column < 0) {
+  inline const SourceMapOrigin * source_map_query(const SourceMapData & data, uint32_t line0, int32_t column) noexcept {
+    if (static_cast<size_t>(line0) + 1 >= data.lineStarts.size() || column < 0) {
       return nullptr;
     }
-    const int32_t * cols = d.generatedColumns.data();
-    const int32_t * begin = cols + d.lineStarts[line0];
-    const size_t n = d.lineStarts[line0 + 1] - d.lineStarts[line0];
+    const int32_t * cols = data.generatedColumns.data();
+    const int32_t * begin = cols + data.lineStarts[line0];
+    const size_t n = data.lineStarts[line0 + 1] - data.lineStarts[line0];
     if (n == 0) {
       return nullptr;
     }
-    const int32_t * at = source_map_detail::lower_bound_branchless(begin, n, column);
-    if (at == begin + n || *at != column) {
-      if (at == begin) {
+    const int32_t * found = source_map_detail::lower_bound_branchless(begin, n, column);
+    if (found == begin + n || *found != column) {
+      if (found == begin) {
         return nullptr;
       }
-      --at;
+      --found;
     }
-    return d.origins.data() + (at - cols);
+    return data.origins.data() + (found - cols);
   }
 
   /** Read a whole file into an OwnedBuf. Returns false when it cannot be read. */
@@ -980,11 +1001,11 @@ namespace fast_fs_hash {
       return false;
     }
     struct stat st;
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || static_cast<uint64_t>(st.st_size) > SOURCE_MAP_MAX_BYTES) {
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || std::cmp_greater(st.st_size, SOURCE_MAP_MAX_BYTES)) {
       ::close(fd);
       return false;
     }
-    const size_t want = static_cast<size_t>(st.st_size);
+    const auto want = static_cast<size_t>(st.st_size);
     out = OwnedBuf<char>::alloc(want + SOURCE_MAP_PAD);
     if (!out) {
       ::close(fd);

@@ -37,25 +37,26 @@ namespace fast_fs_hash {
       cachePath_(cachePath),
       stateRef_(std::move(stateRef)) {
       this->cancel_.cancelByte_ = state->cancelByte();
-      AddonData * d = this->addon;
-      if (d) {
-        d->active_cancels.add(&this->cancel_);
+      AddonData * addonData = this->addon;
+      if (addonData != nullptr) {
+        addonData->active_cancels.add(&this->cancel_);
       }
     }
 
     ~CacheOpenLockOnly() override {
-      AddonData * d = this->addon;
-      if (d) {
-        d->active_cancels.remove(&this->cancel_);
+      AddonData * addonData = this->addon;
+      if (addonData != nullptr) {
+        addonData->active_cancels.remove(&this->cancel_);
       }
       this->cancel_.fire();
     }
 
     void Start() { this->Queue(); }
 
+   protected:
     void Execute() override {
-      AddonData * d = this->addon;
-      if (this->cancel_.is_fired() || d->pool.is_shutdown()) [[unlikely]] {
+      const AddonData * addonData = this->addon;
+      if (this->cancel_.is_fired() || addonData->pool.is_shutdown()) [[unlikely]] {
         this->lockFailed_ = true;
         this->signal();
         return;
@@ -68,8 +69,8 @@ namespace fast_fs_hash {
     }
 
     void OnOK() override {
-      Napi::Env napiEnv = Napi::Env(this->env);
-      Napi::HandleScope scope(napiEnv);
+      const auto napiEnv = Napi::Env(this->env);
+      const Napi::HandleScope scope(napiEnv);
 
       CacheStateBuf * state = this->state_;
 
@@ -81,8 +82,8 @@ namespace fast_fs_hash {
       }
 
       state->status = static_cast<uint32_t>(CacheStatus::MISSING);
-      const int32_t fh = this->addon->registerHeldFile(std::move(this->lockedFile_));
-      state->fileHandle = fh;
+      const int32_t heldId = this->addon->registerHeldFile(std::move(this->lockedFile_));
+      state->fileHandle = heldId;
       this->deferred.Resolve(napiEnv.Undefined());
     }
 

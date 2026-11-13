@@ -340,6 +340,10 @@ export function buildMergePlugin(opts: BuildMergePluginOptions) {
    * root directory while belonging to a different package entirely.
    */
   const isServable = (id: string): boolean => {
+    // A stylesheet (`css: "inline"` loads it as text) stays vite's: its CSS pipeline applies it, no proxy can.
+    if (id.endsWith(".css")) {
+      return false;
+    }
     const root = entryPackageRoot(id, readNearestPackageJson);
     return root !== undefined && servableRoots.has(root);
   };

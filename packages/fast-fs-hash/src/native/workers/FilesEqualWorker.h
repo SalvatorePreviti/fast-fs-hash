@@ -12,6 +12,8 @@
 #ifndef _FAST_FS_HASH_FILES_EQUAL_WORKER_H
 #define _FAST_FS_HASH_FILES_EQUAL_WORKER_H
 
+#include <utility>
+
 #include "includes.h"
 #include "FfshFile.h"
 #include "AddonWorker.h"
@@ -24,25 +26,26 @@ namespace fast_fs_hash {
       AddonWorker(env, deferred), pathA_(std::move(pathA)), pathB_(std::move(pathB)) {}
 
     static_assert(
-      READ_BUFFER_SIZE <= ThreadPool::THREAD_STACK_SIZE - 64 * 1024, "read buffer exceeds pool thread usable stack"
+      READ_BUFFER_SIZE <= ThreadPool::THREAD_STACK_SIZE - (64 * 1024), "read buffer exceeds pool thread usable stack"
     );
 
+   protected:
     void Execute() override {
       // Open both files
-      FfshFile fa(this->pathA_.c_str());
-      if (!fa) [[unlikely]] {
+      FfshFile fileA(this->pathA_.c_str());
+      if (!fileA) [[unlikely]] {
         this->signal();
         return;
       }
-      FfshFile fb(this->pathB_.c_str());
-      if (!fb) [[unlikely]] {
+      FfshFile fileB(this->pathB_.c_str());
+      if (!fileB) [[unlikely]] {
         this->signal();
         return;
       }
 
       // Compare sizes via fstat
-      const int64_t sizeA = fa.fsize();
-      const int64_t sizeB = fb.fsize();
+      const int64_t sizeA = fileA.fsize();
+      const int64_t sizeB = fileB.fsize();
       if (sizeA < 0 || sizeB < 0 || sizeA != sizeB) [[unlikely]] {
         this->signal();
         return;
@@ -63,26 +66,26 @@ namespace fast_fs_hash {
 
       int64_t remaining = sizeA;
       while (remaining > 0) {
-        const size_t toRead = remaining < static_cast<int64_t>(HALF) ? static_cast<size_t>(remaining) : HALF;
+        const size_t toRead = std::cmp_less(remaining, HALF) ? static_cast<size_t>(remaining) : HALF;
 
-        const int64_t nA = fa.read_at_most(bufA, toRead);
-        if (nA <= 0) [[unlikely]] {
+        const int64_t readA = fileA.read_at_most(bufA, toRead);
+        if (readA <= 0) [[unlikely]] {
           this->signal();
           return;
         }
 
-        const int64_t nB = fb.read_at_most(bufB, static_cast<size_t>(nA));
-        if (nB != nA) [[unlikely]] {
+        const int64_t readB = fileB.read_at_most(bufB, static_cast<size_t>(readA));
+        if (readB != readA) [[unlikely]] {
           this->signal();
           return;
         }
 
-        if (memcmp(bufA, bufB, static_cast<size_t>(nA)) != 0) {
+        if (memcmp(bufA, bufB, static_cast<size_t>(readA)) != 0) {
           this->signal();
           return;
         }
 
-        remaining -= nA;
+        remaining -= readA;
       }
 
       this->result_ = true;

@@ -24,13 +24,13 @@ namespace fast_fs_hash {
 
     /** Queue on the compute thread pool. Ref's the event loop handle. */
     void Queue() {
-      AddonData * d = this->addon;
-      if (!d) [[unlikely]] {
+      AddonData * addonData = this->addon;
+      if (addonData == nullptr) [[unlikely]] {
         delete this;
         return;
       }
-      d->ref_pending();
-      d->pool.enqueue(*this);
+      addonData->ref_pending();
+      addonData->pool.enqueue(*this);
     }
 
     void run() noexcept override { this->Execute(); }
@@ -42,27 +42,27 @@ namespace fast_fs_hash {
 
     virtual void Execute() = 0;
     virtual void OnOK() = 0;
-    virtual void OnError(const Napi::Error & e) { this->deferred.Reject(e.Value()); }
+    virtual void OnError(const Napi::Error & error) { this->deferred.Reject(error.Value()); }
 
     /** Signal successful completion. `this` may be deleted after this call. */
     void signal() {
-      AddonData * d = this->addon;
-      if (!d) [[unlikely]] {
+      AddonData * addonData = this->addon;
+      if (addonData == nullptr) [[unlikely]] {
         delete this;
         return;
       }
 
-      AddonWorker * head = d->head.load(std::memory_order_relaxed);
+      AddonWorker * head = addonData->head.load(std::memory_order_relaxed);
       for (;;) {
         this->next_ = head;
-        if (d->head.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed))
+        if (addonData->head.compare_exchange_weak(head, this, std::memory_order_release, std::memory_order_relaxed))
           [[likely]] {
           break;
         }
         cpu_pause();
       }
 
-      uv_async_send(d->async);
+      uv_async_send(addonData->async);
     }
 
     /** Signal error + completion. `this` may be deleted after this call. */

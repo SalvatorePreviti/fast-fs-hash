@@ -26,20 +26,22 @@ namespace fast_fs_hash {
    * inflate each one's growth heuristic by the number of sharers.
    */
   static Napi::Value bindSourceTextSync(const Napi::CallbackInfo & info) {
-    auto env = info.Env();
+    const auto env = info.Env();
     if (!fsh_require_string(env, info[0], "sourceTextSync: path must be a string")) {
-      return Napi::Value(env, nullptr);
+      return {env, nullptr};
     }
     auto * addon = AddonData::get(env);
-    if (!addon) {
+    if (addon == nullptr) {
       return env.Undefined();
     }
     // NaN and a negative guard are off; Infinity, or one past the range, never shares
     const uint64_t minBytes = info[1].IsNumber() ? fsh_u64_saturating(info[1].As<Napi::Number>().DoubleValue()) : 0;
     const double minAgeMs = info[2].IsNumber() ? info[2].As<Napi::Number>().DoubleValue() : 0.0;
-    auto text = SourceTextCache::open(
+    const auto text = SourceTextCache::open(
       info[0].As<Napi::String>().Utf8Value().c_str(),
       minBytes,
+      // the tick rate divides by 1000 exactly on every platform
+      // NOLINTNEXTLINE(bugprone-integer-division)
       fsh_u64_saturating(minAgeMs * static_cast<double>(FSH_STAMP_TICKS_PER_SEC / 1000))
     );
     if (!text) {
@@ -60,7 +62,7 @@ namespace fast_fs_hash {
     if (!copied) {
       addon->holdSourceText(text);
     }
-    return Napi::Value(env, out);
+    return {env, out};
   }
 
 }  // namespace fast_fs_hash

@@ -256,6 +256,62 @@ describe("pruneFiles", () => {
     expect(existsSync(join(dir, "subdir"))).toBe(true);
   });
 
+  describe("listDeleted", () => {
+    const six = (dir: string): void => {
+      for (let i = 0; i < 6; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i); // f0 oldest … f5 newest
+      }
+    };
+
+    it("names the files a sweep deleted, stalest first, and none it kept or left for the next call", async () => {
+      const a = freshDir();
+      const s = freshDir();
+      six(a);
+      six(s);
+
+      const ra = await pruneFiles(a, { maxCount: 1, maxDeletes: 2, listDeleted: true });
+      const rs = pruneFilesSync(s, { maxCount: 1, maxDeletes: 2, listDeleted: true });
+
+      expect([ra.deletedPaths, rs.deletedPaths]).toEqual([
+        [join(a, "f0.log"), join(a, "f1.log")],
+        [join(s, "f0.log"), join(s, "f1.log")],
+      ]);
+    });
+
+    it("names under dryRun the files a sweep would delete, deleting none", async () => {
+      const dir = freshDir();
+      six(dir);
+
+      const r = await pruneFiles(dir, { maxCount: 4, dryRun: true, listDeleted: true });
+
+      expect([r.deletedPaths, readdirSync(dir).length]).toEqual([[join(dir, "f0.log"), join(dir, "f1.log")], 6]);
+    });
+
+    it("names the folders a sweep removed under unit: 'dir'", async () => {
+      const dir = freshDir();
+      for (let i = 0; i < 3; i++) {
+        const sub = join(dir, `d${i}`);
+        mkdirSync(sub);
+        file(sub, "x.bin", 10, 1_000_000 + i);
+        utimesSync(sub, 1_000_000 + i, 1_000_000 + i);
+      }
+
+      const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, listDeleted: true });
+
+      expect(r.deletedPaths).toEqual([join(dir, "d0"), join(dir, "d1")]);
+    });
+
+    it("names nothing when the interval skipped the sweep, and is absent unless asked", async () => {
+      const dir = freshDir();
+      six(dir);
+
+      const plain = await pruneFiles(dir, { maxCount: 4, minIntervalMs: 60_000 });
+      const skipped = await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000, listDeleted: true });
+
+      expect(["deletedPaths" in plain, skipped.skipped, skipped.deletedPaths]).toEqual([false, true, []]);
+    });
+  });
+
   it("caps deletions per call with maxDeletes (leftovers stay for next time)", async () => {
     const r = await prune(
       (dir) => {

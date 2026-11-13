@@ -46,6 +46,7 @@ export type {
   VitePluginPrecooked,
   VitePluginPrecookedCacheKeyContext,
   VitePluginPrecookedCacheKeyGenerator,
+  VitePluginPrecookedEnvironment,
   VitePluginPrecookedHook,
   VitePluginPrecookedIdFilter,
   VitePluginPrecookedLoadResult,

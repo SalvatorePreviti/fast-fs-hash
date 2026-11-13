@@ -68,24 +68,36 @@ export interface VitePluginPrecookedLoadResult {
   map?: string | null | undefined;
 }
 
-/** The slice of vite's dev server the plugin touches, to invalidate stale proxies. */
+/** The slice of vite's dev server the plugin touches, to drop what a rebuild made stale. */
 export interface VitePluginPrecookedServer {
-  /** Where a rebuilt bundle's stale proxy modules get dropped. */
-  moduleGraph: VitePluginPrecookedModuleGraph;
+  /** Each environment (vite's `server.environments`): where a rebuilt bundle's modules get dropped. */
+  environments: Readonly<Record<string, VitePluginPrecookedEnvironment>>;
 }
 
-/** A vite module-graph node, reduced to the field we key on. */
+/** A dev server environment, reduced to what a rebuild reads. */
+export interface VitePluginPrecookedEnvironment {
+  /** Whom it serves: a browser or the server. */
+  config: { consumer: "client" | "server" };
+  /** Its module graph. */
+  moduleGraph: VitePluginPrecookedModuleGraph;
+  /** Its HMR channel, to reload what it serves once a rebuild drops the old build. */
+  hot: { send(payload: { type: "full-reload"; path: "*" }): void };
+}
+
+/** A vite module-graph node, reduced to the fields a rebuild matches. */
 export interface VitePluginPrecookedModuleNode {
   /** The module's id, as vite stores it. */
-  id: string;
+  id: string | null;
+  /** The module's id without its query: the file's path for a module on disk. */
+  file: string | null;
 }
 
-/** The two `ModuleGraph` methods a rebuild needs. */
+/** The members of an environment's module graph a rebuild needs. */
 export interface VitePluginPrecookedModuleGraph {
-  /** Look up a served proxy module by its id. */
-  getModuleById(id: string): VitePluginPrecookedModuleNode | null | undefined;
-  /** Drop it, so the next request re-runs `load`. */
-  invalidateModule(mod: VitePluginPrecookedModuleNode): void;
+  /** Every module the environment loaded, by id. */
+  idToModuleMap: ReadonlyMap<string, VitePluginPrecookedModuleNode>;
+  /** Drop it and its importers, so the next request loads and transforms them again; `seen` collects them. */
+  invalidateModule(mod: VitePluginPrecookedModuleNode, seen: Set<VitePluginPrecookedModuleNode>): void;
 }
 
 /**
@@ -169,7 +181,7 @@ export interface VitePluginPrecooked {
   >;
   /** Tells vitest's `fsModuleCache` what the served modules depend on beyond their own source. */
   configureVitest?: (context: VitePluginPrecookedVitestContext) => void;
-  /** Subscribes to rebuilds so a watch-mode change invalidates the served proxies. */
+  /** Subscribes to rebuilds, so a dev server drops the old build and reloads what served it. */
   configureServer?: (server: VitePluginPrecookedServer) => void;
   /** Drops those subscriptions. */
   closeBundle?: () => void;

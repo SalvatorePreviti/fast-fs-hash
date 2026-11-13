@@ -57,7 +57,7 @@ namespace fast_fs_hash {
 
       auto & self = instance_();
       {
-        std::lock_guard<std::mutex> lock(self.mutex_);
+        const std::scoped_lock lock(self.mutex_);
         const auto it = self.map_.find(key);
         if (it != self.map_.end()) {
           if (auto live = it->second.lock()) {
@@ -78,7 +78,7 @@ namespace fast_fs_hash {
         return nullptr;
       }
 
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       auto & slot = self.map_[key];
       if (auto live = slot.lock()) {
         return live;  // lost the race; use the copy already shared
@@ -93,7 +93,7 @@ namespace fast_fs_hash {
     /** Entries still backing a live map — for tests and diagnostics. Expired ones are not counted. */
     static size_t size() {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       size_t live = 0;
       for (const auto & kv : self.map_) {
         live += kv.second.expired() ? 0 : 1;
@@ -104,7 +104,7 @@ namespace fast_fs_hash {
     /** Drop every entry — for tests. Maps still held by a handle are unaffected; they are owned there. */
     static void clear() {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       self.map_.clear();
     }
 
@@ -115,7 +115,7 @@ namespace fast_fs_hash {
     /** Leaked on purpose, as {@link LeaseRegistry}: a decode can land during teardown, and a destroyed
      *  mutex would be worse than a few KB never freed. */
     static SourceMapCache & instance_() {
-      static SourceMapCache * const self = new SourceMapCache();
+      static auto * const self = new SourceMapCache();
       return *self;
     }
 

@@ -54,25 +54,25 @@ namespace fast_fs_hash {
       const uint64_t now = uv_hrtime();
       const uint64_t until = ttlNs > UINT64_MAX - now ? UINT64_MAX : now + ttlNs;  // a TTL past the range never wraps
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       const uint64_t token = ++self.lastToken_;
       if (ttlNs == 0) {
         return token;
       }
 
-      auto it = self.map_.find(key);
+      const auto it = self.map_.find(key);
       if (it != self.map_.end()) {
         if (now < it->second.until) {
           return 0;  // still held
         }
-        it->second = Claim{until, token};  // expired — re-claim in place, no rehash
+        it->second = Claim{.until = until, .token = token};  // expired — re-claim in place, no rehash
         return token;
       }
 
       if (self.map_.size() >= SOFT_LIMIT) {
         self.collect_(now);
       }
-      self.map_.emplace(key, Claim{until, token});
+      self.map_.emplace(key, Claim{.until = until, .token = token});
       return token;
     }
 
@@ -80,7 +80,7 @@ namespace fast_fs_hash {
      *  of the same key stays. */
     static void release(const std::string & key, uint64_t token) {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       const auto it = self.map_.find(key);
       if (it != self.map_.end() && it->second.token == token) {
         self.map_.erase(it);
@@ -90,14 +90,14 @@ namespace fast_fs_hash {
     /** Entry count — for tests and diagnostics. */
     static size_t size() {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       return self.map_.size();
     }
 
     /** Drop every claim — for tests. */
     static void clear() {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       self.map_.clear();
     }
 
@@ -114,7 +114,7 @@ namespace fast_fs_hash {
     /** Leaked on purpose: other statics may still claim during process teardown,
      *  and a destroyed mutex would be worse than a few KB never freed. */
     static LeaseRegistry & instance_() {
-      static LeaseRegistry * const self = new LeaseRegistry();
+      static auto * const self = new LeaseRegistry();
       return *self;
     }
 
@@ -135,7 +135,7 @@ namespace fast_fs_hash {
         expiries.push_back(kv.second.until);
       }
       const size_t drop = expiries.size() / 4;
-      std::nth_element(expiries.begin(), expiries.begin() + drop, expiries.end());
+      std::nth_element(expiries.begin(), expiries.begin() + static_cast<std::ptrdiff_t>(drop), expiries.end());
       const uint64_t cutoff = expiries[drop];
       for (auto it = this->map_.begin(); it != this->map_.end();) {
         it = (it->second.until <= cutoff) ? this->map_.erase(it) : std::next(it);

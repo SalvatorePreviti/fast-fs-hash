@@ -5,67 +5,70 @@
 
 namespace fast_fs_hash {
 
-  /**
-   * 128-bit hash value. Two implementations chosen at compile time:
-   *   - __uint128_t platforms: single-register zero/compare/assign.
-   *   - Others: dual uint64_t with byte overlay for serialization.
-   * All writes go through the primary storage member, avoiding UB.
-   */
-#if defined(__SIZEOF_INT128__)
-
-  union Hash128 {
-    __uint128_t u128;
-    uint8_t bytes[16];
-
-    FSH_FORCE_INLINE bool is_zero() const noexcept { return this->u128 == 0; }
-    FSH_FORCE_INLINE void set_zero() noexcept { this->u128 = 0; }
-
-    FSH_FORCE_INLINE bool operator==(const Hash128 & other) const noexcept { return this->u128 == other.u128; }
-    FSH_FORCE_INLINE bool operator!=(const Hash128 & other) const noexcept { return this->u128 != other.u128; }
-
-    FSH_FORCE_INLINE void from_xxh128(XXH128_hash_t h) noexcept {
-      // XXH128_hash_t {low64, high64} has identical memory layout to __uint128_t
-      // on little-endian (all target platforms). memcpy compiles to a single
-      // 128-bit store (STP on ARM64, MOVUPS on x86) — no shift/or decomposition.
-      static_assert(sizeof(h) == 16);
-      memcpy(this, &h, 16);
-    }
-
-    FSH_FORCE_INLINE void from_xxh128_canonical(XXH128_hash_t h) noexcept {
-      XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->bytes), h);
-    }
-  };
-
+  /** 128-bit hash value: 16 bytes read and written as words through memcpy (the same loads and stores a union gave,
+   *  without reading an inactive member), aligned as a 128-bit word where one exists (the cache format embeds it). */
+#ifdef __SIZEOF_INT128__
+  struct alignas(alignof(__uint128_t)) Hash128 {
 #else
-
-  union Hash128 {
-    uint64_t u64[2];
+  struct alignas(alignof(uint64_t)) Hash128 {
+#endif
     uint8_t bytes[16];
 
-    FSH_FORCE_INLINE bool is_zero() const noexcept { return (this->u64[0] | this->u64[1]) == 0; }
-    FSH_FORCE_INLINE void set_zero() noexcept {
-      this->u64[0] = 0;
-      this->u64[1] = 0;
+    FSH_FORCE_INLINE bool is_zero() const noexcept {
+#ifdef __SIZEOF_INT128__
+      return this->word_() == 0;
+#else
+      uint64_t lo;
+      uint64_t hi;
+      this->words_(lo, hi);
+      return (lo | hi) == 0;
+#endif
     }
+
+    FSH_FORCE_INLINE void set_zero() noexcept { *this = Hash128{}; }
 
     FSH_FORCE_INLINE bool operator==(const Hash128 & other) const noexcept {
-      return this->u64[0] == other.u64[0] && this->u64[1] == other.u64[1];
-    }
-    FSH_FORCE_INLINE bool operator!=(const Hash128 & other) const noexcept {
-      return this->u64[0] != other.u64[0] || this->u64[1] != other.u64[1];
-    }
-
-    FSH_FORCE_INLINE void from_xxh128(XXH128_hash_t h) noexcept {
-      this->u64[0] = h.low64;
-      this->u64[1] = h.high64;
-    }
-
-    FSH_FORCE_INLINE void from_xxh128_canonical(XXH128_hash_t h) noexcept {
-      XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->bytes), h);
-    }
-  };
-
+#ifdef __SIZEOF_INT128__
+      return this->word_() == other.word_();
+#else
+      uint64_t lo;
+      uint64_t hi;
+      uint64_t otherLo;
+      uint64_t otherHi;
+      this->words_(lo, hi);
+      other.words_(otherLo, otherHi);
+      return lo == otherLo && hi == otherHi;
 #endif
+    }
+
+    FSH_FORCE_INLINE bool operator!=(const Hash128 & other) const noexcept { return !(*this == other); }
+
+    /** XXH128_hash_t {low64, high64} in memory order: the layout of a 128-bit word on little-endian (every target). */
+    FSH_FORCE_INLINE void from_xxh128(XXH128_hash_t hash) noexcept {
+      static_assert(sizeof(hash) == 16);
+      memcpy(this->bytes, &hash, 16);
+    }
+
+    FSH_FORCE_INLINE void from_xxh128_canonical(XXH128_hash_t hash) noexcept {
+      XXH128_canonical_t canonical;
+      XXH128_canonicalFromHash(&canonical, hash);
+      memcpy(this->bytes, canonical.digest, 16);
+    }
+
+   private:
+#ifdef __SIZEOF_INT128__
+    FSH_FORCE_INLINE __uint128_t word_() const noexcept {
+      __uint128_t word;
+      memcpy(&word, this->bytes, 16);
+      return word;
+    }
+#else
+    FSH_FORCE_INLINE void words_(uint64_t & lo, uint64_t & hi) const noexcept {
+      memcpy(&lo, this->bytes, 8);
+      memcpy(&hi, this->bytes + 8, 8);
+    }
+#endif
+  };
 
   static_assert(sizeof(Hash128) == 16);
   static_assert(sizeof(XXH128_hash_t) == 16);

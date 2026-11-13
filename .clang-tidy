@@ -10,7 +10,6 @@ Checks: '
   portability-*,
   readability-*,
   cppcoreguidelines-*,
-  modernize-avoid-c-arrays,
   google-explicit-constructor,
   -cert-dcl37-c,
   -cert-dcl16-c,
@@ -56,18 +55,21 @@ Checks: '
   -cppcoreguidelines-pro-type-member-init,
   -bugprone-branch-clone,
   -misc-unused-parameters,
-  -modernize-use-using'
+  -modernize-use-using,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access'
 
 WarningsAsErrors: ''
 InheritParentConfig: false
 
 CheckOptions:
   - { key: bugprone-signed-bitwise.IgnorePositiveIntegerLiterals, value: true }
-  - { key: readability-braces-around-statements.ShortStatementLines, value: 1 }
-  - { key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor, value: true }
-  - { key: cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions, value: true }
-  - { key: cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted, value: true }
   - { key: modernize-use-override.IgnoreDestructors, value: 1 }
+  # Conventional short names say what they hold (an index, a count, an iterator, a descriptor, an id, a success flag,
+  # a stat buffer, a key-value pair, a return code, a lock, nanoseconds); other one- and two-letter names are reported. Unchecked operator[] stays: .at() adds a check
+  # and a throw to noexcept hot paths.
+  - { key: readability-identifier-length.IgnoredVariableNames, value: '^(i|j|k|n|it|fd|id|ok|st|kv|rc|lk|ns)$' }
+  - { key: readability-identifier-length.IgnoredParameterNames, value: '^(i|j|k|n|it|fd|id|ok|st|kv|ns)$' }
+  - { key: readability-identifier-length.IgnoredLoopCounterNames, value: '^[ijkn_]$' }
 
 ---
 

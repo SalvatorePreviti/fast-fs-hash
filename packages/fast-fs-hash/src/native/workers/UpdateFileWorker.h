@@ -33,13 +33,14 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
     throw_on_error_(throw_on_error) {}
 
   static_assert(
-    fast_fs_hash::READ_BUFFER_SIZE <= fast_fs_hash::ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
+    fast_fs_hash::READ_BUFFER_SIZE <= fast_fs_hash::ThreadPool::THREAD_STACK_SIZE - (64 * 1024),
     "read buffer exceeds pool thread usable stack"
   );
 
+ protected:
   void Execute() override {
-    fast_fs_hash::FfshFile fh(this->path_.c_str());
-    if (!fh) [[unlikely]] {
+    fast_fs_hash::FfshFile file(this->path_.c_str());
+    if (!file) [[unlikely]] {
       if (this->throw_on_error_) {
         this->signal("updateFile: cannot open file");
       } else {
@@ -56,7 +57,7 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
 
     // To the end: a short read is not one (a FIFO, a device, a /proc file, a network volume read in pieces).
     for (;;) {
-      const int64_t n = fh.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
+      const int64_t n = file.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
       if (n < 0) [[unlikely]] {
         if (this->throw_on_error_) {
           this->signal("updateFile: read error");
@@ -76,14 +77,14 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
 
   void OnOK() override {
     fast_fs_hash::clearStreamBusy(this->state_ptr_);
-    auto env = Napi::Env(this->env);
-    Napi::HandleScope scope(env);
+    const auto env = Napi::Env(this->env);
+    const Napi::HandleScope scope(env);
     this->deferred.Resolve(env.Undefined());
   }
 
-  void OnError(const Napi::Error & e) override {
+  void OnError(const Napi::Error & error) override {
     fast_fs_hash::clearStreamBusy(this->state_ptr_);
-    this->deferred.Reject(e.Value());
+    this->deferred.Reject(error.Value());
   }
 
  private:

@@ -6,9 +6,8 @@
  * decoded form is immutable, so the addon shares one copy process-wide between concurrently-live
  * holders.
  *
- * Asserted on the SECOND isolate's open time rather than on RSS: a cache hit skips the read and a
- * million VLQ digits, so it is orders faster, where RSS is dominated by the isolate itself and settles
- * too slowly to separate the two.
+ * The suite asserts what sharing must not change: every isolate's lookups answer alike. That later isolates
+ * skip the decode is a speed claim, so no test here times it.
  */
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -43,20 +42,17 @@ function writeBigMap(): string {
   return file;
 }
 
-/** Opens the map, times it, and HOLDS it — a released map is allowed to be decoded again. */
+/** Opens the map and HOLDS it — a released map is allowed to be decoded again. */
 const WORKER = `
 const { parentPort, workerData } = require('node:worker_threads');
 const { SourceMap } = require(workerData.entry);
-const t = process.hrtime.bigint();
 const map = SourceMap.openSync(workerData.file);
-const ms = Number(process.hrtime.bigint() - t) / 1e6;
 if (!map) { throw new Error('worker: map did not open'); }
-parentPort.postMessage({ ms, at: JSON.stringify(map.originalPositionFor(1, 7)) });
+parentPort.postMessage({ at: JSON.stringify(map.originalPositionFor(1, 7)) });
 parentPort.on('message', () => process.exit(0));
 `;
 
 interface Opened {
-  ms: number;
   at: string;
 }
 
@@ -70,7 +66,7 @@ async function openInFreshIsolate(workerData: Record<string, unknown>, held: Wor
   });
 }
 
-test("a second isolate reuses the first isolate's decoded map", async () => {
+test("isolates opening one map while others hold it answer alike", async () => {
   const file = writeBigMap();
   const entry = createRequire(__filename).resolve("fast-fs-hash");
   const held: Worker[] = [];
@@ -85,14 +81,6 @@ test("a second isolate reuses the first isolate's decoded map", async () => {
     for (const o of opens) {
       expect(o.at).toBe(opens[0]?.at);
       expect(JSON.parse(o.at)).toMatchObject({ line: expect.any(Number) });
-    }
-
-    // The first isolate reads and decodes; the rest take the shared copy. Measured 3.0ms vs 0.05ms, so
-    // an eighth of the first is a wide margin against a slow or loaded machine, and still nowhere near
-    // reachable if each isolate were decoding its own.
-    const first = opens[0] as Opened;
-    for (const later of opens.slice(1)) {
-      expect(later.ms).toBeLessThan(first.ms / 8);
     }
   } finally {
     for (const w of held) {

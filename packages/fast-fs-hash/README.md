@@ -1690,7 +1690,7 @@ const tests = await countFiles("src", { match: "*.test.*" });
 // Recurse, and stop as soon as 100 match (early exit)
 const some = await countFiles("src", { recursive: true, max: 100 });
 
-// Sum across several directories in one scan
+// Sum across several directories in one scan (each counted as given: one listed twice counts twice)
 const total = await countFiles(["src", "test"], { extensions: "ts" });
 
 // Sync variant — blocks the JS thread
@@ -1885,6 +1885,7 @@ directory (in `removeFiles` too; as `pruneNodeCompileCache`'s `dir`, the async v
 | `leaseMs`       | `number`             | `0`      | Sweep at most once per interval, process-wide. `0` = every call sweeps.  |
 | `minIntervalMs` | `number`             | `0`      | As `leaseMs`, but remembered on disk so it survives a restart.           |
 | `dryRun`        | `boolean`            | `false`  | Report what would be deleted without deleting anything.                  |
+| `listDeleted`   | `boolean`            | `false`  | Also return each deleted (or, with `dryRun`, would-be) path.             |
 | `skipHidden`    | `boolean`            | `true`   | Exclude dot-prefixed names from the candidate set.                       |
 
 Only regular files are ever candidates (unless `unit: "dir"`) — directories, symlinks and (by default)
@@ -1904,7 +1905,9 @@ say; `keep` and `minAgeMs` still apply. To delete everything unconditionally, us
 `errors` counts files that were slated for deletion but could not be unlinked (in-use / permission), so a
 fully successful prune has `errors: 0`. An entry already gone when the sweep reaches it (another sweep removed
 it first) counts in neither `deleted` nor `errors`. A folder listed twice (by the same path, or through a link)
-is pruned once.
+is pruned once. With `listDeleted: true` the result also has `deletedPaths: string[]`: the absolute path of each
+file (or folder, under `unit: "dir"`) counted in `deleted`, stalest first, so a dry run can be shown item by item
+without listing the directory again; it is empty when the sweep was skipped.
 
 ### Pruning directories
 
@@ -1961,7 +1964,7 @@ import { pruneNodeCompileCache } from "fast-fs-hash";
 void pruneNodeCompileCache(); // defaults are the whole configuration
 ```
 
-It evicts whole build directories by age, **never entries inside one**: an entry's mtime is when it was
+It evicts whole build directories by age, **by default never entries inside one**: an entry's mtime is when it was
 _compiled_, so the hottest entry in a warm cache is also its oldest, and age inside a directory would
 evict precisely backwards. The directory this process is using is pinned by name and can never be
 evicted, however old — a year on one node version and one dependency tree is a warm cache, not a stale
@@ -1972,6 +1975,11 @@ day, and an on-disk gate of one sweep per day — so calling it on every process
 `dir` to sweep a root this process has not enabled (nothing is pinned then), plus `maxCount`,
 `maxTotalBytes`, `minIntervalMs` or `dryRun` to tighten it. With no compile cache and no `dir` it
 returns `{ ...zeros, skipped: true }` without touching anything.
+
+The live directory itself only grows when the code compiled keeps changing path (tools copied into fresh
+temp folders, scratch worktrees). `maxLiveBytes` caps its entries too, oldest first, on the sweeps that
+run — knowingly backwards, for the reason above: each hot entry it evicts is compiled again once. Its
+files add to the result's counts.
 
 | Function                              | Description                                       |
 | ------------------------------------- | ------------------------------------------------- |
@@ -1994,7 +2002,7 @@ const { deleted } = await removeFiles(cacheDir, {
 ```
 
 Takes the candidate filters of `pruneFiles` — `match`, `extensions`, `exclude`, `group`,
-`maxDeletes`, `dryRun`, `skipHidden` — and no policy fields. `exclude` is the only protection left
+`maxDeletes`, `dryRun`, `listDeleted`, `skipHidden` — and no policy fields. `exclude` is the only protection left
 here, since there is no retention policy for `keep` to override. `group` only affects reporting here, since every unit
 is deleted either way; it keeps the option shape swappable with `pruneFiles`. Pass at least one
 filter: with none, every non-hidden direct file is deleted, which is rarely what you want. Build

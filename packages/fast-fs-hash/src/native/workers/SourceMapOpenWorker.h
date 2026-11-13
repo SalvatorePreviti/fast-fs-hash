@@ -23,13 +23,14 @@ namespace fast_fs_hash {
     SourceMapOpenWorker(Napi::Env env, Napi::Promise::Deferred deferred, std::string path, Publisher publish) :
       AddonWorker(env, deferred), path_(std::move(path)), publish_(publish) {}
 
+   protected:
     void Execute() override {
       // Through the shared cache, so a second worker thread opening the same map pays a stat instead of
       // a multi-MB read and a million VLQ digits — and the two end up on one decoded copy.
       const char * err = nullptr;
       this->data_ = SourceMapCache::open(this->path_.c_str(), err);
       if (!this->data_) {
-        if (err) {
+        if (err != nullptr) {
           this->signal(err);
           return;
         }
@@ -39,19 +40,19 @@ namespace fast_fs_hash {
     }
 
     void OnOK() override {
-      napi_env e = this->env;
+      napi_env napiEnv = this->env;
       if (this->missing_) {
         napi_value nul;
-        napi_get_null(e, &nul);
-        this->deferred.Resolve(Napi::Value(e, nul));
+        napi_get_null(napiEnv, &nul);
+        this->deferred.Resolve(Napi::Value(napiEnv, nul));
         return;
       }
-      napi_value handle = this->publish_(e, std::move(this->data_));
-      if (!handle) {
-        this->deferred.Reject(Napi::Error::New(Napi::Env(e), "SourceMap.open: failed to create handle").Value());
+      napi_value handle = this->publish_(napiEnv, std::move(this->data_));
+      if (handle == nullptr) {
+        this->deferred.Reject(Napi::Error::New(Napi::Env(napiEnv), "SourceMap.open: failed to create handle").Value());
         return;
       }
-      this->deferred.Resolve(Napi::Value(e, handle));
+      this->deferred.Resolve(Napi::Value(napiEnv, handle));
     }
 
    private:

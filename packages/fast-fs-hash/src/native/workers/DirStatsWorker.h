@@ -13,13 +13,13 @@
 namespace fast_fs_hash {
 
   /** Build the `{ count, files, dirs, others, bytes }` result object (bytes is a BigInt). */
-  inline Napi::Object dir_stats_object(Napi::Env env, const DirStatsResult & r) {
+  inline Napi::Object dir_stats_object(Napi::Env env, const DirStatsResult & result) {
     Napi::Object obj = Napi::Object::New(env);
-    obj.Set("count", Napi::Number::New(env, static_cast<double>(r.count)));
-    obj.Set("files", Napi::Number::New(env, static_cast<double>(r.files)));
-    obj.Set("dirs", Napi::Number::New(env, static_cast<double>(r.dirs)));
-    obj.Set("others", Napi::Number::New(env, static_cast<double>(r.others)));
-    obj.Set("bytes", Napi::BigInt::New(env, r.bytes));
+    obj.Set("count", Napi::Number::New(env, static_cast<double>(result.count)));
+    obj.Set("files", Napi::Number::New(env, static_cast<double>(result.files)));
+    obj.Set("dirs", Napi::Number::New(env, static_cast<double>(result.dirs)));
+    obj.Set("others", Napi::Number::New(env, static_cast<double>(result.others)));
+    obj.Set("bytes", Napi::BigInt::New(env, result.bytes));
     return obj;
   }
 
@@ -47,9 +47,18 @@ namespace fast_fs_hash {
       onlyFiles_(onlyFiles),
       skipHidden_(skipHidden) {}
 
+   protected:
     void Execute() override {
-      const CountFilesOptions o{&globs_, &exts_, &excludeGlobs_, max_, recursive_, onlyFiles_, skipHidden_};
-      dir_stats_run(dirs_, o, result_);
+      const CountFilesOptions opts{
+        .globs = &globs_,
+        .exts = &exts_,
+        .excludeGlobs = &excludeGlobs_,
+        .max = max_,
+        .recursive = recursive_,
+        .onlyFiles = onlyFiles_,
+        .skipHidden = skipHidden_,
+      };
+      dir_stats_run(dirs_, opts, result_);
       this->signal();
     }
 

@@ -29,13 +29,14 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
   }
 
   static_assert(
-    fast_fs_hash::READ_BUFFER_SIZE <= fast_fs_hash::ThreadPool::THREAD_STACK_SIZE - 64 * 1024,
+    fast_fs_hash::READ_BUFFER_SIZE <= fast_fs_hash::ThreadPool::THREAD_STACK_SIZE - (64 * 1024),
     "read buffer exceeds pool thread usable stack"
   );
 
+ protected:
   void Execute() override {
-    fast_fs_hash::FfshFile fh(this->path_.c_str());
-    if (!fh) [[unlikely]] {
+    fast_fs_hash::FfshFile file(this->path_.c_str());
+    if (!file) [[unlikely]] {
       if (this->throw_on_error_) {
         this->signal("hashFile: cannot open file");
       } else {
@@ -47,7 +48,7 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
     alignas(64) uint8_t rbuf[fast_fs_hash::READ_BUFFER_SIZE];
 
     // Try one-shot for small files.
-    const int64_t n = fh.read_at_most(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
+    const int64_t n = file.read_at_most(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
     if (n < 0) [[unlikely]] {
       if (this->throw_on_error_) {
         this->signal("hashFile: read error");
@@ -57,21 +58,21 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
       return;
     }
 
-    const size_t bytes = static_cast<size_t>(n);
+    const auto bytes = static_cast<size_t>(n);
     if (bytes < fast_fs_hash::READ_BUFFER_SIZE) [[likely]] {
       // Entire file in one read — one-shot hash (fast path).
       XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits(rbuf, bytes));
     } else {
       // Large file — streaming. Prefetch the remainder to EOF while we hash buf 0.
-      fh.advise_read(static_cast<int64_t>(bytes), 0);
+      file.advise_read(static_cast<int64_t>(bytes), 0);
       XXH3_state_t state;
       XXH3_128bits_reset(&state);
       XXH3_128bits_update(&state, rbuf, bytes);
 
       for (;;) {
-        const int64_t n2 = fh.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
-        if (n2 <= 0) [[unlikely]] {
-          if (n2 < 0) {
+        const int64_t readMore = file.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
+        if (readMore <= 0) [[unlikely]] {
+          if (readMore < 0) {
             if (this->throw_on_error_) {
               this->signal("hashFile: read error");
             } else {
@@ -81,7 +82,7 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
           }
           break;
         }
-        XXH3_128bits_update(&state, rbuf, static_cast<size_t>(n2));
+        XXH3_128bits_update(&state, rbuf, static_cast<size_t>(readMore));
       }
 
       XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits_digest(&state));
@@ -94,17 +95,17 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
   }
 
   void OnOK() override {
-    auto env = Napi::Env(this->env);
-    Napi::HandleScope scope(env);
+    const auto env = Napi::Env(this->env);
+    const Napi::HandleScope scope(env);
     if (this->has_external_) {
       // Re-resolve the backing store on the JS thread: the ArrayBuffer may have
       // been detached/resized while the async op was pending. digest_ is zeroed
       // at construction, so the not-hashed (throwOnError=false) case writes zero.
       auto out = this->output_ref_.Value().As<Napi::Uint8Array>();
-      uint8_t * p = out.Data();
+      uint8_t * bytes = out.Data();
       const size_t len = out.ByteLength();
-      if (p && static_cast<size_t>(this->output_offset_) + 16 <= len) {
-        memcpy(p + this->output_offset_, this->digest_, 16);
+      if ((bytes != nullptr) && static_cast<size_t>(this->output_offset_) + 16 <= len) {
+        memcpy(bytes + this->output_offset_, this->digest_, 16);
       }
       this->deferred.Resolve(out);
     } else {

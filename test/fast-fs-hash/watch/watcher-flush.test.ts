@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -780,6 +780,23 @@ for (const backend of WATCH_BACKENDS) {
       expect([added, names(batches).slice(added.length)]).toEqual([["delete x.ign"], ["create x.ign"]]);
     });
 
+    it("reports a file created once setPaths() adds a nested root whose depth reaches it, and deleted once it drops that root", async () => {
+      const dir = freshDir();
+      const sub = join(dir, "sub");
+      mkdirSync(join(sub, "c"), { recursive: true });
+      writeFileSync(join(sub, "f.txt"), "1");
+      writeFileSync(join(sub, "c", "g.txt"), "1");
+      const { w, batches } = await started(opts({ paths: [dir], depth: 0 }));
+
+      w.setPaths([dir, sub]);
+      await w.flush();
+      const added = names(batches);
+      w.setPaths([dir]);
+      await w.flush();
+
+      expect([added, names(batches).slice(added.length)]).toEqual([["create f.txt"], ["delete f.txt"]]);
+    });
+
     it("reports nothing under a kept nested root when setPaths() adds another root, an ignore glob in force", async () => {
       const dir = freshDir();
       const sub = join(dir, "sub");
@@ -1336,6 +1353,19 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
+    it.skipIf(process.platform === "win32")(
+      "reports a file's mtimeMs as fs.stat does for a time a nanosecond before 1970 (alwaysStat)",
+      async () => {
+        const dir = freshDir();
+        const old = join(dir, "old.txt");
+        writeFileSync(old, "old");
+        const { w, batches } = await started(opts({ paths: dir, alwaysStat: true }));
+        execFileSync("touch", ["-d", "1969-12-31T23:59:59.999999999Z", old]); // Node's utimes keeps milliseconds
+        await w.flush();
+        expect(statted(batches)).toEqual([statOf("update", old)]);
+      },
+    );
+
     it("reports the last change's stats when one batch holds several changes to a file (alwaysStat)", async () => {
       const dir = freshDir();
       const a = join(dir, "a.txt");
@@ -1878,6 +1908,64 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
       await w.flush();
     } finally {
       chmodSync(cookies, 0o700);
+    }
+
+    expect(names(batches)).toEqual(["create a.txt"]);
+  });
+
+  it("answers flush() when its cookie is never reported, and keeps reporting changes after", async () => {
+    const dir = freshDir();
+    process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "100";
+    let watcher;
+    try {
+      watcher = await started({ ...HELD, debounceMs: 10, maxDebounceMs: 10, paths: dir });
+    } finally {
+      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+    }
+    const { w, batches } = watcher;
+    await w.flush(); // met by its cookie: no earlier cookie is left to arrive late
+    const cookies = newestCookieDir();
+    // The cookie lands where no stream looks, as when fseventsd stops delivering.
+    renameSync(cookies, `${cookies}-held`);
+    symlinkSync(freshDir(), cookies);
+    try {
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+    } finally {
+      rmSync(cookies);
+      renameSync(`${cookies}-held`, cookies);
+    }
+    const flushed = names(batches);
+    writeFileSync(join(dir, "b.txt"), "1");
+
+    await expect.poll(() => names(batches)).toEqual([...flushed, "create b.txt"]);
+    expect(flushed).toEqual(["create a.txt"]);
+  });
+
+  it("answers flush() after setPaths() replaced a stream whose cookies are never reported", async () => {
+    const dir = freshDir();
+    const other = freshDir();
+    process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "50";
+    let watcher;
+    try {
+      watcher = await started({ ...HELD, paths: dir });
+    } finally {
+      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+    }
+    const { w, batches } = watcher;
+    await w.flush();
+    const cookies = newestCookieDir();
+    renameSync(cookies, `${cookies}-held`);
+    symlinkSync(freshDir(), cookies);
+    try {
+      w.setPaths([dir, other]);
+      // Past the stall time, so the cookie retiring the replaced stream timed out before the next flush.
+      await new Promise((r) => setTimeout(r, 150));
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+    } finally {
+      rmSync(cookies);
+      renameSync(`${cookies}-held`, cookies);
     }
 
     expect(names(batches)).toEqual(["create a.txt"]);

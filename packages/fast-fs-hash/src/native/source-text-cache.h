@@ -40,20 +40,20 @@ namespace fast_fs_hash {
   inline size_t source_text_utf8_to_utf16(const char * src, size_t n, char16_t * dst) noexcept {
     size_t out = 0;
     for (size_t i = 0; i < n;) {
-      const uint8_t c = static_cast<uint8_t>(src[i]);
-      uint32_t cp;
+      const auto lead = static_cast<uint8_t>(src[i]);
+      uint32_t codePoint;
       size_t width;
-      if (c < 0x80) {
-        cp = c;
+      if (lead < 0x80) {
+        codePoint = lead;
         width = 1;
-      } else if ((c & 0xE0) == 0xC0) {
-        cp = c & 0x1Fu;
+      } else if ((lead & 0xE0) == 0xC0) {
+        codePoint = lead & 0x1FU;
         width = 2;
-      } else if ((c & 0xF0) == 0xE0) {
-        cp = c & 0x0Fu;
+      } else if ((lead & 0xF0) == 0xE0) {
+        codePoint = lead & 0x0FU;
         width = 3;
-      } else if ((c & 0xF8) == 0xF0) {
-        cp = c & 0x07u;
+      } else if ((lead & 0xF8) == 0xF0) {
+        codePoint = lead & 0x07U;
         width = 4;
       } else {
         dst[out++] = 0xFFFD;
@@ -66,28 +66,28 @@ namespace fast_fs_hash {
       }
       bool ok = true;
       for (size_t k = 1; k < width; ++k) {
-        const uint8_t cc = static_cast<uint8_t>(src[i + k]);
-        if ((cc & 0xC0) != 0x80) {
+        const auto cont = static_cast<uint8_t>(src[i + k]);
+        if ((cont & 0xC0) != 0x80) {
           ok = false;
           break;
         }
-        cp = (cp << 6) | (cc & 0x3Fu);
+        codePoint = (codePoint << 6) | (cont & 0x3FU);
       }
       // Overlongs and surrogates rejected too: both would produce a string V8 cannot represent faithfully.
       if (
-        !ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || (width == 2 && cp < 0x80) ||
-        (width == 3 && cp < 0x800) || (width == 4 && cp < 0x10000)
+        !ok || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF) ||
+        (width == 2 && codePoint < 0x80) || (width == 3 && codePoint < 0x800) || (width == 4 && codePoint < 0x10000)
       ) {
         dst[out++] = 0xFFFD;
         ++i;
         continue;
       }
-      if (cp >= 0x10000) {
-        cp -= 0x10000;
-        dst[out++] = static_cast<char16_t>(0xD800 + (cp >> 10));
-        dst[out++] = static_cast<char16_t>(0xDC00 + (cp & 0x3FF));
+      if (codePoint >= 0x10000) {
+        codePoint -= 0x10000;
+        dst[out++] = static_cast<char16_t>(0xD800 + (codePoint >> 10));
+        dst[out++] = static_cast<char16_t>(0xDC00 + (codePoint & 0x3FF));
       } else {
-        dst[out++] = static_cast<char16_t>(cp);
+        dst[out++] = static_cast<char16_t>(codePoint);
       }
       i += width;
     }
@@ -143,7 +143,7 @@ namespace fast_fs_hash {
 
       auto & self = instance_();
       {
-        std::lock_guard<std::mutex> lock(self.mutex_);
+        const std::scoped_lock lock(self.mutex_);
         const auto it = self.map_.find(key);
         if (it != self.map_.end()) {
           if (auto live = it->second.lock()) {
@@ -159,7 +159,7 @@ namespace fast_fs_hash {
         return nullptr;
       }
 
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       auto & slot = self.map_[key];
       if (auto live = slot.lock()) {
         return live;
@@ -174,7 +174,7 @@ namespace fast_fs_hash {
     /** Entries still backing live text — for tests and diagnostics. Expired ones are not counted. */
     static size_t size() {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       size_t live = 0;
       for (const auto & kv : self.map_) {
         live += kv.second.expired() ? 0 : 1;
@@ -185,7 +185,7 @@ namespace fast_fs_hash {
     /** Drop every entry — for tests. Text still referenced by a string is unaffected; it is owned there. */
     static void clear() {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       self.map_.clear();
     }
 
@@ -195,7 +195,7 @@ namespace fast_fs_hash {
 
     /** Leaked on purpose, as {@link SourceMapCache}: a load can land during teardown. */
     static SourceTextCache & instance_() {
-      static SourceTextCache * const self = new SourceTextCache();
+      static auto * const self = new SourceTextCache();
       return *self;
     }
 

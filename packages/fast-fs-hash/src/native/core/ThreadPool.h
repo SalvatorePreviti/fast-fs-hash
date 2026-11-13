@@ -10,6 +10,7 @@
 #  include <pthread.h>
 #endif
 
+#include <algorithm>
 #include <mutex>
 
 namespace fast_fs_hash {
@@ -35,8 +36,8 @@ namespace fast_fs_hash {
     static constexpr int DEFAULT_IDLE_TIMEOUT_MS = 15000;
 
     /** Thread idle timeout in ms. Read once from FAST_FS_HASH_POOL_IDLE_TIMEOUT_MS env var. */
-    static inline int idle_timeout_ms() noexcept {
-      static const int v = [] {
+    static int idle_timeout_ms() noexcept {
+      static const int timeoutMs = [] {
         const char * env = std::getenv("FAST_FS_HASH_POOL_IDLE_TIMEOUT_MS");
         if (env && env[0] != '\0') {
           const long val = std::strtol(env, nullptr, 10);
@@ -46,7 +47,7 @@ namespace fast_fs_hash {
         }
         return DEFAULT_IDLE_TIMEOUT_MS;
       }();
-      return v;
+      return timeoutMs;
     }
 
     using Task = AddonTask;
@@ -56,17 +57,17 @@ namespace fast_fs_hash {
 
     /** Return the number of online CPUs (cached, called once). */
     static FSH_FORCE_INLINE unsigned hardware_concurrency() noexcept {
-      static const unsigned hw = [] {
+      static const unsigned hardware = [] {
 #ifdef _WIN32
         SYSTEM_INFO si;
         GetSystemInfo(&si);
         return static_cast<unsigned>(si.dwNumberOfProcessors);
 #else
-        long n = sysconf(_SC_NPROCESSORS_ONLN);
-        return n > 0 ? static_cast<unsigned>(n) : 1u;
+        const long n = sysconf(_SC_NPROCESSORS_ONLN);
+        return n > 0 ? static_cast<unsigned>(n) : 1U;
 #endif
       }();
-      return hw;
+      return hardware;
     }
 
     /**
@@ -78,28 +79,22 @@ namespace fast_fs_hash {
      * @param min_per_thread  Minimum work items per thread to avoid over-splitting.
      * @return Clamped thread count in [1, MAX_WORKERS].
      */
-    static inline int compute_threads(
-      int concurrency, size_t work_count, int max_threads, size_t min_per_thread
-    ) noexcept {
-      int hw = static_cast<int>(hardware_concurrency());
-      if (hw < 2) [[unlikely]] {
-        hw = 2;
+    static int compute_threads(int concurrency, size_t work_count, int max_threads, size_t min_per_thread) noexcept {
+      int hardware = static_cast<int>(hardware_concurrency());
+      if (hardware < 2) [[unlikely]] {
+        hardware = 2;
       }
-      int tc = concurrency > 0 ? concurrency : hw;
-      if (tc > max_threads) {
-        tc = max_threads;
-      }
-      if (tc > MAX_WORKERS) [[unlikely]] {
-        tc = MAX_WORKERS;
+      int threads = concurrency > 0 ? concurrency : hardware;
+      threads = std::min(threads, max_threads);
+      if (threads > MAX_WORKERS) [[unlikely]] {
+        threads = MAX_WORKERS;
       }
       const int by_work = static_cast<int>((work_count + min_per_thread - 1) / min_per_thread);
-      if (tc > by_work) {
-        tc = by_work;
+      threads = std::min(threads, by_work);
+      if (threads < 1) [[unlikely]] {
+        threads = 1;
       }
-      if (tc < 1) [[unlikely]] {
-        tc = 1;
-      }
-      return tc;
+      return threads;
     }
 
     /**
@@ -203,7 +198,7 @@ namespace fast_fs_hash {
       pthread_t threads[MAX_WORKERS];
 #endif
       {
-        std::lock_guard<std::mutex> lock(this->mu_);
+        const std::scoped_lock lock(this->mu_);
         count = this->thread_count_.load(std::memory_order_relaxed);
         for (int i = 0; i < count; ++i) {
           this->wake_.post();
@@ -271,14 +266,14 @@ namespace fast_fs_hash {
 
     /** Max threads this pool will ever spawn (min(hw_concurrency, MAX_WORKERS), cached). */
     static FSH_FORCE_INLINE int max_threads_() noexcept {
-      static const int v = [] {
-        int hw = static_cast<int>(hardware_concurrency());
-        if (hw < 2) [[unlikely]] {
-          hw = 2;
+      static const int cached = [] {
+        int hardware = static_cast<int>(hardware_concurrency());
+        if (hardware < 2) [[unlikely]] {
+          hardware = 2;
         }
-        return hw < MAX_WORKERS ? hw : MAX_WORKERS;
+        return hardware < MAX_WORKERS ? hardware : MAX_WORKERS;
       }();
-      return v;
+      return cached;
     }
 
     /** Acquire the TTAS spinlock guarding the task queue. */
@@ -287,8 +282,9 @@ namespace fast_fs_hash {
         if (!this->q_lock_.exchange(true, std::memory_order_acquire)) [[likely]] {
           return;
         }
-        // TTAS: spin on relaxed load (shared cache state) until the lock looks free,
-        // avoiding exclusive bus transactions while another thread holds the lock.
+        // TTAS: spin on a relaxed load (no exclusive bus transactions) until the lock looks free, pausing before
+        // each re-check, the first included: the exchange just failed.
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-do-while)
         do {
           cpu_pause();
         } while (this->q_lock_.load(std::memory_order_relaxed));
@@ -302,7 +298,7 @@ namespace fast_fs_hash {
     void push_task_(Task * task) noexcept {
       task->next_ = nullptr;
       this->q_acquire_();
-      if (this->q_tail_) {
+      if (this->q_tail_ != nullptr) {
         this->q_tail_->next_ = task;
       } else {
         this->q_head_ = task;
@@ -321,9 +317,9 @@ namespace fast_fs_hash {
     Task * pop_task_() noexcept {
       this->q_acquire_();
       Task * task = this->q_head_;
-      if (task) {
+      if (task != nullptr) {
         this->q_head_ = task->next_;
-        if (!this->q_head_) {
+        if (this->q_head_ == nullptr) {
           this->q_tail_ = nullptr;
           this->q_has_work_.store(false, std::memory_order_relaxed);
         }
@@ -349,7 +345,7 @@ namespace fast_fs_hash {
     /** Drain and execute all remaining tasks in the queue. */
     void drain_tasks_() noexcept {
       Task * task;
-      while ((task = this->pop_task_())) {
+      while ((task = this->pop_task_()) != nullptr) {
         task->run();
       }
     }
@@ -392,7 +388,7 @@ namespace fast_fs_hash {
         return;
       }
 
-      std::lock_guard<std::mutex> lock(this->mu_);
+      const std::scoped_lock lock(this->mu_);
       // Re-check UNDER the lock: shutdown() sets STATE_SHUTDOWN before taking mu_
       // and zeroes thread_count_, so a lock-free check above can race and spawn
       // threads that shutdown's join loop already passed — leaked/unjoined
@@ -451,7 +447,7 @@ namespace fast_fs_hash {
      * replacement thread to spawn successfully under resource pressure.
      */
     bool thread_self_exit_() noexcept {
-      std::lock_guard<std::mutex> lock(this->mu_);
+      const std::scoped_lock lock(this->mu_);
       if (this->state_.load(std::memory_order_relaxed) == STATE_SHUTDOWN) {
         return false;
       }
@@ -496,7 +492,7 @@ namespace fast_fs_hash {
 #else
       const pthread_t my_tid = pthread_self();
       for (int i = 0; i < count; ++i) {
-        if (pthread_equal(this->threads_[i], my_tid)) {
+        if (pthread_equal(this->threads_[i], my_tid) != 0) {
           const int last = count - 1;
           if (i != last) {
             this->threads_[i] = this->threads_[last];
@@ -532,7 +528,7 @@ namespace fast_fs_hash {
 
       for (;;) {
         Task * task = pool->try_pop_task_();
-        if (task) [[likely]] {
+        if (task != nullptr) [[likely]] {
           task->run();
           continue;
         }
@@ -545,11 +541,11 @@ namespace fast_fs_hash {
         for (int spin = 0; spin < SPIN_BEFORE_WAIT; ++spin) {
           cpu_pause();
           task = pool->try_pop_task_();
-          if (task) {
+          if (task != nullptr) {
             break;
           }
         }
-        if (task) {
+        if (task != nullptr) {
           task->run();
           continue;
         }
@@ -562,7 +558,7 @@ namespace fast_fs_hash {
         // visible, so we pick the task up rather than sleeping on it.
         pool->idle_count_.fetch_add(1, std::memory_order_seq_cst);
         Task * lateTask = pool->pop_task_();
-        if (lateTask) [[unlikely]] {
+        if (lateTask != nullptr) [[unlikely]] {
           pool->idle_count_.fetch_sub(1, std::memory_order_relaxed);
           lateTask->run();
           continue;

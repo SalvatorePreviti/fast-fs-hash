@@ -52,7 +52,7 @@ namespace fast_fs_hash {
     bool get(const std::string & key, std::string & url) {
       std::string path;
       {
-        std::lock_guard<std::mutex> lock(this->mutex_);
+        const std::scoped_lock lock(this->mutex_);
         const auto it = this->map_.find(key);
         if (it == this->map_.end()) {
           return false;
@@ -64,7 +64,7 @@ namespace fast_fs_hash {
       if (fsh_file_stamp(path.c_str(), stamp)) {
         return true;
       }
-      std::lock_guard<std::mutex> lock(this->mutex_);
+      const std::scoped_lock lock(this->mutex_);
       this->map_.erase(key);
       return false;
     }
@@ -72,7 +72,7 @@ namespace fast_fs_hash {
     /** Remember `url` for `key`. `path` is the same file as a path, so {@link get} can stat it without
      *  parsing a URL — the caller already has it, and this way nothing decodes one per lookup. */
     void set(const std::string & key, std::string url, std::string path) {
-      std::lock_guard<std::mutex> lock(this->mutex_);
+      const std::scoped_lock lock(this->mutex_);
       if (this->map_.size() >= MAX_ENTRIES) {
         return;
       }
@@ -83,14 +83,14 @@ namespace fast_fs_hash {
 
     /** Forget these entries and report how many there were — for an owner that knows the tree moved. */
     size_t clear() {
-      std::lock_guard<std::mutex> lock(this->mutex_);
+      const std::scoped_lock lock(this->mutex_);
       const size_t dropped = this->map_.size();
       this->map_.clear();
       return dropped;
     }
 
     size_t size() {
-      std::lock_guard<std::mutex> lock(this->mutex_);
+      const std::scoped_lock lock(this->mutex_);
       return this->map_.size();
     }
 
@@ -122,7 +122,7 @@ namespace fast_fs_hash {
      */
     static std::shared_ptr<ResolutionNamespace> open(const std::string & name) {
       auto & self = instance_();
-      std::lock_guard<std::mutex> lock(self.mutex_);
+      const std::scoped_lock lock(self.mutex_);
       auto & slot = self.map_[name];
       if (auto live = slot.lock()) {
         return live;
@@ -146,7 +146,7 @@ namespace fast_fs_hash {
 
     /** Leaked on purpose, as the other process-global caches: an open can land during teardown. */
     static ResolutionCache & instance_() {
-      static ResolutionCache * const self = new ResolutionCache();
+      static auto * const self = new ResolutionCache();
       return *self;
     }
   };

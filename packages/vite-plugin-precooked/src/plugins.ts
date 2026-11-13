@@ -1,5 +1,5 @@
 import { createRequire, isBuiltin } from "node:module";
-import { dirname as pathDirname, resolve as pathResolve } from "node:path";
+import { dirname as pathDirname } from "node:path";
 
 import type { ImportKind } from "./conditions.ts";
 import { resolveConditionOverride } from "./conditions.ts";
@@ -105,45 +105,26 @@ export function buildNativeAddonPlugin(externalIds?: Set<string>) {
   };
 }
 
-/**
- * Virtual, and deliberately not ending in `.css`: rolldown rejects a `.css` id outright ("Bundling
- * CSS is no longer supported") before any `load` hook runs, whatever source that hook would return.
- */
-const CSS_PREFIX = "\0precooked-css:";
-
-/** Trails the path so the id does not *end* in `.css` either — that suffix is what rolldown checks. */
-const CSS_SUFFIX = ":text";
+/** The one module every stylesheet resolves to under `css: "empty"`. Virtual, so it never ends in `.css`, which
+ *  rolldown rejects outright ("Bundling CSS is no longer supported"). */
+const CSS_EMPTY_ID = "\0precooked-css:empty";
 
 /**
- * CSS handling. Rolldown has no CSS pipeline, so a `.css` import inside a bundle is a build error
- * unless something answers for it — see {@link PrecookedBundleConfig.css}.
- *
- * `"empty"` collapses every stylesheet to one module exporting `""`, which is what vite hands a
- * `css: false` test run: a package that reads its stylesheet as a string and injects it at runtime
- * then behaves identically bundled and unbundled.
+ * `css: "empty"`: every stylesheet collapses to one module exporting `""`, which is what vite hands a `css: false`
+ * test run, so a package that reads its stylesheet as a string and injects it at runtime behaves identically bundled
+ * and unbundled. `"inline"` is rolldown's own `text` module type (see `buildBundle`), which keeps each stylesheet a
+ * real module, tracked and watched as the bundle's input.
  */
-export function buildCssPlugin(mode: "empty" | "inline", readFile: (file: string) => Promise<string>) {
+export function buildEmptyCssPlugin() {
   return {
     name: "vite-plugin-precooked:css",
     resolveId: {
       filter: { id: /\.css$/ },
-      handler(source: string, importer: string | undefined): string | null {
-        // One id for every stylesheet under "empty", so 75 imports collapse to a single module.
-        if (mode === "empty") {
-          return CSS_PREFIX;
-        }
-        if (isAbsoluteId(source)) {
-          return CSS_PREFIX + source + CSS_SUFFIX;
-        }
-        return importer === undefined ? null : CSS_PREFIX + pathResolve(pathDirname(importer), source) + CSS_SUFFIX;
-      },
+      handler: (): string => CSS_EMPTY_ID,
     },
     load: {
-      filter: { id: /^\0precooked-css:/ },
-      async handler(id: string): Promise<string> {
-        const file = id.slice(CSS_PREFIX.length, -CSS_SUFFIX.length);
-        return `export default ${file === "" ? '""' : JSON.stringify(await readFile(file))};`;
-      },
+      filter: { id: /^\0precooked-css:empty$/ },
+      handler: (): string => 'export default "";',
     },
   };
 }

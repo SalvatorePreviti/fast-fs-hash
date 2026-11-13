@@ -29,9 +29,10 @@ class InstanceHashWorker final : public fast_fs_hash::AddonWorker {
     this->paths_len_ = len;
   }
 
+ protected:
   void Execute() override;
   void OnOK() override;
-  void OnError(const Napi::Error & e) override;
+  void OnError(const Napi::Error & error) override;
 
  private:
   Napi::ObjectReference state_ref_;

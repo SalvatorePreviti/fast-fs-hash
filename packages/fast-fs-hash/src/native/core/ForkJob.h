@@ -37,6 +37,11 @@ namespace fast_fs_hash {
       }
     };
 
+   private:
+    ForkJob() = default;
+    friend Derived;
+
+   public:
     static constexpr int MAX_TASKS = MaxTasks;
 
     /** Number of threads still running. When it reaches 0, forkDone() fires. */

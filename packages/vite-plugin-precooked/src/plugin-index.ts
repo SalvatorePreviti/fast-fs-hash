@@ -81,11 +81,8 @@ function collectEntryFiles(bundles: Bundles): { files: string[]; specifierByFile
 }
 
 /**
- * Package root → bundle, for cherry-pick bundles only. `resolveId` cannot serve a deep import written
- * as a relative (or absolute) path: its filter sees the specifier alone, and nothing in
- * `../../packages/pkg/x` says which package it lands in — only the importer does, which the filter
- * cannot see. By `load` the id IS the resolved absolute path, so one precise root test covers every
- * spelling.
+ * Package root → bundle, for cherry-pick bundles: a relative deep import is known only by `load`'s resolved id.
+ * Each root as its realpath and as declared, as entry files are: `resolve.preserveSymlinks` keeps the spelling.
  */
 function collectCherryRoots(bundles: Bundles): CherryRoot[] {
   const readNearestPackageJson = createPackageJsonReader();
@@ -96,16 +93,33 @@ function collectCherryRoots(bundles: Bundles): CherryRoot[] {
       continue;
     }
     for (const [specifier, entryPath] of Object.entries(b.entries)) {
-      // The same derivation the merge plugin slots by — see `entryPackageRoot`.
+      // The same derivation the merge plugin slots by — see `entryPackageRoot`: the realpath.
       const root = entryPackageRoot(entryPath, readNearestPackageJson);
       if (root === undefined) {
         continue;
       }
-      const existing = roots.find((r) => r.root === root);
-      if (existing) {
-        existing.specifiers.push(specifier);
+      let owner = roots.find((r) => r.root === root);
+      if (owner) {
+        owner.specifiers.push(specifier);
       } else {
-        roots.push({ root, name: b.name, specifiers: [specifier] });
+        owner = { root, name: b.name, specifiers: [specifier] };
+        roots.push(owner);
+      }
+      // The declared spelling: the entry's highest folder whose realpath lies in the root (the root, or a folder a
+      // link below it reaches). The real root's bundle and list: `routedPaths` is keyed by the list.
+      let declared: string | undefined;
+      for (let dir = dirname(entryPath), up = dirname(dir); ; dir = up, up = dirname(dir)) {
+        const real = toComparablePath(safeRealpath(dir));
+        if (real !== root && !(real.charCodeAt(root.length) === 47 /* / */ && real.startsWith(root))) {
+          break;
+        }
+        declared = toComparablePath(dir);
+        if (up === dir) {
+          break;
+        }
+      }
+      if (declared !== undefined && !roots.some((r) => r.root === declared)) {
+        roots.push({ root: declared, name: owner.name, specifiers: owner.specifiers });
       }
     }
   }

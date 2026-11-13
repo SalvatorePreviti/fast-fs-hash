@@ -18,10 +18,10 @@ namespace fast_fs_hash {
    *  (under the flock held by every writer). */
   FSH_FORCE_INLINE void hashCacheFileStat(const CacheEntry & st, double * statOut) noexcept {
     const uint64_t fields[4] = {st.ino & INO_VALUE_MASK, st.ctimeNs, st.mtimeNs, st.size};
-    Hash128 h;
-    h.from_xxh128(XXH3_128bits(fields, sizeof(fields)));
-    memcpy(&statOut[0], &h.bytes[0], 8);
-    memcpy(&statOut[1], &h.bytes[8], 8);
+    Hash128 hash;
+    hash.from_xxh128(XXH3_128bits(fields, sizeof(fields)));
+    memcpy(&statOut[0], &hash.bytes[0], 8);
+    memcpy(&statOut[1], &hash.bytes[8], 8);
   }
 
   /** fstat + hash. Writes [0, 0] on stat failure. */
@@ -55,10 +55,10 @@ namespace fast_fs_hash {
   ) noexcept {
     constexpr uint64_t WIDE = 2000000000ULL;
     const uint64_t maxTick = tickNs > 0 ? static_cast<uint64_t>(tickNs) : WIDE;
-    const uint64_t lo = statsSinceNs > maxTick ? statsSinceNs - maxTick : 0;
-    const uint64_t hi = writtenAtNs + maxTick;
-    const bool mIn = mtimeNs >= lo && mtimeNs <= hi;
-    const bool cIn = ctimeNs >= lo && ctimeNs <= hi;
+    const uint64_t low = statsSinceNs > maxTick ? statsSinceNs - maxTick : 0;
+    const uint64_t high = writtenAtNs + maxTick;
+    const bool mIn = mtimeNs >= low && mtimeNs <= high;
+    const bool cIn = ctimeNs >= low && ctimeNs <= high;
     if ((!mIn && !cIn) || tickNs == 0) [[likely]] {  // an old file: two compares
       return false;
     }
@@ -93,9 +93,7 @@ namespace fast_fs_hash {
     const size_t batch = std::clamp(fileCount / static_cast<size_t>(threadCount * 8), size_t{4}, size_t{64});
 
     const int maxUseful = static_cast<int>((fileCount + batch - 1) / batch);
-    if (threadCount > maxUseful) {
-      threadCount = maxUseful;
-    }
+    threadCount = std::min(threadCount, maxUseful);
     if (threadCount < 1) [[unlikely]] {
       threadCount = 1;
     }
@@ -174,9 +172,9 @@ namespace fast_fs_hash {
     }
 
     hdr->magic = CacheHeader::makeMagic(fmt);
-    const bool hasUnc = uncSize > 0 && uncompressed;
+    const bool hasUnc = uncSize > 0 && (uncompressed != nullptr);
     const size_t actualFileSize = CacheHeader::SIZE + (hasUnc ? uncSize : 0) + bodyOutLen + CACHE_TRAILER_SIZE;
-    CacheTrailer trailer{statsSinceNs, cacheNowNs(), 0};
+    CacheTrailer trailer{.statsSinceNs = statsSinceNs, .writtenAtNs = cacheNowNs(), .checksum = 0};
     XXH3_state_t checksumState;
     XXH3_64bits_reset(&checksumState);
     XXH3_64bits_update(&checksumState, hdr, CacheHeader::SIZE);
@@ -198,18 +196,22 @@ namespace fast_fs_hash {
     // kernel gather for regular files; its write_all_vec stages internally.
     FfshIoVec iov[4];
     int n = 0;
-    iov[n++] = {hdr, CacheHeader::SIZE};
+    iov[n++] = {.iov_base = hdr, .iov_len = CacheHeader::SIZE};
     if (hasUnc) {
-      iov[n++] = {const_cast<uint8_t *>(uncompressed), uncSize};
+      // iovec.iov_base is void * by POSIX; writev only reads it
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      iov[n++] = {.iov_base = const_cast<uint8_t *>(uncompressed), .iov_len = uncSize};
     }
     if (bodyOutLen > 0) {
-      iov[n++] = {const_cast<uint8_t *>(bodyOutPtr), bodyOutLen};
+      // iovec.iov_base is void * by POSIX; writev only reads it
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      iov[n++] = {.iov_base = const_cast<uint8_t *>(bodyOutPtr), .iov_len = bodyOutLen};
     }
-    iov[n++] = {&trailer, CACHE_TRAILER_SIZE};
+    iov[n++] = {.iov_base = &trailer, .iov_len = CACHE_TRAILER_SIZE};
     bool ok = file.seek(0) && file.write_all_vec(iov, n);
     ok = ok && file.truncate(actualFileSize);
 
-    if (ok && statOut) {
+    if (ok && (statOut != nullptr)) {
       stampCacheFileStat(statOut, file.fd);
     }
 
@@ -243,7 +245,7 @@ namespace fast_fs_hash {
   inline bool assembleAndWriteCache(
     uint8_t * buf,
     CacheHeader * hdr,
-    uint32_t fc,
+    uint32_t fileCount,
     uint32_t prevCompCount,
     uint32_t prevUncCount,
     uint32_t prevUncBytesLen,
@@ -256,7 +258,7 @@ namespace fast_fs_hash {
     // - Compute new compressed section sizes
     const size_t newCompCount = compressed.count();
     const auto * compItems = compressed.data();
-    const bool hasComp = newCompCount > 0 && newCompCount <= CACHE_MAX_FILE_COUNT && compItems;
+    const bool hasComp = newCompCount > 0 && newCompCount <= CACHE_MAX_FILE_COUNT && (compItems != nullptr);
 
     size_t compDirSize = 0;
     size_t compBytesLen = 0;
@@ -276,7 +278,7 @@ namespace fast_fs_hash {
     // - Compute new uncompressed section sizes
     const size_t newUncCount = uncompressed.count();
     const auto * uncItems = uncompressed.data();
-    const bool hasUnc = newUncCount > 0 && newUncCount <= CACHE_MAX_FILE_COUNT && uncItems;
+    const bool hasUnc = newUncCount > 0 && newUncCount <= CACHE_MAX_FILE_COUNT && (uncItems != nullptr);
 
     size_t uncDirSize = 0;
     size_t uncBytesLen = 0;
@@ -302,12 +304,12 @@ namespace fast_fs_hash {
     hdr->uncompressedPayloadsLen = static_cast<uint32_t>(uncBytesLen);
 
     // - Read source path data using PREVIOUS in-memory layout
-    const uint32_t * inMemPe = pathEndsOf(buf, fc, prevCompCount, prevUncCount, prevUncBytesLen);
-    const uint8_t * inMemPaths = pathsOf(buf, fc, prevCompCount, prevUncCount, prevUncBytesLen);
+    const uint32_t * inMemPe = pathEndsOf(buf, fileCount, prevCompCount, prevUncCount, prevUncBytesLen);
+    const uint8_t * inMemPaths = pathsOf(buf, fileCount, prevCompCount, prevUncCount, prevUncBytesLen);
     const CacheEntry * inMemEntries = entriesOf(buf, prevUncCount, prevUncBytesLen);
     const uint32_t inMemPathsLen = hdr->pathsLen;
-    const size_t entriesLen = static_cast<size_t>(fc) * CacheEntry::STRIDE;
-    const size_t peSize = static_cast<size_t>(fc) * 4;
+    const size_t entriesLen = static_cast<size_t>(fileCount) * CacheEntry::STRIDE;
+    const size_t peSize = static_cast<size_t>(fileCount) * 4;
 
     const size_t bodyTotal = entriesLen + compDirSize + peSize + inMemPathsLen + compBytesLen;
 
@@ -339,7 +341,7 @@ namespace fast_fs_hash {
     if (bodyTotal == 0) {
       return compressAndWriteCache(hdr, uncPtr, uncSectionSize, nullptr, 0, file, statOut, statsSinceNs);
     }
-    OwnedBuf<> body = OwnedBuf<>::alloc(bodyTotal);
+    const OwnedBuf<> body = OwnedBuf<>::alloc(bodyTotal);
     if (!body) [[unlikely]] {
       file.unlock_close();
       return false;
@@ -348,7 +350,7 @@ namespace fast_fs_hash {
     uint8_t * dst = body.ptr;
     memcpy(dst, inMemEntries, entriesLen);
     auto * diskEntries = reinterpret_cast<CacheEntry *>(dst);
-    for (uint32_t i = 0; i < fc; ++i) {
+    for (uint32_t i = 0; i < fileCount; ++i) {
       diskEntries[i].ino &= INO_VALUE_MASK;
     }
     dst += entriesLen;

@@ -24,7 +24,7 @@ const B_SOURCE = "pkg-b-inlined-source";
 const readCode = (built: BuiltBundle): string => readFileSync(built.file, "utf8");
 
 /**
- * The ag-grid shape in miniature: one installed package (`vendor-lib`), one local package on top of
+ * A layered library in miniature: one installed package (`vendor-lib`), one local package on top of
  * it (`pkg-b`), and one local package on top of both (`pkg-a`) — so `vendor-lib` is reached by two
  * routes and has to stay a single instance.
  */
@@ -282,6 +282,35 @@ describe("vite-plugin-precooked: cross-bundle dependencies", () => {
 
     // So `b` is told to reload and nothing more — same BuiltBundle, never rebuilt.
     expect(dependentNotified).toEqual([bFirst.file]);
+    expect(await handle.resolve("b")).toBe(bFirst);
+  });
+
+  test("invalidate(): a served dependency's rebuild reloads the dependent without rebuilding it", async () => {
+    const { dir, entry } = makeVendorCopy("v1");
+    const localB = path.join(dir, "b.mjs");
+    writeFileSync(localB, `export { shared } from "vendor-lib";\n`);
+    await using handle = definePrecookedBundles(
+      [
+        { name: "vendor", entries: { "vendor-lib": entry }, cache: false, watch: false },
+        { name: "b", entries: { "pkg-b": localB }, cache: false, watch: false },
+      ],
+      { projectRoot: dir, cacheDir: path.join(dir, ".precooked") },
+    );
+    await handle.resolve("vendor");
+    const bFirst = await handle.resolve("b");
+    const dependentNotified: string[] = [];
+    handle._subscribe("b", (built) => dependentNotified.push(built.file));
+    const vendorRebuilt = new Promise<string>((resolve) =>
+      handle._subscribe("vendor", (built) => resolve(readCode(built))),
+    );
+
+    writeFileSync(entry, `export const shared = { marker: "v2" };\n`);
+    handle.invalidate("vendor");
+
+    expect({ vendor: (await vendorRebuilt).includes("v2"), dependentNotified }).toEqual({
+      vendor: true,
+      dependentNotified: [bFirst.file],
+    });
     expect(await handle.resolve("b")).toBe(bFirst);
   });
 

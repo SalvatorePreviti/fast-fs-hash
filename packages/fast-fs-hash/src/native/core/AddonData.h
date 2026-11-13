@@ -109,14 +109,14 @@ namespace fast_fs_hash {
 
     /** Register a locked file, transferring ownership to this map. JS thread only.
      *  Returns the raw fd value (for embedding in the JS-side header). */
-    int32_t registerHeldFile(FfshFile && f) noexcept {
-      const int32_t key = static_cast<int32_t>(f.fd);
+    int32_t registerHeldFile(FfshFile && file) noexcept {
+      const auto key = static_cast<int32_t>(file.fd);
       if (key < 0) [[unlikely]] {
         return FFSH_FILE_HANDLE_INVALID;
       }
       // Overwrite, not emplace: a stale entry for a reused fd number must not
       // shadow the live handle, or its lock leaks.
-      this->heldFiles.insert_or_assign(key, std::move(f));
+      this->heldFiles.insert_or_assign(key, std::move(file));
       return key;
     }
 
@@ -127,7 +127,7 @@ namespace fast_fs_hash {
       if (key == FFSH_FILE_HANDLE_INVALID) [[unlikely]] {
         return result;
       }
-      auto it = this->heldFiles.find(key);
+      const auto it = this->heldFiles.find(key);
       if (it != this->heldFiles.end()) {
         result = std::move(it->second);
         this->heldFiles.erase(it);
@@ -140,7 +140,7 @@ namespace fast_fs_hash {
       if (key == FFSH_FILE_HANDLE_INVALID) [[unlikely]] {
         return;
       }
-      auto it = this->heldFiles.find(key);
+      const auto it = this->heldFiles.find(key);
       if (it != this->heldFiles.end()) {
         it->second.unlock_close();  // explicit unlock so the release isn't lagged
         this->heldFiles.erase(it);
