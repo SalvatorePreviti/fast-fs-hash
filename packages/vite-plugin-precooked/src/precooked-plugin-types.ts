@@ -145,7 +145,10 @@ export interface VitePluginPrecooked {
     userConfig: VitePluginPrecookedUserConfig,
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean },
   ) => Record<string, unknown> | undefined;
-  /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
+  /**
+   * Builds the bundles opted into `prebuild` and, under vitest, checks every bundle an earlier run built (rebuilt
+   * when its inputs changed); the rest stay lazy. Keeps the resolved config.
+   */
   configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
   /**
    * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under

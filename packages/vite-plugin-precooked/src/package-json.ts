@@ -12,6 +12,9 @@ interface NearestPackageJson {
     main?: unknown;
     type?: unknown;
     name?: unknown;
+    dependencies?: unknown;
+    peerDependencies?: unknown;
+    optionalDependencies?: unknown;
   };
 }
 

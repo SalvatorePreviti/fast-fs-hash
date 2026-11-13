@@ -525,19 +525,55 @@ namespace fast_fs_hash {
       this->chainLocked_(folder.c_str(), folder.size(), folder.size(), out);
     }
 
-    /** The frames judging `path` and each folder above it down from its innermost root (`rootLen` long), each tagged
-     *  with its own work tree: that of the root, and those of the repositories nested below it. */
-    void pathFrames(const char * path, size_t len, size_t rootLen, std::vector<GitFrame> & out) {
+    /** IgnoreSet::prunedBelow with the git frames read as it descends from `path[0, fromLen)` (`out` gets them, each
+     *  tagged with its own work tree): a folder's `.git` and `.gitignore` are read only once every folder above it is
+     *  kept, so nothing under an ignored folder is read or cached. */
+    bool prunedBelow(
+      const IgnoreSet & ign,
+      const char * path,
+      size_t len,
+      size_t fromLen,
+      const uint32_t * bases,
+      size_t n,
+      bool isDir,
+      std::vector<GitFrame> & out
+    ) {
       out.clear();
-      size_t slash = len;
-      while (slash > 0 && path[slash - 1] != '/') {
-        --slash;
-      }
-      if (slash <= 1) {
-        return;
-      }
+      std::string folder;
       const std::scoped_lock lk(this->mu_);
-      this->chainLocked_(path, slash - 1, rootLen, out);
+      if (fromLen > 1) {
+        this->chainLocked_(path, fromLen, fromLen, out);  // the frames judging the start's entries
+      }
+      for (size_t i = fromLen + 1; i <= len; ++i) {
+        if (i != len && path[i] != '/') {
+          continue;
+        }
+        if (ign.ruledAt(path, i, len, bases, n, out.data(), out.size(), isDir, folder)) {
+          return true;
+        }
+        if (i == len) {
+          break;
+        }
+        // Kept: the frames it adds for what is below it, as chainLocked_ pushes them.
+        folder.assign(path, i);
+        Folder & state = this->folderLocked_(folder);
+        if (state.isTop == 1) {
+          this->pushTop_(folder, state, out);
+        } else if (out.empty()) {
+          continue;  // above every work tree on this path
+        }
+        if (state.gitignore) {
+          out.push_back(
+            GitFrame{
+              .rules = state.gitignore,
+              .base = static_cast<uint32_t>(i + 1),
+              .top = out.back().top,
+              .fold = out.back().fold,
+            }
+          );
+        }
+      }
+      return false;
     }
 
     /** A walk judged `folder`'s `.gitignore` ignored: no event reports it, so checkRuleFiles checks it. */
@@ -1037,6 +1073,50 @@ namespace fast_fs_hash {
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_
     const std::string defaultExcludes_;  // core.excludesFile unset: XDG git/ignore
   };
+
+  /** IgnoreSet::pathIgnored with the git frames (`frames`) read as the judging descends: none under an ignored
+   *  folder. */
+  inline bool watch_path_ignored(
+    const IgnoreSet & ign,
+    const char * path,
+    size_t len,
+    const uint32_t * bases,
+    size_t n,
+    bool isRoot,
+    bool isDir,
+    std::vector<GitFrame> & frames
+  ) {
+    frames.clear();
+    if (ign.prefixMatches(path, len)) {
+      return true;
+    }
+    if (n == 0 || isRoot || !ign.hasRules()) {
+      return false;
+    }
+    return ign.git ? ign.git->prunedBelow(ign, path, len, bases[n - 1] - 1, bases, n, isDir, frames)
+                   : ign.prunedBelow(path, len, bases[n - 1] - 1, bases, n, nullptr, 0, isDir);
+  }
+
+  /** watch_path_ignored before the path's kind is known: 1 or 0 when both kinds agree, -1 when a folder-only
+   *  pattern decides (`frames` then holds every frame judging the path). */
+  inline int watch_path_ignored_any_kind(
+    const IgnoreSet & ign,
+    const char * path,
+    size_t len,
+    const uint32_t * bases,
+    size_t n,
+    bool isRoot,
+    std::vector<GitFrame> & frames
+  ) {
+    const bool asFile = watch_path_ignored(ign, path, len, bases, n, isRoot, false, frames);
+    if (!ign.hasDirOnly(frames.data(), frames.size())) {
+      return static_cast<int>(asFile);
+    }
+    // A folder above it ignored is ignored for both kinds: only the path's own verdict can differ, its frames all read.
+    return asFile == ign.pathIgnored(path, len, bases, n, frames.data(), frames.size(), isRoot, true)
+      ? static_cast<int>(asFile)
+      : -1;
+  }
 
   /** Each `.gitignore` the events from `from` on report changed (a file's event in a tree whose root is not that
    *  file) forgotten by `git`; its folder, whose entries the old rules judged, appended to `dirs` when given. Whether

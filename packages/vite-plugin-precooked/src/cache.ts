@@ -1,4 +1,5 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -43,6 +44,8 @@ export const PRECOOK_INFIX = "precook";
  */
 const ARTIFACT_BASENAME = `bundle.${PRECOOK_INFIX}.mjs`;
 const INPUTS_BASENAME = "bundle.fsh";
+/** Beside the `node-entry.manifest.*` files, in the family of names the cache folder reserves for itself. */
+const IDENTITY_BASENAME = "node-entry.identity";
 /** Rewritten as a build starts: its ctime is the filesystem's clock then, the clock input ctimes come from. */
 const FENCE_BASENAME = "build.fence";
 /** A source changing while its bundle builds builds it again, at most this many times in all. */
@@ -57,6 +60,34 @@ const FENCE_TICK_TRIES = 50;
  */
 function bundleDir(cacheDir: string, name: string, target: PrecookedTarget): string {
   return join(cacheDir, name, target);
+}
+
+/**
+ * The cache folder's identity: a random id written once into it, so a module cached against this folder's artifacts
+ * is never reused once the folder is removed and made again. Read, or written when absent; empty when unwritable.
+ */
+export function cacheDirIdentity(cacheDir: string): string {
+  const file = join(cacheDir, IDENTITY_BASENAME);
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    try {
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(file, randomUUID(), { flag: "wx" });
+    } catch {
+      // Written by another process meanwhile (read below), or unwritable.
+    }
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return "";
+    }
+  }
+}
+
+/** Whether `name` has an artifact on disk for `target`: one an earlier run built, which importers may name. */
+export function hasBuiltArtifact(cacheDir: string, name: string, target: PrecookedTarget): boolean {
+  return statSync(join(bundleDir(cacheDir, name, target), ARTIFACT_BASENAME), { throwIfNoEntry: false }) !== undefined;
 }
 
 /**
@@ -340,6 +371,8 @@ export interface ResolveWithCacheCtx {
   contextDigest: string;
   /** Per-build memoizing package.json reader (lifetime = one build). */
   readNearestPackageJson: ReadNearestPackageJson;
+  /** See `BuildBundleOptions.runtimeSources`. */
+  runtimeSources: ReadonlySet<string>;
   /** Handle logger, for reporting a degraded (uncacheable) build. */
   logger: PrecookedLogger | undefined;
 }
@@ -555,6 +588,7 @@ export async function resolveWithCache(config: PrecookedBundleConfig, ctx: Resol
       siblingModule: ctx.siblingModule,
       onUndeclaredSubpath: ctx.onUndeclaredSubpath,
       readNearestPackageJson,
+      runtimeSources: ctx.runtimeSources,
       watchExtras,
     };
     const { built, moved } = await buildUntilSettled(config, buildOptions, dir, ctx.logger);

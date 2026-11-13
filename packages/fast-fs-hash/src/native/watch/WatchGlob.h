@@ -319,34 +319,47 @@ namespace fast_fs_hash {
     ) const {
       std::string folder;
       for (size_t i = fromLen + 1; i <= len; ++i) {
-        if (i != len && path[i] != '/') {
-          continue;
-        }
-        size_t basesAbove = n;
-        while (basesAbove != 0 && bases[basesAbove - 1] > i) {
-          --basesAbove;  // a root as long as the folder or longer is not above it
-        }
-        // Its work tree's frames: the innermost top above it, each of that tree's files above it.
-        size_t framesEnd = gitCount;
-        while (framesEnd != 0 && (git[framesEnd - 1].base > i || git[framesEnd - 1].top >= i)) {
-          --framesEnd;
-        }
-        size_t framesBegin = framesEnd;
-        while (framesBegin != 0 && git[framesBegin - 1].top == git[framesEnd - 1].top) {
-          --framesBegin;
-        }
-        if (basesAbove == 0) {
-          continue;
-        }
-        if (i == len) {
-          return this->ruled(path, bases, basesAbove, git + framesBegin, framesEnd - framesBegin, isDir);
-        }
-        folder.assign(path, i);
-        if (this->ruled(folder.c_str(), bases, basesAbove, git + framesBegin, framesEnd - framesBegin, true)) {
+        if ((i == len || path[i] == '/') && this->ruledAt(path, i, len, bases, n, git, gitCount, isDir, folder)) {
           return true;
         }
       }
       return false;
+    }
+
+    /** Whether `path[0, i)` (`i` at one of its '/', or `len`: the path itself) is ruled ignored, by the root bases and
+     *  the git frames of its own work tree above it (prunedBelow's step); `folder` is scratch. */
+    bool ruledAt(
+      const char * path,
+      size_t i,
+      size_t len,
+      const uint32_t * bases,
+      size_t n,
+      const GitFrame * git,
+      size_t gitCount,
+      bool isDir,
+      std::string & folder
+    ) const {
+      size_t basesAbove = n;
+      while (basesAbove != 0 && bases[basesAbove - 1] > i) {
+        --basesAbove;  // a root as long as the folder or longer is not above it
+      }
+      // Its work tree's frames: the innermost top above it, each of that tree's files above it.
+      size_t framesEnd = gitCount;
+      while (framesEnd != 0 && (git[framesEnd - 1].base > i || git[framesEnd - 1].top >= i)) {
+        --framesEnd;
+      }
+      size_t framesBegin = framesEnd;
+      while (framesBegin != 0 && git[framesBegin - 1].top == git[framesEnd - 1].top) {
+        --framesBegin;
+      }
+      if (basesAbove == 0) {
+        return false;
+      }
+      if (i == len) {
+        return this->ruled(path, bases, basesAbove, git + framesBegin, framesEnd - framesBegin, isDir);
+      }
+      folder.assign(path, i);
+      return this->ruled(folder.c_str(), bases, basesAbove, git + framesBegin, framesEnd - framesBegin, true);
     }
 
     /** Any path: ignored when a prefix holds it, or it or a folder between its innermost root and it is ruled
@@ -366,26 +379,6 @@ namespace fast_fs_hash {
       }
       return n != 0 && !isRoot && this->hasRules() &&
         this->prunedBelow(absPath, absLen, bases[n - 1] - 1, bases, n, git, gitCount, isDir);
-    }
-
-    /** pathIgnored before the path's kind is known: 1 or 0 when both kinds agree, -1 when a folder-only pattern
-     *  decides (ask pathIgnored again with the kind). */
-    int pathIgnoredAnyKind(
-      const char * absPath,
-      size_t absLen,
-      const uint32_t * bases,
-      size_t n,
-      const GitFrame * git,
-      size_t gitCount,
-      bool isRoot
-    ) const {
-      const bool asFile = this->pathIgnored(absPath, absLen, bases, n, git, gitCount, isRoot, false);
-      if (!this->hasDirOnly(git, gitCount)) {
-        return static_cast<int>(asFile);
-      }
-      return asFile == this->pathIgnored(absPath, absLen, bases, n, git, gitCount, isRoot, true)
-        ? static_cast<int>(asFile)
-        : -1;
     }
 
     FSH_FORCE_INLINE bool empty() const noexcept { return this->prefixes.empty() && !this->hasRules(); }

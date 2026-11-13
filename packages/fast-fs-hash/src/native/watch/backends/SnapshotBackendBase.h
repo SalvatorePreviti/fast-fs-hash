@@ -272,12 +272,9 @@ namespace fast_fs_hash {
       IgnoreBases bases;
       watch_ignore_bases(roots, root.c_str(), root.size(), bases);
       std::vector<GitFrame> git;
-      if (ign.git) {
-        ign.git->pathFrames(root.c_str(), root.size(), top.size(), git);
-      }
-      return !ign.prunedBelow(
-        root.c_str(), root.size(), top.size(), bases.at.data(), bases.at.size(), git.data(), git.size(), true
-      );
+      return ign.git
+        ? !ign.git->prunedBelow(ign, root.c_str(), root.size(), top.size(), bases.at.data(), bases.at.size(), true, git)
+        : !ign.prunedBelow(root.c_str(), root.size(), top.size(), bases.at.data(), bases.at.size(), nullptr, 0, true);
     }
 
     /** Path order: bytes compared with '/' lowest, so the paths under a folder follow it with nothing between. */
@@ -357,13 +354,15 @@ namespace fast_fs_hash {
     }
 
    public:
-    /** Under each outermost changed walk unit (added, removed, its realpath or top moved), known_ is replaced by
-     *  the new roots' view and diffed as diffKept_ does: create/update where the old roots covered a path,
-     *  delete where the new ones do, silent otherwise. Kept units are not touched. */
-    void rediffUnits_(
+    /** Under each outermost changed walk unit (added, removed, its realpath or top moved, a root of `moved`), returned
+     *  in path order, known_ takes the new roots' view, diffed as diffKept_ does (create/update where the old roots
+     *  covered a path, delete where the new ones do); kept units untouched. `links`: the links met (FSEvents). */
+    std::vector<std::string> rediffUnits_(
       const std::shared_ptr<const std::vector<std::string>> & oldRoots,
       const std::vector<std::string> & oldReal,
-      std::vector<RawEvent> & out
+      std::vector<RawEvent> & out,
+      const std::vector<std::string> * moved = nullptr,
+      WalkLinks * links = nullptr
     ) {
       std::vector<char> newUnit;
       std::unordered_set<std::string> oldKeys;
@@ -382,8 +381,24 @@ namespace fast_fs_hash {
           changed.emplace_back(k.c_str());
         }
       }
+      if (moved != nullptr) {
+        changed.insert(changed.end(), moved->begin(), moved->end());
+      }
+      if (links != nullptr) {
+        // Following, a walk reaches the roots under it through links no realpath shows: a changed root is walked again
+        // from the outermost root over it, old or new.
+        for (auto & change : changed) {
+          for (const auto * set : {oldRoots.get(), this->roots_.get()}) {
+            for (const auto & root : *set) {
+              if (root.size() < change.size() && watch_root_covers(root, change)) {
+                change = root;
+              }
+            }
+          }
+        }
+      }
       if (changed.empty()) {
-        return;
+        return {};
       }
       // In path order a changed root under another follows it: the last outermost one kept covers it, if any.
       std::ranges::sort(changed, unit_path_less_);
@@ -411,6 +426,15 @@ namespace fast_fs_hash {
       }
       const auto & roots = *this->roots_;
       std::unordered_map<std::string, FileMeta> fresh;
+      const auto scan = [&](const std::string & path) {
+        if (links == nullptr) {
+          this->watchScan_(path, fresh);
+        } else {
+          watch_scan_root(
+            path, ign, this->follow_, fresh, this->directories_, this->walkScope_(roots, path), false, links
+          );
+        }
+      };
       for (const auto & prefix : outer) {
         std::string pReal;
         bool resolvedOnce = false;
@@ -423,14 +447,14 @@ namespace fast_fs_hash {
             watch_realpath(prefix.c_str(), pReal);
           }
           if (unit_reaches_(ign, roots, roots[j], this->rootReal_[j], prefix, pReal)) {
-            this->watchScan_(prefix, fresh);
+            scan(prefix);
             break;
           }
         }
       }
       for (size_t j = 0; j < roots.size(); ++j) {
         if ((newUnit[j] != 0) && (unit_covering_(outer, roots[j]) != nullptr)) {
-          this->watchScan_(roots[j], fresh);
+          scan(roots[j]);
         }
       }
       for (const auto & kv : fresh) {
@@ -457,6 +481,7 @@ namespace fast_fs_hash {
         }
       }
       this->known_.merge(fresh);
+      return outer;
     }
 
     /** Re-stat `path` and emit create/update/delete against `known_` (meta-gated). Where no tree lists it only a

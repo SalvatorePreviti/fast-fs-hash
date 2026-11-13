@@ -158,39 +158,37 @@ namespace fast_fs_hash {
       std::ranges::sort(bases.at);
     }
     const IgnoreSet & ign = *ignoreHandle->set;
-    ignoreHandle->frames.clear();
-    if (ign.git && !bases.at.empty() && !bases.isRoot) {
-      ign.git->pathFrames(path.c_str(), path.size(), bases.at.back() - 1, ignoreHandle->frames);
-    }
-    const auto judged = [&](bool isDir) {
-      return ign.pathIgnored(
-        path.c_str(),
-        path.size(),
-        bases.at.data(),
-        bases.at.size(),
-        ignoreHandle->frames.data(),
-        ignoreHandle->frames.size(),
-        bases.isRoot,
-        isDir
-      );
-    };
+    std::vector<GitFrame> & frames = ignoreHandle->frames;
     if (info[3].IsBoolean()) {
-      return Napi::Boolean::New(env, judged(info[3].As<Napi::Boolean>().Value()));
+      return Napi::Boolean::New(
+        env,
+        watch_path_ignored(
+          ign,
+          path.c_str(),
+          path.size(),
+          bases.at.data(),
+          bases.at.size(),
+          bases.isRoot,
+          info[3].As<Napi::Boolean>().Value(),
+          frames
+        )
+      );
     }
-    const int verdict = ign.pathIgnoredAnyKind(
-      path.c_str(),
-      path.size(),
-      bases.at.data(),
-      bases.at.size(),
-      ignoreHandle->frames.data(),
-      ignoreHandle->frames.size(),
-      bases.isRoot
+    const int verdict = watch_path_ignored_any_kind(
+      ign, path.c_str(), path.size(), bases.at.data(), bases.at.size(), bases.isRoot, frames
     );
     if (verdict >= 0) [[likely]] {
       return Napi::Boolean::New(env, verdict != 0);
     }
+    // A folder-only pattern decides: `frames` holds every frame judging the path.
     FileMeta meta;
-    return Napi::Boolean::New(env, judged(poll_stat_dir(path.c_str(), meta, info[4].ToBoolean().Value())));
+    const bool isDir = poll_stat_dir(path.c_str(), meta, info[4].ToBoolean().Value());
+    return Napi::Boolean::New(
+      env,
+      ign.pathIgnored(
+        path.c_str(), path.size(), bases.at.data(), bases.at.size(), frames.data(), frames.size(), bases.isRoot, isDir
+      )
+    );
   }
 
   /** ignoreClear(handle) — forget every git file read. Only for a handle no watcher or snapshot shares. */

@@ -394,6 +394,56 @@ for (const backend of WATCH_BACKENDS) {
       expect(seenIn(added, batches)).toEqual(["update L/f.txt"]);
     });
 
+    it("keeps following a kept root's symlinks and stops following a removed root's when setPaths() swaps one root", async () => {
+      const dir = freshDir();
+      const roots = ["kept", "removed", "added"].map((name) => join(dir, name));
+      for (const [i, root] of roots.entries()) {
+        mkdirSync(root);
+        mkdirSync(join(dir, `t${i}`));
+        writeFileSync(join(dir, `t${i}`, "f.txt"), "1");
+        symlinkSync(join(dir, `t${i}`), join(root, "L"));
+      }
+      const batches = await startCollect(opts({ paths: roots.slice(0, 2), followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      await w.flush();
+      w.setPaths([roots[0], roots[2]]);
+      await w.flush();
+      const swapped = seenIn(dir, batches).sort();
+      batches.length = 0;
+
+      for (let i = 0; i < 3; ++i) {
+        writeFileSync(join(dir, `t${i}`, "f.txt"), "22");
+      }
+      await w.flush();
+
+      expect({ swapped, written: seenIn(dir, batches).sort() }).toEqual({
+        swapped: [],
+        written: ["update added/L/f.txt", "update kept/L/f.txt"],
+      });
+    });
+
+    it("keeps following a symlink a dropped root named once setPaths() leaves only the root it is in", async () => {
+      const dir = freshDir();
+      const kept = join(dir, "kept");
+      const link = join(kept, "L");
+      mkdirSync(kept);
+      mkdirSync(join(dir, "t"));
+      writeFileSync(join(dir, "t", "f.txt"), "1");
+      symlinkSync(join(dir, "t"), link);
+      const batches = await startCollect(opts({ paths: [kept, link], followSymlinks: true }));
+      const w = watchers[watchers.length - 1];
+      await w.flush();
+      w.setPaths([kept]);
+      await w.flush();
+      const dropped = seenIn(dir, batches).sort();
+      batches.length = 0;
+
+      writeFileSync(join(dir, "t", "f.txt"), "22");
+      await w.flush();
+
+      expect({ dropped, written: seenIn(dir, batches) }).toEqual({ dropped: [], written: ["update kept/L/f.txt"] });
+    });
+
     it("reports a followed symlinked folder pointed elsewhere by its files, without a flush()", async () => {
       const dir = freshDir();
       const root = join(dir, "root");
@@ -2814,6 +2864,52 @@ for (const backend of WATCH_BACKENDS) {
       expect({ replaced, written: step() }).toEqual({
         replaced: ["create root/c.txt", "delete root/a.txt"],
         written: ["update root/c.txt"],
+      });
+    });
+
+    it("watches a root and the roots inside it again once the outer one is moved away and recreated, the other roots kept", async () => {
+      const base = freshDir();
+      const outer = join(base, "outer");
+      const inner = join(outer, "in"); // reached by outer's walk
+      const own = join(outer, "skip", "own"); // under a folder outer's walk ignores: a walk of its own
+      const other = join(base, "other");
+      const make = () => {
+        mkdirSync(inner, { recursive: true });
+        mkdirSync(own, { recursive: true });
+      };
+      make();
+      mkdirSync(other);
+      writeFileSync(join(outer, "a.txt"), "1");
+      writeFileSync(join(inner, "i.txt"), "1");
+      writeFileSync(join(own, "s.txt"), "1");
+      writeFileSync(join(other, "o.txt"), "1");
+      const batches = await startCollect(opts({ paths: [outer, inner, own, other], ignore: ["skip"] }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      renameSync(outer, join(base, "away"));
+      make();
+      writeFileSync(join(inner, "j.txt"), "1");
+      writeFileSync(join(own, "t.txt"), "1");
+      await w.flush();
+      const replaced = step();
+      writeFileSync(join(inner, "j.txt"), "22");
+      writeFileSync(join(own, "t.txt"), "22");
+      writeFileSync(join(outer, "b.txt"), "1");
+      writeFileSync(join(other, "o.txt"), "22");
+      writeFileSync(join(base, "away", "in", "i.txt"), "22");
+      writeFileSync(join(base, "away", "skip", "own", "s.txt"), "22");
+      await w.flush();
+
+      expect({ replaced, written: step() }).toEqual({
+        replaced: [
+          "create outer/in/j.txt",
+          "create outer/skip/own/t.txt",
+          "delete outer/a.txt",
+          "delete outer/in/i.txt",
+          "delete outer/skip/own/s.txt",
+        ],
+        written: ["create outer/b.txt", "update other/o.txt", "update outer/in/j.txt", "update outer/skip/own/t.txt"],
       });
     });
 

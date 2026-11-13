@@ -28,6 +28,8 @@ import {
   buildExternalsPlugin,
   buildIntrinsicsPlugin,
   buildNativeAddonPlugin,
+  buildRuntimeSourcesPlugin,
+  RUNTIME_GLOBAL,
   buildResolutionPlugin,
   cjsResolutionPredicate,
 } from "./plugins.ts";
@@ -153,6 +155,8 @@ export interface BuildBundleOptions {
   /** Reports a deep sibling import that had to be inlined — a second copy of that package. */
   onUndeclaredSubpath: ((specifier: string, owner: string, reason: string) => void) | undefined;
   readNearestPackageJson: ReadNearestPackageJson;
+  /** Files whose modules read and run their current text at run time (see `buildRuntimeSourcesPlugin`); empty: none. */
+  runtimeSources: ReadonlySet<string>;
   /**
    * Extra absolute paths folded into `built.inputFiles` so the watcher reacts
    * to them (per-bundle `extraInputFiles` + project markers). `null` to skip.
@@ -182,6 +186,14 @@ const setupIntro = (allExternal: boolean, outDir: string, projectRoot: string): 
   `import { installPrecookedSourceMaps as __precookedInstall } from ${JSON.stringify(
     relativeUnder(projectRoot, outDir, SETUP_IMPL) ?? SETUP_SPECIFIER,
   )};\n__precookedInstall(${allExternal});\n`;
+
+/** The prologue compiling the stubbed ES runtime sources before the artifact's code runs; empty for none. */
+const runtimeSourcesIntro = (stubbed: ReadonlySet<string>, prepared: ReadonlySet<string>): string =>
+  stubbed.size === 0
+    ? ""
+    : `import * as __precookedRuntime from ${JSON.stringify(SETUP_SPECIFIER)};\n` +
+      `await __precookedRuntime.precookedPrepareRuntimeSources(${JSON.stringify([...prepared])});\n` +
+      `globalThis[${JSON.stringify(RUNTIME_GLOBAL)}] = __precookedRuntime;\n`;
 
 export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBundleOptions): Promise<BuiltBundle> {
   const { globalConfigure, handleTransitivePackages, sourceMaps, conditions, target, file, watchExtras } = opts;
@@ -235,9 +247,16 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       perBundle: perBundleTransitive,
       handleLevel: handleTransitivePackages,
       externalIds,
+      readNearestPackageJson,
     }),
     buildNativeAddonPlugin(externalIds),
   ];
+  /** The runtime sources this build stubbed, and the ES ones the artifact's prologue compiles before its code runs. */
+  const stubbedSources = new Set<string>();
+  const preparedSources = new Set<string>();
+  if (opts.runtimeSources.size > 0) {
+    plugins.unshift(buildRuntimeSourcesPlugin(opts.runtimeSources, stubbedSources, preparedSources));
+  }
   if (aliases.length > 0) {
     // Ahead of the merge plugin, as vite's alias plugin runs ahead of resolution.
     plugins.unshift(buildAliasPlugin(aliases));
@@ -285,8 +304,14 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
       // once per realm, and loads exactly when there is something to remap. Node-only — a browser
       // artifact has no `createRequire`/`process` to remap with.
       ...(emitSourceMap && target === "node"
-        ? { intro: setupIntro(sourceMaps.mode === "all-external", dirname(file), opts.projectRoot) }
-        : {}),
+        ? {
+            intro: () =>
+              setupIntro(sourceMaps.mode === "all-external", dirname(file), opts.projectRoot) +
+              runtimeSourcesIntro(stubbedSources, preparedSources),
+          }
+        : opts.runtimeSources.size > 0
+          ? { intro: () => runtimeSourcesIntro(stubbedSources, preparedSources) }
+          : {}),
       // `polyfillRequire` is deliberately LEFT ON. Rolldown's fallback is anchored at the artifact,
       // so the intrinsics transform points a file's computed `require` at the file's own — but it is
       // not a redundant safety net, it is the only `require` some modules get: `preservePaths: false`

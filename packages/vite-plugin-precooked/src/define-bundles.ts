@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 
 import type { FileHashCache } from "fast-fs-hash";
-import { escapeGlob, findProjectRootSync, removeFiles } from "fast-fs-hash";
+import { digestString, escapeGlob, findProjectRootSync, hashToHex, removeFiles } from "fast-fs-hash";
 
 import { drainBackground, memoizePromise, memoizePromiseByKey } from "./async-utils.ts";
 import { expandSubpaths } from "./build-bundle.ts";
@@ -160,8 +160,19 @@ export function definePrecookedBundles(
   // NODE_ENV by default, which is what makes dev and prod separate WARM caches without anyone opting
   // in — the alternative is one entry the two evict from each other on every switch.
   const profile = validSegment("profile", options.profile ?? process.env.NODE_ENV ?? "default");
-  /** Everything this handle writes lives here, and nothing of it lives anywhere else. */
-  const cacheDir = join(cacheRoot, id, profile);
+  const runtimeSources = readRuntimeSources();
+  /**
+   * Everything this handle writes lives here, and nothing of it lives anywhere else. Runtime sources get a folder
+   * per set, so their builds are kept apart from the plain ones and from another set's.
+   */
+  const cacheDir =
+    runtimeSources.size === 0
+      ? join(cacheRoot, id, profile)
+      : join(
+          cacheRoot,
+          id,
+          `${profile}~runtime-${hashToHex(digestString([...runtimeSources].sort().join("\0"))).slice(0, 12)}`,
+        );
 
   const getProjectMarkers = memoizePromise(() =>
     resolveProjectMarkers(projectRoot, rootInfo, options.extraConfigFiles),
@@ -359,6 +370,7 @@ export function definePrecookedBundles(
         projectMarkers,
         contextDigest,
         readNearestPackageJson,
+        runtimeSources,
         logger,
       });
       // Before reporting done: an artifact that imports a proxy nobody has written yet fails at load,
@@ -834,4 +846,27 @@ export function definePrecookedBundles(
   registerDeclaredBundles(cacheDir, handle.token, names);
 
   return handle;
+}
+
+/**
+ * `PRECOOKED_RUNTIME_SOURCES`: a JSON array of files (absolute, or relative to the working directory) whose modules
+ * read and run their current text when the artifact runs, instead of the text the build saw. Empty when unset or
+ * unreadable.
+ */
+function readRuntimeSources(): ReadonlySet<string> {
+  const raw = process.env.PRECOOKED_RUNTIME_SOURCES;
+  if (!raw) {
+    return new Set();
+  }
+  try {
+    const list: unknown = JSON.parse(raw);
+    // Relative to the working directory, as a tool running in another copy of the project names them.
+    return new Set(
+      Array.isArray(list)
+        ? list.filter((f) => typeof f === "string").map((f) => realpathAllowingMissing(resolvePath(f)))
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
 }

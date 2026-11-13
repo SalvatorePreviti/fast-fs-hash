@@ -230,6 +230,12 @@ workspace with 10 bundles where only 2 get imported saves the cost of
 building the other 8. Set `prebuild: true` to build eagerly at plugin
 init so no user import ever waits.
 
+Under vitest, each run also checks at start every bundle an earlier run
+built, and rebuilds the ones whose sources changed: vitest's module cache
+keeps a test file's import of a bundle from one run to the next, so that
+import may never ask the plugin again. A bundle that fails this check
+fails only the tests importing it.
+
 Precedence per bundle: **per-bundle `prebuild` → handle-level → `false`**.
 
 ```ts
@@ -342,7 +348,10 @@ export interface VitePluginPrecooked {
     userConfig: VitePluginPrecookedUserConfig,
     env?: { command?: "build" | "serve"; isSsrBuild?: boolean },
   ) => Record<string, unknown>;
-  /** Builds the bundles opted into `prebuild`; the rest stay lazy, and keeps the resolved config. */
+  /**
+   * Builds the bundles opted into `prebuild` and, under vitest, checks every bundle an earlier run built (rebuilt
+   * when its inputs changed); the rest stay lazy. Keeps the resolved config.
+   */
   configResolved?: (config?: VitePluginPrecookedResolvedConfig) => void | Promise<void>;
   /**
    * Maps a precooked specifier to its virtual proxy id, or — for a declared entry under
@@ -976,7 +985,11 @@ export type SubpathsOption = boolean | readonly string[];
 /**
  * Handling for transitive npm deps.
  * - `"external"` (default): keep them external; absolute-path requires
- *   resolve version-sensitive deps to the same copy the source intended.
+ *   resolve version-sensitive deps to the same copy the source intended. A package whose
+ *   `dependencies`, `peerDependencies` or `optionalDependencies` (its own, or a dependency's) name a
+ *   package this bundle declares is inlined instead: kept external, it would import the bundle back
+ *   while the bundle is still evaluating its import, and read the bundle's exports undefined. A list
+ *   or callback answering for the package decides it instead.
  * - `"bundle"`: inline every transitive dep into the merged chunk.
  * - a list or `Set` of package names: bundle those, defer the rest.
  * - callback: per-id decision (`undefined` defers to the static fallback).
@@ -1022,7 +1035,8 @@ export type TransitivePackagesResolver = (
  * - `"builtin"` — a `node:*` module; the runtime's own instance, never copied.
  * - `"sibling"` — another bundle declares it (or the package it lives in). This bundle imports that
  *   bundle's proxy, so the two share one instance. {@link PrecookedImport.owner} names it.
- * - `"inline"` — nobody owns it, and `transitivePackages` said to copy it into this chunk.
+ * - `"inline"` — nobody owns it, and `transitivePackages` said to copy it into this chunk, or its package
+ *   depends on a package this bundle declares (see `transitivePackages`).
  * - `"external"` — nobody owns it, and it stays a runtime import of its own file on disk.
  */
 export type PrecookedImportPlacement = "entry" | "builtin" | "sibling" | "inline" | "external";
@@ -1179,6 +1193,17 @@ artifact when both sit under `projectRoot`, else absolute (on Windows a
 node artifact imports an absolute path by its `file:` URL, the only
 absolute form Node's ESM loader takes). Smaller bundle, faster per-worker
 parse, version-correct.
+
+One kind of transitive is inlined even so: a package that depends on a
+package the bundle declares, directly or through its own dependencies (its
+`dependencies`, `peerDependencies` or `optionalDependencies`), such as a
+plugin package with the bundled package as its peer. Kept external, it
+would import the bundle back while the bundle is still evaluating its
+import of it, and read the bundle's exports as undefined (`Class extends
+value undefined`). A list or callback naming such a package still decides
+for it, and an aliased specifier keeps the plain rule. A package that
+imports the bundle back without declaring it as a dependency is not seen:
+name it in the list.
 
 ```ts
 { name: "jsdom", entries: { jsdom: ... }, transitivePackages: "bundle" }
@@ -1632,18 +1657,21 @@ grow across dependency upgrades.
 
 ### Faster worker startup with Node's compile cache
 
-Node 22.8+ ships an on-disk V8 compile cache that's process-wide, not
-plugin-scoped — so opt in at the env or process level:
+On by default in vitest workers: the worker runtime turns on Node's
+on-disk V8 compile cache ([`module.enableCompileCache()`](https://nodejs.org/api/module.html#moduleenablecompilecachecachedir)),
+in Node's own folder, so every worker after the first reads the
+artifacts' compiled code instead of compiling it again (~1.26× faster
+on the date-fns + jsdom benchmark, warm). `NODE_COMPILE_CACHE` picks
+the folder (Node then has it on already, and the plugin leaves it be),
+and `NODE_DISABLE_COMPILE_CACHE=1` turns it off; with `registerHooks:
+false` there is no worker runtime, so set `NODE_COMPILE_CACHE` yourself:
 
 ```bash
 NODE_COMPILE_CACHE=node_modules/.precooked/compile-cache npm test
 ```
 
-See [`module.enableCompileCache()`](https://nodejs.org/api/module.html#moduleenablecompilecachecachedir).
-First run pays a small write cost on every module; subsequent runs
-skip V8 parse on the precooked bundle (~70ms/worker for a 6MB jsdom).
-
-That directory is never collected: node keys it by build, so every
+Node's own folder sits in the OS temp directory. A folder you name with
+`NODE_COMPILE_CACHE` is never collected: node keys it by build, so every
 node upgrade orphans the previous one permanently. `pruneNodeCompileCache`
 (re-exported here from `fast-fs-hash`) reclaims them on the native
 thread pool — call it anywhere in your config:
@@ -1730,6 +1758,28 @@ the walk than the one cached, which takes an `npm install` while the
 process is running. That is the same contract vite's own resolver cache
 has — and why it asks you to restart the dev server after installing.
 Set `false` if that matters more than the time.
+
+### Files read when the artifact runs: `PRECOOKED_RUNTIME_SOURCES`
+
+A tool that serves changed files from memory, without writing them (a
+mutation tester's in-memory phase, an editor's unsaved buffer), changes
+what node reads, not what the build reads, so a bundle built from the file
+never sees the change. `PRECOOKED_RUNTIME_SOURCES` names files (a JSON
+array, absolute or relative to the working directory) whose modules are
+built as stubs that read and run the file's current text, through
+`fs.readFileSync`, when the artifact runs, in the place the bundle runs that
+module:
+
+```bash
+PRECOOKED_RUNTIME_SOURCES='["node_modules/my-lib/src/parse.js"]' npx vitest run
+```
+
+One build serves every later edit of those files; it lives in its own
+cache folder per set of files, beside the plain build, which it never
+touches. ES modules, CommonJS, TypeScript and JSX files are supported. A
+file that exports a `let` or `var`, or an export name that is no
+identifier, is built in as usual, since importers would see the stub's
+copy of a later value.
 
 ### Extra files that should invalidate the cache
 

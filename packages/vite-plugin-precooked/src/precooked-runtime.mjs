@@ -718,4 +718,100 @@ export function installPrecookedSourceMaps(remapAll) {
 // prologue importing this module for the remap alone installs no hooks the consumer did not ask for.
 if (MANIFESTS.length > 0) {
   installPrecookedHooks();
+  enableWorkerCompileCache();
+}
+
+/**
+ * Node's compile cache for this process, in node's own folder, unless already on (`NODE_COMPILE_CACHE`) or off
+ * (`NODE_DISABLE_COMPILE_CACHE`): every worker then reads the artifacts' compiled code instead of compiling them.
+ */
+function enableWorkerCompileCache() {
+  const mod = process.getBuiltinModule("node:module");
+  if (typeof mod.enableCompileCache === "function" && mod.getCompileCacheDir() === undefined) {
+    mod.enableCompileCache();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime sources: a module whose text is read and run when the artifact runs, not built into it.
+// ---------------------------------------------------------------------------
+
+/** A runtime source in TypeScript or JSX. */
+const _TYPED_SOURCE_RE = /\.(?:[cm]?tsx?|jsx)$/;
+
+/** rolldown's TypeScript and JSX compiler, loaded by the prologue for the CommonJS runtime sources, which run synchronously. */
+let _transformSync;
+
+/** Each prepared ES module's compiled body, by file. */
+const _runtimeSources = new Map();
+
+const _RUNNER_PARAMS = [
+  "__vite_ssr_exports__",
+  "__vite_ssr_import__",
+  "__vite_ssr_dynamic_import__",
+  "__vite_ssr_exportAll__",
+  "__vite_ssr_import_meta__",
+];
+
+/**
+ * Compile each ES module's current text, awaited by the artifact before any of its code runs: the
+ * module-runner transform is asynchronous, and a module must then run synchronously where the bundle put it.
+ * @internal
+ */
+export async function precookedPrepareRuntimeSources(files) {
+  const { moduleRunnerTransform, transformSync } = await import("rolldown/experimental");
+  _transformSync = transformSync;
+  const { readFileSync } = process.getBuiltinModule("node:fs");
+  const { compileFunction } = process.getBuiltinModule("node:vm");
+  await Promise.all(
+    files.map(async (file) => {
+      const text = readFileSync(file, "utf8");
+      // TypeScript and JSX compiled first, as the build did: the module-runner transform takes JavaScript only.
+      const result = await moduleRunnerTransform(
+        file,
+        _TYPED_SOURCE_RE.test(file) ? transformSync(file, text).code : text,
+      );
+      // Static imports are handed over evaluated, so none waits: the module runs in one synchronous step.
+      const code = result.code.replaceAll("await __vite_ssr_import__(", "__vite_ssr_import__(");
+      _runtimeSources.set(file, compileFunction(code, _RUNNER_PARAMS, { filename: file }));
+    }),
+  );
+}
+
+/** Run a prepared ES module, its static imports `deps[specifier]()`; returns its exports, live. @internal */
+export function precookedRunEsm(file, deps) {
+  const exports = Object.defineProperty({}, "__esModule", { value: true });
+  const exportAll = (ns) => {
+    for (const key of Object.keys(ns)) {
+      if (key !== "default" && !Object.hasOwn(exports, key)) {
+        Object.defineProperty(exports, key, { enumerable: true, get: () => ns[key] });
+      }
+    }
+  };
+  const { pathToFileURL } = process.getBuiltinModule("node:url");
+  const { dirname } = process.getBuiltinModule("node:path");
+  const meta = { url: pathToFileURL(file).href, filename: file, dirname: dirname(file) };
+  _runtimeSources.get(file)(
+    exports,
+    (spec) => deps[spec](),
+    (spec) => import(/* @vite-ignore */ spec),
+    exportAll,
+    meta,
+  );
+  return exports;
+}
+
+/** Run a CommonJS file's current text into the bundle's own `module`, its requires `deps[specifier]()`. @internal */
+export function precookedRunCjs(file, deps, module) {
+  const { readFileSync } = process.getBuiltinModule("node:fs");
+  const nativeRequire = process.getBuiltinModule("node:module").createRequire(file);
+  const { compileFunction } = process.getBuiltinModule("node:vm");
+  const { dirname } = process.getBuiltinModule("node:path");
+  const text = readFileSync(file, "utf8");
+  const code = _TYPED_SOURCE_RE.test(file) ? _transformSync(file, text).code : text;
+  const fn = compileFunction(code, ["exports", "require", "module", "__filename", "__dirname"], {
+    filename: file,
+  });
+  const require = (spec) => (Object.hasOwn(deps, spec) ? deps[spec]() : nativeRequire(spec));
+  fn.call(module.exports, module.exports, require, module, file, dirname(file));
 }

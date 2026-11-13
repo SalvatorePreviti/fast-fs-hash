@@ -1,0 +1,6 @@
+{
+  "name": "external-cycle-project",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@precooked-fixtures/external-cycle": "1.0.0" }
+}

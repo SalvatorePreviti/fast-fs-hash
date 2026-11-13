@@ -1,5 +1,6 @@
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { dirname as pathDirname } from "node:path";
+import { join, dirname as pathDirname } from "node:path";
 
 import type { ImportKind } from "./conditions.ts";
 import { resolveConditionOverride } from "./conditions.ts";
@@ -19,6 +20,7 @@ import type {
 import type { SiblingPackage } from "./dependency-graph.ts";
 import type { IntrinsicsParser } from "./intrinsics.ts";
 import { buildIntrinsicsBanner, intrinsicsRuntime, REQUIRE_LOCAL_BANNER, requireRewrites } from "./intrinsics.ts";
+import type { ReadNearestPackageJson } from "./package-json.ts";
 import {
   INTRINSICS_CODE_RE,
   INTRINSICS_FILE_RE,
@@ -386,6 +388,8 @@ export interface BuildExternalsPluginOptions {
    * from internal source files.
    */
   externalIds?: Set<string> | undefined;
+  /** Reads the package.json files that decide whether an external package imports this bundle back. */
+  readNearestPackageJson: ReadNearestPackageJson;
 }
 
 /**
@@ -401,7 +405,10 @@ export interface BuildExternalsPluginOptions {
  *    {@link BuildExternalsPluginOptions.siblingModule}.
  * 5. Per-bundle `transitivePackages` callback (if function).
  * 6. Handle-level `transitivePackages` callback (if function).
- * 7. Static fallback (per-bundle ?? handle-level ?? "external").
+ * 7. Static fallback (per-bundle ?? handle-level ?? "external"), but inline when the package's
+ *    `dependencies`, `peerDependencies` or `optionalDependencies` (its own, or a dependency's) name a
+ *    package this bundle declares:
+ *    left external, it imports the bundle while the bundle's import of it evaluates, and reads undefined.
  *
  * Every rule reports its answer to `onImport` before returning it, and takes that hook's override in
  * place of its own — see {@link BuildExternalsPluginOptions.onImport}. It is last because it is the
@@ -486,28 +493,97 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
    */
   const externalized = new Map<string, Promise<string>>();
 
-  /**
-   * Externalize `target`, memoized per (importer directory, kind) — see {@link externalized}.
-   *
-   * Hoisted out of the handler, like the two below it: three closures capturing four variables each
-   * were allocated on every resolve of every module in the graph, to be called at most once.
-   */
+  /** The id `target` externalizes to, memoized per (importer directory, kind) — see {@link externalized}. */
+  const externalId = (
+    ctx: ResolveIdCtx,
+    target: string,
+    importer: string | undefined,
+    kind: ImportKind | undefined,
+  ): Promise<string> => {
+    if (importer === undefined) {
+      return externalIdFor(ctx, target, importer, kind);
+    }
+    const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
+    let hit = externalized.get(key);
+    if (hit === undefined) {
+      hit = externalIdFor(ctx, target, importer, kind);
+      externalized.set(key, hit);
+    }
+    return hit;
+  };
+
   const externalTarget = async (
     ctx: ResolveIdCtx,
     target: string,
     importer: string | undefined,
     kind: ImportKind | undefined,
   ): Promise<{ id: string; external: true }> => {
-    if (importer === undefined) {
-      return { id: portable(await externalIdFor(ctx, target, importer, externalIds, kind), kind), external: true };
+    const id = await externalId(ctx, target, importer, kind);
+    externalIds?.add(id);
+    return { id: portable(id, kind), external: true };
+  };
+
+  const readPackage = opts.readNearestPackageJson;
+  /**
+   * Package names this bundle declares, by their specifiers: a package importing the bundle back names one, as an
+   * import of the package's own name reaches the bundle only through its declared specifier.
+   */
+  const declaredPackages = new Set<string>();
+  for (const specifier of entries.keys()) {
+    declaredPackages.add(packageNameOf(specifier));
+  }
+  /** Package root -> whether its dependency closure names a declared package, each from a walk of its own. */
+  const reachesDeclared = new Map<string, boolean>();
+  /** `dir` + NUL + name -> the real directory that package loads from there, `null` when none. */
+  const installed = new Map<string, string | null>();
+  /** Whether the package holding `file` depends, directly or through its dependencies, on a declared one. */
+  const importsBundleBack = (file: string): boolean => {
+    if (!isAbsoluteId(file)) {
+      return false;
     }
-    const key = pathDirname(importer) + "\0" + (kind ?? "") + "\0" + target;
-    let hit = externalized.get(key);
-    if (hit === undefined) {
-      hit = externalIdFor(ctx, target, importer, externalIds, kind).then((id) => portable(id, kind));
-      externalized.set(key, hit);
+    const root = packageRootOf(file, readPackage);
+    if (root === undefined) {
+      return false;
     }
-    return { id: await hit, external: true };
+    let reaches = reachesDeclared.get(root);
+    if (reaches === undefined) {
+      const seen = new Set<string>();
+      reaches = dependsOnDeclared(root, seen);
+      // A walk reaching nothing declared walked every package it met to the end: each of them reaches nothing too.
+      for (const dir of reaches ? [root] : seen) {
+        reachesDeclared.set(dir, reaches);
+      }
+    }
+    return reaches;
+  };
+  const dependsOnDeclared = (dir: string, seen: Set<string>): boolean => {
+    seen.add(dir);
+    const json = readPackage(join(dir, "package.json"))?.json;
+    if (json === undefined) {
+      return false;
+    }
+    const lists = [json.dependencies, json.peerDependencies, json.optionalDependencies];
+    for (let i = 0; i < lists.length; ++i) {
+      const list = lists[i];
+      if (typeof list !== "object" || list === null) {
+        continue;
+      }
+      for (const name of Object.keys(list)) {
+        if (declaredPackages.has(name)) {
+          return true;
+        }
+        const key = dir + "\0" + name;
+        let depDir = installed.get(key);
+        if (depDir === undefined) {
+          depDir = installedPackageDir(dir, name) ?? null;
+          installed.set(key, depDir);
+        }
+        if (depDir !== null && !seen.has(depDir) && dependsOnDeclared(depDir, seen)) {
+          return true;
+        }
+      }
+    }
+    return false;
   };
 
   /**
@@ -605,14 +681,19 @@ export function buildExternalsPlugin(opts: BuildExternalsPluginOptions) {
     kind: ImportKind | undefined,
   ): Promise<ResolvedTarget | string | null> => {
     let external = staticIsExternal;
+    let decided = false;
     // `callbacks` is hoisted and usually empty — the loop over a fresh `[cb1, cb2]` allocated an
     // array on every resolve of every module in the graph, to iterate two `undefined`s.
     for (let i = 0; i < callbacks.length; ++i) {
       const decision = await (callbacks[i] as TransitivePackagesResolver)(source, importer);
       if (decision === "external" || decision === "bundle") {
         external = decision === "external";
+        decided = true;
         break;
       }
+    }
+    if (external && !decided && target === source && importsBundleBack(await externalId(ctx, target, importer, kind))) {
+      external = false;
     }
     if (report !== undefined) {
       const override = report(external ? "external" : "inline", source, importer, undefined);
@@ -696,7 +777,43 @@ async function externalize(
   externalIds: Set<string> | undefined,
   kind: ImportKind | undefined,
 ): Promise<{ id: string; external: true }> {
-  return { id: await externalIdFor(ctx, source, importer, externalIds, kind), external: true };
+  const id = await externalIdFor(ctx, source, importer, kind);
+  externalIds?.add(id);
+  return { id, external: true };
+}
+
+/**
+ * The root of the package holding `file`: the nearest package.json naming a package. A nested one without a
+ * name (a dual package's `dist/esm/package.json` holding only `type`) marks a folder, not a package.
+ */
+function packageRootOf(file: string, read: ReadNearestPackageJson): string | undefined {
+  for (let pkg = read(file); pkg !== undefined; pkg = read(pkg.dir)) {
+    if (typeof pkg.json.name === "string") {
+      return pkg.dir;
+    }
+    if (pathDirname(pkg.dir) === pkg.dir) {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The real directory node loads package `name` from when the package in `fromDir` imports it: the first
+ * `node_modules/<name>` up the tree holding a package.json, its links followed (a pnpm store), as node does.
+ */
+function installedPackageDir(fromDir: string, name: string): string | undefined {
+  for (let dir = fromDir; ;) {
+    const candidate = join(dir, "node_modules", name);
+    if (statSync(join(candidate, "package.json"), { throwIfNoEntry: false }) !== undefined) {
+      return realpathSync(candidate);
+    }
+    const parent = pathDirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
+  }
 }
 
 /** The id {@link externalize} externalizes to. Split out so it can be memoized on its own. */
@@ -704,7 +821,6 @@ async function externalIdFor(
   ctx: ResolveIdCtx,
   source: string,
   importer: string | undefined,
-  externalIds: Set<string> | undefined,
   kind: ImportKind | undefined,
 ): Promise<string> {
   if (importer !== undefined) {
@@ -718,10 +834,225 @@ async function externalIdFor(
     const resolved = await ctx.resolve(source, importer, { skipSelf: true, kind });
     const id = resolved?.id;
     if (id !== undefined && isAbsoluteId(id)) {
-      externalIds?.add(id);
       return id;
     }
   }
-  externalIds?.add(source);
   return source;
+}
+
+/** A source the module-runner transform cannot take as it is: TypeScript or JSX, compiled to JavaScript first. */
+const TYPED_SOURCE_RE = /\.(?:[cm]?tsx?|jsx)$/;
+
+/** The parser's language for a runtime source, by its extension. */
+const sourceLang = (file: string): "js" | "jsx" | "ts" | "tsx" =>
+  /\.[cm]?tsx$/.test(file) ? "tsx" : /\.[cm]?ts$/.test(file) ? "ts" : file.endsWith(".jsx") ? "jsx" : "js";
+
+/** Where the artifact's prologue puts the worker runtime for the runtime-source stubs, which cannot import it. */
+export const RUNTIME_GLOBAL = "__precookedRuntimeSources";
+
+/** The id of the CommonJS module running a runtime source's ES module text; its file follows the prefix. */
+const RUNTIME_RUN_PREFIX = "\0precooked-runtime-run:";
+
+interface RuntimeSourceCtx {
+  resolve(source: string, importer?: string): Promise<{ id: string; external?: unknown } | null>;
+  parse(code: string, options: { lang: "js" | "jsx" | "ts" | "tsx"; sourceType: "commonjs" | "module" }): AstLike;
+}
+
+interface AstLike {
+  type?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Runtime sources: each named file's module is built as a stub that reads and runs the file's current text
+ * where the bundle runs that module, so one build serves every edit of the file a run makes (a mutant served
+ * from memory, a file being edited). An ES module's stub re-exports a CommonJS run-module (its exports a live
+ * object, read by importers at use, in the bundle's order); a CommonJS file runs into its own `module`.
+ * `stubbed` collects every file stubbed and `prepared` the ES ones, which the artifact's prologue compiles first.
+ */
+export function buildRuntimeSourcesPlugin(files: ReadonlySet<string>, stubbed: Set<string>, prepared: Set<string>) {
+  /** An ES runtime source -> its static imports, each with the id the bundle resolves it to. */
+  const importsOf = new Map<string, [string, string][]>();
+  const requireOf = (pairs: readonly [string, string][]): string =>
+    pairs.map(([spec, id]) => `${JSON.stringify(spec)}: () => require(${JSON.stringify(id)})`).join(", ");
+  const resolvedAll = async (ctx: RuntimeSourceCtx, specs: readonly string[], importer: string) =>
+    Promise.all(
+      specs.map(async (spec): Promise<[string, string]> => [spec, (await ctx.resolve(spec, importer))?.id ?? spec]),
+    );
+  return {
+    name: "vite-plugin-precooked:runtime-sources",
+    resolveId(source: string): string | null {
+      return source.startsWith(RUNTIME_RUN_PREFIX) ? source : null;
+    },
+    async load(this: RuntimeSourceCtx, id: string) {
+      if (id.startsWith(RUNTIME_RUN_PREFIX)) {
+        const file = id.slice(RUNTIME_RUN_PREFIX.length);
+        return {
+          code: `module.exports = globalThis[${JSON.stringify(RUNTIME_GLOBAL)}].precookedRunEsm(${JSON.stringify(file)}, { ${requireOf(importsOf.get(file) ?? [])} });`,
+          moduleType: "js" as const,
+        };
+      }
+      if (!files.has(id)) {
+        return null;
+      }
+      stubbed.add(id);
+      const text = readFileSync(id, "utf8");
+      if (isCjsSource(id, readNearestType(id))) {
+        const pairs = await resolvedAll(
+          this,
+          requiredSpecifiers(this.parse(text, { lang: sourceLang(id), sourceType: "commonjs" })),
+          id,
+        );
+        return {
+          code: `globalThis[${JSON.stringify(RUNTIME_GLOBAL)}].precookedRunCjs(${JSON.stringify(id)}, { ${requireOf(pairs)} }, module);`,
+          moduleType: "js" as const,
+        };
+      }
+      // A file the stub cannot stand in for is built in, as without the option (see `staticExportsOf`).
+      const exported = staticExportsOf(this.parse(text, { lang: sourceLang(id), sourceType: "module" }));
+      if (exported === null) {
+        stubbed.delete(id);
+        return null;
+      }
+      const experimental = await import("rolldown/experimental");
+      // TypeScript and JSX compiled first: the module-runner transform takes plain JavaScript only.
+      const js = TYPED_SOURCE_RE.test(id) ? experimental.transformSync(id, text).code : text;
+      const transformed = await experimental.moduleRunnerTransform(id, js);
+      importsOf.set(id, await resolvedAll(this, transformed.deps, id));
+      prepared.add(id);
+      // Each name declared, so a module re-exporting this one with `export *` sees them as the build did; its own
+      // `export *` sources stay re-exports of the bundle's modules, ahead of the run as they were ahead of its body.
+      let code = "";
+      for (const source of exported.stars) {
+        code += `export * from ${JSON.stringify(source)};\n`;
+      }
+      code += `import __m from ${JSON.stringify(RUNTIME_RUN_PREFIX + id)};\n`;
+      for (const name of exported.names) {
+        code += name === "default" ? "export default __m.default;\n" : `export const ${name} = __m.${name};\n`;
+      }
+      return { code, moduleType: "js" as const };
+    },
+  };
+}
+
+/** The `type` of the package.json nearest `file`, for telling a `.js` file's module kind. */
+function readNearestType(file: string): string | undefined {
+  for (let dir = pathDirname(file); ;) {
+    const manifest = join(dir, "package.json");
+    if (statSync(manifest, { throwIfNoEntry: false }) !== undefined) {
+      const type = (JSON.parse(readFileSync(manifest, "utf8")) as { type?: unknown }).type;
+      return typeof type === "string" ? type : undefined;
+    }
+    const parent = pathDirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
+  }
+}
+
+/** Each literal `require("x")` specifier in a CommonJS AST, in source order. */
+function requiredSpecifiers(ast: AstLike): string[] {
+  const found: string[] = [];
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; ++i) {
+        visit(node[i]);
+      }
+      return;
+    }
+    const n = node as AstLike;
+    if (n.type === "CallExpression") {
+      const callee = n.callee as AstLike;
+      const args = n.arguments as AstLike[];
+      const arg = args[0];
+      if (
+        callee.type === "Identifier" &&
+        callee.name === "require" &&
+        args.length === 1 &&
+        arg?.type === "Literal" &&
+        typeof arg.value === "string"
+      ) {
+        found.push(arg.value);
+      }
+    }
+    for (const key in n) {
+      if (key !== "type" && key !== "start" && key !== "end") {
+        visit(n[key]);
+      }
+    }
+  };
+  visit(ast);
+  return found;
+}
+
+/**
+ * An ES module's exports as a stub must declare them: its own names (`default` included) and its `export *` sources;
+ * `null` when a stub cannot stand in for it: a `let` or `var` export (its later values would not reach importers
+ * through the stub's copy), or an export name that is no identifier.
+ */
+function staticExportsOf(ast: AstLike): { names: string[]; stars: string[] } | null {
+  const body = (ast.body ?? (ast.program as AstLike | undefined)?.body) as AstLike[] | undefined;
+  const names: string[] = [];
+  const stars: string[] = [];
+  if (body === undefined) {
+    return { names, stars };
+  }
+  const mutable = new Set<string>();
+  for (let i = 0; i < body.length; ++i) {
+    const node = body[i] as AstLike;
+    if (node.type === "VariableDeclaration" && node.kind !== "const") {
+      for (const d of node.declarations as AstLike[]) {
+        const idNode = d.id as AstLike;
+        if (idNode.type === "Identifier") {
+          mutable.add(idNode.name as string);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < body.length; ++i) {
+    const node = body[i] as AstLike;
+    if (node.type === "ExportDefaultDeclaration") {
+      names.push("default");
+    } else if (node.type === "ExportAllDeclaration") {
+      const exportedAs = node.exported as AstLike | null;
+      if (exportedAs == null) {
+        stars.push((node.source as AstLike).value as string);
+      } else if (exportedAs.type === "Identifier") {
+        names.push(exportedAs.name as string);
+      } else {
+        return null;
+      }
+    } else if (node.type === "ExportNamedDeclaration") {
+      const decl = node.declaration as AstLike | null;
+      if (decl?.type === "VariableDeclaration") {
+        if (decl.kind !== "const") {
+          return null;
+        }
+        for (const d of decl.declarations as AstLike[]) {
+          const idNode = d.id as AstLike;
+          if (idNode.type !== "Identifier") {
+            return null;
+          }
+          names.push(idNode.name as string);
+        }
+      } else if (decl != null && (decl.id as AstLike | null)?.type === "Identifier") {
+        names.push((decl.id as AstLike).name as string);
+      }
+      for (const spec of (node.specifiers ?? []) as AstLike[]) {
+        const exportedAs = spec.exported as AstLike;
+        if (exportedAs.type !== "Identifier") {
+          return null;
+        }
+        if (node.source == null && mutable.has((spec.local as AstLike).name as string)) {
+          return null;
+        }
+        names.push(exportedAs.name as string);
+      }
+    }
+  }
+  return { names, stars };
 }

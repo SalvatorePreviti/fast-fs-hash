@@ -58,16 +58,16 @@ namespace fast_fs_hash {
       if ((ign == nullptr) || ign->empty()) {
         return false;
       }
-      const IgnoreContext & context = this->context_(abs, true);
-      return ign->pathIgnored(
+      IgnoreContext & context = this->context_(abs, true);
+      return watch_path_ignored(
+        *ign,
         abs.c_str(),
         abs.size(),
         context.bases.at.data(),
         context.bases.at.size(),
-        context.git.data(),
-        context.git.size(),
         context.bases.isRoot,
-        isDir
+        isDir,
+        context.git
       );
     }
 
@@ -78,15 +78,15 @@ namespace fast_fs_hash {
       if ((ign == nullptr) || ign->empty()) {
         return 0;
       }
-      const IgnoreContext & context = this->context_(abs, true);
-      return ign->pathIgnoredAnyKind(
+      IgnoreContext & context = this->context_(abs, true);
+      return watch_path_ignored_any_kind(
+        *ign,
         abs.c_str(),
         abs.size(),
         context.bases.at.data(),
         context.bases.at.size(),
-        context.git.data(),
-        context.git.size(),
-        context.bases.isRoot
+        context.bases.isRoot,
+        context.git
       );
     }
 
@@ -133,9 +133,10 @@ namespace fast_fs_hash {
       uint64_t gitOf = 0;  // the cache `git` came from, by id: 0 none
     };
 
-    /** `abs`'s context in a per-thread buffer (walks run off the loop thread too): `whole`, the frames of every
-     *  folder down from its innermost root (an event), else of its folder only (an entry, its folders kept). */
-    const IgnoreContext & context_(const std::string & abs, bool whole) const {
+    /** `abs`'s context in a per-thread buffer (walks run off the loop thread too): `whole`, its bases alone (an event:
+     *  watch_path_ignored reads the frames as it judges), else the frames of its folder too (an entry, its folders
+     *  kept). */
+    IgnoreContext & context_(const std::string & abs, bool whole) const {
       thread_local IgnoreContext context;
       const IgnoreSet & ign = *this->ignore_;
       if (!this->treeRoots_ || !ign.hasRules()) {
@@ -152,8 +153,7 @@ namespace fast_fs_hash {
         return context;
       }
       if (whole) {
-        context.gitOf = 0;
-        ign.git->pathFrames(abs.c_str(), abs.size(), context.bases.at.back() - 1, context.git);
+        context.gitOf = 0;  // the frames watch_path_ignored reads are not one folder's
         return context;
       }
       const size_t slash = watch_parent_folder_len(abs);

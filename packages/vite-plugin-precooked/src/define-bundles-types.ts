@@ -70,7 +70,11 @@ export type TransitivePackagesResolver = (
 /**
  * Handling for transitive npm deps.
  * - `"external"` (default): keep them external; absolute-path requires
- *   resolve version-sensitive deps to the same copy the source intended.
+ *   resolve version-sensitive deps to the same copy the source intended. A package whose
+ *   `dependencies`, `peerDependencies` or `optionalDependencies` (its own, or a dependency's) name a
+ *   package this bundle declares is inlined instead: kept external, it would import the bundle back
+ *   while the bundle is still evaluating its import, and read the bundle's exports undefined. A list
+ *   or callback answering for the package decides it instead.
  * - `"bundle"`: inline every transitive dep into the merged chunk.
  * - a list or `Set` of package names: bundle those, defer the rest.
  * - callback: per-id decision (`undefined` defers to the static fallback).
@@ -206,7 +210,8 @@ export type PrecookedTarget = "node" | "browser";
  * - `"builtin"` — a `node:*` module; the runtime's own instance, never copied.
  * - `"sibling"` — another bundle declares it (or the package it lives in). This bundle imports that
  *   bundle's proxy, so the two share one instance. {@link PrecookedImport.owner} names it.
- * - `"inline"` — nobody owns it, and `transitivePackages` said to copy it into this chunk.
+ * - `"inline"` — nobody owns it, and `transitivePackages` said to copy it into this chunk, or its package
+ *   depends on a package this bundle declares (see `transitivePackages`).
  * - `"external"` — nobody owns it, and it stays a runtime import of its own file on disk.
  */
 export type PrecookedImportPlacement = "entry" | "builtin" | "sibling" | "inline" | "external";

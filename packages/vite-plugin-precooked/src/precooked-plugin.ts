@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 
 import { digestString, hashToHex } from "fast-fs-hash";
 
-import { PRECOOK_INFIX } from "./cache.ts";
+import { cacheDirIdentity, hasBuiltArtifact, PRECOOK_INFIX } from "./cache.ts";
 import { resolveConditions, resolveWithConditions } from "./conditions.ts";
 import type {
   BuiltBundle,
@@ -799,12 +799,23 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
       // Before workers exist, so they inherit where it lives. Under vitest the `config` hook has
       // already told each project through `test.env`, which is narrower than the whole process.
       await publishWorkerManifest(handle, !vitestConfigured);
-      // Only prebuild opt-ins; the rest build lazily on first matching resolveId.
-      if (prebuildNames.length === 0) {
-        return;
-      }
+      // Prebuild opt-ins; the rest build lazily on first matching resolveId. Under vitest, also every bundle an
+      // earlier run built: its module cache keeps each test file's import of a bundle's proxy resolved, so
+      // resolveId (and with it the check of the bundle's inputs) may never run, and a stale artifact would load.
+      // A bundle checked only for that reason fails only the tests importing it: its error is logged, and their
+      // resolve retries it.
       const ts = getTargetState(modeFor(undefined));
-      await Promise.all(prebuildNames.map((name) => ensurePopulated(ts, name)));
+      const checks: Promise<unknown>[] = [];
+      if (vitestConfigured) {
+        const all = handle._names;
+        for (let i = 0, len = all.length; i < len; ++i) {
+          const name = all[i] as string;
+          if (!prebuildNames.includes(name) && hasBuiltArtifact(handle.cacheDir, name, ts.target)) {
+            checks.push(ensurePopulated(ts, name).catch(() => undefined));
+          }
+        }
+      }
+      await Promise.all([...prebuildNames.map((name) => ensurePopulated(ts, name)), ...checks]);
     },
 
     /**
@@ -830,7 +841,7 @@ export function precooked(options: PrecookedOptions): VitePluginPrecooked {
             return false;
           }
         }
-        resolutionKey ??= `${handle.cacheDir}\0${externalizesEntries()}\0${proxyIdInfixOf("", handleTag)}`;
+        resolutionKey ??= `${handle.cacheDir}\0${cacheDirIdentity(handle.cacheDir)}\0${externalizesEntries()}\0${proxyIdInfixOf("", handleTag)}`;
         return resolutionKey;
       });
     },

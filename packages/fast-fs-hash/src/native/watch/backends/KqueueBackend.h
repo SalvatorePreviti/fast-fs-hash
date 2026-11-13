@@ -96,18 +96,18 @@ namespace fast_fs_hash {
       }
     }
 
-    void onTargetsChanged() override { this->retarget_(false); }
+    void onTargetsChanged() override { this->retarget_(nullptr); }
 
-    /** A root moved (its kind or inode): its nodes may watch a folder no longer at its path, with no event
-     *  on them, so every node is re-opened (covering a target change made in the same call). */
-    void onPresenceChanged(const std::vector<std::string> & /*moved*/, bool /*targetsChanged*/) override {
-      this->retarget_(true);
+    /** A root moved (its kind or inode): its nodes may watch a folder no longer at its path, with no event on them,
+     *  so they are re-opened (covering a target change made in the same call). */
+    void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
+      this->retarget_(&moved);
     }
 
-    /** Trees alone re-open only the walk units that changed (rediffUnits_), files alone only the members and roots
-     *  that changed (retargetMembers_); `everything`, followSymlinks with trees alone and a change mixing the kinds
-     *  (mixedChange_) re-open every node. What changed meanwhile, under paths both sets watch, is diffed. */
-    void retarget_(bool everything) {
+    /** Trees alone re-open the changed walk units (rediffUnits_), the `moved` roots' too; files alone the changed
+     *  members and roots (retargetMembers_); files at a presence move, followSymlinks with trees alone and a mixed
+     *  change (mixedChange_) every node. What changed meanwhile, under paths both sets watch, is diffed. */
+    void retarget_(const std::vector<std::string> * moved) {
       if (this->kq_ < 0) {
         return;
       }
@@ -116,13 +116,13 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       std::vector<RawEvent> out;
       const bool mixed = this->mixedChange_(old);  // every target opened again, diffed by coverage
-      if (!everything && !mixed && this->members_) {
+      if (moved == nullptr && !mixed && this->members_) {
         this->known_ = std::move(old.known);
         this->retargetMembers_(*old.roots, *old.members);
-      } else if (!everything && !mixed && !this->follow_) {
+      } else if (!mixed && !this->members_ && !this->follow_) {
         this->known_ = std::move(old.known);
         this->resolveRootReal_();
-        this->rediffUnits_(old.roots, oldReal, out);
+        this->rediffUnits_(old.roots, oldReal, out, moved);
       } else {
         this->arm_(nullptr);
         this->diffKept_(old, out);
@@ -365,7 +365,7 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> cur;
       std::vector<std::string> added;  // added after the removals
       const bool shallow = this->members_ && !this->treeWalks_(dir);  // a member's folder: only members get a node
-      DIR * dirStream = ::opendir(dir.c_str());
+      DIR * dirStream = listFolder_(dirNode->vn->fd);
       if (dirStream != nullptr) {
         bool hasGit = false;
         struct dirent * entry;
@@ -387,7 +387,7 @@ namespace fast_fs_hash {
           }
           struct stat st;
           const bool follow = this->follow_ || listed;  // a member is followed, as the caller named it
-          const int rc = follow ? ::stat(child.c_str(), &st) : ::lstat(child.c_str(), &st);
+          const int rc = ::fstatat(::dirfd(dirStream), name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW);  // as listed
           if (rc != 0) {
             if (follow) {
               this->noteDangling_(child);
@@ -585,15 +585,16 @@ namespace fast_fs_hash {
         }
         // Watched, `info` becomes the watched object's fstat, taken after its kevent: a change after it is an event,
         // one before it is in it.
-        const bool watched = !this->atLimit_ && this->watchNode_(path, info, follow, !rootIsTarget || path != root);
-        if (!watched && !this->atLimit_) {
+        KNode * const node =
+          this->atLimit_ ? nullptr : this->watchNode_(path, info, follow, !rootIsTarget || path != root);
+        if (node == nullptr && !this->atLimit_) {
           continue;  // a node it may not open: skipped
         }  // past the limit the walk goes on unwatched, so the poll taking over starts from the whole baseline
         const bool isDir = info.kind == PollListed::Kind::DIRECTORY;
         const std::pair<uint64_t, uint64_t> dirId{info.dev, info.meta.ino};
         if (isDir && this->follow_ && dirId != listedId && cycle(dirId)) {  // swapped for a link back since the listing
           std::vector<RawEvent> none;
-          this->remove_(this->byPath_.find(path)->second, none, false);
+          this->remove_(node, none, false);
           continue;
         }
 
@@ -666,7 +667,9 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        DIR * dirStream = ::opendir(path.c_str());
+        // The folder watched, whatever its path names by now; unwatched past the limit, the path as it was judged.
+        DIR * dirStream =
+          node != nullptr ? listFolder_(node->vn->fd) : listFolder_(AT_FDCWD, path.c_str(), follow ? 0 : O_NOFOLLOW);
         if (dirStream == nullptr) {
           continue;
         }
@@ -734,15 +737,15 @@ namespace fast_fs_hash {
     }
 
     /** Watch `path`, stat'd as `info` (through links when `follow`, as it is opened): through another path's vnode of
-     *  it, else opened; either way `info` becomes the watched object's fstat. False when it cannot; at the limit (the
-     *  process's or the budget) the backend asks the core to swap it for polling and makes no more watch calls. */
-    bool watchNode_(const std::string & path, PollListed & info, bool follow, bool childOfParent) {
+     *  it, else opened; either way `info` becomes the watched object's fstat. Its node, or null when it cannot; at the
+     * limit (the process's or the budget) the backend asks the core to swap it for polling and makes no more watch
+     * calls. */
+    KNode * watchNode_(const std::string & path, PollListed & info, bool follow, bool childOfParent) {
       struct stat st;
       const std::pair<uint64_t, uint64_t> listedId{info.dev, info.meta.ino};
       if (KVnode * shared = this->liveVnode_(listedId, st)) {
         poll_listed_from_stat_(st, info);
-        this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, shared->id, childOfParent);
-        return true;
+        return this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, shared->id, childOfParent);
       }
       int fd = -1;
       if (fdsHeld_.fetch_add(1, std::memory_order_relaxed) < this->fdBudget_) {  // reserved first: watchers on other
@@ -760,7 +763,7 @@ namespace fast_fs_hash {
           this->atLimit_ = true;
           this->w_->requestFallback();
         }
-        return false;
+        return nullptr;
       }
       const uintptr_t gen = ++this->vnodeGen_;
       struct kevent kev;
@@ -771,21 +774,19 @@ namespace fast_fs_hash {
       // After the kevent: a change from here on is an event on it, one before it is in this stat.
       if (::fstat(fd, &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
         closeNodeFd_(fd);  // not a file or folder: swapped in since the listing
-        return false;
+        return nullptr;
       }
       poll_listed_from_stat_(st, info);
       const std::pair<uint64_t, uint64_t> id{info.dev, info.meta.ino};
       KVnode * shared = id != listedId ? this->liveVnode_(id, st) : nullptr;
       if (shared != nullptr) {  // swapped since the stat for an object already watched: one fd for it
         closeNodeFd_(fd);
-        this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, id, childOfParent);
-        return true;
+        return this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, id, childOfParent);
       }
       auto * vnode = new KVnode{.fd = fd, .gen = gen, .id = id, .nodes = {}};
       this->byVnode_[id] = vnode;  // replaces a deleted one (liveVnode_ declined it): its fd closes with its last path
       this->byFd_.emplace(fd, vnode);
-      this->attach_(path, vnode, info.kind == PollListed::Kind::DIRECTORY, id, childOfParent);
-      return true;
+      return this->attach_(path, vnode, info.kind == PollListed::Kind::DIRECTORY, id, childOfParent);
     }
 
     /** The open vnode watching (dev, ino), when it still names a file that exists, its fstat into `st`: a deleted
@@ -796,7 +797,7 @@ namespace fast_fs_hash {
       return it != this->byVnode_.end() && ::fstat(it->second->fd, &st) == 0 && st.st_nlink > 0 ? it->second : nullptr;
     }
 
-    void attach_(
+    KNode * attach_(
       const std::string & path, KVnode * vnode, bool isDir, std::pair<uint64_t, uint64_t> dirId, bool childOfParent
     ) {
       auto * node = new KNode{.path = path, .vn = vnode, .isDir = isDir, .children = {}, .dirId = dirId};
@@ -805,7 +806,23 @@ namespace fast_fs_hash {
       if (childOfParent) {
         this->linkToParent_(path);  // parent dir is always added before its children
       }
+      return node;
     }
+
+    /** A listing of the folder `rel` names from `dirFd`, opened with `flags` added; null when it is no folder. */
+    static DIR * listFolder_(int dirFd, const char * rel, int flags) {
+      // the OS or library flags are int macros
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      const int fd = ::openat(dirFd, rel, O_RDONLY | O_DIRECTORY | O_CLOEXEC | flags);
+      DIR * const dirStream = fd >= 0 ? ::fdopendir(fd) : nullptr;
+      if (dirStream == nullptr && fd >= 0) {
+        ::close(fd);
+      }
+      return dirStream;
+    }
+
+    /** A listing of the folder a node's `fd` watches, whatever its path names by now. */
+    static DIR * listFolder_(int fd) { return listFolder_(fd, ".", 0); }
 
     static void closeNodeFd_(int fd) {
       ::close(fd);  // auto-removes the kevent

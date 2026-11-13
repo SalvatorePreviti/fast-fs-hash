@@ -91,16 +91,16 @@ namespace fast_fs_hash {
       dispatch_sync_f(this->queue_, &call, &switch_cb_);
     }
 
-    /** Kept roots keep their baseline: only an added, removed or moved root's tree is rescanned and
-     *  diffed (every tree with followSymlinks). */
+    /** Kept roots keep their baseline: only an added, removed or moved root's tree is rescanned and diffed (with
+     *  followSymlinks, from the outermost root over it, or every tree when files are listed too). */
     void onTargetsChanged() override { this->switch_(nullptr); }
 
     /** The stream stays: added members are baselined, removed ones forgotten. */
     void onMembersChanged() override { this->switch_(nullptr); }
 
-    /** The stream follows paths: a root replaced in place needs nothing. One whose realpath moved (removed,
-     *  created, a link retargeted) streams under its new physical path, its tree rescanned and diffed (every
-     *  tree with followSymlinks); with files listed every root, trees' and members' folders, is re-walked. */
+    /** The stream follows paths: a root replaced in place needs nothing. One whose realpath moved (removed, created, a
+     *  link retargeted) streams under its new physical path, its tree rescanned and diffed (with followSymlinks, from
+     *  the outermost root over it); with files listed every root, trees' and members' folders, is re-walked. */
     void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
       this->switch_(&moved);
     }
@@ -933,9 +933,11 @@ namespace fast_fs_hash {
       WalkLinks links;
       WalkLinks * walkLinks = self->followsLinks_() ? &links : nullptr;
       bool rewalked = true;
+      std::vector<std::string> unitsWalked;  // followSymlinks, trees alone: the changed units, their links replaced
+      bool unitsOnly = false;
       if (!started) {
         self->baselineKnown_(walkLinks);
-      } else if (presenceRewalk || ((walkLinks != nullptr) && newStream) || self->mixedChange_(old)) {
+      } else if (presenceRewalk || self->mixedChange_(old)) {
         old.known = std::move(self->known_);
         self->baselineKnown_(walkLinks);
         self->diffKept_(old, out);
@@ -944,13 +946,16 @@ namespace fast_fs_hash {
         rewalked = false;
       } else {
         if (newStream) {
-          self->rediffUnits_(old.roots, oldReal, out);
+          unitsWalked = self->rediffUnits_(old.roots, oldReal, out, nullptr, walkLinks);
+          std::ranges::sort(unitsWalked);  // refollow_ reads them in string order
+          unitsOnly = walkLinks != nullptr;
         }
         rewalked = false;
       }
       std::vector<std::string> added;
-      const bool restreamed = (rewalked && (walkLinks != nullptr) && self->refollow_(nullptr, links, added) &&
-                               self->followTargets_(added, out)) ||
+      const bool restreamed =
+        ((rewalked || unitsOnly) && (walkLinks != nullptr) &&
+         self->refollow_(unitsOnly ? &unitsWalked : nullptr, links, added) && self->followTargets_(added, out)) ||
         (memberLinksMoved && !newStream && self->followTargets_(memberAdded, out));
       self->pushEvents_(out);
       call->newStream = newStream || restreamed;  // switch_ asks the cookie retiring the stream replaced

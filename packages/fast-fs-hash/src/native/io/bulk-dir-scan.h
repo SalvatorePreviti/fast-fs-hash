@@ -151,20 +151,6 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** {@link fsh_bulk_scan_fd} over the directory at `path`. */
-  template <typename Cb>
-  // called once per entry: forwarding would move it on the first call
-  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-  inline bool fsh_bulk_scan_dir(const char * path, Cb && onEntry) noexcept {
-    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
-    if (fd < 0) {
-      return false;
-    }
-    const bool ok = fsh_bulk_scan_fd(fd, onEntry);
-    ::close(fd);
-    return ok;
-  }
-
 }  // namespace fast_fs_hash
 
 #endif  // __APPLE__

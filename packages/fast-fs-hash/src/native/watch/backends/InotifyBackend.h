@@ -79,20 +79,20 @@ namespace fast_fs_hash {
       }
     }
 
-    void onTargetsChanged() override { this->retarget_(false); }
+    void onTargetsChanged() override { this->retarget_(nullptr); }
 
-    void onMembersChanged() override { this->retarget_(false); }
+    void onMembersChanged() override { this->retarget_(nullptr); }
 
     /** A root moved (its kind or inode): a watch follows its inode, so one may watch a folder no longer at its
-     *  path, with no event on it: every watch is re-added (covering a target change made in the same call). */
-    void onPresenceChanged(const std::vector<std::string> & /*moved*/, bool /*targetsChanged*/) override {
-      this->retarget_(true);
+     *  path, with no event on it: they are re-added (covering a target change made in the same call). */
+    void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
+      this->retarget_(&moved);
     }
 
-    /** Trees alone re-walk the changed walk units (rediffUnits_), files alone watch the added roots and members
-     *  (retargetMembers_); `everything`, followSymlinks with trees alone and a change mixing the kinds re-add every
-     *  watch. What changed after the drain, under paths both sets watch, comes from the diff. */
-    void retarget_(bool everything) {
+    /** Trees alone re-walk the changed walk units (rediffUnits_), the `moved` roots' too; files alone watch the added
+     *  roots and members (retargetMembers_); files at a presence move, followSymlinks with trees alone and a mixed
+     *  change re-add every watch. What changed after the drain, under paths both sets watch, comes from the diff. */
+    void retarget_(const std::vector<std::string> * moved) {
       if (this->fd_ < 0) {
         return;
       }
@@ -101,13 +101,13 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       std::vector<RawEvent> out;
       const bool mixed = this->mixedChange_(old);  // every target walked again, diffed by coverage
-      if (!everything && !mixed && this->members_) {
+      if (moved == nullptr && !mixed && this->members_) {
         this->known_ = std::move(old.known);
         this->retargetMembers_(*old.roots, *old.members);
-      } else if (!everything && !mixed && !this->follow_) {
+      } else if (!mixed && !this->members_ && !this->follow_) {
         this->known_ = std::move(old.known);
         this->resolveRootReal_();
-        this->rediffUnits_(old.roots, oldReal, out);
+        this->rediffUnits_(old.roots, oldReal, out, moved);
       } else {
         this->reArm_(nullptr);
         this->diffKept_(old, out);

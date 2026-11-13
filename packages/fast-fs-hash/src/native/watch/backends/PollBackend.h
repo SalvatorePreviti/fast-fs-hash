@@ -742,6 +742,10 @@ namespace fast_fs_hash {
       }
 #endif
 
+      // Following: a folder on its own path (a link back to it, a cycle), above the start, or the one no walk enters.
+      const auto skippedFolder = [&](const std::pair<uint64_t, uint64_t> & id) {
+        return above.contains(id) || std::ranges::find(path, id) != path.end() || id == ign.folder;
+      };
       // One entry as the folder's listing gives it, under this folder's path: every per-path decision is here.
       const auto visit = [&](std::string && childRel, const std::string & childAbs, const PollListed & listed) {
         if (listed.kind == PollListed::Kind::NONE) {
@@ -752,11 +756,8 @@ namespace fast_fs_hash {
           }
         } else if (listed.kind == PollListed::Kind::DIRECTORY) {
           const std::pair<uint64_t, uint64_t> id{listed.dev, listed.ino};
-          if (
-            follow && poll_id_known_(id) &&
-            (above.contains(id) || std::ranges::find(path, id) != path.end() || id == ign.folder)
-          ) {
-            return;  // a symlink back to a folder on its own path (a cycle), or the folder no walk enters
+          if (follow && poll_id_known_(id) && skippedFolder(id)) {
+            return;
           }
           if (links && listed.isLink) {
             links->push_back(WalkLink{.path = childAbs, .dev = id.first, .ino = id.second, .isDir = true});
@@ -840,6 +841,26 @@ namespace fast_fs_hash {
       const int openFd = ::open(dirAbs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | (openFollows ? 0 : O_NOFOLLOW));
       if (openFd < 0) {
         continue;
+      }
+      // Following, a path through a link may name another folder than the one judged (a link re-pointed since): the
+      // folder opened is judged again, and listed under its own id.
+      if (follow && (openFollows || belowLink) && poll_id_known_(dirId)) {
+        struct stat openedSt;
+        if (::fstat(openFd, &openedSt) != 0) [[unlikely]] {
+          ::close(openFd);
+          continue;
+        }
+        const std::pair<uint64_t, uint64_t> opened{
+          static_cast<uint64_t>(openedSt.st_dev), static_cast<uint64_t>(openedSt.st_ino)
+        };
+        if (opened != dirId) [[unlikely]] {
+          if (skippedFolder(opened)) {
+            ::close(openFd);
+            continue;
+          }
+          dirId = opened;
+          path.back() = opened;
+        }
       }
       DIR * dir = ::fdopendir(openFd);
       if (!dir) [[unlikely]] {
@@ -1176,12 +1197,7 @@ namespace fast_fs_hash {
       return false;
     }
     std::vector<GitFrame> git;
-    if (ign.git) {
-      ign.git->pathFrames(path.c_str(), path.size(), bases.at.back() - 1, git);
-    }
-    if (
-      ign.pathIgnored(path.c_str(), path.size(), bases.at.data(), bases.at.size(), git.data(), git.size(), false, isDir)
-    ) {
+    if (watch_path_ignored(ign, path.c_str(), path.size(), bases.at.data(), bases.at.size(), false, isDir, git)) {
       return false;
     }
     if (!follow) {
