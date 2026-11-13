@@ -108,7 +108,7 @@ namespace fast_fs_hash {
    * Where a {@link ResolutionNamespace} is found by name, so isolates share one.
    *
    * A name is what makes a shared resolution safe at all, and why the text cache needs none: text is
-   * keyed by the file's own identity — path, size and mtime — so two callers asking about one file are
+   * keyed by the file's own identity — path and stamp — so two callers asking about one file are
    * asking the same question. A resolution means whatever its owner decided, so two callers can compose
    * the same key and mean different things by it. Name the key SCHEME: two copies of one resolver
    * should share, two different ones must not collide, and changing the scheme takes a new name.

@@ -47,39 +47,44 @@ namespace fast_fs_hash {
     static constexpr size_t HARD_LIMIT = 4096;
 
     /**
-     * Claim `key` for `ttlNs`, atomically. True means the caller owns the run;
-     * false means someone claimed it within the TTL and this caller must skip.
-     *
-     * The claim lands *before* the work starts, so concurrent callers can't both
-     * win. Work outliving its own TTL is therefore claimable again — intended,
-     * since a TTL longer than the work is the whole premise.
+     * Claim `key` for `ttlNs`, atomically, before the work runs: the claim's token for {@link release}, or 0 when
+     * another claim holds it. Work outliving its TTL is claimable again; a `ttlNs` of 0 records nothing.
      */
-    static bool claim(const std::string & key, uint64_t ttlNs) {
+    static uint64_t claim(const std::string & key, uint64_t ttlNs) {
       const uint64_t now = uv_hrtime();
+      const uint64_t until = ttlNs > UINT64_MAX - now ? UINT64_MAX : now + ttlNs;  // a TTL past the range never wraps
       auto & self = instance_();
       std::lock_guard<std::mutex> lock(self.mutex_);
+      const uint64_t token = ++self.lastToken_;
+      if (ttlNs == 0) {
+        return token;
+      }
 
       auto it = self.map_.find(key);
       if (it != self.map_.end()) {
-        if (now < it->second) {
-          return false;  // still held
+        if (now < it->second.until) {
+          return 0;  // still held
         }
-        it->second = now + ttlNs;  // expired — re-claim in place, no rehash
-        return true;
+        it->second = Claim{until, token};  // expired — re-claim in place, no rehash
+        return token;
       }
 
       if (self.map_.size() >= SOFT_LIMIT) {
         self.collect_(now);
       }
-      self.map_.emplace(key, now + ttlNs);
-      return true;
+      self.map_.emplace(key, Claim{until, token});
+      return token;
     }
 
-    /** Drop a claim so a failed run doesn't block retries for the whole TTL. */
-    static void release(const std::string & key) {
+    /** Drop the claim `token` took, so a failed run doesn't block retries for the whole TTL; a later holder's claim
+     *  of the same key stays. */
+    static void release(const std::string & key, uint64_t token) {
       auto & self = instance_();
       std::lock_guard<std::mutex> lock(self.mutex_);
-      self.map_.erase(key);
+      const auto it = self.map_.find(key);
+      if (it != self.map_.end() && it->second.token == token) {
+        self.map_.erase(it);
+      }
     }
 
     /** Entry count — for tests and diagnostics. */
@@ -97,8 +102,14 @@ namespace fast_fs_hash {
     }
 
    private:
+    struct Claim {
+      uint64_t until;  // expiry, uv_hrtime ns
+      uint64_t token;  // which claim holds the key: release drops only its own
+    };
+
     std::mutex mutex_;
-    std::unordered_map<std::string, uint64_t> map_;  // key -> expiry (uv_hrtime ns)
+    std::unordered_map<std::string, Claim> map_;
+    uint64_t lastToken_ = 0;  // every claim draws the next, so no two claims of any key share one
 
     /** Leaked on purpose: other statics may still claim during process teardown,
      *  and a destroyed mutex would be worse than a few KB never freed. */
@@ -111,7 +122,7 @@ namespace fast_fs_hash {
      *  evicts by soonest expiry so the next insert isn't another full sweep. */
     void collect_(uint64_t now) {
       for (auto it = this->map_.begin(); it != this->map_.end();) {
-        it = (it->second <= now) ? this->map_.erase(it) : std::next(it);
+        it = (it->second.until <= now) ? this->map_.erase(it) : std::next(it);
       }
       if (this->map_.size() < HARD_LIMIT) {
         return;
@@ -121,13 +132,13 @@ namespace fast_fs_hash {
       std::vector<uint64_t> expiries;
       expiries.reserve(this->map_.size());
       for (const auto & kv : this->map_) {
-        expiries.push_back(kv.second);
+        expiries.push_back(kv.second.until);
       }
       const size_t drop = expiries.size() / 4;
       std::nth_element(expiries.begin(), expiries.begin() + drop, expiries.end());
       const uint64_t cutoff = expiries[drop];
       for (auto it = this->map_.begin(); it != this->map_.end();) {
-        it = (it->second <= cutoff) ? this->map_.erase(it) : std::next(it);
+        it = (it->second.until <= cutoff) ? this->map_.erase(it) : std::next(it);
       }
     }
   };

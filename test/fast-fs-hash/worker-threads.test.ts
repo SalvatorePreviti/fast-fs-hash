@@ -58,7 +58,7 @@ function runInWorker(fixturesDir: string): Promise<WorkerResult> {
     });
     worker.on("message", (msg: WorkerResult) => {
       resolve(msg);
-      worker.terminate();
+      void worker.terminate();
     });
     worker.on("error", reject);
     worker.on("exit", (code) => {
@@ -76,7 +76,7 @@ function runBulkInWorker(fixturesDir: string, fileCount: number): Promise<Worker
     });
     worker.on("message", (msg: WorkerBulkResult) => {
       resolve(msg);
-      worker.terminate();
+      void worker.terminate();
     });
     worker.on("error", reject);
     worker.on("exit", (code) => {

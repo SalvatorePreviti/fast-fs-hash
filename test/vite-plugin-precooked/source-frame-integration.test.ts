@@ -27,7 +27,7 @@ describe("vite-plugin-precooked: reporter shows original source on error, not mi
     } catch (e) {
       failed = true;
       const err = e as { stdout?: Buffer | string; stderr?: Buffer | string };
-      output = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+      output = String(err.stdout ?? "") + String(err.stderr ?? "");
     }
 
     // The child test must have failed (that's the whole point).

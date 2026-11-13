@@ -42,6 +42,7 @@
 #include "lease-registry.h"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -63,18 +64,18 @@ namespace fast_fs_hash {
 
   /** Parsed, JS-normalized prune policy (see the JS wrapper). */
   struct PruneOptions {
-    const std::vector<std::string> * globs;  // candidate basename globs; empty = no glob filter
-    const std::vector<std::string> * exts;  // candidate leading-dot extensions; empty = no ext filter
-    const std::vector<std::string> * excludeGlobs;  // basename globs rejected outright; wins over `globs`
-    const std::vector<std::string> * groupSuffixes;  // unit-defining suffixes; empty = one file per unit
+    std::vector<std::string> globs;  // candidate basename globs; empty = no glob filter
+    std::vector<std::string> exts;  // candidate leading-dot extensions; empty = no ext filter
+    std::vector<std::string> excludeGlobs;  // basename globs rejected outright; wins over `globs`
+    std::vector<std::string> groupSuffixes;  // unit-defining suffixes; empty = one file per unit
     uint64_t maxCount;  // keep at most N newest units; 0 = disabled
     uint64_t olderThanMs;  // evict units whose newest mtime < this (unix ms); 0 = disabled
     uint64_t newerThanMs;  // PROTECT units whose newest mtime >= this (unix ms); 0 = disabled
-    const std::vector<std::string> * keep;  // basenames never evicted (pins the whole unit); empty = none
-    const std::string * leaseKey;  // process-global claim taken for the sweep; empty = no lease
+    std::vector<std::string> keep;  // basenames never evicted (pins the whole unit); empty = none
+    std::string leaseKey;  // process-global claim taken for the sweep; empty = no lease
     uint64_t leaseTtlNs;  // lease TTL in ns; 0 = no lease
     uint64_t stampCutoffMs;  // skip if the stamp is at/after this unix-ms; 0 = no interval gate
-    const std::string * stampName;  // basename of the interval marker; empty = PRUNE_STAMP_NAME
+    std::string stampName;  // basename of the interval marker; empty = PRUNE_STAMP_NAME
     uint64_t maxTotalBytes;  // keep newest units until cumulative bytes would exceed; 0 = disabled
     uint64_t minFreeBytes;  // evict oldest until the volume has ≥ this many bytes free; 0 = disabled
     uint64_t maxDeletes;  // cap files deleted per call (bound latency); 0 = unlimited
@@ -88,7 +89,7 @@ namespace fast_fs_hash {
 
   struct PruneResult {
     uint64_t scanned = 0;  // candidate files examined (0 when the guard skipped the scan)
-    uint64_t deleted = 0;  // files unlinked (or, in dryRun, that would be)
+    uint64_t deleted = 0;  // files this call unlinked (or, in dryRun, would); one already gone counts nowhere
     uint64_t deletedBytes = 0;  // sum of deleted files' sizes; returned to JS as a BigInt
     uint64_t errors = 0;  // files slated for deletion that could not be unlinked (in-use / permission)
     bool skipped = false;  // a lease or the interval gate said someone else already swept
@@ -200,8 +201,8 @@ namespace fast_fs_hash {
   }
 #  endif
 
-  /** Fill mtime/size; false if the entry vanished or changed kind. A directory's `size`
-   *  stays 0 — the bytes that matter are its contents', which prune_walk_tree_ sums. */
+  /** Fill mtime/size; false if the entry vanished or changed kind. A directory's `size` stays 0 and its mtime is its
+   *  own: its tree's bytes and newest mtime are prune_walk_tree_'s. */
   inline bool prune_stat_entry_(PruneEntry & e, bool wantDirs) noexcept {
     struct stat st;
     if (::lstat(e.path.c_str(), &st) != 0 || (wantDirs ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode))) {
@@ -212,12 +213,16 @@ namespace fast_fs_hash {
     return true;
   }
 
-  inline bool prune_unlink_(const std::string & p) noexcept { return ::unlink(p.c_str()) == 0; }
+  /** 1 removed, 0 already gone (another sweep or the owner got there first), -1 failed. */
+  inline int prune_unlink_(const std::string & p) noexcept {
+    return ::unlink(p.c_str()) == 0 ? 1 : errno == ENOENT ? 0 : -1;
+  }
 
-  /** The file system a directory lives on: its device, and whether it is a mount root. */
+  /** The file system a directory lives on: its device, and whether it is a mount root; and its mtime. */
   struct PruneFsId {
     uint64_t dev;
     bool mountRoot;
+    uint64_t mtimeMs;
   };
 
 #  if defined(__linux__) && defined(SYS_statx) && defined(STATX_BASIC_STATS)
@@ -233,9 +238,10 @@ namespace fast_fs_hash {
   inline bool prune_fs_id_(int at, const char * name, PruneFsId & out) noexcept {
 #  if defined(__linux__) && defined(SYS_statx) && defined(STATX_BASIC_STATS)
     struct statx sx;
-    if (::syscall(SYS_statx, at, name, name[0] == '\0' ? AT_EMPTY_PATH : 0, STATX_TYPE, &sx) == 0) {
+    if (::syscall(SYS_statx, at, name, name[0] == '\0' ? AT_EMPTY_PATH : 0, STATX_TYPE | STATX_MTIME, &sx) == 0) {
       out.dev = makedev(sx.stx_dev_major, sx.stx_dev_minor);
       out.mountRoot = (sx.stx_attributes_mask & sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0;
+      out.mtimeMs = static_cast<uint64_t>(sx.stx_mtime.tv_sec) * 1000ULL + sx.stx_mtime.tv_nsec / 1000000U;
       return true;
     }
     // No statx, as libuv falls back: an old kernel (ENOSYS), a seccomp filter (EPERM), a DVS export (EOPNOTSUPP), or
@@ -250,6 +256,7 @@ namespace fast_fs_hash {
     }
     out.dev = static_cast<uint64_t>(st.st_dev);
     out.mountRoot = false;
+    out.mtimeMs = prune_mtime_ms_(st);
     return true;
   }
 
@@ -266,8 +273,9 @@ namespace fast_fs_hash {
 
   /**
    * Read all of directory `fd` (POSIX leaves a listing unspecified once entries go): subdirectories into `subdirs`,
-   * regular-file bytes into `bytes` when `measure`, else the rest into `leaves`. False if unreadable; `ok` turns
-   * false for an entry that vanished before it was typed, or a mount point; `vetted`: the listing showed mounts.
+   * the newest file or subdirectory mtime the listing gives into `newestMs`, regular-file bytes into `bytes` when
+   * `measure`, else the rest into `leaves`. False if unreadable; `ok` turns false for an entry it could not type (not
+   * one already gone), or a mount point; `vetted`: the listing showed mounts.
    */
   inline bool prune_list_dir_(
     int fd,
@@ -275,32 +283,39 @@ namespace fast_fs_hash {
     std::vector<std::string> & subdirs,
     std::vector<PruneLeaf> & leaves,
     uint64_t & bytes,
+    uint64_t & newestMs,
     bool & ok,
     bool & vetted
   ) noexcept {
     vetted = false;
     uint64_t seen = 0;
-    const auto add = [&](const char * name, size_t len, int kind, bool sized, uint64_t size) noexcept {
-      if (name[0] == '.' && (len == 1 || (len == 2 && name[1] == '.'))) {
-        return;
-      }
-      if (kind == 0 || (kind == 2 && !sized)) {
-        struct stat st;
-        if (::fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-          ok = false;
+    uint64_t newest = 0;
+    const auto add =
+      [&](const char * name, size_t len, int kind, bool sized, uint64_t size, uint64_t mtimeMs) noexcept {
+        if (name[0] == '.' && (len == 1 || (len == 2 && name[1] == '.'))) {
           return;
         }
-        kind = S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 3;
-        size = kind == 2 ? static_cast<uint64_t>(st.st_size) : 0;
-      }
-      if (kind == 1) {
-        subdirs.emplace_back(name, len);
-      } else if (!measure) {
-        leaves.push_back(PruneLeaf{std::string(name, len), kind == 2 ? size : 0});
-      } else if (kind == 2) {
-        seen += size;
-      }
-    };
+        if (kind == 0 || (kind == 2 && !sized)) {
+          struct stat st;
+          if (::fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            ok = ok && errno == ENOENT;  // removed since listed (another sweep): nothing left to count or delete
+            return;
+          }
+          kind = S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 3;
+          size = kind == 2 ? static_cast<uint64_t>(st.st_size) : 0;
+          mtimeMs = prune_mtime_ms_(st);
+        }
+        if (kind != 3 && mtimeMs > newest) {
+          newest = mtimeMs;
+        }
+        if (kind == 1) {
+          subdirs.emplace_back(name, len);
+        } else if (!measure) {
+          leaves.push_back(PruneLeaf{std::string(name, len), kind == 2 ? size : 0});
+        } else if (kind == 2) {
+          seen += size;
+        }
+      };
 
 #  if defined(__APPLE__)
     // Kind, size and mount status together, so no entry, nor any subdirectory opened later, needs a stat.
@@ -308,16 +323,18 @@ namespace fast_fs_hash {
           if (e.mountPoint) {
             ok = false;
           } else {
-            add(e.name, e.nameLen, e.kind, true, e.size);
+            add(e.name, e.nameLen, e.kind, true, e.size, e.mtimeNs / 1000000U);
           }
         })) {
       bytes += seen;
+      newestMs = newest > newestMs ? newest : newestMs;
       vetted = true;
       return true;
     }
     subdirs.clear();  // a volume without bulk support: start over through readdir
     leaves.clear();
     seen = 0;
+    newest = 0;
     ok = true;
 #  elif defined(__linux__) || defined(__FreeBSD__)
     // Records read straight off the fd: a DIR stream over it would cost a dup, an fstat and an fcntl per directory.
@@ -335,6 +352,9 @@ namespace fast_fs_hash {
         if (errno == EINTR) {
           continue;
         }
+        if (errno == ENOENT) {
+          break;  // Linux: the folder was removed since its open (another sweep): nothing left to list
+        }
         return false;
       }
       if (n == 0) {
@@ -347,18 +367,19 @@ namespace fast_fs_hash {
         uint16_t reclen;
         memcpy(&reclen, rec + 16, sizeof(reclen));
         const char * name = rec + 19;
-        add(name, ::strlen(name), prune_dirent_kind_(static_cast<unsigned char>(rec[18])), false, 0);
+        add(name, ::strlen(name), prune_dirent_kind_(static_cast<unsigned char>(rec[18])), false, 0, 0);
 #    else
         const struct dirent * d = reinterpret_cast<const struct dirent *>(buf + off);
         const uint16_t reclen = d->d_reclen;
         if (d->d_fileno != 0) {  // 0 marks a deleted slot, which readdir skips too
-          add(d->d_name, d->d_namlen, prune_dirent_kind_(d->d_type), false, 0);
+          add(d->d_name, d->d_namlen, prune_dirent_kind_(d->d_type), false, 0, 0);
         }
 #    endif
         off += reclen;
       }
     }
     bytes += seen;
+    newestMs = newest > newestMs ? newest : newestMs;
     return true;
 #  endif
 
@@ -374,20 +395,25 @@ namespace fast_fs_hash {
     ::rewinddir(d);  // the dup shares the offset a failed bulk scan moved
     struct dirent * e;
     while ((e = ::readdir(d)) != nullptr) {
-      add(e->d_name, ::strlen(e->d_name), prune_dirent_kind_(e->d_type), false, 0);
+      add(e->d_name, ::strlen(e->d_name), prune_dirent_kind_(e->d_type), false, 0, 0);
     }
     ::closedir(d);
     bytes += seen;
+    newestMs = newest > newestMs ? newest : newestMs;
     return true;
 #  endif
   }
 
   /**
-   * Sum the tree's regular-file bytes; when `remove` and not `dryRun`, delete it (bytes counted once unlinked). True
-   * if gone, or read whole. Each directory opens from its parent's fd with O_NOFOLLOW, so depth is bounded by the fd
-   * limit and a symlink, even swapped in midway, is never followed; another file system is never entered.
+   * Sum the tree's regular-file bytes, and raise `newestMs` to the newest mtime of its directories and regular files;
+   * when `remove` and not `dryRun`, delete it too (bytes counted once unlinked). 1 once removed (or read whole), 0 when
+   * another remover took its root first, -1 when part of it could not be read or removed. Each
+   * directory opens from its parent's fd with O_NOFOLLOW, so depth is bounded by the fd limit and a symlink, even
+   * swapped in midway, is never followed; another file system is never entered.
    */
-  inline bool prune_walk_tree_(const std::string & path, bool remove, bool dryRun, uint64_t & bytes) noexcept {
+  inline int prune_walk_tree_(
+    const std::string & path, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs
+  ) noexcept {
     const bool willDelete = remove && !dryRun;
 
     struct Frame {
@@ -399,29 +425,50 @@ namespace fast_fs_hash {
     };
     std::vector<Frame> stack;
     std::vector<PruneLeaf> leaves;
-    PruneFsId home{0, false};
+    PruneFsId home{0, false, 0};
 
     // Opens `name` under `at` and pushes its frame, its leaves already deleted. False when it cannot be entered.
     const auto enter = [&](int at, const char * name, bool vetted) noexcept -> bool {
       const int fd = ::openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       if (fd < 0) {
+        if (errno == ENOENT) {
+          return true;  // already gone: nothing to delete, nothing pushed
+        }
+        struct stat st;  // an unreadable directory's mtime still counts, as a bulk listing gives it; a mount's never
+        if (
+          ::fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+          (stack.empty() || static_cast<uint64_t>(st.st_dev) == home.dev) && prune_mtime_ms_(st) > newestMs
+        ) {
+          newestMs = prune_mtime_ms_(st);
+        }
         return false;
       }
-      PruneFsId id;
+      PruneFsId id{0, false, 0};
       // `..` of a mount root is the directory it is mounted on, so a unit that is itself a mount shows too.
-      const bool sameFs = vetted ||
-        (prune_fs_id_(fd, "", id) && !id.mountRoot && (!stack.empty() || prune_fs_id_(fd, "..", home)) &&
-         id.dev == home.dev);
+      bool sameFs = vetted;
+      if (!sameFs) {
+        if (!prune_fs_id_(fd, "", id) || (stack.empty() && !prune_fs_id_(fd, "..", home))) {
+          const bool gone = errno == ENOENT;  // removed since the open (another sweep): nothing left to delete
+          ::close(fd);
+          return gone;
+        }
+        sameFs = !id.mountRoot && id.dev == home.dev;
+      }
+      if (sameFs && id.mtimeMs > newestMs) {
+        newestMs = id.mtimeMs;  // a vetted listing gave it already, from the parent's; a mount is not the tree's
+      }
       Frame frame{fd, {}, 0, true, false};
       leaves.clear();
-      if (!sameFs || !prune_list_dir_(fd, !willDelete, frame.subdirs, leaves, bytes, frame.ok, frame.vetted)) {
+      if (
+        !sameFs || !prune_list_dir_(fd, !willDelete, frame.subdirs, leaves, bytes, newestMs, frame.ok, frame.vetted)
+      ) {
         ::close(fd);
         return false;
       }
       for (const PruneLeaf & leaf : leaves) {
         if (::unlinkat(fd, leaf.name.c_str(), 0) == 0) {
           bytes += leaf.size;
-        } else {
+        } else if (errno != ENOENT) {
           frame.ok = false;
         }
       }
@@ -430,7 +477,10 @@ namespace fast_fs_hash {
     };
 
     if (!enter(AT_FDCWD, path.c_str(), false)) {
-      return false;
+      return -1;
+    }
+    if (stack.empty()) {
+      return 0;  // the unit itself was already gone
     }
     for (;;) {
       Frame & top = stack.back();
@@ -446,10 +496,17 @@ namespace fast_fs_hash {
       ::close(top.fd);
       stack.pop_back();
       if (stack.empty()) {
-        return ok && (!willDelete || ::unlinkat(AT_FDCWD, path.c_str(), AT_REMOVEDIR) == 0);
+        if (!ok) {
+          return -1;
+        }
+        return !willDelete || ::unlinkat(AT_FDCWD, path.c_str(), AT_REMOVEDIR) == 0 ? 1 : errno == ENOENT ? 0 : -1;
       }
       Frame & parent = stack.back();
-      if (!ok || (willDelete && ::unlinkat(parent.fd, parent.subdirs[parent.next - 1].c_str(), AT_REMOVEDIR) != 0)) {
+      if (
+        !ok ||
+        (willDelete && ::unlinkat(parent.fd, parent.subdirs[parent.next - 1].c_str(), AT_REMOVEDIR) != 0 &&
+         errno != ENOENT)
+      ) {
         parent.ok = false;
       }
     }
@@ -457,14 +514,17 @@ namespace fast_fs_hash {
 
   /** mtime of the sweep stamp in unix-ms, or 0 when it does not exist / is unreadable. */
   inline uint64_t prune_stamp_read_(const std::string & p) noexcept {
-    struct stat st;
-    return ::stat(p.c_str(), &st) == 0 ? prune_mtime_ms_(st) : 0;
+    struct stat st;  // the entry itself: a symlink planted there is never followed
+    return ::lstat(p.c_str(), &st) == 0 ? prune_mtime_ms_(st) : 0;
   }
 
   /** Create/refresh the stamp. Best-effort: a read-only directory just keeps sweeping. */
   inline void prune_stamp_write_(const std::string & p) noexcept {
-    const int fd = ::open(p.c_str(), O_WRONLY | O_CREAT, 0644);
+    const int fd = ::open(p.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);  // never through a symlink
     if (fd < 0) {
+      if (errno == ELOOP || errno == EMLINK) {  // EMLINK: FreeBSD's O_NOFOLLOW answer for a link
+        ::utimensat(AT_FDCWD, p.c_str(), nullptr, AT_SYMLINK_NOFOLLOW);  // a link planted there is stamped itself
+      }
       return;
     }
     ::futimens(fd, nullptr);  // both timestamps = now, from the kernel clock
@@ -535,14 +595,26 @@ namespace fast_fs_hash {
     ::FindClose(h);
   }
 
-  inline bool prune_unlink_(const std::string & p) noexcept {
+  /** Whether the last Win32 call failed because the entry is not there. */
+  inline bool prune_gone_() noexcept {
+    const DWORD e = ::GetLastError();
+    return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+  }
+
+  /** 1 removed, 0 already gone (another sweep or the owner got there first), -1 failed. */
+  inline int prune_unlink_(const std::string & p) noexcept {
     std::wstring w = count_widen_(p);
-    return !w.empty() && ::DeleteFileW(w.c_str()) != 0;
+    if (w.empty()) {
+      return -1;
+    }
+    return ::DeleteFileW(w.c_str()) != 0 ? 1 : prune_gone_() ? 0 : -1;
   }
 
   /** Win32 counterpart of the POSIX prune_walk_tree_. A reparse point (symlink, junction, volume mount) is never
    *  entered, only removed as itself, so the walk stays on the tree's volume; depth is bounded by the path limit. */
-  inline bool prune_walk_tree_(const std::string & path, bool remove, bool dryRun, uint64_t & bytes) noexcept {
+  inline int prune_walk_tree_(
+    const std::string & path, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs
+  ) noexcept {
     const bool willDelete = remove && !dryRun;
 
     struct Frame {
@@ -564,7 +636,7 @@ namespace fast_fs_hash {
       WIN32_FIND_DATAW fd;
       HANDLE h = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
       if (h == INVALID_HANDLE_VALUE) {
-        return false;
+        return prune_gone_();  // already gone: nothing to delete, nothing pushed
       }
       Frame frame{std::move(dir), {}, 0, true};
       leaves.clear();
@@ -576,6 +648,15 @@ namespace fast_fs_hash {
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         const uint64_t size = isDir ? 0 : ((static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow);
+        if (!isReparse) {
+          ULARGE_INTEGER ft;
+          ft.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+          ft.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+          const uint64_t mtimeMs = ft.QuadPart / 10000ULL - 11644473600000ULL;  // 100ns since 1601 → ms since 1970
+          if (mtimeMs > newestMs) {
+            newestMs = mtimeMs;
+          }
+        }
         if (isDir && !isReparse) {
           frame.subdirs.emplace_back(wname);
         } else if (willDelete) {
@@ -589,7 +670,7 @@ namespace fast_fs_hash {
         const std::wstring child = frame.path + L"\\" + leaf.name;
         if ((leaf.dirLink ? ::RemoveDirectoryW(child.c_str()) : ::DeleteFileW(child.c_str())) != 0) {
           bytes += leaf.size;
-        } else {
+        } else if (!prune_gone_()) {
           frame.ok = false;
         }
       }
@@ -599,7 +680,10 @@ namespace fast_fs_hash {
 
     std::wstring root = count_widen_(path);
     if (root.empty() || !enter(std::move(root))) {
-      return false;
+      return -1;
+    }
+    if (stack.empty()) {
+      return 0;  // the unit itself was already gone
     }
     for (;;) {
       Frame & top = stack.back();
@@ -610,12 +694,15 @@ namespace fast_fs_hash {
         }
         continue;
       }
-      const bool gone = top.ok && (!willDelete || ::RemoveDirectoryW(top.path.c_str()) != 0);
+      int removed = top.ok ? 1 : -1;
+      if (removed > 0 && willDelete && ::RemoveDirectoryW(top.path.c_str()) == 0) {
+        removed = prune_gone_() ? 0 : -1;
+      }
       stack.pop_back();
       if (stack.empty()) {
-        return gone;
+        return removed;
       }
-      if (!gone) {
+      if (removed < 0) {
         stack.back().ok = false;
       }
     }
@@ -647,7 +734,7 @@ namespace fast_fs_hash {
       FILE_SHARE_READ | FILE_SHARE_WRITE,
       nullptr,
       OPEN_ALWAYS,
-      FILE_ATTRIBUTE_HIDDEN,
+      FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_OPEN_REPARSE_POINT,  // a link planted there is stamped, never its target
       nullptr
     );
     if (h == INVALID_HANDLE_VALUE) {
@@ -680,6 +767,7 @@ namespace fast_fs_hash {
     uint64_t mtimeMs = 0;  // newest member's mtime
     uint64_t size = 0;  // sum of member sizes
     bool pinned = false;  // a member is named in `keep` — never evict this unit
+    uint32_t first = 0;  // the member whose path sorts first: orders units of one mtime, whatever readdir gave
     std::vector<uint32_t> members;
   };
 
@@ -687,51 +775,124 @@ namespace fast_fs_hash {
    *  sweep from ever deleting the marker that times it. */
   inline constexpr const char * PRUNE_STAMP_NAME = ".fast-fs-hash-prune";
 
-  /** Releases a held lease unless disarmed — so any early return or throw frees it. */
+  /** Releases the claim `token` took unless disarmed — so any early return or throw frees it, never a later
+   *  holder's claim. */
   class PruneLeaseGuard {
    public:
-    explicit PruneLeaseGuard(const std::string * key) noexcept : key_(key) {}
+    PruneLeaseGuard(const std::string * key, uint64_t token) noexcept : key_(key), token_(token) {}
     PruneLeaseGuard(const PruneLeaseGuard &) = delete;
     PruneLeaseGuard & operator=(const PruneLeaseGuard &) = delete;
-    void disarm() noexcept { key_ = nullptr; }
+    void disarm() noexcept { this->key_ = nullptr; }
     ~PruneLeaseGuard() {
-      if (key_ != nullptr) {
-        LeaseRegistry::release(*key_);
+      if (this->key_ != nullptr) {
+        LeaseRegistry::release(*this->key_, this->token_);
       }
     }
 
    private:
     const std::string * key_;
+    uint64_t token_;
   };
 
+  /** Which folder `path` names, links followed; false when it cannot be opened. */
+  inline bool prune_root_identity_(const std::string & path, uint64_t & volume, uint64_t & file) noexcept {
+#if defined(_WIN32)
+    const HANDLE h = ::CreateFileW(
+      count_widen_(path).c_str(),
+      FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS,  // a folder too
+      nullptr
+    );
+    if (h == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    const bool ok = ::GetFileInformationByHandle(h, &info) != 0;
+    ::CloseHandle(h);
+    if (!ok) {
+      return false;
+    }
+    volume = info.dwVolumeSerialNumber;
+    file = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    return true;
+#else
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0) {
+      return false;
+    }
+    volume = static_cast<uint64_t>(st.st_dev);
+    file = static_cast<uint64_t>(st.st_ino);
+    return true;
+#endif
+  }
+
+  /** `roots` without the later spellings of a folder already listed (the same path twice, or through a link), into
+   *  `out`, copied from the first alias on; false when every root is a folder of its own (`out` then unused). */
+  inline bool prune_drop_alias_roots_(const std::vector<std::string> & roots, std::vector<std::string> & out) noexcept {
+    std::vector<std::pair<uint64_t, uint64_t>> seen;
+    seen.reserve(roots.size());
+    bool dropped = false;
+    for (size_t i = 0; i < roots.size(); ++i) {
+      std::pair<uint64_t, uint64_t> id;
+      if (prune_root_identity_(roots[i], id.first, id.second)) {  // a missing root contributes nothing either way
+        if (std::find(seen.begin(), seen.end(), id) != seen.end()) {
+          if (!dropped) {
+            dropped = true;
+            out.assign(roots.begin(), roots.begin() + static_cast<ptrdiff_t>(i));
+          }
+          continue;
+        }
+        seen.push_back(id);
+      }
+      if (dropped) {
+        out.push_back(roots[i]);
+      }
+    }
+    return dropped;
+  }
+
   inline void prune_files_run(
-    const std::vector<std::string> & roots, const PruneOptions & o, PruneResult & res
+    const std::vector<std::string> & givenRoots, const PruneOptions & o, PruneResult & res
   ) noexcept {
     // Gates, cheapest first. The lease is a process-global claim (free, forgotten on
     // restart); the stamp is its on-disk counterpart (one stat, survives restarts).
     // Both are taken here rather than in JS so a failure below cannot leak them.
-    const bool leasing = !o.dryRun && o.leaseKey != nullptr && !o.leaseKey->empty() && o.leaseTtlNs != 0;
-    if (leasing && !LeaseRegistry::claim(*o.leaseKey, o.leaseTtlNs)) {
+    const bool leasing = !o.dryRun && !o.leaseKey.empty() && o.leaseTtlNs != 0;
+    const uint64_t leaseToken = leasing ? LeaseRegistry::claim(o.leaseKey, o.leaseTtlNs) : 0;
+    if (leasing && leaseToken == 0) {
       res.skipped = true;
       return;
     }
-    PruneLeaseGuard leaseGuard(leasing ? o.leaseKey : nullptr);
+    PruneLeaseGuard leaseGuard(leasing ? &o.leaseKey : nullptr, leaseToken);
 
     std::string stampPath;
-    if (!o.dryRun && o.stampCutoffMs != 0 && !roots.empty()) {
-      stampPath = roots[0];
+    if (!o.dryRun && o.stampCutoffMs != 0 && !givenRoots.empty()) {
+      stampPath = givenRoots[0];  // the first root is never dropped as an alias
       if (!stampPath.empty() && stampPath.back() != '/' && stampPath.back() != '\\') {
         stampPath += '/';
       }
       // A per-policy marker name, so two policies over one directory gate independently
       // instead of the first one's stamp silencing the second for the whole interval.
-      stampPath += o.stampName != nullptr && !o.stampName->empty() ? o.stampName->c_str() : PRUNE_STAMP_NAME;
+      stampPath += !o.stampName.empty() ? o.stampName.c_str() : PRUNE_STAMP_NAME;
       const uint64_t stamped = prune_stamp_read_(stampPath);
-      if (stamped != 0 && stamped >= o.stampCutoffMs) {
+      const auto now = std::chrono::system_clock::now().time_since_epoch();
+      const auto nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+      // A stamp more than one interval ahead (a clock set back, a directory copied from elsewhere) is stale, not a
+      // gate for years; one a little ahead (a file server's clock) still gates.
+      if (stamped != 0 && stamped >= o.stampCutoffMs && stamped <= nowMs + (nowMs - o.stampCutoffMs)) {
         res.skipped = true;
         return;  // guard releases the lease: nobody swept, so nobody should hold it
       }
     }
+
+    // After the gates, so a call they skip costs no stat per root. A folder listed twice would be two sets of units, so
+    // keepNewest would protect one copy of its newest file and the budget evict the other: the same file.
+    std::vector<std::string> distinctRoots;
+    const std::vector<std::string> & roots =
+      givenRoots.size() > 1 && prune_drop_alias_roots_(givenRoots, distinctRoots) ? distinctRoots : givenRoots;
 
     // Reached only when the sweep actually ran (a no-op sweep counts): keep the
     // lease for its interval and record the time on disk.
@@ -771,7 +932,7 @@ namespace fast_fs_hash {
     }
 #endif
 
-    const CountFilesOptions filter{o.globs, o.exts, o.excludeGlobs, 0, false, true, o.skipHidden};
+    const CountFilesOptions filter{&o.globs, &o.exts, &o.excludeGlobs, 0, false, true, o.skipHidden};
     std::vector<PruneEntry> entries;
     bool statsFilled = false;  // true when enumeration already supplied mtime/size
 
@@ -792,6 +953,24 @@ namespace fast_fs_hash {
       for (const auto & root : roots) {
         prune_enumerate_(root, filter, o.dirUnits, entries);
       }
+    }
+
+    // The interval markers (`.fast-fs-hash-prune`, `.fast-fs-hash-prune.<id>`) are never retention candidates: the
+    // newest is usually one, and would take the slot keepNewest protects. Hidden names only show without skipHidden.
+    if (!o.skipHidden && !o.removeAll) {
+      const size_t stampLen = ::strlen(PRUNE_STAMP_NAME);
+      entries.erase(
+        std::remove_if(
+          entries.begin(),
+          entries.end(),
+          [stampLen](const PruneEntry & e) noexcept {
+            const char * name = e.path.c_str() + e.nameOff;
+            return ::strncmp(name, PRUNE_STAMP_NAME, stampLen) == 0 &&
+              (name[stampLen] == '\0' || name[stampLen] == '.');
+          }
+        ),
+        entries.end()
+      );
     }
 
     // Cheap guard (post-enumeration, names only): below threshold → nothing to prune.
@@ -816,11 +995,15 @@ namespace fast_fs_hash {
     }
 #endif
 
-    // A directory's own size says nothing about what it holds, so a byte budget over
-    // dir units has to walk each one. Only then: it costs a full tree scan per candidate.
-    if (o.dirUnits && (o.maxTotalBytes != 0 || o.minFreeBytes != 0)) {
+    // A dir unit's bytes and age are its tree's (a folder's mtime moves only when a direct entry comes or goes): a
+    // walk per candidate where they decide. Budgets order every unit; the age cutoff alone walks only the folders it
+    // would evict, a tree being never older than its folder.
+    if (o.dirUnits && !o.removeAll) {
+      const bool ordered = o.maxCount != 0 || o.maxTotalBytes != 0 || o.minFreeBytes != 0;
       for (PruneEntry & e : entries) {
-        prune_walk_tree_(e.path, false, false, e.size);
+        if (ordered || (o.olderThanMs != 0 && e.mtimeMs < o.olderThanMs)) {
+          prune_walk_tree_(e.path, false, false, e.size, e.mtimeMs);
+        }
       }
     }
 
@@ -832,13 +1015,13 @@ namespace fast_fs_hash {
 
     // `keep` is ground truth from the caller ("this is the artifact I just wrote"),
     // so it pins the whole unit — the sidecars go with it or the group is useless.
-    const bool hasKeep = o.keep != nullptr && !o.keep->empty();
+    const bool hasKeep = !o.keep.empty();
     const auto pinned_ = [&](const PruneEntry & e) noexcept -> bool {
       if (!hasKeep) {
         return false;
       }
       const char * name = e.path.c_str() + e.nameOff;
-      for (const std::string & k : *o.keep) {
+      for (const std::string & k : o.keep) {
         if (k == name) {
           return true;
         }
@@ -848,27 +1031,31 @@ namespace fast_fs_hash {
 
     // Build units — one per file, or grouped by suffix-strip key.
     std::vector<PruneUnit> units;
-    if (o.groupSuffixes->empty()) {
+    if (o.groupSuffixes.empty()) {
       units.reserve(entries.size());
       for (uint32_t i = 0, n = static_cast<uint32_t>(entries.size()); i < n; ++i) {
-        units.push_back(PruneUnit{entries[i].mtimeMs, entries[i].size, pinned_(entries[i]), {i}});
+        units.push_back(PruneUnit{entries[i].mtimeMs, entries[i].size, pinned_(entries[i]), i, {i}});
       }
     } else {
       std::unordered_map<std::string, uint32_t> byKey;
       byKey.reserve(entries.size());
       for (uint32_t i = 0, n = static_cast<uint32_t>(entries.size()); i < n; ++i) {
         const PruneEntry & e = entries[i];
-        std::string key = prune_group_key_(e.path, e.nameOff, *o.groupSuffixes);
+        std::string key = prune_group_key_(e.path, e.nameOff, o.groupSuffixes);
         auto it = byKey.find(key);
         uint32_t ui;
         if (it == byKey.end()) {
           ui = static_cast<uint32_t>(units.size());
           byKey.emplace(std::move(key), ui);
           units.emplace_back();
+          units.back().first = i;
         } else {
           ui = it->second;
         }
         PruneUnit & u = units[ui];
+        if (e.path < entries[u.first].path) {
+          u.first = i;
+        }
         u.pinned = u.pinned || pinned_(e);
         u.members.push_back(i);
         u.size += e.size;
@@ -878,9 +1065,10 @@ namespace fast_fs_hash {
       }
     }
 
-    // Newest-first, then flag keep/evict per policy (most-restrictive wins).
-    std::sort(units.begin(), units.end(), [](const PruneUnit & a, const PruneUnit & b) noexcept {
-      return a.mtimeMs > b.mtimeMs;
+    // Newest first, then flag keep/evict per policy (most-restrictive wins); one mtime (coarse clocks, cp -p, tar)
+    // ordered by path, so the survivors never follow readdir.
+    std::sort(units.begin(), units.end(), [&entries](const PruneUnit & a, const PruneUnit & b) noexcept {
+      return a.mtimeMs != b.mtimeMs ? a.mtimeMs > b.mtimeMs : entries[a.first].path < entries[b.first].path;
     });
 
     std::vector<char> evict(units.size(), 0);
@@ -952,14 +1140,23 @@ namespace fast_fs_hash {
           // A tree that came apart halfway still reports the bytes it freed. A dryRun, like the
           // file mode's, reports what it would take and never an error.
           uint64_t freed = 0;
-          const bool gone = prune_walk_tree_(e.path, true, o.dryRun, freed);
+          uint64_t newest = 0;
+          const int removed = prune_walk_tree_(e.path, true, o.dryRun, freed, newest);
           res.deletedBytes += freed;
-          ++(gone || o.dryRun ? res.deleted : res.errors);
-        } else if (o.dryRun || prune_unlink_(e.path)) {
-          ++res.deleted;
-          res.deletedBytes += e.size;
+          if (removed > 0 || o.dryRun) {
+            ++res.deleted;
+          } else if (removed < 0) {
+            ++res.errors;
+          }
         } else {
-          ++res.errors;  // in-use / permission → left in place, flagged as a failure
+          // An entry already gone (another sweep, its owner) is counted by whoever removed it: neither here.
+          const int removed = o.dryRun ? 1 : prune_unlink_(e.path);
+          if (removed > 0) {
+            ++res.deleted;
+            res.deletedBytes += e.size;
+          } else if (removed < 0) {
+            ++res.errors;  // in-use / permission → left in place, flagged as a failure
+          }
         }
       }
     }

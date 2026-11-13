@@ -6,7 +6,8 @@
  * ```
  * [header: 80 bytes, uncompressed]
  * [uncompressed payloads section, uncompressed]
- * [LZ4 compressed body]
+ * [body: LZ4 compressed, or plain (BodyFormat in the magic)]
+ * [trailer: 24 bytes — statsSinceNs, writtenAtNs, XXH3-64 checksum of every byte before it]
  * ```
  *
  * The header is 80 bytes (pure on-disk format, no in-memory-only fields).
@@ -15,7 +16,7 @@
  * ```
  * [uncompressedPayloadDir: uncompressedPayloadItemCount × 4][uncompressed payload bytes]
  * ```
- * The LZ4 body contains:
+ * The body, decompressed, contains:
  * ```
  * [entries: fileCount × 48 bytes]
  * [compressedPayloadDir: compressedPayloadItemCount × 4 bytes]
@@ -24,7 +25,7 @@
  * [compressed payload bytes]
  * ```
  *
- * In-memory dataBuf layout mirrors disk exactly.
+ * In-memory dataBuf is the disk layout with the body decompressed and no trailer.
  *
  * ### CacheStateBuf
  *
@@ -35,10 +36,10 @@
  * @internal
  */
 
-/** Binary format magic ID — low 3 bytes are 'F','S','H'. The high byte is
+/** Binary format magic ID — low 3 bytes are 'F','S','2'. The high byte is
  *  the body encoding (see {@link BodyFormat}). Mask the on-disk u32 with
  *  {@link MAGIC_ID_MASK} before comparing identity. */
-export const MAGIC_ID = 0x00485346;
+export const MAGIC_ID = 0x00325346;
 
 /** Mask for extracting the format ID (low 3 bytes) from the on-disk magic. */
 export const MAGIC_ID_MASK = 0x00ffffff;
@@ -108,12 +109,12 @@ export const CACHE_MAX_UNCOMPRESSED_PAYLOADS_SIZE = 128 * 1024 * 1024;
 
 // - CacheStateBuf offsets
 
-/** Fixed header size of the state buffer (excluding variable-length cachePath). */
-export const STATE_HEADER_SIZE = 96;
+/** Size of the state buffer. */
+export const STATE_HEADER_SIZE = 112;
 
 /** Must match the native `CACHE_ABI_VERSION`; asserted at load so a stale binary
  *  can't silently misread the layout. Bump alongside any layout change here. */
-export const CACHE_ABI_VERSION = 2;
+export const CACHE_ABI_VERSION = 4;
 
 /** State byte 0: fingerprint (16 bytes, JS→C++). */
 export const S_FINGERPRINT = 0;
@@ -154,5 +155,14 @@ export const S_CANCEL_FLAG = 80;
 /** State byte 84: fileCount (u32, JS→C++). */
 export const S_FILE_COUNT = 84;
 
-/** State byte 92: flags (u32, JS→C++). Bit 0 = resolveOnly. */
+/** State byte 88: racyTickMs (i32, JS→C++): FAST_FS_HASH_RACY_TICK_MS for the operation, -1 the default ticks. */
+export const S_RACY_TICK_MS = 88;
+
+/** State byte 92: flags (u32, JS→C++): {@link FLAG_RESOLVE_ONLY}, {@link FLAG_REUSE_LIST}. */
 export const S_FLAGS = 92;
+
+/** {@link S_FLAGS} bit for a cache write: resolve the entries, write nothing. */
+export const FLAG_RESOLVE_ONLY = 1;
+
+/** {@link S_FLAGS} bit for a cache open: the cache has no file list of its own, the disk's is taken. */
+export const FLAG_REUSE_LIST = 2;

@@ -7,7 +7,7 @@
  * trace-mapping as an oracle, on top of the explicit edge cases below.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -364,6 +364,23 @@ describe("SourceMap vs @jridgewell/trace-mapping", () => {
   });
 });
 
+describe("SourceMap.openSync over a replaced file", () => {
+  it.skipIf(process.platform === "win32")("re-reads a .map replaced by one of the same size and mtime", () => {
+    const path = mapFile(makeMap([[[0, 0, 0, 0]]], { sources: ["src/a.ts"] }));
+    const staged = `${path}.next`;
+    const packed = new Date("1985-10-26T08:15:00Z");
+    utimesSync(path, packed, packed);
+    const first = SourceMap.openSync(path);
+    writeFileSync(staged, JSON.stringify(makeMap([[[0, 0, 0, 0]]], { sources: ["src/b.ts"] })));
+    utimesSync(staged, packed, packed);
+    renameSync(staged, path);
+    const second = SourceMap.openSync(path);
+    expect([first?.sources[0], second?.sources[0]]).toEqual([join(ROOT, "src/a.ts"), join(ROOT, "src/b.ts")]);
+    first?.dispose();
+    second?.dispose();
+  });
+});
+
 describe("SourceMap.open / openSync", () => {
   it("reads a file, and async matches sync", async () => {
     const path = mapFile(makeMap([[[0, 0, 4, 2]]]));
@@ -497,6 +514,12 @@ describe("SourceMap.openFor / openForSync", () => {
     const js = generated("bad-target.js", "./not-a-map.json");
     expect(SourceMap.openForSync(js)).toBeNull();
     await expect(SourceMap.openFor(js)).resolves.toBeNull();
+  });
+
+  it("returns null instead of throwing when the sibling .map, found without a directive, is a non-map", async () => {
+    const js = generated("bad-sibling.js");
+    writeFileSync(`${js}.map`, "<html>nope</html>");
+    expect([SourceMap.openForSync(js), await SourceMap.openFor(js)]).toEqual([null, null]);
   });
 
   it("returns null for a remote map, a dangling directive, and a missing file", async () => {

@@ -14,7 +14,7 @@ namespace fast_fs_hash {
    * Static write — acquires an exclusive lock, hashes all files,
    * LZ4-compresses, and writes a brand-new cache file without reading the old one.
    *
-   * On-disk format: [header:80 uncompressed][uncompressed section][LZ4(body)]
+   * On-disk format: [header:80 uncompressed][uncompressed section][body, LZ4 or plain][trailer:24]
    *
    * All config (version, fingerprint, lockTimeoutMs, userValues, fileCount)
    * is read from CacheStateBuf by the binding function and copied to member fields.
@@ -142,6 +142,8 @@ namespace fast_fs_hash {
 
     FfshFile::LockCancel cancel_;
     FfshFile lockedFile_;
+    /** Taken when the call is made: every stat this write records comes after it (the trailer's racily-clean bound). */
+    uint64_t statsSinceNs_ = cacheNowNs();
 
     CacheEntry * runEntries_ = nullptr;
     const uint32_t * runPathEnds_ = nullptr;
@@ -268,8 +270,9 @@ namespace fast_fs_hash {
         const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
         const size_t bodyTotal =
           static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
-        this->writeSuccess_ =
-          compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
+        this->writeSuccess_ = compressAndWriteCache(
+          hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_, this->statsSinceNs_
+        );
         return;
       }
       // Fresh dataBuf: no existing compressed/uncompressed sections, so the
@@ -284,7 +287,8 @@ namespace fast_fs_hash {
         this->compressedPayloads_,
         this->uncompressedPayloads_,
         this->lockedFile_,
-        this->resultStat_
+        this->resultStat_,
+        this->statsSinceNs_
       );
     }
 

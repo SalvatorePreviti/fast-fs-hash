@@ -155,6 +155,10 @@ describe("normalizeFilePaths", () => {
 
   //  - Fuzz: the two implementations must not diverge on any shape
 
+  it("drops an empty first segment instead of returning a rooted-looking path", () => {
+    expect([expectAgree("/proj", ["/proj//b.ts"]), toRelativePath("/proj", "/proj//b.ts")]).toEqual([["b.ts"], "b.ts"]);
+  });
+
   it("resolves a single path the same way through toRelativePath", () => {
     expect(toRelativePath("/proj", "/proj/src/a.ts")).toBe("src/a.ts");
     expect(toRelativePath("/proj", "/proj/./a.ts")).toBe("a.ts");

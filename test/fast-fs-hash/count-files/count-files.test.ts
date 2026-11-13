@@ -143,6 +143,22 @@ describe("countFiles", () => {
     expect(await count([TMP_DIR, sub], { max: 10 })).toBe(10); // capped below the total of 11
   });
 
+  it("follows a root that is a symlink to a folder", async () => {
+    const link = `${TMP_DIR}-root-link`;
+    rmSync(link, { force: true });
+    symlinkSync(TMP_DIR, link);
+    try {
+      const counts = [await count(link, { recursive: true, onlyFiles: true }), await count(link, { onlyFiles: true })];
+      expect(counts).toEqual([
+        await count(TMP_DIR, { recursive: true, onlyFiles: true }),
+        await count(TMP_DIR, { onlyFiles: true }),
+      ]);
+      expect(counts[0]).toBeGreaterThan(0);
+    } finally {
+      rmSync(link, { force: true });
+    }
+  });
+
   it("counts symlinks by default but not with onlyFiles, and never descends them", async () => {
     const linkDir = join(TMP_DIR, "sub", "deep");
     const p = join(TMP_DIR, "link-to-file");

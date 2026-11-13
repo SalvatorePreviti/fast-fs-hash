@@ -17,30 +17,43 @@ import { binding } from "./init-native";
 const { leaseClaim, leaseRelease: nativeRelease, leaseSize, leaseClear } = binding;
 
 /**
- * Take the lease on `key` for the next `ttlMs`. Returns `true` exactly once per
- * interval, process-wide — the caller that gets it owns the work; everyone else
- * must skip, not wait.
+ * Take the lease on `key` for the next `ttlMs`. Returns a nonzero token exactly once
+ * per interval, process-wide — the caller that gets it owns the work; everyone else
+ * gets `0` and must skip, not wait. The token is truthy, so `if (tryLease(...))`
+ * reads as a yes/no.
  *
  * The lease is taken *before* the work runs, so two concurrent callers can
- * never both win. Call {@link releaseLease} if the work fails, otherwise the
- * key stays held for the full interval.
+ * never both win. Call {@link releaseLease} with the token if the work fails,
+ * otherwise the key stays held for the full interval.
  *
- * A `ttlMs` of `0` or less always returns `true` and records nothing.
+ * A `ttlMs` of `0` or less (or `NaN`) always returns a token and records nothing;
+ * releasing that token does nothing.
  *
  * @example
  * ```ts
- * if (tryLease(`prune:${cacheDir}`, 60 * 60_000)) {
- *   await pruneFiles(cacheDir, { maxAgeMs: 7 * 24 * 60 * 60_000 });
+ * const lease = tryLease(`prune:${cacheDir}`, 60 * 60_000);
+ * if (lease) {
+ *   try {
+ *     await pruneFiles(cacheDir, { maxAgeMs: 7 * 24 * 60 * 60_000 });
+ *   } catch (error) {
+ *     releaseLease(`prune:${cacheDir}`, lease);
+ *     throw error;
+ *   }
  * }
  * ```
  */
-export function tryLease(key: string, ttlMs: number): boolean {
+export function tryLease(key: string, ttlMs: number): number {
   return leaseClaim(key, ttlMs);
 }
 
-/** Drop a lease so the next caller retries instead of waiting out the interval. */
-export function releaseLease(key: string): void {
-  nativeRelease(key);
+/**
+ * Drop the lease `token` (from {@link tryLease}) holds on `key`, so the next caller
+ * retries instead of waiting out the interval. Once that lease has expired and another
+ * caller claimed `key`, this does nothing: work that outlived its interval never frees
+ * the next holder's lease.
+ */
+export function releaseLease(key: string, token: number): void {
+  nativeRelease(key, token);
 }
 
 /**
@@ -55,13 +68,14 @@ export function releaseLease(key: string): void {
  * need the result, hold the value yourself and let losers read it.
  */
 export async function withLease<T>(key: string, ttlMs: number, fn: () => T | Promise<T>): Promise<T | undefined> {
-  if (!leaseClaim(key, ttlMs)) {
+  const token = leaseClaim(key, ttlMs);
+  if (token === 0) {
     return undefined;
   }
   try {
     return await fn();
   } catch (error) {
-    nativeRelease(key); // failed — let it be retried rather than wait out the interval
+    nativeRelease(key, token); // failed — let it be retried rather than wait out the interval
     throw error;
   }
 }

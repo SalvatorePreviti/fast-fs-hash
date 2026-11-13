@@ -42,6 +42,41 @@ afterAll(() => {
   rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
+describe("a reused instance without a watcher", () => {
+  it("sees a file changed on disk since its last open", async () => {
+    const f = fx("reuse-1.txt");
+    writeWithMtime(f, "one\n");
+    const cache = new FileHashCache({ cachePath: cp(), files: [f], rootPath: FIXTURE_DIR });
+    {
+      using s = await cache.open();
+      await s.write();
+    }
+    {
+      using s = await cache.open();
+      expect(s.status).toBe("upToDate");
+    }
+    writeWithMtime(f, "one, changed\n");
+    using s = await cache.open();
+    expect(s.status).toBe("changed");
+  });
+
+  it("sees a file changed on disk beside another one invalidated", async () => {
+    const f = fx("reuse-2.txt");
+    const g = fx("reuse-3.txt");
+    writeWithMtime(f, "two\n");
+    writeWithMtime(g, "three\n");
+    const cache = new FileHashCache({ cachePath: cp(), files: [f, g], rootPath: FIXTURE_DIR });
+    {
+      using s = await cache.open();
+      await s.write();
+    }
+    writeWithMtime(f, "two, changed\n");
+    cache.invalidate([g]);
+    using s = await cache.open();
+    expect(s.status).toBe("changed");
+  });
+});
+
 // - needsOpen / checkCacheFile
 
 describe("needsOpen", () => {
@@ -59,6 +94,22 @@ describe("needsOpen", () => {
     // After write, second open should be upToDate
     {
       cache.invalidateAll();
+      using s = await cache.open();
+      expect(s.status).toBe("upToDate");
+    }
+    expect(cache.needsOpen).toBe(false);
+  });
+
+  it("false after an upToDate open of a cache written with a fingerprint by another instance", async () => {
+    const cachePath = cp();
+    const fingerprint = new Uint8Array(16).fill(7);
+    const options = { cachePath, files: [fx("a.txt")], rootPath: FIXTURE_DIR, fingerprint };
+    {
+      using s = await new FileHashCache(options).open();
+      await s.write();
+    }
+    const cache = new FileHashCache(options);
+    {
       using s = await cache.open();
       expect(s.status).toBe("upToDate");
     }
@@ -145,7 +196,7 @@ describe("needsOpen", () => {
 describe("checkCacheFile", () => {
   it("returns true before first open", async () => {
     const cache = new FileHashCache({ cachePath: cp(), files: [fx("a.txt")], rootPath: FIXTURE_DIR });
-    expect(await cache.checkCacheFile()).toBe(true);
+    expect(cache.checkCacheFile()).toBe(true);
   });
 
   it("returns false after write when file unchanged", async () => {
@@ -154,7 +205,7 @@ describe("checkCacheFile", () => {
 
     // Need a small delay to ensure the stat from _recordWriteSuccess has resolved
     await new Promise((r) => setTimeout(r, 50));
-    expect(await cache.checkCacheFile()).toBe(false);
+    expect(cache.checkCacheFile()).toBe(false);
   });
 });
 

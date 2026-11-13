@@ -9,6 +9,8 @@
  */
 
 import {
+  FLAG_RESOLVE_ONLY,
+  H_FILE_COUNT,
   H_FINGERPRINT_BYTE,
   H_PAYLOAD0_BYTE,
   H_PAYLOAD1_BYTE,
@@ -24,19 +26,16 @@ import {
 import {
   cacheClose,
   cacheWrite,
-  decodeFilePathsFromBuf,
   readCompressedPayloads,
   readUncompressedPayloads,
   STATUS_MAP,
   setupCancel,
   teardownCancel,
-  toAbsolutePaths,
 } from "./file-hash-cache-internal";
 import type { CacheStatus, FileHashCacheWriteOptions } from "./file-hash-cache-types";
 import type { FileHashCache } from "./FileHashCache";
 import { FileHashCacheEntries } from "./FileHashCacheEntries";
-import type { FileHashCacheInternal } from "./FileHashCacheInternal";
-import { AllDirty } from "./FileHashCacheInternal";
+import type { CacheConfig, FileHashCacheInternal } from "./FileHashCacheInternal";
 
 /** Payload values land in a float64 header slot, so anything non-finite is rejected here. */
 function validatePayloadValue(value: number | undefined, name: string): void {
@@ -97,37 +96,40 @@ export class FileHashCacheSession {
    *  read, only the OS lock is held. */
   readonly #dataBuf: Buffer | null;
   readonly #stateBuf: Buffer;
-  readonly #lockTimeoutMs: number;
-  #files: readonly string[] | null;
+  /** The configuration the session was opened with; its list is the one `#dataBuf` holds. */
+  readonly #config: CacheConfig;
   #compressedPayloads: readonly Buffer[] | null;
   #uncompressedPayloads: readonly Buffer[] | null;
   #resolvedEntries: FileHashCacheEntries | null;
+  /** Unix ms when the open started: the stats this session takes are no older, so a write records its stat window.
+   *  0 for a session that never writes through `cacheWrite` (lock-only, lockFailed). */
+  readonly #openedAtMs: number;
 
   /** @internal */
   public constructor(
     dataBuf: Buffer | null,
     stateBuf: Buffer,
-    openRootPath: string,
-    lockTimeoutMs: number,
+    config: CacheConfig,
     internal: FileHashCacheInternal,
+    openedAtMs = 0,
   ) {
     this.#internal = internal;
+    this.#openedAtMs = openedAtMs;
     this.#state = 0;
     this.#dataBuf = dataBuf;
     this.#stateBuf = stateBuf;
-    this.#lockTimeoutMs = lockTimeoutMs;
-    this.#files = null;
+    this.#config = config;
     this.#compressedPayloads = null;
     this.#uncompressedPayloads = null;
     this.#resolvedEntries = null;
 
     this.status = STATUS_MAP[stateBuf.readUInt32LE(S_STATUS)] ?? "missing";
-    const callerVersion = internal.version;
-    this.version = callerVersion;
-    this.rootPath = openRootPath;
+    const openVersion = config.version;
+    this.version = openVersion;
+    this.rootPath = config.rootPath;
 
     if (!dataBuf) {
-      this.diskVersion = callerVersion;
+      this.diskVersion = openVersion;
       this.payloadValue0 = 0;
       this.payloadValue1 = 0;
       this.payloadValue2 = 0;
@@ -135,12 +137,8 @@ export class FileHashCacheSession {
       return;
     }
 
-    // C++ open returns the disk version through S_VERSION; restore the slot
-    // so any subsequent cacheWrite reads the caller's version.
+    // C++ open returns the disk version through S_VERSION, the session's own slot.
     this.diskVersion = stateBuf.readUInt32LE(S_VERSION);
-    if (this.diskVersion !== callerVersion) {
-      stateBuf.writeUInt32LE(callerVersion, S_VERSION);
-    }
     this.payloadValue0 = dataBuf.readDoubleLE(H_PAYLOAD0_BYTE);
     this.payloadValue1 = dataBuf.readDoubleLE(H_PAYLOAD1_BYTE);
     this.payloadValue2 = dataBuf.readDoubleLE(H_PAYLOAD2_BYTE);
@@ -176,9 +174,9 @@ export class FileHashCacheSession {
     return this.#dataBuf === null;
   }
 
-  /** Number of tracked files (from disk, or from the constructor when status is `'missing'`). */
+  /** Number of {@link files}. */
   public get fileCount(): number {
-    return this.#internal.fileCount;
+    return this.#config.fileCount;
   }
 
   /**
@@ -217,29 +215,19 @@ export class FileHashCacheSession {
   }
 
   /**
-   * File list as absolute paths. When status is `'missing'`, reflects the files
-   * passed to the constructor. Lazily decoded from the on-disk representation.
+   * The files the session opened, as absolute paths sorted by path: the cache's `files` when
+   * {@link FileHashCache.open} (or {@link FileHashCache.lock}) was called, or the disk's list when the cache reuses it.
+   * A later change of the cache's `files` applies at {@link write}, not here.
    */
   public get files(): readonly string[] {
-    let f = this.#files;
-    if (!f) {
-      f = this.#internal.getFiles() ?? [];
-      if (f.length === 0 && this.#dataBuf) {
-        const rel = decodeFilePathsFromBuf(this.#dataBuf);
-        if (rel.length > 0) {
-          const rp = this.rootPath;
-          f = rp ? toAbsolutePaths(rp, rel) : rel;
-        }
-      }
-      this.#files = f;
-    }
-    return f;
+    return this.#config.getFiles() ?? [];
   }
 
   /**
    * Release the exclusive lock and mark this session as disposed. Safe to call multiple times.
    * If called while {@link resolve} or {@link write} is in progress, cancels the operation
-   * via the cancel flag and closes immediately.
+   * via the cancel flag and closes immediately. A session never closed keeps the lock while its cache is reachable;
+   * once both are garbage-collected the lock is freed, when the GC decides.
    */
   public close(): void {
     if (this.#state >= 2) {
@@ -258,7 +246,7 @@ export class FileHashCacheSession {
     if (needsInvalidate && this.#dataBuf) {
       const s = this.status;
       if (s !== "upToDate" && s !== "lockFailed") {
-        internal.dirty = new AllDirty();
+        internal.invalidateAll();
       }
     }
     internal.clearSession(this);
@@ -271,7 +259,7 @@ export class FileHashCacheSession {
   }
 
   /**
-   * Resolve all file entries — complete stat + hash for every tracked file.
+   * Resolve all file entries — complete stat + hash for every file the session opened ({@link files}).
    *
    * After `open()`, some entries may be only partially resolved (CacheOpen exits
    * early on the first change). This method completes stat + hash for ALL files,
@@ -296,13 +284,15 @@ export class FileHashCacheSession {
       throw new Error("FileHashCacheSession: " + (this.#state >= 2 ? "already closed" : "operation in progress"));
     }
     this.#state = 1;
-    const internal = this.#internal;
+    const config = this.#config;
     const sb = this.#stateBuf;
-    sb.writeUInt32LE(internal.fileCount, S_FILE_COUNT);
-    sb.writeUInt32LE(1, S_FLAGS); // resolveOnly
+    // The open's list and root, which `dataBuf` holds (a lockFailed session's holds no entries: its count, 0,
+    // resolves none). A later `files` or `rootPath` change applies at write().
+    sb.writeUInt32LE(dataBuf.readUInt32LE(H_FILE_COUNT), S_FILE_COUNT);
+    sb.writeUInt32LE(FLAG_RESOLVE_ONLY, S_FLAGS);
     const cancelCb = setupCancel(sb, signal);
     try {
-      await cacheWrite(sb, dataBuf, internal.encodedPaths, internal.getRootPathBuf(), null, null);
+      await cacheWrite(sb, dataBuf, config.encodedPaths, config.rootPathBuf(), null, null, this.#openedAtMs);
     } finally {
       teardownCancel(signal, cancelCb);
       sb.writeUInt32LE(0, S_FLAGS);
@@ -378,6 +368,20 @@ export class FileHashCacheSession {
     const internal = this.#internal;
     const signal = options?.signal;
     const dataBuf = this.#dataBuf;
+    // The cache's configuration as it is now, written onto the session's own file: what it changed since the open
+    // is written, a new `cachePath` applies to the next open.
+    let now = internal.config;
+    if (now.cachePath !== this.#config.cachePath) {
+      now = now.clone();
+      now.cachePath = this.#config.cachePath;
+    }
+
+    if (this.status === "lockFailed") {
+      // A lockFailed session holds neither the JS path mutex nor the OS lock, so it cannot write through itself:
+      // overwrite() acquires both. Its own payloads are empty, so the options alone say what to write.
+      this.close();
+      return internal.overwrite({ ...options, lockTimeoutMs: options?.lockTimeoutMs ?? this.#config.lockTimeoutMs });
+    }
 
     if (dataBuf === null) {
       // Lock-only session has no dataBuf to merge with — write a fresh cache
@@ -386,18 +390,14 @@ export class FileHashCacheSession {
       // or failure). The JS path mutex is held by this session and released
       // by close() in the finally block.
       try {
-        return await internal.runOverwrite(
-          options ?? null,
-          signal ?? null,
-          options?.lockTimeoutMs ?? this.#lockTimeoutMs,
-          true,
-        );
+        const timeout = options?.lockTimeoutMs ?? this.#config.lockTimeoutMs;
+        return await internal.runOverwrite(now, options ?? null, signal ?? null, this.#stateBuf, timeout, true);
       } finally {
         // Close the held fd here, not in close(): a reject BEFORE the C++ write
-        // consumes it (e.g. #runOverwrite throws "files must be set", or a
+        // consumes it (e.g. internal.runOverwrite throws "files must be set", or a
         // malformed-payload early-return) leaves the fd registered and the lock
         // held. cacheClose is a no-op once the fd was consumed (C++ invalidates
-        // fileHandle in the shared stateBuf) and releases it otherwise. Mark
+        // fileHandle in this session's stateBuf) and releases it otherwise. Mark
         // closed so a later close() doesn't double-release.
         this.#state = 2;
         this.#internal.clearSession(this);
@@ -421,28 +421,11 @@ export class FileHashCacheSession {
         : this.uncompressedPayloads.length > 0
           ? this.uncompressedPayloads
           : null;
-    const encoded = internal.encodedPaths;
-    const fc = internal.fileCount;
+    // The cache's list, or the session's own when the cache has none (its `files` set to null since the open):
+    // names and root from one configuration.
+    const list = now.takesDiskList ? this.#config : now;
     const sb = this.#stateBuf;
-    const fp = internal.fingerprint;
-
-    if (this.status === "lockFailed") {
-      // The lockFailed session never acquired the JS path mutex or the OS lock,
-      // so we cannot write through it directly — that would race against any
-      // other in-isolate instance currently holding the slot. Delegate to
-      // overwrite() which goes through acquire and serializes correctly.
-      this.close();
-      return internal.overwrite({
-        payloadValue0: p0,
-        payloadValue1: p1,
-        payloadValue2: p2,
-        payloadValue3: p3,
-        compressedPayloads: compressed,
-        uncompressedPayloads: uncompressed,
-        signal,
-        lockTimeoutMs: options?.lockTimeoutMs ?? this.#lockTimeoutMs,
-      });
-    }
+    const fp = now.fingerprint;
 
     // dataBuf is non-null here: the lock-only (dataBuf === null) branch returned above.
     dataBuf.writeDoubleLE(p0, H_PAYLOAD0_BYTE);
@@ -453,7 +436,7 @@ export class FileHashCacheSession {
     // Persist the CURRENT caller version, not the one stamped into dataBuf at
     // open time — cacheWrite copies the header version verbatim, so a version
     // change between open() and write() would otherwise be silently dropped.
-    dataBuf.writeUInt32LE(internal.version, H_VERSION);
+    dataBuf.writeUInt32LE(now.version, H_VERSION);
 
     // fp is already validated (length === 16) by FileHashCache.fingerprint setter.
     if (fp) {
@@ -462,18 +445,32 @@ export class FileHashCacheSession {
       dataBuf.fill(0, H_FINGERPRINT_BYTE, H_FINGERPRINT_BYTE + 16);
     }
 
-    sb.writeUInt32LE(fc, S_FILE_COUNT);
+    sb.writeUInt32LE(list.fileCount, S_FILE_COUNT);
     const cancelCb = setupCancel(sb, signal);
+    let written = false;
     try {
-      const result = await cacheWrite(sb, dataBuf, encoded, internal.getRootPathBuf(), compressed, uncompressed);
-      if (result === 0) {
+      written =
+        (await cacheWrite(
+          sb,
+          dataBuf,
+          list.encodedPaths,
+          list.rootPathBuf(),
+          compressed,
+          uncompressed,
+          this.#openedAtMs,
+        )) === 0;
+      if (written) {
         // `open()` already cleared the dirty entries it hashed into `dataBuf`;
         // clear nothing here so a manual invalidate() since is preserved.
-        this.#internal.recordWriteSuccess(null);
+        internal.recordWriteSuccess(now, null, sb);
       }
-      return result === 0;
+      return written;
     } finally {
       teardownCancel(signal, cancelCb);
+      if (!written) {
+        internal.invalidateAll(); // what open() found changed is still not on disk
+        internal.forgetStat(now);
+      }
       this.close();
     }
   }

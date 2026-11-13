@@ -1,14 +1,6 @@
 /**
- * `cachePath` setter + `configure({ cachePath })`.
- *
- * The path is embedded in the JS ↔ C++ state buffer (which is sized to it), so
- * assigning rebuilds that buffer. It exists so one instance — and the watcher it
- * owns — can survive a change of cache file, which is the content-addressed
- * layout where the filename carries a fingerprint.
- *
- * The contract under test: the new file is validated from scratch (nothing
- * learned about the old one may leak across), relative paths resolve against
- * rootPath, and the swap is refused while a session holds the old buffer.
+ * `cachePath` setter + `configure({ cachePath })`: the new file is validated from scratch, a relative path resolves
+ * against rootPath, and a change while a call is in flight applies to the next call.
  */
 
 import { existsSync, writeFileSync } from "node:fs";
@@ -115,20 +107,75 @@ describe("cachePath setter", () => {
     expect(cache.cachePath).toBe(join(FIXTURE_DIR, "nested-name.fsh"));
   });
 
-  it("throws while a session is open, and works once it is closed", async () => {
+  it("changes while a session is open: the session writes its own file, the next open waits for it", async () => {
     const first = cp();
     const second = cp();
     const cache = makeCache(first);
-
     const session = await cache.open();
-    expect(() => {
-      cache.cachePath = second;
-    }).toThrow(/cannot be changed while a session is open/);
-    expect(cache.cachePath).toBe(first); // unchanged after the throw
-
-    session.close();
     cache.cachePath = second;
-    expect(cache.cachePath).toBe(second);
+    const next = cache.open();
+    // While the session is live the next open holds nothing: another instance gets the new file at once.
+    const other = makeCache(second);
+    other.lockTimeoutMs = 0;
+    const meanwhile = await other.open();
+    const meanwhileStatus = meanwhile.status;
+    meanwhile.close();
+    expect(await session.write()).toBe(true);
+    const reopened = await next;
+    const seen = { status: reopened.status, needsOpen: cache.needsOpen, cachePath: cache.cachePath };
+    reopened.close();
+    using written = await makeCache(first).open();
+    expect([meanwhileStatus, seen, written.status]).toEqual([
+      "missing",
+      { status: "missing", needsOpen: true, cachePath: second },
+      "upToDate",
+    ]);
+  });
+
+  it("the next open waits for the session on the old file within its lock timeout", async () => {
+    const results: Record<string, unknown> = {};
+    for (const released of [false, true]) {
+      const cache = makeCache(cp());
+      const session = await cache.open();
+      cache.cachePath = cp();
+      cache.lockTimeoutMs = released ? 2000 : 30;
+      if (released) {
+        setTimeout(() => session.close(), 15);
+      }
+      const next = await cache.open();
+      results[released ? "released" : "kept"] = { next: next.status, session: session.disposed };
+      next.close();
+      session.close();
+    }
+    expect(results).toEqual({
+      kept: { next: "lockFailed", session: false },
+      released: { next: "missing", session: true },
+    });
+  });
+
+  it("waitUnlocked() answers for the new file, not for the cache's own session on the old one", async () => {
+    const cache = makeCache(cp());
+    const session = await cache.open();
+    const second = cp();
+    cache.cachePath = second;
+    const holder = await makeCache(second).lock();
+    setTimeout(() => holder.close(), 15);
+    const free = await cache.waitUnlocked(300);
+    const sessionLive = !session.disposed;
+    session.close();
+    expect([free, sessionLive]).toEqual([true, true]);
+  });
+
+  it("changes while an overwrite runs: it writes the old file, and the new one starts unknown", async () => {
+    const first = cp();
+    const second = cp();
+    const cache = makeCache(first);
+    const writing = cache.overwrite();
+    cache.cachePath = second;
+    expect(await writing).toBe(true);
+    const seen = { needsOpen: cache.needsOpen, checkCacheFile: cache.checkCacheFile() };
+    using written = await makeCache(first).open();
+    expect([seen, written.status]).toEqual([{ needsOpen: true, checkCacheFile: true }, "upToDate"]);
   });
 
   it("configure({ cachePath }) resolves against a rootPath set in the same call", () => {

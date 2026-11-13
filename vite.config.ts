@@ -22,8 +22,8 @@ const fastFsHashAlias = {
 const FFH = "test/fast-fs-hash";
 const PRECOOKED = "test/vite-plugin-precooked";
 
-// Both suites reach the native addon through the source alias above.
-const globalSetup = [path.resolve(root, "test/_ensure-native.ts")];
+// Both suites reach the native addon through the source alias above; the reaper removes the fixture roots of dead runs.
+const globalSetup = [path.resolve(root, "test/_ensure-native.ts"), path.resolve(root, "test/_reap-tmp.ts")];
 
 // Standalone npm projects that install the published package — never run here.
 const smokeTests = [`${FFH}/smoke-test/**`, `${PRECOOKED}/smoke-test/**`];
@@ -54,6 +54,8 @@ export default defineConfig({
           env: {
             GIT_CONFIG_GLOBAL: path.resolve(root, "test/fast-fs-hash/no-git-config"),
             XDG_CONFIG_HOME: path.resolve(root, "test/fast-fs-hash/no-xdg-config"),
+            // Tests write fixtures and reopen at once; racy-clean.test.ts clears this to test the rule itself.
+            FAST_FS_HASH_RACY_TICK_MS: "0",
           },
           // Explicit per project: without it vitest's default `**/*.bench.ts`
           // makes every benchmark run once under each project — doubled, slow,
@@ -80,7 +82,7 @@ export default defineConfig({
         },
         test: {
           name: "vite-plugin-precooked",
-          globalSetup: [...globalSetup, path.resolve(root, `${PRECOOKED}/_cache-dir.ts`)],
+          globalSetup,
           globals: true,
           include: [`${PRECOOKED}/*.test.ts`],
           // benchmark/, integration/ and browser/ have their own standalone
@@ -149,6 +151,11 @@ export default defineConfig({
       "**/fixtures/**",
       "**/fixtures-*/**",
     ],
-    rules: { ...style.lint?.rules, "unicorn/prefer-math-min-max": "off" },
+    rules: {
+      ...style.lint?.rules,
+      "unicorn/prefer-math-min-max": "off",
+      // `new Array(n)` preallocates a result filled by index: `Array.from({ length: n })` is slower.
+      "unicorn/no-new-array": "off",
+    },
   },
 });

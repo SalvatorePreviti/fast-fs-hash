@@ -47,42 +47,30 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
       }
       return;
     }
-    auto * state = reinterpret_cast<XXH3_state_t *>(this->state_ptr_);
+    // Hashed into a copy committed at the end, so a read error leaves the instance's state as it was.
+    auto * const instance = reinterpret_cast<XXH3_state_t *>(this->state_ptr_);
+    XXH3_state_t local_state;
+    XXH3_state_t * const state = &local_state;
+    XXH3_copyState(state, instance);
     alignas(64) uint8_t rbuf[fast_fs_hash::READ_BUFFER_SIZE];
 
-    const int64_t n0 = fh.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
-    if (n0 < 0) [[unlikely]] {
-      if (this->throw_on_error_) {
-        this->signal("updateFile: read error");
-      } else {
-        this->signal();
-      }
-      return;
-    }
-    if (n0 == 0) {
-      this->signal();
-      return;
-    }
-    XXH3_128bits_update(state, rbuf, static_cast<size_t>(n0));
-
-    if (static_cast<size_t>(n0) == fast_fs_hash::READ_BUFFER_SIZE) {
-      for (;;) {
-        const int64_t n = fh.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
-        if (n < 0) [[unlikely]] {
-          if (this->throw_on_error_) {
-            this->signal("updateFile: read error");
-          } else {
-            this->signal();
-          }
-          return;
+    // To the end: a short read is not one (a FIFO, a device, a /proc file, a network volume read in pieces).
+    for (;;) {
+      const int64_t n = fh.read(rbuf, fast_fs_hash::READ_BUFFER_SIZE);
+      if (n < 0) [[unlikely]] {
+        if (this->throw_on_error_) {
+          this->signal("updateFile: read error");
+        } else {
+          this->signal();
         }
-        if (n == 0) {
-          break;
-        }
-        XXH3_128bits_update(state, rbuf, static_cast<size_t>(n));
+        return;
       }
+      if (n == 0) {
+        break;
+      }
+      XXH3_128bits_update(state, rbuf, static_cast<size_t>(n));
     }
-
+    XXH3_copyState(instance, state);
     this->signal();
   }
 

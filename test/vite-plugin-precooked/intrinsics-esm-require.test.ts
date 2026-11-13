@@ -40,8 +40,8 @@ describe("vite-plugin-precooked: intrinsics banner vs. ESM that owns its `requir
         }),
       ],
     });
-    // Banner shadowing this would be `var require = ...` beside the file's own `const` — a
-    // redeclaration, which rolldown rejects before anything runs.
+    // The file's own `const require` is left alone: renamed, it would redeclare the banner's local,
+    // which rolldown rejects before anything runs.
     expect(module.result.requireIsFunction).toBe(true);
     expect(module.result.selfUrl).toBe(pathToFileURL(entry).href);
     // A `.js` in a `"type": "module"` package. The banner classifies it by extension alone — it
@@ -49,5 +49,39 @@ describe("vite-plugin-precooked: intrinsics banner vs. ESM that owns its `requir
     // so this pins that per-file `import.meta` still resolves to the file's own path either way.
     expect(module.result.dotjsUrl).toBe(pathToFileURL(dotjs).href);
     expect(module.result.selfDirname).toBe(pkgRoot);
+  });
+
+  test("a file binding or naming `require` (const, destructured, import, export, function) keeps it for a computed call", async () => {
+    const imported = await runnerImport<{
+      result: {
+        exportsProbe: string;
+        importNamed: string;
+        ownConst: string;
+        ownDestructured: boolean;
+        ownFunction: string;
+        ownImport: boolean;
+      };
+    }>(path.resolve(import.meta.dirname, "fixtures/intrinsics-esm-require-bindings-consumer.mjs"), {
+      configFile: false,
+      plugins: [
+        precooked({
+          bundles: [
+            {
+              name: "esm-require-bindings",
+              entries: { "@precooked-fixtures/intrinsics-esm-require/bindings": path.join(pkgRoot, "bindings.mjs") },
+              cache: false,
+            },
+          ],
+        }),
+      ],
+    });
+    expect(imported.module.result).toEqual({
+      exportsProbe: "from-dep",
+      importNamed: "local:x|from-dep",
+      ownConst: "from-dep",
+      ownDestructured: true,
+      ownFunction: "own:x",
+      ownImport: true,
+    });
   });
 });

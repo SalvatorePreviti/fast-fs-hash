@@ -63,7 +63,11 @@ if (!isMainThread && parentPort && workerData) {
     // getWatchEventsSince under this worker's own process.env (a Worker's `env` option).
     const { getWatchEventsSince } = await import("fast-fs-hash");
     const batch = await getWatchEventsSince(workerData.dir, path.join(workerData.dir, "..", "none.snap"));
-    parentPort.postMessage({ paths: batch.events.map((e) => path.relative(workerData.dir, e.path)).sort() });
+    parentPort.postMessage({
+      paths: batch.events
+        .map((e) => path.relative(workerData.dir, e.path))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    });
   } else if (workerData.mode === "watch-teardown") {
     // A flush() still pending when the parent terminates us: the env tears down with the barrier open.
     // The first listener call never settles, and the flush asked after it waits on it, whatever the backend's speed.

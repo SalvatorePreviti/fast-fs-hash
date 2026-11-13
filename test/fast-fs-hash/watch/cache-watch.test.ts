@@ -19,8 +19,10 @@ beforeEach(() => {
   mkdirSync(TMP_DIR, { recursive: true });
 });
 
-afterEach(async () => {
-  await Promise.all(watchers.splice(0).map((w) => w.close()));
+afterEach(() => {
+  for (const w of watchers.splice(0)) {
+    w.close();
+  }
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
@@ -55,6 +57,14 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
 async function baseline(cache: FileHashCache): Promise<void> {
   const session = await cache.open();
   await session.write();
+}
+
+/** Open and close the cache, answering the open's status. */
+async function openStatus(cache: FileHashCache): Promise<string> {
+  const s = await cache.open();
+  const status = s.status;
+  s.close();
+  return status;
 }
 
 /** Watch the cache, wait for the watcher's baseline, then re-open: a clean cache whose changes come from events. */
@@ -103,6 +113,69 @@ describe("FileHashCache.watch()", () => {
       expect(session.status).toBe("changed");
     } finally {
       session.close();
+    }
+  });
+
+  it("sees a change made after closeWatcher() at the next open", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1c.fsh"), files: [a], rootPath: dir, version: 1 });
+    await watchSettled(cache, FAST);
+    cache.closeWatcher();
+
+    write(a, "a-changed-longer");
+    const session = await cache.open();
+    try {
+      expect(session.status).toBe("changed");
+    } finally {
+      session.close();
+    }
+  });
+
+  it("keeps a change for the next open when the write of its session fails", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1d.fsh"), files: [a], rootPath: dir, version: 1 });
+    const w = await watchSettled(cache, FAST);
+
+    write(a, "a-changed-longer");
+    await w.flush();
+    const first = await cache.open();
+    expect(first.status).toBe("changed");
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(await first.write({ signal: aborted.signal })).toBe(false);
+
+    const second = await cache.open();
+    try {
+      expect(second.status).toBe("changed");
+    } finally {
+      second.close();
+    }
+  });
+
+  it("keeps a change for the next open when an open is cancelled", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1e.fsh"), files: [a], rootPath: dir, version: 1 });
+    const w = await watchSettled(cache, FAST);
+
+    write(a, "a-changed-longer");
+    await w.flush();
+    const aborted = new AbortController();
+    aborted.abort();
+    const cancelled = await cache.open(aborted.signal);
+    expect(cancelled.status).toBe("lockFailed");
+    cancelled.close();
+
+    const next = await cache.open();
+    try {
+      expect(next.status).toBe("changed");
+    } finally {
+      next.close();
     }
   });
 
@@ -347,17 +420,27 @@ describe("FileHashCache.watch()", () => {
   const runOpen = (cache: FileHashCache) => cache.open().then((s) => s.close());
   const runOverwrite = (cache: FileHashCache) => cache.overwrite().then(() => undefined);
   it.each([
-    ["invalidateAll()", "open()", runOpen],
-    ["invalidateAll()", "overwrite()", runOverwrite],
-    ["invalidate([file])", "open()", runOpen],
-    ["invalidate([file])", "overwrite()", runOverwrite],
-  ])("keeps an %s made while an %s re-checking every file is in flight", async (how, _op, run) => {
+    ["invalidateAll()", "open()", "all files", runOpen],
+    ["invalidateAll()", "overwrite()", "all files", runOverwrite],
+    ["invalidate([file])", "open()", "all files", runOpen],
+    ["invalidate([file])", "overwrite()", "all files", runOverwrite],
+    ["invalidate([file])", "open()", "the file", runOpen],
+    ["invalidate([file])", "overwrite()", "the file", runOverwrite],
+    ["invalidate([file])", "open()", "the file, a watcher vouching for the rest", runOpen],
+  ])("keeps an %s made while an %s is in flight that re-checks %s", async (how, _op, before, run) => {
     const dir = freshDir();
     const a = join(dir, "a.txt");
     write(a, "a");
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c11.fsh"), files: [a], rootPath: dir, version: 1 });
     await baseline(cache);
-    cache.invalidateAll();
+    if (before === "all files") {
+      cache.invalidateAll();
+    } else {
+      if (before !== "the file") {
+        (await watchSettled(cache, FAST)).pause();
+      }
+      cache.invalidate([a]);
+    }
 
     const running = run(cache);
     if (how === "invalidateAll()") {
@@ -421,5 +504,100 @@ describe("FileHashCache.watch()", () => {
     write(a, "a-changed-longer");
     await waitFor(() => cache.needsOpen);
     expect(cache.needsOpen).toBe(true);
+  });
+  it("while its baselined watcher vouches for the files, open() re-checks only what was invalidated", async () => {
+    const dir = freshDir();
+    const [a, b, c] = ["a.txt", "b.txt", "c.txt"].map((n) => join(dir, n));
+    for (const f of [a, b, c]) {
+      write(f, f);
+    }
+    const cache = new FileHashCache({
+      cachePath: join(TMP_DIR, "t1.fsh"),
+      files: [a, b, c],
+      rootPath: dir,
+      version: 1,
+    });
+    const w = await watchSettled(cache, FAST);
+    w.pause(); // no event reaches the cache: only what is invalidated by hand counts
+    const statuses: string[] = [];
+    write(a, "a, unseen");
+    statuses.push(await openStatus(cache)); // nothing invalidated: nothing re-checked
+    write(b, "b, unseen");
+    cache.invalidate([c]);
+    statuses.push(await openStatus(cache)); // c re-checked, unchanged
+    cache.invalidate([c]);
+    const overwriting = cache.overwrite(); // accounts for c
+    cache.invalidate([b]); // made after the overwrite started: still to re-check
+    await overwriting;
+    write(c, "c, unseen after the overwrite");
+    statuses.push(await openStatus(cache)); // b re-checked, unchanged since the overwrite; c not
+    w.resume();
+    expect(statuses).toEqual(["upToDate", "upToDate", "upToDate"]);
+  });
+
+  it("a watcher closed directly vouches for nothing: open() re-checks every entry, and the cache can watch again", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "t2.fsh"), files: [a], rootPath: dir, version: 1 });
+    const w = await watchSettled(cache, FAST);
+    w.close();
+    write(a, "a, after the watcher closed");
+    const seen = { watching: cache.watching, watcher: cache.watcher, status: await openStatus(cache) };
+    const again = cache.watch(FAST).watcher as Watcher;
+    watchers.push(again);
+    expect([seen, cache.watching]).toEqual([{ watching: false, watcher: null, status: "changed" }, true]);
+  });
+
+  it("watch() marks every file for the next open at once", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "t5.fsh"), files: [a], rootPath: dir, version: 1 });
+    await baseline(cache);
+    const clean = cache.needsOpen;
+    watchers.push(cache.watch(FAST).watcher as Watcher);
+    expect([clean, cache.needsOpen]).toEqual([false, true]);
+  });
+
+  it("an open() that waited for another instance's lock holds its watcher's events while it holds the lock", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cachePath = join(TMP_DIR, "t6.fsh");
+    const cache = new FileHashCache({ cachePath, files: [a], rootPath: dir, version: 1 });
+    const w = await watchSettled(cache, FAST);
+    const other = await new FileHashCache({ cachePath, files: [a], rootPath: dir, version: 1 }).open();
+    setTimeout(() => other.close(), 15);
+    const session = await cache.open();
+    const whileHeld = w.paused;
+    session.close();
+    expect([whileHeld, w.paused]).toEqual([true, false]);
+  });
+
+  it("a new cache path re-checks every entry of that file, whatever the watcher saw", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a, as the other file knows it");
+    const other = join(TMP_DIR, "t3-other.fsh");
+    await baseline(new FileHashCache({ cachePath: other, files: [a], rootPath: dir, version: 1 }));
+    write(a, "a, changed before the watch");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "t3.fsh"), files: [a], rootPath: dir, version: 1 });
+    await watchSettled(cache, FAST);
+    cache.cachePath = other;
+    expect(await openStatus(cache)).toBe("changed");
+  });
+
+  it("a watch() started while the cache is locked holds its events until the lock is released", async () => {
+    const dir = freshDir();
+    const a = join(dir, "a.txt");
+    write(a, "a");
+    const cache = new FileHashCache({ cachePath: join(TMP_DIR, "t4.fsh"), files: [a], rootPath: dir, version: 1 });
+    const session = await cache.open();
+    const w = cache.watch(FAST).watcher as Watcher;
+    watchers.push(w);
+    const whileLocked = w.paused;
+    session.close();
+    expect([whileLocked, w.paused]).toEqual([true, false]);
   });
 });

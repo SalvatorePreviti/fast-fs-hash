@@ -107,7 +107,7 @@ namespace fast_fs_hash {
    * byte of every kept path for the sort to pick the right comparator.
    */
   static bool norm_scan(const char * p, size_t len, bool & supp) noexcept {
-    bool slow = p[0] == '.';  // no '/' precedes the first segment
+    bool slow = p[0] == '.' || p[0] == '/';  // the first segment, with no '/' before it: a dot or empty one
     for (size_t i = 0; i < len; ++i) {
       const uint8_t c = static_cast<uint8_t>(p[i]);
       if (c >= 0xF0) {

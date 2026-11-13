@@ -2,14 +2,19 @@
 #define _FAST_FS_HASH_WRITE_FILE_ATOMIC_H
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 
+#include "../file-stamp.h"
 #include "FfshFile.h"
 
 #ifdef _WIN32
 #  include <process.h>
 #else
+#  include <climits>
+#  include <cstdlib>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -68,14 +73,47 @@ namespace fast_fs_hash {
     return true;
   }
 
+#ifndef _WIN32
+  /** Where a write to `path` lands: a symlink's target when it is a regular file (`resolved`; the link stays), else
+   *  `path` (a link to anything else, or to nothing, is replaced); with the mode for the new file to keep (-1: none).
+   */
+  inline const char * fsh_write_target_(const char * path, char (&resolved)[PATH_MAX], int & mode) noexcept {
+    mode = -1;
+    struct stat st;
+    if (::lstat(path, &st) != 0) {
+      return path;
+    }
+    if (!S_ISLNK(st.st_mode)) {
+      mode = static_cast<int>(st.st_mode & 07777);
+      return path;
+    }
+    if (::realpath(path, resolved) == nullptr || ::stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
+      return path;
+    }
+    mode = static_cast<int>(st.st_mode & 07777);
+    return resolved;
+  }
+#endif
+
+  /** Whether the failed exclusive create found the name taken, the one failure a fresh name can cure. */
+  inline bool fsh_create_collided_() noexcept {
+#ifdef _WIN32
+    const DWORD error = ::GetLastError();
+    return error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS;
+#else
+    return errno == EEXIST;
+#endif
+  }
+
   /**
    * Write `len` bytes to `path` so a concurrent reader sees either the old file or the new one, never a
-   * partial write: the bytes go to a temp file beside the target, which is then renamed over it.
+   * partial write: the bytes go to a temp file beside the target, which is then renamed over it. On POSIX a
+   * symlink to a regular file is written through (its target replaced, the link kept), and the file keeps its mode.
    *
    * Beside it, because a rename is only atomic within a filesystem and a sibling always is — which is
-   * also why the parent directory is created for the temp rather than for the target. The temp name
-   * carries the pid and a counter, so neither two processes sharing a cache directory nor two writes in
-   * flight in one process can pick the same one.
+   * also why the parent directory is created for the temp rather than for the target. The temp is created
+   * exclusively under a fresh name (pid, a counter and the clock, hashed to 8 hex digits: a name taken is
+   * retried), so no two writers, in one process or across PID namespaces sharing a folder, ever share one.
    *
    * Any failure removes the temp file: an interrupted write would otherwise leave a partial file that
    * matches no retention glob, so nothing would ever collect it.
@@ -88,35 +126,49 @@ namespace fast_fs_hash {
     if (!path || path[0] == '\0') [[unlikely]] {
       return "writeFileAtomic: path must not be empty";
     }
+#ifndef _WIN32
+    char resolved[PATH_MAX];
+    int mode = -1;
+    const char * const target = fsh_write_target_(path, resolved, mode);
+#else
+    const char * const target = path;
+#endif
     static std::atomic<uint64_t> seq{0};
     char tmp[FSH_MAX_PATH];
-    const int n = snprintf(
-      tmp,
-      sizeof(tmp),
-      "%s.%lx.%llx.tmp",
-      path,
-      fsh_current_pid(),
-      static_cast<unsigned long long>(seq.fetch_add(1, std::memory_order_relaxed))
-    );
-    if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) [[unlikely]] {
-      return "writeFileAtomic: path too long";
+    FfshFile f;
+    for (int attempt = 0; !f; ++attempt) {
+      if (attempt == 8) [[unlikely]] {
+        return "writeFileAtomic: cannot create temp file";
+      }
+      const uint64_t parts[3] = {
+        static_cast<uint64_t>(fsh_current_pid()), seq.fetch_add(1, std::memory_order_relaxed), fsh_now_stamp()
+      };
+      const int n =
+        snprintf(tmp, sizeof(tmp), "%s.%08x.tmp", target, static_cast<unsigned>(XXH3_64bits(parts, sizeof(parts))));
+      if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) [[unlikely]] {
+        return "writeFileAtomic: path too long";
+      }
+      f = FfshFile::create_new(tmp);  // creates parent directories
+      if (!f && !fsh_create_collided_()) [[unlikely]] {
+        return "writeFileAtomic: cannot create temp file";
+      }
     }
 
     {
-      FfshFile f = FfshFile::open_rw(tmp);  // creates parent directories
-      if (!f) [[unlikely]] {
-        return "writeFileAtomic: cannot create temp file";
+#ifndef _WIN32
+      if (mode >= 0) {
+        ::fchmod(f.fd, static_cast<mode_t>(mode));  // best-effort: a mode this user cannot set keeps the default
       }
-      // Truncate as well as write: the name is unique per process and counter, but a crashed run with
-      // this pid can have left one behind, and its tail would survive a shorter write.
-      if (!f.write_all(static_cast<const uint8_t *>(data), len) || !f.truncate(len)) [[unlikely]] {
+#endif
+      if (!f.write_all(static_cast<const uint8_t *>(data), len)) [[unlikely]] {
         f.close();
         FfshFile::unlink_file(tmp);
         return "writeFileAtomic: write failed";
       }
-    }  // closed here: Windows cannot rename a file that is still open
+      f.close();  // Windows cannot rename a file that is still open
+    }
 
-    if (!FfshFile::rename_file(tmp, path)) [[unlikely]] {
+    if (!FfshFile::rename_file(tmp, target)) [[unlikely]] {
       FfshFile::unlink_file(tmp);
       return "writeFileAtomic: rename failed";
     }

@@ -62,6 +62,7 @@ describe("touchOnUse", () => {
 
     expect(await open(cachePath, [src], true)).toBe("upToDate");
     await expect.poll(() => statSync(cachePath).mtimeMs > before, { timeout: 2000 }).toBe(true);
+    expect(statSync(cachePath).mtimeMs).toBeLessThanOrEqual(Date.now() + 1000); // stamped now, not some other time
   });
 
   it("leaves the mtime alone when disabled", async () => {

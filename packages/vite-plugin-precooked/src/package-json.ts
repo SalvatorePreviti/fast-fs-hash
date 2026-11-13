@@ -8,10 +8,10 @@ import { toComparablePath } from "./path-utils.ts";
 interface NearestPackageJson {
   dir: string;
   json: {
-    exports?: unknown | undefined;
-    main?: unknown | undefined;
-    type?: unknown | undefined;
-    name?: unknown | undefined;
+    exports?: unknown;
+    main?: unknown;
+    type?: unknown;
+    name?: unknown;
   };
 }
 

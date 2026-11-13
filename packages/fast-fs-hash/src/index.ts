@@ -14,14 +14,13 @@
  * @module
  */
 
-import { utimesSync } from "node:fs";
-import { utimes } from "node:fs/promises";
+import { promises, utimesSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 
 import { hashesToHexArray, hashToHex } from "./functions";
-import { binding } from "./init-native";
+import { binding, type NativePruneArgs } from "./init-native";
 import { releaseLease, tryLease } from "./lease";
 import type {
   CountFilesOptions,
@@ -337,17 +336,6 @@ export const lz4DecompressBlockAsync: (
  */
 export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = binding.filesEqual;
 
-/**
- * Write `data` to `path` so a concurrent reader sees the old file or the new one, never a partial
- * write: the bytes go to a temp file beside the target, which is renamed over it. Missing parent
- * directories are created. Any failure removes the temp file, so nothing partial is ever left behind.
- *
- * Never rejects — see {@link WriteFileAtomicResult}, which the caller is expected to check.
- *
- * One trip to the thread pool for the whole operation, where `writeFile` + `rename` is four; the temp
- * name carries the pid and a counter, so concurrent writers — in this process or another — never share
- * one. Deliberately no `fsync`: this is for caches and generated files, which a crash rebuilds.
- */
 /** {@link writeFileAtomic}: the bytes are NOT there. Nothing partial was left behind. */
 export const WRITE_FILE_FAILED = -1;
 
@@ -360,6 +348,22 @@ export const WRITE_FILE_WRITTEN = 1;
 /** This call's write lost, but a concurrent writer left exactly these bytes — the wanted outcome. */
 export const WRITE_FILE_RACED = 2;
 
+/**
+ * Write `data` to `path` so a concurrent reader sees the old file or the new one, never a partial
+ * write: the bytes go to a temp file beside the target, which is renamed over it. Missing parent
+ * directories are created. Any failure removes the temp file, so nothing partial is ever left behind.
+ *
+ * A symlink at `path` is written through: its target is replaced and the link stays (a dangling link is
+ * replaced by the file). The file keeps the mode it had (an executable script stays executable). On
+ * Windows the target is `path` itself and the mode is the default.
+ *
+ * Never rejects — see {@link WriteFileAtomicResult}, which the caller is expected to check.
+ *
+ * One trip to the thread pool for the whole operation, where `writeFile` + `rename` is four; the temp
+ * is created exclusively under a fresh name, so concurrent writers — in this process, another, or a
+ * container sharing the folder — never share one. Deliberately no `fsync`: this is for caches and
+ * generated files, which a crash rebuilds.
+ */
 export const writeFileAtomic: (
   path: string,
   data: string | ArrayBufferView | ArrayBuffer,
@@ -538,6 +542,16 @@ function countDirs(dir: string | readonly string[]): string | string[] {
   return typeof dir === "string" ? pathResolve(dir) : dir.map((d) => pathResolve(d));
 }
 
+/** {@link countDirs} for a call that deletes: an empty path, which resolves to the working directory, throws. */
+function pruneDirs(dir: string): string;
+function pruneDirs(dir: string | readonly string[]): string | string[];
+function pruneDirs(dir: string | readonly string[]): string | string[] {
+  if (typeof dir === "string" ? dir === "" : dir.includes("")) {
+    throw new TypeError("fast-fs-hash: an empty directory path would prune the working directory");
+  }
+  return countDirs(dir);
+}
+
 /**
  * Count directory entries on the native thread pool — faster than `fs.readdir`,
  * which always materializes the full entry array (and allocates a `Dirent` per
@@ -673,13 +687,75 @@ function pruneLeaseTtlNs(options: PruneFilesOptions | undefined): number {
 }
 
 /**
- * The on-disk interval gate as an absolute unix-ms cutoff: a stamp at or after it
- * means someone swept recently enough. Resolved here so the native side stays
- * clock-free, exactly like `maxAgeMs`.
+ * A floor (`minAgeMs`: protect what is newer; `minIntervalMs`: skip if a sweep is newer) as an absolute unix-ms
+ * cutoff, so the native side stays clock-free. One reaching past 1970 is 1, never 0, which natively means off.
  */
-function pruneStampCutoffMs(options: PruneFilesOptions | undefined): number {
-  const ms = options?.minIntervalMs;
-  return ms !== undefined && ms > 0 ? Date.now() - ms : 0;
+function pruneFloorCutoff(ms: number | undefined): number {
+  return ms !== undefined && ms > 0 ? Math.max(1, Date.now() - ms) : 0;
+}
+
+/** Calls the prune binding `fn` with {@link pruneFiles}' options, positional. */
+function prune<R>(
+  fn: (this: void, ...args: NativePruneArgs) => R,
+  dirs: string | string[],
+  options: PruneFilesOptions | undefined,
+): R {
+  return fn(
+    dirs,
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    countGlobs(options?.exclude),
+    pruneStrs(options?.group),
+    options?.maxCount,
+    pruneAgeCutoff(options?.maxAgeMs),
+    pruneFloorCutoff(options?.minAgeMs),
+    pruneStrs(options?.keep),
+    pruneLeaseKey(dirs, options),
+    pruneLeaseTtlNs(options),
+    pruneFloorCutoff(options?.minIntervalMs),
+    pruneStampName(options),
+    pruneBytes(options?.maxTotalBytes),
+    pruneBytes(options?.minFreeBytes),
+    options?.maxDeletes,
+    options?.minEntries,
+    !!options?.dryRun,
+    options?.skipHidden !== false,
+    false,
+    options?.unit === "dir",
+    options?.keepNewest !== false,
+  );
+}
+
+/** Calls the prune binding `fn` with {@link removeFiles}' options: every candidate evicted, no lease, no interval. */
+function remove<R>(
+  fn: (this: void, ...args: NativePruneArgs) => R,
+  dir: string | readonly string[],
+  options: RemoveFilesOptions | undefined,
+): R {
+  return fn(
+    pruneDirs(dir),
+    countGlobs(options?.match),
+    countExts(options?.extensions),
+    countGlobs(options?.exclude),
+    pruneStrs(options?.group),
+    undefined,
+    undefined,
+    0,
+    undefined,
+    "",
+    0,
+    0,
+    "",
+    undefined,
+    undefined,
+    options?.maxDeletes,
+    undefined,
+    !!options?.dryRun,
+    options?.skipHidden !== false,
+    true,
+    options?.unit === "dir",
+    true,
+  );
 }
 
 /**
@@ -705,69 +781,23 @@ function pruneStampCutoffMs(options: PruneFilesOptions | undefined): number {
  * units go first, so repeated calls drain the backlog oldest-to-newest.
  *
  * @param dir Directory to prune — or an array of directories, pruned together as
- *   one unit set (a shared budget). Resolved to absolute paths.
+ *   one unit set (a shared budget). Resolved to absolute paths. An empty path throws a `TypeError` (it
+ *   would resolve to the working directory).
  * @param options Candidate filters and the retention policy.
  */
 export function pruneFiles(dir: string | readonly string[], options?: PruneFilesOptions): Promise<PruneResult> {
-  const dirs = countDirs(dir);
-  return nativePruneFiles(
-    dirs,
-    countGlobs(options?.match),
-    countExts(options?.extensions),
-    pruneStrs(options?.group),
-    options?.maxCount,
-    pruneAgeCutoff(options?.maxAgeMs),
-    pruneBytes(options?.maxTotalBytes),
-    pruneBytes(options?.minFreeBytes),
-    options?.maxDeletes,
-    options?.minEntries,
-    !!options?.dryRun,
-    options?.skipHidden !== false,
-    false,
-    pruneAgeCutoff(options?.minAgeMs),
-    pruneStrs(options?.keep),
-    pruneLeaseKey(dirs, options),
-    pruneLeaseTtlNs(options),
-    pruneStampCutoffMs(options),
-    pruneStampName(options),
-    options?.unit === "dir",
-    countGlobs(options?.exclude),
-    options?.keepNewest !== false,
-  );
+  return prune(nativePruneFiles, pruneDirs(dir), options);
 }
 
 /**
  * Synchronous variant of {@link pruneFiles}. Blocks the JS thread for the scan
  * and the deletions. Recommended for startup/CLI cleanup of modest directories.
- * @param dir Directory (or array of directories) to prune. Resolved to absolute paths.
+ * @param dir Directory (or array of directories) to prune. Resolved to absolute paths. An empty path throws a
+ *   `TypeError` (it would resolve to the working directory).
  * @param options Candidate filters and the retention policy.
  */
 export function pruneFilesSync(dir: string | readonly string[], options?: PruneFilesOptions): PruneResult {
-  const dirs = countDirs(dir);
-  return nativePruneFilesSync(
-    dirs,
-    countGlobs(options?.match),
-    countExts(options?.extensions),
-    pruneStrs(options?.group),
-    options?.maxCount,
-    pruneAgeCutoff(options?.maxAgeMs),
-    pruneBytes(options?.maxTotalBytes),
-    pruneBytes(options?.minFreeBytes),
-    options?.maxDeletes,
-    options?.minEntries,
-    !!options?.dryRun,
-    options?.skipHidden !== false,
-    false,
-    pruneAgeCutoff(options?.minAgeMs),
-    pruneStrs(options?.keep),
-    pruneLeaseKey(dirs, options),
-    pruneLeaseTtlNs(options),
-    pruneStampCutoffMs(options),
-    pruneStampName(options),
-    options?.unit === "dir",
-    countGlobs(options?.exclude),
-    options?.keepNewest !== false,
-  );
+  return prune(nativePruneFilesSync, pruneDirs(dir), options);
 }
 
 /**
@@ -785,67 +815,23 @@ export function pruneFilesSync(dir: string | readonly string[], options?: PruneF
  *
  * Build patterns from untrusted text with {@link escapeGlob}.
  *
- * @param dir Directory to clear — or an array of directories, cleared as one unit set.
+ * @param dir Directory to clear — or an array of directories, cleared as one unit set. An empty path throws
+ *   a `TypeError` (it would resolve to the working directory).
  * @param options Candidate filters. No retention policy: every match is deleted.
  */
 export function removeFiles(dir: string | readonly string[], options?: RemoveFilesOptions): Promise<PruneResult> {
-  return nativePruneFiles(
-    countDirs(dir),
-    countGlobs(options?.match),
-    countExts(options?.extensions),
-    pruneStrs(options?.group),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    options?.maxDeletes,
-    undefined,
-    !!options?.dryRun,
-    options?.skipHidden !== false,
-    true,
-    undefined,
-    undefined,
-    "",
-    0,
-    0,
-    "",
-    options?.unit === "dir",
-    countGlobs(options?.exclude),
-    true,
-  );
+  return remove(nativePruneFiles, dir, options);
 }
 
 /**
  * Synchronous variant of {@link removeFiles}. Blocks the JS thread for the scan
  * and the deletions.
- * @param dir Directory (or array of directories) to clear. Resolved to absolute paths.
+ * @param dir Directory (or array of directories) to clear. Resolved to absolute paths. An empty path throws a
+ *   `TypeError` (it would resolve to the working directory).
  * @param options Candidate filters. No retention policy: every match is deleted.
  */
 export function removeFilesSync(dir: string | readonly string[], options?: RemoveFilesOptions): PruneResult {
-  return nativePruneFilesSync(
-    countDirs(dir),
-    countGlobs(options?.match),
-    countExts(options?.extensions),
-    pruneStrs(options?.group),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    options?.maxDeletes,
-    undefined,
-    !!options?.dryRun,
-    options?.skipHidden !== false,
-    true,
-    undefined,
-    undefined,
-    "",
-    0,
-    0,
-    "",
-    options?.unit === "dir",
-    countGlobs(options?.exclude),
-    true,
-  );
+  return remove(nativePruneFilesSync, dir, options);
 }
 
 /** Long enough that a build directory this stale belongs to a node you have stopped running. */
@@ -860,7 +846,7 @@ const COMPILE_CACHE_ID = "node-compile-cache";
 function compileCachePlan(options: PruneCompileCacheOptions | undefined): { dir: string; live?: string } | undefined {
   // Node ≥22.8; and `undefined` whenever this process has no compile cache enabled.
   const live = (nodeModule as { getCompileCacheDir?: () => string | undefined }).getCompileCacheDir?.();
-  const dir = options?.dir === undefined ? (live === undefined ? undefined : dirname(live)) : pathResolve(options.dir);
+  const dir = options?.dir === undefined ? (live === undefined ? undefined : dirname(live)) : pruneDirs(options.dir);
   if (dir === undefined) {
     return undefined;
   }
@@ -917,7 +903,7 @@ export async function pruneNodeCompileCache(options?: PruneCompileCacheOptions):
   }
   if (plan.live !== undefined && !options?.dryRun) {
     const now = new Date();
-    await utimes(plan.live, now, now).catch(() => {}); // Best-effort: a read-only cache still prunes.
+    await promises.utimes(plan.live, now, now).catch(() => {}); // Best-effort: a read-only cache still prunes.
   }
   return pruneFiles(...compileCacheArgs(plan, options));
 }

@@ -33,7 +33,7 @@ import type {
   WatchCacheOptions,
 } from "./file-hash-cache-types";
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
-import { AllDirty, FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
+import { copyFingerprint, FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
 import type { FileHashCacheSession } from "./FileHashCacheSession";
 import { bufferAlloc } from "./functions";
 import { pathResolve } from "./utils";
@@ -98,12 +98,11 @@ export class FileHashCache {
    * Settable so one instance (and its {@link watch | watcher}) can survive a
    * change of cache file — the content-addressed layout where the filename
    * embeds a fingerprint. Assigning a different path discards everything known
-   * about the previous file, so the next {@link open} re-validates from scratch.
-   *
-   * @throws If a session is open or a write is in progress.
+   * about the previous file, so the next {@link open} re-validates from scratch. A session or
+   * {@link overwrite} in flight keeps the file it locked; the next call waits for it.
    */
   public get cachePath(): string {
-    return this.#i.cachePath;
+    return this.#i.config.cachePath;
   }
   /** Repoint at another cache file; the tracked list and root are kept. */
   public set cachePath(value: string) {
@@ -112,7 +111,7 @@ export class FileHashCache {
 
   /** Number of tracked files. */
   public get fileCount(): number {
-    return this.#i.fileCount;
+    return this.#i.config.fileCount;
   }
 
   /**
@@ -125,7 +124,7 @@ export class FileHashCache {
    * result forever. Widen `rootPath` to cover them, or stop caching.
    */
   public get filesOutsideRoot(): readonly string[] {
-    return this.#i.outsideRoot;
+    return this.#i.config.outsideRoot;
   }
 
   /**
@@ -135,24 +134,21 @@ export class FileHashCache {
    * use {@link isLocked} for that.
    */
   public get busy(): boolean {
-    return this.#i.holdsSlot;
+    return this.#i.held.path !== null;
   }
 
   /**
-   * The session currently returned by the most recent {@link open} (or
-   * synthesized on lock failure), or `null` when no session is live.
-   *
-   * Cleared when the session is closed or when a new `open()`/`overwrite()`
-   * supersedes it. A `lockFailed` session stays referenced here until closed
-   * — useful for inspecting `status` without re-calling `open()`.
+   * The session holding this cache's lock (from {@link open} or {@link lock} until it is closed or written), or
+   * `null`. A `lockFailed` session holds nothing and is never it: a failed call leaves the live session in place.
    */
   public get activeSession(): FileHashCacheSession | null {
     return this.#i.activeSession;
   }
 
   /**
-   * Root path used for file path resolution.
-   * Set to `null` or `""` to auto-detect from files on next open.
+   * Root path used for file path resolution, with a trailing separator; `""` when unset.
+   * Set to `null` or `""` to detect it again from the tracked files (their common folder, as the constructor does
+   * without one); with no files tracked it stays unset.
    *
    * A tracked file keeps its identity across a change: paths are stored relative
    * to the root, so they are re-encoded against the new one rather than
@@ -160,61 +156,65 @@ export class FileHashCache {
    * new root does not contain are dropped — see {@link filesOutsideRoot}.
    */
   public get rootPath(): string {
-    return this.#i.rootPath;
+    return this.#i.config.rootPath;
   }
   /** Change the root tracked paths are stored relative to. Set before `cachePath` — a relative one resolves against it. */
   public set rootPath(value: string | null) {
     const i = this.#i;
-    const root = value ? resolveDir(value) : "";
-    if (root === i.rootPath) {
+    const config = i.config;
+    // Absolute, from the old root: what keeps each file across the change.
+    const files = config.fileCount > 0 ? config.getFiles() : null;
+    const root = value ? resolveDir(value) : files ? resolveRoot(null, files, null) : "";
+    if (root === config.rootPath) {
       return;
     }
-    // Resolve against the OLD root before overwriting it. Skipped when either root
-    // is auto-detect (`""`), where there is no stable encoding to carry over.
-    const absolute = root && i.rootPath && !i.reuseMode && i.fileCount > 0 ? i.getFiles() : null;
-    i.rootPath = root;
-    i.rootPathBuf = null;
-    i.absoluteFiles = null;
-    if (absolute) {
-      encodeFilesInto(i, root, absolute);
+    const next = config.clone();
+    next.rootPath = root;
+    if (files) {
+      encodeFilesInto(next, root, files);
     }
-    i.dirty = new AllDirty();
+    i.config = next;
+    i.invalidateAll();
   }
 
   /** User-defined cache version (u32). */
   public get version(): number {
-    return this.#i.version;
+    return this.#i.config.version;
   }
   /** Bump to invalidate every existing cache file of this shape. */
   public set version(value: number) {
     const v = value >>> 0;
     const i = this.#i;
-    if (v !== i.version) {
-      i.version = v;
-      i.sbInSync = false;
+    if (v !== i.config.version) {
+      const next = i.config.clone();
+      next.version = v;
+      i.config = next;
     }
   }
 
-  /** 16-byte fingerprint for fast cache rejection. Must be exactly 16 bytes or `null`. */
+  /** 16-byte fingerprint for fast cache rejection, or `null`. A copy: changing it changes nothing until it is set. */
   public get fingerprint(): Uint8Array | null {
-    return this.#i.fingerprint;
+    return copyFingerprint(this.#i.config.fingerprint);
   }
-  /** Configuration digest; a mismatch makes the next `open()` report `staleVersion`. */
+  /** Configuration digest; a mismatch makes the next `open()` report `stale`. Copied: a later change of the array
+   *  changes nothing. */
   public set fingerprint(value: Uint8Array | null) {
     const i = this.#i;
-    i.fingerprint = validateFingerprint(value);
-    i.sbInSync = false;
+    const next = i.config.clone();
+    next.fingerprint = copyFingerprint(validateFingerprint(value));
+    i.config = next;
   }
 
   /** Lock acquisition timeout in ms. `-1` = block forever, `0` = non-blocking, `>0` = timeout. */
   public get lockTimeoutMs(): number {
-    return this.#i.lockTimeoutMs;
+    return this.#i.config.lockTimeoutMs;
   }
   /** How long `open()`/`lock()` wait for another process's lock before giving up. */
   public set lockTimeoutMs(value: number) {
-    // sbInSync intentionally NOT cleared: lockTimeoutMs is written each call
-    // anyway because the value passed to C++ may be deducted by JS-mutex wait time.
-    this.#i.lockTimeoutMs = value;
+    const i = this.#i;
+    const next = i.config.clone();
+    next.lockTimeoutMs = value;
+    i.config = next;
   }
 
   /**
@@ -223,7 +223,7 @@ export class FileHashCache {
    * Lazily decoded from encoded paths — no allocation until first access.
    */
   public get files(): readonly string[] | null {
-    return this.#i.getFiles();
+    return this.#i.config.getFiles();
   }
   /**
    * Set the file list. Accepts absolute or relative paths — they are resolved
@@ -232,24 +232,22 @@ export class FileHashCache {
    */
   public set files(value: Iterable<string> | null) {
     const i = this.#i;
+    const next = i.config.clone();
     if (value) {
-      const root = i.rootPath;
+      const root = next.rootPath;
       if (!root) {
         throw new Error("FileHashCache: rootPath must be set before setting files, or pass files to the constructor");
       }
-      // Lazy: the `files` getter rebuilds absolute paths on demand (see ctor).
-      i.absoluteFiles = null;
-      i.reuseMode = false;
-      encodeFilesInto(i, root, value);
+      next.reuseMode = false;
+      encodeFilesInto(next, root, value);
     } else {
-      i.absoluteFiles = null;
-      i.reuseMode = true;
-      i.encodedPaths = emptyBuf();
-      i.fileCount = 0;
-      i.outsideRoot = NO_FILES;
+      next.reuseMode = true;
+      next.encodedPaths = emptyBuf();
+      next.fileCount = 0;
+      next.outsideRoot = NO_FILES;
     }
-    i.dirty = new AllDirty();
-    i.sbInSync = false;
+    i.config = next;
+    i.invalidateAll();
     i.onFilesChanged?.();
   }
 
@@ -297,20 +295,23 @@ export class FileHashCache {
   /** Stamp the cache file's mtime on every hit, making it a last-used time.
    *  See {@link FileHashCacheOptions.touchOnUse}. */
   public get touchOnUse(): boolean {
-    return this.#i.touchOnUse;
+    return this.#i.config.touchOnUse;
   }
 
   /** Stamp the cache file on a hit, so retention sweeps measure last USE, not last write. */
   public set touchOnUse(value: boolean) {
-    this.#i.touchOnUse = value;
+    const i = this.#i;
+    const next = i.config.clone();
+    next.touchOnUse = value;
+    i.config = next;
   }
 
   // - Dirty marking
 
   /**
-   * Mark specific files as dirty. On the next {@link open}, the C++ stat-match
-   * will only stat these files (plus any previously invalidated files), skipping
-   * stat for all other entries.
+   * Mark specific files as dirty: {@link needsOpen} turns `true`. While a {@link watch}
+   * whose baseline exists vouches for the other files, the next {@link open} stats only
+   * these (and those invalidated before); otherwise every open stats every entry.
    */
   public invalidate(paths: Iterable<string>): void {
     this.#i.invalidate(paths);
@@ -318,7 +319,7 @@ export class FileHashCache {
 
   /** Mark all files as dirty. Next {@link open} will stat-match every entry. */
   public invalidateAll(): void {
-    this.#i.dirty = new AllDirty();
+    this.#i.invalidateAll();
   }
 
   // - Watching
@@ -374,6 +375,7 @@ export class FileHashCache {
     i.onFilesChanged = () => {
       if (watcher.closed) {
         i.watcher = null; // watcher gone: release the sync hook
+        i.watchBaseline = null;
         i.onFilesChanged = null;
         return;
       }
@@ -383,8 +385,13 @@ export class FileHashCache {
     // A change made before the watcher's baseline is taken is part of it, never an event: every entry is
     // re-checked by the next open() now, and again once the baseline exists.
     this.invalidateAll();
-    void watcher.flush().then(() => this.invalidateAll());
-    if (i.holdsSlot) {
+    void watcher.flush().then(() => {
+      if (i.watcher === watcher) {
+        i.watchBaseline = watcher;
+      }
+      this.invalidateAll();
+    });
+    if (i.held.path !== null) {
       watcher.pause(); // a lock is held right now — keep the invariant; release() resumes it
     }
     return this;
@@ -406,6 +413,7 @@ export class FileHashCache {
     const i = this.#i;
     i.watcher?.close();
     i.watcher = null;
+    i.watchBaseline = null;
     i.onFilesChanged = null;
   }
 
@@ -413,7 +421,8 @@ export class FileHashCache {
    * Whether the cache should be opened (or re-opened).
    *
    * Returns `true` when the cache has never been opened, files/version/fingerprint
-   * changed, or invalidateAll/invalidate was called.
+   * changed, or invalidateAll/invalidate was called. Without a {@link watch}, a file
+   * can change on disk while it is `false`: {@link open} stats every entry anyway.
    */
   public get needsOpen(): boolean {
     return this.#i.needsOpen;
@@ -484,7 +493,8 @@ export class FileHashCache {
   }
 
   /**
-   * Wait until the cache file is no longer exclusively locked.
+   * Wait until the cache file is no longer exclusively locked: the file {@link cachePath} names now (a session of
+   * this cache on a file it named before is not waited for; the next {@link open} waits for it).
    *
    * @param lockTimeoutMs Maximum time to wait in ms. Defaults to this instance's lockTimeoutMs.
    * @param signal Optional AbortSignal to cancel the wait.

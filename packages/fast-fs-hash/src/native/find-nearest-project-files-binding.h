@@ -50,7 +50,7 @@ namespace fast_fs_hash {
       return deferred.Promise();
     }
     auto * worker = new FindNearestProjectFilesWorker(
-      env, deferred, info[0].As<Napi::String>().Utf8Value(), extractStringArg(info, 1), extractStringArg(info, 2)
+      env, deferred, absoluteStringArg(info, 0), extractStringArg(info, 1), absoluteStringArg(info, 2)
     );
     worker->Queue();
     return deferred.Promise();

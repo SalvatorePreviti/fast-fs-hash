@@ -1,11 +1,12 @@
 /** Tests: read-time format mismatches and stale-flavor scenarios must produce
  *  a sensible CacheStatus, never throw. */
 
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 import { FileHashCache } from "fast-fs-hash";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { MAGIC_ID, MAGIC_ID_MASK } from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath: cp, fixtureFile: fx } = setupCacheTestDir("fhc-format-mismatch");
@@ -196,7 +197,7 @@ describe("malformed disk files → 'missing'", () => {
 
   it("truncated header (< 80 bytes) → 'missing'", async () => {
     const buf = Buffer.alloc(40);
-    buf.writeUInt32LE(0x00485346, 0); // valid magic but file too short
+    buf.writeUInt32LE(MAGIC_ID, 0); // valid magic but file too short
     const status = await openWithCorruptCache(cp("corrupt-short-hdr"), buf);
     expect(status).toBe("missing");
   });
@@ -206,6 +207,61 @@ describe("malformed disk files → 'missing'", () => {
     const padded = Buffer.concat([garbage, Buffer.alloc(80)]); // ensure ≥ HEADER_SIZE
     const status = await openWithCorruptCache(cp("corrupt-garbage"), padded);
     expect(status).toBe("missing");
+  });
+
+  it("a file in the previous format (native-order content hashes) → 'missing', so it is rewritten", async () => {
+    const file = cp("previous-format");
+    const c = new FileHashCache({ cachePath: file, files: [fx("a.txt")], rootPath: FIXTURE_DIR });
+    {
+      using s = await c.open();
+      await s.write();
+    }
+    const raw = readFileSync(file);
+    raw.writeUInt32LE((raw.readUInt32LE(0) & ~MAGIC_ID_MASK) | 0x00485346, 0); // the previous format id, 'F','S','H'
+    expect(await openWithCorruptCache(file, raw)).toBe("missing");
+  });
+
+  it("a stored hash torn in place (a crash mid-rewrite) → 'missing', the stale hash never served", async () => {
+    const file = cp("torn-hash");
+    const c = new FileHashCache({ cachePath: file, files: [fx("a.txt")], rootPath: FIXTURE_DIR });
+    {
+      using s = await c.open();
+      await s.write();
+    }
+    const raw = readFileSync(file);
+    expect(raw.readUInt8(3)).toBe(1); // a PLAIN body: entry 0 sits on disk as stored, its hash at byte 80 + 32
+    raw[80 + 32] ^= 0xff;
+    expect(await openWithCorruptCache(file, raw)).toBe("missing");
+  });
+
+  it("a header torn in place, in a cache of no files → 'missing'", async () => {
+    const file = cp("torn-header");
+    const c = new FileHashCache({ cachePath: file, files: [], rootPath: FIXTURE_DIR });
+    {
+      using s = await c.open();
+      await s.write({ payloadValue0: 1 });
+    }
+    const raw = readFileSync(file);
+    expect(raw.length).toBe(80 + 24); // the header and its trailer alone: no body section
+    raw[32 + 7] ^= 0x40; // payloadValue0's sign/exponent byte
+    expect(await openWithCorruptCache(file, raw)).toBe("missing");
+  });
+
+  it("an LZ4 header of no body followed by stray bytes → 'missing'", async () => {
+    const file = cp("stray-body");
+    const c = new FileHashCache({ cachePath: file, files: [], rootPath: FIXTURE_DIR });
+    {
+      using s = await c.open();
+      await s.write();
+    }
+    const raw = readFileSync(file);
+    raw[3] = 0; // BodyFormat LZ4
+    expect(
+      await openWithCorruptCache(
+        file,
+        Buffer.concat([raw.subarray(0, 80), Buffer.alloc(1 << 20, 7), raw.subarray(80)]),
+      ),
+    ).toBe("missing");
   });
 
   it("bad magic → 'missing'", async () => {
@@ -219,7 +275,7 @@ describe("malformed disk files → 'missing'", () => {
     // Valid header but `fileCount = 100`, leaving the file's claimed
     // body size far larger than the actual remaining bytes.
     const buf = Buffer.alloc(80);
-    buf.writeUInt32LE(0x00485346, 0); // magic
+    buf.writeUInt32LE(MAGIC_ID, 0); // magic
     buf.writeUInt32LE(0, 4); // version
     buf.writeUInt32LE(100, 8); // fileCount — pretend 100 entries
     // No body bytes after the header.
@@ -232,7 +288,7 @@ describe("malformed disk files → 'missing'", () => {
     // the path bytes. We append 60 bytes of arbitrary junk that won't
     // be a valid LZ4 frame.
     const buf = Buffer.alloc(80);
-    buf.writeUInt32LE(0x00485346, 0);
+    buf.writeUInt32LE(MAGIC_ID, 0);
     buf.writeUInt32LE(0, 4);
     buf.writeUInt32LE(1, 8); // fileCount = 1
     buf.writeUInt32LE(5, 64); // pathsLen = 5 → body decompressed size = 48+4+5 = 57

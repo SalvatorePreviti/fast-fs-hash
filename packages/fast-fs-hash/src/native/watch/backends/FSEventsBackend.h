@@ -277,6 +277,9 @@ namespace fast_fs_hash {
     /** requestBarrier on the queue, for the highest barrier asked by now: a cookie the current stream will see,
      *  written after that barrier was asked, already covers it and every earlier one. */
     void askBarrier_() {
+      if (this->stopped_) {
+        return;  // queued by a block that ran beside close(): the core may be going
+      }
       const uint64_t seq = this->w_->barrierAsked();
       if (!this->stream_) {
         this->w_->barrierMet(seq);  // nothing is watched
@@ -314,6 +317,9 @@ namespace fast_fs_hash {
      *  root whose real path moved is streamed anew, one replaced at the same real path has its node recorded; then the
      *  rule files no tree event reaches are checked, and each dangling link that resolves now is followed. */
     void checkResolutions_(bool barrier) {
+      if (this->stopped_) {
+        return;  // queued by a block that ran beside close(): the core may be going
+      }
       const bool every = barrier || this->checkEveryRoot_;
       this->checkEveryRoot_ = false;
       if (
@@ -784,6 +790,7 @@ namespace fast_fs_hash {
 
     static void teardown_cb_(void * ctx) {
       auto * self = static_cast<FSEventsBackend *>(ctx);
+      self->stopped_ = true;  // no later block reaches the core
       self->stopRetiring_();
       if (self->stream_) {
         fsevents_stop_(self->stream_);
@@ -890,6 +897,7 @@ namespace fast_fs_hash {
 
     dispatch_queue_t queue_ = nullptr;
     FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue
+    bool stopped_ = false;  // the teardown ran (on the queue, which alone reads it: serial, so no atomic)
     std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
     uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported, met once none retires (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root

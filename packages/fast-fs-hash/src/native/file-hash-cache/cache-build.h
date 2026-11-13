@@ -93,18 +93,17 @@ namespace fast_fs_hash {
     uint32_t uncompressedPayloadsLen = 0
   ) noexcept {
     if (fileCount == 0) {
-      // Even with zero files we may still need to allocate space for the
-      // uncompressed payloads section so that the header slots match.
-      const size_t extras = static_cast<size_t>(uncompressedItemCount) * 4 + uncompressedPayloadsLen;
-      if (extras == 0) {
-        return OwnedBuf<>::calloc(CacheHeader::SIZE);
-      }
+      // Even with zero files the payload sections need their space, so that the header slots match.
+      const size_t extras = static_cast<size_t>(uncompressedItemCount) * 4 + uncompressedPayloadsLen +
+        static_cast<size_t>(compressedItemCount) * 4 + compressedPayloadsLen;
       auto buf = OwnedBuf<>::calloc(CacheHeader::SIZE + extras);
       if (!buf) [[unlikely]] {
         return {};
       }
       auto * hdr = headerOf(buf.ptr);
       hdr->magic = CacheHeader::makeMagic(BodyFormat::LZ4);
+      hdr->compressedPayloadItemCount = compressedItemCount;
+      hdr->compressedPayloadsLen = compressedPayloadsLen;
       hdr->uncompressedPayloadItemCount = uncompressedItemCount;
       hdr->uncompressedPayloadsLen = uncompressedPayloadsLen;
       return buf;
@@ -157,6 +156,124 @@ namespace fast_fs_hash {
     hdr->uncompressedPayloadsLen = uncompressedPayloadsLen;
 
     return OwnedBuf<>::take(raw, total);
+  }
+
+  /** Copy each entry whose path both sorted lists hold from `oldData` into `newData`: a NOT_CHECKED one (the disk's,
+   *  or a path new to the session) marked HAS_OLD, re-stated before its hash is trusted; a HAS_OLD, STAT_DONE or DONE
+   *  one as it is. The other new entries stay zeroed. */
+  inline void remapEntries(
+    const uint8_t * FSH_RESTRICT oldData, uint32_t oldFc, uint8_t * FSH_RESTRICT newData, uint32_t newFc
+  ) noexcept {
+    const CacheHeader * oldHdr = headerOf(oldData);
+    const uint32_t oldCompCount = oldHdr->compressedPayloadItemCount;
+    const uint32_t oldUncCount = oldHdr->uncompressedPayloadItemCount;
+    const uint32_t oldUncLen = oldHdr->uncompressedPayloadsLen;
+    const CacheEntry * FSH_RESTRICT oldEntries = entriesOf(oldData, oldUncCount, oldUncLen);
+    const uint32_t * FSH_RESTRICT oldPe = pathEndsOf(oldData, oldFc, oldCompCount, oldUncCount, oldUncLen);
+    const uint8_t * FSH_RESTRICT oldPaths = pathsOf(oldData, oldFc, oldCompCount, oldUncCount, oldUncLen);
+    const size_t oldPathsLen = oldHdr->pathsLen;
+
+    const CacheHeader * newHdr = headerOf(newData);
+    const uint32_t newCompCount = newHdr->compressedPayloadItemCount;
+    const uint32_t newUncCount = newHdr->uncompressedPayloadItemCount;
+    const uint32_t newUncLen = newHdr->uncompressedPayloadsLen;
+    CacheEntry * FSH_RESTRICT newEntries = entriesOf(newData, newUncCount, newUncLen);
+    const uint32_t * FSH_RESTRICT newPe = pathEndsOf(newData, newFc, newCompCount, newUncCount, newUncLen);
+    const uint8_t * FSH_RESTRICT newPaths = pathsOf(newData, newFc, newCompCount, newUncCount, newUncLen);
+    const size_t newPathsLen = newHdr->pathsLen;
+
+    uint32_t oldOff = 0, newOff = 0;
+    size_t oi = 0, ni = 0;
+
+    while (oi < oldFc && ni < newFc) {
+      const uint32_t oldEnd = oldPe[oi];
+      const uint32_t newEnd = newPe[ni];
+      if (oldEnd < oldOff || oldEnd > oldPathsLen || newEnd < newOff || newEnd > newPathsLen) [[unlikely]] {
+        return;
+      }
+
+      const uint32_t oldSegLen = oldEnd - oldOff;
+      const uint32_t newSegLen = newEnd - newOff;
+      const uint32_t minLen = oldSegLen < newSegLen ? oldSegLen : newSegLen;
+
+      int cmp = minLen > 0 ? memcmp(oldPaths + oldOff, newPaths + newOff, minLen) : 0;
+      if (cmp == 0 && oldSegLen != newSegLen) {
+        cmp = oldSegLen < newSegLen ? -1 : 1;
+      }
+
+      if (cmp == 0) {
+        newEntries[ni] = oldEntries[oi];
+        if ((newEntries[ni].ino & INO_STATE_MASK) == CACHE_S_NOT_CHECKED) [[likely]] {
+          newEntries[ni].ino |= CACHE_S_HAS_OLD;
+        }
+        oldOff = oldEnd;
+        newOff = newEnd;
+        ++oi;
+        ++ni;
+      } else if (cmp < 0) {
+        oldOff = oldEnd;
+        ++oi;
+      } else {
+        newOff = newEnd;
+        ++ni;
+      }
+    }
+  }
+
+  /**
+   * A dataBuf for another file list than `oldData`'s: its header values (version, fingerprint, payload values) and
+   * payloads are `oldData`'s, the entries of paths both lists hold are carried over by {@link remapEntries}.
+   * On failure, returns an empty OwnedBuf.
+   */
+  FSH_NO_INLINE inline OwnedBuf<> buildRemappedDataBuf(
+    const uint8_t * oldData, uint32_t oldFc, const uint8_t * encodedPaths, size_t encodedLen, uint32_t newFc
+  ) noexcept {
+    const CacheHeader * prevHdr = headerOf(oldData);
+    const uint32_t compCount = prevHdr->compressedPayloadItemCount;
+    const uint32_t compLen = prevHdr->compressedPayloadsLen;
+    const uint32_t uncCount = prevHdr->uncompressedPayloadItemCount;
+    const uint32_t uncLen = prevHdr->uncompressedPayloadsLen;
+
+    OwnedBuf<> newBuf = buildCacheDataBuf(encodedPaths, encodedLen, newFc, compCount, compLen, uncCount, uncLen);
+    if (!newBuf) [[unlikely]] {
+      return newBuf;
+    }
+
+    uint8_t * newPtr = newBuf.ptr;
+    CacheHeader * newHdr = headerOf(newPtr);
+    newHdr->version = prevHdr->version;
+    newHdr->fingerprint = prevHdr->fingerprint;
+    newHdr->userValue0 = prevHdr->userValue0;
+    newHdr->userValue1 = prevHdr->userValue1;
+    newHdr->userValue2 = prevHdr->userValue2;
+    newHdr->userValue3 = prevHdr->userValue3;
+
+    if (oldFc > 0 && newFc > 0) {
+      remapEntries(oldData, oldFc, newPtr, newFc);
+    }
+
+    // The uncompressed section sits right after the header in both, at the same size.
+    const size_t uncSectionSize = static_cast<size_t>(uncCount) * 4 + uncLen;
+    if (uncSectionSize > 0) {
+      memcpy(newPtr + CacheHeader::SIZE, oldData + CacheHeader::SIZE, uncSectionSize);
+    }
+
+    if (compCount > 0) {
+      memcpy(
+        compressedPayloadDirOf(newPtr, newFc, uncCount, uncLen),
+        compressedPayloadDirOf(oldData, oldFc, uncCount, uncLen),
+        static_cast<size_t>(compCount) * 4
+      );
+      if (compLen > 0) {
+        memcpy(
+          compressedPayloadBytesOf(newPtr, newFc, compCount, newHdr->pathsLen, uncCount, uncLen),
+          compressedPayloadBytesOf(oldData, oldFc, compCount, prevHdr->pathsLen, uncCount, uncLen),
+          compLen
+        );
+      }
+    }
+
+    return newBuf;
   }
 
 }  // namespace fast_fs_hash

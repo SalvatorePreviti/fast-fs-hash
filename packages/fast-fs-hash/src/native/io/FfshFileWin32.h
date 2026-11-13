@@ -307,7 +307,15 @@ namespace fast_fs_hash {
     }
 
     /** Open-or-create a file for read/write with mkdir-p. No locking. */
-    static FSH_NO_INLINE FfshFile open_rw(const char * path) noexcept {
+    static FSH_NO_INLINE FfshFile open_rw(const char * path) noexcept { return open_rw_with_(path, open_rw_handle_); }
+
+    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds. */
+    static FSH_NO_INLINE FfshFile create_new(const char * path) noexcept {
+      return open_rw_with_(path, create_new_handle_);
+    }
+
+    template <typename Opener>
+    static inline FfshFile open_rw_with_(const char * path, Opener opener) noexcept {
       FfshFile f;
       if (!path || path[0] == '\0') [[unlikely]] {
         return f;
@@ -317,7 +325,7 @@ namespace fast_fs_hash {
       if (wlen == 0) [[unlikely]] {
         return f;
       }
-      HANDLE h = open_with_mkdir_(wpath, wlen, open_rw_handle_);
+      HANDLE h = open_with_mkdir_(wpath, wlen, opener);
       if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
         return f;
       }
@@ -757,6 +765,19 @@ namespace fast_fs_hash {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+      );
+    }
+
+    /** Create a file that must not exist yet (CREATE_NEW) — synchronous handle for I/O. */
+    static FSH_NO_INLINE HANDLE create_new_handle_(const wchar_t * wpath) noexcept {
+      return CreateFileW(
+        wpath,
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL,
         nullptr
       );

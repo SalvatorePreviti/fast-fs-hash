@@ -32,14 +32,66 @@ static FSH_FORCE_INLINE bool fsh_require_string(napi_env env, napi_value v, cons
   return false;
 }
 
-/** True if `v` is a TypedArray. A DataView is NOT one — it would otherwise read as empty. */
-static FSH_FORCE_INLINE bool fsh_require_typedarray(napi_env env, napi_value v, const char * what) {
+/** `d` as a u64: NaN and anything <= 0 give 0, anything past the range (Infinity too) UINT64_MAX, never a UB cast. */
+static FSH_FORCE_INLINE uint64_t fsh_u64_saturating(double value) noexcept {
+  if (!(value > 0)) {
+    return 0;
+  }
+  return value >= 18446744073709551616.0 ? UINT64_MAX : static_cast<uint64_t>(value);
+}
+
+/**
+ * The bytes of `v`, a TypedArray of byte elements (Uint8Array, Buffer, Int8Array, Uint8ClampedArray), into `data` and
+ * `len`; else a TypeError naming `what`. Wider elements are refused, not read by element count: their bytes would
+ * follow the host's byte order. A DataView is refused too.
+ */
+static FSH_FORCE_INLINE bool fsh_get_bytes(
+  napi_env env, napi_value v, const char * what, uint8_t *& data, size_t & len
+) {
   bool is_ta = false;
-  if (napi_is_typedarray(env, v, &is_ta) == napi_ok && is_ta) [[likely]] {
+  napi_typedarray_type type = napi_uint8_array;
+  void * ptr = nullptr;
+  if (
+    napi_is_typedarray(env, v, &is_ta) == napi_ok && is_ta &&
+    napi_get_typedarray_info(env, v, &type, &len, &ptr, nullptr, nullptr) == napi_ok &&
+    (type == napi_uint8_array || type == napi_int8_array || type == napi_uint8_clamped_array)
+  ) [[likely]] {
+    data = static_cast<uint8_t *>(ptr);
     return true;
   }
   napi_throw_type_error(env, nullptr, what);
   return false;
+}
+
+/**
+ * An offset or length argument: `dflt` when absent or undefined; else an integer in [0, max] into `out`. A non-number
+ * is a TypeError, a fraction, a negative or one past `max` (NaN too) a RangeError, each naming `what`: never wrapped
+ * or truncated.
+ */
+static FSH_FORCE_INLINE bool fsh_get_index(
+  napi_env env, napi_value v, const char * what, size_t max, size_t dflt, size_t & out
+) {
+  napi_valuetype t = napi_undefined;
+  if (v == nullptr || (napi_typeof(env, v, &t) == napi_ok && t == napi_undefined)) {
+    out = dflt;
+    return true;
+  }
+  if (t != napi_number) [[unlikely]] {
+    napi_throw_type_error(env, nullptr, what);
+    return false;
+  }
+  double d = 0;
+  napi_get_value_double(env, v, &d);
+  // 2^53 first: past it a double holds no fraction to test, and SIZE_MAX as a double rounds up to an invalid cast
+  if (
+    !(d >= 0) || d > 9007199254740991.0 || d > static_cast<double>(max) ||
+    d != static_cast<double>(static_cast<uint64_t>(d))
+  ) [[unlikely]] {
+    napi_throw_range_error(env, nullptr, what);
+    return false;
+  }
+  out = static_cast<size_t>(d);
+  return true;
 }
 
 /**

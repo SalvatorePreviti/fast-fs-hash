@@ -63,6 +63,49 @@ describe("native argument validation", () => {
     }
   });
 
+  it("rejects a TypedArray whose elements are wider than a byte, as input and as output", () => {
+    const wide = [new Uint32Array([1, 2, 3, 4]), new Float32Array(4), new Uint16Array(8), new Float64Array(2)];
+    const s = new XxHash128Stream();
+    for (const v of wide) {
+      const bytes = v as unknown as Uint8Array;
+      expect(() => digestBuffer(bytes)).toThrow(TypeError);
+      expect(() => digestBufferRange(bytes, 0, 1)).toThrow(TypeError);
+      expect(() => s.addBuffer(bytes)).toThrow(TypeError);
+      expect(() => lz4CompressBlock(bytes)).toThrow(TypeError);
+      expect(() => digestBufferTo(Buffer.from("x"), bytes as Buffer)).toThrow(TypeError);
+      expect(() => s.digestTo(bytes as Buffer)).toThrow(TypeError);
+    }
+    expect(Buffer.from(digestBuffer(new Int8Array([1, 2]) as unknown as Uint8Array))).toEqual(
+      Buffer.from(digestBuffer(Buffer.from([1, 2]))),
+    );
+  });
+
+  it("rejects an offset or length that is not an integer inside the buffer, instead of wrapping it", () => {
+    const buf = Buffer.alloc(10, 1);
+    const s = new XxHash128Stream();
+    const bad: [string, () => unknown, ErrorConstructor][] = [
+      ["range offset past 2^32", () => digestBufferRange(buf, 2 ** 32 + 1, 2), RangeError],
+      ["range length past the buffer", () => digestBufferRange(buf, 0, 11), RangeError],
+      ["range negative offset", () => digestBufferRange(buf, -1, 2), RangeError],
+      ["range fractional length", () => digestBufferRange(buf, 0, 1.5), RangeError],
+      ["outOffset past 2^32", () => digestBufferTo(buf, out(), 2 ** 32), RangeError],
+      ["outOffset fractional", () => digestBufferTo(buf, Buffer.alloc(32), 1.9), RangeError],
+      ["outOffset a string", () => digestBufferTo(buf, Buffer.alloc(32), "8" as unknown as number), TypeError],
+      ["stream range past 2^32", () => s.addBufferRange(buf, 2 ** 32), RangeError],
+      ["stream digestTo outOffset NaN", () => s.digestTo(Buffer.alloc(32), Number.NaN), RangeError],
+      ["lz4 offset past 2^32", () => lz4CompressBlock(buf, 2 ** 32 + 1), RangeError],
+    ];
+    const thrown = bad.map(([name, call, type]) => {
+      try {
+        call();
+        return `${name}: no throw`;
+      } catch (e) {
+        return e instanceof type ? `${name}: ${type.name}` : `${name}: ${(e as Error).name}`;
+      }
+    });
+    expect(thrown).toEqual(bad.map(([name, , type]) => `${name}: ${type.name}`));
+  });
+
   it("rejects a bad output buffer", () => {
     for (const v of NOT_A_TYPEDARRAY) {
       expect(() => digestBufferTo(Buffer.from("x"), v as unknown as Buffer)).toThrow(TypeError);

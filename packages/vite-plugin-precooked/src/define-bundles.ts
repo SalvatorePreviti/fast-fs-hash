@@ -667,7 +667,7 @@ export function definePrecookedBundles(
       }
       if (target === undefined) {
         // Snapshot keys: _invalidateKey mutates the map.
-        for (const k of [...states.keys()]) {
+        for (const k of Array.from(states.keys())) {
           _invalidateKey(k);
         }
         return;

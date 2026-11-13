@@ -16,11 +16,11 @@
  * is outside the user's HOME on every supported platform.
  */
 
-import { mkdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { findProjectRoot, findProjectRootSync } from "fast-fs-hash";
+import { findNearestFile, findNearestProjectFiles, findProjectRoot, findProjectRootSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 // Place fixtures outside the fast-fs-hash repo so walks don't pick up its
@@ -183,6 +183,27 @@ describe("findProjectRoot [native]", () => {
       expect(result.nearestPackageJson).toBe(path.join(root, "package.json"));
     });
 
+    it("a missing start through `..` walks the ancestors of the folder it names", () => {
+      // a/ package.json; a/b/ package.json and .git. `a/b/../missing/x.ts` names a/missing: its ancestor is a, not b.
+      const root = buildFixture("missing-dotdot", { packageJsons: ["a", "a/b"], gitDirs: ["a/b"] });
+      const result = findProjectRootSync(`${path.join(root, "a", "b")}/../missing/x.ts`);
+      expect([result, result.nearestPackageJson]).toEqual([
+        findProjectRootSync(path.join(root, "a", "missing", "x.ts")),
+        path.join(root, "a", "package.json"),
+      ]);
+    });
+
+    it("a missing start under a symlinked folder walks the link target's ancestors", () => {
+      // real/ package.json, real/pkg/; other/ package.json, other/link -> real/pkg
+      const root = buildFixture("missing-link", { packageJsons: ["real", "other"], dirs: ["real/pkg"] });
+      symlinkSync(path.join(root, "real", "pkg"), path.join(root, "other", "link"));
+      const missing = findProjectRootSync(path.join(root, "other", "link", "missing", "x.ts"));
+      expect([missing.nearestPackageJson, missing]).toEqual([
+        path.join(root, "real", "package.json"),
+        findProjectRootSync(path.join(root, "other", "link")),
+      ]);
+    });
+
     it("returns an all-null object (no throw) for an entirely nonsense path", () => {
       const result = findProjectRootSync("/definitely/not/a/real/path/anywhere/xyz123");
       // Should not throw. Fields may all be null or whatever was found walking
@@ -335,6 +356,42 @@ describe("findProjectRoot [native]", () => {
       expect(result.nearestPackageJson).toBe(path.join(base, "deeply/nested/stop/pkg/package.json"));
       // base's package.json is above stopPath (deeply/nested/stop) — excluded.
       expect(result.rootPackageJson).toBe(path.join(base, "deeply/nested/stop/pkg/package.json"));
+    });
+  });
+
+  describe("relative paths", () => {
+    // x/ package.json, x/deep/; y/ package.json, y/sub/, y/deep/ package.json
+    const layout = { packageJsons: ["x", "y", "y/deep"], dirs: ["x/deep", "y/sub"] };
+
+    it("a relative stopPath is resolved against the working directory of each call", () => {
+      const root = buildFixture("stop-relative", layout);
+      const cwd = process.cwd();
+      try {
+        process.chdir(path.join(root, "x"));
+        const first = findProjectRootSync(path.join(root, "x", "deep"), ".").nearestPackageJson;
+        process.chdir(path.join(root, "y"));
+        const second = findProjectRootSync(path.join(root, "y", "sub"), ".").nearestPackageJson; // y is the stop now
+        expect([first, second]).toEqual([null, null]);
+      } finally {
+        process.chdir(cwd);
+      }
+    });
+
+    it("an async walk resolves a relative start and stopPath against the working directory at the call", async () => {
+      const root = buildFixture("async-relative", layout);
+      const cwd = process.cwd();
+      try {
+        process.chdir(path.join(root, "x"));
+        const pending = [
+          findProjectRoot("deep", ".").then((r) => r.nearestPackageJson),
+          findNearestProjectFiles("deep", ".").then((r) => r.packageJson),
+          findNearestFile("deep", "package.json", { stopPath: "." }).then((r) => r.path),
+        ];
+        process.chdir(path.join(root, "y")); // at the call the start was x/deep, which has none below the stop
+        expect(await Promise.all(pending)).toEqual([null, null, null]);
+      } finally {
+        process.chdir(cwd);
+      }
     });
   });
 

@@ -18,7 +18,7 @@ namespace lz4_functions {
 
   static constexpr size_t LZ4_MAX_DECOMPRESS = 256u * 1024 * 1024;
 
-  /** Extract (ptr, len) from a typed array arg, applying optional offset+length range. */
+  /** (ptr, len) of a byte-array arg, narrowed by its optional offset and length args (-1: none). */
   static FSH_FORCE_INLINE bool resolveRange(
     napi_env env,
     const Napi::CallbackInfo & info,
@@ -28,71 +28,43 @@ namespace lz4_functions {
     const uint8_t *& ptr,
     size_t & len
   ) {
-    if (!fsh_require_typedarray(env, info[argIdx], "lz4: input must be a TypedArray")) {
-      return false;
-    }
-
+    uint8_t * buf = nullptr;
     size_t bufLen = 0;
-    void * bufPtr = nullptr;
-    napi_get_typedarray_info(env, info[argIdx], nullptr, &bufLen, &bufPtr, nullptr, nullptr);
-
-    uint32_t offset = 0;
-    if (offArg >= 0 && info.Length() > static_cast<size_t>(offArg)) {
-      napi_get_value_uint32(env, info[offArg], &offset);
-    }
-
-    uint32_t length = 0;
-    bool hasLength = false;
-    if (lenArg >= 0 && info.Length() > static_cast<size_t>(lenArg)) {
-      if (!info[lenArg].IsUndefined()) {
-        napi_get_value_uint32(env, info[lenArg], &length);
-        hasLength = true;
-      }
-    }
-
-    if (static_cast<size_t>(offset) > bufLen) [[unlikely]] {
-      Napi::RangeError::New(env, "offset exceeds buffer length").ThrowAsJavaScriptException();
+    size_t offset = 0;
+    if (
+      !fsh_get_bytes(env, info[argIdx], "lz4: input must be a Uint8Array", buf, bufLen) ||
+      (offArg >= 0 &&
+       !fsh_get_index(env, info[offArg], "lz4: offset must be an integer inside input", bufLen, 0, offset)) ||
+      (lenArg >= 0 &&
+       !fsh_get_index(
+         env, info[lenArg], "lz4: offset + length must lie inside input", bufLen - offset, bufLen - offset, len
+       ))
+    ) {
       return false;
     }
-
-    if (hasLength) {
-      if (length > bufLen || static_cast<size_t>(offset) > bufLen - length) [[unlikely]] {
-        Napi::RangeError::New(env, "offset + length exceeds buffer length").ThrowAsJavaScriptException();
-        return false;
-      }
-      len = length;
-    } else {
-      len = bufLen - static_cast<size_t>(offset);
+    if (lenArg < 0) {
+      len = bufLen - offset;
     }
-
-    ptr = static_cast<const uint8_t *>(bufPtr) + offset;
+    ptr = buf + offset;
     return true;
   }
 
-  /** Resolve output (ptr, available) from typed array + offset arg. */
+  /** (ptr, available) of a byte-array output arg past its optional offset arg (-1: none). */
   static FSH_FORCE_INLINE bool resolveOutput(
     napi_env env, const Napi::CallbackInfo & info, int argIdx, int offArg, uint8_t *& ptr, size_t & available
   ) {
-    if (!fsh_require_typedarray(env, info[argIdx], "lz4: output must be a TypedArray")) {
-      return false;
-    }
-
+    uint8_t * buf = nullptr;
     size_t bufLen = 0;
-    void * bufPtr = nullptr;
-    napi_get_typedarray_info(env, info[argIdx], nullptr, &bufLen, &bufPtr, nullptr, nullptr);
-
-    uint32_t offset = 0;
-    if (offArg >= 0 && info.Length() > static_cast<size_t>(offArg)) {
-      napi_get_value_uint32(env, info[offArg], &offset);
-    }
-
-    if (static_cast<size_t>(offset) > bufLen) [[unlikely]] {
-      Napi::RangeError::New(env, "outputOffset exceeds output buffer").ThrowAsJavaScriptException();
+    size_t offset = 0;
+    if (
+      !fsh_get_bytes(env, info[argIdx], "lz4: output must be a Uint8Array", buf, bufLen) ||
+      (offArg >= 0 &&
+       !fsh_get_index(env, info[offArg], "lz4: outputOffset must be an integer inside output", bufLen, 0, offset))
+    ) {
       return false;
     }
-
-    ptr = static_cast<uint8_t *>(bufPtr) + offset;
-    available = bufLen - static_cast<size_t>(offset);
+    ptr = buf + offset;
+    available = bufLen - offset;
     return true;
   }
 
@@ -184,8 +156,12 @@ namespace lz4_functions {
   static Napi::Value lz4DecompressBlock(const Napi::CallbackInfo & info) {
     auto env = info.Env();
 
-    uint32_t uncompSize = 0;
-    napi_get_value_uint32(env, info[1], &uncompSize);
+    size_t uncompSize = 0;
+    if (!fsh_get_index(
+          env, info[1], "lz4: uncompressedSize must be an integer up to 256 MiB", LZ4_MAX_DECOMPRESS, 0, uncompSize
+        )) {
+      return Napi::Value(env, nullptr);
+    }
 
     const uint8_t * src;
     size_t srcLen;
@@ -195,10 +171,6 @@ namespace lz4_functions {
 
     if (uncompSize == 0) {
       return Napi::Buffer<uint8_t>::New(env, 0);
-    }
-    if (uncompSize > LZ4_MAX_DECOMPRESS) [[unlikely]] {
-      Napi::RangeError::New(env, "lz4DecompressBlock: size exceeds 256 MiB").ThrowAsJavaScriptException();
-      return Napi::Value(env, nullptr);
     }
     if (srcLen > static_cast<size_t>(INT32_MAX)) [[unlikely]] {
       Napi::RangeError::New(env, "lz4DecompressBlock: input exceeds 2 GiB").ThrowAsJavaScriptException();
@@ -227,8 +199,12 @@ namespace lz4_functions {
   static Napi::Value lz4DecompressBlockTo(const Napi::CallbackInfo & info) {
     auto env = info.Env();
 
-    uint32_t uncompSize = 0;
-    napi_get_value_uint32(env, info[1], &uncompSize);
+    size_t uncompSize = 0;
+    if (!fsh_get_index(
+          env, info[1], "lz4: uncompressedSize must be an integer up to 256 MiB", LZ4_MAX_DECOMPRESS, 0, uncompSize
+        )) {
+      return Napi::Value(env, nullptr);
+    }
 
     const uint8_t * src;
     size_t srcLen;
@@ -273,9 +249,13 @@ namespace lz4_functions {
   /** lz4CompressBound(inputSize) → max compressed size */
   static Napi::Value lz4CompressBound(const Napi::CallbackInfo & info) {
     auto env = info.Env();
-    uint32_t inputSize = 0;
-    napi_get_value_uint32(env, info[0], &inputSize);
-    if (inputSize > static_cast<uint32_t>(LZ4_MAX_INPUT_SIZE)) [[unlikely]] {
+    size_t inputSize = 0;
+    if (!fsh_get_index(
+          env, info[0], "lz4CompressBound: inputSize must be a non-negative integer", SIZE_MAX, 0, inputSize
+        )) {
+      return Napi::Value(env, nullptr);
+    }
+    if (inputSize > static_cast<size_t>(LZ4_MAX_INPUT_SIZE)) [[unlikely]] {
       return Napi::Number::New(env, 0);
     }
     return Napi::Number::New(env, LZ4_compressBound(static_cast<int>(inputSize)));
@@ -451,17 +431,16 @@ namespace lz4_functions {
     auto env = info.Env();
     auto input = info[0].As<Napi::Uint8Array>();
 
-    uint32_t uncompSize = 0;
-    napi_get_value_uint32(env, info[1], &uncompSize);
+    size_t uncompSize = 0;
+    if (!fsh_get_index(
+          env, info[1], "lz4: uncompressedSize must be an integer up to 256 MiB", LZ4_MAX_DECOMPRESS, 0, uncompSize
+        )) {
+      return Napi::Value(env, nullptr);
+    }
 
     const uint8_t * src;
     size_t srcLen;
     if (!resolveRange(env, info, 0, 2, 3, src, srcLen)) {
-      return Napi::Value(env, nullptr);
-    }
-
-    if (uncompSize > LZ4_MAX_DECOMPRESS) [[unlikely]] {
-      Napi::RangeError::New(env, "lz4DecompressBlockAsync: size exceeds 256 MiB").ThrowAsJavaScriptException();
       return Napi::Value(env, nullptr);
     }
 
@@ -487,21 +466,20 @@ namespace lz4_functions {
   /** lz4DecompressAndWrite(compressedData, uncompressedSize, path) → Promise<true> */
   static Napi::Value lz4DecompressAndWrite(const Napi::CallbackInfo & info) {
     auto env = info.Env();
+    uint8_t * inputPtr = nullptr;
+    size_t inputLen = 0;
     if (
-      !fsh_require_typedarray(env, info[0], "lz4DecompressAndWrite: compressedData must be a TypedArray") ||
+      !fsh_get_bytes(env, info[0], "lz4DecompressAndWrite: compressedData must be a Uint8Array", inputPtr, inputLen) ||
       !fsh_require_string(env, info[2], "lz4DecompressAndWrite: path must be a string")
     ) {
       return Napi::Value(env, nullptr);
     }
     auto input = info[0].As<Napi::Uint8Array>();
 
-    uint32_t uncompSize = 0;
-    napi_get_value_uint32(env, info[1], &uncompSize);
-
-    // Cap the decompressed size like lz4DecompressBlockAsync — bounds the
-    // worker's malloc to 256 MiB instead of the ~2 GiB an unchecked u32 allows.
-    if (uncompSize > LZ4_MAX_DECOMPRESS) [[unlikely]] {
-      Napi::RangeError::New(env, "lz4DecompressAndWrite: size exceeds 256 MiB").ThrowAsJavaScriptException();
+    size_t uncompSize = 0;  // capped at 256 MiB: it bounds the worker's malloc
+    if (!fsh_get_index(
+          env, info[1], "lz4: uncompressedSize must be an integer up to 256 MiB", LZ4_MAX_DECOMPRESS, 0, uncompSize
+        )) {
       return Napi::Value(env, nullptr);
     }
 
@@ -510,8 +488,8 @@ namespace lz4_functions {
       env,
       deferred,
       info[2].As<Napi::String>().Utf8Value(),
-      input.Data(),
-      input.ElementLength(),
+      inputPtr,
+      inputLen,
       uncompSize,
       Napi::ObjectReference::New(input, 1)
     );

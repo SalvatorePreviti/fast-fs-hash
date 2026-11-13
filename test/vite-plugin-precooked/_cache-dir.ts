@@ -48,32 +48,3 @@ export function cacheDirFor(name: string): string {
   }
   return dir;
 }
-
-function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM"; // alive, just not ours
-  }
-}
-
-/**
- * Global setup: drop the cache dirs of runs that have exited. Keyed on pid
- * liveness rather than wiping the root, so a concurrently running suite — the
- * way a load-sensitive failure gets reproduced — keeps its own dirs.
- */
-export default function reapStaleCacheDirs(): void {
-  let entries: string[];
-  try {
-    entries = readdirSync(CACHE_ROOT);
-  } catch {
-    return; // nothing has run yet
-  }
-  for (const entry of entries) {
-    const pid = Number(entry.slice(entry.lastIndexOf("-") + 1));
-    if (!(pid > 0) || !isRunning(pid)) {
-      rmSync(join(CACHE_ROOT, entry), { recursive: true, force: true });
-    }
-  }
-}

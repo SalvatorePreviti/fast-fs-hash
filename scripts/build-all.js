@@ -32,44 +32,23 @@ if (failures.length > 0) {
 
 await writeBuildHash();
 
-// Cross-check and smoke test require the native addon, so skip them during cross-compilation
-// (e.g. building arm64 .node under QEMU on an x86_64 host).
-const canLoadNative = await (async () => {
-  try {
-    const { createRequire } = await import("node:module");
-    const { resolve } = await import("node:path");
-    const cjsRequire = createRequire(import.meta.url);
-    cjsRequire(resolve(DIST_DIR, "index.cjs"));
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-// The ESM/CJS export cross-check lives in build-ts.js now: it runs per ENTRY (this one only ever
-// saw `index`, missing fast-fs-hash's `source-map`) and compares against the wrapper's actual
-// destructuring list rather than `includes()` over the whole file — which reported an export named
-// `module` or `url` as present, matching the `"node:module"` / `import.meta.url` preamble.
-if (canLoadNative) {
-  // Smoke test: exercise the built dist end-to-end
-  {
-    const s = performance.now();
-    const { fork } = await import("node:child_process");
-    const { resolve } = await import("node:path");
-    const smokeTest = resolve(ROOT_DIR, "test/fast-fs-hash/smoke-test/smoke-test.mjs");
-    const modulePath = resolve(DIST_DIR, "index.mjs");
-    await new Promise((res, rej) => {
-      const child = fork(smokeTest, [], {
-        stdio: "inherit",
-        env: { ...process.env, FAST_FS_HASH_MODULE: modulePath, SMOKE_TEST_QUIET: "1" },
-      });
-      child.on("exit", (code) => (code === 0 ? res() : rej(new Error(`Smoke test failed (exit code ${code})`))));
-      child.on("error", rej);
+// Smoke test: the built dist, end to end. build-all builds for this machine only (a cross build runs build-native.js
+// --arch), so a dist that cannot load here is a failed build.
+{
+  const s = performance.now();
+  const { fork } = await import("node:child_process");
+  const { resolve } = await import("node:path");
+  const smokeTest = resolve(ROOT_DIR, "test/fast-fs-hash/smoke-test/smoke-test.mjs");
+  const modulePath = resolve(DIST_DIR, "index.mjs");
+  await new Promise((res, rej) => {
+    const child = fork(smokeTest, [], {
+      stdio: "inherit",
+      env: { ...process.env, FAST_FS_HASH_MODULE: modulePath, SMOKE_TEST_QUIET: "1" },
     });
-    logOk(`Smoke test (${elapsed(s)})`);
-  }
-} else {
-  logOk("Cross-compilation detected — skipping the dist smoke test");
+    child.on("exit", (code) => (code === 0 ? res() : rej(new Error(`Smoke test failed (exit code ${code})`))));
+    child.on("error", rej);
+  });
+  logOk(`Smoke test (${elapsed(s)})`);
 }
 
 await Promise.all([runScript("build-readme.js"), runScript("update-versions.js")]);

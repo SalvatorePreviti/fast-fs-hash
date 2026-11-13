@@ -8,8 +8,7 @@
  */
 
 import { exec } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -18,8 +17,11 @@ import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
 const execAsync = promisify(exec);
 
 /** One line, used for both the ESM and CJS declaration of the loader-cache entry. */
-const LOADER_CACHE_DTS =
-  'export type { SharedResolutions } from "./index.js";\nexport { sharedResolutions, sharedSourceTextSync } from "./index.js";\n';
+/** A subpath's declarations, re-exported from the index ones of its module format: `.js` the ESM, `.cjs` the CJS. */
+const loaderCacheDts = (index) =>
+  `export type { SharedResolutions } from "${index}";\nexport { sharedResolutions, sharedSourceTextSync } from "${index}";\n`;
+const sourceMapDts = (index) =>
+  `export type { SourceMapPosition } from "${index}";\nexport { SourceMap } from "${index}";\n`;
 
 const PRECOOKED_EXTERNAL = [/^vite$/, /^vitest$/, /^rolldown(\/|$)/, /^@parcel\/watcher$/, /^fast-fs-hash$/, /^node:/];
 
@@ -46,17 +48,11 @@ export const BUILD_RECIPES = {
       // Re-exported from the index declaration rather than rolled up a second time: `SourceMap` is
       // a class, and two structurally-identical declarations of it would not be assignable to each
       // other. Only the RUNTIME is split (see src/source-map.ts) — types cost nothing to share.
-      "source-map.d.ts":
-        'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
-      "source-map.d.cts":
-        'export type { SourceMapPosition } from "./index.js";\nexport { SourceMap } from "./index.js";\n',
-      "loader-cache.d.ts": LOADER_CACHE_DTS,
-      "loader-cache.d.cts": LOADER_CACHE_DTS,
+      "source-map.d.ts": sourceMapDts("./index.js"),
+      "source-map.d.cts": sourceMapDts("./index.cjs"),
+      "loader-cache.d.ts": loaderCacheDts("./index.js"),
+      "loader-cache.d.cts": loaderCacheDts("./index.cjs"),
     },
-    isStale: (f) =>
-      f.startsWith("_bootstrap") ||
-      (f.startsWith("_shared-") && (f.endsWith(".cjs") || f.endsWith(".cjs.map"))) ||
-      (f.startsWith("FileHashCache-") && (f.endsWith(".js") || f.endsWith(".js.map"))),
   },
   "vite-plugin-precooked": {
     entries: { index: "index.ts" },
@@ -100,56 +96,7 @@ export const BUILD_RECIPES = {
   },
 };
 
-/** Names of the value exports of an entry module, in source order. */
-function collectValueExports(src) {
-  const names = [];
-  const add = (name) => {
-    if (name && !names.includes(name)) {
-      names.push(name);
-    }
-  };
-
-  // `export { a, b as c }` blocks (skip `export type { ... }`).
-  for (const match of src.matchAll(/^export\s+\{([^}]+)\}/gm)) {
-    if (/^export\s+type\s+\{/.test(match[0])) {
-      continue;
-    }
-    for (const part of match[1].split(",")) {
-      const trimmed = part.trim();
-      if (trimmed) {
-        add(
-          trimmed
-            .split(/\s+as\s+/)
-            .pop()
-            .trim(),
-        );
-      }
-    }
-  }
-
-  // `export const { a, b: c } = ...`
-  for (const match of src.matchAll(/^export\s+const\s+\{([^}]+)\}\s*=/gm)) {
-    for (const part of match[1].split(",")) {
-      const trimmed = part.trim();
-      if (trimmed) {
-        add(
-          trimmed
-            .split(/\s*:\s*/)
-            .pop()
-            .trim(),
-        );
-      }
-    }
-  }
-
-  // `export const|function|class Foo`
-  for (const match of src.matchAll(/^export\s+(?:async\s+)?(?:const|function|class)\s+(\w+)/gm)) {
-    add(match[1]);
-  }
-
-  return names;
-}
-
+/** Builds the CJS bundles; returns each entry's value exports, as rolldown's output lists them. */
 async function buildBundle(pkg, recipe) {
   const s = performance.now();
   const { build } = await import("rolldown");
@@ -159,7 +106,7 @@ async function buildBundle(pkg, recipe) {
     input[name] = resolve(pkg.srcDir, file);
   }
 
-  await build({
+  const out = await build({
     input,
     external: recipe.external,
     platform: "node",
@@ -181,6 +128,13 @@ async function buildBundle(pkg, recipe) {
   });
 
   logOk(`${pkg.name}: cjs bundle (${elapsed(s)})`);
+  const exportsByEntry = new Map();
+  for (const chunk of out.output) {
+    if (chunk.type === "chunk" && chunk.isEntry) {
+      exportsByEntry.set(chunk.name, chunk.exports);
+    }
+  }
+  return exportsByEntry;
 }
 
 /**
@@ -220,39 +174,11 @@ async function buildStandaloneEsm(pkg, recipe) {
   logOk(`${pkg.name}: standalone esm (${elapsed(s)})`);
 }
 
-/**
- * The wrapper's export list comes from a regex over the source, so an export form it does not
- * recognise (`export * from`, say) would vanish from the ESM entry with no error anywhere — the
- * import just resolves to `undefined` at the call site. Compare it against what the built CJS
- * really exports.
- *
- * Skipped, not failed, when the bundle cannot be loaded here: fast-fs-hash's index pulls in the
- * native addon, which may not be built yet in a types-only run.
- */
-function verifyEsmWrapper(pkg, name, valueExports) {
-  const cjsPath = resolve(pkg.distDir, `${name}.cjs`);
-  let real;
-  try {
-    real = Object.keys(createRequire(import.meta.url)(cjsPath));
-  } catch (err) {
-    // Said out loud: a safety check that quietly does nothing reads exactly like one that passed.
-    logInfo(`${pkg.name}: ${name} — export cross-check skipped (${cjsPath} not loadable here: ${err.code ?? err})`);
-    return;
-  }
-  const missing = real.filter((exported) => !valueExports.includes(exported));
-  if (missing.length > 0) {
-    throw new Error(
-      `${pkg.name}: ESM wrapper for "${name}" is missing ${missing.length} export(s) the CJS bundle has: ` +
-        `${missing.join(", ")}. Teach collectValueExports the export form used in src/${name}.`,
-    );
-  }
-}
-
 /** One wrapper per entry — a secondary entry point is unreachable from ESM without one. */
-function generateEsmWrapper(pkg, recipe) {
+function generateEsmWrapper(pkg, recipe, exportsByEntry) {
   const s = performance.now();
   for (const [name, file] of Object.entries(recipe.entries)) {
-    const valueExports = collectValueExports(readFileSync(resolve(pkg.srcDir, file), "utf8"));
+    const valueExports = exportsByEntry.get(name) ?? [];
     if (valueExports.length === 0) {
       throw new Error(`${pkg.name}: no value exports found in ${file} — ESM wrapper generation failed`);
     }
@@ -275,7 +201,6 @@ function generateEsmWrapper(pkg, recipe) {
     ];
 
     writeFileSync(resolve(pkg.distDir, `${name}.mjs`), lines.join("\n"));
-    verifyEsmWrapper(pkg, name, valueExports);
     logInfo(`${pkg.name}: ${name} — ${valueExports.length} ESM exports`);
   }
   logOk(`${pkg.name}: ESM wrappers (${elapsed(s)})`);
@@ -317,8 +242,9 @@ async function generateTypeDeclarations(pkg, recipe) {
       writeFileSync(indexDts, recipe.dtsPrelude + readFileSync(indexDts, "utf8"));
     }
 
-    // The `require` resolution path shares the ESM type surface.
-    writeFileSync(resolve(pkg.distDir, "index.d.cts"), 'export * from "./index.js";\n');
+    // The `require` side gets its own copy: a `.d.cts` re-exporting the ESM `.d.ts` is a `require` of an ES module,
+    // an error to a CJS consumer on `module: node16`.
+    writeFileSync(resolve(pkg.distDir, "index.d.cts"), readFileSync(resolve(pkg.distDir, "index.d.ts"), "utf8"));
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -334,19 +260,13 @@ export async function buildPackage(name) {
     throw new Error(`No build recipe for package "${name}"`);
   }
 
+  // dist/ holds only what this build writes: a file a removed entry once wrote would otherwise ship, and be hashed.
+  rmSync(pkg.distDir, { recursive: true, force: true });
   mkdirSync(pkg.distDir, { recursive: true });
 
-  if (recipe.isStale) {
-    for (const f of readdirSync(pkg.distDir)) {
-      if (recipe.isStale(f)) {
-        rmSync(resolve(pkg.distDir, f), { force: true });
-      }
-    }
-  }
-
-  await buildBundle(pkg, recipe);
+  const exportsByEntry = await buildBundle(pkg, recipe);
   await buildStandaloneEsm(pkg, recipe);
-  generateEsmWrapper(pkg, recipe);
+  generateEsmWrapper(pkg, recipe, exportsByEntry);
 
   for (const file of recipe.copyFiles ?? []) {
     copyFileSync(resolve(pkg.srcDir, file), resolve(pkg.distDir, file));

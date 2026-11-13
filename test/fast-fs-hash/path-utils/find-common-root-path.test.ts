@@ -150,6 +150,18 @@ describe("findCommonRootPath", () => {
     expect(findCommonRootPath(["/other/a.ts", "/another/b.ts"], undefined, "/project")).toBe("");
   });
 
+  it("allowedRoot leaves out a file reaching outside through '..', and keeps dot-named folders", () => {
+    expect([
+      findCommonRootPath(["/allowed/../etc/passwd", "/allowed/../etc/hosts"], undefined, "/allowed"),
+      findCommonRootPath(["/allowed/a/../../etc/x", "/allowed/src/b.ts"], undefined, "/allowed"),
+      findCommonRootPath(["/allowed/.git/x", "/allowed/.git/y", "/allowed/..cache/z"], undefined, "/allowed"),
+    ]).toEqual(["", "/allowed/src", "/allowed"]);
+  });
+
+  it("allowedRoot leaves out a sibling whose name only starts with it", () => {
+    expect(findCommonRootPath(["/allowedX/a.ts", "/allowed/src/b.ts"], undefined, "/allowed")).toBe("/allowed/src");
+  });
+
   it("allowedRoot with trailing slash", () => {
     expect(findCommonRootPath(["/project/src/a.ts", "/other/b.ts"], undefined, "/project/")).toBe("/project/src");
   });

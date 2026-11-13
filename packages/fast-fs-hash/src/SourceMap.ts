@@ -4,8 +4,7 @@
  * @module
  */
 
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { open as openFile } from "node:fs/promises";
+import { closeSync, fstatSync, openSync, promises, readSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -156,9 +155,9 @@ function readTailSync(path: string, want: number): string | null {
 }
 
 async function readTail(path: string, want: number): Promise<string | null> {
-  let handle: Awaited<ReturnType<typeof openFile>> | undefined;
+  let handle: promises.FileHandle | undefined;
   try {
-    handle = await openFile(path, "r");
+    handle = await promises.open(path, "r");
     const size = (await handle.stat()).size;
     const length = Math.min(size, want);
     const buffer = Buffer.allocUnsafe(length);
@@ -295,7 +294,8 @@ export class SourceMap {
    *
    * Handles inline `data:` maps (base64 or percent-encoded) without the bytes
    * ever becoming a JS string, and `file:` URLs. Returns `null` for a map that
-   * cannot be reached — including `http(s):` URLs, which are never fetched.
+   * cannot be reached — including `http(s):` URLs, which are never fetched — and
+   * for one that is not a usable map, found by a directive or as the sibling.
    *
    * Prefer {@link SourceMap.openSync} when you already know the `.map` path:
    * this reads the tail of the generated file first, which that skips.
@@ -310,21 +310,19 @@ export class SourceMap {
       tail = readTailSync(local, SOURCE_MAP_URL_TAIL_MAX);
       url = tail === null ? null : findSourceMappingUrl(tail);
     }
-    if (url === null) {
-      return SourceMap.openSync(`${local}.map`);
-    }
-    const inline = decodeDataUrl(url);
     try {
+      if (url === null) {
+        return SourceMap.openSync(`${local}.map`);
+      }
+      const inline = decodeDataUrl(url);
       if (inline !== null) {
         return new SourceMap(nativeParse(inline), local);
       }
       const resolved = resolveMapUrl(local, url);
       return resolved === null ? null : SourceMap.openSync(resolved);
     } catch {
-      // A directive can point at anything — a truncated map, or a file that is
-      // not one at all. This is a discovery API and its caller is usually
-      // `prepareStackTrace`, where throwing would turn an error into a worse
-      // one. Naming a map path outright (`openSync`) still throws.
+      // A directive or a sibling `.map` can name anything. A discovery API's caller is usually `prepareStackTrace`,
+      // where a throw turns an error into a worse one; naming a map path outright (`openSync`) still throws.
       return null;
     }
   }
@@ -339,11 +337,11 @@ export class SourceMap {
       tail = await readTail(local, SOURCE_MAP_URL_TAIL_MAX);
       url = tail === null ? null : findSourceMappingUrl(tail);
     }
-    if (url === null) {
-      return SourceMap.open(`${local}.map`);
-    }
-    const inline = decodeDataUrl(url);
     try {
+      if (url === null) {
+        return await SourceMap.open(`${local}.map`);
+      }
+      const inline = decodeDataUrl(url);
       if (inline !== null) {
         return new SourceMap(nativeParse(inline), local);
       }

@@ -101,7 +101,7 @@ package matching your current OS and architecture.
 
 Supported platforms: **macOS**, **Linux** (glibc & musl), **Windows**, **FreeBSD** — both **x64** and **arm64**.
 
-On x64, optimized variants for **AVX2** and **AVX-512** are included and selected automatically at load time via native CPUID detection. Set `FAST_FS_HASH_ISA=avx2|avx512|baseline` to override.
+On x64, optimized variants for **AVX2** and **AVX-512** are included and selected automatically at load time via native CPUID detection. Set `FAST_FS_HASH_ISA=avx2|avx512|baseline` to choose one; a variant the CPU cannot run is never loaded (a warning names the one used instead).
 
 **CI note:** Some CI configurations disable optional dependencies by default
 (e.g. `npm install --no-optional` or `--omit=optional`). To get the native addon
@@ -193,6 +193,7 @@ Create the instance once, then call `open()` on each build cycle. Configuration
 
 The typical usage: the file list is only known after a build step. Open without files
 (reuses the list from the previous cache on disk), then set the new file list before writing.
+Only omitted or `null` files reuse the disk's list: `files: []` tracks no files.
 Use `compressedPayloads` (LZ4-compressed inside the cache body) or
 `uncompressedPayloads` (stored raw, readable without decompression) to store
 arbitrary build metadata alongside the cache.
@@ -208,9 +209,15 @@ const cache = new FileHashCache({
 
 export async function build() {
   using session = await cache.open();
+  const status = session.status;
 
-  if (session.status === "upToDate" && session.compressedPayloads.length > 0) {
-    return JSON.parse(session.compressedPayloads[0].toString()); // cached result
+  // `statsDirty` is a hit too: every file re-hashed identical, only its stat moved.
+  if ((status === "upToDate" || status === "statsDirty") && session.compressedPayloads.length > 0) {
+    const cached = JSON.parse(session.compressedPayloads[0].toString());
+    if (status === "statsDirty") {
+      await session.write(); // record the fresh stats; the payloads are kept
+    }
+    return cached;
   }
 
   const result = await runBuild();
@@ -243,8 +250,11 @@ const cache = new FileHashCache({
 
 using session = await cache.open();
 
-if (session.status === "upToDate") {
+if (session.status === "upToDate" || session.status === "statsDirty") {
   console.log("Build cache is fresh — skipping.");
+  if (session.status === "statsDirty") {
+    await session.write(); // the content held, only stats moved: record them
+  }
 } else {
   console.log("Files changed — rebuilding...");
   await runBuild();
@@ -256,20 +266,26 @@ if (session.status === "upToDate") {
 
 **Constructor:** `new FileHashCache({ cachePath, files?, rootPath?, version?, fingerprint?, lockTimeoutMs?, touchOnUse? })`
 
-**Cache configuration** (mutable between opens):
+**Cache configuration** (mutable between and during calls: `open()`, `lock()`, `overwrite()` and a session's
+`write()` (onto its own file) run on the configuration as it was when they were called, `resolve()` on its
+session's, so a change made while one is in flight applies to the next; nothing throws because a call is in flight):
 
 - **`configure(opts)`** — set multiple config fields at once: `cachePath`, `files`, `rootPath`, `version`, `fingerprint`, `lockTimeoutMs`, `touchOnUse`
 - Setters: `cache.cachePath`, `cache.files`, `cache.rootPath`, `cache.version`, `cache.fingerprint`, `cache.lockTimeoutMs`, `cache.touchOnUse`
+- **`rootPath`** — a change keeps every tracked file (its path is re-encoded against the new root; files outside
+  it are dropped, see `filesOutsideRoot`); `null` or `""` detects the root again from the tracked files.
 - **`touchOnUse`** — stamp the cache file's mtime on every hit so it records last _use_; pairs with `pruneFiles({ maxAgeMs })` to make an LRU. See [Last-used, not last-written](#last-used-not-last-written-touchonuse). Default `false`.
-- `needsOpen` — `true` when config changed since last open, or cache was never opened
+- `needsOpen` — `true` when config changed since last open, `invalidate()` marked files dirty, or the cache was
+  never opened. Without a [`watch()`](#live-cache-invalidation-with-filehashcachewatch), a file can change on disk
+  while it is `false`: `open()` stats every entry whatever it says.
 
 **`cachePath`** is settable so a single instance — and the watcher it owns — can outlive a change of
 cache file. That is the content-addressed layout where the filename carries a fingerprint: without it,
 every fingerprint change forces a new `FileHashCache`, which means tearing down and re-baselining the
 watcher on every build (measured 2.2 ms → 0.6 ms per build for 700 files). Relative values resolve
 against `rootPath`. Assigning a different path discards everything known about the previous file, so
-the next `open()` re-validates from scratch; assigning the current path is a no-op. Throws while a
-session is open or a write is in progress.
+the next `open()` re-validates from scratch; assigning the current path is a no-op. A session or write
+in flight keeps the file it locked, and the cache's next call waits for it.
 
 ```ts
 const cache = new FileHashCache({
@@ -287,27 +303,28 @@ cache.cachePath = `.cache/build-${newHash}.fsh`;
 
 - `fileCount` — number of configured files
 - `busy` — `true` while an async cache operation (`open`/`lock`/`overwrite`) is in flight
-- `activeSession` — the currently-open `FileHashCacheSession`, or `null`
+- `activeSession` — the `FileHashCacheSession` holding the lock, or `null` (never a `lockFailed` one: a failed
+  `open()` leaves the live session in place)
 
 **Cache methods:**
 
-- **`open(signal?)`** — acquires an exclusive lock, reads from disk, validates version/fingerprint, stat-matches entries. Returns a `FileHashCacheSession`.
+- **`open(signal?)`** — acquires an exclusive lock, reads from disk, validates version/fingerprint, stat-matches entries (every entry, unless a `watch()` vouches for the rest). Returns a `FileHashCacheSession`.
 - **`lock(signal?)`** — acquires the exclusive lock **without** reading or parsing the cache file (no entries, no payloads, no stat loop). Returns a lock-only `FileHashCacheSession` (`status === 'missing'`, `lockOnly === true`). Use it when you only need cross-process mutual exclusion on the cache path. Calling `write(options)` on the returned session writes a fresh cache reusing the already-held lock — equivalent to `overwrite()` but without a release / re-acquire round-trip. See [Lock-only sessions](#lock-only-sessions).
 - **`overwrite(options?)`** — writes a brand-new cache without reading the old one. Options: `payloadValue0..3`, `compressedPayloads`, `uncompressedPayloads`, `signal`, `lockTimeoutMs`.
-- **`invalidate(paths)`** / **`invalidateAll()`** — mark files as dirty for the next open (watch mode).
+- **`invalidate(paths)`** / **`invalidateAll()`** — mark files as dirty for the next open (`needsOpen` turns `true`). `open()` stats only the dirty files while a `watch()` whose baseline exists vouches for the rest; otherwise it stats every entry.
 - **`isLocked()`** / **`waitUnlocked(timeout?, signal?)`** — check or wait for lock.
 - **`checkCacheFile()`** — sync stat check if the cache file on disk changed since last open.
 
 **Session properties (read-only, from disk):**
 
 - `status` — see [Cache status](#cache-status) below
-- `lockOnly` — `true` when opened via `cache.lock()`: the session holds only the OS lock and carries no cache data. Its disk-backed accessors (`compressedPayloads`, `uncompressedPayloads`) return empty, `needsWrite` is `false`, and `resolve()` throws. `files` still reflects the configured file list (status is `'missing'`)
+- `lockOnly` — `true` when opened via `cache.lock()`: the session holds only the OS lock and carries no cache data. Its disk-backed accessors (`compressedPayloads`, `uncompressedPayloads`) return empty, `needsWrite` is `false`, and `resolve()` throws. `files` lists the files configured when `lock()` was called (status is `'missing'`)
 - `cache` — the parent `FileHashCache`
 - `needsWrite` — `true` if the session holds the lock and the status indicates changes
 - `configChanged` — `true` if cache config was modified since this session was opened
 - `wouldNeedWrite` — `true` if either files changed on disk or config changed
 - `busy` / `disposed` — async operation state
-- `files`, `fileCount`, `version`, `rootPath`
+- `files`, `fileCount` — the files the session opened (a later change of the cache's `files` applies at `write()`); a session without cache data (lock-only, `lockFailed`) describes the files configured when `lock()` or `open()` was called; `version`, `rootPath`
 - `diskVersion` — the user `version` (u32) read from the on-disk header. Differs from `version` only when `status === 'staleVersion'`; lets migration code identify which old format to parse.
 - `payloadValue0..3` — four f64 numeric values read from disk
 - `compressedPayloads` — array of LZ4-compressed binary Buffer payloads read from disk
@@ -318,20 +335,25 @@ cache.cachePath = `.cache/build-${newHash}.fsh`;
 | Status           | Disk readable?    | Entries trustable?             | Payloads readable? | Action                                                                 |
 | ---------------- | ----------------- | ------------------------------ | ------------------ | ---------------------------------------------------------------------- |
 | `'upToDate'`     | Yes               | Yes                            | Yes                | None                                                                   |
-| `'statsDirty'`   | Yes               | Yes (content unchanged)        | Yes                | Rewrite cache (stats refreshed)                                        |
+| `'statsDirty'`   | Yes               | Yes (content unchanged)        | Yes                | A hit: write to record the fresh stats                                 |
 | `'changed'`      | Yes               | Partially (some files changed) | Yes                | Re-hash changed files, write                                           |
 | `'stale'`        | Yes (well-formed) | No (fingerprint mismatch)      | Yes                | Discard entries, optionally migrate payloads, write                    |
 | `'staleVersion'` | Yes (well-formed) | No (`version` differs)         | Yes                | As above, plus check `session.diskVersion` for version-aware migration |
 | `'missing'`      | No                | —                              | No                 | Write fresh                                                            |
 | `'lockFailed'`   | —                 | —                              | —                  | Retry later                                                            |
 
-`'stale'` and `'staleVersion'` both keep the on-disk buffer readable so callers can migrate `compressedPayloads` / `uncompressedPayloads` / `payloadValueN` across config changes. `'missing'` covers genuinely unreadable files (no file, truncated header, bad magic, corrupt body) — never thrown, always reported via this status so callers can recover by writing fresh.
+A session opened with another file list than the disk's keeps the disk's payloads and the entries of the files both lists hold. `'stale'` and `'staleVersion'` both keep the on-disk buffer readable so callers can migrate `compressedPayloads` / `uncompressedPayloads` / `payloadValueN` across config changes. `'missing'` covers genuinely unreadable files (no file, truncated header, bad magic, or bytes a crash or failed write left torn: each write ends with a checksum of the file) — never thrown, always reported via this status so callers can recover by writing fresh.
+
+A file changed within one timestamp tick of its stat could change again inside that tick and keep its stat. Such a file
+is re-verified by its content before its stat is trusted again: so the first open after a write can be `'statsDirty'`
+for files changed within a tick before the session's open, or during the session. The tick is 20 ms, or 2 s on a
+volume with whole-second times (HFS+, FAT); `FAST_FS_HASH_RACY_TICK_MS` sets it.
 
 **Session methods:**
 
 - **`write(options?)`** — hashes unresolved entries, compresses, writes to disk, releases lock. Can only be called once. Options: `payloadValue0..3`, `compressedPayloads`, `uncompressedPayloads`, `signal`. On a lock-only session (`lockOnly === true`) it writes a fresh cache from the supplied options, reusing the already-held lock.
-- **`resolve(signal?)`** — completes stat + hash for ALL files, returns `FileHashCacheEntries`. Can be called before `write()`. See below.
-- **`close()`** — releases the lock. Also called automatically by `using`.
+- **`resolve(signal?)`** — completes stat + hash for ALL files the session opened, returns `FileHashCacheEntries`. Can be called before `write()`. See below.
+- **`close()`** — releases the lock. Also called automatically by `using`. A session never closed holds the lock while its cache is reachable (`cache.activeSession` can still close it); once both are garbage-collected the lock is freed, at a time the GC decides.
 
 **Static methods:**
 
@@ -379,10 +401,11 @@ Each `FileHashCacheEntry` provides:
 - `size` — file size in bytes
 - `mtimeMs` / `ctimeMs` — modification / change time in ms
 - `changed` — `true` if content differs from the cached version (or is a new file)
-- `contentHash` — 16-byte xxHash3-128 as a Buffer (zero-copy view)
+- `contentHash` — 16-byte xxHash3-128 as a Buffer (zero-copy view), the bytes `digestFile` gives for the same file; all zeros for a file that could not be read (deleted, unreadable)
 - `contentHashHex` — 32-char hex string (lazy, computed on first access)
 
-`FileHashCacheEntries` supports `get(index)`, `find(path)`, and iteration.
+`FileHashCacheEntries` supports `get(index)`, `find(path)`, and iteration, in the order of `session.files`: sorted by
+path and deduplicated, not the order the files were given in, so look a file up with `find(path)`.
 The result is cached — subsequent calls to `resolve()` return the same snapshot.
 
 ### Lock-only sessions
@@ -655,7 +678,9 @@ The cache owns the watcher (one at a time) and keeps the watched set in sync wit
 `configure({ files })` automatically — reach it via `cache.watcher` for `pause`/`ref`, and stop with
 `cache.closeWatcher()`. The watcher takes its baseline in the background, and a change made before it is taken
 raises no event: so `watch()` marks every file dirty, and again once the baseline exists (`await
-cache.watcher.flush()` tells when). `needsOpen` is then `true`, and the next `open()` re-stats every entry once.
+cache.watcher.flush()` tells when). `needsOpen` is then `true`, and the next `open()` re-stats every entry once. From
+then on an `open()` stats only the files the watcher marked dirty; after `closeWatcher()`, or once the watcher has
+closed on its own, every `open()` stats every entry again.
 
 ```ts
 const cache = new FileHashCache({
@@ -674,30 +699,30 @@ cache.closeWatcher(); // when done
 
 ### Watcher options
 
-| Option           | Type                       | Default     | Description                                                                                           |
-| ---------------- | -------------------------- | ----------- | ----------------------------------------------------------------------------------------------------- |
-| `paths`          | `string \| string[]`       | —           | Directories (recursive) and/or files to watch.                                                        |
-| `files`          | `string[]`                 | —           | Files watched whatever the rules say, each through its own folder alone.                              |
-| `ignore`         | `string[]`                 | —           | Paths and globs not to watch, like @parcel/watcher.                                                   |
-| `ignoreRules`    | `string[]`                 | —           | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                         |
-| `gitignore`      | `boolean`                  | `true`      | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                          |
-| `depth`          | `number`                   | —           | Levels of folders below each root to watch (`0`: the root's own entries).                             |
-| `filter`         | `(path, isDir) => boolean` | —           | Delivers only the events it returns true for (still walked and watched).                              |
-| `debounceMs`     | `number`                   | `30`        | Debounce window before a batch is delivered.                                                          |
-| `maxDebounceMs`  | `number`                   | `300`       | Hard cap on how long debouncing may delay a batch.                                                    |
-| `leading`        | `boolean`                  | `false`     | Deliver the first change of a burst immediately, then debounce.                                       |
-| `waitForGit`     | `boolean`                  | `false`     | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below. |
-| `alwaysStat`     | `boolean`                  | `false`     | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                           |
-| `normalizePaths` | `boolean`                  | `true`      | Emit forward-slash, absolute paths.                                                                   |
-| `followSymlinks` | `boolean`                  | `false`     | Follow symlinks: every path to a file; a symlink root or member always.                               |
-| `directories`    | `boolean`                  | `false`     | Also emit directory create/delete (`isDir`). Supported on all backends.                               |
-| `backend`        | `WatchBackend`             | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).                                          |
-| `pollIntervalMs` | `number`                   | `50`        | Poll interval for the poll/fallback backend.                                                          |
-| `maxQueue`       | `number`                   | `4096`      | Max batches buffered for a `for await` consumer before oldest drop→overflow.                          |
-| `ref`            | `boolean`                  | `false`     | Keep the process alive while watching.                                                                |
-| `signal`         | `AbortSignal`              | —           | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                          |
-| `onChange`       | `(batch) => void`          | —           | Change listener (also attachable via `.on("change", …)`).                                             |
-| `onError`        | `(err) => void`            | —           | Error listener.                                                                                       |
+| Option           | Type                       | Default     | Description                                                                                                           |
+| ---------------- | -------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------- |
+| `paths`          | `string \| string[]`       | —           | Directories (recursive) and/or files to watch.                                                                        |
+| `files`          | `string[]`                 | —           | Files watched whatever the rules say, each through its own folder alone.                                              |
+| `ignore`         | `string[]`                 | —           | Paths and globs not to watch, like @parcel/watcher.                                                                   |
+| `ignoreRules`    | `string[]`                 | —           | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                         |
+| `gitignore`      | `boolean`                  | `true`      | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                          |
+| `depth`          | `number`                   | —           | Levels of folders below each root to watch (`0`: the root's own entries).                                             |
+| `filter`         | `(path, isDir) => boolean` | —           | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`. |
+| `debounceMs`     | `number`                   | `30`        | Debounce window before a batch is delivered.                                                                          |
+| `maxDebounceMs`  | `number`                   | `300`       | Hard cap on how long debouncing may delay a batch.                                                                    |
+| `leading`        | `boolean`                  | `false`     | Deliver the first change of a burst immediately, then debounce.                                                       |
+| `waitForGit`     | `boolean`                  | `false`     | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                 |
+| `alwaysStat`     | `boolean`                  | `false`     | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                           |
+| `normalizePaths` | `boolean`                  | `true`      | Emit forward-slash, absolute paths.                                                                                   |
+| `followSymlinks` | `boolean`                  | `false`     | Follow symlinks: every path to a file; a symlink root or member always.                                               |
+| `directories`    | `boolean`                  | `false`     | Also emit directory create/delete (`isDir`). Supported on all backends.                                               |
+| `backend`        | `WatchBackend`             | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).                                                          |
+| `pollIntervalMs` | `number`                   | `50`        | Poll interval for the poll/fallback backend.                                                                          |
+| `maxQueue`       | `number`                   | `4096`      | Max batches buffered for a `for await` consumer before oldest drop→overflow.                                          |
+| `ref`            | `boolean`                  | `false`     | Keep the process alive while watching.                                                                                |
+| `signal`         | `AbortSignal`              | —           | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                                          |
+| `onChange`       | `(batch) => void`          | —           | Change listener (also attachable via `.on("change", …)`).                                                             |
+| `onError`        | `(err) => void`            | —           | Error listener.                                                                                                       |
 
 Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], paths: string[], overflow: boolean }`.
 There is no rename event: a file moved is a `delete` of its old path and a `create` of its new one, and so is a folder
@@ -1212,7 +1237,7 @@ the module lives, so a 2.9 MB bundle costs 5.76 MB of heap in _every_ worker; th
 
 Sync, and returns `undefined` instead of throwing when the file is missing or unreadable — a load
 hook should simply fall through to reading it. The buffer is released once the isolates using it are
-gone, and re-read when the file's size or mtime changes.
+gone, and re-read when the file's size or mtime changes (on POSIX, its inode or ctime too).
 
 Its own entry point, so a load hook on the boot path of every worker doesn't parse the whole package
 to reach it.
@@ -1362,6 +1387,9 @@ That is the whole point of it: a watcher, a test runner and a reader's own reloa
 mtime, so rewriting identical bytes is what makes everything rerun. The comparison runs on the pool
 thread, so an unchanged file costs one trip and the old bytes never become a JS string.
 
+On POSIX both keep the file's mode, and write through a symlink to a file (its target replaced, the
+link kept); a symlink to anything else, or to nothing, is replaced by the file.
+
 **Neither one rejects.** Both resolve to a number, and `< 0` is the only failure:
 
 | Constant               | Value | Meaning                                                       |
@@ -1407,7 +1435,9 @@ if `startPath` doesn't exist, the walk begins from its longest existing ancestor
 markers are returned as `null` rather than thrown.
 Symlinks and junctions in the start path, `stopPath` and the home directory are resolved, so the paths
 returned name the folders they point at, spelled as `fs.realpathSync.native` spells them; a start path
-that does not exist is not resolved: its walk starts as written.
+that does not exist is walked from its longest existing ancestor, resolved the same way (a `..` or a link
+on the way included). A relative start path or `stopPath` is resolved against the working directory at the
+call.
 
 <!-- FIND_PROJECT_ROOT_BENCHMARKS:START -->
 
@@ -1484,7 +1514,9 @@ optional `stopPath`, and a depth cap of 128. Tolerant of missing paths — missi
 returned as `null` rather than throwing.
 Symlinks and junctions in the start path, `stopPath` and the home directory are resolved, so the paths
 returned name the folders they point at, spelled as `fs.realpathSync.native` spells them; a start path
-that does not exist is walked from its longest existing ancestor as written.
+that does not exist is walked from its longest existing ancestor, resolved the same way (a `..` or a link
+on the way included). A relative start path or `stopPath` is resolved against the working directory at the
+call.
 
 <!-- FIND_NEAREST_PROJECT_FILES_BENCHMARKS:START -->
 
@@ -1581,7 +1613,9 @@ The walk stops at the filesystem root, the user's home directory, or `stopPath`,
 first. A `startPath` that doesn't exist begins at its longest existing ancestor rather than throwing.
 Symlinks and junctions in the start path, `stopPath` and the home directory are resolved, so the paths
 returned name the folders they point at, spelled as `fs.realpathSync.native` spells them; a start path
-that does not exist is not resolved: its walk starts as written.
+that does not exist is walked from its longest existing ancestor, resolved the same way (a `..` or a link
+on the way included). A relative start path or `stopPath` is resolved against the working directory at the
+call.
 
 ---
 
@@ -1828,7 +1862,8 @@ const plan = await pruneFilesSync("dist", { maxCount: 10, dryRun: true });
 | `pruneFiles(dir, options?)`     | Prune surplus files on the pool thread → `Promise<PruneResult>` |
 | `pruneFilesSync(dir, options?)` | Prune synchronously → `PruneResult`                             |
 
-`dir` is a directory path or an array of them. `options`:
+`dir` is a directory path or an array of them; an empty one throws a `TypeError`, as it would mean the working
+directory (in `removeFiles` too; as `pruneNodeCompileCache`'s `dir`, the async variant rejects). `options`:
 
 | Option          | Type                 | Default  | Description                                                              |
 | --------------- | -------------------- | -------- | ------------------------------------------------------------------------ |
@@ -1867,7 +1902,9 @@ say; `keep` and `minAgeMs` still apply. To delete everything unconditionally, us
 
 `PruneResult` is `{ scanned: number; deleted: number; deletedBytes: bigint; errors: number; kept: number }` —
 `errors` counts files that were slated for deletion but could not be unlinked (in-use / permission), so a
-fully successful prune has `errors: 0`.
+fully successful prune has `errors: 0`. An entry already gone when the sweep reaches it (another sweep removed
+it first) counts in neither `deleted` nor `errors`. A folder listed twice (by the same path, or through a link)
+is pruned once.
 
 ### Pruning directories
 
@@ -1888,8 +1925,10 @@ hold open directories, one per level; on Windows, within its path length limit),
 another file system: a mount inside it is left in place with the directories around it, and the
 candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
 same file system is not recognized as one. On Windows a volume mount point, like a junction, is never entered, only removed as a link.
-A byte budget costs a tree walk per candidate to measure it, where the file mode gets sizes for free
-from the scan.
+A directory's age is the newest mtime in its tree, not its own: a folder's mtime moves only when an entry
+directly in it comes or goes, so a rebuild writing `dist/out.js` inside it would otherwise leave it "old".
+Measuring a tree costs a walk: every candidate's under `maxCount` or a byte budget; under `maxAgeMs` alone,
+only those whose own mtime is past the cutoff. The file mode gets ages and sizes for free from the scan.
 
 ### Several policies over one directory (`id`)
 
@@ -1899,7 +1938,12 @@ and separates both gates:
 
 ```ts
 await pruneFiles(cacheDir, { id: "artifacts", match: "*.mjs", maxCount: 8, minIntervalMs: 60_000 });
-await pruneFiles(cacheDir, { id: "entries", match: "entry.*.mjs", maxAgeMs: WEEK, minIntervalMs: 60_000 });
+await pruneFiles(cacheDir, {
+  id: "entries",
+  match: "entry.*.mjs",
+  maxAgeMs: WEEK,
+  minIntervalMs: 60_000,
+});
 ```
 
 It becomes part of the lease key and suffixes the on-disk marker (`.fast-fs-hash-prune.artifacts`).
@@ -2046,14 +2090,18 @@ otherwise each kick off the same global job: pruning a cache directory, refreshi
 warming something expensive.
 
 ```ts
-import { tryLease, pruneFiles } from "fast-fs-hash";
+import { pruneFiles, releaseLease, tryLease } from "fast-fs-hash";
 
 // Prune the cache dir at most once an hour, no matter how many times this runs.
-if (tryLease(`prune:${cacheDir}`, 60 * 60_000)) {
-  await pruneFiles(cacheDir, {
-    match: "*.fsh",
-    maxAgeMs: 7 * 24 * 60 * 60_000,
-  });
+const key = `prune:${cacheDir}`;
+const lease = tryLease(key, 60 * 60_000); // a token, or 0 when another caller holds the key
+if (lease) {
+  try {
+    await pruneFiles(cacheDir, { match: "*.fsh", maxAgeMs: 7 * 24 * 60 * 60_000 });
+  } catch (error) {
+    releaseLease(key, lease); // let the next caller retry instead of waiting out the hour
+    throw error;
+  }
 }
 ```
 
@@ -2061,13 +2109,12 @@ The registry lives in the native addon rather than a JavaScript `Map` for one re
 per-isolate, so eight workers would each prune the same directory. The lease is taken **before**
 the work starts, so two concurrent callers can never both win.
 
-For async work, `withLease` handles the lease, the release-on-failure, and in-isolate
-deduplication for you:
+For async work, `withLease` handles the lease and the release on failure for you:
 
 ```ts
 import { withLease } from "fast-fs-hash";
 
-// Only one of these actually prunes; the other waits for it and resolves to undefined.
+// Only one of these prunes; the other resolves to undefined at once, without waiting for it.
 const [a, b] = await Promise.all([
   withLease(`prune:${cacheDir}`, 60 * 60_000, () => pruneFiles(cacheDir, opts)),
   withLease(`prune:${cacheDir}`, 60 * 60_000, () => pruneFiles(cacheDir, opts)),
@@ -2076,9 +2123,9 @@ const [a, b] = await Promise.all([
 
 | Function                    | Description                                                                                                |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `tryLease(key, ttlMs)`      | `true` exactly once per interval, process-wide. The winner owns the work; everyone else must skip.         |
+| `tryLease(key, ttlMs)`      | A nonzero token exactly once per interval, process-wide; `0` for everyone else, who must skip.             |
 | `withLease(key, ttlMs, fn)` | Run `fn` at most once per interval. Resolves to `fn`'s value for the caller that ran it, else `undefined`. |
-| `releaseLease(key)`         | Drop a lease so the next caller retries instead of waiting out the interval.                               |
+| `releaseLease(key, token)`  | Drop the lease `token` holds, so the next caller retries instead of waiting out the interval.              |
 | `clearLeases()`             | Drop every lease, in every thread. Intended for tests.                                                     |
 
 ### Global Leases notes
@@ -2088,9 +2135,11 @@ const [a, b] = await Promise.all([
 - "Process-global" means one loaded copy of the addon. Two different installs of `fast-fs-hash`
   in the same `node_modules` tree load separate binaries and therefore keep separate registries;
   dedupe the dependency if you rely on this.
-- `withLease` releases the lease if `fn` rejects, so a failure can be retried immediately, and
-  the rejection propagates to every caller sharing that run.
-- A `ttlMs` of `0` or less always returns `true` and records nothing.
+- `withLease` releases the lease if `fn` rejects, so a failure can be retried immediately. Only
+  the caller that ran `fn` sees the rejection.
+- A release drops only the caller's own lease: once it has expired and another caller claimed the
+  key, releasing the old token does nothing.
+- A `ttlMs` of `0` or less always returns a token and records nothing.
 - The table is bounded (4096 entries). It sweeps expired keys when it grows past 1024, and evicts
   the entries closest to expiry if a sweep frees too little — no timers, nothing to clean up.
 - Work that outlives its own interval becomes claimable again, which is intended: a TTL is meant to
@@ -2122,11 +2171,12 @@ since `/` is already the separator and paths are case-sensitive), and it is the 
 
 ## Environment Variables
 
-| Variable                            | Default     | Description                                                                                                                                                            |
-| ----------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FAST_FS_HASH_ISA`                  | auto-detect | Override SIMD variant: `avx512`, `avx2`, or `baseline` (x64 only)                                                                                                      |
-| `FAST_FS_HASH_POOL_IDLE_TIMEOUT_MS` | `15000`     | Idle timeout for native pool threads (1–3600000 ms). Threads self-terminate after this duration with no work. They respawn automatically when new work arrives.        |
-| `FAST_FS_HASH_WATCH_BACKEND`        | unset       | Forces the watcher's backend over the `backend` option: `poll`, `default` or another [backend](#watcher-backends) the OS runs, case ignored; other values are ignored. |
+| Variable                            | Default                           | Description                                                                                                                                                                               |
+| ----------------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FAST_FS_HASH_ISA`                  | auto-detect                       | SIMD variant: `avx512`, `avx2`, or `baseline`, capped at what the CPU runs (x64 only)                                                                                                     |
+| `FAST_FS_HASH_RACY_TICK_MS`         | 20 (2000 on whole-second volumes) | Timestamp tick for FileHashCache's re-verify of files changed around a session's open or during it (0–3600000 ms; `0` turns it off). Raise it on a network volume whose clock runs apart. |
+| `FAST_FS_HASH_POOL_IDLE_TIMEOUT_MS` | `15000`                           | Idle timeout for native pool threads (1–3600000 ms). Threads self-terminate after this duration with no work. They respawn automatically when new work arrives.                           |
+| `FAST_FS_HASH_WATCH_BACKEND`        | unset                             | Forces the watcher's backend over the `backend` option: `poll`, `default` or another [backend](#watcher-backends) the OS runs, case ignored; other values are ignored.                    |
 
 ---
 

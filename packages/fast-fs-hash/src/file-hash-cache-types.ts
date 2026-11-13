@@ -37,7 +37,10 @@ export type WatchCacheOptions = Pick<
  * Cache status.
  *
  * - `'upToDate'`      — nothing changed; entries and payloads are trustable.
- * - `'statsDirty'`    — stat metadata updated but content unchanged (cache needs rewrite).
+ * - `'statsDirty'`    — stat metadata updated but content unchanged (cache needs rewrite);
+ *                       also the first open after a write that recorded files changed within
+ *                       one timestamp tick of its session's open (or during it), re-verified by
+ *                       their content. A hit: write to record the fresh stats.
  * - `'changed'`       — content changed (size or hash mismatch in at least one file).
  *                       Entries and payloads remain readable; some entries are stale.
  * - `'stale'`         — same `version` as the caller, but fingerprint differs. The
@@ -51,7 +54,8 @@ export type WatchCacheOptions = Pick<
  *                       the payload binary layout may have changed between versions.
  *                       See `FileHashCacheSession.diskVersion` for the disk version.
  * - `'missing'`       — no cache file, OR the file is unreadable / malformed (bad
- *                       magic, truncated, corrupt body, etc.). Nothing to recover.
+ *                       magic, truncated, or torn by a crash or failed write: each
+ *                       write ends with a checksum of the file). Nothing to recover.
  *                       Also the status of a session returned by {@link FileHashCache.lock}
  *                       (lock-only) — only the lock is held, no data was read.
  * - `'lockFailed'`    — could not acquire the lock (timeout, non-blocking, or cancelled).
@@ -63,7 +67,8 @@ export interface FileHashCacheOptions {
   /** Path to the cache file. */
   cachePath: string;
   /** File paths to track. Pass `null`/`undefined` to reuse the file list from
-   *  the existing cache on disk (requires `rootPath`). */
+   *  the existing cache on disk (requires `rootPath`). An empty list, or one whose
+   *  files all lie outside the root, tracks no files. */
   files?: Iterable<string> | null;
   /** Root directory for file path resolution. When provided, file paths are stored
    *  relative to this directory. When `null`/`undefined`, auto-detected as the
@@ -102,14 +107,15 @@ export interface FileHashCacheOptions {
 export interface FileHashCacheConfigOptions {
   /** Point the cache at a different file (relative paths resolve against
    *  `rootPath`, which is applied first). Discards what was known about the
-   *  previous file — the next `open()` re-validates from scratch. Throws while a
-   *  session is open or a write is in progress. */
+   *  previous file — the next `open()` re-validates from scratch. A session or
+   *  write in flight keeps its file; the next call waits for it. */
   cachePath?: string;
   /** Override cache version (u32). */
   version?: number;
   /** Override fingerprint (16 bytes, or `null` to clear). */
   fingerprint?: Uint8Array | null;
-  /** Override root path. Pass `true` to auto-detect from files. Pass `null` to clear. */
+  /** Override root path. Pass `true` to auto-detect from `files`. Pass `null` to detect it again from the tracked
+   *  files (cleared when none are tracked). */
   rootPath?: string | true | null;
   /** Override file list. Pass `null` to clear. */
   files?: Iterable<string> | null;

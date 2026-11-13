@@ -6,10 +6,27 @@
  * so each case uses its own fixture directory (deletion is destructive).
  */
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lutimesSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
-import { pruneFiles, pruneFilesSync } from "fast-fs-hash";
+import {
+  pruneFiles,
+  pruneFilesSync,
+  pruneNodeCompileCache,
+  pruneNodeCompileCacheSync,
+  removeFiles,
+  removeFilesSync,
+} from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
@@ -50,6 +67,68 @@ async function prune(build: (dir: string) => void, options?: Parameters<typeof p
 }
 
 describe("pruneFiles", () => {
+  it("refuses an empty directory path, which would resolve to the working directory", async () => {
+    // Dry runs: without the guard each call only scans the working directory, never deletes from it.
+    const calls: Record<string, () => unknown> = {
+      pruneFiles: () => pruneFiles("", { maxCount: 0, dryRun: true }),
+      pruneFilesSync: () => pruneFilesSync(["", "."], { maxCount: 0, dryRun: true }),
+      removeFiles: () => removeFiles("", { dryRun: true }),
+      removeFilesSync: () => removeFilesSync([""], { dryRun: true }),
+      pruneNodeCompileCache: () => pruneNodeCompileCache({ dir: "", maxAgeMs: 0, dryRun: true }),
+      pruneNodeCompileCacheSync: () => pruneNodeCompileCacheSync({ dir: "", maxAgeMs: 0, dryRun: true }),
+    };
+    const seen: Record<string, string> = {};
+    for (const [name, call] of Object.entries(calls)) {
+      try {
+        const r = call();
+        seen[name] =
+          r instanceof Promise
+            ? await r.then(
+                () => "resolved",
+                (e: Error) => `rejected ${e.name}`,
+              )
+            : "returned";
+      } catch (e) {
+        seen[name] = `threw ${(e as Error).name}`;
+      }
+    }
+    expect(seen).toEqual({
+      pruneFiles: "threw TypeError", // as for a directory of the wrong type
+      pruneFilesSync: "threw TypeError",
+      removeFiles: "threw TypeError",
+      removeFilesSync: "threw TypeError",
+      pruneNodeCompileCache: "rejected TypeError", // an async function
+      pruneNodeCompileCacheSync: "threw TypeError",
+    });
+  });
+
+  it("among files of one mtime keeps those whose path sorts first", async () => {
+    const build = (dir: string): void => {
+      for (const name of ["c.log", "a.log", "d.log", "b.log"]) {
+        file(dir, name, 10, 1_000_000);
+      }
+    };
+    expect((await prune(build, { maxCount: 2 })).kept).toBe(2);
+    const dir = freshDir();
+    build(dir);
+    await pruneFiles(dir, { maxCount: 2 });
+    expect(readdirSync(dir).sort()).toEqual(["a.log", "b.log"]);
+  });
+
+  it("among units of one mtime keeps the one holding the path that sorts first, in whatever order its files are listed", async () => {
+    // Eight name sets: the directory lists a unit's `.js.map` before its `.js` in some of them, on any filesystem.
+    const kept: Record<number, string[]> = {};
+    for (let k = 0; k < 8; k++) {
+      const dir = freshDir();
+      for (const name of [`p${k}.js`, `p${k}.js.map`, `p${k}.js.a`]) {
+        file(dir, name, 10, 1_000_000);
+      }
+      await pruneFiles(dir, { maxCount: 1, group: [".js", ".js.map"] });
+      kept[k] = readdirSync(dir).sort();
+    }
+    expect(kept).toEqual(Object.fromEntries(Array.from({ length: 8 }, (_, k) => [k, [`p${k}.js`, `p${k}.js.map`]])));
+  });
+
   it("keeps the newest maxCount files and deletes the rest", async () => {
     const r = await prune(
       (dir) => {
@@ -378,7 +457,7 @@ describe("pruneFiles", () => {
   });
 
   // Claims are process-global and outlive the test file, so every key here is
-  // unique — see test/tryLease/tryLease.test.ts for the shared-registry trap.
+  // unique — see test/fast-fs-hash/lease/lease.test.ts for the shared-registry trap.
   describe("leaseMs", () => {
     const build = (dir: string): void => {
       for (let i = 0; i < 4; i++) {
@@ -482,6 +561,14 @@ describe("pruneFiles", () => {
       expect(pruneFilesSync(dir, LEASED).deleted).toBe(3);
     });
 
+    it("leaves the lease free when the interval marker skips the sweep", async () => {
+      const dir = freshDir();
+      build(dir);
+      expect((await pruneFiles(dir, { maxCount: 3, minIntervalMs: 60_000 })).deleted).toBe(1);
+      expect((await pruneFiles(dir, { ...LEASED, minIntervalMs: 60_000 })).skipped).toBe(true);
+      expect((await pruneFiles(dir, LEASED)).deleted).toBe(2);
+    });
+
     it("leases nothing when leaseMs is zero or negative", async () => {
       const dir = freshDir();
       build(dir);
@@ -491,6 +578,18 @@ describe("pruneFiles", () => {
       expect((await pruneFiles(dir, { maxCount: 1, leaseMs: 0 })).deleted).toBe(3);
       build(dir);
       expect((await pruneFiles(dir, { maxCount: 1, leaseMs: -1 })).deleted).toBe(3);
+    });
+
+    it("holds the lease for leaseMs: Infinity, or any value past the clock's range (once per process)", async () => {
+      const skipped: Record<string, boolean | undefined> = {};
+      for (const leaseMs of [Number.POSITIVE_INFINITY, 2e13]) {
+        const dir = freshDir();
+        build(dir);
+        await pruneFiles(dir, { maxCount: 1, leaseMs });
+        build(dir);
+        skipped[String(leaseMs)] = (await pruneFiles(dir, { maxCount: 1, leaseMs })).skipped;
+      }
+      expect(skipped).toEqual({ Infinity: true, "20000000000000": true });
     });
   });
 
@@ -527,6 +626,57 @@ describe("pruneFiles", () => {
       expect(readdirSync(dir).filter((f) => f !== STAMP).length).toBe(4);
     });
 
+    it("minIntervalMs: Infinity sweeps once, then always skips", async () => {
+      const dir = freshDir();
+      build(dir);
+      const opts = { maxCount: 1, minIntervalMs: Number.POSITIVE_INFINITY };
+      const first = await pruneFiles(dir, opts);
+      build(dir);
+      expect([first.deleted, (await pruneFiles(dir, opts)).skipped]).toEqual([3, true]);
+    });
+
+    it("sweeps when the stamp is in the future (a clock set back, a copied directory)", async () => {
+      const dir = freshDir();
+      build(dir);
+      writeFileSync(join(dir, STAMP), "");
+      const tomorrow = Math.floor(Date.now() / 1000) + 86_400;
+      utimesSync(join(dir, STAMP), tomorrow, tomorrow);
+      const r = await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 });
+      expect([r.skipped, r.deleted]).toEqual([undefined, 3]);
+    });
+
+    it("never writes through a symlink planted at the stamp's path", async () => {
+      const dir = freshDir();
+      build(dir);
+      const outside = join(freshDir(), "planted.txt");
+      symlinkSync(outside, join(dir, STAMP));
+      lutimesSync(join(dir, STAMP), 1_000_000, 1_000_000); // the link itself is old: the sweep runs and stamps
+      const first = await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 });
+      build(dir);
+      const second = await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 }); // the link itself was stamped
+      expect([first.deleted, second.skipped, existsSync(outside)]).toEqual([3, true, false]);
+    });
+
+    it("still skips on a stamp a little in the future (a file server's clock ahead of this machine's)", async () => {
+      const dir = freshDir();
+      build(dir);
+      writeFileSync(join(dir, STAMP), "");
+      const soon = Math.floor(Date.now() / 1000) + 5;
+      utimesSync(join(dir, STAMP), soon, soon);
+      expect((await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 })).skipped).toBe(true);
+    });
+
+    it("never gates by the mtime of a symlink's target planted at the stamp's path", async () => {
+      const dir = freshDir();
+      build(dir);
+      const outside = join(freshDir(), "fresh.txt");
+      writeFileSync(outside, "");
+      symlinkSync(outside, join(dir, STAMP));
+      lutimesSync(join(dir, STAMP), 1_000_000, 1_000_000);
+      const r = await pruneFiles(dir, { maxCount: 1, minIntervalMs: 60_000 });
+      expect([r.skipped, r.deleted]).toEqual([undefined, 3]);
+    });
+
     it("sweeps again once the interval has elapsed", async () => {
       const dir = freshDir();
       build(dir);
@@ -549,6 +699,20 @@ describe("pruneFiles", () => {
       utimesSync(join(dir, STAMP), old, old);
       await pruneFiles(dir, { match: "*", maxCount: 0, maxAgeMs: 1, minIntervalMs: 60_000 });
       expect(existsSync(join(dir, STAMP))).toBe(true);
+    });
+
+    it("never takes its markers for candidates, hidden files included", async () => {
+      const dir = freshDir();
+      file(dir, "old.bin", 100, 1_000_000);
+      file(dir, "new.bin", 100, 1_000_100);
+      const yesterday = Math.floor(Date.now() / 1000) - 86_400;
+      file(dir, `${STAMP}.p`, 0, yesterday);
+      file(dir, STAMP, 0, yesterday);
+      file(dir, `${STAMP}s`, 100, 1_000_050); // a look-alike, not a marker
+
+      const r = await pruneFiles(dir, { id: "p", minIntervalMs: 3_600_000, maxTotalBytes: 50, skipHidden: false });
+      expect(r).toEqual({ scanned: 3, deleted: 2, deletedBytes: 200n, errors: 0, kept: 1 });
+      expect(readdirSync(dir).sort()).toEqual([STAMP, `${STAMP}.p`, "new.bin"]);
     });
 
     it("does not read or write the stamp for a dryRun", async () => {
@@ -634,6 +798,36 @@ describe("pruneFiles", () => {
   });
 
   describe("never deleting live artifacts", () => {
+    it("keeps the newest file of a folder given twice, by one spelling or through a link", async () => {
+      const left: Record<string, string[]> = {};
+      for (const how of ["same", "link"]) {
+        const [dir, before, after] = [freshDir(), freshDir(), freshDir()];
+        for (let i = 0; i < 4; i++) {
+          file(dir, `f${i}.log`, 10, 1_000_000 + i);
+        }
+        file(before, "b.log", 10, 900_000);
+        file(after, "a.log", 10, 900_000);
+        const alias = how === "same" ? dir : `${dir}-link`;
+        if (how === "link") {
+          symlinkSync(dir, alias);
+        }
+        const r = pruneFilesSync([dir, before, alias, after], { maxCount: 1 });
+        left[how] = [...readdirSync(dir), ...readdirSync(before), ...readdirSync(after), `deleted ${r.deleted}`];
+      }
+      expect(left).toEqual({ same: ["f3.log", "deleted 5"], link: ["f3.log", "deleted 5"] });
+    });
+
+    it("keeps the newest folder of a root given twice, with unit: dir", () => {
+      const dir = freshDir();
+      for (let i = 0; i < 3; i++) {
+        mkdirSync(join(dir, `d${i}`));
+        file(join(dir, `d${i}`), "x", 10, 1_000_000 + i);
+        utimesSync(join(dir, `d${i}`), 1_000_000 + i, 1_000_000 + i);
+      }
+      const r = pruneFilesSync([dir, dir], { unit: "dir", maxCount: 1 });
+      expect([readdirSync(dir), r.deleted]).toEqual([["d2"], 2]);
+    });
+
     it("always keeps the newest unit, however small the budget", async () => {
       // A byte budget below one artifact must not empty the cache it exists to bound.
       const r = await prune(
@@ -665,7 +859,6 @@ describe("pruneFiles", () => {
       for (let i = 0; i < 3; i++) {
         file(dir, `f${i}.log`, 10, 1_000_000 + i);
       }
-      const { removeFiles } = await import("fast-fs-hash");
       expect((await removeFiles(dir, { match: "*.log" })).deleted).toBe(3);
       expect(readdirSync(dir)).toEqual([]);
     });
@@ -727,6 +920,37 @@ describe("pruneFiles", () => {
       const r = await pruneFiles(dir, { maxAgeMs: 60_000, minAgeMs: 60_000 });
       expect(r.deleted).toBe(1);
       expect(readdirSync(dir)).toEqual(["fresh.log"]);
+    });
+
+    it("a minAgeMs reaching past 1970 (protect forever) keeps every file", async () => {
+      const deleted: Record<string, number> = {};
+      for (const minAgeMs of [100 * 365 * 86_400_000, Number.POSITIVE_INFINITY]) {
+        const dir = freshDir();
+        for (let i = 0; i < 4; i++) {
+          file(dir, `f${i}.log`, 10, 1_000_000 + i);
+        }
+        deleted[String(minAgeMs)] = (await pruneFiles(dir, { maxCount: 1, minAgeMs })).deleted;
+      }
+      expect(deleted).toEqual({ "3153600000000": 0, Infinity: 0 });
+    });
+
+    it("a budget of Infinity is no limit", async () => {
+      const dir = freshDir();
+      for (let i = 0; i < 4; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i);
+      }
+      const inf = Number.POSITIVE_INFINITY;
+      const r = await pruneFiles(dir, { maxCount: inf, maxTotalBytes: inf, keepNewest: false });
+      expect([r.scanned, r.kept, r.deleted, readdirSync(dir).length]).toEqual([4, 4, 0, 4]);
+    });
+
+    it("a minEntries of Infinity never sweeps", async () => {
+      const dir = freshDir();
+      for (let i = 0; i < 4; i++) {
+        file(dir, `f${i}.log`, 10, 1_000_000 + i);
+      }
+      const r = await pruneFiles(dir, { maxCount: 1, minEntries: Number.POSITIVE_INFINITY });
+      expect([r.scanned, r.deleted, readdirSync(dir).length]).toEqual([0, 0, 4]);
     });
   });
 });

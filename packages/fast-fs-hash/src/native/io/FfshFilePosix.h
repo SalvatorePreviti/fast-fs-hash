@@ -268,6 +268,16 @@ namespace fast_fs_hash {
       return f;
     }
 
+    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds. */
+    static FSH_NO_INLINE FfshFile create_new(const char * path) noexcept {
+      FfshFile f;
+      if (!path || path[0] == '\0') [[unlikely]] {
+        return f;
+      }
+      f.fd = open_rw_mkdir_fd_(path, O_EXCL);
+      return f;
+    }
+
     /** Non-blocking check: returns true if the file is currently locked by another holder.
      *  Opens a fresh fd (a new OFD) and tries flock(LOCK_EX|LOCK_NB). Since flock locks
      *  are per-OFD, this correctly competes with holders in this process *and* in others.
@@ -555,8 +565,9 @@ namespace fast_fs_hash {
      *   >= 0: total regular-file callbacks invoked (may be partial if the
      *         record cap fired — caller treats this same as a partial-match
      *         success and runs the fstatat fallback for unhandled entries).
-     *     -1: failure (could not open dir, dir too bloated, or getattrlistbulk
-     *         errored before any records). Caller falls back to per-file fstatat.
+     *     -1: failure (could not open dir, dir too bloated, a record missing an
+     *         attribute asked, or getattrlistbulk errored before any records).
+     *         Caller falls back to per-file fstatat.
      *
      * Non-regular entries (subdirs, symlinks, etc.) are skipped silently —
      * they won't satisfy our use case (tracked-file stats) anyway.
@@ -621,13 +632,26 @@ namespace fast_fs_hash {
           const uint32_t rec_len = *reinterpret_cast<uint32_t *>(record);
           cursor += rec_len;
 
-          char * fc = record + sizeof(uint32_t);
-          // ATTR_CMN_RETURNED_ATTRS is always present when requested. We don't
-          // inspect it — every attr we ask for is supported on HFS+/APFS.
-          fc += sizeof(attribute_set_t);
+          // The fixed offsets below hold only when every attribute asked came back; a volume returning fewer (FAT,
+          // exFAT, SMB, NFS emulate the call) gets the per-file fstatat instead.
+          const attribute_set_t returned = *reinterpret_cast<attribute_set_t *>(record + sizeof(uint32_t));
+          constexpr attrgroup_t COMMON =
+            ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME;
+          constexpr size_t HEAD =
+            sizeof(uint32_t) + sizeof(attribute_set_t) + sizeof(attrreference_t) + sizeof(fsobj_type_t);
+          if ((returned.commonattr & COMMON) != COMMON || rec_len < HEAD || cursor > buf + buf_size) [[unlikely]] {
+            ::close(dir_fd);
+            return -1;
+          }
+          char * fc = record + sizeof(uint32_t) + sizeof(attribute_set_t);
 
           // ATTR_CMN_NAME: attrreference_t = { int32_t attr_dataoffset; uint32_t attr_length }.
           const attrreference_t name_ref = *reinterpret_cast<attrreference_t *>(fc);
+          if (name_ref.attr_dataoffset < 0 || fc + name_ref.attr_dataoffset + name_ref.attr_length > cursor)
+            [[unlikely]] {
+            ::close(dir_fd);
+            return -1;
+          }
           const char * name = reinterpret_cast<const char *>(fc) + name_ref.attr_dataoffset;
           // attr_length INCLUDES the trailing NUL.
           const size_t name_len = name_ref.attr_length > 0 ? name_ref.attr_length - 1 : 0;
@@ -643,6 +667,11 @@ namespace fast_fs_hash {
           // rec_len`, so skipping field decode here is safe.
           if (obj_type != VREG) {
             continue;
+          }
+          constexpr size_t FULL = HEAD + 2 * sizeof(struct timespec) + sizeof(uint64_t) + sizeof(off_t);
+          if ((returned.fileattr & ATTR_FILE_DATALENGTH) == 0 || rec_len < FULL) [[unlikely]] {
+            ::close(dir_fd);
+            return -1;
           }
 
           // Field order matches ATTR_CMN_* bit order — NAME (bit 0), OBJTYPE
@@ -897,8 +926,8 @@ namespace fast_fs_hash {
       }
     }
 
-    static inline int open_rw_fd_(const char * path) noexcept {
-      return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    static inline int open_rw_fd_(const char * path, int extra) noexcept {
+      return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, 0666);
     }
 
     static inline int mkdir_p(const char * path, size_t len) noexcept {
@@ -920,8 +949,8 @@ namespace fast_fs_hash {
       return (::mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
     }
 
-    static inline int open_rw_mkdir_fd_(const char * path) noexcept {
-      int f = open_rw_fd_(path);
+    static inline int open_rw_mkdir_fd_(const char * path, int extra = 0) noexcept {
+      int f = open_rw_fd_(path, extra);
       if (f >= 0 || errno != ENOENT) [[likely]] {
         return f;
       }
@@ -930,7 +959,7 @@ namespace fast_fs_hash {
       while (sep > 0 && path[sep - 1] != '/')
         --sep;
       if (sep > 1 && mkdir_p(path, sep - 1) == 0) {
-        f = open_rw_fd_(path);
+        f = open_rw_fd_(path, extra);
       }
       return f;
     }

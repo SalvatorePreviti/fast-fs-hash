@@ -119,6 +119,15 @@ describe("removeFiles", () => {
     expect((await remove(build, { match: "*.fsh", skipHidden: false })).left).toEqual([]);
   });
 
+  it("deletes pruneFiles' interval markers too with skipHidden:false", async () => {
+    const build = (d: string): void => {
+      file(d, ".fast-fs-hash-prune");
+      file(d, ".fast-fs-hash-prune.p");
+      file(d, "a.fsh");
+    };
+    expect((await remove(build, { skipHidden: false })).left).toEqual([]);
+  });
+
   it("never enters subdirectories and never deletes a directory", async () => {
     const { left } = await remove(
       (d) => {
@@ -166,6 +175,33 @@ describe("removeFiles", () => {
     );
     expect(result.deleted).toBe(3);
     expect(left).toEqual(["other.txt"]);
+  });
+
+  it("leaves what exclude names, even when match takes it", async () => {
+    const { result, left } = await remove(
+      (d) => {
+        file(d, "a.tmp");
+        file(d, "keep.tmp");
+        file(d, "b.tmp");
+      },
+      { match: "*.tmp", exclude: "keep.*" },
+    );
+    expect([result.deleted, left]).toEqual([2, ["keep.tmp"]]);
+  });
+
+  it("removes matching subdirectories whole with unit: dir, and leaves files", async () => {
+    const { result, left } = await remove(
+      (d) => {
+        mkdirSync(join(d, "build-1"));
+        file(join(d, "build-1"), "out.js");
+        mkdirSync(join(d, "build-1", "nested"));
+        file(join(d, "build-1", "nested"), "deep.js");
+        mkdirSync(join(d, "src"));
+        file(d, "build-2");
+      },
+      { match: "build-*", unit: "dir" },
+    );
+    expect([result.deleted, left]).toEqual([1, ["build-2", "src"]]); // under unit: dir, counts are directories
   });
 
   it("tolerates a missing directory", async () => {

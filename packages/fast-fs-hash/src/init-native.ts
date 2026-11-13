@@ -81,6 +81,42 @@ export interface WatchNativeBatch {
 }
 
 /**
+ * One prune or remove call's arguments, positional in the native `PruneOptions`' field order. Every one is always
+ * passed; cutoffs are absolute unix ms, so native code stays clock-free.
+ */
+export type NativePruneArgs = [
+  dir: string | readonly string[],
+  globs: readonly string[] | undefined,
+  exts: readonly string[] | undefined,
+  excludeGlobs: readonly string[] | undefined,
+  groupSuffixes: readonly string[] | undefined,
+  /** Keep at most this many newest units; `undefined` = no count budget. */
+  maxCount: number | undefined,
+  /** Evict units whose newest mtime is below this; `undefined` = no age limit. */
+  olderThanMs: number | undefined,
+  /** Protect units whose newest mtime is at or after this (the `minAgeMs` floor); 0 = off. */
+  newerThanMs: number,
+  keep: readonly string[] | undefined,
+  /** Process-global claim for the sweep; "" = no lease. */
+  leaseKey: string,
+  leaseTtlNs: number,
+  /** Skip when the interval marker is at or after this; 0 = no interval gate. */
+  stampCutoffMs: number,
+  /** Interval marker basename; "" = the default name. */
+  stampName: string,
+  maxTotalBytes: number | undefined,
+  minFreeBytes: number | undefined,
+  maxDeletes: number | undefined,
+  minEntries: number | undefined,
+  dryRun: boolean,
+  skipHidden: boolean,
+  /** No retention: every candidate is evicted (removeFiles). */
+  removeAll: boolean,
+  dirUnits: boolean,
+  keepNewest: boolean,
+];
+
+/**
  * Counts and header fields of a decoded source map, read once per `SourceMap`.
  * Positional rather than named: building the eight property keys cost more than
  * a small map's entire parse. Unpacked immediately by the `SourceMap`
@@ -99,22 +135,25 @@ export type SourceMapNativeMeta = [
 
 /** Shape of the native binding export. */
 export interface BindingExportNative {
-  digestBufferTo(input: Uint8Array, out: Uint8Array, outOffset?: number): Uint8Array;
+  digestBufferTo(this: void, input: Uint8Array, out: Uint8Array, outOffset?: number): Uint8Array;
   digestBufferRangeTo(
+    this: void,
     input: Uint8Array,
     offset: number,
     length: number,
     out: Uint8Array,
     outOffset?: number,
   ): Uint8Array;
-  digestStringTo(input: string, out: Uint8Array, outOffset?: number): Uint8Array;
+  digestStringTo(this: void, input: string, out: Uint8Array, outOffset?: number): Uint8Array;
   digestFileTo<TOut extends Uint8Array = Buffer>(
+    this: void,
     path: string,
     out: TOut,
     outOffset?: number,
     throwOnError?: boolean,
   ): Promise<TOut>;
   encodedPathsDigestFilesParallelTo(
+    this: void,
     pathsBuf: Uint8Array,
     concurrency: number,
     output: Uint8Array,
@@ -122,27 +161,30 @@ export interface BindingExportNative {
     throwOnError?: boolean,
   ): Promise<Uint8Array>;
   encodedPathsDigestFilesSequentialTo(
+    this: void,
     pathsBuf: Uint8Array,
     output: Uint8Array,
     outputOffset?: number,
     throwOnError?: boolean,
   ): Promise<Uint8Array>;
-  streamAllocState(seedLow: number, seedHigh: number): object;
-  streamReset(state: object, seedLow: number, seedHigh: number): void;
-  streamAddBuffer(state: object, input: Uint8Array, offset?: number, length?: number): void;
-  streamAddString(state: object, str: string): void;
-  streamDigestTo(state: object, out: Uint8Array, offset?: number): Uint8Array;
-  streamAddFile(state: object, path: string, throwOnError?: boolean): Promise<void>;
+  streamAllocState(this: void, seedLow: number, seedHigh: number): object;
+  streamReset(this: void, state: object, seedLow: number, seedHigh: number): void;
+  streamAddBuffer(this: void, state: object, input: Uint8Array, offset?: number, length?: number): void;
+  streamAddString(this: void, state: object, str: string): void;
+  streamDigestTo(this: void, state: object, out: Uint8Array, offset?: number): Uint8Array;
+  streamAddFile(this: void, state: object, path: string, throwOnError?: boolean): Promise<void>;
   streamAddFilesParallel(
+    this: void,
     state: object,
     pathsBuf: Uint8Array,
     concurrency: number,
     throwOnError?: boolean,
   ): Promise<void>;
-  streamAddFilesSequential(state: object, pathsBuf: Uint8Array, throwOnError?: boolean): Promise<void>;
-  streamIsBusy(state: object): boolean;
-  streamClone(dst: object, src: object): void;
+  streamAddFilesSequential(this: void, state: object, pathsBuf: Uint8Array, throwOnError?: boolean): Promise<void>;
+  streamIsBusy(this: void, state: object): boolean;
+  streamClone(this: void, dst: object, src: object): void;
   cacheOpen(
+    this: void,
     stateBuf: Uint8Array,
     cachePath: Uint8Array,
     encodedPaths: Uint8Array,
@@ -150,16 +192,19 @@ export interface BindingExportNative {
     dirtyPaths?: Uint8Array | null,
     dirtyCount?: number,
   ): Promise<Buffer>;
-  cacheOpenLockOnly(stateBuf: Uint8Array, cachePath: Uint8Array): Promise<void>;
+  cacheOpenLockOnly(this: void, stateBuf: Uint8Array, cachePath: Uint8Array): Promise<void>;
   cacheWrite(
+    this: void,
     stateBuf: Uint8Array,
     dataBuf: Uint8Array,
     encodedPaths: Uint8Array | null,
     rootPath: Uint8Array,
     compressedPayloads: readonly Uint8Array[] | null | undefined,
     uncompressedPayloads: readonly Uint8Array[] | null | undefined,
+    openedAtMs: number,
   ): Promise<number>;
   cacheWriteNew(
+    this: void,
     stateBuf: Uint8Array,
     cachePath: Uint8Array,
     encodedPaths: Uint8Array,
@@ -168,22 +213,35 @@ export interface BindingExportNative {
     uncompressedPayloads: readonly Uint8Array[] | null | undefined,
     useHeldFd?: boolean,
   ): Promise<number>;
-  cacheClose(stateBuf: Uint8Array): boolean;
-  cacheIsLocked(cachePath: string): boolean;
-  cacheWaitUnlocked(stateBuf: Uint8Array, cachePath: Uint8Array, lockTimeoutMs?: number): Promise<boolean>;
-  cacheFireCancel(stateBuf: Uint8Array): void;
-  cacheStatHash(stateBuf: Uint8Array, cachePath: Uint8Array): boolean;
-  cacheFileStatGet(stateBuf: Uint8Array, cachePath: Uint8Array): void;
-  filesEqual(pathA: string, pathB: string): Promise<boolean>;
-  writeFileAtomic(path: string, data: string | ArrayBufferView | ArrayBuffer): Promise<WriteFileAtomicResult>;
-  writeFileAtomicIfChanged(path: string, data: string | ArrayBufferView | ArrayBuffer): Promise<WriteFileAtomicResult>;
+  cacheClose(this: void, stateBuf: Uint8Array): boolean;
+  cacheIsLocked(this: void, cachePath: string): boolean;
+  cacheWaitUnlocked(this: void, stateBuf: Uint8Array, cachePath: Uint8Array, lockTimeoutMs?: number): Promise<boolean>;
+  cacheFireCancel(this: void, stateBuf: Uint8Array): void;
+  cacheStatHash(this: void, cachePath: Uint8Array, stat0: number, stat1: number): boolean;
+  filesEqual(this: void, pathA: string, pathB: string): Promise<boolean>;
+  writeFileAtomic(
+    this: void,
+    path: string,
+    data: string | ArrayBufferView | ArrayBuffer,
+  ): Promise<WriteFileAtomicResult>;
+  writeFileAtomicIfChanged(
+    this: void,
+    path: string,
+    data: string | ArrayBufferView | ArrayBuffer,
+  ): Promise<WriteFileAtomicResult>;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
-  normalizeEncodePaths(rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
-  findProjectRoot(startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;
-  findProjectRootSync(startPath: string, homePath?: string, stopPath?: string): ProjectRoot;
-  findNearestProjectFiles(startPath: string, homePath?: string, stopPath?: string): Promise<NearestProjectFiles>;
-  findNearestProjectFilesSync(startPath: string, homePath?: string, stopPath?: string): NearestProjectFiles;
+  normalizeEncodePaths(this: void, rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
+  findProjectRoot(this: void, startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;
+  findProjectRootSync(this: void, startPath: string, homePath?: string, stopPath?: string): ProjectRoot;
+  findNearestProjectFiles(
+    this: void,
+    startPath: string,
+    homePath?: string,
+    stopPath?: string,
+  ): Promise<NearestProjectFiles>;
+  findNearestProjectFilesSync(this: void, startPath: string, homePath?: string, stopPath?: string): NearestProjectFiles;
   findNearestFile(
+    this: void,
     startPath: string,
     names: readonly string[],
     homePath: string,
@@ -191,6 +249,7 @@ export interface BindingExportNative {
     read: boolean,
   ): Promise<NearestFile>;
   findNearestFileSync(
+    this: void,
     startPath: string,
     names: readonly string[],
     homePath: string,
@@ -198,6 +257,7 @@ export interface BindingExportNative {
     read: boolean,
   ): NearestFile;
   countFiles(
+    this: void,
     dir: string | readonly string[],
     globs: readonly string[] | undefined,
     extensions: readonly string[] | undefined,
@@ -208,6 +268,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
   ): Promise<number>;
   countFilesSync(
+    this: void,
     dir: string | readonly string[],
     globs: readonly string[] | undefined,
     extensions: readonly string[] | undefined,
@@ -218,6 +279,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
   ): number;
   dirStats(
+    this: void,
     dir: string | readonly string[],
     globs: readonly string[] | undefined,
     extensions: readonly string[] | undefined,
@@ -228,6 +290,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
   ): Promise<DirStats>;
   dirStatsSync(
+    this: void,
     dir: string | readonly string[],
     globs: readonly string[] | undefined,
     extensions: readonly string[] | undefined,
@@ -237,88 +300,46 @@ export interface BindingExportNative {
     skipHidden: boolean,
     exclude: readonly string[] | undefined,
   ): DirStats;
-  pruneFiles(
-    dir: string | readonly string[],
-    globs: readonly string[] | undefined,
-    extensions: readonly string[] | undefined,
-    group: readonly string[] | undefined,
-    maxCount: number | undefined,
-    olderThanMs: number | undefined,
-    maxTotalBytes: number | undefined,
-    minFreeBytes: number | undefined,
-    maxDeletes: number | undefined,
-    minEntries: number | undefined,
-    dryRun: boolean,
-    skipHidden: boolean,
-    removeAll: boolean,
-    newerThanMs: number | undefined,
-    keep: readonly string[] | undefined,
-    leaseKey: string,
-    leaseTtlNs: number,
-    stampCutoffMs: number,
-    stampName: string,
-    dirUnits: boolean,
-    exclude: readonly string[] | undefined,
-    keepNewest: boolean,
-  ): Promise<PruneResult>;
-  pruneFilesSync(
-    dir: string | readonly string[],
-    globs: readonly string[] | undefined,
-    extensions: readonly string[] | undefined,
-    group: readonly string[] | undefined,
-    maxCount: number | undefined,
-    olderThanMs: number | undefined,
-    maxTotalBytes: number | undefined,
-    minFreeBytes: number | undefined,
-    maxDeletes: number | undefined,
-    minEntries: number | undefined,
-    dryRun: boolean,
-    skipHidden: boolean,
-    removeAll: boolean,
-    newerThanMs: number | undefined,
-    keep: readonly string[] | undefined,
-    leaseKey: string,
-    leaseTtlNs: number,
-    stampCutoffMs: number,
-    stampName: string,
-    dirUnits: boolean,
-    exclude: readonly string[] | undefined,
-    keepNewest: boolean,
-  ): PruneResult;
+  pruneFiles(this: void, ...args: NativePruneArgs): Promise<PruneResult>;
+  pruneFilesSync(this: void, ...args: NativePruneArgs): PruneResult;
   watchStart(
+    this: void,
     config: WatchNativeConfig,
     onChange: (batch: WatchNativeBatch) => void,
     onError?: (error: Error) => void,
   ): number;
   /** The backends this build runs on this OS, the platform's default first. */
-  watchBackends(): WatchBackendName[];
-  watchClose(handle: number): void;
-  watchSetTargets(handle: number, roots: readonly string[], files: readonly string[] | null): void;
-  watchSetRef(handle: number, keepAlive: boolean): void;
+  watchBackends(this: void): WatchBackendName[];
+  watchClose(this: void, handle: number): void;
+  watchSetTargets(this: void, handle: number, roots: readonly string[], files: readonly string[] | null): void;
+  watchSetRef(this: void, handle: number, keepAlive: boolean): void;
   /** Hold delivery: `paused` lets only a flush() deliver; `busy` (an async listener settling) holds all. */
-  watchSetHold(handle: number, paused: boolean, busy: boolean): void;
+  watchSetHold(this: void, handle: number, paused: boolean, busy: boolean): void;
   /** The backend running now, or undefined for a closed handle. */
-  watchBackend(handle: number): WatchBackendName | undefined;
-  watchFlush(handle: number): Promise<void>;
+  watchBackend(this: void, handle: number): WatchBackendName | undefined;
+  watchFlush(this: void, handle: number): Promise<void>;
   /** The paths the core holds undelivered now (internal: tests' "reached and held"); none for an unknown handle. */
-  watchPending(handle: number): string[];
+  watchPending(this: void, handle: number): string[];
   watchWriteSnapshot(
+    this: void,
     root: string,
     snapshotPath: string,
     ignore: WatchNativeIgnoreHandle,
     followSymlinks: boolean,
   ): Promise<string>;
   watchEventsSince(
+    this: void,
     root: string,
     snapshotPath: string,
     ignore: WatchNativeIgnoreHandle,
     followSymlinks: boolean,
     alwaysStat: boolean,
   ): Promise<WatchNativeBatch>;
-  ignoreCreate(spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
+  ignoreCreate(this: void, spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
   /** Whether the rules ignore `path` (absolute, forward-slash) under `roots`; `isDir` undefined: stat'ed when a
    *  folder-only line decides, following a link when `follow`. */
   ignoreTest(
+    this: void,
     handle: WatchNativeIgnoreHandle,
     path: string,
     roots: readonly string[],
@@ -326,42 +347,44 @@ export interface BindingExportNative {
     follow: boolean,
   ): boolean;
   /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
-  ignoreClear(handle: WatchNativeIgnoreHandle): void;
+  ignoreClear(this: void, handle: WatchNativeIgnoreHandle): void;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
-  sourceMapOpen(mapPath: string): Promise<object | null>;
-  sourceMapOpenSync(mapPath: string): object | null;
-  sourceMapParse(json: string | Uint8Array): object;
-  sourceMapMeta(handle: object): SourceMapNativeMeta;
+  sourceMapOpen(this: void, mapPath: string): Promise<object | null>;
+  sourceMapOpenSync(this: void, mapPath: string): object | null;
+  sourceMapParse(this: void, json: string | Uint8Array): object;
+  sourceMapMeta(this: void, handle: object): SourceMapNativeMeta;
   /** On a hit writes [sourceIndex, sourceLine, sourceColumn, nameIndex] into `out` at `outOffset`. */
-  sourceMapQuery(handle: object, line: number, column: number, out: Int32Array, outOffset: number): boolean;
+  sourceMapQuery(this: void, handle: object, line: number, column: number, out: Int32Array, outOffset: number): boolean;
   /** `count` [line, column] pairs in, 4 ints out per pair (`-1` sourceIndex = miss). Returns the hit count. */
-  sourceMapQueryMany(handle: object, positions: Int32Array, out: Int32Array, count: number): number;
-  sourceMapStringAt(handle: object, kind: 0 | 1, index: number): string | null;
-  sourceMapStrings(handle: object, kind: 0 | 1): string[];
-  sourceMapContentAt(handle: object, index: number): string | null;
-  sourceMapClose(handle: object): void;
-  sourceTextSync(path: string, minBytes?: number, minAgeMs?: number): string | undefined;
+  sourceMapQueryMany(this: void, handle: object, positions: Int32Array, out: Int32Array, count: number): number;
+  sourceMapStringAt(this: void, handle: object, kind: 0 | 1, index: number): string | null;
+  sourceMapStrings(this: void, handle: object, kind: 0 | 1): string[];
+  sourceMapContentAt(this: void, handle: object, index: number): string | null;
+  sourceMapClose(this: void, handle: object): void;
+  sourceTextSync(this: void, path: string, minBytes?: number, minAgeMs?: number): string | undefined;
   /** Opaque handle to one resolution namespace, pinned to this env — see `sharedResolutions`. */
-  resolutionsOpen(name: string): object;
-  resolutionsGet(handle: object, key: string): string | undefined;
-  resolutionsSet(handle: object, key: string, url: string, path: string): void;
-  resolutionsClear(handle: object): number;
-  leaseClaim(key: string, ttlMs: number): boolean;
-  leaseRelease(key: string): void;
-  leaseSize(): number;
-  leaseClear(): void;
-  poolTrim(): void;
-  lz4CompressBlock(input: Uint8Array, offset?: number, length?: number): Buffer;
+  resolutionsOpen(this: void, name: string): object;
+  resolutionsGet(this: void, handle: object, key: string): string | undefined;
+  resolutionsSet(this: void, handle: object, key: string, url: string, path: string): void;
+  resolutionsClear(this: void, handle: object): number;
+  leaseClaim(this: void, key: string, ttlMs: number): number;
+  leaseRelease(this: void, key: string, token: number): void;
+  leaseSize(this: void): number;
+  leaseClear(this: void): void;
+  poolTrim(this: void): void;
+  lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;
   lz4CompressBlockTo(
+    this: void,
     input: Uint8Array,
     output: Uint8Array,
     outputOffset?: number,
     inputOffset?: number,
     inputLength?: number,
   ): number;
-  lz4CompressBlockAsync(input: Uint8Array, offset?: number, length?: number): Promise<Buffer>;
-  lz4DecompressBlock(input: Uint8Array, uncompressedSize: number, offset?: number, length?: number): Buffer;
+  lz4CompressBlockAsync(this: void, input: Uint8Array, offset?: number, length?: number): Promise<Buffer>;
+  lz4DecompressBlock(this: void, input: Uint8Array, uncompressedSize: number, offset?: number, length?: number): Buffer;
   lz4DecompressBlockTo(
+    this: void,
     input: Uint8Array,
     uncompressedSize: number,
     output: Uint8Array,
@@ -370,15 +393,21 @@ export interface BindingExportNative {
     inputLength?: number,
   ): number;
   lz4DecompressBlockAsync(
+    this: void,
     input: Uint8Array,
     uncompressedSize: number,
     offset?: number,
     length?: number,
   ): Promise<Buffer>;
-  lz4CompressBound(inputSize: number): number;
-  lz4ReadAndCompress(path: string): Promise<{ data: Buffer; uncompressedSize: number }>;
-  lz4DecompressAndWrite(compressedData: Uint8Array, uncompressedSize: number, path: string): Promise<boolean>;
-  getCpuFeatures(): { avx2: boolean; avx512: boolean };
+  lz4CompressBound(this: void, inputSize: number): number;
+  lz4ReadAndCompress(this: void, path: string): Promise<{ data: Buffer; uncompressedSize: number }>;
+  lz4DecompressAndWrite(
+    this: void,
+    compressedData: Uint8Array,
+    uncompressedSize: number,
+    path: string,
+  ): Promise<boolean>;
+  getCpuFeatures(this: void): { avx2: boolean; avx512: boolean };
   cacheAbiVersion: number;
   cacheAbiStateHeaderSize: number;
   cacheAbiHeaderSize: number;
@@ -446,45 +475,36 @@ function loadBinding(): BindingExportNative {
 
   // Step 2: On x64, check CPU features and try loading an optimized variant
   if (arch === "x64") {
-    // Environment variable override: FAST_FS_HASH_ISA=avx512|avx2|baseline
+    // FAST_FS_HASH_ISA=avx512|avx2|baseline picks a build, never one this CPU cannot run (SIGILL kills the process).
     const isaOverride = process.env.FAST_FS_HASH_ISA?.toLowerCase();
-    let targetSuffix: string | undefined;
-
     if (isaOverride === "baseline") {
       return baseline;
     }
-    if (isaOverride === "avx512") {
-      targetSuffix = "_avx512";
-    } else if (isaOverride === "avx2") {
-      targetSuffix = "_avx2";
-    } else {
-      // Auto-detect via native CPUID (reliable, cross-platform, no file I/O)
-      const features = baseline.getCpuFeatures?.();
-      if (features?.avx512) {
-        targetSuffix = "_avx512";
-      } else if (features?.avx2) {
-        targetSuffix = "_avx2";
-      }
-    }
-
-    if (targetSuffix) {
-      // Try loading the optimized variant from the same candidate paths
+    const features = baseline.getCpuFeatures?.();
+    const best = features?.avx512 ? "avx512" : features?.avx2 ? "avx2" : undefined;
+    const asked = isaOverride === "avx2" || isaOverride === "avx512" ? isaOverride : undefined;
+    const runnable = asked === undefined || (asked === "avx2" ? best !== undefined : best === "avx512");
+    const target = runnable ? (asked ?? best) : best;
+    // The variant asked, else AVX2 when the AVX-512 one is not installed, else the baseline.
+    const tries = target === "avx512" ? ["avx512", "avx2"] : target === "avx2" ? ["avx2"] : [];
+    let loaded = baseline;
+    let loadedName = "baseline";
+    search: for (const name of tries) {
       for (const c of candidates) {
-        const optimized = tryLoad(c.replace(/\.node$/, `${targetSuffix}.node`));
+        const optimized = tryLoad(c.replace(/\.node$/, `_${name}.node`));
         if (optimized) {
-          return optimized;
-        }
-      }
-      // Fall back to AVX2 if AVX-512 variant not found
-      if (targetSuffix === "_avx512") {
-        for (const c of candidates) {
-          const optimized = tryLoad(c.replace(/\.node$/, "_avx2.node"));
-          if (optimized) {
-            return optimized;
-          }
+          loaded = optimized;
+          loadedName = name;
+          break search;
         }
       }
     }
+    if (!runnable) {
+      process.emitWarning(
+        `fast-fs-hash: FAST_FS_HASH_ISA=${asked} names a build this CPU cannot run; using ${loadedName}`,
+      );
+    }
+    return loaded;
   }
 
   return baseline;

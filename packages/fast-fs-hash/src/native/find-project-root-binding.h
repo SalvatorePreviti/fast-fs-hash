@@ -26,6 +26,11 @@ namespace fast_fs_hash {
     return {};
   }
 
+  /** {@link extractStringArg} made absolute now, on the JS thread: an async walk runs later, after any chdir. */
+  inline std::string absoluteStringArg(const Napi::CallbackInfo & info, size_t i) {
+    return find_project_root_detail::absolute_arg(extractStringArg(info, i));
+  }
+
   /** findProjectRootSync(startPath, homePath?, stopPath?) → ProjectRoot */
   static Napi::Value bindFindProjectRootSync(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -61,7 +66,7 @@ namespace fast_fs_hash {
       return deferred.Promise();
     }
     auto * worker = new FindProjectRootWorker(
-      env, deferred, info[0].As<Napi::String>().Utf8Value(), extractStringArg(info, 1), extractStringArg(info, 2)
+      env, deferred, absoluteStringArg(info, 0), extractStringArg(info, 1), absoluteStringArg(info, 2)
     );
     worker->Queue();
     return deferred.Promise();

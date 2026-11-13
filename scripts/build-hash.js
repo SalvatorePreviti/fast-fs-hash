@@ -47,7 +47,7 @@ async function findFiles(baseDir, pattern) {
     // Normalize backslashes to forward slashes (Windows glob returns backslashes)
     results.push(entry.replaceAll("\\", "/"));
   }
-  return results.sort();
+  return results.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** Extensions treated as binary (no line count). */

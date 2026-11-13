@@ -112,6 +112,20 @@ namespace fast_fs_hash {
     }
 #endif
 
+    /** True when `input` names one folder whatever the working directory: `/…`; on Win32 `X:\`, `X:/` or `\\…`. */
+    inline bool is_absolute_input(const char * input) noexcept {
+#ifdef _WIN32
+      const char c0 = input[0];
+      if ((c0 == '\\' || c0 == '/') && (input[1] == '\\' || input[1] == '/')) {
+        return true;
+      }
+      return ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) && input[1] == ':' &&
+        (input[2] == '\\' || input[2] == '/');
+#else
+      return input[0] == '/';
+#endif
+    }
+
     /** Make a path absolute without requiring existence. Writes into `out`
      *  (≥ FSH_MAX_PATH bytes) and returns its length, or 0 on failure. */
     inline size_t make_absolute(const char * input, char * out) noexcept {
@@ -152,6 +166,17 @@ namespace fast_fs_hash {
       out[cwd_len + in_len] = '\0';
       return cwd_len + in_len;
 #endif
+    }
+
+    /** A relative `path` made absolute against the working directory now, for a walk that runs later on another
+     *  thread; an absolute or empty one as given. */
+    inline std::string absolute_arg(std::string path) {
+      if (path.empty() || is_absolute_input(path.c_str())) {
+        return path;
+      }
+      char buf[FSH_MAX_PATH];
+      const size_t n = make_absolute(path.c_str(), buf);
+      return n == 0 ? path : std::string(buf, n);
     }
 
 #ifdef __APPLE__
@@ -327,8 +352,8 @@ namespace fast_fs_hash {
     }
 
     /** Resolve a path to an absolute, canonical form. Tolerant: if the path
-     *  does not exist, falls back to its longest existing ancestor (its absolute
-     *  form as written, not canonicalized). Returns 0 only if no absolute form can be
+     *  does not exist, falls back to its longest existing ancestor, canonicalized
+     *  too. Returns 0 only if no absolute form can be
      *  produced at all (e.g. input is empty or CWD is unreachable).
      *
      *  Sets `is_dir` true if the final resolved path is a directory, false
@@ -359,17 +384,21 @@ namespace fast_fs_hash {
         return len;
       }
 
-      // Missing — strip components until we find an existing ancestor.
-      // Treat the trimmed path as a directory (we walk from it, not its parent).
+      // Missing — trim to the longest existing ancestor, canonicalized (the kernel resolves `..` and symlinks through
+      // it as for the whole path), and walk from it as a directory.
       while (len > 0) {
         const size_t parent = trim_to_parent(out, len);
         if (parent == 0 || parent == len) {
           break;
         }
         len = parent;
-        if (stat_kind(out) == 2) {
+        char canonical[FSH_MAX_PATH];
+        bool dir = false;
+        const size_t n = canonicalize_existing(out, canonical, dir);
+        if (n != 0 && dir) {
+          memcpy(out, canonical, n + 1);
           is_dir = true;
-          return len;
+          return n;
         }
       }
       // Couldn't even find an existing ancestor — return the absolute form we had.
@@ -381,8 +410,8 @@ namespace fast_fs_hash {
      *  `stopPath` nearly always is, yet canonicalizing one costs as much as
      *  several levels of the walk it bounds. Entries never expire: a home
      *  directory that moves mid-process is not worth a syscall per call.
-     *  Only resolutions of paths that existed are cached, so a boundary
-     *  created later is still picked up. */
+     *  Only absolute paths that existed are cached, so a boundary created
+     *  later is still picked up, and a relative one follows the cwd. */
     static constexpr size_t BOUNDARY_CACHE_SIZE = 4;
 
     struct BoundaryCache {
@@ -407,8 +436,8 @@ namespace fast_fs_hash {
       }
       bool is_dir = true;
       const size_t in_len = strnlen(input, FSH_MAX_PATH);
-      if (in_len >= FSH_MAX_PATH) {
-        return resolve_tolerant(input, out, is_dir);
+      if (in_len >= FSH_MAX_PATH || !is_absolute_input(input)) {
+        return resolve_tolerant(input, out, is_dir);  // a relative one names another folder after a chdir
       }
 
       BoundaryCache & cache = boundary_cache();

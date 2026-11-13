@@ -18,6 +18,10 @@
 #include "lease-binding.h"
 #include "AddonData_impl.h"  // IWYU pragma: keep
 
+#if defined(__x86_64__) || defined(_M_X64)
+#  include "cpu-isa.h"
+#endif
+
 static Napi::Value poolTrim(const Napi::CallbackInfo & info) {
   auto * addon = fast_fs_hash::AddonData::get(info.Env());
   if (addon) [[likely]] {
@@ -26,27 +30,17 @@ static Napi::Value poolTrim(const Napi::CallbackInfo & info) {
   return info.Env().Undefined();
 }
 
+/** Which optimized builds this CPU and OS can run: `avx2` the x86-64-v3 one, `avx512` the v4 one. */
 static Napi::Value getCpuFeatures(const Napi::CallbackInfo & info) {
   auto env = info.Env();
   auto obj = Napi::Object::New(env);
-  bool hasAvx2 = false;
-  bool hasAvx512 = false;
-
 #if defined(__x86_64__) || defined(_M_X64)
-#  if defined(__GNUC__) || defined(__clang__)
-  __builtin_cpu_init();
-  hasAvx2 = __builtin_cpu_supports("avx2");
-  hasAvx512 = __builtin_cpu_supports("avx512f");
-#  elif defined(_MSC_VER)
-  int cpuInfo[4] = {};
-  __cpuidex(cpuInfo, 7, 0);
-  hasAvx2 = (cpuInfo[1] & (1 << 5)) != 0;
-  hasAvx512 = (cpuInfo[1] & (1 << 16)) != 0;
-#  endif
+  const int level = fast_fs_hash::fsh_x86_level(fast_fs_hash::fsh_read_cpuid());
+#else
+  const int level = 0;
 #endif
-
-  obj.Set("avx2", Napi::Boolean::New(env, hasAvx2));
-  obj.Set("avx512", Napi::Boolean::New(env, hasAvx512));
+  obj.Set("avx2", Napi::Boolean::New(env, level >= 3));
+  obj.Set("avx512", Napi::Boolean::New(env, level >= 4));
   return obj;
 }
 
@@ -103,7 +97,6 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("cacheWaitUnlocked", Napi::Function::New(env, fast_fs_hash::bindCacheWaitUnlocked));
   exports.Set("cacheFireCancel", Napi::Function::New(env, fast_fs_hash::bindCacheFireCancel));
   exports.Set("cacheStatHash", Napi::Function::New(env, fast_fs_hash::bindCacheStatHash));
-  exports.Set("cacheFileStatGet", Napi::Function::New(env, fast_fs_hash::bindCacheFileStatGet));
 
   // File comparison
   exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));

@@ -115,9 +115,42 @@ describe("dirStats", () => {
 
   it("caps the count at max (bytes is the sum of whatever was counted)", async () => {
     const r = await stats(TMP_DIR, { max: 2 });
-    expect(r.count).toBe(2);
+    expect([r.count, r.files + r.dirs + r.others]).toEqual([2, 2]);
     expect(r.bytes).toBeGreaterThanOrEqual(0n);
     expect(r.bytes).toBeLessThanOrEqual(35n);
+  });
+
+  it("applies max as a shared budget across an array of directories, recursing too", async () => {
+    const sub = join(TMP_DIR, "sub");
+    const shared = await stats([TMP_DIR, sub], { max: 5 });
+    const deep = await stats(TMP_DIR, { max: 5, recursive: true });
+    expect([shared.count, shared.files + shared.dirs + shared.others, deep.count]).toEqual([5, 5, 5]);
+  });
+
+  it("stops at max reached on a folder, never walking the subfolders it listed", async () => {
+    const tree = `${TMP_DIR}-only-folders`;
+    rmSync(tree, { recursive: true, force: true });
+    for (const d of ["d0", "d1"]) {
+      mkdirSync(join(tree, d), { recursive: true });
+      writeFileSync(join(tree, d, "x"), "x");
+      writeFileSync(join(tree, d, "y"), "y");
+    }
+    try {
+      expect(await stats(tree, { max: 1, recursive: true })).toMatchObject({ count: 1, dirs: 1 });
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
+  it("follows a root that is a symlink to a folder", async () => {
+    const link = `${TMP_DIR}-root-link`;
+    rmSync(link, { force: true });
+    symlinkSync(TMP_DIR, link);
+    try {
+      expect(await stats(link, { recursive: true })).toEqual(await stats(TMP_DIR, { recursive: true }));
+    } finally {
+      rmSync(link, { force: true });
+    }
   });
 
   // On macOS the scan reads name+type+size straight from getattrlistbulk rather

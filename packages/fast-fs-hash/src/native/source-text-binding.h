@@ -34,10 +34,13 @@ namespace fast_fs_hash {
     if (!addon) {
       return env.Undefined();
     }
-    const uint64_t minBytes = info[1].IsNumber() ? static_cast<uint64_t>(info[1].As<Napi::Number>().Int64Value()) : 0;
-    const uint64_t minAgeMs = info[2].IsNumber() ? static_cast<uint64_t>(info[2].As<Napi::Number>().Int64Value()) : 0;
+    // NaN and a negative guard are off; Infinity, or one past the range, never shares
+    const uint64_t minBytes = info[1].IsNumber() ? fsh_u64_saturating(info[1].As<Napi::Number>().DoubleValue()) : 0;
+    const double minAgeMs = info[2].IsNumber() ? info[2].As<Napi::Number>().DoubleValue() : 0.0;
     auto text = SourceTextCache::open(
-      info[0].As<Napi::String>().Utf8Value().c_str(), minBytes, minAgeMs * (FSH_STAMP_TICKS_PER_SEC / 1000)
+      info[0].As<Napi::String>().Utf8Value().c_str(),
+      minBytes,
+      fsh_u64_saturating(minAgeMs * static_cast<double>(FSH_STAMP_TICKS_PER_SEC / 1000))
     );
     if (!text) {
       return env.Undefined();

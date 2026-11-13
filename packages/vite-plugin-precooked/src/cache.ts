@@ -1,5 +1,6 @@
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { FileHashCache, findCommonRootPath } from "fast-fs-hash";
 
@@ -410,9 +411,9 @@ async function buildUntilSettled(
   }
 }
 
-/** The fence's ctime (ns), null when unwritable. File times tick coarsely (ms on Linux, ~16 ms on Windows): rewritten
- *  until its time leaves the first tick, so a source written just before the build reads older; on a coarser
- *  filesystem the first time stands (a rebuild more). */
+/** The fence's ctime (ns), null when unwritable. Rewritten until its time leaves the first tick (a kernel tick on
+ *  Linux, ~16 ms on Windows), so a source written just before reads older; past {@link FENCE_TICK_TRIES} the first
+ *  stands, and a source written in that tick counts as moved (up to MAX_BUILD_ATTEMPTS builds, no manifest). */
 async function writeBuildFence(dir: string): Promise<bigint | null> {
   const fence = join(dir, FENCE_BASENAME);
   try {
@@ -420,7 +421,7 @@ async function writeBuildFence(dir: string): Promise<bigint | null> {
     writeFileSync(fence, "");
     const first = statSync(fence, { bigint: true }).ctimeNs;
     for (let i = 0; i < FENCE_TICK_TRIES; ++i) {
-      await new Promise((r) => setTimeout(r, 1));
+      await sleep(1);
       writeFileSync(fence, "");
       const now = statSync(fence, { bigint: true }).ctimeNs;
       if (now > first) {

@@ -17,13 +17,14 @@ export interface WatchEvent {
    *  directories never `update`. A path that changes kind gets a `delete` of the old kind, then a `create` of the
    *  new (only the file's with `directories: false`). */
   readonly isDir: boolean;
-  /** With {@link WatchOptions.alwaysStat} (or {@link WatchSnapshotOptions.alwaysStat}), a file's `create` or `update`:
+  /** With {@link WatchOptions.alwaysStat} (or `getWatchEventsSince`'s `alwaysStat`), a file's `create` or `update`:
    *  its size in bytes, as `fs.stat` reported it when the watcher saw the change (the last change, when the batch
    *  merges several; one after the batch went comes in a later batch), or when `getWatchEventsSince` scanned.
    *  `undefined` for a `delete` and a directory event; absent without the option. */
   readonly size?: number | undefined;
-  /** With {@link WatchOptions.alwaysStat} (or {@link WatchSnapshotOptions.alwaysStat}), a file's `create` or
-   *  `update`: its modification time as `fs.Stats`' `mtimeMs` (milliseconds since 1970, negative before it, on Windows too), as of the change, like `size`.
+  /** With {@link WatchOptions.alwaysStat} (or `getWatchEventsSince`'s `alwaysStat`), a file's `create` or `update`:
+   *  its modification time as `fs.Stats`' `mtimeMs` (milliseconds since 1970, negative before it, on Windows too),
+   *  as of the change, like `size`.
    *  `undefined` for a `delete` and a directory event; absent without the option. */
   readonly mtimeMs?: number | undefined;
 }
@@ -118,7 +119,7 @@ export interface WatchOptions {
    *  - an absolute path (`"/srv/app/out"`) names that file or folder, literally, and is the only rule that drops a
    *    root or `files` member inside it;
    *  - a relative string with a glob character (`*?[]{}`) is a glob on the path relative to each root: `*` and `?`
-   *    stay within a name, `**` crosses folders, `{a,b}` alternates (`"**​/*.log"`, `"src/*.{js,ts}"`); `\` escapes
+   *    stay within a name, `**` crosses folders, `{a,b}` alternates (`"logs/**"`, `"src/*.{js,ts}"`); `\` escapes
    *    the next character, on Windows too (a leading one included), so its folders are separated by `/`;
    *  - any other relative string is a path under each root, its `.`, `..` and trailing `/` resolved (`"dist"` and
    *    `"./dist/"` are `<root>/dist`, and on Windows `"out\\gen"` is `<root>/out/gen`); one starting with `..` names
@@ -165,7 +166,9 @@ export interface WatchOptions {
   depth?: number | undefined;
 
   /** Deliver only the events this returns true for; see {@link WatchFilter}. The paths it drops are
-   *  still walked and watched, and it runs on every event: prefer `ignore` where a pattern can say it. */
+   *  still walked and watched, and it runs on every event: prefer `ignore` where a pattern can say it.
+   *  A throw keeps the event it was asked about (no change is lost); a batch's first throw goes to the `error`
+   *  listeners. */
   filter?: WatchFilter | undefined;
 
   /** Debounce window in ms before a batch is delivered. Default 30. */

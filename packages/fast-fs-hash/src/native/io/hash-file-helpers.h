@@ -2,7 +2,8 @@
  * hash-file-helpers.h — Shared file hashing helpers for PathResolver.
  *
  * Shared by FfshFilePosix.h / FfshFileWin32.h. Templated on the file type so this
- * header compiles before either platform's FfshFile is defined.
+ * header compiles before either platform's FfshFile is defined. A content hash is stored in the canonical
+ * (big-endian, `xxh128sum`) byte order, as every digest API returns it.
  */
 
 #ifndef _FAST_FS_HASH_HASH_FILE_HELPERS_H
@@ -28,7 +29,7 @@ namespace fast_fs_hash {
       const int64_t nr = rf.read(rbuf, rbs);
       if (nr <= 0) [[unlikely]] {
         if (nr == 0) [[likely]] {
-          dest.from_xxh128(XXH3_128bits_digest(&state));
+          dest.from_xxh128_canonical(XXH3_128bits_digest(&state));
         } else {
           dest.set_zero();
         }
@@ -49,7 +50,7 @@ namespace fast_fs_hash {
     }
     const size_t bytes = static_cast<size_t>(n);
     if (bytes < rbs) [[likely]] {
-      dest.from_xxh128(XXH3_128bits(rbuf, bytes));
+      dest.from_xxh128_canonical(XXH3_128bits(rbuf, bytes));
       return;
     }
     hash_large_file(rf, dest, rbuf, rbs, rbs);
@@ -68,7 +69,7 @@ namespace fast_fs_hash {
         dest.set_zero();
         return;
       }
-      dest.from_xxh128(XXH3_128bits(rbuf, static_cast<size_t>(n)));
+      dest.from_xxh128_canonical(XXH3_128bits(rbuf, static_cast<size_t>(n)));
       return;
     }
     hash_open_file(rf, dest, rbuf, rbs);

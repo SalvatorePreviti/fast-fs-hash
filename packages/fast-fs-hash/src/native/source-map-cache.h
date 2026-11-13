@@ -43,7 +43,8 @@ namespace fast_fs_hash {
     static constexpr size_t SOFT_LIMIT = 64;
 
     /**
-     * The decoded map for `path`, from the cache when its size and mtime still match.
+     * The decoded map for `path`, from the cache when its stamp (size, mtime; on POSIX inode and ctime too) still
+     * matches.
      *
      * Returns null when the file is missing or malformed — the caller reports "no map here", which is a
      * normal answer rather than an error.

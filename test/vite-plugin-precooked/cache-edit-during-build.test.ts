@@ -80,11 +80,11 @@ test("a source edited while its bundle builds is built again, and the next run n
 
   const first = make();
   const firstVersion = versionOf((await first.resolve("edited")).file);
-  await first.dispose();
+  first.dispose();
   const second = make();
   const secondBuilt = await second.resolve("edited");
   const secondVersion = versionOf(secondBuilt.file);
-  await second.dispose();
+  second.dispose();
 
   expect({ firstVersion, secondVersion, secondFromCache: secondBuilt.fromCache }).toEqual({
     firstVersion: "v2",
@@ -98,11 +98,11 @@ test("a source edited during every attempt is served as last built, and the next
 
   const first = make();
   const firstVersion = versionOf((await first.resolve("edited")).file);
-  await first.dispose();
+  first.dispose();
   const second = make();
   const secondBuilt = await second.resolve("edited");
   const secondVersion = versionOf(secondBuilt.file);
-  await second.dispose();
+  second.dispose();
 
   expect({ firstVersion, secondVersion, secondFromCache: secondBuilt.fromCache }).toEqual({
     firstVersion: "v3",
@@ -121,7 +121,7 @@ test("a source removed while its bundle builds serves what that build read with 
       (built) => versionOf(built.file),
       () => "failed",
     );
-    await handle.dispose();
+    handle.dispose();
     return result;
   };
 
@@ -135,7 +135,7 @@ test("an extra input file that does not exist costs one build, as any other bund
 
   const handle = fixture.make();
   await handle.resolve("edited");
-  await handle.dispose();
+  handle.dispose();
 
   expect(fixture.builds()).toBe(1);
 });
@@ -159,22 +159,22 @@ test("a source written during every attempt of the first build reaches a listene
     setTimeout(() => reject(new Error("no rebuild within 4s after the watcher started")), 4000),
   );
   await Promise.race([fired, timeout]);
-  await handle.dispose();
+  handle.dispose();
 
   expect({ first, seen }).toEqual({ first: "v3", seen: ["v4"] });
 });
 
-test("an extra input file removed while its bundle builds is not recorded as cached", async () => {
+test("an extra input file removed while its bundle builds is built again by the next run", async () => {
   const extra = path.join(dir, "template.txt");
   writeFileSync(extra, "t1");
   const fixture = setup(1, "remove extra", [extra]);
 
   const first = fixture.make();
   await first.resolve("edited");
-  await first.dispose();
+  first.dispose();
   const second = fixture.make();
   const secondBuilt = await second.resolve("edited");
-  await second.dispose();
+  second.dispose();
 
   expect(secondBuilt.fromCache).toBe(false);
 });

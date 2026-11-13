@@ -17,7 +17,7 @@ namespace fast_fs_hash {
    *   3. If work needed → fork hash threads on pool
    *   4. Assemble uncompressed section + body, LZ4 compress body, write directly to the locked cache fd
    *
-   * On-disk format: [header:80 uncompressed][uncompressed section][LZ4(body)]
+   * On-disk format: [header:80 uncompressed][uncompressed section][body, LZ4 or plain][trailer:24]
    */
   class CacheWriter final : public AddonWorker {
    public:
@@ -39,10 +39,12 @@ namespace fast_fs_hash {
       ParsedPayloads && compressedPayloads,
       ParsedPayloads && uncompressedPayloads,
       FfshFile && lockedFile,
+      uint64_t statsSinceNs,
       bool resolveOnly = false
     ) :
       AddonWorker(env, deferred),
       resolveOnly_(resolveOnly),
+      statsSinceNs_(statsSinceNs),
       state_(state),
       dataBuf_(dataBuf),
       dataLen_(dataLen),
@@ -93,15 +95,17 @@ namespace fast_fs_hash {
         return;
       }
 
-      if (this->encodedPaths_ && this->encodedLen_ > 0) {
+      {
         const uint32_t newFc = this->fileCount_;
-        const CacheHeader * prevHdr = headerOf(this->dataBuf_);
-        const uint32_t oldFc = prevHdr->fileCount;
+        const uint32_t oldFc = headerOf(this->dataBuf_)->fileCount;
 
+        // An empty list never matches: remapping one to it is a copy of the payloads.
         const bool sameFiles = pathsMatch(this->encodedPaths_, this->encodedLen_, newFc, this->dataBuf_);
 
         if (!sameFiles) {
-          if (!this->buildRemappedBuf_(prevHdr, oldFc, newFc)) {
+          this->newBuf_ = buildRemappedDataBuf(this->dataBuf_, oldFc, this->encodedPaths_, this->encodedLen_, newFc);
+          if (!this->newBuf_) [[unlikely]] {
+            this->signalAndClose_("cacheWrite: failed to build dataBuf");
             return;
           }
           buf = this->newBuf_.ptr;
@@ -128,6 +132,8 @@ namespace fast_fs_hash {
 
    private:
     bool resolveOnly_;
+    /** When the session's open started: the stats this session took are no older (the trailer's racily-clean bound). */
+    uint64_t statsSinceNs_;
     CacheStateBuf * state_;
 
     uint8_t * dataBuf_;
@@ -193,61 +199,6 @@ namespace fast_fs_hash {
     void signalAndClose_(const char * error) noexcept {
       this->lockedFile_.unlock_close();
       this->signal(error);
-    }
-
-    FSH_NO_INLINE bool buildRemappedBuf_(const CacheHeader * prevHdr, uint32_t oldFc, uint32_t newFc) noexcept {
-      const uint32_t compCount = prevHdr->compressedPayloadItemCount;
-      const uint32_t compLen = prevHdr->compressedPayloadsLen;
-      const uint32_t uncCount = prevHdr->uncompressedPayloadItemCount;
-      const uint32_t uncLen = prevHdr->uncompressedPayloadsLen;
-
-      this->newBuf_ =
-        buildCacheDataBuf(this->encodedPaths_, this->encodedLen_, newFc, compCount, compLen, uncCount, uncLen);
-
-      if (!this->newBuf_) {
-        this->signalAndClose_("cacheWrite: failed to build dataBuf");
-        return false;
-      }
-
-      uint8_t * newPtr = this->newBuf_.ptr;
-      CacheHeader * newHdr = headerOf(newPtr);
-      newHdr->version = prevHdr->version;
-      newHdr->fingerprint = prevHdr->fingerprint;
-      newHdr->userValue0 = prevHdr->userValue0;
-      newHdr->userValue1 = prevHdr->userValue1;
-      newHdr->userValue2 = prevHdr->userValue2;
-      newHdr->userValue3 = prevHdr->userValue3;
-
-      if (oldFc > 0 && newFc > 0) {
-        remapEntries_(this->dataBuf_, oldFc, newPtr, newFc);
-      }
-
-      // Copy uncompressed section (identical offset in both old and new bufs:
-      // it's right after the header, same size since we rebuilt with same counts).
-      if (uncCount > 0 || uncLen > 0) {
-        const size_t uncSectionSize = static_cast<size_t>(uncCount) * 4 + uncLen;
-        if (uncSectionSize > 0) {
-          memcpy(newPtr + CacheHeader::SIZE, this->dataBuf_ + CacheHeader::SIZE, uncSectionSize);
-        }
-      }
-
-      // Copy compressed payloads (dir + bytes) from old body into new body.
-      if (compCount > 0) {
-        memcpy(
-          compressedPayloadDirOf(newPtr, newFc, uncCount, uncLen),
-          compressedPayloadDirOf(this->dataBuf_, oldFc, uncCount, uncLen),
-          static_cast<size_t>(compCount) * 4
-        );
-        if (compLen > 0) {
-          memcpy(
-            compressedPayloadBytesOf(newPtr, newFc, compCount, newHdr->pathsLen, uncCount, uncLen),
-            compressedPayloadBytesOf(this->dataBuf_, oldFc, compCount, prevHdr->pathsLen, uncCount, uncLen),
-            compLen
-          );
-        }
-      }
-
-      return true;
     }
 
     void completeAndWrite_(uint8_t * dbuf, size_t dlen) noexcept {
@@ -354,8 +305,9 @@ namespace fast_fs_hash {
         const uint8_t * bodyPtr = bodyOf(buf, 0, 0);
         const size_t bodyTotal =
           static_cast<size_t>(fc) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE) + hdr->pathsLen;
-        this->writeSuccess_ =
-          compressAndWriteCache(hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_);
+        this->writeSuccess_ = compressAndWriteCache(
+          hdr, nullptr, 0, bodyPtr, bodyTotal, this->lockedFile_, this->resultStat_, this->statsSinceNs_
+        );
         return;
       }
 
@@ -369,65 +321,9 @@ namespace fast_fs_hash {
         this->compressedPayloads_,
         this->uncompressedPayloads_,
         this->lockedFile_,
-        this->resultStat_
+        this->resultStat_,
+        this->statsSinceNs_
       );
-    }
-
-    static void remapEntries_(
-      const uint8_t * FSH_RESTRICT oldData, uint32_t oldFc, uint8_t * FSH_RESTRICT newData, uint32_t newFc
-    ) noexcept {
-      const CacheHeader * oldHdr = headerOf(oldData);
-      const uint32_t oldCompCount = oldHdr->compressedPayloadItemCount;
-      const uint32_t oldUncCount = oldHdr->uncompressedPayloadItemCount;
-      const uint32_t oldUncLen = oldHdr->uncompressedPayloadsLen;
-      const CacheEntry * FSH_RESTRICT oldEntries = entriesOf(oldData, oldUncCount, oldUncLen);
-      const uint32_t * FSH_RESTRICT oldPe = pathEndsOf(oldData, oldFc, oldCompCount, oldUncCount, oldUncLen);
-      const uint8_t * FSH_RESTRICT oldPaths = pathsOf(oldData, oldFc, oldCompCount, oldUncCount, oldUncLen);
-      const size_t oldPathsLen = oldHdr->pathsLen;
-
-      const CacheHeader * newHdr = headerOf(newData);
-      const uint32_t newCompCount = newHdr->compressedPayloadItemCount;
-      const uint32_t newUncCount = newHdr->uncompressedPayloadItemCount;
-      const uint32_t newUncLen = newHdr->uncompressedPayloadsLen;
-      CacheEntry * FSH_RESTRICT newEntries = entriesOf(newData, newUncCount, newUncLen);
-      const uint32_t * FSH_RESTRICT newPe = pathEndsOf(newData, newFc, newCompCount, newUncCount, newUncLen);
-      const uint8_t * FSH_RESTRICT newPaths = pathsOf(newData, newFc, newCompCount, newUncCount, newUncLen);
-      const size_t newPathsLen = newHdr->pathsLen;
-
-      uint32_t oldOff = 0, newOff = 0;
-      size_t oi = 0, ni = 0;
-
-      while (oi < oldFc && ni < newFc) {
-        const uint32_t oldEnd = oldPe[oi];
-        const uint32_t newEnd = newPe[ni];
-        if (oldEnd < oldOff || oldEnd > oldPathsLen || newEnd < newOff || newEnd > newPathsLen) [[unlikely]] {
-          return;
-        }
-
-        const uint32_t oldSegLen = oldEnd - oldOff;
-        const uint32_t newSegLen = newEnd - newOff;
-        const uint32_t minLen = oldSegLen < newSegLen ? oldSegLen : newSegLen;
-
-        int cmp = minLen > 0 ? memcmp(oldPaths + oldOff, newPaths + newOff, minLen) : 0;
-        if (cmp == 0 && oldSegLen != newSegLen) {
-          cmp = oldSegLen < newSegLen ? -1 : 1;
-        }
-
-        if (cmp == 0) {
-          newEntries[ni] = oldEntries[oi];
-          newEntries[ni].ino = (newEntries[ni].ino & INO_VALUE_MASK) | CACHE_S_HAS_OLD;
-          oldOff = oldEnd;
-          newOff = newEnd;
-          ++oi;
-          ++ni;
-        } else if (cmp < 0) {
-          oldOff = oldEnd;
-          ++oi;
-        } else {
-          newOff = newEnd;
-          ++ni;
-        }
-      }
     }
 
     static void hashProc_(CacheWriter * wr) {
@@ -508,42 +404,36 @@ namespace fast_fs_hash {
             const uint64_t oldMtime = entry.mtimeNs;
             const uint64_t oldCtime = entry.ctimeNs;
             const uint64_t oldSize = entry.size;
-            const bool statOk = resolver.stat_into(entry);
-            if (
-              statOk && entry.ino == oldIno && entry.mtimeNs == oldMtime && entry.ctimeNs == oldCtime &&
-              entry.size == oldSize
-            ) [[likely]] {
-              continue;  // stat unchanged → content unchanged
-            }
-            if (!statOk) [[unlikely]] {
+            if (!resolver.stat_into(entry)) [[unlikely]] {
               entry.contentHash.set_zero();
               entry.ino |= INO_CHANGED_BIT;
-              continue;
+            } else if (
+              entry.ino != oldIno || entry.mtimeNs != oldMtime || entry.ctimeNs != oldCtime || entry.size != oldSize ||
+              this->state_->racy(oldMtime, oldCtime)
+            ) [[unlikely]] {  // else: stat unchanged, and not racily clean → content unchanged
+              const Hash128 oldHash = entry.contentHash;
+              resolver.hash_file(entry.contentHash, readBuf, readBufSize);
+              if (entry.contentHash != oldHash) {
+                entry.ino |= INO_CHANGED_BIT;
+              }
             }
-            const Hash128 oldHash = entry.contentHash;
-            resolver.hash_file(entry.contentHash, readBuf, readBufSize);
-            if (entry.contentHash != oldHash) {
-              entry.ino |= INO_CHANGED_BIT;
-            }
-            continue;
-          }
-
-          if (state == CACHE_S_STAT_DONE) {
+          } else if (state == CACHE_S_STAT_DONE) {
             const Hash128 oldHash = entry.contentHash;
             if (entry.size == 0) {
-              entry.contentHash.from_xxh128(XXH3_128bits(nullptr, 0));
+              entry.contentHash.from_xxh128_canonical(XXH3_128bits(nullptr, 0));
             } else {
               resolver.hash_file(entry.contentHash, readBuf, readBufSize);
             }
             if (entry.contentHash != oldHash) {
               entry.ino |= INO_CHANGED_BIT;
             }
-            continue;
+          } else {
+            // New entry (NOT_CHECKED) — always changed regardless of stat/hash success
+            resolver.stat_and_hash_file(entry, entry.contentHash, readBuf, readBufSize);
+            entry.ino |= INO_CHANGED_BIT;
           }
-
-          // New entry (NOT_CHECKED) — always changed regardless of stat/hash success
-          resolver.stat_and_hash_file(entry, entry.contentHash, readBuf, readBufSize);
-          entry.ino |= INO_CHANGED_BIT;
+          // Resolved: a write after resolve() stores it as it is, never reading the file again.
+          entry.ino = (entry.ino & ~INO_STATE_MASK) | CACHE_S_DONE;
         }
       }
     }

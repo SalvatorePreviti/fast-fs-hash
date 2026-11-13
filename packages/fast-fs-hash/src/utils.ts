@@ -89,15 +89,19 @@ function _toRelativePathNoStrip(rootPath: string, rlen: number, filePath: string
   // This is the overwhelmingly common case for build tools that pass
   // already-resolved absolute paths to setFiles().
 
-  if (filePath.length > rlen + 1 && filePath.charCodeAt(rlen) === 0x2f /* '/' */ && filePath.startsWith(rootPath)) {
-    const rel = filePath.slice(rlen + 1);
-    // Reject if the relative portion contains unresolved dot-segments
-    // ( /. which covers /./ and /../ ) or empty segments ( // ).
-    // Such paths need the slow resolve+relative path below. The leading '.' is
-    // its own check: no '/' precedes the first segment, so `<root>/../secret`
-    // would otherwise slip through this filter and escape the root.
-    if (rel.charCodeAt(0) !== 0x2e /* '.' */ && rel.indexOf("/.") === -1 && rel.indexOf("//") === -1) {
-      return windows ? rel.replaceAll("\\", "/") : rel;
+  const boundary = filePath.charCodeAt(rlen);
+  if (
+    filePath.length > rlen + 1 &&
+    (boundary === 0x2f /* '/' */ || (windows && boundary === 0x5c)) /* '\\' */ &&
+    filePath.startsWith(rootPath)
+  ) {
+    // On Windows `\` separates too, so the checks below run on the `/` spelling.
+    const rel = windows ? filePath.slice(rlen + 1).replaceAll("\\", "/") : filePath.slice(rlen + 1);
+    // Dot-segments (`/.`) or empty ones (`//`) need the resolving path below; the first segment, with no '/'
+    // before it, is checked on its own (`<root>/../secret` would escape the root, `<root>//b` read as `/b`).
+    const first = rel.charCodeAt(0);
+    if (first !== 0x2e /* '.' */ && first !== 0x2f /* '/' */ && rel.indexOf("/.") === -1 && rel.indexOf("//") === -1) {
+      return rel;
     }
   }
 
@@ -233,7 +237,9 @@ export function normalizeFilePaths(rootPath: string, files: Iterable<string>, re
  * @param allowedRoot When provided, files whose directory is not under this
  *   path are silently excluded from the computation.  Acts as a security
  *   boundary — the result is always this path or a sub-directory of it
- *   (assuming at least one file is inside it).
+ *   (assuming at least one file is inside it). A file whose directory has a
+ *   `..` segment below this path is excluded too: only resolving it could
+ *   tell whether it stays inside.
  * @returns The longest common parent directory, or `""` if none exists.
  */
 export function findCommonRootPath(files: Iterable<string>, baseRoot?: string, allowedRoot?: string): string {
@@ -333,7 +339,8 @@ function _commonDirLen(a: string, aLen: number, b: string, bLen: number): number
   return a.lastIndexOf("/", i - 1);
 }
 
-/** Whether `dir` (the first `dirLen` chars of `path`) is `allowed` or below it. */
+/** Whether `dir` (the first `dirLen` chars of `path`) is `allowed` or below it; a `..` segment below `allowed` could
+ *  climb out of it, which only resolving could tell, so it is not. */
 function _isUnderRoot(path: string, dirLen: number, allowed: string, allowedLen: number): boolean {
   if (allowedLen > dirLen) {
     return false;
@@ -343,7 +350,18 @@ function _isUnderRoot(path: string, dirLen: number, allowed: string, allowedLen:
       return false;
     }
   }
-  return dirLen === allowedLen || path.charCodeAt(allowedLen) === 0x2f; /* '/' */
+  if (dirLen === allowedLen) {
+    return true;
+  }
+  if (path.charCodeAt(allowedLen) !== 0x2f /* '/' */) {
+    return false;
+  }
+  for (let i = path.indexOf("/..", allowedLen); i !== -1 && i < dirLen; i = path.indexOf("/..", i + 1)) {
+    if (i + 3 === dirLen || path.charCodeAt(i + 3) === 0x2f /* '/' */) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

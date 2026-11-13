@@ -337,12 +337,7 @@ describe("FileHashCache binary format [native]", () => {
       });
     });
 
-    it("old files (BodyFormat=LZ4) still readable after upgrade", async () => {
-      // We can't easily fabricate a pre-v0.0.3 file, but we can verify the
-      // writer's choice of LZ4 produces a file whose magic byte 3 is exactly
-      // 0 — matching the pre-v0.0.3 layout exactly. That guarantees old
-      // readers (which compared magic === 0x00485346) would see new LZ4
-      // files identically.
+    it("an LZ4 body leaves the magic's high byte (BodyFormat) at 0", async () => {
       const cp = cachePath("fmt-compat");
       const files = [fixtureFile("a.txt"), fixtureFile("b.txt"), fixtureFile("c.txt")];
       await withCache(cp, files, { version: 1 }, async (session) => {

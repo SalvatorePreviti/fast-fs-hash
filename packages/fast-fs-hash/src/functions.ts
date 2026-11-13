@@ -5,6 +5,7 @@
  * @internal
  */
 
+// oxlint-disable-next-line typescript/unbound-method -- Node's Buffer statics never read `this`.
 export const { alloc: bufferAlloc, from: bufferFrom, allocUnsafe: bufferAllocUnsafe, isBuffer } = Buffer;
 
 /** Native cap for parallel file hashing — mirrors MAX_HASH_THREADS in HashFilesWorker.h. */
@@ -64,13 +65,11 @@ const _fromCharCode = String.fromCharCode;
  * @param hashes Buffer of concatenated 16-byte hashes.
  */
 export function hashesToHexArray(hashes: Uint8Array): string[] {
-  if (!ArrayBuffer.isView(hashes)) {
+  if (!isUnsignedBytes(hashes)) {
     return [];
   }
   const len = hashes.length;
-  // `len >= 0` rather than `!== undefined`: a DataView is a view but has no
-  // `length`, and NaN comparisons must fail closed here — see hashToHex.
-  if (!(len >= 0) || (len & 15) !== 0) {
+  if ((len & 15) !== 0) {
     return [];
   }
   const count = len >>> 4;
@@ -140,7 +139,7 @@ export function hashToHex(hash: Uint8Array, offset = 0): string {
   // Fails closed on every non-buffer: the old `offset + 16 > hash.length` was
   // false for a NaN length, so garbage returned 32 zeros — a well-formed digest,
   // indistinguishable from the real all-zero hash `throwOnError: false` yields.
-  if (!ArrayBuffer.isView(hash) || (offset | 0) !== offset || offset < 0 || !(offset + 16 <= hash.length)) {
+  if (!isUnsignedBytes(hash) || (offset | 0) !== offset || offset < 0 || !(offset + 16 <= hash.length)) {
     return "";
   }
   const b0 = hash[offset];
@@ -193,4 +192,14 @@ export function hashToHex(hash: Uint8Array, offset = 0): string {
     _nib(b15 >>> 4),
     _nib(b15 & 0xf),
   );
+}
+
+/** A Uint8Array (Buffer too) or Uint8ClampedArray, of any realm: a wider array's elements are not the digest's bytes,
+ *  an Int8Array's go negative, and a DataView has no elements. */
+function isUnsignedBytes(value: unknown): boolean {
+  if (!ArrayBuffer.isView(value)) {
+    return false;
+  }
+  const tag = (value as Uint8Array)[Symbol.toStringTag];
+  return tag === "Uint8Array" || tag === "Uint8ClampedArray";
 }

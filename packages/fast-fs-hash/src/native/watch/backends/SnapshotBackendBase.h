@@ -134,6 +134,19 @@ namespace fast_fs_hash {
   struct SnapshotBackendBase : WatchBackendBase {
     explicit SnapshotBackendBase(Watcher * w) noexcept : WatchBackendBase(w) {}
 
+    /** Every walk ends before its next folder, so a close() waits out one folder's listing, not a whole rescan on the
+     *  backend's thread or queue. Never undone. */
+    void cancelWalks() noexcept override { this->walksStopped_.store(true, std::memory_order_relaxed); }
+
+    /** watch_walk_scope, ending at cancelWalks. */
+    WatchWalkScope walkScope_(const std::vector<std::string> & roots, const std::string & path) const {
+      WatchWalkScope scope = watch_walk_scope(roots, path);
+      scope.stop = &this->walksStopped_;
+      return scope;
+    }
+
+    std::atomic<bool> walksStopped_{false};
+
     /** Roots are unchanged, so the OS subscription still stands — only the
      *  baseline needs to describe the new member set. The diff goes through the inbox,
      *  the route a backend-thread backend's own events take. */
@@ -325,7 +338,7 @@ namespace fast_fs_hash {
     /** Watch `path` (a root, or a folder its root's walk reaches) and scan it into `fresh`. */
     virtual void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
       watch_scan_root(
-        path, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, watch_walk_scope(*this->roots_, path)
+        path, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, this->walkScope_(*this->roots_, path)
       );
     }
 
@@ -481,7 +494,14 @@ namespace fast_fs_hash {
       this->known_.clear();
       if (this->treeRoots_ && !this->treeRoots_->empty()) {
         watch_scan_roots(
-          *this->treeRoots_, this->ignoreOrEmpty(), this->follow_, this->known_, this->directories_, false, links
+          *this->treeRoots_,
+          this->ignoreOrEmpty(),
+          this->follow_,
+          this->known_,
+          this->directories_,
+          false,
+          links,
+          &this->walksStopped_
         );
       }
       if (this->members_) {
@@ -495,7 +515,14 @@ namespace fast_fs_hash {
       std::unordered_map<std::string, FileMeta> fresh;
       if (this->treeRoots_ && !this->treeRoots_->empty()) {
         watch_scan_roots(
-          *this->treeRoots_, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, false, links
+          *this->treeRoots_,
+          this->ignoreOrEmpty(),
+          this->follow_,
+          fresh,
+          this->directories_,
+          false,
+          links,
+          &this->walksStopped_
         );
       }
       if (this->members_) {
@@ -568,7 +595,7 @@ namespace fast_fs_hash {
             this->follow_,
             fresh,
             this->directories_,
-            watch_walk_scope(tree, dir),
+            this->walkScope_(tree, dir),
             false,
             links,
             !treeRoot
@@ -588,7 +615,7 @@ namespace fast_fs_hash {
             this->follow_,
             fresh,
             this->directories_,
-            watch_walk_scope(tree, *it),
+            this->walkScope_(tree, *it),
             false,
             links
           );
@@ -974,7 +1001,7 @@ namespace fast_fs_hash {
         return false;  // dangling or gone: nothing streamed for it
       }
       for (size_t i = 0; i < this->rootReal_.size(); ++i) {
-        if (this->rootWatchCovers_(i, f->second)) {
+        if (this->rootWatchCovers_(i, f->first, f->second)) {
           return false;
         }
       }
@@ -983,8 +1010,9 @@ namespace fast_fs_hash {
              }) == oldExtra.end();
     }
 
-    /** Whether root `i`'s watch reaches the real path `real`: anything under its realpath (a recursive watch). */
-    virtual bool rootWatchCovers_(size_t i, const std::string & real) const {
+    /** Whether root `i`'s watch reaches `real`, the target of the followed `link`: anything under its realpath (a
+     *  recursive watch). */
+    virtual bool rootWatchCovers_(size_t i, const std::string & /* link */, const std::string & real) const {
       return !this->rootReal_[i].empty() && watch_root_covers(this->rootReal_[i], real);
     }
 
@@ -994,7 +1022,7 @@ namespace fast_fs_hash {
       for (const auto & f : this->followed_) {
         bool covered = false;
         for (size_t i = 0; i < this->rootReal_.size() && !covered; ++i) {
-          covered = this->rootWatchCovers_(i, f.second);
+          covered = this->rootWatchCovers_(i, f.first, f.second);
         }
         if (!covered) {
           extra.push_back(f.second);

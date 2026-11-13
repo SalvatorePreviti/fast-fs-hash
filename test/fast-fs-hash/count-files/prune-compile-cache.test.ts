@@ -32,11 +32,12 @@ const LIVE = getCompileCacheDir() as string;
 const UNGATED = { minIntervalMs: 0 } as const;
 
 let seq = 0;
-/** A build directory beside the live one, with an explicit mtime (stamped last). */
+/** A build directory beside the live one, its tree stamped with an explicit mtime (a unit's age is its tree's). */
 function sibling(root: string, name: string, mtimeSec: number): string {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "entry"), Buffer.alloc(10, 0x61));
+  utimesSync(join(dir, "entry"), mtimeSec, mtimeSec);
   utimesSync(dir, mtimeSec, mtimeSec);
   return dir;
 }

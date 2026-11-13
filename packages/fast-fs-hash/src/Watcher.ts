@@ -37,7 +37,7 @@ import type {
 export class WatchError extends Error {
   /** See {@link WatchErrorCode}; unknown codes should be treated as `EBACKEND`. */
   public readonly code: WatchErrorCode | (string & {});
-  public constructor(message: string, code: WatchErrorCode | string = "EBACKEND") {
+  public constructor(message: string, code: WatchErrorCode | (string & {}) = "EBACKEND") {
     super(message);
     this.name = "WatchError";
     this.code = code;
@@ -381,6 +381,8 @@ export class Watcher {
   #members: Set<string>; // the files, watched whatever the rules say
   #ignore: WatchNativeIgnoreHandle; // the rules, git's files as read: shared with the core once started
   #filter: WatchFilter | undefined;
+  /** The first throw of `filter` in the batch being filtered, emitted once the batch is. */
+  #filterError: { err: unknown } | undefined;
 
   #followSymlinks: boolean;
   #directories: boolean;
@@ -410,7 +412,18 @@ export class Watcher {
     this.#members = new Set(toList(options.files));
 
     this.#ignore = ignoreCreate(nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, options.depth));
-    this.#filter = options.filter;
+    const filter = options.filter;
+    // A throw keeps its own event (no change is lost) and goes to the error listeners once per batch.
+    this.#filter =
+      filter &&
+      ((path, isDir) => {
+        try {
+          return filter(path, isDir);
+        } catch (err) {
+          this.#filterError ??= { err };
+          return true;
+        }
+      });
 
     this.#followSymlinks = options.followSymlinks ?? false;
     this.#directories = options.directories ?? false;
@@ -517,7 +530,8 @@ export class Watcher {
    * the call (as a tree's file or a listed one) is watched as if no call happened; an added one is baselined
    * silently, reporting every change from the call on; a removed one reports no change made after the call (one
    * made just before it may still arrive, once). A file the call makes ignored is reported deleted, one it makes no
-   * longer ignored created.
+   * longer ignored created. Synchronous: the baseline is taken before it returns, so it first waits out a rescan
+   * the backend is running (after an OS event overflow, a renamed folder); `close()` does not.
    */
   public setPaths(paths: string | readonly string[]): this {
     this.#roots = toList(paths);
@@ -881,6 +895,11 @@ export class Watcher {
 
   #onNativeChange = (native: WatchNativeBatch): void => {
     const batch = postProcessBatch(native, this.#filter, this.#normalizePaths);
+    const filterError = this.#filterError;
+    if (filterError !== undefined) {
+      this.#filterError = undefined;
+      this.#emitError(filterError.err);
+    }
     if (!batch) {
       return;
     }

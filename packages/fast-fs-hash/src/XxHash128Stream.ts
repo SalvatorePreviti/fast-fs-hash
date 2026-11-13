@@ -222,7 +222,7 @@ export class XxHash128Stream {
    * @param input Binary data or string to hash.
    * @returns A new 16-byte `Buffer` containing the digest.
    */
-  public static hash(input: Uint8Array | string): Buffer {
+  public static hash(this: void, input: Uint8Array | string): Buffer {
     const out = bufferAllocUnsafe(16);
     if (typeof input === "string") {
       digestStringTo(input, out);
@@ -236,7 +236,7 @@ export class XxHash128Stream {
    * Hashes an entire binary buffer and returns the 128-bit digest.
    * @param input The buffer to hash.
    */
-  public static digestBuffer(input: Uint8Array): Buffer {
+  public static digestBuffer(this: void, input: Uint8Array): Buffer {
     return digestBufferTo(input, bufferAllocUnsafe(16)) as Buffer;
   }
 
@@ -246,7 +246,7 @@ export class XxHash128Stream {
    * @param offset Start offset in bytes.
    * @param length Number of bytes to hash. Defaults to the rest of the buffer.
    */
-  public static digestBufferRange(input: Uint8Array, offset: number, length?: number): Buffer {
+  public static digestBufferRange(this: void, input: Uint8Array, offset: number, length?: number): Buffer {
     return digestBufferRangeTo(
       input,
       offset,
@@ -262,6 +262,7 @@ export class XxHash128Stream {
    * @param outOffset Byte offset into `out`. Default 0.
    */
   public static digestBufferTo<TOut extends Uint8Array = Buffer>(
+    this: void,
     input: Uint8Array,
     out: TOut,
     outOffset?: number,
@@ -278,6 +279,7 @@ export class XxHash128Stream {
    * @param outOffset Byte offset into `out`. Default 0.
    */
   public static digestBufferRangeTo<TOut extends Uint8Array = Buffer>(
+    this: void,
     input: Uint8Array,
     offset: number,
     length: number,
@@ -291,7 +293,7 @@ export class XxHash128Stream {
    * Hashes a UTF-8 string and returns the 128-bit digest.
    * @param input The string to hash.
    */
-  public static digestString(input: string): Buffer {
+  public static digestString(this: void, input: string): Buffer {
     return digestStringTo(input, bufferAllocUnsafe(16)) as Buffer;
   }
 
@@ -301,7 +303,12 @@ export class XxHash128Stream {
    * @param out Destination buffer.
    * @param outOffset Byte offset into `out`. Default 0.
    */
-  public static digestStringTo<TOut extends Uint8Array = Buffer>(input: string, out: TOut, outOffset?: number): TOut {
+  public static digestStringTo<TOut extends Uint8Array = Buffer>(
+    this: void,
+    input: string,
+    out: TOut,
+    outOffset?: number,
+  ): TOut {
     return digestStringTo(input, out, outOffset) as TOut;
   }
 
@@ -310,7 +317,7 @@ export class XxHash128Stream {
    * @param path File path.
    * @param throwOnError If false, returns a zeroed digest on error. Default true.
    */
-  public static digestFile(path: string, throwOnError?: boolean): Promise<Buffer> {
+  public static digestFile(this: void, path: string, throwOnError?: boolean): Promise<Buffer> {
     return digestFileTo(path, bufferAllocUnsafe(16), undefined, throwOnError) as Promise<Buffer>;
   }
 
@@ -322,6 +329,7 @@ export class XxHash128Stream {
    * @param throwOnError If false, writes a zeroed digest on error. Default true.
    */
   public static digestFileTo<TOut extends Uint8Array = Buffer>(
+    this: void,
     path: string,
     out: TOut,
     outOffset?: number,
@@ -335,7 +343,7 @@ export class XxHash128Stream {
    * @param paths Array of file paths.
    * @param throwOnError If false, skips unreadable files. Default true.
    */
-  public static digestFilesSequential(paths: readonly string[], throwOnError?: boolean): Promise<Buffer> {
+  public static digestFilesSequential(this: void, paths: readonly string[], throwOnError?: boolean): Promise<Buffer> {
     return encodedPathsDigestFilesSequentialTo(
       encodeFilePaths(paths),
       bufferAllocUnsafe(16),
@@ -352,6 +360,7 @@ export class XxHash128Stream {
    * @param throwOnError If false, skips unreadable files. Default true.
    */
   public static digestFilesSequentialTo<TOut extends Uint8Array>(
+    this: void,
     paths: readonly string[],
     out: TOut,
     outOffset?: number,
@@ -367,6 +376,7 @@ export class XxHash128Stream {
    * @param throwOnError If false, unreadable files contribute a zero digest. Default true.
    */
   public static digestFilesParallel(
+    this: void,
     paths: readonly string[],
     concurrency = 0,
     throwOnError?: boolean,
@@ -389,6 +399,7 @@ export class XxHash128Stream {
    * @param throwOnError If false, unreadable files contribute a zero digest. Default true.
    */
   public static digestFilesParallelTo<TOut extends Uint8Array>(
+    this: void,
     paths: readonly string[],
     out: TOut,
     outOffset?: number,

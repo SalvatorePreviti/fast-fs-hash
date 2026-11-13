@@ -38,9 +38,9 @@ namespace fast_fs_hash {
    * cacheOpen(stateBuf, cachePath, encodedPaths, rootPath, dirtyBuf?, dirtyCount?)
    *   → Promise<Buffer<dataBuf>>
    *
-   * Reads version, fingerprint, lockTimeoutMs, fileCount, cachePath from stateBuf.
+   * Reads version, fingerprint, lockTimeoutMs, fileCount, racyTickMs from stateBuf.
    * rootPath is a null-terminated UTF-8 byte buffer (read zero-copy, pinned by its ref).
-   * Writes status, fileHandle, cacheFileStat0/1 to stateBuf on completion.
+   * Writes status, fileHandle, cacheFileStat0/1, racySinceNs/racyWrittenNs to stateBuf on completion.
    */
   inline Napi::Value bindCacheOpen(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -125,7 +125,7 @@ namespace fast_fs_hash {
    * cacheOpenLockOnly(stateBuf, cachePath) -> Promise<undefined>
    *
    * Acquire only the OS lock — no read, no body parsing, no stat loop.
-   * Reads lockTimeoutMs, cachePath from stateBuf.
+   * Reads lockTimeoutMs from stateBuf.
    * Writes status (MISSING on success — lock held, nothing read; else LOCK_FAILED) and fileHandle.
    */
   inline Napi::Value bindCacheOpenLockOnly(const Napi::CallbackInfo & info) {
@@ -149,10 +149,12 @@ namespace fast_fs_hash {
   }
 
   /**
-   * cacheWrite(stateBuf, dataBuf, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads)
+   * cacheWrite(stateBuf, dataBuf, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads, openedAtMs)
    *   → Promise<number>
    *
-   * Reads fileHandle, fileCount, cachePath from stateBuf. rootPath is a
+   * openedAtMs: unix ms when the session's open started: no stat or hash this session took is older (the trailer).
+   *
+   * Reads fileHandle, fileCount, racyTickMs, racySinceNs/racyWrittenNs from stateBuf. rootPath is a
    * null-terminated UTF-8 byte buffer (read zero-copy, pinned by its ref).
    * Writes cacheFileStat0/1 to stateBuf on success.
    */
@@ -201,7 +203,7 @@ namespace fast_fs_hash {
     }
 
     const uint32_t fileCount = state->fileCount;
-    const bool resolveOnly = (state->flags & 1) != 0;
+    const bool resolveOnly = (state->flags & CACHE_FLAG_RESOLVE_ONLY) != 0;
 
     FfshFile lockedFile;
     if (!resolveOnly) {
@@ -214,6 +216,9 @@ namespace fast_fs_hash {
       }
     }
 
+    const double openedAtMs = info.Length() > 6 && info[6].IsNumber() ? info[6].As<Napi::Number>().DoubleValue() : 0;
+    // Absent: 0, so the next open re-verifies every entry (the bound that is always safe).
+    const uint64_t statsSinceNs = openedAtMs > 0 ? static_cast<uint64_t>(openedAtMs) * 1000000ULL : 0;
     auto * worker = new CacheWriter(
       env,
       deferred,
@@ -232,6 +237,7 @@ namespace fast_fs_hash {
       std::move(compressedPayloads),
       std::move(uncompressedPayloads),
       std::move(lockedFile),
+      statsSinceNs,
       resolveOnly
     );
     worker->Queue();
@@ -242,7 +248,7 @@ namespace fast_fs_hash {
    * cacheWriteNew(stateBuf, cachePath, encodedPaths, rootPath, compressedPayloads, uncompressedPayloads, useHeldFd?)
    *   → Promise<number>
    *
-   * Reads version, fingerprint, lockTimeoutMs, fileCount, userValue0-3, cachePath from stateBuf.
+   * Reads version, fingerprint, lockTimeoutMs, fileCount, userValue0-3 from stateBuf.
    * rootPath is a null-terminated UTF-8 byte buffer (read zero-copy, pinned by its ref).
    * Writes cacheFileStat0/1 to stateBuf on success.
    *
@@ -371,7 +377,7 @@ namespace fast_fs_hash {
   /**
    * cacheWaitUnlocked(stateBuf, lockTimeoutMs) → Promise<boolean>
    *
-   * Reads cachePath and cancelFlag from stateBuf.
+   * Reads cancelFlag from stateBuf.
    */
   inline Napi::Value bindCacheWaitUnlocked(const Napi::CallbackInfo & info) {
     auto env = info.Env();
@@ -398,24 +404,21 @@ namespace fast_fs_hash {
   }
 
   /**
-   * cacheStatHash(stateBuf) → boolean
+   * cacheStatHash(cachePath, stat0, stat1) → boolean
    *
-   * Reads cachePath from stateBuf, stats the file, hashes stat fields,
-   * compares with cacheFileStat0/1 from stateBuf.
+   * Stats the cache file, hashes the stat fields and compares them with the
+   * stat hash (stat0, stat1) the caller last saw.
    * Returns true if different (cache file changed) or on error.
    */
   inline Napi::Value bindCacheStatHash(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    if (info.Length() < 1 || !info[0].IsTypedArray()) [[unlikely]] {
+    if (info.Length() < 3 || !info[1].IsNumber() || !info[2].IsNumber()) [[unlikely]] {
       return Napi::Boolean::New(env, true);
     }
-    auto buf = info[0].As<Napi::Uint8Array>();
-    if (buf.ByteLength() < CacheStateBuf::HEADER_SIZE) [[unlikely]] {
-      return Napi::Boolean::New(env, true);
-    }
-    const auto * state = stateOf(buf.Data());
+    const double prev0 = info[1].As<Napi::Number>().DoubleValue();
+    const double prev1 = info[2].As<Napi::Number>().DoubleValue();
 
-    const int fd = FfshFile::open_rd(cachePathArg(env, info[1]));
+    const int fd = FfshFile::open_rd(cachePathArg(env, info[0]));
     if (fd < 0) [[unlikely]] {
       return Napi::Boolean::New(env, true);
     }
@@ -429,36 +432,7 @@ namespace fast_fs_hash {
 
     double newStat[2];
     hashCacheFileStat(tmp, newStat);
-    return Napi::Boolean::New(env, newStat[0] != state->cacheFileStat0 || newStat[1] != state->cacheFileStat1);
-  }
-
-  /**
-   * cacheFileStatGet(stateBuf) → void
-   *
-   * Reads cachePath from stateBuf, stats the cache file, writes stat hash to stateBuf.
-   * On error, writes [0, 0].
-   */
-  inline Napi::Value bindCacheFileStatGet(const Napi::CallbackInfo & info) {
-    const auto env = info.Env();
-    if (info.Length() < 1 || !info[0].IsTypedArray()) [[unlikely]] {
-      return env.Undefined();
-    }
-    auto buf = info[0].As<Napi::Uint8Array>();
-    if (buf.ByteLength() < CacheStateBuf::HEADER_SIZE) [[unlikely]] {
-      return env.Undefined();
-    }
-    auto * state = stateOf(buf.Data());
-
-    const int fd = FfshFile::open_rd(cachePathArg(env, info[1]));
-    if (fd < 0) [[unlikely]] {
-      state->cacheFileStat0 = 0;
-      state->cacheFileStat1 = 0;
-      return env.Undefined();
-    }
-
-    stampCacheFileStat(&state->cacheFileStat0, fd);
-    FfshFile::close_fd(fd);
-    return env.Undefined();
+    return Napi::Boolean::New(env, newStat[0] != prev0 || newStat[1] != prev1);
   }
 
   /**

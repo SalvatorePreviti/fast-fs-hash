@@ -21,36 +21,66 @@ import { describe, expect, it } from "vite-plus/test";
 let n = 0;
 const uniq = (): string => `test-key-${process.pid}-${Date.now()}-${++n}`;
 
+/** Claims `key` for a minute as soon as its current lease expires; the claim's token. */
+async function claimOnceFree(key: string): Promise<number> {
+  for (;;) {
+    const token = tryLease(key, 60_000);
+    if (token) {
+      return token;
+    }
+    await new Promise(setImmediate);
+  }
+}
+
 describe("tryLease", () => {
   it("grants the first claim and refuses the rest within the interval", () => {
     const k = uniq();
-    expect(tryLease(k, 60_000)).toBe(true);
-    expect(tryLease(k, 60_000)).toBe(false);
-    expect(tryLease(k, 60_000)).toBe(false);
+    expect(tryLease(k, 60_000)).toBeGreaterThan(0);
+    expect(tryLease(k, 60_000)).toBe(0);
+    expect(tryLease(k, 60_000)).toBe(0);
   });
 
   it("grants again once the interval has elapsed", async () => {
     const k = uniq();
-    expect(tryLease(k, 15)).toBe(true);
-    expect(tryLease(k, 15)).toBe(false);
+    expect(tryLease(k, 15)).toBeGreaterThan(0);
+    expect(tryLease(k, 15)).toBe(0);
     await new Promise((r) => setTimeout(r, 35));
-    expect(tryLease(k, 15)).toBe(true);
+    expect(tryLease(k, 15)).toBeGreaterThan(0);
+  });
+
+  it("holds a claim of Infinity, or of any value past the clock's range", () => {
+    const held: Record<string, number[]> = {};
+    for (const ttl of [Number.POSITIVE_INFINITY, 1e300, 2e13]) {
+      const k = uniq();
+      held[String(ttl)] = [Math.sign(tryLease(k, ttl)), tryLease(k, ttl)];
+    }
+    expect(held).toEqual({ Infinity: [1, 0], "1e+300": [1, 0], "20000000000000": [1, 0] });
   });
 
   it("keeps distinct keys independent", () => {
     const a = uniq();
     const b = uniq();
-    expect(tryLease(a, 60_000)).toBe(true);
-    expect(tryLease(b, 60_000)).toBe(true);
-    expect(tryLease(a, 60_000)).toBe(false);
+    expect(tryLease(a, 60_000)).toBeGreaterThan(0);
+    expect(tryLease(b, 60_000)).toBeGreaterThan(0);
+    expect(tryLease(a, 60_000)).toBe(0);
   });
 
   it("releases a claim so the next caller retries immediately", () => {
     const k = uniq();
-    expect(tryLease(k, 60_000)).toBe(true);
-    expect(tryLease(k, 60_000)).toBe(false);
-    releaseLease(k);
-    expect(tryLease(k, 60_000)).toBe(true);
+    const token = tryLease(k, 60_000);
+    expect([token > 0, tryLease(k, 60_000)]).toEqual([true, 0]);
+    releaseLease(k, token);
+    expect(tryLease(k, 60_000)).toBeGreaterThan(0);
+  });
+
+  it("leaves the next holder's lease when a holder whose lease expired releases it", async () => {
+    const k = uniq();
+    const first = tryLease(k, 1);
+    const second = await claimOnceFree(k);
+    releaseLease(k, first);
+    expect([Boolean(first), tryLease(k, 60_000)]).toEqual([true, 0]);
+    releaseLease(k, second);
+    expect(tryLease(k, 60_000)).toBeGreaterThan(0);
   });
 
   it("records nothing for a non-positive or NaN interval", () => {
@@ -59,15 +89,23 @@ describe("tryLease", () => {
     // between two reads. "Nothing recorded" means a real claim still wins.
     for (const ttl of [0, -5, Number.NaN]) {
       const k = uniq();
-      expect(tryLease(k, ttl)).toBe(true);
-      expect(tryLease(k, 60_000)).toBe(true);
+      expect(tryLease(k, ttl)).toBeGreaterThan(0);
+      expect(tryLease(k, 60_000)).toBeGreaterThan(0);
     }
+  });
+
+  it("grants a non-positive interval while the key is held, leaving the holder's lease", () => {
+    const k = uniq();
+    const holder = tryLease(k, 60_000);
+    const zero = tryLease(k, 0);
+    releaseLease(k, zero);
+    expect([holder > 0, zero > 0, tryLease(k, 60_000)]).toEqual([true, true, 0]);
   });
 
   it("does not overflow on an absurd interval", () => {
     const k = uniq();
-    expect(tryLease(k, Number.MAX_VALUE)).toBe(true);
-    expect(tryLease(k, Number.MAX_VALUE)).toBe(false); // true would mean the ns math wrapped
+    expect(tryLease(k, Number.MAX_VALUE)).toBeGreaterThan(0);
+    expect(tryLease(k, Number.MAX_VALUE)).toBe(0); // a token would mean the ns math wrapped
   });
 
   it("rejects a non-string key", () => {
@@ -128,7 +166,23 @@ describe("withLease", () => {
       throw new Error("sync boom");
     };
     await expect(withLease(k, 60_000, boom)).rejects.toThrow("sync boom");
-    expect(tryLease(k, 60_000)).toBe(true); // key was freed
+    expect(tryLease(k, 60_000)).toBeGreaterThan(0); // key was freed
+  });
+
+  it("leaves the next holder's lease when work that outlived its interval rejects", async () => {
+    const k = uniq();
+    let fail!: () => void;
+    const failed = new Promise<void>((r) => {
+      fail = r;
+    });
+    const run = withLease(k, 1, async () => {
+      await failed;
+      throw new Error("late failure");
+    });
+    await claimOnceFree(k);
+    fail();
+    await expect(run).rejects.toThrow("late failure");
+    expect(tryLease(k, 60_000)).toBe(0);
   });
 
   it("does not make a loser wait for the run, nor see its rejection", async () => {
@@ -162,7 +216,7 @@ describe("sharing across worker_threads", () => {
   const PKG = new URL("../../../packages/fast-fs-hash/dist/index.mjs", import.meta.url).href;
 
   /** Claim `key` from `count` worker threads; resolve with each worker's verdict. */
-  function claimInWorkers(key: string, count: number): Promise<boolean[]> {
+  function claimInWorkers(key: string, count: number): Promise<number[]> {
     const src = `
       import { parentPort, workerData } from "node:worker_threads";
       const { tryLease } = await import(${JSON.stringify(PKG)});
@@ -172,10 +226,10 @@ describe("sharing across worker_threads", () => {
       Array.from(
         { length: count },
         () =>
-          new Promise<boolean>((resolve, reject) => {
+          new Promise<number>((resolve, reject) => {
             const w = new Worker(src, { eval: true, workerData: { key } });
-            let got: boolean | undefined;
-            w.on("message", (m: boolean) => {
+            let got: number | undefined;
+            w.on("message", (m: number) => {
               got = m;
             });
             w.on("error", reject);
@@ -193,8 +247,8 @@ describe("sharing across worker_threads", () => {
 
   it("refuses a worker for a key the main thread already claimed", async () => {
     const key = uniq();
-    expect(tryLease(key, 60_000)).toBe(true);
-    expect(await claimInWorkers(key, 2)).toEqual([false, false]);
+    expect(tryLease(key, 60_000)).toBeGreaterThan(0);
+    expect(await claimInWorkers(key, 2)).toEqual([0, 0]);
   }, 30_000);
 });
 
@@ -220,6 +274,6 @@ describe("size bound", () => {
     const live = uniq();
     tryLease(live, 60_000); // triggers a sweep; the expired 2000 should go
     expect(leaseCount()).toBeLessThan(2000);
-    expect(tryLease(live, 60_000)).toBe(false); // survived the sweep
+    expect(tryLease(live, 60_000)).toBe(0); // survived the sweep
   });
 });

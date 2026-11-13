@@ -154,6 +154,11 @@ namespace fast_fs_hash {
      *  not depend on the member set override it with a cheaper re-baseline. */
     virtual void onMembersChanged() { this->onTargetsChanged(); }
 
+    /** The watcher is closing: a walk running off the loop thread may end before its next folder, as nothing it
+     *  gathers is delivered. Called before beginStop on close only, never at a fallback to polling, whose baseline is
+     *  the walk's whole result. */
+    virtual void cancelWalks() noexcept {}
+
     /** Begin stopping delivery. Return true if fully stopped synchronously, or
      *  false if teardown completes asynchronously (the backend then calls
      *  Watcher::onBackendStopped() on the loop thread). */
@@ -205,6 +210,10 @@ namespace fast_fs_hash {
       this->deliverAsync_.data = this;
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->deliverAsync_));
     }
+
+    /** The backend goes first, while every core member it may still reach (inboxMu_, the async handle) is whole:
+     *  members alone would die in reverse order, the mutex before the backend draining its queue. */
+    ~Watcher() { this->backend_.reset(); }
 
     // ---- Configuration (JS thread) ----
 
@@ -485,6 +494,9 @@ namespace fast_fs_hash {
     }
 
     void stopBackend_() {
+      if (this->backend_) {
+        this->backend_->cancelWalks();
+      }
       const bool stopped = this->backend_ ? this->backend_->beginStop() : true;
       if (stopped) {
         this->beginHandleClose_();
@@ -505,6 +517,7 @@ namespace fast_fs_hash {
         this->backend_->started();
       }
       if (this->backend_) {
+        this->backend_->cancelWalks();
         this->backend_->beginStop();  // best-effort; pool already down so no scan runs
       }
       this->beginHandleClose_();  // idempotent (guarded) if a deferred close already began it
@@ -836,6 +849,7 @@ namespace fast_fs_hash {
           if (this->closing_) {
             return;  // the timer is already uv_close'd — never uv_timer_start it
           }
+          this->debounceActive_ = true;  // the delivery ended no burst: the rest of it waits out the debounce
         }
       }
       const uint64_t elapsed = now - this->burstStart_;

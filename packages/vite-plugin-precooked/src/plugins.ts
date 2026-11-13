@@ -17,7 +17,8 @@ import type {
 } from "./define-bundles-types.ts";
 // Type-only, so the `packageNameOf` value import the other way is not a runtime cycle.
 import type { SiblingPackage } from "./dependency-graph.ts";
-import { buildIntrinsicsBanner, intrinsicsRuntime } from "./intrinsics.ts";
+import type { IntrinsicsParser } from "./intrinsics.ts";
+import { buildIntrinsicsBanner, intrinsicsRuntime, REQUIRE_LOCAL_BANNER, requireRewrites } from "./intrinsics.ts";
 import {
   INTRINSICS_CODE_RE,
   INTRINSICS_FILE_RE,
@@ -30,31 +31,52 @@ import {
 } from "./path-utils.ts";
 
 /** Native rust MagicString ctor (`RolldownMagicString`), when available. */
-type MagicStringCtor = new (source: string) => { prepend(content: string): unknown };
+type MagicStringCtor = new (source: string) => {
+  prepend(content: string): unknown;
+  overwrite(start: number, end: number, content: string): unknown;
+};
 
 export function buildIntrinsicsPlugin(MagicString?: MagicStringCtor) {
   return {
     name: "vite-plugin-precooked:intrinsics",
     transform: {
       // Run in rust pre-handler: `code` skips files with no intrinsic tokens; a `\0` id is a module
-      // rolldown generates, with no file to name. Comment-only matches get a null banner.
+      // rolldown generates, with no file to name.
       // oxlint-disable-next-line no-control-regex -- `\0` marks generated ids, by rollup convention.
       filter: { id: { include: INTRINSICS_FILE_RE, exclude: /^\x00/ }, code: INTRINSICS_CODE_RE },
-      handler(code: string, id: string): { code: unknown; map?: null } | null {
-        // Extension alone, deliberately: the package `type` is NOT consulted. Rolldown classifies a
-        // `.js` by syntax, so a CJS-authored file in a `"type": "module"` package is CJS to it — and
-        // a banner that called it ESM would shadow `require`, taking the calls rolldown would have
-        // inlined and routing them through the runtime instead. This hook cannot see that verdict.
+      handler(
+        this: IntrinsicsParser,
+        code: string,
+        id: string,
+        meta: { moduleType: string },
+      ): { code: unknown; map?: null } | null {
+        // Extension alone: rolldown classifies a `.js` by syntax, a verdict this hook cannot see, so the
+        // package `type` is not consulted. It picks only whether the meta chains to the chunk's `import.meta`.
         const banner = buildIntrinsicsBanner(code, id, isCjsSource(id, undefined));
         if (banner === null) {
           return null;
         }
+        const edits = requireRewrites(code, this, meta.moduleType);
+        const head = edits === null ? banner : banner + REQUIRE_LOCAL_BANNER;
         if (MagicString) {
           const ms = new MagicString(code);
-          ms.prepend(banner);
+          ms.prepend(head);
+          if (edits !== null) {
+            for (const [start, end, text] of edits) {
+              ms.overwrite(start, end, text);
+            }
+          }
           return { code: ms };
         }
-        return { code: banner + code, map: null };
+        let out = head;
+        let at = 0;
+        if (edits !== null) {
+          for (const [start, end, text] of edits) {
+            out += code.slice(at, start) + text;
+            at = end;
+          }
+        }
+        return { code: out + code.slice(at), map: null };
       },
     },
     intro: () => intrinsicsRuntime,

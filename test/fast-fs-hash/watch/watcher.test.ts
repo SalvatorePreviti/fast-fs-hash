@@ -48,8 +48,10 @@ beforeEach(() => {
   mkdirSync(TMP_DIR, { recursive: true });
 });
 
-afterEach(async () => {
-  await Promise.all(watchers.splice(0).map((w) => w.close()));
+afterEach(() => {
+  for (const w of watchers.splice(0)) {
+    w.close();
+  }
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
@@ -1180,7 +1182,7 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
         expect(has(batches, join(sub, `kept-${tag}.txt`), "create")).toBe(true);
         expect(has(batches, join(sub, "gen", `out-${tag}.js`))).toBe(false);
-        await w.close();
+        w.close();
       }
     });
 
@@ -1662,6 +1664,31 @@ for (const backend of WATCH_BACKENDS) {
         "create skip.txt false",
         "delete old.txt false",
       ]);
+    });
+
+    it("reports a throwing filter to onError and keeps the event it threw on, losing no change", async () => {
+      const dir = freshDir();
+      const errors: string[] = [];
+      const batches = await startCollect({
+        ...opts({ paths: dir }),
+        debounceMs: 60_000,
+        maxDebounceMs: 60_000,
+        onError: (e) => void errors.push(e.message),
+        filter: (path) => {
+          if (path.endsWith("boom.txt")) {
+            throw new Error("filter boom");
+          }
+          return !path.endsWith(".secret");
+        },
+      });
+
+      writeFileSync(join(dir, "a.txt"), "1");
+      writeFileSync(join(dir, "boom.txt"), "1");
+      writeFileSync(join(dir, "hide.secret"), "1");
+      await watchers[watchers.length - 1].flush();
+
+      const events = batches.flatMap((b) => b.events.map((e) => `${e.type} ${basename(e.path)}`)).sort();
+      expect([errors, events]).toEqual([["filter boom"], ["create a.txt", "create boom.txt"]]);
     });
 
     it("watches only the files and folders depth levels of folders below a root (directories: true)", async () => {
@@ -3972,32 +3999,27 @@ for (const backend of WATCH_BACKENDS) {
       expect(seenIn(dir, batches).sort()).toEqual(["update o/ln/f.txt", "update o/other.txt"]);
     });
 
-    // Win32: a listed file's folder's handle, which does not watch subfolders, counts as covering a tree link's
-    // target there, as a listed link's needs only the target's own entry (board T85).
-    it.skipIf(WINDOWS && backend === "default")(
-      "follows a tree's links to a listed file's folder and to a folder in it, into their subfolders (followSymlinks)",
-      async () => {
-        const dir = layout();
-        mkdirSync(join(dir, "o", "sub"));
-        writeFileSync(join(dir, "o", "sub", "x.txt"), "1");
-        symlinkSync(join(dir, "o"), join(dir, "t", "ln"));
-        symlinkSync(join(dir, "o", "sub"), join(dir, "t", "ln2"));
-        const batches = await startCollect(
-          opts({ paths: [join(dir, "t")], files: [join(dir, "o", "m.txt")], followSymlinks: true }),
-        );
-        const w = watchers[watchers.length - 1];
+    it("follows a tree's links to a listed file's folder and to a folder in it, into their subfolders (followSymlinks)", async () => {
+      const dir = layout();
+      mkdirSync(join(dir, "o", "sub"));
+      writeFileSync(join(dir, "o", "sub", "x.txt"), "1");
+      symlinkSync(join(dir, "o"), join(dir, "t", "ln"));
+      symlinkSync(join(dir, "o", "sub"), join(dir, "t", "ln2"));
+      const batches = await startCollect(
+        opts({ paths: [join(dir, "t")], files: [join(dir, "o", "m.txt")], followSymlinks: true }),
+      );
+      const w = watchers[watchers.length - 1];
 
-        writeFileSync(join(dir, "o", "sub", "x.txt"), "22");
-        writeFileSync(join(dir, "o", "other.txt"), "22");
-        await w.flush();
+      writeFileSync(join(dir, "o", "sub", "x.txt"), "22");
+      writeFileSync(join(dir, "o", "other.txt"), "22");
+      await w.flush();
 
-        expect(seenIn(dir, batches).sort()).toEqual([
-          "update t/ln/other.txt",
-          "update t/ln/sub/x.txt",
-          "update t/ln2/x.txt",
-        ]);
-      },
-    );
+      expect(seenIn(dir, batches).sort()).toEqual([
+        "update t/ln/other.txt",
+        "update t/ln/sub/x.txt",
+        "update t/ln2/x.txt",
+      ]);
+    });
 
     it("reports nothing for a listed file a tree root comes over and leaves, unchanged", async () => {
       const dir = layout();
@@ -4236,8 +4258,8 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       const w = new Watcher(opts({ paths: dir }));
       await w.start().flush();
-      await w.close();
-      await w.close();
+      w.close();
+      w.close();
       expect(w.closed).toBe(true);
       expect(w.watching).toBe(false);
     });
@@ -4311,6 +4333,24 @@ for (const backend of WATCH_BACKENDS) {
       await waitFor(() => files.every((f) => has(batches, f, "create")));
       // All 8 delivered, but as a small number of debounced batches — not one each.
       expect(batches.length).toBeLessThanOrEqual(3);
+    });
+
+    it("loses no change of a burst while another watcher starts and closes beside it", async () => {
+      const dir = freshDir();
+      const other = freshDir();
+      const batches = await startCollect(opts({ paths: dir }));
+      const files = Array.from({ length: 300 }, (_, i) => join(dir, `burst-${i}.txt`));
+      for (let i = 0; i < files.length; ++i) {
+        writeFileSync(files[i] as string, "x");
+        if (i % 100 === 50) {
+          const beside = new Watcher(opts({ paths: other })).start();
+          watchers.push(beside); // closed by the teardown too, should flush() reject
+          await beside.flush();
+          beside.close();
+        }
+      }
+      await waitFor(() => files.every((f) => has(batches, f, "create"))).catch(() => undefined);
+      expect(files.filter((f) => !has(batches, f, "create"))).toEqual([]); // the lost ones, by name
     });
 
     it("coalesces repeated writes to one file within the debounce window", async () => {
@@ -4432,16 +4472,15 @@ for (const backend of WATCH_BACKENDS) {
   describe(`Watcher [${label}] — leading edge`, () => {
     it("leading:true delivers the first change well before the debounce window", async () => {
       const dir = freshDir();
+      // A window no wait here outlasts: only the leading flush can deliver within it, whatever the machine's load.
       const batches = await startCollect(
-        opts({ paths: dir, leading: true, debounceMs: 250, maxDebounceMs: 500, pollIntervalMs: 15 }),
+        opts({ paths: dir, leading: true, debounceMs: 60_000, maxDebounceMs: 60_000, pollIntervalMs: 15 }),
       );
 
       const file = join(dir, "lead.txt");
-      const t0 = Date.now();
       writeFileSync(file, "1");
 
       await waitFor(() => has(batches, file, "create"));
-      expect(Date.now() - t0).toBeLessThan(200); // < debounceMs thanks to the leading flush
     });
   });
 
@@ -4712,7 +4751,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.start().flush();
 
       const next = w.once("change");
-      await w.close();
+      w.close();
       await expect(next).rejects.toThrow(/closed/i);
     });
 
@@ -4749,7 +4788,7 @@ for (const backend of WATCH_BACKENDS) {
         ended = true;
       })();
 
-      await w.close();
+      w.close();
       await loop;
       expect(ended).toBe(true);
     });

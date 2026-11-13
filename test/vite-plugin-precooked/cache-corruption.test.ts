@@ -64,7 +64,7 @@ describe("vite-plugin-precooked: cache corruption recovery", () => {
         // The bundle file should be readable.
         expect(readFileSync(built.file, "utf8").length).toBeGreaterThan(0);
       } finally {
-        await handle.dispose();
+        handle.dispose();
       }
     }
     expect(buildCount).toBe(1);
@@ -94,7 +94,7 @@ describe("vite-plugin-precooked: cache corruption recovery", () => {
       // The greeting must still be there — the bundle is functional.
       expect(readFileSync(built2.file, "utf8")).toContain("hello from precooked");
     } finally {
-      await handle2.dispose();
+      handle2.dispose();
     }
   });
 });

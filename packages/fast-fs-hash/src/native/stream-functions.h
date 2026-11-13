@@ -164,13 +164,11 @@ namespace stream_functions {
       return Napi::Value(env, nullptr);
     }
 
-    if (!fsh_require_typedarray(env, info[1], "streamAddBuffer: buf must be a TypedArray")) {
+    uint8_t * buf_ptr = nullptr;
+    size_t buf_len = 0;
+    if (!fsh_get_bytes(env, info[1], "streamAddBuffer: buf must be a Uint8Array", buf_ptr, buf_len)) {
       return Napi::Value(env, nullptr);
     }
-
-    void * buf_ptr = nullptr;
-    size_t buf_len = 0;
-    napi_get_typedarray_info(env, info[1], nullptr, &buf_len, &buf_ptr, nullptr, nullptr);
 
     // Fast path: no offset/length args — hash entire buffer
     if (info.Length() <= 2) [[likely]] {
@@ -179,26 +177,17 @@ namespace stream_functions {
     }
 
     // Slow path: offset and optional length
-    uint32_t offset = 0;
-    napi_get_value_uint32(env, info[2], &offset);
-
-    uint32_t len32 = 0;
-    size_t length;
-    if (info.Length() > 3 && napi_get_value_uint32(env, info[3], &len32) == napi_ok) {
-      length = len32;
-    } else {
-      if (static_cast<size_t>(offset) > buf_len) [[unlikely]] {
-        Napi::RangeError::New(env, "streamAddBuffer: offset exceeds buffer size").ThrowAsJavaScriptException();
-        return Napi::Value(env, nullptr);
-      }
-      length = buf_len - static_cast<size_t>(offset);
-    }
-
-    if (length > buf_len || static_cast<size_t>(offset) > buf_len - length) [[unlikely]] {
-      Napi::RangeError::New(env, "streamAddBuffer: offset + length exceeds buffer size").ThrowAsJavaScriptException();
+    size_t offset = 0;
+    size_t length = 0;
+    if (
+      !fsh_get_index(env, info[2], "streamAddBuffer: offset must be an integer inside buf", buf_len, 0, offset) ||
+      !fsh_get_index(
+        env, info[3], "streamAddBuffer: offset + length must lie inside buf", buf_len - offset, buf_len - offset, length
+      )
+    ) {
       return Napi::Value(env, nullptr);
     }
-    XXH3_128bits_update(state, static_cast<const uint8_t *>(buf_ptr) + offset, length);
+    XXH3_128bits_update(state, buf_ptr + offset, length);
     return Napi::Env(env).Undefined();
   }
 
@@ -245,27 +234,21 @@ namespace stream_functions {
       return Napi::Value(env, nullptr);
     }
 
-    if (!fsh_require_typedarray(env, info[1], "streamDigestTo: out must be a TypedArray")) {
+    uint8_t * out_ptr = nullptr;
+    size_t out_len = 0;
+    size_t offset = 0;
+    if (
+      !fsh_get_bytes(env, info[1], "streamDigestTo: out must be a Uint8Array", out_ptr, out_len) ||
+      !fsh_get_index(env, info[2], "streamDigestTo: offset must be an integer inside out", out_len, 0, offset)
+    ) {
       return Napi::Value(env, nullptr);
     }
-
-    void * out_ptr = nullptr;
-    size_t out_len = 0;
-    napi_get_typedarray_info(env, info[1], nullptr, &out_len, &out_ptr, nullptr, nullptr);
-
-    uint32_t offset = 0;
-    if (info.Length() > 2) {
-      napi_get_value_uint32(env, info[2], &offset);
-    }
-
-    if (static_cast<size_t>(offset) > out_len || out_len - static_cast<size_t>(offset) < 16) [[unlikely]] {
+    if (out_len - offset < 16) [[unlikely]] {
       Napi::RangeError::New(env, "streamDigestTo: offset + 16 exceeds output buffer size").ThrowAsJavaScriptException();
       return Napi::Value(env, nullptr);
     }
 
-    XXH128_canonicalFromHash(
-      reinterpret_cast<XXH128_canonical_t *>(static_cast<uint8_t *>(out_ptr) + offset), XXH3_128bits_digest(state)
-    );
+    XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(out_ptr + offset), XXH3_128bits_digest(state));
     return info[1];
   }
 
@@ -311,7 +294,9 @@ namespace stream_functions {
     }
     StreamBusyGuard busy_guard(state_ptr);
 
-    if (!fsh_require_typedarray(env, info[1], "streamAddFilesParallel: pathsBuf must be a TypedArray")) {
+    uint8_t * paths_ptr = nullptr;
+    size_t paths_len = 0;
+    if (!fsh_get_bytes(env, info[1], "streamAddFilesParallel: pathsBuf must be a Uint8Array", paths_ptr, paths_len)) {
       return Napi::Value(env, nullptr);
     }
 
@@ -330,7 +315,7 @@ namespace stream_functions {
       info[2].As<Napi::Number>().Int32Value(),
       throw_on_error
     );
-    worker->setPaths(Napi::ObjectReference::New(paths, 1), paths.Data(), paths.ElementLength());
+    worker->setPaths(Napi::ObjectReference::New(paths, 1), paths_ptr, paths_len);
     worker->Queue();
     busy_guard.release();
     return deferred.Promise();
@@ -345,7 +330,9 @@ namespace stream_functions {
     }
     StreamBusyGuard busy_guard(state_ptr);
 
-    if (!fsh_require_typedarray(env, info[1], "streamAddFilesSequential: pathsBuf must be a TypedArray")) {
+    uint8_t * paths_ptr = nullptr;
+    size_t paths_len = 0;
+    if (!fsh_get_bytes(env, info[1], "streamAddFilesSequential: pathsBuf must be a Uint8Array", paths_ptr, paths_len)) {
       return Napi::Value(env, nullptr);
     }
 
@@ -360,7 +347,7 @@ namespace stream_functions {
     auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new HashSequentialWorker(env, deferred, throw_on_error);
     worker->setState(Napi::ObjectReference::New(info[0].As<Napi::Object>(), 1), state_ptr);
-    worker->setPaths(Napi::ObjectReference::New(paths, 1), paths.Data(), paths.ElementLength());
+    worker->setPaths(Napi::ObjectReference::New(paths, 1), paths_ptr, paths_len);
     worker->Queue();
     busy_guard.release();
     return deferred.Promise();

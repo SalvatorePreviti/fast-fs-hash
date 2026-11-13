@@ -39,8 +39,10 @@ beforeEach(() => {
   mkdirSync(TMP_DIR, { recursive: true });
 });
 
-afterEach(async () => {
-  await Promise.all(watchers.splice(0).map((w) => w.close()));
+afterEach(() => {
+  for (const w of watchers.splice(0)) {
+    w.close();
+  }
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
@@ -237,6 +239,34 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(names(batches)).toEqual(["create a.txt", "create b.txt"]);
+    });
+
+    it("with leading, delivers a burst's first change at once and holds the rest as one batch", async () => {
+      const dir = freshDir();
+      const { w, batches } = await started({
+        ...opts({ paths: dir, leading: true }),
+        debounceMs: 60_000,
+        maxDebounceMs: 60_000,
+      });
+      const staging = freshDir();
+      const add = (name: string): void => {
+        writeFileSync(join(staging, name), "1");
+        renameSync(join(staging, name), join(dir, name));
+      };
+
+      add("a.txt");
+      await waitUntil(() => batches.length === 1);
+      add("b.txt");
+      add("c.txt");
+      await held(w, join(dir, "b.txt"));
+      await held(w, join(dir, "c.txt"));
+      const beforeFlush = batches.map((b) => names([b]).sort());
+      await w.flush();
+
+      expect([beforeFlush, batches.map((b) => names([b]).sort())]).toEqual([
+        [["create a.txt"]],
+        [["create a.txt"], ["create b.txt", "create c.txt"]],
+      ]);
     });
 
     it("delivers a write made before setPaths() widened the roots", async () => {
@@ -1961,7 +1991,7 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
       symlinkSync(join(tmp, "fast-fs-hash-barrier"), join(root, "B"));
       await w.flush();
       const linked = batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${relative(root, e.path)}`));
-      await w.setPaths([root, other]);
+      w.setPaths([root, other]);
       await w.flush();
 
       expect({

@@ -76,7 +76,10 @@ export class FileHashCacheEntries {
     return e;
   }
 
-  /** Get a file entry by index. Returns `undefined` if out of range. */
+  /**
+   * The entry at `index` in {@link FileHashCacheSession.files}: sorted by path and deduplicated, not the order the
+   * files were given in (use {@link find} for a path). Returns `undefined` if out of range.
+   */
   public get(index: number): FileHashCacheEntry | undefined {
     return Number.isInteger(index) && index >= 0 && index < this.length ? this.#entryAt(index) : undefined;
   }
@@ -118,7 +121,7 @@ export class FileHashCacheEntry {
   /** Absolute file path. */
   public readonly path: string;
 
-  /** Index in the file list. */
+  /** Index in {@link FileHashCacheSession.files} (sorted by path). */
   public readonly index: number;
 
   /** File size in bytes. */
@@ -133,7 +136,8 @@ export class FileHashCacheEntry {
   /** `true` if the file content changed from the cached version (or is a new file). */
   public readonly changed: boolean;
 
-  /** 16-byte xxHash3-128 content hash (zero-copy view into the native dataBuf). */
+  /** 16-byte xxHash3-128 content hash (zero-copy view into the native dataBuf), the bytes {@link digestFile} gives
+   *  for the same file (canonical order, as `xxh128sum` prints it). */
   public readonly contentHash: Buffer;
 
   #hashHex: string | null;

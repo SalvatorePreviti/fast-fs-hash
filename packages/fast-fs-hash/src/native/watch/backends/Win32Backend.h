@@ -532,16 +532,18 @@ namespace fast_fs_hash {
     }
 
     /** A tree root's handle watches its whole tree; a listed file's folder's, which is no tree root, only the folder
-     *  and its own entries.
-     *  TODO(T85): a tree link to that folder, or to a folder in it, needs its subtree, which this handle does not watch
-     *  (changes below are missed); a listed link needs only the target's entry. Decide by the link's follower. */
-    bool rootWatchCovers_(size_t i, const std::string & real) const override {
-      if (!SnapshotBackendBase::rootWatchCovers_(i, real)) {
+     *  and its own entries: enough for a listed link (its target's own entry), never for a link a tree's walk follows
+     *  (its target's subtree). */
+    bool rootWatchCovers_(size_t i, const std::string & link, const std::string & real) const override {
+      if (!SnapshotBackendBase::rootWatchCovers_(i, link, real)) {
         return false;
       }
       const std::vector<std::string> & tree = *this->treeRoots_;
-      return std::binary_search(tree.begin(), tree.end(), (*this->roots_)[i]) ||
-        real.size() == this->rootReal_[i].size() || watch_parent_folder_len(real) == this->rootReal_[i].size();
+      if (std::binary_search(tree.begin(), tree.end(), (*this->roots_)[i])) {
+        return true;
+      }
+      return !watch_targets_cover(this->treeRoots_, nullptr, link) &&
+        (real.size() == this->rootReal_[i].size() || watch_parent_folder_len(real) == this->rootReal_[i].size());
     }
 
     /** rootReal_ and the cuts, once a followed link or a delta of trees not following links (rediffUnits_ keys units

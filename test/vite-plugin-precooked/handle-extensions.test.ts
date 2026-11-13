@@ -57,7 +57,7 @@ describe("handle.warmup()", () => {
     const handle = definePrecookedBundles([{ name: "x", entries: { "@x/x": fixtureEntry }, cache: false }], {
       cacheDir,
     });
-    await handle.dispose();
+    handle.dispose();
     await expect(handle.warmup()).rejects.toThrow(/disposed/);
   });
 });
@@ -133,7 +133,7 @@ describe("handle.invalidateDisk(name?)", () => {
   test("removes the generation directory whole and forces a rebuild", async () => {
     const handle = definePrecookedBundles([{ name: "x", entries: { "@x/x": fixtureEntry } }], { cacheDir });
     await handle.resolve("x");
-    await handle.dispose();
+    handle.dispose();
     const before = cacheFiles(cacheDir);
     expect(before.some((f) => f.endsWith("/x/node/bundle.fsh"))).toBe(true);
     expect(before.some((f) => f.endsWith("/x/node/bundle.precook.mjs"))).toBe(true);
@@ -154,7 +154,7 @@ describe("handle.invalidateDisk(name?)", () => {
       { cacheDir },
     );
     await handle.warmup();
-    await handle.dispose();
+    handle.dispose();
 
     await using handle2 = definePrecookedBundles(
       [
@@ -217,7 +217,7 @@ describe("onBundleBuilt / onBundleError callbacks", () => {
     {
       const h = make();
       await h.resolve("x");
-      await h.dispose();
+      h.dispose();
     }
     // Fresh handle → memo miss but disk-cache hit.
     {

@@ -2,7 +2,6 @@
   "recommendations": [
     "llvm-vs-code-extensions.vscode-clangd",
     "pflannery.vscode-versionlens",
-    "donjayamanne.githistory",
     "eamodio.gitlens",
     "VoidZero.vite-plus-extension-pack",
     "vadimcn.vscode-lldb"

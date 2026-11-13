@@ -57,6 +57,7 @@ namespace fast_fs_hash {
       encodedPaths_(encodedPaths),
       encodedLen_(encodedLen),
       fileCount_(fileCount),
+      reuseDiskList_((state->flags & CACHE_FLAG_REUSE_LIST) != 0),
       version_(version),
       hasFingerprint_(fingerprint != nullptr),
       timeoutMs_(timeoutMs),
@@ -130,7 +131,7 @@ namespace fast_fs_hash {
       state->cacheFileStat0 = this->resultStat_[0];
       state->cacheFileStat1 = this->resultStat_[1];
       // Repurpose the `version` slot (normally JS→C++) to return the on-disk
-      // version. JS reads it as `session.diskVersion`, then restores the slot.
+      // version. JS reads it as `session.diskVersion`; the buffer is this open's own, so nothing restores it.
       state->version = this->diskVersion_;
 
       // Transfer lock ownership to AddonData
@@ -144,11 +145,13 @@ namespace fast_fs_hash {
    private:
     // - Pool-thread hot fields
 
-    CacheStateBuf * state_;  // Only accessed in OnOK (JS thread)
+    CacheStateBuf * state_;  // This open's own: the previous stat read on the pool thread, results written in OnOK
 
     const uint8_t * encodedPaths_;
     size_t encodedLen_;
     uint32_t fileCount_;
+    /** No list of its own (JS reuse mode, nothing adopted yet): the disk's list is the session's. */
+    const bool reuseDiskList_;
     uint32_t version_;
     bool hasFingerprint_;
     int timeoutMs_;
@@ -291,16 +294,6 @@ namespace fast_fs_hash {
       // resultStat_ stamped by readOldCache_; left zero on lockFailed / never-read paths.
     }
 
-    /** Adopt `oldBuf` as our dataBuf if its entry count matches what JS
-     *  will iterate; otherwise leave dataBuf_ empty so finish_ synthesizes
-     *  a fresh one. Then signal completion with `st`. */
-    void adoptOldBufOrSynthesize_(OwnedBuf<> & oldBuf, uint32_t oldFc, CacheStatus st) noexcept {
-      if (oldFc == this->fileCount_) {
-        this->dataBuf_ = std::move(oldBuf);
-      }
-      this->finish_(st);
-    }
-
     FSH_COLD void finish_(CacheStatus st) noexcept {
       if (!this->dataBuf_) [[unlikely]] {
         if (this->encodedLen_ > 0 && this->fileCount_ > 0) {
@@ -327,34 +320,28 @@ namespace fast_fs_hash {
         return;
       }
 
-      const bool reuse = this->encodedLen_ == 0;
+      const bool reuse = this->reuseDiskList_;
       if (reuse) {
         this->fileCount_ = oldFc;
       }
-
-      if (loadStatus == CacheStatus::STALE || loadStatus == CacheStatus::STALE_VERSION) {
-        this->adoptOldBufOrSynthesize_(oldBuf, oldFc, loadStatus);
-        return;
-      }
-
       const uint32_t fc = this->fileCount_;
-      if (fc == 0) {
-        this->dataBuf_ = std::move(oldBuf);
-        this->finish_(CacheStatus::UP_TO_DATE);
-        return;
-      }
+      const bool stale = loadStatus == CacheStatus::STALE || loadStatus == CacheStatus::STALE_VERSION;
+      const bool sameFiles =
+        reuse || (fc == 0 ? oldFc == 0 : pathsMatch(this->encodedPaths_, this->encodedLen_, fc, oldBuf.ptr));
 
-      bool sameFiles = reuse;
-      if (!sameFiles) {
-        sameFiles = pathsMatch(this->encodedPaths_, this->encodedLen_, fc, oldBuf.ptr);
-      }
-
-      if (!sameFiles) {
-        this->adoptOldBufOrSynthesize_(oldBuf, oldFc, CacheStatus::CHANGED);
+      if (!sameFiles) [[unlikely]] {
+        // Another list than the disk's: the session's buffer describes its own list, with the disk's header
+        // values and payloads and the entries both lists hold (finish_ synthesizes one if this fails).
+        this->dataBuf_ = buildRemappedDataBuf(oldBuf.ptr, oldFc, this->encodedPaths_, this->encodedLen_, fc);
+        this->finish_(stale ? loadStatus : CacheStatus::CHANGED);
         return;
       }
 
       this->dataBuf_ = std::move(oldBuf);
+      if (stale || fc == 0) {
+        this->finish_(stale ? loadStatus : CacheStatus::UP_TO_DATE);
+        return;
+      }
 
       if (this->cancel_.is_fired() || this->addon->pool.is_shutdown()) [[unlikely]] {
         this->finish_(CacheStatus::MISSING);
@@ -501,12 +488,36 @@ namespace fast_fs_hash {
       self->signal();
     }
 
+    /** The trailer read right after the last section (`body`, else the prefix): verified unless `trusted` (the
+     *  instance's own unchanged file), its stat window kept in the state buffer for the open's and the write's stat
+     *  matches. False when its checksum does not hold. */
+    bool takeTrailer_(
+      const uint8_t * prefix, size_t prefixLen, const uint8_t * body, size_t bodyLen, bool trusted
+    ) noexcept {
+      CacheTrailer t;
+      memcpy(&t, body ? body + bodyLen : prefix + prefixLen, CACHE_TRAILER_SIZE);
+      if (!trusted) {
+        XXH3_state_t state;
+        XXH3_64bits_reset(&state);
+        XXH3_64bits_update(&state, prefix, prefixLen);
+        XXH3_64bits_update(&state, body, bodyLen);
+        XXH3_64bits_update(&state, &t, offsetof(CacheTrailer, checksum));
+        if (XXH3_64bits_digest(&state) != t.checksum) [[unlikely]] {
+          return false;
+        }
+      }
+      this->state_->racySinceNs = t.statsSinceNs;
+      this->state_->racyWrittenNs = t.writtenAtNs;
+      return true;
+    }
+
     /**
      * Load the on-disk cache and report status.
      *
      *   - {@link CacheStatus::MISSING} — file missing/truncated, bad
-     *     magic, bad header limits, LZ4 body decompress failure, or
-     *     packed-paths corruption. `oldBuf` is empty.
+     *     magic, bad header limits, a checksum mismatch (a torn or
+     *     edited file), LZ4 body decompress failure, or packed-paths
+     *     corruption. `oldBuf` is empty.
      *   - {@link CacheStatus::STALE_VERSION} — well-formed but disk
      *     `version` differs from the caller's. `oldBuf` is populated.
      *   - {@link CacheStatus::STALE} — well-formed at the right version
@@ -529,11 +540,13 @@ namespace fast_fs_hash {
         return CacheStatus::MISSING;
       }
       const int64_t fileSize = static_cast<int64_t>(statEntry.size);
-      if (fileSize < static_cast<int64_t>(CacheHeader::SIZE) || fileSize > static_cast<int64_t>(CACHE_MAX_FILE_SIZE))
-        [[unlikely]] {
+      if (
+        fileSize < static_cast<int64_t>(CacheHeader::SIZE + CACHE_TRAILER_SIZE) ||
+        fileSize > static_cast<int64_t>(CACHE_MAX_FILE_SIZE)
+      ) [[unlikely]] {
         return CacheStatus::MISSING;
       }
-      const size_t diskSize = static_cast<size_t>(fileSize);
+      const size_t diskSize = static_cast<size_t>(fileSize) - CACHE_TRAILER_SIZE;  // the bytes the checksum covers
 
       // Cache-file unchanged fast path: the flock window guarantees nobody
       // else has touched the file between our writes, and stat-hash equality
@@ -564,7 +577,7 @@ namespace fast_fs_hash {
       const size_t uncSectionSize = peekHdr.uncompressedSectionSize();
       const size_t uncompBodySize = peekHdr.bodySize();
 
-      // In-memory dataBuf layout mirrors disk:
+      // In-memory dataBuf layout mirrors disk, the body decompressed and no trailer:
       //   [header][uncompressed section][decompressed body]
       bodyLen = CacheHeader::SIZE + uncSectionSize + uncompBodySize;
       if (bodyLen > CACHE_MAX_BODY_SIZE) [[unlikely]] {
@@ -607,11 +620,12 @@ namespace fast_fs_hash {
       //           LZ4_DECOMPRESS_INPLACE_MARGIN(onDiskBodyLen) — handles
       //           the incompressible-body edge where the LZ4 frame is
       //           larger than its expanded contents.
-      size_t allocLen = bodyLen;
-      if (uncompBodySize > 0 && bodyFormat == BodyFormat::LZ4) {
+      // The checksum is read with the last section, into CACHE_TRAILER_SIZE spare bytes after it.
+      size_t allocLen = bodyLen + CACHE_TRAILER_SIZE;
+      if (onDiskBodyLen > 0 && bodyFormat == BodyFormat::LZ4) {
         const size_t maxBody = onDiskBodyLen > uncompBodySize ? onDiskBodyLen : uncompBodySize;
         const size_t bodyCap = maxBody + LZ4_DECOMPRESS_INPLACE_MARGIN(onDiskBodyLen);
-        const size_t needed = diskPrefix + bodyCap;
+        const size_t needed = diskPrefix + bodyCap + CACHE_TRAILER_SIZE;
         if (needed > allocLen) {
           allocLen = needed;
         }
@@ -623,34 +637,37 @@ namespace fast_fs_hash {
 
       memcpy(oldBuf.ptr, &peekHdr, CacheHeader::SIZE);
 
-      // Read uncompressed section directly to its final position.
-      if (uncSectionSize > 0) {
-        const int64_t un =
-          this->lockedFile_.pread_at_most(oldBuf.ptr + CacheHeader::SIZE, uncSectionSize, CacheHeader::SIZE);
-        if (un < 0 || static_cast<size_t>(un) < uncSectionSize) [[unlikely]] {
+      // Each section is read straight to its final position, the checksum with the last one; an empty body leaves
+      // the uncompressed section last.
+      const bool bodyOnDisk = onDiskBodyLen > 0;
+      if (uncSectionSize > 0 || !bodyOnDisk) {
+        const size_t want = uncSectionSize + (bodyOnDisk ? 0 : CACHE_TRAILER_SIZE);
+        const int64_t un = this->lockedFile_.pread_at_most(oldBuf.ptr + CacheHeader::SIZE, want, CacheHeader::SIZE);
+        if (un < 0 || static_cast<size_t>(un) < want) [[unlikely]] {
           oldBuf.reset();
           return CacheStatus::MISSING;
         }
       }
 
-      if (uncompBodySize > 0) {
-        if (bodyFormat == BodyFormat::PLAIN) {
-          // No decompression. One pread directly into final body position.
-          const int64_t bn = this->lockedFile_.pread_at_most(oldBuf.ptr + diskPrefix, onDiskBodyLen, diskPrefix);
-          if (bn < 0 || static_cast<size_t>(bn) < onDiskBodyLen) [[unlikely]] {
-            oldBuf.reset();
-            return CacheStatus::MISSING;
-          }
-        } else {
-          // LZ4 in-place: read compressed body at the tail, decompress forward.
-          uint8_t * const compDst = oldBuf.ptr + allocLen - onDiskBodyLen;
-          const int64_t cn = this->lockedFile_.pread_at_most(compDst, onDiskBodyLen, diskPrefix);
-          if (cn < 0 || static_cast<size_t>(cn) < onDiskBodyLen) [[unlikely]] {
-            oldBuf.reset();
-            return CacheStatus::MISSING;
-          }
+      if (bodyOnDisk) {
+        // PLAIN: the body read into its final position. LZ4: the compressed body at the alloc's tail, decompressed
+        // forward in place below, once the checksum holds.
+        uint8_t * const bodyDst = bodyFormat == BodyFormat::PLAIN
+          ? oldBuf.ptr + diskPrefix
+          : oldBuf.ptr + allocLen - onDiskBodyLen - CACHE_TRAILER_SIZE;
+        const size_t want = onDiskBodyLen + CACHE_TRAILER_SIZE;
+        const int64_t bn = this->lockedFile_.pread_at_most(bodyDst, want, diskPrefix);
+        if (bn < 0 || static_cast<size_t>(bn) < want) [[unlikely]] {
+          oldBuf.reset();
+          return CacheStatus::MISSING;
+        }
+        if (!this->takeTrailer_(oldBuf.ptr, diskPrefix, bodyDst, onDiskBodyLen, cacheFileUnchanged)) [[unlikely]] {
+          oldBuf.reset();
+          return CacheStatus::MISSING;
+        }
+        if (bodyFormat == BodyFormat::LZ4) {
           const int decompressed = LZ4_decompress_safe(
-            reinterpret_cast<const char *>(compDst),
+            reinterpret_cast<const char *>(bodyDst),
             reinterpret_cast<char *>(oldBuf.ptr + diskPrefix),
             static_cast<int>(onDiskBodyLen),
             static_cast<int>(uncompBodySize)
@@ -660,6 +677,11 @@ namespace fast_fs_hash {
             return CacheStatus::MISSING;
           }
         }
+      }
+
+      if (!bodyOnDisk && !this->takeTrailer_(oldBuf.ptr, diskPrefix, nullptr, 0, cacheFileUnchanged)) [[unlikely]] {
+        oldBuf.reset();
+        return CacheStatus::MISSING;
       }
 
       oldBuf.truncate(bodyLen);
@@ -875,14 +897,16 @@ namespace fast_fs_hash {
       unsigned char * readBuf
     ) const noexcept {
       if (!statOk) [[unlikely]] {
-        entry.contentHash.set_zero();
-        entry.ino |= CACHE_S_STAT_DONE;
+        entry.contentHash.set_zero();  // final: a file that cannot be read has no content to hash later
+        entry.ino |= CACHE_S_DONE | INO_CHANGED_BIT;
         this->escalateMatch_(MatchResult::CHANGED);
         return ReconcileAction::ABORT_BATCH;
       }
 
-      if (entry.ino == oldIno && entry.mtimeNs == oldMtime && entry.ctimeNs == oldCtime && entry.size == oldSize)
-        [[likely]] {
+      if (
+        entry.ino == oldIno && entry.mtimeNs == oldMtime && entry.ctimeNs == oldCtime && entry.size == oldSize &&
+        !this->state_->racy(oldMtime, oldCtime)
+      ) [[likely]] {
         entry.ino |= CACHE_S_DONE;
         return ReconcileAction::CONTINUE;
       }
@@ -899,11 +923,12 @@ namespace fast_fs_hash {
 
       const Hash128 oldContentHash = entry.contentHash;
       if (entry.size == 0) {
-        entry.contentHash.from_xxh128(XXH3_128bits(nullptr, 0));
-        entry.ino |= CACHE_S_DONE;
+        entry.contentHash.from_xxh128_canonical(XXH3_128bits(nullptr, 0));
         if (entry.contentHash == oldContentHash) {
+          entry.ino |= CACHE_S_DONE;
           return ReconcileAction::CONTINUE;
         }
+        entry.ino |= CACHE_S_DONE | INO_CHANGED_BIT;
         this->escalateMatch_(MatchResult::CHANGED);
         return ReconcileAction::ABORT_BATCH;
       }
@@ -911,7 +936,7 @@ namespace fast_fs_hash {
         entry.ino |= CACHE_S_DONE;
         return ReconcileAction::CONTINUE;
       }
-      entry.ino |= CACHE_S_DONE;
+      entry.ino |= CACHE_S_DONE | INO_CHANGED_BIT;
       this->escalateMatch_(MatchResult::CHANGED);
       return ReconcileAction::ABORT_BATCH;
     }
@@ -1129,8 +1154,7 @@ namespace fast_fs_hash {
         const uint32_t pathEnd = pathEnds[entryIdx];
         const uint32_t pathStart = entryIdx == 0 ? 0u : pathEnds[entryIdx - 1];
         const size_t pathLen = pathEnd - pathStart;
-        if (pathLen > maxSegCap) [[unlikely]] {
-          entry.ino |= CACHE_S_STAT_DONE;
+        if (pathLen > maxSegCap) [[unlikely]] {  // left HAS_OLD, as the per-file path leaves it
           this->matchResult_.store(MatchResult::CHANGED, std::memory_order_relaxed);
           continue;
         }

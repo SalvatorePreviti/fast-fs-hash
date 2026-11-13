@@ -50,8 +50,8 @@ namespace fast_fs_hash {
     if (!v.IsNumber()) {
       return dflt;
     }
-    const double d = v.As<Napi::Number>().DoubleValue();
-    return d > 0 ? static_cast<uint32_t>(d) : 0;
+    const uint64_t n = fsh_u64_saturating(v.As<Napi::Number>().DoubleValue());
+    return n > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(n);
   }
 
   static std::shared_ptr<const std::unordered_set<std::string>> watch_members_(Napi::Value v) {

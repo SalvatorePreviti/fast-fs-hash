@@ -1,5 +1,5 @@
 /**
- * Without the banner's per-file shadow, rolldown injects its own `createRequire(import.meta.url)` —
+ * Without the intrinsics' per-file `require`, rolldown injects its own `createRequire(import.meta.url)` —
  * anchored at the artifact in the cache dir. A relative computed `require` then fails outright, and
  * a BARE one silently resolves from `node_modules/.precooked/...`, which is a second copy of the
  * package with nothing to report it.

@@ -12,6 +12,7 @@
 #ifndef _FAST_FS_HASH_COUNT_FILES_BINDING_H
 #define _FAST_FS_HASH_COUNT_FILES_BINDING_H
 
+#include "napi-helpers.h"
 #include "workers/CountFilesWorker.h"
 #include "workers/DirStatsWorker.h"
 
@@ -46,11 +47,7 @@ namespace fast_fs_hash {
   }
 
   static FSH_FORCE_INLINE uint64_t count_read_max_(Napi::Value v) {
-    if (!v.IsNumber()) {
-      return 0;
-    }
-    const double d = v.As<Napi::Number>().DoubleValue();
-    return d > 0 ? static_cast<uint64_t>(d) : 0;
+    return v.IsNumber() ? fsh_u64_saturating(v.As<Napi::Number>().DoubleValue()) : 0;
   }
 
   static FSH_FORCE_INLINE bool count_read_bool_(const Napi::CallbackInfo & info, size_t i) {

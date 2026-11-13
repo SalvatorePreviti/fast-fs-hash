@@ -9,7 +9,8 @@
  * ```
  * [header:80 bytes, uncompressed]
  * [uncompressed payloads section, uncompressed]
- * [LZ4 compressed body]
+ * [body: LZ4 compressed, or plain (BodyFormat in the magic)]
+ * [trailer:24 — statsSinceNs, writtenAtNs, XXH3-64 checksum of every byte before it]
  * ```
  *
  * The header is always uncompressed — magic, version, fingerprint, and file count
@@ -18,12 +19,12 @@
  * ```
  * [uncompressedPayloadDir: uncompressedPayloadItemCount × 4][uncompressed payload bytes]
  * ```
- * The LZ4 body contains:
+ * The body, decompressed, contains:
  * ```
  * [entries:n×48][compressedPayloadDir:m×4][pathEnds:n×4][paths:pathsLen][compressedPayloads]
  * ```
  *
- * In-memory dataBuf layout is identical to disk:
+ * In-memory dataBuf is the disk layout with the body decompressed and no trailer:
  * [header:80][uncompressed section][body].
  * No trailing data — rootPath/cachePath are passed separately.
  * Per-file state lives in the top 3 bits of CacheEntry::ino (see cache-constants.h).
@@ -32,7 +33,7 @@
  *
  *   Offset  Size  Field
  *   ------  ----  ------------------------------------------------
- *     0      4    Magic: 0x00485346 — bytes 'F','S','H', 0x00
+ *     0      4    Magic: 0x00325346 — bytes 'F','S','2', 0x00
  *     4      4    User version (u32)
  *     8      4    File count (u32)
  *    12      4    compressedPayloadItemCount (u32)
@@ -48,10 +49,8 @@
  *
  * ### CacheStateBuf (shared JS ↔ C++ per-instance communication buffer)
  *
- * Allocated once per FileHashCache JS instance. Fixed 96-byte header followed
- * by the null-terminated UTF-8 cache path. JS writes config fields before each
- * C++ call; C++ writes result fields in OnOK (JS thread). rootPath is passed
- * separately as a pre-encoded byte buffer (like encodedPaths), read zero-copy.
+ * Allocated per operation, 112 bytes. JS writes config fields before each C++ call; C++ writes result fields in OnOK
+ * (JS thread). cachePath and rootPath are passed as separate arguments.
  *
  *   Offset  Size  Field
  *   ------  ----  ------------------------------------------------
@@ -68,8 +67,10 @@
  *    72      8    payloadValue3 (f64, JS→C++)
  *    80      4    cancelFlag (u32, JS↔C++, volatile)
  *    84      4    fileCount (u32, JS→C++)
- *    88      4    reserved (was cachePathLen)
- *    92      4    flags (u32, JS→C++, bit 0 = resolveOnly)
+ *    88      4    racyTickMs (i32, JS→C++, -1 = the default ticks)
+ *    92      4    flags (u32, JS→C++, bit 0 = resolveOnly, bit 1 = reuse the disk's file list)
+ *    96      8    racySinceNs (u64, written by cacheOpen from the trailer, read by cacheWrite)
+ *   104      8    racyWrittenNs (u64, likewise)
  */
 
 #include "cache-constants.h"
@@ -93,7 +94,7 @@ namespace fast_fs_hash {
     static constexpr size_t STRIDE = 48;
     static constexpr size_t PATH_END_SIZE = 4;
 
-    static_assert(sizeof(uint64_t) * 4 + sizeof(Hash128) == STRIDE);
+    static_assert((sizeof(uint64_t) * 4) + sizeof(Hash128) == STRIDE);
 
     FSH_FORCE_INLINE void clearStat() noexcept {
       this->ino = 0;
@@ -120,14 +121,12 @@ namespace fast_fs_hash {
   /**
    * Body encoding flag, stored in the high byte of `CacheHeader::magic`.
    *
-   * Format ID is the *low* 3 bytes of magic: 'F','S','H'. The high byte
+   * Format ID is the *low* 3 bytes of magic: 'F','S','2'. The high byte
    * encodes the body encoding so a reader can tell at a glance whether the
    * body section is LZ4-compressed or stored plain. Future encodings (zstd,
    * etc.) just append new values — also bump `CacheHeader::MAX_BODY_FORMAT`.
    *
-   * Backward compatibility: pre-v0.0.3 files always have magic byte 3 = 0,
-   * which maps to LZ4 — the original format. Old files continue to read
-   * cleanly under the new branch.
+   * Byte 3 = 0 is LZ4, the original body encoding.
    *
    * Keep in sync with `BodyFormat` in
    * `packages/fast-fs-hash/src/file-hash-cache-format.ts`.
@@ -138,7 +137,7 @@ namespace fast_fs_hash {
   };
 
   struct CacheHeader {
-    uint32_t magic;  //  0: 'F','S','H',<BodyFormat> = 0x?? 'H' 'S' 'F' LE
+    uint32_t magic;  //  0: 'F','S','2',<BodyFormat> = 0x?? '2' 'S' 'F' LE
     uint32_t version;  //  4: user cache version
     uint32_t fileCount;  //  8: number of entries
     uint32_t compressedPayloadItemCount;  // 12: number of compressed payload items
@@ -156,7 +155,9 @@ namespace fast_fs_hash {
 
     /** Low 3 bytes of magic — the format ID. Body encoding lives in byte 3. */
     static constexpr uint32_t MAGIC_ID_MASK = 0x00FFFFFFu;
-    static constexpr uint32_t MAGIC_ID = 0x00485346u;  // 'F','S','H' (low 3 bytes; high byte = BodyFormat)
+    // 'F','S','2' (low 3 bytes; high byte = BodyFormat). 'F','S','H' held content hashes in native byte order: such a
+    // file reads as foreign, so it is rewritten rather than mixing two orders.
+    static constexpr uint32_t MAGIC_ID = 0x00325346u;
 
     /** Highest BodyFormat value the current build recognizes. Tied to the
      *  enum below — adding a new BodyFormat that isn't reflected here will
@@ -208,6 +209,20 @@ namespace fast_fs_hash {
   };
 
   static_assert(sizeof(CacheHeader) == CacheHeader::SIZE, "CacheHeader must be exactly 80 bytes");
+
+  /**
+   * What closes a cache file on disk (not in dataBuf), little-endian: the start of the window the write's session took
+   * its stats and hashes in (its open), when it was written, then XXH3-64 of every byte before `checksum`. An entry a
+   * watcher vouched for keeps an earlier session's stat, whose own write already bounded it. The two times
+   * bound the racily-clean entries (cacheEntryRacy); the checksum tells a whole write from a torn one.
+   */
+  struct CacheTrailer {
+    uint64_t statsSinceNs;
+    uint64_t writtenAtNs;
+    uint64_t checksum;
+  };
+  static constexpr size_t CACHE_TRAILER_SIZE = 24;
+  static_assert(sizeof(CacheTrailer) == CACHE_TRAILER_SIZE);
   static_assert(CacheHeader::SIZE % 16 == 0, "header must be 16-byte aligned for CacheEntry u64/Hash128 fields");
   static_assert(offsetof(CacheHeader, magic) == 0);
   static_assert(offsetof(CacheHeader, version) == 4);
@@ -238,10 +253,15 @@ namespace fast_fs_hash {
     double userValue3;  // 72: f64 (JS→C++)
     uint32_t cancelFlag;  // 80: 0=running, 1=cancelled (JS↔C++, volatile read)
     uint32_t fileCount;  // 84: number of file entries (JS→C++)
-    uint32_t reserved88;  // 88: was cachePathLen; kept so the layout (and ABI) is unchanged
-    uint32_t flags;  // 92: bit 0 = resolveOnly (1 = resolve entries without writing to disk)
+    int32_t racyTickMs;  // 88: FAST_FS_HASH_RACY_TICK_MS for this session (JS→C++), -1 the default ticks
+    uint32_t flags;  // 92: CACHE_FLAG_RESOLVE_ONLY, CACHE_FLAG_REUSE_LIST
+    uint64_t racySinceNs;  // 96: the opened file's trailer stat window (open→write), for cacheEntryRacy
+    uint64_t racyWrittenNs;  // 104
 
-    static constexpr size_t HEADER_SIZE = 96;
+    static constexpr size_t HEADER_SIZE = 112;
+
+    /** Whether an entry whose stored stat still matches is racily clean, so its hash must be checked anyway. */
+    FSH_FORCE_INLINE bool racy(uint64_t mtimeNs, uint64_t ctimeNs) const noexcept;
 
     /** Cancel byte pointer for LockCancel (volatile read from pool thread). */
     FSH_FORCE_INLINE const volatile uint8_t * cancelByte() const noexcept {
@@ -265,13 +285,15 @@ namespace fast_fs_hash {
   static_assert(offsetof(CacheStateBuf, userValue3) == 72);
   static_assert(offsetof(CacheStateBuf, cancelFlag) == 80);
   static_assert(offsetof(CacheStateBuf, fileCount) == 84);
-  static_assert(offsetof(CacheStateBuf, reserved88) == 88);
+  static_assert(offsetof(CacheStateBuf, racyTickMs) == 88);
   static_assert(offsetof(CacheStateBuf, flags) == 92);
-  static_assert(CacheStateBuf::HEADER_SIZE == 96);
+  static_assert(offsetof(CacheStateBuf, racySinceNs) == 96);
+  static_assert(offsetof(CacheStateBuf, racyWrittenNs) == 104);
+  static_assert(CacheStateBuf::HEADER_SIZE == 112);
 
   // Bump on any state-buffer / on-disk layout change so a stale native binary
   // paired with newer JS fails the load-time guard instead of misreading fields.
-  static constexpr uint32_t CACHE_ABI_VERSION = 2;
+  static constexpr uint32_t CACHE_ABI_VERSION = 4;
 
   // STALE vs STALE_VERSION: both keep the on-disk buffer readable so callers
   // can migrate payloads. STALE = fingerprint differs (same version);

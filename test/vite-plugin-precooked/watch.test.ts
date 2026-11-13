@@ -321,7 +321,7 @@ describe("vite-plugin-precooked: watch via handle subscriptions", () => {
     const { entry } = makePkg("x");
     const handle = definePrecookedBundles([{ name: "d", entries: { "@precooked-fixtures/pkg": entry }, cache: false }]);
     await handle.resolve("d");
-    await handle.dispose();
+    handle.dispose();
     await expect(handle.resolve("d")).rejects.toThrow(/disposed/);
   });
 });

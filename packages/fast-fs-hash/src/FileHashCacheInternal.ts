@@ -7,16 +7,18 @@
  * @internal
  */
 
-import { utimes } from "node:fs/promises";
+import { promises } from "node:fs";
 
 import {
+  FLAG_REUSE_LIST,
   H_FILE_COUNT,
   HEADER_SIZE,
   S_CACHE_STAT0,
   S_CACHE_STAT1,
-  S_CANCEL_FLAG,
   S_FILE_COUNT,
   S_FILE_HANDLE,
+  S_FLAGS,
+  S_RACY_TICK_MS,
   S_FINGERPRINT,
   S_LOCK_TIMEOUT,
   S_PAYLOAD0,
@@ -39,6 +41,7 @@ import {
   emptyBuf,
   encodeFilesInto,
   encodeRootPath,
+  type EncodedFilesTarget,
   extractEncodedPaths,
   NO_FILES,
   setupCancel,
@@ -49,7 +52,7 @@ import type { FileHashCacheOptions, FileHashCacheWriteOptions } from "./file-has
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
 import type { FileHashCache } from "./FileHashCache";
 import { FileHashCacheSession } from "./FileHashCacheSession";
-import { bufferAlloc } from "./functions";
+import { bufferAlloc, bufferAllocUnsafe } from "./functions";
 import { encodeNormalizedPaths, pathResolve, toRelativePath } from "./utils";
 import type { Watcher } from "./Watcher";
 
@@ -89,6 +92,41 @@ interface PathMutexSlot {
  */
 let _pathMutexMap: Map<string, PathMutexSlot | null> | undefined;
 
+/** Free `key`'s entry in `_pathMutexMap`, waking a waiter that promoted it to a slot. */
+function releasePathSlot(key: string): void {
+  const map = _pathMutexMap;
+  if (map !== undefined) {
+    const slot = map.get(key);
+    map.delete(key);
+    if (slot !== undefined && slot !== null) {
+      slot.r();
+    }
+  }
+}
+
+/**
+ * What one instance holds: its `_pathMutexMap` entry and the state buffer of its latest session (whose fileHandle is
+ * the OS lock until that session closes it). Never the session itself: a held value keeping the session alive would
+ * keep the instance alive.
+ */
+class HeldLock {
+  /** The cache path whose entry in `_pathMutexMap` the instance owns, or `null`. */
+  public path: string | null = null;
+  public stateBuf: Buffer | null = null;
+}
+
+/** Frees what an instance collected with a session never closed still held, so later opens of its file can lock it. */
+const leakedLocks = new FinalizationRegistry<HeldLock>((held) => {
+  const path = held.path;
+  if (path !== null) {
+    releasePathSlot(path);
+  }
+  const sb = held.stateBuf;
+  if (sb !== null) {
+    cacheClose(sb);
+  }
+});
+
 /** Shared frozen empty file list — returned by `files` for an explicit empty set. */
 const EMPTY_FILES: readonly string[] = Object.freeze([]);
 
@@ -124,13 +162,114 @@ export function validateFingerprint(value: Uint8Array | null | undefined): Uint8
   return value ?? null;
 }
 
+/** A copy of a validated fingerprint, so a caller changing its array changes no configuration. */
+export function copyFingerprint(value: Uint8Array | null): Uint8Array | null {
+  return value === null ? null : Uint8Array.from(value);
+}
+
+/** @internal Every tracked file dirty since invalidation number `epoch`. */
+class AllDirty {
+  public readonly epoch: number;
+
+  public constructor(epoch: number) {
+    this.epoch = epoch;
+  }
+}
+
 /**
- * @internal Every tracked file dirty. A fresh instance per invalidation (invalidateAll() or invalidate()): an
- * open() or write() in flight clears an AllDirty only if it is still the instance it snapshotted.
+ * @internal The configuration one operation runs on. Never changed once published as `FileHashCacheInternal.config`:
+ * a setter changes a {@link clone} and publishes that, so an operation in flight keeps the one it was called with.
  */
-export class AllDirty {
-  /** The brand that keeps a Set from typing as one. */
-  public readonly all = true;
+export class CacheConfig implements EncodedFilesTarget {
+  // Memos, each beside the input it was computed from: a clone carries them, and one whose input changed is redone.
+  #cachePathBuf: Buffer | null = null;
+  #cachePathBufOf = "";
+  #rootPathBuf: Buffer | null = null;
+  #rootPathBufOf = "";
+  #files: readonly string[] | null = null;
+  #filesOf: Buffer | null = null; // every root change re-encodes the list into a new buffer: it keys the root too
+
+  public constructor(
+    /** Resolved cache file path. */
+    public cachePath: string,
+    /** Root the tracked paths are relative to; `""` when unset. */
+    public rootPath: string,
+    /** NUL-separated encoded paths (relative) for C++: the source of truth for file identity. */
+    public encodedPaths: Buffer,
+    public fileCount: number,
+    /** Paths the last `files` assignment resolved outside `rootPath` and dropped. */
+    public outsideRoot: readonly string[],
+    /** Configured without a file list (reuse-from-disk): tells an explicit empty list from none adopted yet. */
+    public reuseMode: boolean,
+    public version: number,
+    /** 16 bytes or `null`; a copy the caller cannot change. */
+    public fingerprint: Uint8Array | null,
+    public lockTimeoutMs: number,
+    /** Stamp mtime on a hit, making it a last-used time (see the option's docs). */
+    public touchOnUse: boolean,
+  ) {}
+
+  /** A copy to change before publishing it. */
+  public clone(): CacheConfig {
+    const c = new CacheConfig(
+      this.cachePath,
+      this.rootPath,
+      this.encodedPaths,
+      this.fileCount,
+      this.outsideRoot,
+      this.reuseMode,
+      this.version,
+      this.fingerprint,
+      this.lockTimeoutMs,
+      this.touchOnUse,
+    );
+    c.#cachePathBuf = this.#cachePathBuf;
+    c.#cachePathBufOf = this.#cachePathBufOf;
+    c.#rootPathBuf = this.#rootPathBuf;
+    c.#rootPathBufOf = this.#rootPathBufOf;
+    c.#files = this.#files;
+    c.#filesOf = this.#filesOf;
+    return c;
+  }
+
+  /** No file list of its own: reuse mode with nothing adopted yet, so the disk's list is the next open's. */
+  public get takesDiskList(): boolean {
+    return this.reuseMode && this.fileCount === 0;
+  }
+
+  /** `cachePath` as a NUL-terminated UTF-8 buffer, passed zero-copy to C++. */
+  public cachePathBuf(): Buffer {
+    let b = this.#cachePathBuf;
+    if (b === null || this.#cachePathBufOf !== this.cachePath) {
+      b = encodeRootPath(this.cachePath);
+      this.#cachePathBuf = b;
+      this.#cachePathBufOf = this.cachePath;
+    }
+    return b;
+  }
+
+  /** `rootPath` as a NUL-terminated UTF-8 buffer, passed zero-copy to C++. */
+  public rootPathBuf(): Buffer {
+    let b = this.#rootPathBuf;
+    if (b === null || this.#rootPathBufOf !== this.rootPath) {
+      b = encodeRootPath(this.rootPath);
+      this.#rootPathBuf = b;
+      this.#rootPathBufOf = this.rootPath;
+    }
+    return b;
+  }
+
+  /** The file list as absolute paths, or `null` in reuse mode with nothing adopted. Decoded on first use. */
+  public getFiles(): readonly string[] | null {
+    if (this.fileCount === 0) {
+      return this.reuseMode ? null : EMPTY_FILES;
+    }
+    if (this.#filesOf !== this.encodedPaths) {
+      this.#files = toAbsolutePaths(this.rootPath, decodeEncodedPaths(this.encodedPaths, this.fileCount));
+      this.#filesOf = this.encodedPaths;
+    }
+    return this.#files;
+  }
 }
 
 /**
@@ -145,117 +284,108 @@ export class AllDirty {
 export class FileHashCacheInternal {
   /** The public façade that owns this state — returned by `session.cache`. */
   public readonly cache: FileHashCache;
-  /** Resolved cache file path. Settable — see {@link setCachePath}. */
-  public cachePath: string;
-  /** Stamp mtime on a hit, making it a last-used time (see the option's docs). */
-  public touchOnUse: boolean;
-  /** Shared JS ↔ C++ communication buffer: fixed-size config + results, nothing
-   *  variable-length. Allocated once and never replaced. */
-  public readonly stateBuf: Buffer;
-  /** cachePath pre-encoded as a NUL-terminated UTF-8 buffer, passed zero-copy to
-   *  C++ alongside `stateBuf` (same treatment as {@link rootPathBuf}). Filled
-   *  lazily by {@link getCachePathBuf}, nulled on change. */
-  public cachePathBuf: Buffer | null = null;
-
-  public rootPath: string;
-  /** rootPath pre-encoded as a NUL-terminated UTF-8 buffer, passed zero-copy to
-   *  C++ (like `encodedPaths`). Filled lazily by {@link getRootPathBuf} on first
-   *  use, nulled on rootPath change — coalesces repeated changes into one encode. */
-  public rootPathBuf: Buffer | null = null;
-  public version: number;
-  public fingerprint: Uint8Array | null;
-  public lockTimeoutMs: number;
-
-  /** NUL-separated encoded paths (relative) for C++. Source of truth for file identity. */
-  public encodedPaths: Buffer = emptyBuf();
-  public fileCount: number = 0;
-  /** Paths the last `files` assignment resolved outside `rootPath` and dropped
-   *  (see {@link FileHashCache.filesOutsideRoot}). */
-  public outsideRoot: readonly string[] = NO_FILES;
-  /** Absolute paths — lazily populated from `encodedPaths` + `rootPath`. */
-  public absoluteFiles: readonly string[] | null = null;
-  /** `true` when constructed/configured WITHOUT a file list (reuse-from-disk).
-   *  Distinguishes an explicit empty list (writable) from reuse mode with no
-   *  adopted files yet (write must throw). Since `absoluteFiles` is now lazy,
-   *  it can no longer serve as that marker. */
-  public reuseMode: boolean;
+  /** The configuration the next operation runs on (see {@link CacheConfig}). */
+  public config: CacheConfig;
+  /** The stat hash of the cache file at `config.cachePath` as the last open or write saw it (0, 0: none). */
+  public stat0: number = 0;
+  public stat1: number = 0;
 
   /**
    * Dirty-tracking state, merged into a single field:
    *  - `AllDirty` — everything dirty (initial state, after `files` reset, etc.)
    *  - `null`   — nothing dirty (clean; written or opened-upToDate)
-   *  - `Set`    — specific relative paths dirty; always non-empty by invariant
-   *               (we normalize empty sets back to `null`).
+   *  - `Map`    — specific relative paths dirty, each with the number of its latest invalidation; never empty.
+   * An open() or write() clears only what was invalidated before it started ({@link clearDirty}).
    */
-  public dirty: Set<string> | AllDirty | null = new AllDirty();
+  public dirty: Map<string, number> | AllDirty | null = new AllDirty(0);
+
+  /** The number of the latest invalidation. */
+  public dirtyEpoch = 0;
 
   /** Whether open() has ever been called successfully. */
   public opened: boolean = false;
-  /** Version that was last successfully written/opened as upToDate. */
-  public lastWrittenVersion: number = -1;
-  /** Fingerprint that was last successfully written/opened as upToDate (null = none). */
-  public lastWrittenFingerprint: Uint8Array | null = null;
+  /** The configuration whose version and fingerprint the file holds, as last written or opened upToDate. */
+  public written: CacheConfig | null = null;
 
   /** Set by an active watch() so configure({ files }) keeps the watched set in sync. */
   public onFilesChanged: (() => void) | null = null;
   /** The watcher from an active watch(), if any (guards against double-watching). */
   public watcher: Watcher | null = null;
+  /** That watcher once its baseline exists: while it is open it reports every change, so open() stats only what
+   *  it invalidated. Otherwise open() stats every entry. */
+  public watchBaseline: Watcher | null = null;
 
   public activeSession: FileHashCacheSession | null = null;
-  /** `true` while THIS instance owns the entry in `_pathMutexMap` for `cachePath`. */
-  public holdsSlot: boolean = false;
-  /**
-   * `true` while the stateBuf's version/fileCount/lockTimeout/fingerprint slots
-   * already match the current config and the last lockTimeoutMs we passed to C++.
-   * Setters that mutate these fields flip it to `false`. The next call to
-   * {@link syncStateBuf} only needs to write when this is `false`.
-   */
-  public sbInSync: boolean = false;
-  /** lockTimeoutMs value last written to stateBuf — separate from `lockTimeoutMs`
-   *  because callers may pass a deducted timeout that differs from the configured one. */
-  public sbLastLockTimeoutMs: number = 0;
+  /** What this instance holds, for {@link leakedLocks} too. */
+  public readonly held = new HeldLock();
 
   /** Normalizes and encodes file paths immediately (no I/O). */
   public constructor(cache: FileHashCache, options: FileHashCacheOptions) {
     this.cache = cache;
     const { cachePath, files, rootPath: rootPathOpt, version, fingerprint, lockTimeoutMs } = options;
-    this.touchOnUse = options.touchOnUse === true;
     const rootPath = rootPathOpt ?? null;
-    this.version = (version ?? 0) >>> 0;
-    this.lockTimeoutMs = lockTimeoutMs ?? -1;
-    this.fingerprint = validateFingerprint(fingerprint);
-
-    let resolvedCachePath: string;
+    let root = "";
     if (files) {
-      const root = resolveRoot(null, files, rootPath);
-      this.rootPath = root;
-      resolvedCachePath = pathResolve(root, cachePath);
-      // Don't build absolute paths eagerly — the `files` getter reconstructs
-      // them lazily from encodedPaths. The common flow (set files → open →
-      // never read .files) skips this N-string allocation entirely.
-      this.reuseMode = false;
-      encodeFilesInto(this, root, files);
-    } else {
-      if (!rootPath) {
-        this.rootPath = "";
-        resolvedCachePath = pathResolve(cachePath);
-      } else {
-        const root = resolveDir(rootPath);
-        this.rootPath = root;
-        resolvedCachePath = pathResolve(root, cachePath);
-      }
-      this.reuseMode = true;
+      root = resolveRoot(null, files, rootPath);
+    } else if (rootPath) {
+      root = resolveDir(rootPath);
     }
-
-    const sb = bufferAlloc(STATE_HEADER_SIZE);
-    sb.writeInt32LE(-1, S_FILE_HANDLE); // no fd held
-    this.stateBuf = sb;
-    this.cachePath = resolvedCachePath;
+    const config = new CacheConfig(
+      root ? pathResolve(root, cachePath) : pathResolve(cachePath),
+      root,
+      emptyBuf(),
+      0,
+      NO_FILES,
+      !files,
+      (version ?? 0) >>> 0,
+      copyFingerprint(validateFingerprint(fingerprint)),
+      lockTimeoutMs ?? -1,
+      options.touchOnUse === true,
+    );
+    if (files) {
+      // Absolute paths are not built here: getFiles() decodes them on first use. The common flow (set files →
+      // open → never read .files) skips this N-string allocation entirely.
+      encodeFilesInto(config, root, files);
+    }
+    this.config = config;
+    leakedLocks.register(this, this.held);
   }
 
-  /** Return `cachePathBuf`, encoding it on first use after construction/change. */
-  public getCachePathBuf(): Buffer {
-    return (this.cachePathBuf ??= encodeRootPath(this.cachePath));
+  /**
+   * A state buffer for one operation on `config`: its slots for C++ (config, `lockTimeoutMs`, cancel flag,
+   * fileHandle, the stat the instance last saw of that file) and C++'s results. Never shared between operations,
+   * so a cancel, status or fd of one never reaches another.
+   */
+  public newStateBuf(config: CacheConfig, lockTimeoutMs: number): Buffer {
+    const sb = bufferAllocUnsafe(STATE_HEADER_SIZE).fill(0);
+    writeConfigSlots(sb, config, lockTimeoutMs);
+    sb.writeInt32LE(-1, S_FILE_HANDLE); // no fd held
+    sb.writeInt32LE(racyTickMs(), S_RACY_TICK_MS);
+    if (this.describes(config)) {
+      sb.writeDoubleLE(this.stat0, S_CACHE_STAT0);
+      sb.writeDoubleLE(this.stat1, S_CACHE_STAT1);
+    }
+    return sb;
+  }
+
+  /** Whether what an operation on `config` learned describes the cache's file: false once `cachePath` changed. */
+  public describes(config: CacheConfig): boolean {
+    return config.cachePath === this.config.cachePath;
+  }
+
+  /** Keep the cache-file stat an operation saw in `sb`. */
+  public takeStat(sb: Buffer): void {
+    this.stat0 = sb.readDoubleLE(S_CACHE_STAT0);
+    this.stat1 = sb.readDoubleLE(S_CACHE_STAT1);
+  }
+
+  /** A write to `config`'s file failed, maybe partway: its stat no longer vouches for its bytes, so the next open
+   *  verifies them (on a coarse-timestamp volume a torn rewrite can keep the stat). */
+  public forgetStat(config: CacheConfig): void {
+    if (this.describes(config)) {
+      this.stat0 = 0;
+      this.stat1 = 0;
+    }
   }
 
   /**
@@ -265,67 +395,48 @@ export class FileHashCacheInternal {
    * the dirty set — describes the OLD file and is discarded: the next `open()`
    * re-validates the new one from scratch, exactly as a fresh instance would.
    * Skipping that would let a `dirty === null` state tell C++ to trust entries in
-   * a file this instance has never validated.
-   *
-   * Rejected while a session or `overwrite()` is in flight — that would swap the
-   * path out from under an fd C++ still holds.
-   *
-   * @returns `true` if the path actually changed.
+   * a file this instance has never validated. A session or `overwrite()` in flight
+   * keeps the file it locked; the next call on this instance waits for it.
    */
-  public setCachePath(value: string): boolean {
-    const resolved = this.rootPath ? pathResolve(this.rootPath, value) : pathResolve(value);
-    if (resolved === this.cachePath) {
-      return false;
+  public setCachePath(value: string): void {
+    const config = this.config;
+    const resolved = config.rootPath ? pathResolve(config.rootPath, value) : pathResolve(value);
+    if (resolved === config.cachePath) {
+      return;
     }
-    if (this.activeSession !== null || this.holdsSlot) {
-      throw new Error("FileHashCache: cachePath cannot be changed while a session is open or a write is in progress");
-    }
-    this.cachePath = resolved;
-    this.cachePathBuf = null;
+    const next = config.clone();
+    next.cachePath = resolved;
+    this.config = next;
     // Nothing is known about the new file yet.
     this.opened = false;
-    this.lastWrittenVersion = -1;
-    this.lastWrittenFingerprint = null;
-    this.dirty = new AllDirty();
-    return true;
+    this.written = null;
+    this.stat0 = 0;
+    this.stat1 = 0;
+    this.invalidateAll();
   }
 
-  /** Return `rootPathBuf`, encoding it on first use after construction/change. */
-  public getRootPathBuf(): Buffer {
-    return (this.rootPathBuf ??= encodeRootPath(this.rootPath));
-  }
-
-  /** Current file list as absolute resolved paths, or `null` in reuse mode with
-   *  nothing adopted yet. Lazily decoded — no allocation until first access. */
-  public getFiles(): readonly string[] | null {
-    let f = this.absoluteFiles;
-    if (!f) {
-      if (this.fileCount === 0) {
-        // Reuse mode → null; explicit empty file list → empty array.
-        return this.reuseMode ? null : EMPTY_FILES;
-      }
-      f = toAbsolutePaths(this.rootPath, decodeEncodedPaths(this.encodedPaths, this.fileCount));
-      this.absoluteFiles = f;
-    }
-    return f;
+  /** Mark every file dirty. */
+  public invalidateAll(): void {
+    this.dirty = new AllDirty(++this.dirtyEpoch);
   }
 
   /** Mark specific files (resolved to relative) as dirty. */
   public invalidate(paths: Iterable<string>): void {
     let dirty = this.dirty;
+    const epoch = ++this.dirtyEpoch;
     if (dirty instanceof AllDirty) {
-      this.dirty = new AllDirty(); // still everything, but not the instance an open() or write() in flight snapshotted
+      this.dirty = new AllDirty(epoch); // still everything, now past what an open() or write() in flight checks
       return;
     }
     if (dirty === null) {
-      dirty = new Set<string>();
+      dirty = new Map<string, number>();
       this.dirty = dirty;
     }
-    const root = this.rootPath;
+    const root = this.config.rootPath;
     for (const p of paths) {
       const rel = root ? toRelativePath(root, p) : p;
       if (rel) {
-        dirty.add(rel);
+        dirty.set(rel, epoch);
       }
     }
     if (dirty.size === 0) {
@@ -338,28 +449,30 @@ export class FileHashCacheInternal {
     if (!this.opened) {
       return true;
     }
-    return cacheStatHash(this.stateBuf, this.getCachePathBuf());
+    return cacheStatHash(this.config.cachePathBuf(), this.stat0, this.stat1);
   }
 
   /** Whether the cache file is exclusively locked (by this instance or another process). */
   public isLocked(): boolean {
-    const path = this.cachePath;
+    const path = this.config.cachePath;
     return _pathMutexMap?.has(path) === true || cacheIsLocked(path);
   }
 
   /** Whether the cache should be opened (or re-opened). */
   public get needsOpen(): boolean {
-    if (!this.opened) {
+    if (!this.opened || this.dirty !== null) {
       return true;
     }
-    if (this.dirty !== null) {
+    const written = this.written;
+    if (written === null) {
       return true;
     }
-    if (this.version !== this.lastWrittenVersion) {
+    const config = this.config;
+    if (config.version !== written.version) {
       return true;
     }
-    const fp = this.fingerprint;
-    const lfp = this.lastWrittenFingerprint;
+    const fp = config.fingerprint;
+    const lfp = written.fingerprint;
     if (fp !== lfp) {
       if (!fp || !lfp) {
         return true;
@@ -391,72 +504,72 @@ export class FileHashCacheInternal {
 
   // - Lock / session engine
 
+  /** Open with the configuration as it is now: a change while the open waits or runs applies to the next one. */
   public open(signal: AbortSignal | null | undefined): Promise<FileHashCacheSession> {
-    const lockTimeoutMs = this.lockTimeoutMs;
-    // Fast path: acquire returns a plain number (0) when the slot is free,
-    // saving the `await` microtask tick. The sync path never returns -1 —
-    // only acquireSlow can fail the wait. See acquire for details.
-    const acquired = this.acquire(signal, lockTimeoutMs);
+    const config = this.config;
+    // A free slot comes back as a plain 0, saving the `await` tick; only waitTurn can fail the wait.
+    const acquired = this.acquire(config.cachePath, signal, config.lockTimeoutMs);
     if (typeof acquired === "number") {
-      return this.doOpen(signal, lockTimeoutMs, acquired);
+      return this.doOpen(config, signal, acquired);
     }
-    return this.openSlow(signal, lockTimeoutMs, acquired, false);
+    return this.openSlow(config, signal, acquired, false);
   }
 
   public lock(signal: AbortSignal | null | undefined): Promise<FileHashCacheSession> {
-    const lockTimeoutMs = this.lockTimeoutMs;
-    const acquired = this.acquire(signal, lockTimeoutMs);
+    const config = this.config;
+    const acquired = this.acquire(config.cachePath, signal, config.lockTimeoutMs);
     if (typeof acquired === "number") {
-      return this.doOpenLockOnly(signal, lockTimeoutMs, acquired);
+      return this.doOpenLockOnly(config, signal, acquired);
     }
-    return this.openSlow(signal, lockTimeoutMs, acquired, true);
+    return this.openSlow(config, signal, acquired, true);
   }
 
   public async openSlow(
+    config: CacheConfig,
     signal: AbortSignal | null | undefined,
-    lockTimeoutMs: number,
     acquireP: Promise<number>,
     lockOnly: boolean,
   ): Promise<FileHashCacheSession> {
     const elapsed = await acquireP;
     if (elapsed < 0) {
-      this.detachActiveSession();
-      return this.makeLockFailedSession();
+      return this.makeLockFailedSession(config);
     }
-    return lockOnly ? this.doOpenLockOnly(signal, lockTimeoutMs, elapsed) : this.doOpen(signal, lockTimeoutMs, elapsed);
+    return lockOnly ? this.doOpenLockOnly(config, signal, elapsed) : this.doOpen(config, signal, elapsed);
   }
 
   public async overwrite(options?: FileHashCacheWriteOptions | null): Promise<boolean> {
+    const config = this.config;
     const sig = options?.signal ?? null;
-    const lockTimeoutMs = options?.lockTimeoutMs ?? this.lockTimeoutMs;
-    const acquired = this.acquire(sig, lockTimeoutMs);
+    const lockTimeoutMs = options?.lockTimeoutMs ?? config.lockTimeoutMs;
+    const acquired = this.acquire(config.cachePath, sig, lockTimeoutMs);
     const elapsed = typeof acquired === "number" ? acquired : await acquired;
     if (elapsed < 0) {
       // JS-mutex wait was cancelled or timed out — mirror C++ lockFailed behavior.
       return false;
     }
     try {
-      this.detachActiveSession();
-      return await this.runOverwrite(options ?? null, sig, deductTimeout(lockTimeoutMs, elapsed), false);
+      const timeout = deductTimeout(lockTimeoutMs, elapsed);
+      return await this.runOverwrite(config, options ?? null, sig, this.newStateBuf(config, timeout), timeout, false);
     } finally {
       this.release();
     }
   }
 
-  /** Shared body for overwrite + lock-only promote-to-write. Caller has already
-   *  acquired the JS path mutex (or holds it via a lock-only session) and is
-   *  responsible for releasing it. */
+  /** Shared body for overwrite + lock-only promote-to-write, writing `config` through `sb` (the overwrite's own, or
+   *  the lock-only session's holding its fd: `useHeldFd`). Caller has already acquired the JS path mutex (or holds
+   *  it via a lock-only session) and is responsible for releasing it. */
   public async runOverwrite(
+    config: CacheConfig,
     options: FileHashCacheWriteOptions | null,
     sig: AbortSignal | null | undefined,
+    sb: Buffer,
     lockTimeoutMs: number,
     useHeldFd: boolean,
   ): Promise<boolean> {
-    if (this.reuseMode && this.fileCount === 0) {
+    if (config.takesDiskList) {
       throw new Error("FileHashCache: files must be set before writing");
     }
-    const sb = this.stateBuf;
-    this.syncStateBuf(lockTimeoutMs);
+    writeConfigSlots(sb, config, lockTimeoutMs);
     if (options) {
       sb.writeDoubleLE(options.payloadValue0 ?? 0, S_PAYLOAD0);
       sb.writeDoubleLE(options.payloadValue1 ?? 0, S_PAYLOAD1);
@@ -465,19 +578,16 @@ export class FileHashCacheInternal {
     } else {
       sb.fill(0, S_PAYLOAD0, S_PAYLOAD3 + 8);
     }
-    // A full re-hash accounts for everything currently dirty; snapshot it so a
-    // manual invalidate() during the async write is preserved, not blanket-cleared.
-    const dirty = this.dirty;
-    const processed: readonly string[] | AllDirty | null =
-      dirty === null || dirty instanceof AllDirty ? dirty : Array.from(dirty);
+    // A full re-hash accounts for every invalidation made before it starts.
+    const epoch = this.dirtyEpoch;
     const cancelCb = setupCancel(sb, sig);
     let result: number;
     try {
       result = await cacheWriteNew(
         sb,
-        this.getCachePathBuf(),
-        this.encodedPaths,
-        this.getRootPathBuf(),
+        config.cachePathBuf(),
+        config.encodedPaths,
+        config.rootPathBuf(),
         options?.compressedPayloads ?? null,
         options?.uncompressedPayloads ?? null,
         useHeldFd,
@@ -486,15 +596,18 @@ export class FileHashCacheInternal {
       teardownCancel(sig, cancelCb);
     }
     if (result === 0) {
-      this.recordWriteSuccess(processed);
+      this.recordWriteSuccess(config, epoch, sb);
+    } else {
+      this.forgetStat(config);
     }
     return result === 0;
   }
 
   public async waitUnlocked(lockTimeoutMs?: number, signal?: AbortSignal | null): Promise<boolean> {
-    const timeout = lockTimeoutMs ?? this.lockTimeoutMs;
+    const config = this.config;
+    const timeout = lockTimeoutMs ?? config.lockTimeoutMs;
     // Wait for any in-process holder on this path to release (JS mutex) — don't take the slot.
-    const waited = this.waitForSlotFree(signal, timeout);
+    const waited = this.waitForSlotFree(config.cachePath, signal, timeout);
     const elapsed = typeof waited === "number" ? waited : await waited;
     if (elapsed < 0) {
       return false;
@@ -504,49 +617,66 @@ export class FileHashCacheInternal {
       // Whole budget consumed by the JS-mutex wait.
       return false;
     }
-    const sb = this.stateBuf;
+    const sb = this.newStateBuf(config, remaining);
     const cancelCb = setupCancel(sb, signal);
     try {
-      return await cacheWaitUnlocked(sb, this.getCachePathBuf(), remaining);
+      return await cacheWaitUnlocked(sb, config.cachePathBuf(), remaining);
     } finally {
       teardownCancel(signal, cancelCb);
     }
   }
 
-  /** Drop `processed` from the dirty set, collapsing to `null` once it empties. */
-  public clearDirtyEntries(dirty: Set<string>, processed: Iterable<string>): void {
-    for (const p of processed) {
-      dirty.delete(p);
+  /**
+   * Drop what an operation that started at invalidation `epoch` re-checked: `checked` (relative paths), or every file
+   * when `null`. An invalidation made since it started stays.
+   */
+  public clearDirty(epoch: number, checked: readonly string[] | null): void {
+    const dirty = this.dirty;
+    if (dirty === null) {
+      return;
     }
-    this.dirty = dirty.size === 0 ? null : dirty;
+    if (dirty instanceof AllDirty) {
+      if (checked === null && dirty.epoch <= epoch) {
+        this.dirty = null;
+      }
+      return;
+    }
+    if (checked === null) {
+      for (const [p, e] of dirty) {
+        if (e <= epoch) {
+          dirty.delete(p);
+        }
+      }
+    } else {
+      for (const p of checked) {
+        if ((dirty.get(p) ?? Infinity) <= epoch) {
+          dirty.delete(p);
+        }
+      }
+    }
+    if (dirty.size === 0) {
+      this.dirty = null;
+    }
   }
 
   /**
-   * Record clean state after a successful write. `processed` is the dirty
-   * snapshot this write actually accounted for; anything invalidated *after* the
-   * snapshot (e.g. a manual `invalidate()` during the async write) is preserved
-   * so it isn't silently dropped:
-   *   - `null`  → clear nothing (a session write already cleared its set at `open`);
-   *   - an `AllDirty` → clear everything (a full re-hash of every file), unless invalidated again since;
-   *   - paths   → clear exactly those, keeping anything invalidated since.
+   * Record clean state after a successful write of `written` through `sb`. `epoch`: the invalidation number a write
+   * that re-checked every file started at, its dirty state cleared ({@link clearDirty}); `null` for a session's write,
+   * whose open already cleared what it checked.
    */
-  public recordWriteSuccess(processed: readonly string[] | AllDirty | null): void {
+  public recordWriteSuccess(written: CacheConfig, epoch: number | null, sb: Buffer): void {
+    if (!this.describes(written)) {
+      return;
+    }
     this.opened = true;
-    this.lastWrittenVersion = this.version;
-    this.lastWrittenFingerprint = this.fingerprint;
-    const dirty = this.dirty;
-    if (processed instanceof AllDirty) {
-      if (dirty === processed) {
-        this.dirty = null;
-      }
-    } else if (processed !== null) {
-      if (dirty !== null && !(dirty instanceof AllDirty)) {
-        this.clearDirtyEntries(dirty, processed);
-      }
+    this.written = written;
+    this.takeStat(sb);
+    if (epoch !== null) {
+      this.clearDirty(epoch, null);
     }
   }
 
-  /** Called by a session on close to clear the active session and release the mutex. */
+  /** Called by a session on close: the active one releases the mutex it holds; a lockFailed one holds nothing. */
   public clearSession(session: FileHashCacheSession): void {
     if (this.activeSession === session) {
       this.activeSession = null;
@@ -555,67 +685,13 @@ export class FileHashCacheInternal {
   }
 
   /**
-   * Write configuration fields into the stateBuf before a C++ call.
-   * `lockTimeoutMs` is always passed explicitly by the caller — typically
-   * an already-deducted timeout after waiting on the JS mutex.
-   *
-   * Hot path: when nothing about the cache config changed since the last
-   * sync (and the previously-written lockTimeoutMs is still correct), this
-   * is a single comparison and an early return — no buffer writes at all.
+   * Build a synthetic lockFailed session without calling C++, when the JS-mutex wait was cancelled or timed out. Like
+   * every lockFailed session it holds nothing and changes nothing: the active session, if any, stays.
    */
-  public syncStateBuf(lockTimeoutMs: number): void {
-    const sb = this.stateBuf;
-    if (this.sbInSync) {
-      // Config slots are already correct — only refresh lockTimeoutMs.
-      this.syncLockTimeout(lockTimeoutMs);
-      return;
-    }
-    const fp = this.fingerprint;
-    sb.writeUInt32LE(this.version, S_VERSION);
-    sb.writeInt32LE(lockTimeoutMs, S_LOCK_TIMEOUT);
-    sb.writeUInt32LE(this.fileCount, S_FILE_COUNT);
-    if (fp) {
-      sb.set(fp, S_FINGERPRINT);
-    } else {
-      sb.fill(0, S_FINGERPRINT, S_FINGERPRINT + 16);
-    }
-    this.sbLastLockTimeoutMs = lockTimeoutMs;
-    this.sbInSync = true;
-  }
-
-  /** Write lockTimeoutMs into stateBuf only when it differs from the last-synced
-   *  value. Shared by {@link syncStateBuf}'s hot path and the lock-only open. */
-  public syncLockTimeout(lockTimeoutMs: number): void {
-    if (this.sbLastLockTimeoutMs !== lockTimeoutMs) {
-      this.stateBuf.writeInt32LE(lockTimeoutMs, S_LOCK_TIMEOUT);
-      this.sbLastLockTimeoutMs = lockTimeoutMs;
-    }
-  }
-
-  /** Detach (and close) the previously installed session without releasing the JS slot. */
-  public detachActiveSession(): void {
-    const prev = this.activeSession;
-    if (prev) {
-      // Clear before closing so clearSession's identity check fails and release() is not called.
-      this.activeSession = null;
-      prev.close();
-    }
-  }
-
-  /**
-   * Build a synthetic lockFailed session without calling C++.
-   * Used when the JS-mutex wait was cancelled or timed out.
-   */
-  public makeLockFailedSession(): FileHashCacheSession {
-    const sb = this.stateBuf;
+  public makeLockFailedSession(config: CacheConfig): FileHashCacheSession {
+    const sb = this.newStateBuf(config, config.lockTimeoutMs);
     sb.writeUInt32LE(5, S_STATUS); // 5 = LOCK_FAILED in STATUS_MAP
-    sb.writeInt32LE(-1, S_FILE_HANDLE);
-    sb.writeDoubleLE(0, S_CACHE_STAT0);
-    sb.writeDoubleLE(0, S_CACHE_STAT1);
-    const dataBuf = bufferAlloc(HEADER_SIZE);
-    const session = new FileHashCacheSession(dataBuf, sb, this.rootPath, this.lockTimeoutMs, this);
-    this.activeSession = session;
-    return session;
+    return new FileHashCacheSession(bufferAlloc(HEADER_SIZE), sb, config, this);
   }
 
   /**
@@ -631,313 +707,200 @@ export class FileHashCacheInternal {
    * The sync split lets the common "slot free" case avoid an `async` method's
    * microtask + Promise allocation entirely.
    */
-  public waitForSlotFree(signal: AbortSignal | null | undefined, lockTimeoutMs: number): number | Promise<number> {
+  public waitForSlotFree(
+    key: string,
+    signal: AbortSignal | null | undefined,
+    lockTimeoutMs: number,
+  ): number | Promise<number> {
     const map = _pathMutexMap;
     if (map === undefined) {
       return 0;
     }
-    const key = this.cachePath;
     if (!map.has(key)) {
       return 0;
     }
     if (lockTimeoutMs === 0 || signal?.aborted) {
       return -1;
     }
-    return this.waitForSlotFreeSlow(signal, lockTimeoutMs, map, key);
+    return this.waitTurn(map, key, signal, lockTimeoutMs, false);
   }
 
   /**
-   * Slow path for {@link waitForSlotFree}: actually waits for the holder to release.
-   *
-   * Hot path optimizations:
-   *  - No signal AND no finite timeout (the default `lockTimeoutMs = -1`): plain
-   *    `await prev` in a tight loop. No race promise, no closures, no setTimeout,
-   *    no `performance.now()`, no abort listener. The prev promise is provably
-   *    never rejected, so single-arg `.then` is unnecessary too.
-   *  - Race path (signal and/or finite timeout): the resolver-shuttle closures
-   *    are allocated once per call, the abort listener is attached once, and
-   *    only the per-iteration race promise + optional setTimeout are recreated.
+   * Take the module-level path mutex for `key`: only while this instance holds no entry and nobody holds `key`.
+   * Not `async`: the free case returns `0` synchronously (no microtask, `busy` true before any await). Otherwise
+   * {@link waitTurn}'s elapsed ms, or `-1` on cancellation or timeout, never a throw (the caller reports lockFailed).
    */
-  public async waitForSlotFreeSlow(
-    signal: AbortSignal | null | undefined,
-    lockTimeoutMs: number,
-    map: Map<string, PathMutexSlot | null>,
-    key: string,
-  ): Promise<number> {
-    // Fastest contended path: no signal AND no finite timeout. Tight `await prev`
-    // loop with zero allocations beyond what `await` itself needs.
-    // The slot promise is provably never rejected (see release), so the bare
-    // `await` here cannot throw.
-    if (!signal && lockTimeoutMs < 0) {
-      while (true) {
-        const cur = map.get(key);
-        if (cur === undefined) {
-          return 0;
-        }
-        await lazySlotPromise(map, key, cur);
-      }
-    }
-
-    // Race path: with signal and/or finite timeout.
-    // Hoist the resolver-shuttle and its handlers so they are allocated exactly
-    // once per call, regardless of how many iterations the wait takes.
-    const start = performance.now();
-    let remaining = lockTimeoutMs; // > 0, or < 0 when paired with a signal
-    let resolver: ((ok: boolean) => void) | null = null;
-    const onPrev = (): void => {
-      const r = resolver;
-      if (r !== null) {
-        resolver = null;
-        r(true);
-      }
-    };
-    const onCancel = (): void => {
-      const r = resolver;
-      if (r !== null) {
-        resolver = null;
-        r(false);
-      }
-    };
-    if (signal) {
-      signal.addEventListener("abort", onCancel);
-    }
-    try {
-      while (true) {
-        // Re-check abort each iteration: it may have fired in the synchronous
-        // window between `resolver = null` and the next race-promise setup.
-        if (signal?.aborted) {
-          return -1;
-        }
-        // We store either `null` (no waiters yet) or a slot in the map, never
-        // undefined — so `get()` returning undefined unambiguously means "absent".
-        const cur = map.get(key);
-        if (cur === undefined) {
-          return performance.now() - start;
-        }
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const ok = await new Promise<boolean>((resolve) => {
-          resolver = resolve;
-          // slot promise never rejects, so single-arg .then is sufficient.
-          lazySlotPromise(map, key, cur ?? null).then(onPrev);
-          if (remaining > 0) {
-            timer = setTimeout(onCancel, remaining);
-          }
-        });
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
-        if (!ok) {
-          return -1;
-        }
-        // Holder released. Refresh the remaining budget; another waiter
-        // may have grabbed the slot in the meantime.
-        if (lockTimeoutMs > 0) {
-          remaining = lockTimeoutMs - (performance.now() - start);
-          if (remaining <= 0) {
-            return -1;
-          }
-        }
-      }
-    } finally {
-      if (signal) {
-        signal.removeEventListener("abort", onCancel);
-      }
-    }
-  }
-
-  /**
-   * Acquire the module-level path mutex.
-   *
-   * Fast path: if the slot is free, grab it synchronously and return `0`
-   * (so `busy` is true before any await). NOT marked `async` so that the
-   * fast path returns a plain number — avoids microtask + Promise wrapping
-   * that hurt the "no change" benchmark. The map entry is set to `null`
-   * (no allocation) — only contention promotes it to a real `PathMutexSlot`.
-   *
-   * Slow path: wait for the current holder via {@link waitForSlotFree}, then
-   * grab the slot. Returns the elapsed wait time in ms, or `-1` on cancellation
-   * / timeout (no slot was taken).
-   *
-   * Cancellation and timeout never throw — they return `-1` so the caller can
-   * synthesize a `lockFailed` result, mirroring the C++ side.
-   */
-  public acquire(signal: AbortSignal | null | undefined, lockTimeoutMs: number): number | Promise<number> {
-    const key = this.cachePath;
+  public acquire(key: string, signal: AbortSignal | null | undefined, lockTimeoutMs: number): number | Promise<number> {
     const map = _pathMutexMap ?? (_pathMutexMap = new Map());
     // Fast path: free slot, grab synchronously with ZERO allocations.
     // The map value stays `null` until a waiter promotes it to a real slot.
-    if (!map.has(key)) {
+    if (this.held.path === null && !map.has(key)) {
       map.set(key, null);
-      this.holdsSlot = true;
+      this.held.path = key;
       this.watcher?.pause(); // buffer watcher events for the whole locked window
       return 0;
     }
     // Slow path delegated to an async helper so the fast path stays sync.
-    return this.acquireSlow(signal, lockTimeoutMs, map, key);
+    return this.waitTurn(map, key, signal, lockTimeoutMs, true);
   }
 
-  public async acquireSlow(
-    signal: AbortSignal | null | undefined,
-    lockTimeoutMs: number,
+  /**
+   * Wait until nobody holds `key` (elapsed ms, `-1` on abort or timeout); with `take`, first until this instance's
+   * own entry is released (another instance taking that file next never holds this call up), then take `key`.
+   */
+  public async waitTurn(
     map: Map<string, PathMutexSlot | null>,
     key: string,
+    signal: AbortSignal | null | undefined,
+    lockTimeoutMs: number,
+    take: boolean,
   ): Promise<number> {
-    let totalElapsed = 0;
-    let remaining = lockTimeoutMs;
+    const start = performance.now();
     while (true) {
-      const w = this.waitForSlotFree(signal, remaining);
-      const waited = typeof w === "number" ? w : await w;
-      if (waited < 0) {
+      if (signal?.aborted) {
         return -1;
       }
-      totalElapsed += waited;
-      if (!map.has(key)) {
-        map.set(key, null);
-        this.holdsSlot = true;
-        this.watcher?.pause(); // buffer watcher events for the whole locked window
-        return totalElapsed;
-      }
-      // Another waiter grabbed it first — keep waiting with the remaining budget.
-      // (lockTimeoutMs === 0 is impossible here: waitForSlotFree returns -1 immediately
-      // for that case, so we'd have bailed at the `waited < 0` check above.)
-      if (lockTimeoutMs > 0) {
-        remaining = lockTimeoutMs - totalElapsed;
-        if (remaining <= 0) {
-          return -1;
+      const inTheWay = take ? (this.held.path ?? key) : key;
+      const slot = map.get(inTheWay);
+      if (slot === undefined) {
+        // Nothing in the way: this instance holds nothing (its entry is always in the map) and `key` is free.
+        if (take) {
+          map.set(key, null);
+          this.held.path = key;
+          this.watcher?.pause(); // buffer watcher events for the whole locked window
         }
+        return performance.now() - start;
+      }
+      if (!signal && lockTimeoutMs < 0) {
+        await lazySlotPromise(map, inTheWay, slot); // the slot promise never rejects
+        continue;
+      }
+      const remaining = lockTimeoutMs < 0 ? -1 : lockTimeoutMs - (performance.now() - start);
+      if (lockTimeoutMs >= 0 && remaining <= 0) {
+        return -1; // before lazySlotPromise: a try-once call allocates no slot nobody awaits
+      }
+      if (!(await raceRelease(lazySlotPromise(map, inTheWay, slot), signal, remaining))) {
+        return -1;
       }
     }
   }
 
   /** Release the module-level path mutex (no-op if we don't hold it). */
   public release(): void {
-    if (!this.holdsSlot) {
+    const held = this.held;
+    const key = held.path;
+    if (key === null) {
       return;
     }
-    this.holdsSlot = false;
-    const map = _pathMutexMap;
-    if (map !== undefined) {
-      const key = this.cachePath;
-      const slot = map.get(key);
-      map.delete(key);
-      // If a waiter promoted the entry to a real slot, resolve its promise.
-      if (slot !== undefined && slot !== null) {
-        slot.r();
-      }
-    }
+    held.path = null;
+    releasePathSlot(key);
     // Lock fully released — resume the watcher and flush anything buffered while
     // locked (paired 1:1 with the pause on slot acquire).
     this.watcher?.resume();
   }
 
   /**
-   * Run the open path on a worker thread, returning the resulting session.
+   * Run the open path on a worker thread for `config`, returning the resulting session.
    * Caller has already acquired the JS slot via {@link acquire}. On throw we
    * release both the OS lock (via cacheClose, which is a no-op if cacheOpen
    * never grabbed it) and the JS slot.
    */
   public async doOpen(
+    config: CacheConfig,
     signal: AbortSignal | null | undefined,
-    lockTimeoutMs: number,
     elapsedWaitMs: number,
   ): Promise<FileHashCacheSession> {
     let dataBuf: Buffer;
+    const sb = this.newStateBuf(config, deductTimeout(config.lockTimeoutMs, elapsedWaitMs));
     try {
-      if (this.activeSession !== null) {
-        this.detachActiveSession();
-      }
-      this.syncStateBuf(deductTimeout(lockTimeoutMs, elapsedWaitMs));
-
-      // Build dirty paths buffer for C++ watch-mode optimization.
-      //   `AllDirty`         → dirtyBuf=null           (stat everything)
-      //   `dirty === null`   → dirtyBuf=emptyBuf()     (nothing dirty)
-      //   `dirty` is a Set   → encoded paths           (stat just these)
+      // Only while a watcher vouches for the rest, C++ stats just the dirty paths: none for `null`, a Map's keys;
+      // otherwise (no such watcher, `AllDirty`) dirtyBuf stays null: stat everything.
       let dirtyBuf: Buffer | null = null;
       let dirtyCount = 0;
       const dirty = this.dirty;
-      let dirtyArray: string[] | null = null;
-      if (dirty === null) {
-        dirtyBuf = emptyBuf();
-      } else if (!(dirty instanceof AllDirty)) {
-        dirtyArray = Array.from(dirty);
-        dirtyBuf = encodeNormalizedPaths(dirtyArray);
-        dirtyCount = dirtyArray.length;
+      const epoch = this.dirtyEpoch;
+      let checked: string[] | null = null; // null: every file (none dirty before it are left)
+      const watcher = this.watchBaseline;
+      if (watcher !== null && !watcher.closed) {
+        if (dirty === null) {
+          dirtyBuf = emptyBuf();
+        } else if (!(dirty instanceof AllDirty)) {
+          checked = Array.from(dirty.keys());
+          dirtyBuf = encodeNormalizedPaths(checked);
+          dirtyCount = checked.length;
+        }
       }
 
-      const sb = this.stateBuf;
+      // Reuse is said, never inferred from an empty list.
+      const reuse = config.takesDiskList;
+      sb.writeUInt32LE(reuse ? FLAG_REUSE_LIST : 0, S_FLAGS);
+      const cachePathBuf = config.cachePathBuf();
+      const openedAtMs = Date.now();
       if (signal) {
         // Race path: attach abort listener; tear it down via try/finally so an
         // abort during the C++ work cannot leak the listener.
         const cancelCb = setupCancel(sb, signal);
         try {
-          dataBuf = await cacheOpen(
-            sb,
-            this.getCachePathBuf(),
-            this.encodedPaths,
-            this.getRootPathBuf(),
-            dirtyBuf,
-            dirtyCount,
-          );
+          dataBuf = await cacheOpen(sb, cachePathBuf, config.encodedPaths, config.rootPathBuf(), dirtyBuf, dirtyCount);
         } finally {
           teardownCancel(signal, cancelCb);
         }
       } else {
-        // Hot path: no signal, no listener to tear down. Inline the cancel
-        // flag clear (single 4-byte write) and skip the inner try/finally.
-        sb.writeUInt32LE(0, S_CANCEL_FLAG);
-        dataBuf = await cacheOpen(
-          sb,
-          this.getCachePathBuf(),
-          this.encodedPaths,
-          this.getRootPathBuf(),
-          dirtyBuf,
-          dirtyCount,
-        );
+        // Hot path: no signal, no listener to tear down, and the buffer's cancel flag is still clear.
+        dataBuf = await cacheOpen(sb, cachePathBuf, config.encodedPaths, config.rootPathBuf(), dirtyBuf, dirtyCount);
       }
 
-      // Clear the dirty state we just statted, but preserve anything invalidated
-      // *during* the async open (e.g. a manual invalidate() concurrent with this
-      // open) — only clear the exact entries we processed.
-      if (this.dirty === dirty) {
-        if (dirtyArray !== null && dirty !== null && !(dirty instanceof AllDirty)) {
-          this.clearDirtyEntries(dirty, dirtyArray);
-        } else {
-          this.dirty = null;
-        }
-      }
-      this.opened = true;
-
-      // Reuse-from-disk adopts the cache file's identity; an explicit `files: []`
-      // encodes identically but must not, or overwrite() would persist a list the
-      // caller never asked for.
-      if (this.reuseMode && this.fileCount === 0) {
+      // From here only `config` describes what was opened. Reuse-from-disk opened the disk's list: the session's,
+      // and the cache's too while it still takes the disk's list of this file under the same root.
+      let opened = config;
+      if (reuse) {
         const diskFc = dataBuf.readUInt32LE(H_FILE_COUNT);
         if (diskFc > 0) {
-          this.encodedPaths = extractEncodedPaths(dataBuf, diskFc);
-          this.fileCount = diskFc;
-          this.absoluteFiles = null;
-          // stateBuf's S_FILE_COUNT slot still holds the pre-adoption 0. Force a
-          // full re-sync so a later standalone overwrite() (which trusts the hot
-          // path when sbInSync) rewrites the adopted count instead of writing 0.
-          this.sbInSync = false;
-          // An active watch() started before this first open had an empty set;
-          // now that we've adopted the disk file list, push it to the watcher.
-          this.onFilesChanged?.();
+          const paths = extractEncodedPaths(dataBuf, diskFc);
+          opened = config.clone();
+          opened.encodedPaths = paths;
+          opened.fileCount = diskFc;
+          const now = this.config;
+          if (now.takesDiskList && now.rootPath === config.rootPath && this.describes(config)) {
+            let adopted = opened;
+            if (now !== config) {
+              adopted = now.clone();
+              adopted.encodedPaths = paths;
+              adopted.fileCount = diskFc;
+            }
+            this.config = adopted;
+            // An active watch() started before this first open had an empty set;
+            // now that we've adopted the disk file list, push it to the watcher.
+            this.onFilesChanged?.();
+          }
         }
       }
 
-      const session = new FileHashCacheSession(dataBuf, sb, this.rootPath, this.lockTimeoutMs, this);
-      this.activeSession = session;
+      const session = new FileHashCacheSession(dataBuf, sb, opened, this, openedAtMs);
+      const status = session.status;
+      if (status === "lockFailed") {
+        this.release(); // it holds no lock: nothing for the mutex to guard
+      } else {
+        this.activeSession = session;
+        this.held.stateBuf = sb;
+      }
 
-      if (session.status === "upToDate") {
-        this.lastWrittenVersion = this.version;
-        this.lastWrittenFingerprint = this.fingerprint;
-        if (this.touchOnUse) {
+      if (status !== "lockFailed" && this.describes(config)) {
+        this.clearDirty(epoch, checked); // a lockFailed open statted nothing
+        this.opened = true;
+        this.takeStat(sb);
+        if (status === "upToDate") {
+          this.written = opened;
+        }
+      }
+
+      if (status === "upToDate") {
+        if (config.touchOnUse) {
           // A hit IS a use. Not awaited — the stamp is advisory, so it must not
           // cost the hit path a syscall's latency; a read-only cache dir just
           // keeps its old timestamp.
           const now = Date.now() / 1000;
-          utimes(this.cachePath, now, now).catch(noopCatch);
+          promises.utimes(config.cachePath, now, now).catch(noopCatch);
         }
       }
 
@@ -945,7 +908,7 @@ export class FileHashCacheInternal {
     } catch (e) {
       // If cacheOpen acquired the OS lock but a later sync step threw, release
       // the held fd. cacheClose is a no-op when fileHandle is still invalid.
-      cacheClose(this.stateBuf);
+      cacheClose(sb);
       this.release();
       throw e;
     }
@@ -957,40 +920,74 @@ export class FileHashCacheInternal {
    * stat loop and dataBuf — the session carries no cache data.
    */
   public async doOpenLockOnly(
+    config: CacheConfig,
     signal: AbortSignal | null | undefined,
-    lockTimeoutMs: number,
     elapsedWaitMs: number,
   ): Promise<FileHashCacheSession> {
+    const sb = this.newStateBuf(config, deductTimeout(config.lockTimeoutMs, elapsedWaitMs));
     try {
-      if (this.activeSession !== null) {
-        this.detachActiveSession();
-      }
-      // Only lockTimeoutMs needs to be fresh in stateBuf; the rest of the
-      // config slots are unused by the lock-only worker.
-      const sb = this.stateBuf;
-      this.syncLockTimeout(deductTimeout(lockTimeoutMs, elapsedWaitMs));
-
       if (signal) {
         const cancelCb = setupCancel(sb, signal);
         try {
-          await cacheOpenLockOnly(sb, this.getCachePathBuf());
+          await cacheOpenLockOnly(sb, config.cachePathBuf());
         } finally {
           teardownCancel(signal, cancelCb);
         }
       } else {
-        sb.writeUInt32LE(0, S_CANCEL_FLAG);
-        await cacheOpenLockOnly(sb, this.getCachePathBuf());
+        await cacheOpenLockOnly(sb, config.cachePathBuf());
       }
 
-      const session = new FileHashCacheSession(null, sb, this.rootPath, this.lockTimeoutMs, this);
-      this.activeSession = session;
+      const session = new FileHashCacheSession(null, sb, config, this);
+      if (session.status === "lockFailed") {
+        this.release(); // it holds no lock: nothing for the mutex to guard
+      } else {
+        this.activeSession = session;
+        this.held.stateBuf = sb;
+      }
       return session;
     } catch (e) {
-      cacheClose(this.stateBuf);
+      cacheClose(sb);
       this.release();
       throw e;
     }
   }
+}
+
+/** Write `config`'s slots and the lock timeout C++ reads into a state buffer. */
+function writeConfigSlots(sb: Buffer, config: CacheConfig, lockTimeoutMs: number): void {
+  const fp = config.fingerprint;
+  if (fp) {
+    sb.set(fp, S_FINGERPRINT);
+  } else {
+    sb.fill(0, S_FINGERPRINT, S_FINGERPRINT + 16);
+  }
+  sb.writeUInt32LE(config.version, S_VERSION);
+  sb.writeInt32LE(lockTimeoutMs, S_LOCK_TIMEOUT);
+  sb.writeUInt32LE(config.fileCount, S_FILE_COUNT);
+}
+
+/** `true` once `released` resolves, `false` if `signal` aborts or `remainingMs` (when >= 0) passes first. */
+function raceRelease(
+  released: Promise<void>,
+  signal: AbortSignal | null | undefined,
+  remainingMs: number,
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = (ok: boolean): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      signal?.removeEventListener("abort", onAbort);
+      resolve(ok);
+    };
+    const onAbort = (): void => done(false);
+    signal?.addEventListener("abort", onAbort);
+    if (remainingMs >= 0) {
+      timer = setTimeout(onAbort, remainingMs);
+    }
+    void released.then(() => done(true));
+  });
 }
 
 /**
@@ -1004,4 +1001,18 @@ function deductTimeout(lockTimeoutMs: number, elapsedMs: number): number {
   }
   const remaining = lockTimeoutMs - elapsedMs;
   return remaining > 0 ? Math.floor(remaining) : 0;
+}
+
+/**
+ * `FAST_FS_HASH_RACY_TICK_MS` as each operation's state buffer carries it ({@link S_RACY_TICK_MS}): the timestamp tick
+ * of the racily-clean rule in ms (0 turns it off), or -1 for the default (20 ms, 2 s on whole-second volumes). Read per
+ * operation from this thread's `process.env`.
+ */
+function racyTickMs(): number {
+  const raw = process.env.FAST_FS_HASH_RACY_TICK_MS;
+  if (raw === undefined || !/^\d{1,7}$/.test(raw)) {
+    return -1; // unset, or not plain digits (" ", "1e3", "0x10"): the default
+  }
+  const ms = Number(raw);
+  return ms <= 3_600_000 ? ms : -1;
 }

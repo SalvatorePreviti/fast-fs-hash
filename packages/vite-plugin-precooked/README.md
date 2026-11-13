@@ -887,7 +887,8 @@ export interface PrecookedAlias {
  * - `true` / `"internal"` (default): emit `.map` files, remap frames
  *   inside `.precook.mjs` artifacts back to original coordinates.
  * - `"all-external"`: also remap externalized files with Node-known
- *   source maps (slight per-error overhead).
+ *   source maps (slight per-error overhead): files Node loaded itself, never
+ *   code the test runner evaluated, whose frames the runner remaps.
  *
  * **Object form** — set disk-emission knobs explicitly:
  * - `mode`: one of `"none" | "internal" | "all-external"`. Default `"internal"`.

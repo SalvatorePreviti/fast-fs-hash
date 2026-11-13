@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+
 import { hashesToHexArray, hashToHex } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -55,7 +57,17 @@ describe("hashToHex", () => {
   // yields for an unreadable file).
   it("returns empty string, not a zeroed digest, for a non-buffer or non-integer offset", () => {
     const zeroDigest = "0".repeat(32);
-    for (const bad of [123, {}, true, "str", [], new DataView(new ArrayBuffer(16))]) {
+    for (const bad of [
+      123,
+      {},
+      true,
+      "str",
+      [],
+      new DataView(new ArrayBuffer(16)),
+      new Uint32Array(16),
+      new Int8Array(16).fill(-1),
+      runInNewContext("new Int8Array(16).fill(-1)"), // another realm's
+    ]) {
       expect(hashToHex(bad as unknown as Uint8Array)).toBe("");
     }
     const hash = new Uint8Array(32);
@@ -82,7 +94,17 @@ describe("hashesToHexArray", () => {
 
   // Same NaN-length hazard as hashToHex: a non-buffer must not yield zeroed digests.
   it("returns empty array for a non-buffer", () => {
-    for (const bad of [123, {}, true, "str", { length: 32 }]) {
+    for (const bad of [
+      123,
+      {},
+      true,
+      "str",
+      { length: 32 },
+      new Uint32Array(16),
+      new Float64Array(4),
+      new Int8Array(16).fill(-1),
+      runInNewContext("new Int8Array(16).fill(-1)"), // another realm's
+    ]) {
       expect(hashesToHexArray(bad as unknown as Uint8Array)).toEqual([]);
     }
   });

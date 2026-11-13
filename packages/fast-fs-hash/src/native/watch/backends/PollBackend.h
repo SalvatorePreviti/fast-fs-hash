@@ -23,6 +23,7 @@
 #include "../Watcher.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -63,6 +64,7 @@ namespace fast_fs_hash {
   struct WatchWalkScope {
     const std::vector<std::string> * roots = nullptr;
     IgnoreBases start;
+    const std::atomic<bool> * stop = nullptr;  // once true, the walk ends before its next folder: the backend stops
   };
 
   inline WatchWalkScope watch_walk_scope(const std::vector<std::string> & roots, const std::string & start) {
@@ -584,6 +586,9 @@ namespace fast_fs_hash {
 #endif
 
     while (!stack.empty()) {
+      if (scope.stop != nullptr && scope.stop->load(std::memory_order_relaxed)) [[unlikely]] {
+        return;  // the watcher is closing (cancelWalks): what it gathered is never delivered
+      }
       const std::string rel = std::move(stack.back());
       stack.pop_back();
       uint32_t dirBases = stackBases.back();  // the set stacked with it, then its entries' once its listing is read
@@ -954,10 +959,13 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, FileMeta> & out,
     bool dirs = false,
     bool shallow = false,
-    WalkLinks * links = nullptr
+    WalkLinks * links = nullptr,
+    const std::atomic<bool> * stop = nullptr
   ) {
     for (const auto & root : roots) {
-      watch_scan_root(root, ign, follow, out, dirs, watch_walk_scope(roots, root), shallow, links);
+      WatchWalkScope scope = watch_walk_scope(roots, root);
+      scope.stop = stop;
+      watch_scan_root(root, ign, follow, out, dirs, scope, shallow, links);
     }
   }
 

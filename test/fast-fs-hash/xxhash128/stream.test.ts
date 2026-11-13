@@ -18,6 +18,8 @@
  * - incremental feeding matches single-shot digest
  */
 
+import { execFileSync, spawn } from "node:child_process";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { ALL_BACKENDS, hex, makeAsciiString, makeBuffer, setupFixtures, writeFixture } from "./_helpers_new";
@@ -286,6 +288,20 @@ describe.each(ALL_BACKENDS)("%s backend", (_name, backend) => {
       await s.addFile(p);
       expect(hex(s.digest())).toBe(expected);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "reads a file whose reads come back short (a FIFO) to its end",
+      async () => {
+        const fifo = writeFixture("stream-fifo.placeholder", Buffer.alloc(0)).replace(/placeholder$/, "fifo");
+        execFileSync("mkfifo", [fifo]);
+        // The writer pauses between its two halves, so the reader's first read returns only the first.
+        const writer = spawn("sh", ["-c", 'exec 3>"$0"; printf AAAA >&3; sleep 0.1; printf BBBB >&3', fifo]);
+        const s = new XxHash128Stream();
+        await s.addFile(fifo);
+        await new Promise((r) => writer.once("exit", r));
+        expect(hex(s.digest())).toBe(hex(digestBuffer(Buffer.from("AAAABBBB"))));
+      },
+    );
 
     it("sequential addFile matches digestFilesSequential", async () => {
       const p1 = writeFixture("stream-seq-a.bin", makeBuffer(500, 1));

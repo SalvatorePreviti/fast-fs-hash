@@ -16,11 +16,15 @@ namespace fast_fs_hash {
     }
   }  // namespace detail
 
-  /** Size and modification time, from one stat — everything a content-keyed cache decides on. */
+  /** Size, modification time and (POSIX) inode and change time, from one stat — what a content-keyed cache
+   *  decides on. A file replaced by one of the same size and mtime (npm's fixed 1985 stamp, `tar -x`, `cp -p`)
+   *  still gets a new inode or ctime: `utimes` cannot set ctime. Windows' attribute call gives neither (0). */
   struct FshFileStamp {
     uint64_t bytes = 0;
     /** Comparable with {@link fsh_now_stamp}: nanoseconds on POSIX, FILETIME ticks on Windows. */
     uint64_t mtime = 0;
+    uint64_t ino = 0;
+    uint64_t ctime = 0;
   };
 
   /** False when the path is missing or is not a regular file. */
@@ -40,11 +44,15 @@ namespace fast_fs_hash {
       return false;
     }
     out.bytes = static_cast<uint64_t>(st.st_size);
+    out.ino = static_cast<uint64_t>(st.st_ino);
 #  ifdef __APPLE__
     out.mtime =
       static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+    out.ctime =
+      static_cast<uint64_t>(st.st_ctimespec.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_ctimespec.tv_nsec);
 #  else
     out.mtime = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+    out.ctime = static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_ctim.tv_nsec);
 #  endif
 #endif
     return true;
@@ -76,7 +84,7 @@ namespace fast_fs_hash {
 #endif
 
   /**
-   * `path\0size\0mtime` — the cache key for anything keyed on a file's CONTENT rather than its location,
+   * `path\0size\0mtime\0ino\0ctime` — the cache key for anything keyed on a file's CONTENT rather than its location,
    * so a rebuilt file is never served stale. Content hashing would be airtight and costs a full read,
    * which is the thing these caches exist to avoid.
    *
@@ -87,6 +95,8 @@ namespace fast_fs_hash {
     out.assign(path);
     detail::fsh_append_uint(out, st.bytes);
     detail::fsh_append_uint(out, st.mtime);
+    detail::fsh_append_uint(out, st.ino);
+    detail::fsh_append_uint(out, st.ctime);
   }
 
   /** {@link fsh_file_stamp_key} for a caller with no use for the stamp itself. */

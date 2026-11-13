@@ -2,7 +2,18 @@
  * `writeFileAtomic`: a temp file beside the target, renamed over it — so a reader sees the old bytes or
  * the new ones, and a failure leaves neither a partial file nor a temp one.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import {
@@ -34,6 +45,58 @@ describe("writeFileAtomic", () => {
     await writeFileAtomic(file, "2nd");
     expect(readFileSync(file, "utf8")).toBe("2nd");
     expect(readdirSync(ROOT).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "keeps the target's mode, as an executable script stays executable",
+    async () => {
+      const file = path.join(ROOT, "script.sh");
+      writeFileSync(file, "#!/bin/sh\necho 1\n");
+      chmodSync(file, 0o755);
+      await writeFileAtomic(file, "#!/bin/sh\necho 2\n");
+      expect([readFileSync(file, "utf8"), statSync(file).mode & 0o777]).toEqual(["#!/bin/sh\necho 2\n", 0o755]);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")("writes through a symlink to its target, keeping the link", async () => {
+    const target = path.join(ROOT, "link-target.txt");
+    const link = path.join(ROOT, "link.txt");
+    writeFileSync(target, "old");
+    symlinkSync(target, link);
+    await writeFileAtomic(link, "new");
+    const unchanged = await writeFileAtomicIfChanged(link, "new");
+    expect([lstatSync(link).isSymbolicLink(), readFileSync(target, "utf8"), unchanged]).toEqual([
+      true,
+      "new",
+      WRITE_FILE_UNCHANGED,
+    ]);
+  });
+
+  test.skipIf(process.platform === "win32")("replaces a dangling symlink with the file", async () => {
+    const link = path.join(ROOT, "dangling.txt");
+    symlinkSync(path.join(ROOT, "no-such-target.txt"), link);
+    await writeFileAtomic(link, "data");
+    expect([lstatSync(link).isSymbolicLink(), readFileSync(link, "utf8")]).toEqual([false, "data"]);
+  });
+
+  test.skipIf(process.platform === "win32")("replaces a symlink to a folder with the file", async () => {
+    const folder = path.join(ROOT, "link-folder");
+    const link = path.join(ROOT, "folder-link.txt");
+    mkdirSync(folder);
+    symlinkSync(folder, link);
+    const result = await writeFileAtomic(link, "data");
+    expect([result, lstatSync(link).isSymbolicLink(), readFileSync(link, "utf8"), readdirSync(folder)]).toEqual([
+      WRITE_FILE_WRITTEN,
+      false,
+      "data",
+      [],
+    ]);
+  });
+
+  test("writes a file whose name is near the 255-byte limit", async () => {
+    const file = path.join(ROOT, "n".repeat(240));
+    const result = await writeFileAtomic(file, "long");
+    expect([result, readFileSync(file, "utf8")]).toEqual([WRITE_FILE_WRITTEN, "long"]);
   });
 
   test("creates missing parent directories", async () => {

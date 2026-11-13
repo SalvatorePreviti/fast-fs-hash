@@ -616,17 +616,24 @@ const toPath = (s) => {
   return s;
 };
 
-/** A frame worth probing for a map under `all-external`. `node:` internals never
- *  have one, and probing is what loads the native addon — so a stack that is
- *  entirely node internals must not pay for it. Real paths start `/` or `f`, so
- *  the first charCode rejects them in one comparison. */
-const isRemappable = (file) =>
-  file != null &&
-  (file.charCodeAt(0) !== 110 /* n */ ||
-    file.charCodeAt(1) !== 111 /* o */ ||
-    file.charCodeAt(2) !== 100 /* d */ ||
-    file.charCodeAt(3) !== 101 /* e */ ||
-    file.charCodeAt(4) !== 58); /* : */
+/** node's CommonJS module table (`require.cache`), taken at the first frame that asks. */
+let _cjsCache;
+
+/** A frame worth probing for a map under `all-external`: a file node itself loaded, as a `file:` URL (native ESM),
+ *  a path in `require.cache` (native CJS), or a CJS module's own top level, called by node's loader (one that throws
+ *  there has left the cache by the time its stack is formatted). Any other plain path is code a runner evaluated
+ *  under its file's name (vitest's `vm.runInThisContext`): its positions are the transformed text's, so the file's
+ *  own map would misplace them, and the runner remaps them itself. `node:` internals are none of these. */
+const isRemappable = (file, callSites, i) => {
+  if (file == null) {
+    return false;
+  }
+  if (file.charCodeAt(0) === 102 /* f */ && file.startsWith("file:")) {
+    return true;
+  }
+  _cjsCache ??= process.getBuiltinModule("node:module").createRequire(import.meta.url).cache;
+  return _cjsCache[file] !== undefined || callSites[i + 1]?.getFileName() === "node:internal/modules/cjs/loader";
+};
 
 /** The targeted mode's candidate: our own artifacts, which are the only frames that carry a map. */
 const isArtifact = (file) => file?.endsWith(".precook.mjs");
@@ -648,7 +655,7 @@ const _prepare = (err, callSites) => {
   for (let i = 0, len = callSites.length; i < len; i++) {
     const cs = callSites[i];
     const file = cs.getFileName();
-    if (!_isCandidate(file)) {
+    if (!_isCandidate(file, callSites, i)) {
       continue;
     }
     const sm = loadSourceMap(file);

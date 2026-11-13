@@ -20,7 +20,10 @@
  *
  * `dir_stats_run` additionally breaks the count into files/dirs/others and sums
  * regular-file sizes (a BigInt on the JS side). It stats only regular files for
- * their size (POSIX); on Win32 the size is already in WIN32_FIND_DATAW.
+ * their size (POSIX, relative to the open folder); on Win32 the size is already in WIN32_FIND_DATAW.
+ *
+ * A subdirectory is opened without following a link, so one swapped in after its parent was listed is never
+ * walked (the last path component only; an ancestor swapped meanwhile is followed); a root that is a link is followed.
  *
  * Tolerant: an unreadable root (or subdir, when recursive) contributes 0 rather
  * than throwing. Self-contained: no coupling to the watcher/cache layers.
@@ -40,7 +43,9 @@
 
 #ifndef _WIN32
 #  include <dirent.h>
+#  include <fcntl.h>
 #  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 #if defined(__APPLE__)
 #  include <sys/attr.h>
@@ -168,6 +173,26 @@ namespace fast_fs_hash {
 
 #  endif
 
+  /** The folder at `path`, a link followed only for a root (`follow`): a subdirectory replaced by a link after its
+   *  parent was listed is refused, never walked (its last component only: an ancestor swapped meanwhile is not seen).
+   */
+  inline int count_open_fd_(const std::string & path, bool follow) noexcept {
+    return ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
+  }
+
+  /** {@link count_open_fd_} as a readdir stream. */
+  inline DIR * count_open_dir_(const std::string & path, bool follow) noexcept {
+    const int fd = count_open_fd_(path, follow);
+    if (fd < 0) {
+      return nullptr;
+    }
+    DIR * d = ::fdopendir(fd);
+    if (!d) {
+      ::close(fd);
+    }
+    return d;
+  }
+
   inline void count_files_run(
     const std::vector<std::string> & roots, const CountFilesOptions & o, CountFilesResult & res
   ) noexcept {
@@ -200,12 +225,15 @@ namespace fast_fs_hash {
     const bool hasFilter = count_has_filter_(o);
     const bool hasExclude = !o.excludeGlobs->empty();
     std::vector<std::string> stack(roots.rbegin(), roots.rend());  // scan roots left-to-right
+    size_t rootsLeft = roots.size();  // the bottom of the stack; subdirectories go on top
 
     while (!stack.empty()) {
+      const bool isRoot = stack.size() <= rootsLeft;
+      rootsLeft -= isRoot ? 1 : 0;
       const std::string dir = std::move(stack.back());
       stack.pop_back();
 
-      DIR * d = ::opendir(dir.c_str());
+      DIR * d = count_open_dir_(dir, isRoot);
       if (!d) {
         continue;
       }
@@ -232,18 +260,16 @@ namespace fast_fs_hash {
           default: kind = 3; break;
         }
 #  endif
-        std::string full;
         if (kind == 0) {
-          full = dir + "/" + name;
           struct stat st;
-          if (::lstat(full.c_str(), &st) != 0) {
+          if (::fstatat(::dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             continue;
           }
           kind = S_ISDIR(st.st_mode) ? 1 : (S_ISREG(st.st_mode) ? 2 : 3);
         }
 
         if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
-          stack.push_back(full.empty() ? dir + "/" + name : std::move(full));  // descend real dirs only
+          stack.push_back(dir + "/" + name);  // descend real dirs only
         }
         if (o.onlyFiles && kind != 2) {
           continue;  // restrict to regular files
@@ -269,60 +295,69 @@ namespace fast_fs_hash {
     const bool hasFilter = count_has_filter_(o);
     const bool hasExclude = !o.excludeGlobs->empty();
     std::vector<std::string> stack(roots.rbegin(), roots.rend());
+    size_t rootsLeft = roots.size();  // the bottom of the stack; subdirectories go on top
 
     while (!stack.empty()) {
+      const bool isRoot = stack.size() <= rootsLeft;
+      rootsLeft -= isRoot ? 1 : 0;
       const std::string dir = std::move(stack.back());
       stack.pop_back();
 
 #  if defined(__APPLE__)
-      // Bulk enumeration replaces one lstat per file with a shared syscall. Only
-      // when `max` is unset: the readdir path stops the instant the cap is hit,
-      // and reproducing that mid-record would change which entries land in the
-      // tally. Accumulate locally so a mid-iteration failure can be discarded.
-      if (o.max == 0) {
-        DirStatsResult bulk;
-        std::vector<std::string> subdirs;
-        const bool ok = fsh_bulk_scan_dir(dir.c_str(), [&](const BulkDirEntry & e) {
-          const char * name = e.name;
-          const size_t nlen = e.nameLen;
-          const int kind = e.kind;
-          if (o.skipHidden && name[0] == '.') {
-            return;
-          }
-          if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
-            subdirs.emplace_back(dir + "/" + std::string(name, nlen));
-          }
-          if (o.onlyFiles && kind != 2) {
-            return;
-          }
-          if (hasFilter && !count_name_matches_(name, nlen, o)) {
-            return;
-          }
-          if (kind == 2) {
-            ++bulk.files;
-            bulk.bytes += e.size;
-          } else if (kind == 1) {
-            ++bulk.dirs;
-          } else {
-            ++bulk.others;
-          }
-          ++bulk.count;
-        });
-        if (ok) {
-          res.count += bulk.count;
-          res.files += bulk.files;
-          res.dirs += bulk.dirs;
-          res.others += bulk.others;
-          res.bytes += bulk.bytes;
-          for (auto & s : subdirs) {
-            stack.push_back(std::move(s));
-          }
-          continue;
+      // Bulk enumeration replaces one lstat per file with a shared syscall, stopping at `max`. Accumulate locally so
+      // a mid-iteration failure can be discarded; a folder that does not open is skipped, not retried by readdir.
+      const int fd = count_open_fd_(dir, isRoot);
+      if (fd < 0) {
+        continue;
+      }
+      const uint64_t budget = o.max == 0 ? 0 : o.max - res.count;  // res.count < o.max while the walk runs
+      DirStatsResult bulk;
+      std::vector<std::string> subdirs;
+      const bool ok = fsh_bulk_scan_fd(fd, [&](const BulkDirEntry & e) -> bool {
+        const char * name = e.name;
+        const size_t nlen = e.nameLen;
+        const int kind = e.kind;
+        if (o.skipHidden && name[0] == '.') {
+          return true;
         }
+        if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
+          subdirs.emplace_back(dir + "/" + std::string(name, nlen));
+        }
+        if (o.onlyFiles && kind != 2) {
+          return true;
+        }
+        if (hasFilter && !count_name_matches_(name, nlen, o)) {
+          return true;
+        }
+        if (kind == 2) {
+          ++bulk.files;
+          bulk.bytes += e.size;
+        } else if (kind == 1) {
+          ++bulk.dirs;
+        } else {
+          ++bulk.others;
+        }
+        ++bulk.count;
+        return budget == 0 || bulk.count < budget;
+      });
+      ::close(fd);
+      if (ok) {
+        res.count += bulk.count;
+        res.files += bulk.files;
+        res.dirs += bulk.dirs;
+        res.others += bulk.others;
+        res.bytes += bulk.bytes;
+        if (budget != 0 && bulk.count >= budget) {
+          return;
+        }
+        for (auto & s : subdirs) {
+          stack.push_back(std::move(s));
+        }
+        continue;
       }
 #  endif
 
-      DIR * d = ::opendir(dir.c_str());
+      DIR * d = count_open_dir_(dir, isRoot);
       if (!d) {
         continue;
       }
@@ -348,12 +383,10 @@ namespace fast_fs_hash {
           default: kind = 3; break;
         }
 #  endif
-        std::string full;
         struct stat st;
         bool haveStat = false;
         if (kind == 0) {
-          full = dir + "/" + name;
-          if (::lstat(full.c_str(), &st) != 0) {
+          if (::fstatat(::dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             continue;
           }
           haveStat = true;
@@ -361,7 +394,7 @@ namespace fast_fs_hash {
         }
 
         if (kind == 1 && o.recursive && !(hasExclude && count_name_excluded_(name, o))) {
-          stack.push_back(full.empty() ? dir + "/" + name : full);  // descend real dirs only
+          stack.push_back(dir + "/" + name);  // descend real dirs only
         }
         if (o.onlyFiles && kind != 2) {
           continue;
@@ -371,13 +404,8 @@ namespace fast_fs_hash {
         }
 
         if (kind == 2) {
-          if (!haveStat) {
-            if (full.empty()) {
-              full = dir + "/" + name;
-            }
-            if (::lstat(full.c_str(), &st) != 0) {
-              continue;  // vanished mid-scan → skip (tolerant)
-            }
+          if (!haveStat && ::fstatat(::dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            continue;  // vanished mid-scan → skip (tolerant)
           }
           ++res.files;
           res.bytes += static_cast<uint64_t>(st.st_size);

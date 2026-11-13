@@ -69,14 +69,11 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
 
     const size_t fileCount = paths.count;
 
-    // Resolve the state: external instance state, or a local one for static mode.
+    // Hashed into a local state: fresh for static mode, a copy of the instance's committed only once every file went
+    // in, so a rejected call leaves the instance's state as it was.
     XXH3_state_t local_state;
-    XXH3_state_t * state;
-    if (is_static) {
-      state = &local_state;
-    } else {
-      state = reinterpret_cast<XXH3_state_t *>(this->state_ptr_);
-    }
+    XXH3_state_t * const state = &local_state;
+    auto * const instance = is_static ? nullptr : reinterpret_cast<XXH3_state_t *>(this->state_ptr_);
 
     if (fileCount == 0) [[unlikely]] {
       if (is_static) {
@@ -89,6 +86,8 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
 
     if (is_static) {
       XXH3_128bits_reset(state);
+    } else {
+      XXH3_copyState(state, instance);
     }
 
     AlignedPtr<uint8_t> rbuf(64, fast_fs_hash::READ_BUFFER_SIZE);
@@ -136,6 +135,8 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
 
     if (is_static) {
       XXH128_canonicalFromHash(reinterpret_cast<XXH128_canonical_t *>(this->digest_), XXH3_128bits_digest(state));
+    } else {
+      XXH3_copyState(instance, state);
     }
 
     this->signal();

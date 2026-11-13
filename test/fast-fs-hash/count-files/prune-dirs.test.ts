@@ -25,9 +25,8 @@ function freshRoot(): string {
 }
 
 /**
- * A subdirectory holding `files` × `size` bytes, with an explicit mtime for ordering.
- * Stamped last, and again by {@link touch} for anything added afterwards: writing into a
- * directory moves its mtime, which is the very thing these cases order units by.
+ * A subdirectory holding `files` × `size` bytes, its whole tree stamped with an explicit mtime for ordering, and
+ * again by {@link touch} for anything added afterwards: a unit's age is the newest mtime in its tree.
  */
 function unit(root: string, name: string, files: number, size: number, mtimeSec: number): string {
   const dir = join(root, name);
@@ -38,7 +37,16 @@ function unit(root: string, name: string, files: number, size: number, mtimeSec:
   return touch(dir, mtimeSec);
 }
 
+/** Stamp `dir` and everything under it, symlinks left alone. */
 function touch(dir: string, mtimeSec: number): string {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) {
+      touch(p, mtimeSec);
+    } else if (e.isFile()) {
+      utimesSync(p, mtimeSec, mtimeSec);
+    }
+  }
   utimesSync(dir, mtimeSec, mtimeSec);
   return dir;
 }
@@ -165,6 +173,67 @@ describe("pruneFiles unit: dir", () => {
     const r = await pruneFiles(root, { ...DIRS, maxAgeMs: 60_000, minAgeMs: 60_000 });
     expect(r.deleted).toBe(1);
     expect(readdirSync(root).sort()).toEqual(["fresh", "newest"]);
+  });
+
+  it("ages a directory by the newest file in its tree, not its own mtime", async () => {
+    const root = freshRoot();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const day = 86_400;
+    unit(root, "stale", 1, 10, nowSec - 40 * day);
+    const rebuilt = unit(root, "rebuilt", 1, 10, nowSec - 40 * day);
+    mkdirSync(join(rebuilt, "dist"));
+    writeFileSync(join(rebuilt, "dist", "out.js"), "x");
+    touch(join(rebuilt, "dist"), nowSec);
+    utimesSync(rebuilt, nowSec - 40 * day, nowSec - 40 * day);
+    unit(root, "older", 1, 10, nowSec - 39 * day);
+
+    const r = await pruneFiles(root, { ...DIRS, maxAgeMs: 30 * day * 1000 });
+    expect(r.deleted).toBe(2);
+    expect(readdirSync(root)).toEqual(["rebuilt"]);
+  });
+
+  it("keeps a directory whose tree is younger than minAgeMs under a count budget", async () => {
+    const root = freshRoot();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const day = 86_400;
+    const rebuilt = unit(root, "rebuilt", 1, 10, nowSec - 40 * day);
+    writeFileSync(join(rebuilt, "e0"), "rewritten in place");
+    utimesSync(rebuilt, nowSec - 40 * day, nowSec - 40 * day);
+    unit(root, "older", 1, 10, nowSec - 39 * day);
+
+    const r = await pruneFiles(root, { ...DIRS, maxCount: 1, minAgeMs: day * 1000 });
+    expect(r.deleted).toBe(1);
+    expect(readdirSync(root)).toEqual(["rebuilt"]);
+  });
+
+  it("keeps the directory with the newest tree under disk pressure", async () => {
+    const root = freshRoot();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const day = 86_400;
+    const rebuilt = unit(root, "rebuilt", 1, 10, nowSec - 40 * day);
+    writeFileSync(join(rebuilt, "e0"), "rewritten in place");
+    utimesSync(rebuilt, nowSec - 40 * day, nowSec - 40 * day);
+    unit(root, "older", 1, 10, nowSec - 39 * day);
+
+    const r = await pruneFiles(root, { ...DIRS, minFreeBytes: Number.MAX_SAFE_INTEGER, dryRun: true });
+    expect(r.deleted).toBe(1);
+    const kept = await pruneFiles(root, { ...DIRS, minFreeBytes: Number.MAX_SAFE_INTEGER });
+    expect([kept.deleted, readdirSync(root)]).toEqual([1, ["rebuilt"]]);
+  });
+
+  it("ages a directory by a subdirectory changed inside it", async () => {
+    const root = freshRoot();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const day = 86_400;
+    const emptied = unit(root, "emptied", 1, 10, nowSec - 40 * day);
+    mkdirSync(join(emptied, "sub"));
+    touch(emptied, nowSec - 40 * day);
+    utimesSync(join(emptied, "sub"), nowSec, nowSec); // a file deleted from it just now
+    unit(root, "stale", 1, 10, nowSec - 39 * day);
+
+    const r = await pruneFiles(root, { ...DIRS, maxAgeMs: 30 * day * 1000 });
+    expect(r.deleted).toBe(1);
+    expect(readdirSync(root)).toEqual(["emptied"]);
   });
 
   it("removes a tree of any depth", async () => {

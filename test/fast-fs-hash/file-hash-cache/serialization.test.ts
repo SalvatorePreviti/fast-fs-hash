@@ -4,7 +4,7 @@
  * Verifies that open(), write(), and overwrite() serialize correctly:
  * - Concurrent open() calls wait for the previous session to complete.
  * - session.write() blocks a concurrent open() until it finishes.
- * - overwrite() auto-closes a lingering session and serializes with open().
+ * - overwrite() waits for the cache's session and serializes with open().
  * - The `busy` getter reflects the current state.
  */
 
@@ -105,27 +105,6 @@ describe("open() serialization", () => {
 
     const session2 = await open2Promise;
     expect(order).toEqual(["open1", "close1", "open2"]);
-    session2.close();
-  });
-
-  it("second open() auto-closes lingering first session", async () => {
-    const cache = new FileHashCache({ cachePath: cp(), files: [fx("a.txt")], rootPath: FIXTURE_DIR });
-
-    const session1 = await cache.open();
-    expect(session1.disposed).toBe(false);
-
-    // Don't close session1 — start a second open. The second open should
-    // auto-close the first session when it runs.
-    // Since session1 is not closed, the mutex is still held. The second open
-    // will wait. We need to close session1 for the second open to proceed.
-    // Actually — let's verify the auto-close on overwrite instead, since
-    // open() requires the mutex to be released first.
-
-    session1.close();
-    expect(session1.disposed).toBe(true);
-
-    const session2 = await cache.open();
-    expect(session2.disposed).toBe(false);
     session2.close();
   });
 

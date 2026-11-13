@@ -12,6 +12,10 @@ namespace fast_fs_hash {
     CHANGED = 2,  // content changed (size or hash mismatch)
   };
 
+  /** CacheStateBuf::flags bits (JS→C++). */
+  static constexpr uint32_t CACHE_FLAG_RESOLVE_ONLY = 1;  // cacheWrite: resolve entries, write nothing
+  static constexpr uint32_t CACHE_FLAG_REUSE_LIST = 2;  // cacheOpen: no list of its own, take the disk's
+
   /**
    * Top 3 ino bits are ours: 63-62 = state, 61 = changed. The inode keeps the low
    * 61 (no filesystem exceeds that). stat_into clears them, so disk data is clean,

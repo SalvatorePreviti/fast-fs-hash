@@ -58,10 +58,10 @@ namespace fast_fs_hash {
     auto * worker = new FindNearestFileWorker(
       env,
       deferred,
-      info[0].As<Napi::String>().Utf8Value(),
+      absoluteStringArg(info, 0),
       count_read_string_array_(info[1]),
       extractStringArg(info, 2),
-      extractStringArg(info, 3),
+      absoluteStringArg(info, 3),
       count_read_bool_(info, 4)
     );
     worker->Queue();

@@ -24,13 +24,14 @@ import { binding } from "./init-native";
  *
  * - `minBytes`: skip files too small to share. V8 copies a short string instead of externalizing it,
  *   which drops the last reference and expires the entry, so every call would re-read it for nothing.
- * - `minAgeMs`: skip files written within this window. The cache is keyed on size and mtime, which is
- *   airtight only where mtime has real resolution; on a filesystem that rounds it, an in-place rewrite
- *   of identical length inside one tick would repeat the key. Leave it 0 where the *name* already
- *   changes with the content, since then the key cannot lie.
+ * - `minAgeMs`: skip files written within this window. The cache is keyed on size, mtime and (POSIX)
+ *   inode and ctime, which is airtight only where the times have real resolution; on a filesystem that
+ *   rounds them, an in-place rewrite of identical length inside one tick would repeat the key. Leave it
+ *   0 where the *name* already changes with the content, since then the key cannot lie.
  *
  * The buffer is released when the isolates that used it are gone. Repeated calls for the same path
- * return the same shared text while it is live, and re-read it once its size or mtime changes.
+ * return the same shared text while it is live, and re-read it once its size or mtime (on POSIX, inode
+ * or ctime) changes.
  *
  * For text you LOAD — modules, artifacts — not a `readFileSync` replacement. Every buffer V8 keeps a
  * pointer into is pinned for the isolate's lifetime (its finalizer cannot run safely at teardown), so a

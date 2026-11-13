@@ -8,6 +8,7 @@
 #include "FfshFile.h"
 
 #include <algorithm>
+#include <chrono>
 #include <lz4.h>
 
 namespace fast_fs_hash {
@@ -32,6 +33,47 @@ namespace fast_fs_hash {
       statOut[0] = 0;
       statOut[1] = 0;
     }
+  }
+
+  /** The wall clock in unix nanoseconds, the unit of every CacheEntry time. */
+  inline uint64_t cacheNowNs() noexcept {
+    return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+    );
+  }
+
+  /**
+   * Git's racily-clean rule: an entry whose stored mtime or ctime falls within one timestamp tick of the window its
+   * write's stats were taken in ([statsSinceNs - tick, writtenAtNs + tick]) could have been rewritten after its hash
+   * inside that tick, keeping size, times and inode, so a matching stat does not vouch for it: whoever compares the
+   * stat (the open, or the write for an entry the open left) re-hashes it.
+   * `tickNs`: 0 turns the rule off, negative is the default, 20 ms (Linux jiffies, Windows' clock), or 2 s for an
+   * entry whose times are whole seconds (HFS+ keeps 1 s, FAT 2 s).
+   */
+  FSH_FORCE_INLINE bool cacheEntryRacy(
+    uint64_t mtimeNs, uint64_t ctimeNs, uint64_t statsSinceNs, uint64_t writtenAtNs, int64_t tickNs
+  ) noexcept {
+    constexpr uint64_t WIDE = 2000000000ULL;
+    const uint64_t maxTick = tickNs > 0 ? static_cast<uint64_t>(tickNs) : WIDE;
+    const uint64_t lo = statsSinceNs > maxTick ? statsSinceNs - maxTick : 0;
+    const uint64_t hi = writtenAtNs + maxTick;
+    const bool mIn = mtimeNs >= lo && mtimeNs <= hi;
+    const bool cIn = ctimeNs >= lo && ctimeNs <= hi;
+    if ((!mIn && !cIn) || tickNs == 0) [[likely]] {  // an old file: two compares
+      return false;
+    }
+    if (tickNs > 0 || (mtimeNs % 1000000000ULL == 0 && ctimeNs % 1000000000ULL == 0)) {
+      return true;
+    }
+    constexpr uint64_t TICK = 20000000ULL;
+    const uint64_t lo20 = statsSinceNs > TICK ? statsSinceNs - TICK : 0;
+    const uint64_t hi20 = writtenAtNs + TICK;
+    return (mtimeNs >= lo20 && mtimeNs <= hi20) || (ctimeNs >= lo20 && ctimeNs <= hi20);
+  }
+
+  FSH_FORCE_INLINE bool CacheStateBuf::racy(uint64_t mtimeNs, uint64_t ctimeNs) const noexcept {
+    const int64_t tickNs = this->racyTickMs < 0 ? -1 : static_cast<int64_t>(this->racyTickMs) * 1000000;
+    return cacheEntryRacy(mtimeNs, ctimeNs, this->racySinceNs, this->racyWrittenNs, tickNs);
   }
 
   /** Initial threads for CacheOpen stat-match (stat-only is kernel-bound, 4 is optimal). */
@@ -62,7 +104,10 @@ namespace fast_fs_hash {
   }
 
   /**
-   * Write [header][uncompressed section][body] to a locked fd.
+   * Write [header][uncompressed section][body][trailer] to a locked fd. The trailer (CacheTrailer) records
+   * `statsSinceNs` and this write's time for the racily-clean rule, and a checksum of every byte before it, how a
+   * reader tells a whole write from one torn by a crash or a failed `writev` (the file is rewritten in place: a rename
+   * would break the flock held on its inode).
    *
    * The body is tried with LZ4. If LZ4 fails to shrink it (incompressible
    * payload, very small body), the body is written plain. Either way the
@@ -79,6 +124,7 @@ namespace fast_fs_hash {
    * @param bodyLen      Byte length of the body.
    * @param file         Locked fd — closed by this function.
    * @param statOut      Output: cache file stat hash [stat0, stat1].
+   * @param statsSinceNs No stat or hash this write's session took is older (the trailer's racily-clean bound).
    */
   inline bool compressAndWriteCache(
     CacheHeader * hdr,
@@ -87,7 +133,8 @@ namespace fast_fs_hash {
     const uint8_t * body,
     size_t bodyLen,
     FfshFile & file,
-    double * statOut
+    double * statOut,
+    uint64_t statsSinceNs
   ) noexcept {
     if (bodyLen > CACHE_MAX_BODY_SIZE) [[unlikely]] {
       file.unlock_close();
@@ -127,7 +174,18 @@ namespace fast_fs_hash {
     }
 
     hdr->magic = CacheHeader::makeMagic(fmt);
-    const size_t actualFileSize = CacheHeader::SIZE + uncSize + bodyOutLen;
+    const bool hasUnc = uncSize > 0 && uncompressed;
+    const size_t actualFileSize = CacheHeader::SIZE + (hasUnc ? uncSize : 0) + bodyOutLen + CACHE_TRAILER_SIZE;
+    CacheTrailer trailer{statsSinceNs, cacheNowNs(), 0};
+    XXH3_state_t checksumState;
+    XXH3_64bits_reset(&checksumState);
+    XXH3_64bits_update(&checksumState, hdr, CacheHeader::SIZE);
+    if (hasUnc) {
+      XXH3_64bits_update(&checksumState, uncompressed, uncSize);
+    }
+    XXH3_64bits_update(&checksumState, bodyOutPtr, bodyOutLen);
+    XXH3_64bits_update(&checksumState, &trailer, offsetof(CacheTrailer, checksum));
+    trailer.checksum = XXH3_64bits_digest(&checksumState);
 
     if (!file) [[unlikely]] {
       return false;
@@ -138,15 +196,16 @@ namespace fast_fs_hash {
     // POSIX writev gathers the three segments in one syscall straight from
     // the source pointers — no staged outBuf, no memcpys. Win32 has no
     // kernel gather for regular files; its write_all_vec stages internally.
-    FfshIoVec iov[3];
+    FfshIoVec iov[4];
     int n = 0;
     iov[n++] = {hdr, CacheHeader::SIZE};
-    if (uncSize > 0 && uncompressed) {
+    if (hasUnc) {
       iov[n++] = {const_cast<uint8_t *>(uncompressed), uncSize};
     }
     if (bodyOutLen > 0) {
       iov[n++] = {const_cast<uint8_t *>(bodyOutPtr), bodyOutLen};
     }
+    iov[n++] = {&trailer, CACHE_TRAILER_SIZE};
     bool ok = file.seek(0) && file.write_all_vec(iov, n);
     ok = ok && file.truncate(actualFileSize);
 
@@ -179,6 +238,7 @@ namespace fast_fs_hash {
    * @param uncompressed New uncompressed payloads to embed (may differ from previous).
    * @param file         Locked fd — closed by this function.
    * @param statOut      Output: cache file stat hash [stat0, stat1]. Written on success.
+   * @param statsSinceNs No stat or hash this write's session took is older (the trailer's racily-clean bound).
    */
   inline bool assembleAndWriteCache(
     uint8_t * buf,
@@ -190,7 +250,8 @@ namespace fast_fs_hash {
     const ParsedPayloads & compressed,
     const ParsedPayloads & uncompressed,
     FfshFile & file,
-    double * statOut
+    double * statOut,
+    uint64_t statsSinceNs
   ) noexcept {
     // - Compute new compressed section sizes
     const size_t newCompCount = compressed.count();
@@ -276,7 +337,7 @@ namespace fast_fs_hash {
 
     // - Assemble the new body
     if (bodyTotal == 0) {
-      return compressAndWriteCache(hdr, uncPtr, uncSectionSize, nullptr, 0, file, statOut);
+      return compressAndWriteCache(hdr, uncPtr, uncSectionSize, nullptr, 0, file, statOut, statsSinceNs);
     }
     OwnedBuf<> body = OwnedBuf<>::alloc(bodyTotal);
     if (!body) [[unlikely]] {
@@ -315,7 +376,7 @@ namespace fast_fs_hash {
       }
     }
 
-    return compressAndWriteCache(hdr, uncPtr, uncSectionSize, body.ptr, bodyTotal, file, statOut);
+    return compressAndWriteCache(hdr, uncPtr, uncSectionSize, body.ptr, bodyTotal, file, statOut, statsSinceNs);
   }
 
 }  // namespace fast_fs_hash

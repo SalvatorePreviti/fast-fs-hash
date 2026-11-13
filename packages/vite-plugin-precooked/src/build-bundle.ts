@@ -287,10 +287,10 @@ export async function buildBundle(config: PrecookedBundleConfig, opts: BuildBund
         ? { intro: setupIntro(sourceMaps.mode === "all-external", dirname(file), opts.projectRoot) }
         : {}),
       // `polyfillRequire` is deliberately LEFT ON. Rolldown's fallback is anchored at the artifact,
-      // so the intrinsics banner shadows it per file wherever it can — but it is not a redundant
-      // safety net, it is the only `require` some modules get: `preservePaths: false` installs no
-      // banner at all, and a literal `require("x")` rolldown cannot resolve (an optional dep in a
-      // try/catch) stays a runtime call the banner has no reason to shadow. Turning it off cost
+      // so the intrinsics transform points a file's computed `require` at the file's own — but it is
+      // not a redundant safety net, it is the only `require` some modules get: `preservePaths: false`
+      // installs no banner at all, and a literal `require("x")` rolldown cannot resolve (an optional
+      // dep in a try/catch) stays a runtime call the transform leaves alone. Turning it off cost
       // ag-grid3's suite 580 workers, every one of them "require is not defined".
       // One merged chunk is the invariant: this inlines internal `import()`
       // instead of splitting into sibling chunks (each a fresh worker disk read

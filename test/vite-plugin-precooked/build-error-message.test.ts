@@ -35,7 +35,7 @@ describe("vite-plugin-precooked: build-failure ergonomics", () => {
       // The original rolldown error is preserved as `cause` for diagnosis.
       expect((caught as Error).cause).toBeInstanceOf(Error);
     } finally {
-      await handle.dispose();
+      handle.dispose();
     }
   });
 });

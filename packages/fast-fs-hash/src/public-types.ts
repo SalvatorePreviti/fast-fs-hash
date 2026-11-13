@@ -21,7 +21,8 @@ export interface Lz4ReadAndCompressResult {
 export interface PruneResult {
   /** Candidate files examined (`0` when the size guard skipped the scan entirely). */
   scanned: number;
-  /** Files deleted — or, with `dryRun`, that would have been deleted. */
+  /** Files this call deleted — or, with `dryRun`, would have. One already gone (another sweep got there first) counts
+   *  nowhere, neither here nor in `errors`. */
   deleted: number;
   /** Sum of the deleted files' sizes in bytes, as a `bigint`. */
   deletedBytes: bigint;
@@ -123,8 +124,11 @@ export interface PruneFilesOptions {
    * node's compile cache (see {@link pruneNodeCompileCache}).
    *
    * Under `"dir"` every filter, the retention policy and {@link PruneResult}'s counts
-   * read as directories; `maxTotalBytes` / `minFreeBytes` then cost a full tree walk per
-   * candidate to size it, where the file mode gets sizes for free from the scan.
+   * read as directories. A directory's age is the newest mtime in its tree (its own, its
+   * subdirectories' and its files'), since a folder's own mtime moves only when an entry
+   * directly in it comes or goes. Measuring a tree costs a walk: every candidate's under
+   * `maxCount`, `maxTotalBytes` or `minFreeBytes`; under `maxAgeMs` alone, only the
+   * candidates whose own mtime is past the cutoff. The file mode gets both from the scan.
    *
    * Symlinks are never candidates and never followed, in either mode. Under `"dir"` an
    * evicted tree goes at any depth (bounded by the open-file limit, one directory per level;
@@ -162,8 +166,8 @@ export interface PruneFilesOptions {
   /** Keep at most this many newest units; delete the rest. `0`/omitted = no count limit. */
   maxCount?: number;
   /**
-   * Delete units whose newest file is older than this many milliseconds.
-   * `0`/omitted = no age limit.
+   * Delete units whose newest file is older than this many milliseconds (under
+   * `unit: "dir"`, the newest mtime in the tree). `0`/omitted = no age limit.
    *
    * Note what "old" means: mtime records when a file was *written*. For a cache
    * that is written once and read often this evicts backwards — the entry that
@@ -174,7 +178,8 @@ export interface PruneFilesOptions {
    */
   maxAgeMs?: number;
   /**
-   * Protection floor: never evict a unit whose newest file is younger than this,
+   * Protection floor: never evict a unit whose newest file (under `unit: "dir"`, the
+   * newest mtime in its tree) is younger than this,
    * whatever `maxCount` / `maxTotalBytes` / `minFreeBytes` would say. Their budgets
    * may then be exceeded — deliberately, since deleting an artifact something is
    * still using costs more than the overage. `0`/omitted = no floor.
@@ -234,11 +239,10 @@ export interface PruneFilesOptions {
    *
    * The timestamp is the mtime of a `.fast-fs-hash-prune` file in the directory
    * (the first one, when several are pruned together), suffixed with
-   * {@link PruneFilesOptions.id} when there is one. It is dot-prefixed, so the
-   * default `skipHidden` keeps the sweep from ever deleting its own marker — if you
-   * pass `skipHidden: false`, expect the marker to be a candidate like anything
-   * else. Writing it is best-effort: a read-only directory still prunes, it just
-   * prunes every time. `dryRun` neither reads nor writes it.
+   * {@link PruneFilesOptions.id} when there is one. Markers are never candidates, with
+   * `skipHidden: false` too (only {@link removeFiles} deletes them). Writing it is best-effort: a read-only directory
+   * still prunes, it just prunes every time. `dryRun` neither reads nor writes it. A timestamp more than one interval in the future (a
+   * clock set back, a directory copied from another machine) is ignored, so it cannot stop sweeps for years.
    *
    * Combines with `leaseMs`: the free in-process gate runs first, the stat second.
    */
@@ -273,14 +277,16 @@ export interface PruneCompileCacheOptions {
    * The `NODE_COMPILE_CACHE` root. Defaults to the parent of the directory this process
    * is actually using, so the caller does not have to re-derive it from the environment.
    * Pass it to sweep a root no process here has enabled — nothing is pinned then, so the
-   * `keep` rules below fall back to "never the newest".
+   * `keep` rules below fall back to "never the newest". An empty string is refused with a `TypeError` (it would
+   * resolve to the working directory).
    */
   dir?: string;
   /** Evict a build's directory after this long unused. Default 30 days. */
   maxAgeMs?: number;
   /** Protection floor — never evict a directory younger than this. Default 1 day. */
   minAgeMs?: number;
-  /** Also cap the root to this many build directories, newest first. Omitted ⇒ age only. */
+  /** Also cap the root to this many build directories, newest first. Omitted ⇒ age only. Costs a tree walk per
+   *  directory to age it. */
   maxCount?: number;
   /** Also cap the root's total size. Costs a tree walk per directory to measure. */
   maxTotalBytes?: number | bigint;

@@ -159,6 +159,20 @@ describe.each(ALL_BACKENDS)("%s backend", (_name, backend: BackendInstance) => {
   // ═══════════════════════════════════════════════════════════════════════
 
   describe("Stream addFiles: error recovery", () => {
+    it("a rejected addFiles leaves the stream as it was before the call, for a missing file and a read error", async () => {
+      const prefix = makeBuffer(300, 77);
+      const pA = writeFixture("addfiles-reject-a.bin", makeBuffer(500, 1));
+      const expected = hex(digestBuffer(prefix));
+      const digests: string[] = [];
+      for (const bad of [MISSING, readErrorDir()]) {
+        const s = new XxHash128Stream();
+        s.addBuffer(prefix);
+        await expect(s.addFiles([pA, bad])).rejects.toThrow();
+        digests.push(hex(s.digest()));
+      }
+      expect(digests).toEqual([expected, expected]);
+    });
+
     it("open error mid-list: skipped, other files contribute", async () => {
       const a = makeBuffer(500, 1);
       const b = makeBuffer(800, 2);
