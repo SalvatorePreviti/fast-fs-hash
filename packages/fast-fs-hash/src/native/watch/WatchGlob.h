@@ -19,11 +19,14 @@ namespace fast_fs_hash {
   /** `*` and `?` never cross `/`, `**` between slashes does. No WM_PERIOD: a leading `*` matches dotfiles. */
   static constexpr int WATCH_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR;
 
-  /** Whether two strings are equal ignoring ASCII case, as git's core.ignoreCase compares. */
-  inline bool watch_equal_fold(const char * lhs, const char * rhs) noexcept {
-    for (;; ++lhs, ++rhs) {
-      const auto lhsChar = static_cast<unsigned char>(*lhs);
-      const auto rhsChar = static_cast<unsigned char>(*rhs);
+  /** Whether `n` bytes are equal, with `fold` ignoring ASCII case, as git's core.ignoreCase compares. */
+  inline bool watch_equal_n(const char * lhs, const char * rhs, size_t n, bool fold) noexcept {
+    if (!fold) {
+      return memcmp(lhs, rhs, n) == 0;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const auto lhsChar = static_cast<unsigned char>(lhs[i]);
+      const auto rhsChar = static_cast<unsigned char>(rhs[i]);
       if (lhsChar != rhsChar) {
         const unsigned char lhsFold =
           lhsChar >= 'A' && lhsChar <= 'Z' ? static_cast<unsigned char>(lhsChar | 0x20) : lhsChar;
@@ -32,19 +35,51 @@ namespace fast_fs_hash {
         if (lhsFold != rhsFold) {
           return false;
         }
-      } else if (lhsChar == 0) {
-        return true;
       }
     }
+    return true;
   }
+
+  /** How a pattern is compared, decided at parse: only real globs reach wildmatch. */
+  enum class IgnoreKind : uint8_t {
+    Literal,  // no wildcard nor escape: equal to the subject
+    Affix,  // one `*`, no other wildcard nor escape: the subject starts and ends as `glob` does, no `/` between
+    PathSuffix,  // `**/` and a literal holding a `/` (`glob` without the `**/`): the whole path, or its end after a `/`
+    Glob,  // wildmatch
+  };
 
   /** One gitignore(5) pattern, parsed. */
   struct IgnorePattern {
     std::string glob;  // matched against the path relative to the rules' base folder
+    uint32_t star = 0;  // Affix: the `*`'s index in `glob`
+    IgnoreKind kind = IgnoreKind::Glob;
     bool negated = false;  // `!`: a path it matches is kept
     bool dirOnly = false;  // a trailing `/`: matches folders only
     bool anchored = false;  // a `/` before the end: matched against the whole relative path, else its last name
-    bool literal = false;  // no wildcard nor escape: compared, not matched
+
+    /** Whether `subject` (`len` bytes, NUL-terminated) matches; `fold`: ignoring ASCII case. */
+    bool matches(const char * subject, size_t len, bool fold) const noexcept {
+      const char * text = this->glob.data();
+      const size_t textLen = this->glob.size();
+      switch (this->kind) {
+        case IgnoreKind::Literal: return len == textLen && watch_equal_n(text, subject, len, fold);
+        case IgnoreKind::Affix: {
+          const size_t star = this->star;
+          const size_t suffixLen = textLen - star - 1;
+          return len >= textLen - 1 && watch_equal_n(text, subject, star, fold) &&
+            watch_equal_n(text + star + 1, subject + len - suffixLen, suffixLen, fold) &&
+            memchr(subject + star, '/', len - star - suffixLen) == nullptr;
+        }
+        case IgnoreKind::PathSuffix:
+          return (len == textLen || (len > textLen && subject[len - textLen - 1] == '/')) &&
+            watch_equal_n(text, subject + len - textLen, textLen, fold);
+        case IgnoreKind::Glob: break;
+      }
+      // wildmatch's flags are int macros
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      const int flags = fold ? WATCH_GLOB_FLAGS | WM_CASEFOLD : WATCH_GLOB_FLAGS;
+      return ::wildmatch(text, subject, flags) == WM_MATCH;
+    }
   };
 
   /** One source's gitignore(5) lines, the last match deciding, each path matched relative to the rules' base folder. */
@@ -88,13 +123,11 @@ namespace fast_fs_hash {
       const size_t n = end - pos;
       std::string norm;
       norm.reserve(n);
-      bool literal = true;
       for (size_t i = 0; i < n;) {
         const char cur = text[i];
         if (cur == '\\' && i + 1 < n) {
           norm.append(text + i, 2);
           i += 2;
-          literal = false;
         } else if (cur == '*') {
           size_t j = i;
           while (j < n && text[j] == '*') {
@@ -103,21 +136,43 @@ namespace fast_fs_hash {
           const bool bounded = (i == 0 || text[i - 1] == '/') && (j == n || text[j] == '/');
           norm.append(j - i >= 2 && bounded ? "**" : "*");
           i = j;
-          literal = false;
         } else {
-          literal = literal && cur != '?' && cur != '[';
           norm.push_back(cur);
           ++i;
         }
       }
-      pattern.literal = literal;
       if (norm[0] == '/') {
-        pattern.glob = norm.substr(1);
+        norm.erase(0, 1);
         pattern.anchored = true;
       } else {
         pattern.anchored = norm.find('/') != std::string::npos;
-        pattern.glob = std::move(norm);
       }
+      // `**/x`, x holding no `/`, is x matched against the last name: a `*`, `?` or `[` never matches a `/`.
+      if (norm.starts_with("**/") && norm.find('/', 3) == std::string::npos) {
+        norm.erase(0, 3);
+        pattern.anchored = false;
+      }
+      size_t stars = 0;
+      size_t star = 0;
+      bool plain = true;  // no `?`, `[` nor escape
+      for (size_t i = 0; i < norm.size(); ++i) {
+        if (norm[i] == '*') {
+          ++stars;
+          star = i;
+        } else if (norm[i] == '?' || norm[i] == '[' || norm[i] == '\\') {
+          plain = false;
+        }
+      }
+      if (plain && stars == 0) {
+        pattern.kind = IgnoreKind::Literal;
+      } else if (plain && stars == 1) {
+        pattern.kind = IgnoreKind::Affix;
+        pattern.star = static_cast<uint32_t>(star);
+      } else if (plain && stars == 2 && norm.starts_with("**/")) {
+        pattern.kind = IgnoreKind::PathSuffix;  // the rest holds a `/`, else it lost its `**/` above
+        norm.erase(0, 3);
+      }
+      pattern.glob = std::move(norm);
       this->hasDirOnly = this->hasDirOnly || pattern.dirOnly;
       this->hasAnchored = this->hasAnchored || pattern.anchored;
       this->patterns.push_back(std::move(pattern));
@@ -126,32 +181,31 @@ namespace fast_fs_hash {
     /** The last pattern matching this one path decides it: +1 ignored, -1 kept by a negation, 0 none matched.
      *  `rel`: the path relative to the rules' base folder; `fold`: ignoring ASCII case. */
     int verdict(const char * rel, bool isDir, bool fold = false) const noexcept {
+      const IgnorePattern * patterns = this->patterns.data();
+      size_t i = this->patterns.size();
+      if (i == 0) {
+        return 0;
+      }
+      const size_t relLen = strlen(rel);
       const char * name = nullptr;
-      for (size_t i = this->patterns.size(); i-- > 0;) {
-        const IgnorePattern & pattern = this->patterns[i];
+      size_t nameLen = 0;
+      while (i-- > 0) {
+        const IgnorePattern & pattern = patterns[i];
         if (pattern.dirOnly && !isDir) {
           continue;
         }
         const char * subject = rel;
+        size_t subjectLen = relLen;
         if (!pattern.anchored) {
           if (name == nullptr) {
             const char * slash = strrchr(rel, '/');
             name = (slash != nullptr) ? slash + 1 : rel;
+            nameLen = relLen - static_cast<size_t>(name - rel);
           }
           subject = name;
+          subjectLen = nameLen;
         }
-        bool hit = false;
-        if (!pattern.literal) {
-          // wildmatch's flags are int macros
-          // NOLINTNEXTLINE(bugprone-signed-bitwise)
-          const int flags = fold ? WATCH_GLOB_FLAGS | WM_CASEFOLD : WATCH_GLOB_FLAGS;
-          hit = ::wildmatch(pattern.glob.c_str(), subject, flags) == WM_MATCH;
-        } else if (fold) {
-          hit = watch_equal_fold(pattern.glob.c_str(), subject);
-        } else {
-          hit = strcmp(pattern.glob.c_str(), subject) == 0;
-        }
-        if (hit) {
+        if (pattern.matches(subject, subjectLen, fold)) {
           return pattern.negated ? -1 : 1;
         }
       }

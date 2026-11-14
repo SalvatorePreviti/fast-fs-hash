@@ -193,6 +193,76 @@ describe("GitIgnore", () => {
     }
   });
 
+  it("matches a '*' never across a '/', and '**/' before a name or path in every folder, as gitignore(5) says", () => {
+    const rules =
+      "/*\n!/keep\n**/sub/x.txt\nbuild-*.zip\nab*ba\n**/AGENTS.md\nkeep/lib/*.js\nz\n*.b?k\n[xy].tmp\n\\!a\n*.min.*\n**/gen?/out.txt\n**/cache/*.tmp\n??\n";
+    const dir = tree({ ".git/": "", ".gitignore": rules, "keep/.gitignore": "**/lib2/y.txt\n**/keep/deep.txt\n" });
+    const matched = [
+      "top.txt",
+      "keep/sub/x.txt",
+      "keep/a/sub/x.txt",
+      "keep/build-1.zip",
+      "keep/build-.zip",
+      "keep/abba",
+      "keep/AGENTS.md",
+      "keep/a/b/AGENTS.md",
+      "keep/lib/a.js",
+      "keep/z",
+      "keep/x.bak",
+      "keep/x.tmp",
+      "keep/!a",
+      "keep/ab",
+      "keep/a.min.js",
+      "keep/gen1/out.txt",
+      "keep/a/cache/c.tmp",
+      "keep/lib2/y.txt", // keep/.gitignore's rules match from keep/
+      "keep/keep/deep.txt",
+    ];
+    const kept = [
+      "keep/agents.md", // these three matched only under core.ignoreCase
+      "keep/BUILD-1.ZIP",
+      "keep/a/SUB/X.TXT",
+      "keep/a.txt",
+      "keep/xsub/x.txt",
+      "keep/xbuild-1.zip",
+      "keep/build-1.zip.old",
+      "keep/aba",
+      "keep/AGENTS.md.txt",
+      "keep/AGENTS",
+      "keep/MY_AGENTS.md",
+      "keep/xgents.md",
+      "keep/lib/b/c.js",
+      "keep/y",
+      "keep/x.bk",
+      "keep/z.tmp",
+      "keep/amin.js",
+      "keep/gen/out.txt",
+      "keep/cache/b/c.tmp",
+      "keep/deep.txt",
+    ];
+    const rels = [...matched, ...kept];
+
+    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual(matched);
+    writeFileSync(join(dir, ".git", "config"), "[core]\n\tignorecase = true\n");
+    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual([
+      ...matched,
+      "keep/agents.md",
+      "keep/BUILD-1.ZIP",
+      "keep/a/SUB/X.TXT",
+    ]);
+  });
+
+  // A name cannot end in `\` on Windows.
+  it.skipIf(process.platform === "win32")(
+    "matches nothing by a rule ending in an escape before its '/', as git",
+    () => {
+      const dir = tree({ ".git/": "", ".gitignore": "a\\/\nd/\n" });
+      const query = new GitIgnore({ root: dir });
+
+      expect([query.isIgnored(join(dir, "a\\"), true), query.isIgnored(join(dir, "d"), true)]).toEqual([false, true]);
+    },
+  );
+
   it("resolves a relative root and path against the working directory", () => {
     const dir = tree({ ".git/": "", ".gitignore": "*.log\n" });
     const rules = new GitIgnore({ root: relative(process.cwd(), dir) });

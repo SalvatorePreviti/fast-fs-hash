@@ -515,7 +515,7 @@ w.setFiles(nextInputFiles);
 
 The `"fsevents"` and `"poll"` backends scan only what a change adds (an added root's tree, an added member), and
 `"fsevents"` a root whose real path or outermost root changed, or any root added or dropped when a rule is anchored
-(a relative `ignore` entry, an `ignoreRules` line with a `/` before its end); `"fsevents"` re-walks every root when
+(a relative `ignore` entry, or an `ignoreRules` line with a `/` before its end, other than a `**/name` one); `"fsevents"` re-walks every root when
 `followSymlinks` is set for trees, and for listed files when a root was removed or replaced since the last
 check. `"kqueue"`, `"inotify"` and `"windows"` re-watch only the tree of a root added, dropped, or whose real path
 or outermost root changed, and for listed files only those added or removed and the folders holding them; they
