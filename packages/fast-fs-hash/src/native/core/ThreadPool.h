@@ -168,6 +168,22 @@ namespace fast_fs_hash {
       this->notify_one_();
     }
 
+    /** Enqueue `count` tasks to run beside the caller's: idle threads are woken and a thread is added for each task
+     *  beyond them, up to the pool's cap, past which the rest wait their turn in the queue. */
+    void enqueue_beside(Task * const * tasks, int count) noexcept {
+      for (int i = 0; i < count; ++i) {
+        this->push_task_(tasks[i]);
+      }
+      const int idle = this->idle_count_.load(std::memory_order_seq_cst);
+      const int woken = count < idle ? count : idle;
+      for (int i = 0; i < woken; ++i) {
+        this->wake_.post();
+      }
+      if (count > woken) {
+        this->grow_(this->thread_count_.load(std::memory_order_acquire) + count - woken);
+      }
+    }
+
     /** Wake idle threads so they can self-terminate if no work is pending. */
     void trim() noexcept {
       if (this->state_.load(std::memory_order_relaxed) == STATE_SHUTDOWN) {
@@ -220,6 +236,9 @@ namespace fast_fs_hash {
 #endif
       }
     }
+
+    /** The pool running the calling thread's task, null on a thread no pool owns. */
+    static FSH_FORCE_INLINE ThreadPool * current() noexcept { return current_(); }
 
     /** Returns true if the pool has been shut down. Lock-free relaxed read. */
     FSH_FORCE_INLINE bool is_shutdown() const noexcept {
@@ -516,6 +535,11 @@ namespace fast_fs_hash {
       return false;
     }
 
+    static FSH_FORCE_INLINE ThreadPool *& current_() noexcept {
+      thread_local ThreadPool * pool = nullptr;
+      return pool;
+    }
+
     /**
      * Main worker loop — each pool thread runs this until shutdown or idle-timeout.
      *
@@ -524,6 +548,7 @@ namespace fast_fs_hash {
      * On shutdown, drain remaining tasks before exiting to avoid stranded promises.
      */
     static FSH_NO_INLINE void worker_loop_(ThreadPool * pool) noexcept {
+      current_() = pool;
       uint32_t seen_trim_gen = pool->trim_gen_.load(std::memory_order_relaxed);
 
       for (;;) {
