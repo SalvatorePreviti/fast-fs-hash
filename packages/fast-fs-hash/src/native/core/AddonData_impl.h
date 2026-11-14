@@ -8,6 +8,8 @@
 #include "AddonWorker.h"
 #include "../watch/Watcher.h"
 
+#include <vector>
+
 namespace fast_fs_hash {
 
   inline void AddonData::init(napi_env env) {
@@ -140,14 +142,6 @@ namespace fast_fs_hash {
     // Close any locked files still held by this env (e.g., abandoned FileHashCache instances).
     // FfshFile destructors release locks and close fds.
     addonData->heldFiles.clear();
-
-    // Release this env's external-string buffers. Safe here and not a moment later: V8 disposes the
-    // strings without ever reading their characters again, and no JS can run on a closing env.
-    addonData->heldSourceText.clear();
-
-    // And this env's resolution namespaces: the last holder frees the entries, which is the only thing
-    // that bounds a cache whose whole value is outliving the isolate that filled it.
-    addonData->heldResolutions.clear();
 
     // Release the drain callback-scope resource while the env is still valid.
     if (addonData->async_context_ != nullptr) {

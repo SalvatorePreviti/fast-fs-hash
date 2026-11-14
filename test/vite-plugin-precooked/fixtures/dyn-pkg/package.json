@@ -1,8 +1,0 @@
-{
-  "name": "@precooked-fixtures/dyn-pkg",
-  "type": "module",
-  "exports": {
-    ".": "./index.mjs",
-    "./sub": "./sub.mjs"
-  }
-}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://typedoc.org/schema.json",
   "entryPointStrategy": "packages",
-  "entryPoints": ["packages/fast-fs-hash", "packages/vite-plugin-precooked"],
+  "entryPoints": ["packages/fast-fs-hash"],
   "out": "docs/api",
   "name": "fast-fs-hash",
   "readme": "README.md",
@@ -9,7 +9,6 @@
   "githubPages": true,
   "navigationLinks": {
     "GitHub": "https://github.com/SalvatorePreviti/fast-fs-hash",
-    "fast-fs-hash": "https://www.npmjs.com/package/fast-fs-hash",
-    "vite-plugin-precooked": "https://www.npmjs.com/package/vite-plugin-precooked"
+    "fast-fs-hash": "https://www.npmjs.com/package/fast-fs-hash"
   }
 }

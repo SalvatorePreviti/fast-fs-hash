@@ -1,20 +1,13 @@
 # CI for the fast-fs-hash monorepo
 #
-# Two packages, two independent version counters, one pipeline.
-#
 #   1. PR / push on main (automatic)
-#      - lint + typecheck once, repo-wide
-#      - each package's suite, path-filtered on PRs so a plugin-only change
-#        doesn't pay for the native matrix and vice versa
+#      - lint + typecheck, then the fast-fs-hash suite
 #
 #   2. Manual workflow_dispatch: release pipeline
 #      - native builds for 10 platforms + 2 FreeBSD VMs
-#      - publish job: always dry-runs; publishes fast-fs-hash, the plugin, or
-#        both, and/or deploys docs, based on the inputs
+#      - publish job: always dry-runs; publishes fast-fs-hash and/or deploys
+#        docs, based on the inputs
 #      - reuse-run-id: skip builds, reuse artifacts from a previous run
-#
-# `target` picks what to publish. `both` publishes fast-fs-hash first, because
-# the plugin depends on it.
 
 name: CI
 
@@ -25,14 +18,6 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      target:
-        description: "Which package to publish"
-        type: choice
-        default: fast-fs-hash
-        options:
-          - fast-fs-hash
-          - vite-plugin-precooked
-          - both
       dry-run:
         description: "Run publish dry-run (verify packages)"
         type: boolean
@@ -58,64 +43,7 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # The native and FreeBSD jobs only build — they must not drag in the plugin's
-  # browser test stack. `-w ... --include-workspace-root` alone does not prevent
-  # that: playwright/jsdom/happy-dom/@vitest/browser are optional peer deps of
-  # the root's vitest, and npm reifies those regardless of workspace pruning.
-  # --legacy-peer-deps skips peer resolution and drops them (~46 MB).
-  NATIVE_INSTALL: npm ci -w fast-fs-hash --include-workspace-root --legacy-peer-deps
-
 jobs:
-  #  - Which packages did this change touch?
-  #
-  # Push/dispatch always runs everything. On a PR, skip the half that cannot be
-  # affected. Done with git rather than a third-party action to keep the release
-  # pipeline's dependency surface small.
-  changes:
-    name: Detect changed packages
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ffh: ${{ steps.filter.outputs.ffh }}
-      precooked: ${{ steps.filter.outputs.precooked }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - id: filter
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "ffh=true" >> "$GITHUB_OUTPUT"
-            echo "precooked=true" >> "$GITHUB_OUTPUT"
-            echo "Not a PR — running everything."
-            exit 0
-          fi
-
-          base="origin/${{ github.base_ref }}"
-          git fetch --no-tags origin \
-            "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
-          files=$(git diff --name-only "$base"...HEAD)
-          echo "Changed files:"; echo "$files" | sed 's/^/  /'
-
-          # Anything shared (root config, scripts, tooling) rebuilds both.
-          if echo "$files" | grep -qvE '^(packages|test)/(fast-fs-hash|vite-plugin-precooked)/'; then
-            echo "ffh=true" >> "$GITHUB_OUTPUT"
-            echo "precooked=true" >> "$GITHUB_OUTPUT"
-            echo "Shared files touched — running everything."
-            exit 0
-          fi
-
-          # fast-fs-hash changes affect the plugin, which depends on it.
-          if echo "$files" | grep -qE '^(packages|test)/fast-fs-hash/'; then
-            echo "ffh=true" >> "$GITHUB_OUTPUT"
-            echo "precooked=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ffh=false" >> "$GITHUB_OUTPUT"
-            echo "precooked=true" >> "$GITHUB_OUTPUT"
-          fi
-
   #  - Lint & typecheck, once for the whole repo
   lint-and-typecheck:
     if: ${{ !inputs.reuse-run-id }}
@@ -133,9 +61,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
-      # Build first: this checks the plugin against fast-fs-hash's *built*
-      # declaration bundle, which is the only thing that catches a broken
-      # .d.ts rollup before users do.
+      # Build first: this compiles fast-fs-hash's *built* declaration bundle as a
+      # consumer reads it, the only thing that catches a broken .d.ts rollup
+      # before users do.
       - run: npm run build:all
       - run: npm run typecheck:dist
 
@@ -143,9 +71,8 @@ jobs:
   #
   # Node 26 on PR; 22 + 24 + 26 on dispatch (Maintenance LTS, Active LTS, Current).
   test-fast-fs-hash:
-    if: ${{ !inputs.reuse-run-id && needs.changes.outputs.ffh == 'true' }}
+    if: ${{ !inputs.reuse-run-id }}
     name: Test fast-fs-hash (Node ${{ matrix.node }})
-    needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -160,7 +87,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: ${{ env.NATIVE_INSTALL }}
+      - run: npm ci
       - run: npm run build:native
       - run: npm run build:ts fast-fs-hash
       - run: npm run test:ffh -- --reporter=verbose
@@ -170,81 +97,16 @@ jobs:
         env:
           FAST_FS_HASH_NO_NATIVE: fatal
 
-  #  - vite-plugin-precooked suite
-  #
-  # Needs the native addon: the plugin's tests resolve fast-fs-hash to source,
-  # and the Vite builds they spawn resolve it through the workspace to dist.
-  # Windows too: path spellings (`C:\` vs `C:/`, `/@fs/C:/`, file URLs) differ there and nowhere else.
-  test-precooked:
-    if: ${{ !inputs.reuse-run-id && needs.changes.outputs.precooked == 'true' }}
-    name: Test vite-plugin-precooked (${{ matrix.os == 'windows-latest' && 'Windows, ' || '' }}Node ${{ matrix.node }})
-    needs: [changes]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        node: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["22.21","24"]') || fromJSON('["22.21"]') }}
-        include:
-          - os: windows-latest
-            node: "22.21"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      - run: npm run build:all
-      - run: npm run test:precooked
-      # The smoke test packs fast-fs-hash from this tree, so it no longer depends on
-      # the registry and runs first — it is the stronger signal, and gating it behind
-      # the registry check meant an unpublished version hid every packaging bug.
-      # Linux only, as the release gate below: packaging does not differ by OS.
-      - run: npm run smoke-test:precooked -- --no-build
-        if: ${{ runner.os != 'Windows' }}
-      # Release gate, not a build gate: whether the declared fast-fs-hash range can
-      # actually be installed by a consumer. Fails until fast-fs-hash is published.
-      - run: npm run check-cross-deps
-        if: ${{ runner.os != 'Windows' }}
-
-  #  - Oldest supported vite/vitest pair
-  #
-  # Installs vite@6.4.5 + vitest@4.1.12 in a side directory and runs the plugin
-  # end-to-end against them. Gated on VITE_LEGACY_PROBE=1 inside the test itself.
-  legacy-compat:
-    if: ${{ !inputs.reuse-run-id && needs.changes.outputs.precooked == 'true' }}
-    name: Legacy vite/vitest compat probe
-    needs: [changes]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.21"
-          cache: npm
-      - run: npm ci
-      - run: npm run build:all
-      - run: npx vitest run --project vite-plugin-precooked test/vite-plugin-precooked/vite-legacy-compat.test.ts
-        env:
-          VITE_LEGACY_PROBE: "1"
-
   #  - Build + test the native addon for every platform
   #
-  # Only on workflow_dispatch, and not when publishing the plugin alone.
+  # Only on workflow_dispatch.
   # Every entry builds the .node file and runs the fast-fs-hash suite WITH the
   # native binding loaded. Windows & macOS build+test natively; darwin-x64 is
   # cross-built and tested under Rosetta 2. Linux runs in a container on the
   # matching-arch native runner (no QEMU): glibc in manylinux_2_28 (2.28 floor),
   # musl in Alpine — each built AND tested inside its container.
   build-native:
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id && inputs.target != 'vite-plugin-precooked' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
     name: Build ${{ matrix.target }}
     needs: [lint-and-typecheck, test-fast-fs-hash]
     runs-on: ${{ matrix.os }}
@@ -316,7 +178,7 @@ jobs:
 
       - name: Install dependencies
         if: ${{ !matrix.use-docker }}
-        run: ${{ env.NATIVE_INSTALL }}
+        run: npm ci
 
       - name: Build native addon (cross-arch)
         if: ${{ matrix.target-arch }}
@@ -357,7 +219,7 @@ jobs:
 
       - name: Reinstall deps for x64 Node
         if: ${{ matrix.can-test-rosetta }}
-        run: ${{ env.NATIVE_INSTALL }}
+        run: npm ci
 
       - name: Verify Rosetta 2 node
         if: ${{ matrix.can-test-rosetta }}
@@ -388,7 +250,7 @@ jobs:
           docker run --rm \
             -e CI=true -v "$PWD:/workspace" -w /workspace ${{ matrix.docker-image }} sh -c "
             ${{ matrix.docker-setup }} &&
-            ${{ env.NATIVE_INSTALL }} &&
+            npm ci &&
             npm run build:native &&
             npm run build:ts fast-fs-hash &&
             FAST_FS_HASH_NO_NATIVE=fatal npm run test:ffh -- --reporter=verbose &&
@@ -419,7 +281,7 @@ jobs:
 
   #  - FreeBSD (build + test inside FreeBSD VMs)
   build-freebsd:
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id && inputs.target != 'vite-plugin-precooked' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.reuse-run-id }}
     name: Build ${{ matrix.can-test && '& Test ' || '' }}freebsd-${{ matrix.arch }}
     needs: [lint-and-typecheck, test-fast-fs-hash]
     runs-on: ubuntu-latest
@@ -463,7 +325,7 @@ jobs:
           # sets it in the root child regardless of the sudoers env policy.
           sudo env IGNORE_OSVERSION=yes pkg update -f
           sudo env IGNORE_OSVERSION=yes pkg install -y cmake node22 npm-node22 git
-          ${{ env.NATIVE_INSTALL }}
+          npm ci
           npm run build:native
           ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
           ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci' || 'echo "Cross-build only — skipping tests"' }}
@@ -478,13 +340,12 @@ jobs:
   #  - Unified publish job
   #
   # Runs when any publish-related checkbox is checked. Always dry-runs first.
-  # Publishes fast-fs-hash, the plugin, or both, per `target`.
   #
   # Uses the "npm-publish" environment (for npm publish gating via GitHub
   # environment protection rules / required reviewers).
   publish:
     name: >-
-      Publish ${{ inputs.target }}
+      Publish fast-fs-hash
       ${{ inputs.npm && '→ npm' || '' }}
       ${{ inputs.docs && '→ docs' || '' }}
       ${{ !inputs.npm && !inputs.docs && '(dry-run only)' || '' }}
@@ -494,15 +355,11 @@ jobs:
       (inputs.dry-run || inputs.npm || inputs.docs) &&
       (inputs.reuse-run-id || (
         needs.lint-and-typecheck.result == 'success' &&
-        (needs.test-fast-fs-hash.result == 'success' || needs.test-fast-fs-hash.result == 'skipped') &&
-        (needs.test-precooked.result == 'success' || needs.test-precooked.result == 'skipped') &&
-        (needs.legacy-compat.result == 'success' || needs.legacy-compat.result == 'skipped') &&
-        (inputs.target == 'vite-plugin-precooked' || (
-          needs.build-native.result == 'success' &&
-          needs.build-freebsd.result == 'success'
-        ))
+        needs.test-fast-fs-hash.result == 'success' &&
+        needs.build-native.result == 'success' &&
+        needs.build-freebsd.result == 'success'
       ))
-    needs: [lint-and-typecheck, test-fast-fs-hash, test-precooked, legacy-compat, build-native, build-freebsd]
+    needs: [lint-and-typecheck, test-fast-fs-hash, build-native, build-freebsd]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -546,9 +403,9 @@ jobs:
 
       - run: npm ci
 
-      # Each package owns its version; the root package.json has none. Tags are
-      # namespaced accordingly — fast-fs-hash@0.0.5, not v0.0.5.
-      - name: Resolve versions and dist-tags
+      # The package owns its version; the root package.json has none. Tags are
+      # namespaced — fast-fs-hash@0.0.5, not v0.0.5.
+      - name: Resolve version and dist-tag
         id: release
         shell: bash
         run: |
@@ -565,88 +422,40 @@ jobs:
           }
 
           ffh=$(node -p "require('./packages/fast-fs-hash/package.json').version")
-          pre=$(node -p "require('./packages/vite-plugin-precooked/package.json').version")
 
           {
             echo "ffh-version=${ffh}"
             echo "ffh-tag=fast-fs-hash@${ffh}"
             echo "ffh-dist-tag=$(dist_tag_of "$ffh")"
-            echo "precooked-version=${pre}"
-            echo "precooked-tag=vite-plugin-precooked@${pre}"
-            echo "precooked-dist-tag=$(dist_tag_of "$pre")"
           } >> "$GITHUB_OUTPUT"
 
-          echo "fast-fs-hash          ${ffh} (dist-tag $(dist_tag_of "$ffh"))"
-          echo "vite-plugin-precooked ${pre} (dist-tag $(dist_tag_of "$pre"))"
+          echo "fast-fs-hash ${ffh} (dist-tag $(dist_tag_of "$ffh"))"
 
-      - name: Ensure release tags do not already exist
+      - name: Ensure the release tag does not already exist
         if: ${{ inputs.npm }}
         shell: bash
         run: |
           git fetch --tags --force
-          check() {
-            if git rev-parse -q --verify "refs/tags/$1" >/dev/null; then
-              echo "::error::Tag $1 already exists. Bump that package's version first."
-              exit 1
-            fi
-          }
-          if [ '${{ inputs.target }}' != 'vite-plugin-precooked' ]; then
-            check '${{ steps.release.outputs.ffh-tag }}'
-          fi
-          if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
-            check '${{ steps.release.outputs.precooked-tag }}'
-          fi
-
-      # A package whose only dist-tag is a prerelease one has no `latest`, and
-      # `npm install <pkg>` resolves `latest` — so it would be installable only
-      # as <pkg>@rc. Worth knowing before the first publish, not after.
-      - name: Warn if a first release would leave no `latest` tag
-        if: ${{ inputs.npm }}
-        shell: bash
-        run: |
-          check_first() {
-            local name="$1" dist_tag="$2"
-            [ "$dist_tag" = "latest" ] && return 0
-            if ! npm view "$name" version >/dev/null 2>&1; then
-              echo "::warning::${name} has never been published and this run tags it '${dist_tag}' only." \
-                   "It will have no 'latest' dist-tag, so \`npm install ${name}\` will fail;" \
-                   "users must ask for ${name}@${dist_tag}. Release a non-prerelease version," \
-                   "or add the tag afterwards with \`npm dist-tag add ${name}@<version> latest\`."
-            fi
-          }
-          if [ '${{ inputs.target }}' != 'vite-plugin-precooked' ]; then
-            check_first fast-fs-hash '${{ steps.release.outputs.ffh-dist-tag }}'
-          fi
-          if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
-            check_first vite-plugin-precooked '${{ steps.release.outputs.precooked-dist-tag }}'
-          fi
-
-      # The workspace symlinks fast-fs-hash into the plugin, so nothing else in
-      # this pipeline ever exercises the range the plugin declares.
-      - name: Verify the plugin's fast-fs-hash range
-        if: ${{ inputs.target != 'fast-fs-hash' }}
-        run: |
-          if [ '${{ inputs.target }}' = 'both' ]; then
-            node scripts/check-cross-deps.js --version '${{ steps.release.outputs.ffh-version }}'
-          else
-            node scripts/check-cross-deps.js
+          tag='${{ steps.release.outputs.ffh-tag }}'
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists. Bump the package's version first."
+            exit 1
           fi
 
       - name: Build JS bundles
         run: npm run build:ts
 
       - name: Sync platform package versions
-        if: ${{ inputs.target != 'vite-plugin-precooked' }}
         run: node scripts/update-versions.js
 
       - name: Download all native bindings (from current run)
-        if: ${{ inputs.target != 'vite-plugin-precooked' && !inputs.reuse-run-id }}
+        if: ${{ !inputs.reuse-run-id }}
         uses: actions/download-artifact@v8
         with:
           path: artifacts
 
       - name: Download all native bindings (from previous run)
-        if: ${{ inputs.target != 'vite-plugin-precooked' && inputs.reuse-run-id }}
+        if: ${{ inputs.reuse-run-id }}
         uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -654,43 +463,33 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package platform binaries
-        if: ${{ inputs.target != 'vite-plugin-precooked' }}
         run: node scripts/package-platforms.js
 
       # Reused artifacts come from an earlier run's commit; fail if their ABI no
       # longer matches the freshly-built JS instead of publishing a mismatch.
       - name: Verify reused native ABI matches current source
-        if: ${{ inputs.target != 'vite-plugin-precooked' && inputs.reuse-run-id }}
+        if: ${{ inputs.reuse-run-id }}
         run: node scripts/verify-native-abi.js
 
       - name: Inject optionalDependencies for publish
-        if: ${{ inputs.target != 'vite-plugin-precooked' }}
         run: node scripts/prepublish.js
 
       #  - Dry-run: always runs to verify the packages are publishable
       - name: Dry-run publish
         shell: bash
         run: |
-          if [ '${{ inputs.target }}' != 'vite-plugin-precooked' ]; then
-            tag_flag="--tag ${{ steps.release.outputs.ffh-dist-tag }}"
-            echo " - Dry-run: platform packages"
-            for dir in npm/*/; do
-              name=$(node -p "require('./${dir}/package.json').name")
-              echo "  📦 ${name}@${{ steps.release.outputs.ffh-version }} ..."
-              npm publish "$dir" --dry-run --access public $tag_flag 2>&1 | tail -5
-            done
-            echo "  📦 fast-fs-hash@${{ steps.release.outputs.ffh-version }} ..."
-            npm publish ./packages/fast-fs-hash --dry-run --access public $tag_flag 2>&1 | tail -5
-          fi
-
-          if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
-            echo "  📦 vite-plugin-precooked@${{ steps.release.outputs.precooked-version }} ..."
-            npm publish ./packages/vite-plugin-precooked --dry-run --access public \
-              --tag ${{ steps.release.outputs.precooked-dist-tag }} 2>&1 | tail -5
-          fi
+          tag_flag="--tag ${{ steps.release.outputs.ffh-dist-tag }}"
+          echo " - Dry-run: platform packages"
+          for dir in npm/*/; do
+            name=$(node -p "require('./${dir}/package.json').name")
+            echo "  📦 ${name}@${{ steps.release.outputs.ffh-version }} ..."
+            npm publish "$dir" --dry-run --access public $tag_flag 2>&1 | tail -5
+          done
+          echo "  📦 fast-fs-hash@${{ steps.release.outputs.ffh-version }} ..."
+          npm publish ./packages/fast-fs-hash --dry-run --access public $tag_flag 2>&1 | tail -5
           echo " - Dry-run passed"
 
-      #  - Publish. fast-fs-hash goes first: the plugin depends on it.
+      #  - Publish: the platform packages first, as fast-fs-hash names them.
       - name: Publish to npm
         if: ${{ inputs.npm }}
         shell: bash
@@ -710,24 +509,17 @@ jobs:
             npm publish "$dir" --provenance --access public $tag_flag
           }
 
-          if [ '${{ inputs.target }}' != 'vite-plugin-precooked' ]; then
-            ffh_tag_flag="--tag ${{ steps.release.outputs.ffh-dist-tag }}"
-            echo " - Publishing platform packages"
-            for dir in npm/*/; do
-              publish_pkg "$dir" "$ffh_tag_flag"
-            done
-            echo " - Publishing fast-fs-hash"
-            publish_pkg ./packages/fast-fs-hash "$ffh_tag_flag"
-          fi
-
-          if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
-            echo " - Publishing vite-plugin-precooked"
-            publish_pkg ./packages/vite-plugin-precooked "--tag ${{ steps.release.outputs.precooked-dist-tag }}"
-          fi
+          ffh_tag_flag="--tag ${{ steps.release.outputs.ffh-dist-tag }}"
+          echo " - Publishing platform packages"
+          for dir in npm/*/; do
+            publish_pkg "$dir" "$ffh_tag_flag"
+          done
+          echo " - Publishing fast-fs-hash"
+          publish_pkg ./packages/fast-fs-hash "$ffh_tag_flag"
 
           echo "✔ Done."
 
-      - name: Create and push git tags
+      - name: Create and push the git tag
         if: ${{ inputs.npm }}
         shell: bash
         run: |
@@ -735,16 +527,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if [ '${{ inputs.target }}' != 'vite-plugin-precooked' ]; then
-            tag='${{ steps.release.outputs.ffh-tag }}'
-            git tag -a "$tag" -m "Release $tag" && git push origin "$tag"
-          fi
-          if [ '${{ inputs.target }}' != 'fast-fs-hash' ]; then
-            tag='${{ steps.release.outputs.precooked-tag }}'
-            git tag -a "$tag" -m "Release $tag" && git push origin "$tag"
-          fi
+          tag='${{ steps.release.outputs.ffh-tag }}'
+          git tag -a "$tag" -m "Release $tag" && git push origin "$tag"
 
-      #  - Deploy docs to GitHub Pages (one site, both packages)
+      #  - Deploy docs to GitHub Pages
       - name: Generate API docs
         if: ${{ inputs.docs }}
         run: npm run docs

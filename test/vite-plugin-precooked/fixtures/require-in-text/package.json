@@ -1,6 +1,0 @@
-{
-  "name": "@precooked-fixtures/require-in-text",
-  "version": "0.0.0",
-  "private": true,
-  "main": "./index.cjs"
-}

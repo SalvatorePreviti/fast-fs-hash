@@ -90,8 +90,6 @@ export type {
   RemoveFilesOptions,
   WriteFileAtomicResult,
 } from "./public-types";
-export type { SourceMapPosition } from "./SourceMap";
-export { SourceMap } from "./SourceMap";
 export type { WatchSnapshotOptions } from "./Watcher";
 export { GitIgnore, getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
 export type {
@@ -1033,8 +1031,6 @@ export const lz4DecompressAndWrite: (
 export const threadPoolTrim: () => void = binding.poolTrim;
 
 export { clearLeases, withLease } from "./lease";
-export type { SharedResolutions } from "./loader-cache";
-export { sharedResolutions, sharedSourceTextSync } from "./loader-cache";
 export {
   escapeGlob,
   findCommonRootPath,

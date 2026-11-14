@@ -117,23 +117,6 @@ export type NativePruneArgs = [
   listDeleted: boolean,
 ];
 
-/**
- * Counts and header fields of a decoded source map, read once per `SourceMap`.
- * Positional rather than named: building the eight property keys cost more than
- * a small map's entire parse. Unpacked immediately by the `SourceMap`
- * constructor and never exposed.
- */
-export type SourceMapNativeMeta = [
-  file: string,
-  sourceRoot: string,
-  sourceCount: number,
-  nameCount: number,
-  lineCount: number,
-  segmentCount: number,
-  hasSourcesContent: boolean,
-  memoryBytes: number,
-];
-
 /** Shape of the native binding export. */
 export interface BindingExportNative {
   digestBufferTo(this: void, input: Uint8Array, out: Uint8Array, outOffset?: number): Uint8Array;
@@ -350,24 +333,6 @@ export interface BindingExportNative {
   /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
   ignoreClear(this: void, handle: WatchNativeIgnoreHandle): void;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
-  sourceMapOpen(this: void, mapPath: string): Promise<object | null>;
-  sourceMapOpenSync(this: void, mapPath: string): object | null;
-  sourceMapParse(this: void, json: string | Uint8Array): object;
-  sourceMapMeta(this: void, handle: object): SourceMapNativeMeta;
-  /** On a hit writes [sourceIndex, sourceLine, sourceColumn, nameIndex] into `out` at `outOffset`. */
-  sourceMapQuery(this: void, handle: object, line: number, column: number, out: Int32Array, outOffset: number): boolean;
-  /** `count` [line, column] pairs in, 4 ints out per pair (`-1` sourceIndex = miss). Returns the hit count. */
-  sourceMapQueryMany(this: void, handle: object, positions: Int32Array, out: Int32Array, count: number): number;
-  sourceMapStringAt(this: void, handle: object, kind: 0 | 1, index: number): string | null;
-  sourceMapStrings(this: void, handle: object, kind: 0 | 1): string[];
-  sourceMapContentAt(this: void, handle: object, index: number): string | null;
-  sourceMapClose(this: void, handle: object): void;
-  sourceTextSync(this: void, path: string, minBytes?: number, minAgeMs?: number): string | undefined;
-  /** Opaque handle to one resolution namespace, pinned to this env — see `sharedResolutions`. */
-  resolutionsOpen(this: void, name: string): object;
-  resolutionsGet(this: void, handle: object, key: string): string | undefined;
-  resolutionsSet(this: void, handle: object, key: string, url: string, path: string): void;
-  resolutionsClear(this: void, handle: object): number;
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;
   leaseSize(this: void): number;

@@ -1,6 +1,0 @@
-{
-  "name": "@precooked-fixtures/barrel-pkg",
-  "version": "0.0.0",
-  "type": "module",
-  "main": "./index.js"
-}

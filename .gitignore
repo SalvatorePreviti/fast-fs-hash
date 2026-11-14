@@ -1,11 +1,6 @@
 *.tmp
 vite.config.*.timestamp-*
 node_modules/
-# Checked in on purpose: these fixtures model a real nested node_modules layout,
-# and the tests that resolve through them fail on a fresh clone without it.
-!test/vite-plugin-precooked/fixtures/**/node_modules/
-# Vitest's cache, written into a fixture when a child vitest runs with it as root.
-test/vite-plugin-precooked/fixtures/**/node_modules/.vite/
 .DS_Store
 _tmp_*
 tmp
@@ -18,8 +13,6 @@ dist/
 build/
 packages/*/dist/
 *.node
-# A test fixture: a few bytes of a Mach-O header, a binary no platform loads.
-!test/vite-plugin-precooked/fixtures/native-pkg/addon.node
 *.tsbuildinfo
 dist-types-tmp/
 

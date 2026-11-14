@@ -1,5 +1,0 @@
-{
-  "name": "@precooked-fixtures/json-pkg",
-  "version": "0.0.0",
-  "main": "./data.json"
-}

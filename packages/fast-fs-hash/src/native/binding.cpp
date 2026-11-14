@@ -13,9 +13,6 @@
 #include "count-files-binding.h"
 #include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
-#include "source-map-binding.h"
-#include "resolution-cache-binding.h"
-#include "source-text-binding.h"
 #include "InstanceHashWorker_impl.h"  // IWYU pragma: keep
 #include "file-cache-binding.h"
 #include "watch-binding.h"
@@ -133,25 +130,6 @@ namespace {
     // Directory pruning: delete surplus files by count/age/size/free-space policy
     exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
     exports.Set("pruneFilesSync", Napi::Function::New(env, fast_fs_hash::bindPruneFilesSync));
-
-    // Source maps
-    exports.Set("sourceMapOpen", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpen));
-    exports.Set("sourceMapOpenSync", Napi::Function::New(env, fast_fs_hash::bindSourceMapOpenSync));
-    exports.Set("sourceMapParse", Napi::Function::New(env, fast_fs_hash::bindSourceMapParse));
-    exports.Set("sourceMapMeta", Napi::Function::New(env, fast_fs_hash::bindSourceMapMeta));
-    exports.Set("sourceMapQuery", Napi::Function::New(env, fast_fs_hash::bindSourceMapQuery));
-    exports.Set("sourceMapQueryMany", Napi::Function::New(env, fast_fs_hash::bindSourceMapQueryMany));
-    exports.Set("sourceMapStringAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapStringAt));
-    exports.Set("sourceMapStrings", Napi::Function::New(env, fast_fs_hash::bindSourceMapStrings));
-    exports.Set("sourceMapContentAt", Napi::Function::New(env, fast_fs_hash::bindSourceMapContentAt));
-    exports.Set("sourceMapClose", Napi::Function::New(env, fast_fs_hash::bindSourceMapClose));
-
-    // Shared source text
-    exports.Set("sourceTextSync", Napi::Function::New(env, fast_fs_hash::bindSourceTextSync));
-    exports.Set("resolutionsOpen", Napi::Function::New(env, fast_fs_hash::bindResolutionsOpen));
-    exports.Set("resolutionsGet", Napi::Function::New(env, fast_fs_hash::bindResolutionsGet));
-    exports.Set("resolutionsSet", Napi::Function::New(env, fast_fs_hash::bindResolutionsSet));
-    exports.Set("resolutionsClear", Napi::Function::New(env, fast_fs_hash::bindResolutionsClear));
 
     // File watcher
     exports.Set("watchStart", Napi::Function::New(env, fast_fs_hash::bindWatchStart));

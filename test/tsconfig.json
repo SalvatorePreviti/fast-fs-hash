@@ -11,9 +11,7 @@
       "fast-fs-hash/native": ["../packages/fast-fs-hash/src/entry-native.ts"],
       "fast-fs-hash/wasm": ["../packages/fast-fs-hash/src/entry-wasm.ts"],
       "fast-fs-hash/file-hash-cache-format": ["../packages/fast-fs-hash/src/file-hash-cache-format.ts"],
-      "fast-fs-hash/lease": ["../packages/fast-fs-hash/src/lease.ts"],
-      "vite-plugin-precooked": ["../packages/vite-plugin-precooked/src/index.ts"],
-      "vite-plugin-precooked/*": ["../packages/vite-plugin-precooked/src/*"]
+      "fast-fs-hash/lease": ["../packages/fast-fs-hash/src/lease.ts"]
     }
   },
   "include": ["**/*.ts", "**/*.d.ts"],

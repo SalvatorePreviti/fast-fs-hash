@@ -5,11 +5,7 @@
  * - Writes a timestamped JSON report to /tmp/fast-fs-hash-bench/ after each run.
  * - Passes all extra arguments through to `vitest bench`.
  *
- * Always scoped to one package: the two suites' benchmarks are unrelated, take
- * minutes each, and their JSON is read back by different README generators.
- *
  *   node scripts/run-bench.js                                  fast-fs-hash
- *   node scripts/run-bench.js --package vite-plugin-precooked
  *   node scripts/run-bench.js --smoke                          run-once CI gate
  *   node scripts/run-bench.js test/fast-fs-hash/bench/lz4.bench.ts
  */

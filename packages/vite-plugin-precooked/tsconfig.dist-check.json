@@ -1,9 +1,0 @@
-{
-  // CI-only: drops the → source path mapping so `fast-fs-hash` resolves through
-  // node_modules to its built dist/index.d.ts. The only thing that catches a
-  // broken declaration rollup before users do. Requires `npm run build:ts` first.
-  "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "paths": {}
-  }
-}

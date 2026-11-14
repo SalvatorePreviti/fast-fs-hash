@@ -4,16 +4,13 @@
 #include "ThreadPool.h"
 #include "../io/FfshFile.h"
 #include <uv.h>
-#include <memory>
 #include <unordered_map>
-#include <vector>
+#include <utility>
 
 namespace fast_fs_hash {
 
   class AddonWorker;
   class Watcher;
-  struct SourceTextData;
-  class ResolutionNamespace;
 
   /**
    * Per-addon-instance state. One per napi_env.
@@ -50,46 +47,6 @@ namespace fast_fs_hash {
     /** RAII file handles held by JS for this env — closed on cleanup or erase.
      *  All operations are JS-thread-only (register in OnOK, take/close in binding/close). */
     std::unordered_map<int32_t, FfshFile> heldFiles;
-
-    /**
-     * Shared buffers this env has handed to V8 as external strings, kept alive until the env goes away.
-     *
-     * Not a finalizer, which is what this would normally be: node's external-string resource calls back
-     * through its `napi_env` when V8 disposes the string, and at isolate teardown that env is already
-     * destroyed — a use-after-free that segfaults reliably. A string cannot outlive its isolate, so
-     * pinning per env is the tightest bound that is actually observable. JS-thread-only, like heldFiles.
-     */
-    std::vector<std::shared_ptr<const SourceTextData>> heldSourceText;
-
-    /** Pin `text` for this env's lifetime, once. Linear scan: one entry per distinct file loaded. */
-    void holdSourceText(const std::shared_ptr<const SourceTextData> & text) {
-      for (const auto & held : this->heldSourceText) {
-        if (held == text) {
-          return;
-        }
-      }
-      this->heldSourceText.push_back(text);
-    }
-
-    /**
-     * Resolution namespaces this env opened, kept alive until it goes away.
-     *
-     * The entries are strong and deliberately outlive the isolate that computed them — that is what
-     * makes them worth having — so nothing here is reclaimable by a garbage collector. This is the
-     * owner instead: a namespace lives while some env holds it, and its whole map is freed when the
-     * last one is torn down. JS-thread-only, like heldSourceText.
-     */
-    std::vector<std::shared_ptr<ResolutionNamespace>> heldResolutions;
-
-    /** Hold `ns` for this env's lifetime, once. Linear scan: one entry per distinct key scheme. */
-    void holdResolutions(const std::shared_ptr<ResolutionNamespace> & ns) {
-      for (const auto & held : this->heldResolutions) {
-        if (held == ns) {
-          return;
-        }
-      }
-      this->heldResolutions.push_back(ns);
-    }
 
     /** Live watchers keyed by an int32 handle stored in the JS wrapper.
      *  JS-thread-only. The map owns each Watcher*; normal close() erases it and

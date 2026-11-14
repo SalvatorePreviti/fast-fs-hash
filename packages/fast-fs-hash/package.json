@@ -32,17 +32,7 @@
     "dist/index.mjs",
     "dist/index.d.ts",
     "dist/index.cjs",
-    "dist/index.d.cts",
-    "dist/source-map.mjs",
-    "dist/source-map.cjs",
-    "dist/source-map.d.ts",
-    "dist/source-map.d.cts",
-    "dist/loader-cache.mjs",
-    "dist/loader-cache.cjs",
-    "dist/loader-cache.d.ts",
-    "dist/loader-cache.d.cts",
-    "dist/_shared-SourceMap.cjs",
-    "dist/_shared-init-native.cjs"
+    "dist/index.d.cts"
   ],
   "type": "module",
   "sideEffects": false,
@@ -60,27 +50,12 @@
         "default": "./dist/index.cjs"
       }
     },
-    "./source-map": {
-      "import": {
-        "types": "./dist/source-map.d.ts",
-        "default": "./dist/source-map.mjs"
-      },
-      "require": {
-        "types": "./dist/source-map.d.cts",
-        "default": "./dist/source-map.cjs"
-      }
-    },
-    "./loader-cache": {
-      "import": {
-        "types": "./dist/loader-cache.d.ts",
-        "default": "./dist/loader-cache.mjs"
-      },
-      "require": {
-        "types": "./dist/loader-cache.d.cts",
-        "default": "./dist/loader-cache.cjs"
-      }
-    },
     "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-all.js",
+    "build:native": "node ../../scripts/build-native.js",
+    "build:ts": "node ../../scripts/build-ts.js"
   },
   "devDependencies": {
     "cmake-js": "^8.0.0",

@@ -27,9 +27,7 @@ suitable for security purposes, but it is more than enough for cache invalidatio
 
 It also ships a **native, cross-platform [file watcher](#file-watcher)** — recursive OS-event
 watching (FSEvents / inotify / ReadDirectoryChangesW / kqueue) with built-in debounce, coalescing,
-a "watched-set" change signal, and stat-metadata change confirmation (size/mtime/inode) — and a
-**native [source-map reader](#sourcemap--native-source-map-reader)** that decodes a multi-MB `.map`
-in C++ without putting it on the JS heap.
+a "watched-set" change signal, and stat-metadata change confirmation (size/mtime/inode).
 
 **Zero external dependencies.** Requires Node.js >= 22.
 
@@ -46,9 +44,6 @@ in C++ without putting it on the JS heap.
 - Hashing
   - [xxHash128](#xxhash128--direct-hashing) — buffers, strings, files, streaming
 - Reading files fast
-  - [SourceMap](#sourcemap--native-source-map-reader) — decode a `.map` in C++, off the JS heap
-  - [Shared Source Text](#shared-source-text) — one buffer per process instead of one copy per worker
-  - [Shared Resolutions](#shared-resolutions) — one `node_modules` walk per process, not per worker
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
@@ -78,9 +73,6 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash without allocating**                   | [`…To` variants](#zero-allocation-to-variants)                                                         |
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience) |
-| **Remap a bundled stack frame**               | [`SourceMap`](#sourcemap--native-source-map-reader)                                                    |
-| **Share a file's text across threads**        | [`sharedSourceTextSync`](#shared-source-text)                                                          |
-| **Skip a repeated module resolution**         | [`sharedResolutions`](#shared-resolutions)                                                             |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                       |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                   |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                     |
@@ -1162,174 +1154,6 @@ const original = lz4DecompressBlock(data, uncompressedSize);
 
 ---
 
-## SourceMap — Native source-map reader
-
-A Source Map v3 reader that decodes in C++ into a flat segment table which never enters the JS
-heap. It exists for one moment: the first stack trace in a worker, where `JSON.parse` on a
-multi-MB `.map` plus a VLQ decoder allocating an array per segment is at its most expensive.
-
-It is also published on its own subpath, for the caller that has to stay cheap — a synchronous
-`require` inside `Error.prepareStackTrace`, where a process that never throws should pay nothing:
-
-```ts
-import { SourceMap } from "fast-fs-hash/source-map"; // ~19 KB instead of the ~70 KB index
-```
-
-Both spellings give the _same_ class (the two entry points share one chunk), so `instanceof` holds
-across them and the native addon is loaded once.
-
-On a real 4.6 MB rolldown map (1131 sources, 222 generated lines × ~3900 segments each):
-
-| Reading the map     | Cold open + 10 lookups | Retained           |
-| ------------------- | ---------------------- | ------------------ |
-| `SourceMap`         | **4.2 ms**             | ~17 MB native      |
-| A typical JS reader | 20–23 ms               | ~170 MB of JS heap |
-
-**Read the next paragraph before reaching for it as a general speed-up.** Per-query, native
-_loses_: a single `originalPositionFor` costs ~20 ns of N-API floor plus ~20 ns marshalling before
-any work, where a pure-JS reader answers in ~23 ns. What wins is the decode, and
-`originalPositionsFor` — a whole stack in one call, ~17 ns/frame. Query one frame at a time in a
-hot loop and you have made things slower.
-
-```ts
-import { SourceMap } from "fast-fs-hash";
-
-// `null` when the file is missing or unreadable; throws on a malformed map.
-const map = SourceMap.openSync("dist/bundle.js.map");
-
-// Spec coordinates: generated + original lines are 1-based, columns 0-based.
-const pos = map?.originalPositionFor(1, 4213);
-// → { source: "src/app.ts", line: 42, column: 7, name: "render" }
-```
-
-`openFor` / `openForSync` take the **generated** file instead and follow its
-`//# sourceMappingURL=` — relative paths, `file:` URLs, inline `data:` maps (base64 or
-percent-encoded), and a sibling `.map` fallback. `http(s):` returns `null`. `parse` takes the JSON
-directly when you already have it in memory.
-
-### Querying without allocating
-
-`originalPositionFor` allocates a `SourceMapPosition` and marshals two strings per call. Inside an
-`Error.prepareStackTrace` hook — where this reader earns its keep — neither is wanted:
-
-```ts
-const out = new Int32Array(4); // [sourceIndex, line, column, nameIndex]
-if (map.originalPositionForTo(line, column - 1, out)) {
-  const source = map.sourceAt(out[0]); // resolved against the map's directory, cached per index
-  console.log(`${source}:${out[1] + 1}:${out[2] + 1}`);
-}
-```
-
-`originalPositionForTo` writes 0-based line/column and returns `false` when nothing maps.
-`originalPositionsFor` takes packed `[line, column, …]` input and fills the same 4-int records for
-a whole stack in a single crossing.
-
-### Notes
-
-- **Sectioned (index) maps are not supported** and are rejected by name — the one real format gap.
-- Native memory is released on GC; call `dispose()` to release it immediately. The size is declared
-  to V8 so its heuristics account for it, but it does **not** appear in
-  `process.memoryUsage().external`, which counts only ArrayBuffer storage.
-- A missing or unreadable file gives `null`; a malformed map **throws**, because that is a real
-  diagnostic rather than an expected absence. The `openFor*` variants are the exception — they run
-  inside stack-trace formatting, where throwing would turn an error into a worse one, so they
-  return `null`.
-
----
-
-## Shared Source Text
-
-A file's text as **one buffer shared by every isolate in the process** — a V8 external string rather
-than a copy per worker thread.
-
-Built for module load hooks. Node reads a module's source per worker and V8 keeps it for as long as
-the module lives, so a 2.9 MB bundle costs 5.76 MB of heap in _every_ worker; through here it costs
-0.02 MB. Once a file is in the store, a worker gets it for nothing: 46 files (1.6 MB) measured at
-**0.1 ms and no heap growth**, against 1.7 ms and 2.1 MB for the same worker reading them itself.
-
-Sync, and returns `undefined` instead of throwing when the file is missing or unreadable — a load
-hook should simply fall through to reading it. The buffer is released once the isolates using it are
-gone, and re-read when the file's size or mtime changes (on POSIX, its inode or ctime too).
-
-Its own entry point, so a load hook on the boot path of every worker doesn't parse the whole package
-to reach it.
-
-```ts
-import { sharedSourceTextSync } from "fast-fs-hash/loader-cache";
-
-const text = sharedSourceTextSync("/abs/path/to/bundle.mjs");
-```
-
-| Function                     | Description                                      |
-| ---------------------------- | ------------------------------------------------ |
-| `sharedSourceTextSync(path)` | Process-wide shared text → `string \| undefined` |
-
-Only worth it for text several isolates load, which is exactly what a module load hook sees. For a
-one-off read, `fs.readFileSync` is cheaper: V8 copies short strings rather than externalizing them,
-so there is nothing left pinned to share.
-
-It is for text you **load**, not a `readFileSync` replacement. Every buffer V8 holds a pointer into
-is pinned for that isolate's lifetime — its finalizer cannot run safely at teardown — so a loop over
-thousands of files the isolate will not keep would pin every one of them.
-
----
-
-## Shared Resolutions
-
-The other half of a worker's boot, and the sibling of the buffer above: a process-global memo of
-_this specifier, from this place, resolves to this file_.
-
-Node resolves a bare specifier by walking `node_modules` upwards, reading a `package.json` at each
-level and matching `exports` — and it caches that **per isolate**. A run that starts a worker per
-test file pays the whole walk again in every one of them: measured at **56µs per bare specifier**,
-8.7 ms in a vitest worker before it runs a line of test, for an answer that is identical in each,
-because they are all asking about the same tree.
-
-The key is yours to compose, and must carry everything the answer depends on — the specifier, the
-directory it is resolved from, and the conditions in force. Anything left out is a wrong answer
-served quickly.
-
-```ts
-import { sharedResolutions } from "fast-fs-hash/loader-cache";
-
-// Name the key SCHEME, not the instance: two copies of one resolver should share, two different
-// ones must not collide, and changing what a key means takes a new name.
-const cache = sharedResolutions("my-resolver:v1");
-
-const key = `${specifier}\0${importerDir}\0${conditions.join(",")}`;
-const hit = cache.get(key);
-if (hit === undefined) {
-  const url = resolveTheHardWay(specifier);
-  cache.set(key, url, fileURLToPath(url));
-}
-```
-
-Every hit is checked with a `stat` (2µs, against the 56µs walk it replaces) before it is returned,
-so a dependency that was deleted or moved is never handed back — the entry is dropped and the next
-caller resolves properly. What that cannot see is a package appearing **nearer** on the walk than
-the one cached, which takes an install while the process is running; that is the same contract a
-bundler's own resolver cache has, and what `clearSharedResolutions` is for.
-
-Entries are strong and never expire — outliving the isolate that computed one is the entire point,
-and a weak one would be collected between two workers and help nobody. That leaves nothing for a
-garbage collector to reclaim, so **the object you get back is the owner**: opening a name pins it to
-this isolate, and the whole map is freed once every isolate that opened it has gone. Bounded at
-65536 entries per namespace as a backstop against a caller generating keys — well above what any
-real key scheme reaches, and a few MB even if it does.
-
-The text cache above needs none of this, and the difference is the point: text is keyed by the
-file's own identity, so two callers asking about one file are asking the same question and must
-share the answer — and its entries are weak, held alive by the very strings V8 handed out.
-
-| Function                    | Description                                           |
-| --------------------------- | ----------------------------------------------------- |
-| `sharedResolutions(name)`   | The namespace object; opening it pins the entries     |
-| `cache.get(key)`            | Cached resolution, if its file is still there         |
-| `cache.set(key, url, path)` | Remember `url`; `path` is the same file, for the stat |
-| `cache.clear()`             | Forget this namespace's entries, and report the count |
-
----
-
 ## File Comparison
 
 Compare two files for byte-equality asynchronously on a native pool thread. Opens both files,
@@ -1976,7 +1800,7 @@ import { pruneNodeCompileCache } from "fast-fs-hash";
 void pruneNodeCompileCache(); // defaults are the whole configuration
 ```
 
-It evicts whole build directories by age, **never entries inside one**: an entry's mtime is when it was
+It evicts whole build directories by age, **by default never entries inside one**: an entry's mtime is when it was
 _compiled_, so the hottest entry in a warm cache is also its oldest, and age inside a directory would
 evict precisely backwards. The directory this process is using is pinned by name and can never be
 evicted, however old — a year on one node version and one dependency tree is a warm cache, not a stale
@@ -1987,6 +1811,11 @@ day, and an on-disk gate of one sweep per day — so calling it on every process
 `dir` to sweep a root this process has not enabled (nothing is pinned then), plus `maxCount`,
 `maxTotalBytes`, `minIntervalMs` or `dryRun` to tighten it. With no compile cache and no `dir` it
 returns `{ ...zeros, skipped: true }` without touching anything.
+
+The live directory itself only grows when the code compiled keeps changing path (tools copied into fresh
+temp folders, scratch worktrees). `maxLiveBytes` caps its entries too, oldest first, on the sweeps that
+run — knowingly backwards, for the reason above: each hot entry it evicts is compiled again once. Its
+files add to the result's counts.
 
 | Function                              | Description                                       |
 | ------------------------------------- | ------------------------------------------------- |

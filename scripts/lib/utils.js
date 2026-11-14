@@ -32,13 +32,9 @@ function definePackage(name) {
   return { name, dir, srcDir: path.resolve(dir, "src"), distDir: path.resolve(dir, "dist") };
 }
 
-/**
- * Every publishable workspace package, in publish order — fast-fs-hash first,
- * because the plugin depends on it.
- */
+/** Every publishable workspace package. */
 export const PACKAGES = {
   "fast-fs-hash": definePackage("fast-fs-hash"),
-  "vite-plugin-precooked": definePackage("vite-plugin-precooked"),
 };
 
 export const PACKAGE_NAMES = Object.keys(PACKAGES);

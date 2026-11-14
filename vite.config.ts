@@ -8,7 +8,7 @@ const root = import.meta.dirname;
 const ffhSrc = (file: string) => path.resolve(root, "packages/fast-fs-hash/src", file);
 
 /**
- * Both suites resolve package names to source, so there is no build step in the
+ * The suite resolves package names to source, so there is no build step in the
  * dev loop and no chance of testing a stale dist. Must stay in sync with the
  * `paths` in test/tsconfig.json.
  */
@@ -20,13 +20,12 @@ const fastFsHashAlias = {
 };
 
 const FFH = "test/fast-fs-hash";
-const PRECOOKED = "test/vite-plugin-precooked";
 
-// Both suites reach the native addon through the source alias above; the reaper removes the fixture roots of dead runs.
+// The suite reaches the native addon through the source alias above; the reaper removes the fixture roots of dead runs.
 const globalSetup = [path.resolve(root, "test/_ensure-native.ts"), path.resolve(root, "test/_reap-tmp.ts")];
 
 // Standalone npm projects that install the published package — never run here.
-const smokeTests = [`${FFH}/smoke-test/**`, `${PRECOOKED}/smoke-test/**`];
+const smokeTests = [`${FFH}/smoke-test/**`];
 
 // A fork reads these at its start, before `test.env` applies: prune-compile-cache.test.ts enables its own cache.
 delete process.env.NODE_COMPILE_CACHE;
@@ -66,59 +65,12 @@ export default defineConfig({
           },
         },
       },
-      {
-        resolve: {
-          extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".cts", ".cjs"],
-          alias: {
-            // Before the bare key: vite matches a string alias as a `find/` prefix too, so the
-            // package entry would otherwise swallow its own subpaths.
-            "vite-plugin-precooked/fast-fs-hash": path.resolve(
-              root,
-              "packages/vite-plugin-precooked/src/fast-fs-hash.mjs",
-            ),
-            "vite-plugin-precooked": path.resolve(root, "packages/vite-plugin-precooked/src/index.ts"),
-            ...fastFsHashAlias,
-          },
-        },
-        test: {
-          name: "vite-plugin-precooked",
-          globalSetup,
-          globals: true,
-          include: [`${PRECOOKED}/*.test.ts`],
-          // benchmark/, integration/ and browser/ have their own standalone
-          // configs and are invoked directly, never through this one.
-          exclude: [
-            ...configDefaults.exclude,
-            ...smokeTests,
-            `${PRECOOKED}/benchmark/**`,
-            `${PRECOOKED}/integration/**`,
-            `${PRECOOKED}/browser/**`,
-          ],
-          // Disable CI detection so the cache is always enabled during tests.
-          env: { CI: "" },
-          benchmark: {
-            include: [`${PRECOOKED}/benchmark/**/*.bench.ts`],
-            exclude: [...configDefaults.exclude],
-          },
-        },
-      },
     ],
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
       include: ["packages/*/src/**"],
-      exclude: ["**/*.test.ts", "**/*.config.ts", "**/setup-source-maps.mjs"],
-      // Floor for the plugin only, ~2 points under its baseline so it bites on
-      // regression. Bump upward as the suite grows; never downward without a
-      // written reason in the commit message.
-      thresholds: {
-        "packages/vite-plugin-precooked/src/**": {
-          lines: 85,
-          functions: 84,
-          branches: 72,
-          statements: 86,
-        },
-      },
+      exclude: ["**/*.test.ts", "**/*.config.ts"],
     },
   },
   resolve: { tsconfigPaths: true },
@@ -132,7 +84,7 @@ export default defineConfig({
       "**/build",
       "**/npm",
       "**/deps",
-      // Test inputs: the plugin and its tests read them as written (import order, line numbers).
+      // Test inputs: the tests read them as written.
       "**/fixtures/**",
       "**/fixtures-*/**",
     ],
@@ -147,7 +99,7 @@ export default defineConfig({
       "**/build",
       "**/npm",
       "**/deps",
-      // Test inputs: the plugin and its tests read them as written (import order, line numbers).
+      // Test inputs: the tests read them as written.
       "**/fixtures/**",
       "**/fixtures-*/**",
     ],

@@ -1,5 +1,0 @@
-{
-  "name": "@precooked-fixtures/cjs-circular-extends-pkg",
-  "version": "0.0.0",
-  "main": "./entry.cjs"
-}

@@ -108,7 +108,7 @@ describe("file-count mismatch on stale", () => {
       using s = await c.open();
       await s.write();
     }
-    // Open with 3 files at version 2 — exactly the precooked benchmark crash.
+    // Open with 3 files at version 2: the shape that crashed a benchmark.
     const c2 = new FileHashCache({
       cachePath: cacheFile,
       files: [fx("a.txt"), fx("b.txt"), fx("c.txt")],

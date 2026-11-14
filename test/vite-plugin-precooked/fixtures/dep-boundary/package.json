@@ -1,8 +1,0 @@
-{
-  "name": "@precooked-fixtures/dep-boundary",
-  "version": "0.0.0",
-  "type": "module",
-  "exports": {
-    ".": "./index.mjs"
-  }
-}
