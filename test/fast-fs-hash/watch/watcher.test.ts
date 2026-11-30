@@ -4,6 +4,7 @@ import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   lutimesSync,
   mkdirSync,
   mkdtempSync,
@@ -537,21 +538,7 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it("does not report symlinked files when followSymlinks is false", async () => {
-      const dir = freshDir();
-      const target = join(dir, "target.txt");
-      const link = join(dir, "link.txt");
-      writeFileSync(target, "one");
-      symlinkSync(target, link);
-
-      const batches = await startCollect(opts({ paths: dir, followSymlinks: false }));
-
-      writeFileSync(target, "one-two-three");
-      await waitFor(() => has(batches, target, "update"));
-      expect(has(batches, link)).toBe(false);
-    });
-
-    it("reports nothing for a symlink made, pointed elsewhere or removed in a tree that does not follow links", async () => {
+    it("reports a symlink in a tree that does not follow links as a file: made, pointed elsewhere, removed", async () => {
       const dir = freshDir();
       const root = join(dir, "root");
       const link = join(root, "L");
@@ -559,11 +546,16 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "a.txt"), "1");
       writeFileSync(join(dir, "b.txt"), "22");
       const batches = await startCollect(opts({ paths: root }));
-      // The live events up to a marker written after the step's change: a flush() would re-read the tree first.
+      // The live events up to a marker written after the step's change: a flush() would re-read the tree first. It
+      // is renamed in whole, so a poll never reads it half written.
       const step = async (marker: string) => {
-        writeFileSync(join(root, marker), "1");
+        writeFileSync(join(dir, marker), "1");
+        renameSync(join(dir, marker), join(root, marker));
         await waitFor(() => has(batches, join(root, marker), "create"));
-        return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
+        return batches
+          .splice(0)
+          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
+          .sort();
       };
 
       symlinkSync(join(dir, "a.txt"), link);
@@ -571,13 +563,69 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(link);
       symlinkSync(join(dir, "b.txt"), link);
       const repointed = await step("m2");
+      writeFileSync(join(dir, "b.txt"), "333"); // the target, outside the root: nothing for the link
       rmSync(link);
 
       expect({ made, repointed, removed: await step("m3") }).toEqual({
-        made: ["create m1"],
-        repointed: ["create m2"],
-        removed: ["create m3"],
+        made: ["create L", "create m1"],
+        repointed: ["create m2", "update L"],
+        removed: ["create m3", "delete L"],
       });
+    });
+
+    it("reports a symlink pointed elsewhere in a tree that does not follow links by flush()", async () => {
+      const dir = freshDir();
+      writeFileSync(join(dir, "t1.ts"), "one");
+      writeFileSync(join(dir, "t2.ts"), "two");
+      symlinkSync("t1.ts", join(dir, "ln"));
+      const batches = await startCollect(opts({ paths: dir, followSymlinks: false }));
+      const w = watchers[watchers.length - 1];
+      await w.flush(); // FSEvents may report the setup's link late
+      batches.splice(0);
+
+      writeFileSync(join(dir, "t1.ts"), "one!"); // the target written: the link itself is unchanged
+      await w.flush();
+      const written = seenIn(dir, batches.splice(0)).sort();
+      rmSync(join(dir, "ln"));
+      symlinkSync("t2.ts", join(dir, "ln")); // as ln -sf does
+
+      await w.flush();
+      expect({ written, repointed: seenIn(dir, batches) }).toEqual({
+        written: ["update t1.ts"],
+        repointed: ["update ln"],
+      });
+    });
+
+    it("reports an unfollowed symlink to a file, a folder or nothing as a file with its own size and mtime", async () => {
+      const dir = freshDir();
+      const root = join(dir, "root");
+      mkdirSync(root);
+      mkdirSync(join(dir, "d"));
+      writeFileSync(join(dir, "d", "x.txt"), "1");
+      writeFileSync(join(dir, "f.txt"), "1");
+      const batches = await startCollect(opts({ paths: root, alwaysStat: true, directories: true }));
+      const w = watchers[watchers.length - 1];
+
+      symlinkSync(join(dir, "f.txt"), join(root, "F"));
+      symlinkSync(join(dir, "d"), join(root, "D"), "dir");
+      symlinkSync(join(dir, "missing"), join(root, "M"));
+      await w.flush();
+
+      // Windows lists a link with no size, where Node's lstat gives its target's length: its mtime only there.
+      const size = (n: number | undefined) => (process.platform === "win32" ? "-" : n);
+      const own = (name: string) => {
+        const st = lstatSync(join(root, name));
+        return `create ${name} ${size(st.size)} ${st.mtimeMs}`;
+      };
+      expect(
+        batches
+          .flatMap((b) =>
+            b.events.map(
+              (e) => `${e.type} ${toPosix(relative(root, e.path))}${e.isDir ? "/" : ""} ${size(e.size)} ${e.mtimeMs}`,
+            ),
+          )
+          .sort(),
+      ).toEqual([own("D"), own("F"), own("M")]);
     });
 
     it("reports a followed symlinked folder's link made, pointed elsewhere or removed", async () => {
@@ -1045,7 +1093,7 @@ for (const backend of WATCH_BACKENDS) {
       ).toEqual(["update r.txt", "update up/s.txt"]);
     });
 
-    it("reports a folder replaced by a symlink to a file as its files deleted, nothing for the link", async () => {
+    it("reports a folder replaced by a symlink to a file as its files deleted and the link created, nothing for its target", async () => {
       const dir = freshDir();
       const root = join(dir, "root");
       mkdirSync(join(root, "d"), { recursive: true });
@@ -1060,10 +1108,56 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "t.txt"), "22");
       await w.flush();
 
-      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(root, e.path)}`))).toEqual([
-        `delete ${join("d", "x.txt")}`,
-      ]);
+      expect(seenIn(root, batches).sort()).toEqual(["create d", "delete d/x.txt"]);
     });
+
+    it.each(["folder", "file"])(
+      "reports folders replaced at once by a symlink to a %s as created links with their own size, then deleted",
+      async (kind) => {
+        const dir = freshDir();
+        const root = join(dir, "root");
+        const target = join(dir, "target");
+        if (kind === "folder") {
+          mkdirSync(target);
+          writeFileSync(join(target, "t.txt"), "1");
+        } else {
+          writeFileSync(target, "1");
+        }
+        const names = ["d1", "d2", "d3"];
+        for (const name of names) {
+          mkdirSync(join(root, name), { recursive: true });
+          writeFileSync(join(root, name, "x.txt"), "1");
+        }
+        const batches = await startCollect(opts({ paths: root, alwaysStat: true }));
+        const w = watchers[watchers.length - 1];
+        const seen = () =>
+          batches
+            .splice(0)
+            .flatMap((b) => b.events)
+            .map(
+              (e) =>
+                `${e.type} ${toPosix(relative(root, e.path))}${e.type === "create" && !WINDOWS ? ` ${e.size}` : ""}`,
+            )
+            .sort();
+
+        for (const name of names) {
+          rmSync(join(root, name), { recursive: true });
+          symlinkSync(target, join(root, name)); // no wait: a rescan of the folder meets the link
+        }
+        const linkSize = WINDOWS ? "" : ` ${lstatSync(join(root, names[0])).size}`; // the link's own, not the target's
+        await w.flush();
+        const replaced = seen();
+        for (const name of names) {
+          rmSync(join(root, name));
+        }
+        await w.flush();
+
+        expect({ replaced, removed: seen() }).toEqual({
+          replaced: names.flatMap((n) => [`create ${n}${linkSize}`, `delete ${n}/x.txt`]).sort(),
+          removed: names.map((n) => `delete ${n}`),
+        });
+      },
+    );
 
     // Regression: FSEvents reports *physical* paths, so a root reached through a
     // symlink (on macOS even /tmp) came back resolved. known_, the ignore prefixes
@@ -4535,6 +4629,39 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(seenIn(dir, batches)).toEqual(["update t/kept.txt"]);
+    });
+
+    it("reports a link not followed that is a listed file's folder as the tree's file: re-pointed, touched, removed", async () => {
+      const dir = layout();
+      for (const [q, text] of [
+        ["q", "1"],
+        ["q2", "22"],
+      ]) {
+        mkdirSync(join(dir, q));
+        writeFileSync(join(dir, q, "m.txt"), text);
+      }
+      const ln = join(dir, "t", "ln");
+      symlinkSync(join(dir, "q"), ln);
+      const batches = await startCollect(opts({ paths: [join(dir, "t")], files: [join(ln, "m.txt")] }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return seenIn(dir, batches.splice(0)).sort();
+      };
+      await step(); // FSEvents may report the setup's link late
+
+      rmSync(ln);
+      symlinkSync(join(dir, "q2"), ln);
+      const repointed = await step();
+      lutimesSync(ln, new Date(2001, 0, 1), new Date(2001, 0, 1));
+      const touched = await step();
+      rmSync(ln);
+
+      expect({ repointed, touched, removed: await step() }).toEqual({
+        repointed: ["update t/ln", "update t/ln/m.txt"],
+        touched: w.backend === "kqueue" ? [] : ["update t/ln"], // kqueue's one node at the path follows the link
+        removed: ["delete t/ln", "delete t/ln/m.txt"],
+      });
     });
 
     it("watches a file given as a path in a listed file's folder, and nothing else there", async () => {

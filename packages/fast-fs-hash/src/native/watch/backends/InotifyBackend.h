@@ -477,6 +477,9 @@ namespace fast_fs_hash {
         this->ignoreOrEmpty(),
         this->follow_,
         [&](const std::string & abs, const FileMeta & meta) {
+          if (meta.link && this->members_ && this->members_->contains(abs)) [[unlikely]] {
+            return;  // a listed link is followed: read as a member, below or by its own folder's walk
+          }
           if (listsMembers && this->members_->contains(abs)) {
             reachedMembers.insert(abs);
           }

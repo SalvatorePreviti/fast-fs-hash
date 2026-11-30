@@ -213,17 +213,19 @@ namespace fast_fs_hash {
 #  endif
     meta.size = static_cast<uint64_t>(st.st_size);
     meta.ino = static_cast<uint64_t>(st.st_ino);
+    meta.link = S_ISLNK(st.st_mode);
     return meta;
   }
 
-  /** Stat one path. Returns true if it is a regular file (meta filled). */
+  /** Stat one path. Returns true if it is a regular file, or a symlink when not following (its own lstat: a link not
+   *  followed is a file), meta filled. */
   inline bool poll_stat_file(const char * absPath, FileMeta & meta, bool follow) noexcept {
     struct stat st;
     const int rc = follow ? ::stat(absPath, &st) : ::lstat(absPath, &st);
     if (rc != 0) {
       return false;
     }
-    if (!S_ISREG(st.st_mode)) {
+    if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {  // stat never reads a link: only lstat's is one
       return false;
     }
     meta = poll_meta_from_stat_(st);
@@ -316,8 +318,8 @@ namespace fast_fs_hash {
   }
 
   /** Stat one path as stat (`follow`) or lstat do: a reparse point is a link (`*link` set), read through
-   *  poll_stat_target_ when followed, else neither a file nor a folder. Any other path is read without opening it: ino
-   *  and `dev` 0. */
+   *  poll_stat_target_ when followed, else a file by its own attributes (meta.link), as lstat reads a symlink. Any
+   *  other path is read without opening it: ino and `dev` 0. */
   inline bool poll_stat_(
     const char * absPath, bool follow, FileMeta & meta, uint64_t * dev = nullptr, bool * link = nullptr
   ) noexcept {
@@ -326,14 +328,18 @@ namespace fast_fs_hash {
     if (w.empty() || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
       return false;
     }
-    if (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) [[unlikely]] {
+    const bool reparse = (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (reparse) [[unlikely]] {
       if (link) {
         *link = true;
       }
-      return follow && poll_stat_target_(w, meta, dev);
+      if (follow) {
+        return poll_stat_target_(w, meta, dev);
+      }
     }
     FileMeta m;
-    m.isDir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    m.isDir = !reparse && (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    m.link = reparse;
     m.mtime_ns = poll_filetime_ns_(fad.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
     meta = m;
@@ -462,9 +468,10 @@ namespace fast_fs_hash {
 
   /** A stat result into a listing entry: kind, (dev, ino), metas. */
   FSH_FORCE_INLINE void poll_listed_from_stat_(const struct stat & st, PollListed & listed) noexcept {
-    listed.kind = S_ISDIR(st.st_mode) ? PollListed::Kind::DIRECTORY
-      : S_ISREG(st.st_mode)           ? PollListed::Kind::REGULAR
-                                      : PollListed::Kind::OTHER;
+    // A symlink only lstat reads: one not followed is a file.
+    listed.kind = S_ISDIR(st.st_mode)              ? PollListed::Kind::DIRECTORY
+      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? PollListed::Kind::REGULAR
+                                                   : PollListed::Kind::OTHER;
     listed.dev = static_cast<uint64_t>(st.st_dev);
     listed.ino = static_cast<uint64_t>(st.st_ino);
     listed.meta = poll_meta_from_stat_(st);
@@ -508,16 +515,24 @@ namespace fast_fs_hash {
       } else if (bulk.nameLen == 10 && memcmp(bulk.name, ".gitignore", 10) == 0) {
         out.hasGitignore = true;
       }
-      if (bulk.kind != 1 && bulk.kind != 2) {
-        return;  // symlinks and specials are skipped, as lstat + S_ISREG does
+      FileMeta meta;
+      if (bulk.kind == 3) {
+        // A symlink (the listing never follows one) is a file by its lstat, as the other walks read it; specials are
+        // skipped.
+        struct stat st;
+        const std::string name(bulk.name, bulk.nameLen);
+        if (::fstatat(fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISLNK(st.st_mode)) {
+          return;
+        }
+        meta = poll_meta_from_stat_(st);
+      } else {
+        meta.mtime_ns = bulk.mtimeNs;
+        meta.size = bulk.kind == 2 ? bulk.size : 0;
+        meta.ino = bulk.ino;
+        meta.isDir = bulk.kind == 1;
       }
       std::string childRel =
         rel.empty() ? std::string(bulk.name, bulk.nameLen) : rel + "/" + std::string(bulk.name, bulk.nameLen);
-      FileMeta meta;
-      meta.mtime_ns = bulk.mtimeNs;
-      meta.size = bulk.kind == 2 ? bulk.size : 0;
-      meta.ino = bulk.ino;
-      meta.isDir = bulk.kind == 1;
       out.staged.emplace_back(std::move(childRel), meta);
     });
     ::close(fd);
@@ -802,21 +817,24 @@ namespace fast_fs_hash {
   }
 
   /** A listed entry into a walk's entry, as poll_stat_ reads its path: a reparse point is a link, its target's kind,
-   *  id and meta when followed (NONE when it dangles), else neither file nor folder; a plain one lies on `dirDev`. */
+   *  id and meta when followed (NONE when it dangles), else a file by its own attributes; a plain one lies on
+   *  `dirDev`. */
   inline void poll_listed_from_entry_(
     const PollDirEntry & e, const std::string & childAbs, bool follow, uint64_t dirDev, PollListed & en
   ) {
-    if (e.attrs & FILE_ATTRIBUTE_REPARSE_POINT) [[unlikely]] {
+    const bool reparse = (e.attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (reparse) [[unlikely]] {
       en.isLink = true;
-      if (!follow) {
-        en.kind = PollListed::Kind::OTHER;
-      } else if (poll_stat_target_(poll_widen_(childAbs), en.meta, &en.dev)) {
-        en.kind = en.meta.isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
-        en.ino = en.meta.ino;
+      if (follow) {
+        if (poll_stat_target_(poll_widen_(childAbs), en.meta, &en.dev)) {
+          en.kind = en.meta.isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
+          en.ino = en.meta.ino;
+        }
+        return;
       }
-      return;
+      en.meta.link = true;  // not followed: the link itself, a file, as poll_stat_ reads it
     }
-    const bool isDir = (e.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const bool isDir = !reparse && (e.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
     en.kind = isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
     en.dev = dirDev;
     en.ino = e.fileId;
@@ -884,6 +902,10 @@ namespace fast_fs_hash {
     std::deque<PollFound> found;
     size_t offeredFound = 0;
 #endif
+    // A root that is a symlink is followed, by its own walk: never one of this walk's files.
+    const auto rootLink = [&scope](const std::string & abs) {
+      return scope.roots != nullptr && std::ranges::binary_search(*scope.roots, abs);
+    };
     std::vector<PollDirEntry> names;  // one folder's entries, read before any is judged, cleared per folder
 #ifdef _WIN32
     std::vector<uint64_t> listBuf;  // the listing's records, allocated at the first folder
@@ -978,7 +1000,7 @@ namespace fast_fs_hash {
                   PollFound{.rel = childRel, .bases = bases.enter(dirBases, childAbs), .listing = nullptr}
                 );
               }
-            } else {
+            } else if (!entry.second.link || !rootLink(childAbs)) [[likely]] {
               onEntry(childAbs, childRel, entry.second);
             }
           }
@@ -1044,12 +1066,15 @@ namespace fast_fs_hash {
             }
           }
         } else if (listed.kind == PollListed::Kind::REGULAR) {
-          if (links && listed.isLink) {
+          if (listed.meta.link && rootLink(childAbs)) [[unlikely]] {
+            return;
+          }
+          if (follow && links && listed.isLink) {
             links->push_back(WalkLink{.path = childAbs, .dev = listed.dev, .ino = listed.ino, .isDir = false});
           }
           onEntry(childAbs, childRel, listed.meta);
         }
-        // Symlinks (when !follow) and other special files are skipped.
+        // Other special files are skipped.
       };
       const auto ignored = [&](const std::string & childAbs, int isDir) {
         if (ign.empty()) {
@@ -1785,6 +1810,9 @@ namespace fast_fs_hash {
       }
       std::ranges::fill(this->reached_, 0);
       auto visit = [&](const std::string & abs, const FileMeta & meta) {
+        if (meta.link && cfg.members && cfg.members->contains(abs)) [[unlikely]] {
+          return;  // a listed link is followed: scanFiles_ reads it
+        }
         this->visit_(cfg, abs, meta, sameTargets, gen);
       };
       const IgnoreSet & ignore = ignoreOf_(cfg);

@@ -93,6 +93,7 @@ namespace fast_fs_hash {
     uint64_t ino = 0;
     bool isDir = false;  // runtime only (not serialized); directory entries never emit "update"
     bool listedOnly = false;  // runtime only: read by a listed file's stat, not a tree walk (which may not reach it)
+    bool link = false;  // runtime only: a symlink's own lstat, not followed (a listed member's stat replaces a walk's)
     uint32_t gen = 0;  // runtime only; poll backend's mark-and-sweep generation marker
 
     FSH_FORCE_INLINE bool differs(const FileMeta & other) const noexcept {

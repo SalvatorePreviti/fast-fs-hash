@@ -212,14 +212,13 @@ export interface WatchOptions {
 
   /** Emit forward-slash, absolute, drive-case-normalized paths. Default true. */
   normalizePaths?: boolean;
-  /** Follow symlinks inside the roots, to folders and files. Default false. A file reachable by several
-   *  paths (two links to one folder, a link to a folder in the root) is reported under each, so links nested in
-   *  linked folders multiply its events; a link back to a folder on its own path (a cycle) is not followed. A
-   *  root or a listed member (`files`) that is a symlink, to a folder or a file, is
-   *  followed either way.
-   *  A link is read again when it changes itself; a change
-   *  further along what it resolves through (another link on the way re-pointed) is always seen by `"poll"`; the
-   *  other backends may see it only at the next change of the roots. */
+  /** Follow symlinks inside the roots, to folders and files. Default false: a symlink in a tree is a file itself,
+   *  whatever it points at, by its own `lstat` metadata: `create` when made, `update` when pointed elsewhere (as
+   *  `ln -sf` does), `delete` when removed. Following, a file reachable by several paths (two links to one folder)
+   *  is reported under each; a link back to a folder on its own path (a cycle) is not followed. A root or a listed
+   *  member (`files`) that is a symlink is followed either way. A followed link is read again when it changes
+   *  itself; a change further along what it resolves through (another link on the way re-pointed) is always seen by
+   *  `"poll"`; the other backends may see it only at the next change of the roots. */
   followSymlinks?: boolean;
   /**
    * Also emit directory create/delete events (`isDir: true`), a folder root's own

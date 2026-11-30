@@ -728,7 +728,7 @@ cache.closeWatcher(); // when done
 | `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                  |
 | `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                            |
 | `normalizePaths` | `boolean`                             | `true`        | Emit forward-slash, absolute paths.                                                                                                    |
-| `followSymlinks` | `boolean`                             | `false`       | Follow symlinks: every path to a file; a symlink root or member always.                                                                |
+| `followSymlinks` | `boolean`                             | `false`       | Follow symlinks: every path to a file. Else a symlink is a file itself. A symlink root or member: always.                              |
 | `directories`    | `boolean`                             | `false`       | Also emit directory create/delete (`isDir`). Supported on all backends.                                                                |
 | `backend`        | `WatchBackend`                        | `"default"`   | The OS mechanism; see [Watcher backends](#watcher-backends).                                                                           |
 | `pollIntervalMs` | `number`                              | `50`          | Poll interval for the poll/fallback backend.                                                                                           |
@@ -787,6 +787,11 @@ a file) is checked with the roots, and so is a listed file that is such a symlin
 `followSymlinks` says: once it resolves, what is behind it is reported as created and watched from then on. Of a
 listed file's folder outside the trees, only the listed files are reported.
 
+Without `followSymlinks` (the default), a symlink in a tree is a file itself, as git tracks it, whatever it points at (a
+file, a folder, nothing): reported by its own metadata as `lstat` reads it (`size` and `mtimeMs` with `alwaysStat`), as
+created when made, updated when pointed elsewhere (removed and made again, as `ln -sf` does) and deleted when removed;
+nothing behind it is watched through it.
+
 With `followSymlinks`, a file is reported under every path that reaches it, as `find -L` lists it: two symlinks to one
 folder report its files under both. A symlink to a folder on its own path (a cycle) is not followed. Each path costs
 its own entries in the baseline and its own events, so symlinks nested inside symlinked folders multiply them; a walk
@@ -817,8 +822,10 @@ On Windows:
 - A root on a volume without change notifications is polled instead (an `EBACKEND` error says so).
 
 Known limits: with `followSymlinks`, a link to the folder of a listed file outside the trees, or to a folder in it,
-reports only changes directly in that folder (`"poll"` reports them all); a root whose notifications fail for another
-reason is retried twice a second, unwatched and unreported until then.
+reports only changes directly in that folder (`"poll"` reports them all); without it, `"kqueue"` on a system that cannot
+open a symlink itself (neither `O_SYMLINK` nor `O_PATH`, as on OpenBSD) does not report the symlinks in a tree.
+`"kqueue"` never reports a new mtime alone (`touch -h`) on a tree's symlink that is the folder of a listed file. A root
+whose notifications fail for another reason is retried twice a second, unwatched and unreported until then.
 
 On macOS, a watcher over the home folder (or `~/Library`) should list the home's `Library/Containers` and
 `Library/CloudStorage` in `ignore` (absolute: `path.join(os.homedir(), "Library", "Containers")`): even a stat inside
