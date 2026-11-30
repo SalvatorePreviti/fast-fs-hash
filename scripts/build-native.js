@@ -1,26 +1,23 @@
 #!/usr/bin/env node
 
 /**
- * Builds the native C++ addon via cmake-js.
- * Defaults to release mode.
+ * Builds the native C++ addon via cmake-js into packages/fast-fs-hash/build/{Release,Debug}, where the loader finds
+ * it from both src/ and dist/; then rebuilds the dist when that was built from other native sources, unless
+ * --skip-other-half (build-all.js builds it beside this).
  *
- * Usage:
  *   node scripts/build-native.js           # release build
  *   node scripts/build-native.js --debug   # debug build
- *
- * The output goes to packages/fast-fs-hash/build/ so that the native
- * loader (native.ts) can find it at ../build/Release/fast_fs_hash.node
- * from both src/ and dist/.
  */
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { nativeBuildId } from "./lib/native-build-id.js";
+import { buildPackage } from "./lib/build-package.js";
+import { holdsOtherBuildId, nativeBuildId } from "./lib/native-build-id.js";
 import { getPackage, logInfo, logOk, ROOT_DIR } from "./lib/utils.js";
 
-const { dir: PKG_DIR } = getPackage("fast-fs-hash");
+const { dir: PKG_DIR, distDir: DIST_DIR } = getPackage("fast-fs-hash");
 
 const OUT_DIR = path.resolve(PKG_DIR, "build");
 
@@ -42,7 +39,8 @@ try {
 
 // The build id, as a header the addon includes: rewritten only when it changes, so the build tracks it as a source.
 const idHeader = path.resolve(OUT_DIR, "generated", "fsh_build_id.h");
-const idText = `#define FSH_BUILD_ID "${nativeBuildId()}"\n`;
+const buildId = nativeBuildId();
+const idText = `#define FSH_BUILD_ID "${buildId}"\n`;
 if (!existsSync(idHeader) || readFileSync(idHeader, "utf8") !== idText) {
   mkdirSync(path.dirname(idHeader), { recursive: true });
   writeFileSync(idHeader, idText);
@@ -83,4 +81,10 @@ try {
   }
 } catch {
   // cross-compile or missing — skip
+}
+
+// A dist built from other sources refuses this addon. No dist is no pair: CI builds it next.
+if (!process.argv.includes("--skip-other-half") && holdsOtherBuildId(path.resolve(DIST_DIR, "index.cjs"), buildId)) {
+  logInfo("The dist was built from other native sources: rebuilding it...");
+  await buildPackage("fast-fs-hash");
 }

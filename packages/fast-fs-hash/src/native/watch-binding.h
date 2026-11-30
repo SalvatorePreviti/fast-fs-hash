@@ -270,32 +270,55 @@ namespace fast_fs_hash {
       return Napi::Number::New(env, WATCH_HANDLE_INVALID);
     }
 
+    if (!info[0].IsObject() || !info[1].IsFunction()) [[unlikely]] {
+      Napi::TypeError::New(env, "watchStart: expected (config: object, onChange: function)")
+        .ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    // Every field read before any is used: a throwing getter leaves the later reads empty, and a call on an empty
+    // value aborts the process.
     const auto cfg = info[0].As<Napi::Object>();
-    const auto onChange = info[1].As<Napi::Function>();
+    const Napi::Value roots = cfg.Get("roots");
+    const Napi::Value files = cfg.Get("files");
+    const Napi::Value ignore = cfg.Get("ignore");
+    const Napi::Value followSymlinks = cfg.Get("followSymlinks");
+    const Napi::Value directories = cfg.Get("directories");
+    const Napi::Value waitForGit = cfg.Get("waitForGit");
+    const Napi::Value pollIntervalMs = cfg.Get("pollIntervalMs");
+    const Napi::Value debounceMs = cfg.Get("debounceMs");
+    const Napi::Value maxDebounceMs = cfg.Get("maxDebounceMs");
+    const Napi::Value leading = cfg.Get("leading");
+    const Napi::Value alwaysStat = cfg.Get("alwaysStat");
+    const Napi::Value ref = cfg.Get("ref");
+    const Napi::Value backendName = cfg.Get("backend");
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();
+    }
 
     auto * watcher = new Watcher(env, addon);
-    watcher->setOnChange(onChange);
+    watcher->setOnChange(info[1].As<Napi::Function>());
     if (info.Length() > 2 && info[2].IsFunction()) {
       watcher->setOnError(info[2].As<Napi::Function>());
     }
     watcher->configure(
-      watch_read_path_array_(cfg.Get("roots")),
-      watch_members_(cfg.Get("files")),
-      watch_ignore_(cfg.Get("ignore")),
-      cfg.Get("followSymlinks").ToBoolean().Value(),
-      cfg.Get("directories").ToBoolean().Value(),
-      cfg.Get("waitForGit").ToBoolean().Value()
+      watch_read_path_array_(roots),
+      watch_members_(files),
+      watch_ignore_(ignore),
+      followSymlinks.ToBoolean().Value(),
+      directories.ToBoolean().Value(),
+      waitForGit.ToBoolean().Value()
     );
     watcher->setDelivery(
-      watch_read_u32_(cfg.Get("pollIntervalMs"), WATCH_DEFAULT_POLL_INTERVAL_MS),
-      watch_read_u32_(cfg.Get("debounceMs"), WATCH_DEFAULT_DEBOUNCE_MS),
-      watch_read_u32_(cfg.Get("maxDebounceMs"), WATCH_DEFAULT_MAX_DEBOUNCE_MS),
-      cfg.Get("leading").ToBoolean().Value(),
-      cfg.Get("alwaysStat").ToBoolean().Value()
+      watch_read_u32_(pollIntervalMs, WATCH_DEFAULT_POLL_INTERVAL_MS),
+      watch_read_u32_(debounceMs, WATCH_DEFAULT_DEBOUNCE_MS),
+      watch_read_u32_(maxDebounceMs, WATCH_DEFAULT_MAX_DEBOUNCE_MS),
+      leading.ToBoolean().Value(),
+      alwaysStat.ToBoolean().Value()
     );
-    watcher->setRef(cfg.Get("ref").ToBoolean().Value());
+    watcher->setRef(ref.ToBoolean().Value());
 
-    std::string backend = cfg.Get("backend").ToString().Utf8Value();
+    // A name, never coerced: a coercion runs JS that may throw.
+    std::string backend = backendName.IsString() ? backendName.As<Napi::String>().Utf8Value() : std::string();
     // Made before the name moves: arguments are evaluated in no set order (MSVC: right to left).
     std::unique_ptr<IWatchBackend> made = watch_make_backend_(backend, watcher);
     watcher->attachBackend(std::move(made), std::move(backend));
@@ -344,6 +367,11 @@ namespace fast_fs_hash {
   /** watchWriteSnapshot(root, snapshotPath, ignore, followSymlinks) → Promise<string> */
   static Napi::Value bindWatchWriteSnapshot(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
+    if (!info[0].IsString() || !info[1].IsString()) [[unlikely]] {
+      Napi::TypeError::New(env, "watchWriteSnapshot: expected (root: string, snapshotPath: string, ...)")
+        .ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
     const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new WatchSnapshotWriteWorker(
       env,
@@ -360,6 +388,11 @@ namespace fast_fs_hash {
   /** watchEventsSince(root, snapshotPath, ignore, followSymlinks, alwaysStat) → Promise<batch> */
   static Napi::Value bindWatchEventsSince(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
+    if (!info[0].IsString() || !info[1].IsString()) [[unlikely]] {
+      Napi::TypeError::New(env, "watchEventsSince: expected (root: string, snapshotPath: string, ...)")
+        .ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
     const auto deferred = Napi::Promise::Deferred::New(env);
     auto * worker = new WatchEventsSinceWorker(
       env,
