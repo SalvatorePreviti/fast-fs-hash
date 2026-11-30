@@ -128,6 +128,8 @@ const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
 for (const backend of WATCH_BACKENDS) {
   const label = backend;
   const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ backend, ...FAST, ...extra });
+  /** Whether the backend scans on a thread of its own, beside JS's own file system calls. */
+  const SCANS_BESIDE_JS = ["poll", "windows"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
 
   /** Fork a child that starts a watcher, then report whether it exited unprompted. */
   async function childExitsOnItsOwn(watchArgs: Record<string, unknown>): Promise<boolean> {
@@ -2763,12 +2765,41 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "new.txt"), "1");
         await w.flush();
 
-        // The move leaves the root's path dangling for a moment: a check landing there sees a.txt gone, then back
-        // (one batch merges the pair into an update). Nothing else may be reported.
-        expect([[], ["delete a.txt", "create a.txt"], ["update a.txt"]]).toContainEqual(moved);
+        // The move leaves the root's path dangling for a moment: a scan on its own thread landing there sees a.txt
+        // gone, then back (one batch merges the pair into an update). The move's own events never report it.
+        expect(SCANS_BESIDE_JS ? [[], ["delete a.txt", "create a.txt"], ["update a.txt"]] : [[]]).toContainEqual(moved);
         expect(seenIn(root, batches).sort()).toEqual(
           c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
         );
+      },
+    );
+
+    it.skipIf(WINDOWS).each(["paths", "files"])(
+      "reports nothing for a %s watcher's root whose folder is renamed and its path linked to it a moment later",
+      async (mode) => {
+        const base = freshDir();
+        mkdirSync(join(base, "T"));
+        symlinkSync(join(base, "T"), join(base, "P"));
+        const root = join(base, "P");
+        writeFileSync(join(root, "a.txt"), "1");
+        const batches = await startCollect(
+          opts(mode === "files" ? { files: [join(root, "a.txt")] } : { paths: [root] }),
+        );
+        const w = watchers[watchers.length - 1];
+
+        renameSync(join(base, "T"), join(base, "T2"));
+        // JS's thread held, as another program's slower move: the rename's own events arrive while the path dangles.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        symlinkSync(join(base, "T2"), join(base, "P.tmp"));
+        renameSync(join(base, "P.tmp"), join(base, "P"));
+        await w.flush();
+        const moved = seenIn(root, batches.splice(0));
+        writeFileSync(join(root, "a.txt"), "22");
+        await w.flush();
+
+        // A scan on its own thread sees the dangling path: a.txt gone, then back (merged into an update in one batch).
+        expect(SCANS_BESIDE_JS ? [[], ["delete a.txt", "create a.txt"], ["update a.txt"]] : [[]]).toContainEqual(moved);
+        expect(seenIn(root, batches)).toEqual(["update a.txt"]);
       },
     );
 
@@ -2812,13 +2843,17 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "new.txt"), "1");
         await waitFor(() => has(batches, join(root, "new.txt"), "create"));
 
-        // The move leaves the root's path dangling for a moment: a check landing there sees a.txt gone, then back
-        // (as it was, or already rewritten).
-        expect([
-          ["update a.txt", "create new.txt"],
-          ["delete a.txt", "create a.txt", "create new.txt"],
-          ["delete a.txt", "create a.txt", "update a.txt", "create new.txt"],
-        ]).toContainEqual(seenIn(root, batches));
+        // The move leaves the root's path dangling for a moment: a scan on its own thread landing there sees a.txt
+        // gone, then back (as it was, or already rewritten). The move's own events never report it.
+        expect(
+          SCANS_BESIDE_JS
+            ? [
+                ["update a.txt", "create new.txt"],
+                ["delete a.txt", "create a.txt", "create new.txt"],
+                ["delete a.txt", "create a.txt", "update a.txt", "create new.txt"],
+              ]
+            : [["update a.txt", "create new.txt"]],
+        ).toContainEqual(seenIn(root, batches));
       },
     );
 

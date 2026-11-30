@@ -710,6 +710,9 @@ namespace fast_fs_hash {
         }
         return;
       }
+      if (isDir && renamed && this->isRoot_(path)) {
+        return;  // a root's folder renamed is the root check's (noteRootRenamed_): its path may dangle until relinked
+      }
       if (isDir && !overrides && this->members_ && !this->treeLists_(path)) {
         // The stream holds each member folder's whole subtree, yet a member lies directly in its folder: a folder no
         // tree lists, neither a member's folder nor a member, holds none, and its rescan would find nothing.
