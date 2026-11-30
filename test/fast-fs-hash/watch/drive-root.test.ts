@@ -32,6 +32,20 @@ afterEach(() => {
   }
 });
 
+/** Under load fseventsd drops the events of a stream on `/` (the whole machine's churn), barrier cookies with them, so
+ *  each flush() waits for the next drop or the stall: shortened from 10 s, answering by rescan, until the test ends. */
+function shortenFSEventsStall(): void {
+  const prior = process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+  cleanups.push(() => {
+    if (prior === undefined) {
+      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+    } else {
+      process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = prior;
+    }
+  });
+  process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "500";
+}
+
 /** A fresh folder holding a.txt and sub/b.txt (`dir`), mapped to a free drive letter: `drive`, its root as `X:\`. */
 function substDrive(): { drive: string; dir: string } {
   const dir = join(TMP_DIR, `d${dirSeq++}`);
@@ -61,6 +75,7 @@ function writeWhole(path: string, content: string): void {
 /** A started watcher (closed after the test) and the events of each `step`, as `type path`, sorted. */
 async function eventsPerStep(options: WatchOptions, steps: (() => void)[]): Promise<string[][]> {
   const seen: string[] = [];
+  shortenFSEventsStall();
   const w = new Watcher({ ...options, onChange: (b) => seen.push(...b.events.map((e) => `${e.type} ${e.path}`)) });
   cleanups.push(() => w.close());
   await w.start().flush();
@@ -312,6 +327,7 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
       cleanups.push(() => rmSync(side, { force: true }));
       symlinkSync(dirname(dir), join(dir, "up"));
       const seen: string[] = [];
+      shortenFSEventsStall();
       const w = new Watcher({
         ...opts({ paths: "/", followSymlinks: true, ignoreRules: [...keepOnly(dir), "!/up", "!/sub", "!/a.txt"] }),
         onChange: (b) => seen.push(...b.events.map((e) => `${e.type} ${e.path}`)),
