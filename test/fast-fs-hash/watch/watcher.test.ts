@@ -49,7 +49,11 @@ beforeEach(() => {
   mkdirSync(TMP_DIR, { recursive: true });
 });
 
-afterEach(() => {
+afterEach((ctx) => {
+  if (ctx.task.result?.state === "fail") {
+    // The watchers a failed or timed-out test left: a swap to poll (an OS limit) or a watcher not watching names it.
+    console.error(`watchers: ${JSON.stringify(watchers.map((w) => ({ backend: w.backend, watching: w.watching })))}`);
+  }
   for (const w of watchers.splice(0)) {
     void w.close();
   }
@@ -107,6 +111,37 @@ function seenIn(dir: string, batches: WatchBatch[]): string[] {
   return batches.flatMap((b) =>
     b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`),
   );
+}
+
+/** What `batches` changed, as `seenIn` spells it and one batch merges it (a file deleted and created again an update,
+ *  one created and deleted nothing, a folder deleted and created again nothing), sorted: under load a step's writes
+ *  may span batches, each showing a state between them. */
+function netIn(dir: string, batches: WatchBatch[]): string[] {
+  const net = new Map<string, string>();
+  for (const b of batches) {
+    for (const e of b.events) {
+      const key = `${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`;
+      const was = net.get(key);
+      const type =
+        e.type === "create"
+          ? was === "delete"
+            ? e.isDir
+              ? undefined
+              : "update"
+            : "create"
+          : e.type === "delete"
+            ? was === "create"
+              ? undefined
+              : "delete"
+            : (was ?? "update");
+      if (type === undefined) {
+        net.delete(key);
+      } else {
+        net.set(key, type);
+      }
+    }
+  }
+  return Array.from(net, ([key, type]) => `${type} ${key}`).sort();
 }
 
 /** `p`'s 8.3 short spelling (Windows), or `p` where the volume makes none. */
@@ -2523,8 +2558,10 @@ for (const backend of WATCH_BACKENDS) {
       await written(dir, { ".gitignore": ".gitignore\n" });
       const kept = relEvents(batches.splice(0), dir);
       await written(dir, { "a.log": "22" });
+      const updated = relEvents(batches.splice(0), dir);
+      await watchers[0].flush(); // a change one flush late shows here, one never reported nowhere
 
-      expect([kept, relEvents(batches, dir)]).toEqual([["create a.log"], ["update a.log"]]);
+      expect([kept, updated, relEvents(batches, dir)]).toEqual([["create a.log"], ["update a.log"], []]);
     });
 
     it("applies a changed .gitignore that an outer rule ignores", async () => {
@@ -2575,9 +2612,7 @@ for (const backend of WATCH_BACKENDS) {
     const stepper = (batches: WatchBatch[], base: string) => {
       let seen = 0;
       return (): string[] => {
-        const out = batches
-          .slice(seen)
-          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(base, e.path))}`));
+        const out = netIn(base, batches.slice(seen)).map((e) => (e.endsWith("/") ? e.slice(0, -1) : e));
         seen = batches.length;
         return out.sort();
       };
@@ -2764,18 +2799,67 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "a.txt"), "22");
         writeFileSync(join(root, "new.txt"), "1");
         await w.flush();
+        const written = netIn(root, batches.splice(0));
+        await w.flush(); // a write one flush late shows here, one never reported nowhere
 
         // The move leaves the root's path dangling for a moment: a scan on its own thread landing there sees a.txt
         // gone, then back (one batch merges the pair into an update). The move's own events never report it.
         expect(SCANS_BESIDE_JS ? [[], ["delete a.txt", "create a.txt"], ["update a.txt"]] : [[]]).toContainEqual(moved);
-        expect(seenIn(root, batches).sort()).toEqual(
-          c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
+        expect({ written, late: seenIn(root, batches) }).toEqual({
+          written: c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
+          late: [],
+        });
+      },
+    );
+
+    it.each(
+      [
+        { name: "over its empty folder", mode: "paths", overEmpty: true },
+        { name: "over its empty folder, links followed", mode: "paths", overEmpty: true, followSymlinks: true },
+        { name: "over its empty folder", mode: "files", overEmpty: true },
+        { name: "once its removal was reported", mode: "paths", overEmpty: false },
+      ].filter((c) => !(c.overEmpty && WINDOWS)),
+    )(
+      "reports the files of a folder renamed onto a $mode watcher's root $name, and their later writes as updates",
+      async (c) => {
+        const base = freshDir();
+        const root = join(base, "P");
+        mkdirSync(root);
+        if (!c.overEmpty) {
+          writeFileSync(join(root, "a.txt"), "1");
+        }
+        mkdirSync(join(base, "N"));
+        writeFileSync(join(base, "N", "b.txt"), "1");
+        const batches = await startCollect(
+          opts(
+            c.mode === "files"
+              ? { files: [join(root, "b.txt")] }
+              : { paths: [root], followSymlinks: c.followSymlinks === true },
+          ),
         );
+        const w = watchers[watchers.length - 1];
+
+        if (!c.overEmpty) {
+          rmSync(root, { recursive: true });
+          await w.flush();
+        }
+        const removed = seenIn(root, batches.splice(0));
+        renameSync(join(base, "N"), root);
+        await w.flush();
+        const renamed = seenIn(root, batches.splice(0));
+        writeFileSync(join(root, "b.txt"), "22");
+        await w.flush();
+
+        expect({ removed, renamed, written: seenIn(root, batches) }).toEqual({
+          removed: c.overEmpty ? [] : ["delete a.txt"],
+          renamed: ["create b.txt"],
+          written: ["update b.txt"],
+        });
       },
     );
 
     it.skipIf(WINDOWS).each(["paths", "files"])(
-      "reports nothing for a %s watcher's root whose folder is renamed and its path linked to it a moment later",
+      "reports nothing from the rename's own events for a %s watcher's root whose folder is renamed and its path linked to it a moment later",
       async (mode) => {
         const base = freshDir();
         mkdirSync(join(base, "T"));
@@ -2879,24 +2963,18 @@ for (const backend of WATCH_BACKENDS) {
 
         lutimesSync(link, new Date(), new Date());
         await w.flush();
-        const touched = seenIn(base, batches);
+        const touched = netIn(base, batches.splice(0));
         symlinkSync(join(base, "t2"), `${link}.tmp`);
         renameSync(`${link}.tmp`, link);
         await w.flush();
         await w.flush();
-        const repointed = seenIn(base, batches).slice(touched.length);
+        const repointed = netIn(base, batches.splice(0));
         rmSync(link);
         symlinkSync(join(base, "t1"), link);
         await w.flush();
         await w.flush();
 
-        expect({
-          touched,
-          repointed: repointed.sort(),
-          relinked: seenIn(base, batches)
-            .slice(touched.length + repointed.length)
-            .sort(),
-        }).toEqual({
+        expect({ touched, repointed, relinked: netIn(base, batches) }).toEqual({
           touched: [],
           repointed: ["create outer/L/t2.txt", "delete outer/L/t1.txt"],
           relinked: ["create outer/L/t1.txt", "delete outer/L/t2.txt"],
@@ -2928,7 +3006,7 @@ for (const backend of WATCH_BACKENDS) {
         renameSync(`${link}.tmp`, link);
         await w.flush();
         await w.flush();
-        return seenIn(base, batches.splice(0)).sort();
+        return netIn(base, batches.splice(0));
       };
 
       expect({ away: await repoint(c.target), back: await repoint("t1") }).toEqual({ away: c.away, back: c.back });
