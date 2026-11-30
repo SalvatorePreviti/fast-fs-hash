@@ -1246,9 +1246,9 @@ namespace fast_fs_hash {
   /** Visit one root (dir or single file) and every entry under it as `onEntry(abs, meta)`, folders too when `dirs`;
    * following, the cycle guard starts with the folders down from its outermost root. `belowRoot`: a folder a walk
    * reached, not a watcher root: a folder link there is entered only when following, and then in `links`; a link to a
-   * file is read. */
+   * file is read. Returns whether `root` resolved: false when nothing is at its path (a dangling link too). */
   template <typename Cb>
-  inline void watch_scan_root_each(
+  inline bool watch_scan_root_each(
     const std::string & root,
     const IgnoreSet & ign,
     bool follow,
@@ -1270,16 +1270,16 @@ namespace fast_fs_hash {
         links->push_back(WalkLink{.path = root, .dev = rdev, .ino = rootMeta.ino, .isDir = false});
       }
       onEntry(root, rootMeta);
-      return;
+      return true;
     }
     if (kind != PollListed::Kind::DIRECTORY) {
+      const bool resolves = kind != PollListed::Kind::NONE;
       if (belowRoot && follow && links && rlink) {
-        const bool resolves = kind != PollListed::Kind::NONE;
         links->push_back(
           WalkLink{.path = root, .dev = resolves ? rdev : 0, .ino = resolves ? rootMeta.ino : 0, .isDir = false}
         );
       }
-      return;
+      return resolves;
     }
     const bool startFollows = !belowRoot || (rlink && follow);  // a root is followed whatever it is
     PollWalkStart start;
@@ -1295,10 +1295,10 @@ namespace fast_fs_hash {
       if (!poll_walk_start_(
             root, scope.start.at.empty() ? std::string() : root.substr(scope.start.at[0]), idRead ? &id : nullptr, start
           )) {
-        return;  // a link back to a folder above it: the outermost root's walk never enters it
+        return true;  // a link back to a folder above it: the outermost root's walk never enters it
       }
       if (ign.folder.second != 0 && start.id == ign.folder) {
-        return;  // as a walk's listing never visits it
+        return true;  // as a walk's listing never visits it
       }
       if (belowRoot && links && rlink) {
         links->push_back(WalkLink{.path = root, .dev = rdev, .ino = rootMeta.ino, .isDir = true});
@@ -1321,11 +1321,12 @@ namespace fast_fs_hash {
       &start,
       startFollows
     );
+    return true;
   }
 
-  /** Scan one root into abs-path → FileMeta.
+  /** Scan one root into abs-path → FileMeta (watch_scan_root_each: whether it resolved).
    *  When `dirs` is set, directory entries are included (FileMeta::isDir). */
-  inline void watch_scan_root(
+  inline bool watch_scan_root(
     const std::string & root,
     const IgnoreSet & ign,
     bool follow,
@@ -1336,7 +1337,7 @@ namespace fast_fs_hash {
     WalkLinks * links = nullptr,
     bool belowRoot = false
   ) {
-    watch_scan_root_each(
+    return watch_scan_root_each(
       root,
       ign,
       follow,

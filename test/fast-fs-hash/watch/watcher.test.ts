@@ -163,6 +163,19 @@ for (const backend of WATCH_BACKENDS) {
   const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ backend, ...FAST, ...extra });
   /** Whether the backend scans on a thread of its own, beside JS's own file system calls. */
   const SCANS_BESIDE_JS = ["poll", "windows"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
+  /** Whether the backend reads its events on the loop thread, between JS's own calls. */
+  const EVENTS_ON_LOOP = ["kqueue", "inotify"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
+
+  /** As another program's slower step: the backend handles the events so far before JS's next call, and no root
+   *  check runs meanwhile (a loop-thread backend gets two loop turns, the others a held JS thread). */
+  async function aMomentLater(): Promise<void> {
+    if (EVENTS_ON_LOOP) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+    } else {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 
   /** Fork a child that starts a watcher, then report whether it exited unprompted. */
   async function childExitsOnItsOwn(watchArgs: Record<string, unknown>): Promise<boolean> {
@@ -2965,8 +2978,7 @@ for (const backend of WATCH_BACKENDS) {
         const w = watchers[watchers.length - 1];
 
         renameSync(join(base, "T"), join(base, "T2"));
-        // JS's thread held, as another program's slower move: the rename's own events arrive while the path dangles.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        await aMomentLater(); // the rename's own events handled while the path dangles
         symlinkSync(join(base, "T2"), join(base, "P.tmp"));
         renameSync(join(base, "P.tmp"), join(base, "P"));
         await w.flush();
@@ -2976,6 +2988,38 @@ for (const backend of WATCH_BACKENDS) {
 
         // A scan on its own thread sees the dangling path: a.txt gone, then back (merged into an update in one batch).
         expect(SCANS_BESIDE_JS ? [[], ["delete a.txt", "create a.txt"], ["update a.txt"]] : [[]]).toContainEqual(moved);
+        expect(seenIn(root, batches)).toEqual(["update a.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each(["paths", "files"])(
+      "keeps a %s watcher's file whose times are set unchanged while its link root is made again a moment later",
+      async (mode) => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const root = join(base, "P");
+        mkdirSync(target);
+        writeFileSync(join(target, "a.txt"), "1");
+        utimesSync(join(target, "a.txt"), 1e9, 1e9); // whole seconds: set again below, exactly
+        symlinkSync(target, root);
+        const batches = await startCollect(
+          opts(mode === "files" ? { files: [join(root, "a.txt")] } : { paths: [root] }),
+        );
+        const w = watchers[watchers.length - 1];
+
+        utimesSync(join(target, "a.txt"), 1e9, 1e9);
+        rmSync(root);
+        await aMomentLater(); // the touch's event handled while the root dangles
+        symlinkSync(target, root);
+        await w.flush();
+        const relinked = netIn(root, batches.splice(0));
+        writeFileSync(join(root, "a.txt"), "22");
+        await w.flush();
+
+        // A scan on its own thread sees the dangling root: a.txt gone, then back.
+        expect(SCANS_BESIDE_JS ? [[], ["create a.txt", "delete a.txt"], ["update a.txt"]] : [[]]).toContainEqual(
+          relinked,
+        );
         expect(seenIn(root, batches)).toEqual(["update a.txt"]);
       },
     );
@@ -3322,6 +3366,44 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
+    it.each([
+      {
+        name: "its folder replaced",
+        remove: (a: string) => {
+          rmSync(join(a, "x"), { recursive: true });
+          mkdirSync(join(a, "x"));
+        },
+      },
+      { name: "the link removed", remove: (a: string) => rmSync(join(a, "x", "link")) },
+    ])(
+      "keeps watching a link root inside another root's folder, $name and the link made again a moment later",
+      async (c) => {
+        const base = freshDir();
+        const target = join(base, "t");
+        const a = join(base, "a");
+        mkdirSync(target);
+        writeFileSync(join(target, "f.txt"), "1");
+        mkdirSync(join(a, "x"), { recursive: true });
+        symlinkSync(target, join(a, "x", "link"));
+        const batches = await startCollect(opts({ paths: [a, join(a, "x", "link")] }));
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
+
+        c.remove(a);
+        await aMomentLater(); // the removal's events handled while the link root is missing
+        symlinkSync(target, join(a, "x", "link"));
+        await w.flush();
+        const recreated = step();
+        writeFileSync(join(target, "f.txt"), "22");
+        await w.flush();
+
+        // A scan on its own thread sees the missing root: f.txt gone, then back.
+        const missed = [[], ["create a/x/link/f.txt", "delete a/x/link/f.txt"], ["update a/x/link/f.txt"]];
+        expect(SCANS_BESIDE_JS ? missed : [[]]).toContainEqual(recreated);
+        expect(step()).toEqual(["update a/x/link/f.txt"]);
+      },
+    );
+
     it("watches a link root inside another root's folder again once the removed folder is recreated", async () => {
       const base = freshDir();
       const target = join(base, "t");
@@ -3335,7 +3417,7 @@ for (const backend of WATCH_BACKENDS) {
       const step = stepper(batches, base);
 
       rmSync(join(a, "x"), { recursive: true });
-      await waitFor(() => has(batches, join(a, "x", "link", "f.txt"), "delete")); // the backend saw it, flush() not asked
+      await waitFor(() => has(batches, join(a, "x", "link", "f.txt"), "delete")); // with no flush()
       step();
       mkdirSync(join(a, "x"));
       symlinkSync(target, join(a, "x", "link"));

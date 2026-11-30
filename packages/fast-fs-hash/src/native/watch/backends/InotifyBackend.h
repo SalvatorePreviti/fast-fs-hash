@@ -598,13 +598,21 @@ namespace fast_fs_hash {
         return;
       }
       std::unordered_map<std::string, FileMeta> fresh;
+      RootsSeen seen;
       for (const auto & root : below) {
         this->silentWalk_(root, fresh);
         if (!this->dirToWd_.contains(root)) {
           this->w_->rootLost(root);  // gone now: back before the next presence check, it is still watched again
+          this->rootMissing_(root, seen);
         }
       }
-      watch_diff(before, fresh, out);
+      watch_diff_keeping(before, fresh, out, [&](const std::string & path, const FileMeta & meta) {
+        if (!this->rootGone_(path, meta.isDir, &seen)) {
+          return false;
+        }
+        this->known_.emplace(path, meta);  // the root check's: its root does not resolve
+        return true;
+      });
       this->known_.merge(fresh);
     }
 
@@ -652,7 +660,18 @@ namespace fast_fs_hash {
       }
 
       if (out != nullptr) {
-        watch_diff(this->known_, fresh, *out);
+        RootsSeen seen;
+        std::vector<std::pair<std::string, FileMeta>> kept;  // what a root not resolving held: the root check's
+        watch_diff_keeping(this->known_, fresh, *out, [&](const std::string & path, const FileMeta & meta) {
+          if (!this->rootGone_(path, meta.isDir, &seen)) {
+            return false;
+          }
+          kept.emplace_back(path, meta);
+          return true;
+        });
+        for (auto & entry : kept) {
+          fresh.insert(std::move(entry));
+        }
       }
       this->known_ = std::move(fresh);
     }

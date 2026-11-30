@@ -139,11 +139,16 @@ namespace fast_fs_hash {
     }
   }
 
-  /** Diff `oldSnap` → `cur` (both abs-path → FileMeta) into create/update/delete events. */
-  inline void watch_diff(
+  /** Diff `oldSnap` → `cur` (both abs-path → FileMeta) into create/update/delete events; a path gone from `cur` for
+   *  which `keep(path, meta)` is true gets no delete (the caller keeps it). */
+  template <typename Keep>
+  inline void watch_diff_keeping(
     const std::unordered_map<std::string, FileMeta> & oldSnap,
     const std::unordered_map<std::string, FileMeta> & cur,
-    std::vector<RawEvent> & out
+    std::vector<RawEvent> & out,
+    // called once per path gone: forwarding would move it on the first call
+    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+    Keep && keep
   ) {
     for (const auto & kv : cur) {
       const auto it = oldSnap.find(kv.first);
@@ -162,10 +167,21 @@ namespace fast_fs_hash {
       }
     }
     for (const auto & kv : oldSnap) {
-      if (!cur.contains(kv.first)) {
+      if (!cur.contains(kv.first) && !keep(kv.first, kv.second)) {
         out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
       }
     }
+  }
+
+  /** Diff `oldSnap` → `cur` (both abs-path → FileMeta) into create/update/delete events. */
+  inline void watch_diff(
+    const std::unordered_map<std::string, FileMeta> & oldSnap,
+    const std::unordered_map<std::string, FileMeta> & cur,
+    std::vector<RawEvent> & out
+  ) {
+    watch_diff_keeping(oldSnap, cur, out, [](const std::string &, const FileMeta &) {
+      return false;
+    });
   }
 
   /** `mtime_ns` as Node's `Stats.mtimeMs` gives it: whole seconds × 1e3 plus the nanoseconds / 1e6, the seconds

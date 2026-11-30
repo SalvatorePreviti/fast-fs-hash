@@ -1011,6 +1011,12 @@ namespace fast_fs_hash {
       const std::string & path, bool present, FileMeta & fm, bool listed, std::vector<RawEvent> & out
     ) {
       fm.listedOnly = listed;
+      if (!present) {
+        const auto known = this->known_.find(path);
+        if (known == this->known_.end() || this->eventRootGone_(path, known->second.isDir)) {
+          return;  // nothing to delete, or the root check's: its root does not resolve
+        }
+      }
       if (!this->directories_) {
         watch_classify_meta(this->known_, path, present && !fm.isDir, fm, out);
       } else if (present) {
@@ -1208,8 +1214,8 @@ namespace fast_fs_hash {
         fm.listedOnly = listed;
         watch_classify_meta(this->known_, path, true, fm, out);
       } else {
-        auto it = this->known_.find(path);  // gone: emit the delete with the right isDir
-        if (it != this->known_.end()) {
+        auto it = this->known_.find(path);  // gone: emit the delete with the right isDir, unless the root check's
+        if (it != this->known_.end() && !this->eventRootGone_(path, it->second.isDir)) {
           const bool wasDir = it->second.isDir;
           this->known_.erase(it);
           out.push_back(RawEvent{path, WatchEventType::Delete, wasDir});

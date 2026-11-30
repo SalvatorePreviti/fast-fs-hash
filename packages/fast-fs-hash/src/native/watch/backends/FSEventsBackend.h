@@ -742,10 +742,6 @@ namespace fast_fs_hash {
         }
         return;
       }
-      struct stat rootSt;
-      if (isDir && renamed && this->isRoot_(path) && ::stat(path.c_str(), &rootSt) != 0) [[unlikely]] {
-        return;  // a root's folder renamed away: the root check's (noteRootRenamed_), as a link may yet reach it again
-      }
       if (isDir && !overrides && this->members_ && !this->treeLists_(path)) {
         // The stream holds each member folder's whole subtree, yet a member lies directly in its folder: a folder no
         // tree lists, neither a member's folder nor a member, holds none, and its rescan would find nothing.

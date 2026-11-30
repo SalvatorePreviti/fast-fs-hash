@@ -334,7 +334,9 @@ namespace fast_fs_hash {
     void classifyFileNode_(KNode * node, std::vector<RawEvent> & out) {
       FileMeta meta;
       if (!this->statWatchedFile_(node->path, meta)) {
-        this->remove_(node, out, true);
+        if (!this->eventRootGone_(node->path, false)) {  // else the root check's: its root does not resolve
+          this->remove_(node, out, true);
+        }
         return;
       }
       FileMeta & known = this->known_[node->path];
@@ -918,13 +920,21 @@ namespace fast_fs_hash {
         return;
       }
       std::unordered_map<std::string, FileMeta> fresh;
+      RootsSeen seen;
       for (auto root = below.rbegin(); root != below.rend(); ++root) {  // each root before its ancestors, as arm_
         this->add_(*root, nullptr, fresh);
         if (!this->byPath_.contains(*root)) {
           this->w_->rootLost(*root);  // gone now: back before the next presence check, it is still watched again
+          this->rootMissing_(*root, seen);
         }
       }
-      watch_diff(before, fresh, out);
+      watch_diff_keeping(before, fresh, out, [&](const std::string & path, const FileMeta & meta) {
+        if (!this->rootGone_(path, meta.isDir, &seen)) {
+          return false;
+        }
+        this->known_.emplace(path, meta);  // the root check's: its root does not resolve
+        return true;
+      });
       this->known_.merge(fresh);
     }
 
