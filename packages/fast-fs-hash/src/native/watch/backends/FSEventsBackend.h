@@ -625,6 +625,14 @@ namespace fast_fs_hash {
       }
     }
 
+    /** One event under one spelling: its kind as handleOne_ read the flags. */
+    struct LogicalEvent {
+      bool isDir;  // a folder, or a link followed: what it holds is rescanned
+      bool linkFile;  // a link no walk follows: a file by its own lstat, unless a root's or a listed member's
+      bool structural;  // created, removed or renamed
+      bool renamed;
+    };
+
     /**
      * FSEvents reports resolved paths (the temp folder and every root reached through a link), while known_,
      * the ignore prefixes and the members use the caller's spellings. Each event is handled under every
@@ -648,15 +656,24 @@ namespace fast_fs_hash {
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
         kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed;
-      const bool isDir = (flags & kFSEventStreamEventFlagItemIsDir) != 0 ||
-        ((this->follow_ || this->members_) && (flags & kFSEventStreamEventFlagItemIsSymlink) != 0);
-      if (isDir ? (flags & STRUCTURAL) == 0 : (flags & kFSEventStreamEventFlagItemIsFile) == 0) {
+      // A link the walks do not follow is a file by its own lstat (`linkFile`); a followed one (followSymlinks, or a
+      // listed member's or a root's, decided by spelling in handleLogical_) is structural: what it reaches is walked.
+      const bool link = (flags & kFSEventStreamEventFlagItemIsSymlink) != 0;
+      const bool isDir = (flags & kFSEventStreamEventFlagItemIsDir) != 0 || (this->follow_ && link);
+      const bool linkFile = link && !isDir;
+      const bool structural = (flags & STRUCTURAL) != 0;
+      if (!linkFile && (isDir ? !structural : (flags & kFSEventStreamEventFlagItemIsFile) == 0)) {
         return;
       }
-      const bool renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0;
+      const LogicalEvent event{
+        .isDir = isDir,
+        .linkFile = linkFile,
+        .structural = structural,
+        .renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0
+      };
       // Then a root spelling must name a watched path: the target may lie outside every root.
       const bool followed = this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path) {
-        this->handleLogical_(path, isDir, renamed, retiring, out, reconcileDirs);
+        this->handleLogical_(path, event, retiring, out, reconcileDirs);
       });
       size_t spellings = 0;
       for (const auto & remap : this->pathRemap_) {
@@ -665,7 +682,7 @@ namespace fast_fs_hash {
       if (spellings == 0) {
         scratch.assign(cpath);
         if (!followed || watch_targets_cover(this->roots_, nullptr, scratch)) {
-          this->handleLogical_(scratch, isDir, renamed, retiring, out, reconcileDirs);
+          this->handleLogical_(scratch, event, retiring, out, reconcileDirs);
         }
         return;
       }
@@ -674,7 +691,7 @@ namespace fast_fs_hash {
           scratch.assign(remap.second);
           scratch.append(cpath + remap.first.size());
           if ((spellings == 1 && !followed) || watch_targets_cover(this->roots_, nullptr, scratch)) {
-            this->handleLogical_(scratch, isDir, renamed, retiring, out, reconcileDirs);
+            this->handleLogical_(scratch, event, retiring, out, reconcileDirs);
           }
         }
       }
@@ -685,8 +702,7 @@ namespace fast_fs_hash {
      *  (in-flight events for files that existed at baseline, touch/no-content saves). */
     void handleLogical_(
       const std::string & path,
-      bool isDir,
-      bool renamed,
+      const LogicalEvent & event,
       bool retiring,
       std::vector<RawEvent> & out,
       std::vector<std::string> & reconcileDirs
@@ -694,6 +710,16 @@ namespace fast_fs_hash {
       this->gitEntryEvent_(path);
       // A listed file, or a listed file's folder, is watched whatever the rules say.
       const bool overrides = this->members_ && (this->members_->contains(path) || this->isRoot_(path));
+      bool isDir = event.isDir;
+      if (event.linkFile && (overrides || this->isRoot_(path))) [[unlikely]] {
+        // A link followed as a root or a listed member: a root's is presence's but in files mode, where it and a
+        // member's are structural (their targets read again), as followed links are.
+        if (!overrides || !event.structural) {
+          return;
+        }
+        isDir = true;
+      }
+      const bool renamed = event.renamed;
       if (
         (!overrides && this->ignored_(path, isDir)) || (retiring && !watch_targets_cover(this->roots_, nullptr, path))
       ) {
@@ -706,7 +732,13 @@ namespace fast_fs_hash {
         // backend recorded was renamed away (a case-only rename): it and what is under it are gone, the new spelling
         // has its own event. Any other (a save naming a listed file otherwise, a rename never recorded): the listed.
         if (!this->forgetSpelling_(path, out)) {
-          this->handleLogical_(listed, isDir, false, retiring, out, reconcileDirs);
+          this->handleLogical_(
+            listed,
+            LogicalEvent{.isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false},
+            retiring,
+            out,
+            reconcileDirs
+          );
         }
         return;
       }

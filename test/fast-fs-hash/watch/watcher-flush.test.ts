@@ -636,7 +636,7 @@ for (const backend of WATCH_BACKENDS) {
       expect(names(batches)).toEqual(["create y.txt"]);
     });
 
-    it("reports the files of a nested symlink root setPaths() drops as deleted", async () => {
+    it("reports the files of a nested symlink root setPaths() drops as deleted and the link as created, a file of the root over it", async () => {
       const root = freshDir();
       const out = freshDir();
       writeFileSync(join(out, "f.txt"), "1");
@@ -648,10 +648,10 @@ for (const backend of WATCH_BACKENDS) {
       w.setPaths([root]);
       await w.flush();
 
-      expect(names(batches)).toEqual(["delete f.txt"]);
+      expect(names(batches).sort()).toEqual(["create L", "delete f.txt"]);
     });
 
-    it("reports a nested root's files under the link setPaths() reaches it by instead", async () => {
+    it("reports a nested root's files under the link setPaths() reaches it by instead, each link no root a file", async () => {
       const root = freshDir();
       const out = freshDir();
       writeFileSync(join(out, "f.txt"), "1");
@@ -670,7 +670,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect({ atSetPaths, written: rel(batches) }).toEqual({
-        atSetPaths: ["create b/f.txt", "delete a/f.txt"],
+        atSetPaths: ["create a", "create b/f.txt", "delete a/f.txt", "delete b"],
         written: ["update b/f.txt"],
       });
     });
@@ -868,9 +868,10 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(ext, "e.txt"), "22");
       await w.flush();
 
-      // e.txt: a path the old root covered, now watched through the link (the target-change rule)
+      // e.txt: a path the old root covered, now watched through the link (the target-change rule); the link, a file
+      // of the old root, is a root now
       expect({ created, written: names(batches).slice(created.length) }).toEqual({
-        created: ["create e.txt", "create new.txt"],
+        created: ["create e.txt", "create new.txt", "delete link"],
         written: ["update e.txt"],
       });
     });

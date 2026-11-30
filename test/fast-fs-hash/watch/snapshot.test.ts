@@ -78,6 +78,29 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     ]);
   });
 
+  it("reports a symlink in the tree, not followed, as a file: made, pointed elsewhere, removed", async () => {
+    const dir = freshDir();
+    writeFileSync(join(dir, "a.txt"), "a");
+    writeFileSync(join(dir, "b.txt"), "bb");
+    symlinkSync("a.txt", join(dir, "kept"));
+    symlinkSync("a.txt", join(dir, "moved"));
+    symlinkSync("a.txt", join(dir, "gone"));
+    const snap = join(TMP_DIR, "s-unfollowed.snap");
+    await writeWatchSnapshot(dir, snap);
+
+    rmSync(join(dir, "moved"));
+    symlinkSync("b.txt", join(dir, "moved"));
+    rmSync(join(dir, "gone"));
+    symlinkSync("missing", join(dir, "made"));
+    const batch = await getWatchEventsSince(dir, snap);
+
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`).sort()).toEqual([
+      "create made",
+      "delete gone",
+      "update moved",
+    ]);
+  });
+
   it("reports a write to the file a symlink root points at", async () => {
     const dir = freshDir();
     const target = join(dir, "target.txt");

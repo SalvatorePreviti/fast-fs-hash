@@ -893,8 +893,9 @@ namespace fast_fs_hash {
              ) == CSTR_EQUAL;
     }
 
-    /** As poll_stat_, read from the folder's listing, which also gives the leaf's spelling on disk: true only when
-     *  `path` is there as spelled (`spelled` false: the volume matched it in another case). */
+    /** As poll_stat_ reads it (a link not followed is a file by its own attributes), from the folder's listing, which
+     *  also gives the leaf's spelling on disk: true only when `path` is there as spelled (`spelled` false: the volume
+     *  matched it in another case). */
     static bool statSpelled_(const std::string & path, bool follow, FileMeta & meta, bool & spelled, bool * link) {
       const std::wstring w = poll_widen_(path);
       WIN32_FIND_DATAW fd;
@@ -911,12 +912,16 @@ namespace fast_fs_hash {
       if (!spelled) {
         return false;
       }
-      if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) [[unlikely]] {
+      const bool reparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+      if (reparse) [[unlikely]] {
         *link = true;
-        return follow && poll_stat_target_(w, meta, nullptr);
+        if (follow) {
+          return poll_stat_target_(w, meta, nullptr);
+        }
       }
       FileMeta m;
-      m.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+      m.isDir = !reparse && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;  // a link not followed: a file
+      m.link = reparse;
       m.mtime_ns = poll_filetime_ns_(fd.ftLastWriteTime);
       m.size = m.isDir ? 0 : (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
       meta = m;

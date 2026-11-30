@@ -51,6 +51,15 @@ namespace fast_fs_hash {
 #  else
   static constexpr int KQUEUE_OPEN_FLAGS = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
 #  endif
+  // A symlink not followed is watched itself, as a file: macOS opens the link with O_SYMLINK, FreeBSD with O_PATH and
+  // O_NOFOLLOW. Elsewhere (no such flag) the open fails as for a link met since the stat: unwatched, unreported.
+#  if defined(O_SYMLINK)
+  static constexpr int KQUEUE_LINK_FLAGS = O_SYMLINK;
+#  elif defined(O_PATH)
+  static constexpr int KQUEUE_LINK_FLAGS = O_PATH | O_NOFOLLOW;
+#  else
+  static constexpr int KQUEUE_LINK_FLAGS = O_NOFOLLOW;
+#  endif
 
   class KqueueBackend final : public SnapshotBackendBase {
    public:
@@ -394,10 +403,17 @@ namespace fast_fs_hash {
             }
             continue;
           }
-          if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) {
-            continue;
+          if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
+            continue;  // a special file; a link lstat read is not followed: a file
           }
           if (ignoredAnyKind < 0 && this->entryIgnored_(child, S_ISDIR(st.st_mode))) [[unlikely]] {
+            continue;
+          }
+          if (S_ISLNK(st.st_mode) && this->isRoot_(child)) [[unlikely]] {
+            // A root at the link, as add_ lists it: no node of this folder's; a file in known_ but where a tree root.
+            if (!std::ranges::binary_search(*this->treeRoots_, child)) {
+              watch_classify_meta(this->known_, child, true, poll_meta_from_stat_(st), out);
+            }
             continue;
           }
           cur.insert(child);
@@ -549,6 +565,14 @@ namespace fast_fs_hash {
         const bool listed = stack.back().listed;
         onPath.resize(stack.back().depth);
         stack.pop_back();
+        if (listed && info.meta.link && this->isRoot_(path)) [[unlikely]] {
+          // A root at a link this walk does not follow: the root's node follows it; the link is the listing tree's
+          // file but where it is a tree root, which no walk lists (rescanDir_ judges it again).
+          if (!std::ranges::binary_search(*this->treeRoots_, path)) {
+            into[path] = info.meta;
+          }
+          continue;
+        }
         if (this->byPath_.contains(path)) {
           continue;
         }
@@ -752,14 +776,17 @@ namespace fast_fs_hash {
                                                                                  // threads
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
-        fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS | (follow ? 0 : O_NOFOLLOW));
+        fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS | (follow ? 0 : info.meta.link ? KQUEUE_LINK_FLAGS : O_NOFOLLOW));
       } else {
         errno = EMFILE;
       }
       if (fd < 0) {
         fdsHeld_.fetch_sub(1, std::memory_order_relaxed);
         // A link now where the stat saw none (ELOOP; FreeBSD EMLINK): its folder's rescan reads it.
-        if ((follow || (errno != ELOOP && errno != EMLINK)) && this->reportWatchFailure_(errno, "open", path)) {
+        if (
+          (follow || (!info.meta.link && errno != ELOOP && errno != EMLINK)) &&
+          this->reportWatchFailure_(errno, "open", path)
+        ) {
           this->atLimit_ = true;
           this->w_->requestFallback();
         }
@@ -772,8 +799,8 @@ namespace fast_fs_hash {
       EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, VNODE_FFLAGS, 0, reinterpret_cast<void *>(gen));
       ::kevent(this->kq_, &kev, 1, nullptr, 0, nullptr);
       // After the kevent: a change from here on is an event on it, one before it is in this stat.
-      if (::fstat(fd, &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
-        closeNodeFd_(fd);  // not a file or folder: swapped in since the listing
+      if (::fstat(fd, &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))) {
+        closeNodeFd_(fd);  // not a file, folder or link not followed: swapped in since the listing
         return nullptr;
       }
       poll_listed_from_stat_(st, info);
