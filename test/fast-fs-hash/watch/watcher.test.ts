@@ -1077,6 +1077,54 @@ for (const backend of WATCH_BACKENDS) {
       expect(seenIn(root, batches).sort()).toEqual(["create d", "delete d/x.txt"]);
     });
 
+    it.each(["folder", "file"])(
+      "reports folders replaced at once by a symlink to a %s as created links with their own size, then deleted",
+      async (kind) => {
+        const dir = freshDir();
+        const root = join(dir, "root");
+        const target = join(dir, "target");
+        if (kind === "folder") {
+          mkdirSync(target);
+          writeFileSync(join(target, "t.txt"), "1");
+        } else {
+          writeFileSync(target, "1");
+        }
+        const names = ["d1", "d2", "d3"];
+        for (const name of names) {
+          mkdirSync(join(root, name), { recursive: true });
+          writeFileSync(join(root, name, "x.txt"), "1");
+        }
+        const batches = await startCollect(opts({ paths: root, alwaysStat: true }));
+        const w = watchers[watchers.length - 1];
+        const seen = () =>
+          batches
+            .splice(0)
+            .flatMap((b) => b.events)
+            .map(
+              (e) =>
+                `${e.type} ${toPosix(relative(root, e.path))}${e.type === "create" && !WINDOWS ? ` ${e.size}` : ""}`,
+            )
+            .sort();
+
+        for (const name of names) {
+          rmSync(join(root, name), { recursive: true });
+          symlinkSync(target, join(root, name)); // no wait: a rescan of the folder meets the link
+        }
+        const linkSize = WINDOWS ? "" : ` ${lstatSync(join(root, names[0])).size}`; // the link's own, not the target's
+        await w.flush();
+        const replaced = seen();
+        for (const name of names) {
+          rmSync(join(root, name));
+        }
+        await w.flush();
+
+        expect({ replaced, removed: seen() }).toEqual({
+          replaced: names.flatMap((n) => [`create ${n}${linkSize}`, `delete ${n}/x.txt`]).sort(),
+          removed: names.map((n) => `delete ${n}`),
+        });
+      },
+    );
+
     // Regression: FSEvents reports *physical* paths, so a root reached through a
     // symlink (on macOS even /tmp) came back resolved. known_, the ignore prefixes
     // and the files-set filter are all keyed on the caller's spelling, so unmapped

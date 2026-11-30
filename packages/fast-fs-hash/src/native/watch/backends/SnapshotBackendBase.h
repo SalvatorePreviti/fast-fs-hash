@@ -531,9 +531,8 @@ namespace fast_fs_hash {
       watch_classify_meta(this->known_, path, exists, meta, out);
     }
 
-    /** Stat a file the backend watches. A root or listed member linking to a file is followed, as a root linking to a
-     *  folder is; followSymlinks decides for the links a walk meets. A listed file's meta is `listedOnly`, as its
-     *  member stat's: no walk read it. */
+    /** Stat a file the backend watches, following a link where statFollows_ says. A listed file's meta is
+     *  `listedOnly`, as its member stat's: no walk read it. */
     bool statWatchedFile_(const std::string & path, FileMeta & meta) const {
       const bool listed = this->isListedMember_(path);
       const bool found = poll_stat_file(path.c_str(), meta, this->statFollows_(path, listed));
@@ -689,7 +688,7 @@ namespace fast_fs_hash {
         if (
           this->treeWalks_(dir) &&
           (this->follow_ || treeRoot || this->isListedMember_(dir) || poll_stat_dir(dir.c_str(), here, false) ||
-           poll_stat_file(dir.c_str(), here, false))
+           (poll_stat_file(dir.c_str(), here, false) && !here.link))
         ) {
           watch_scan_root(
             dir, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, scope, false, links, !treeRoot
