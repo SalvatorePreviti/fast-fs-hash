@@ -36,3 +36,90 @@ describe("loading the native addon", () => {
     }
   });
 });
+
+describe("calling the native addon with arguments of other shapes than its JavaScript passes", () => {
+  it("throws, never aborts the process", () => {
+    // Each call's outcome: the class of the error it threw, or what it returned. Argument lists as long as the
+    // JavaScript's: a later argument's read after a failed one is what aborted.
+    const script = `
+      const b = require(${JSON.stringify(join(PKG_DIR, "build", "Release", "fast_fs_hash.node"))});
+      const throwing = new Proxy({}, { get() { throw new Error("getter threw"); } });
+      const fn = () => {};
+      const calls = {
+        "watchStart()": () => b.watchStart(),
+        "watchStart(0, onChange)": () => b.watchStart(0, fn),
+        "watchStart({}, 0)": () => b.watchStart({}, 0),
+        "watchStart(throwing getters)": () => b.watchStart(throwing, fn),
+        "watchStart(symbol backend)": () => {
+          const h = b.watchStart({ backend: Symbol() }, fn);
+          const name = b.watchBackend(h);
+          b.watchClose(h);
+          return name;
+        },
+        "watchWriteSnapshot(0, path)": () => b.watchWriteSnapshot(0, "/nonexistent-t157", undefined, true),
+        "watchWriteSnapshot(root, {})": () => b.watchWriteSnapshot("/nonexistent-t157", {}, undefined, true),
+        "watchEventsSince(0, path)": () => b.watchEventsSince(0, "/nonexistent-t157", undefined, true, true),
+        "watchEventsSince(root, {})": () => b.watchEventsSince("/nonexistent-t157", {}, undefined, true, true),
+        "ignoreCreate(throwing getters)": () => b.ignoreCreate(throwing),
+        "ignoreCreate(gitignore throwing getters)": () => b.ignoreCreate({ gitignore: throwing }),
+        "ignoreCreate(gitignore home 1)": () =>
+          b.ignoreTest(b.ignoreCreate({ gitignore: { home: 1 } }), "/a/x", ["/a"], false, false),
+      };
+      const out = {};
+      for (const [name, call] of Object.entries(calls)) {
+        try {
+          const r = call();
+          out[name] = typeof r === "object" ? "promise" : r;
+          if (r && typeof r.then === "function") r.then(fn, fn);
+        } catch (e) {
+          out[name] = e.constructor.name;
+        }
+      }
+      console.log(JSON.stringify(out));
+    `;
+    const r = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+
+    expect({
+      status: r.status,
+      aborted: r.stderr.includes("FATAL ERROR"),
+      out: r.stdout && JSON.parse(r.stdout),
+    }).toEqual({
+      status: 0,
+      aborted: false,
+      out: {
+        "watchStart()": "TypeError",
+        "watchStart(0, onChange)": "TypeError",
+        "watchStart({}, 0)": "TypeError",
+        "watchStart(throwing getters)": "Error",
+        "watchStart(symbol backend)": "poll",
+        "watchWriteSnapshot(0, path)": "TypeError",
+        "watchWriteSnapshot(root, {})": "TypeError",
+        "watchEventsSince(0, path)": "TypeError",
+        "watchEventsSince(root, {})": "TypeError",
+        "ignoreCreate(throwing getters)": "Error",
+        "ignoreCreate(gitignore throwing getters)": "Error",
+        "ignoreCreate(gitignore home 1)": false,
+      },
+    });
+  });
+});
+
+describe("the build id the build scripts compare", () => {
+  it("is found in the addon's bytes, so a build of one half can tell the other's", () => {
+    const addon = join(PKG_DIR, "build", "Release", "fast_fs_hash.node");
+    const lib = join(PKG_DIR, "..", "..", "scripts", "lib", "native-build-id.js");
+    const script = `
+      import { holdsOtherBuildId } from ${JSON.stringify(lib)};
+      const addon = ${JSON.stringify(addon)};
+      const { buildId } = (await import("node:module")).createRequire(import.meta.url)(addon);
+      console.log(JSON.stringify({
+        own: holdsOtherBuildId(addon, buildId),
+        other: holdsOtherBuildId(addon, "0123456789abcdef"),
+        absent: holdsOtherBuildId(addon + ".absent", "0123456789abcdef"),
+      }));
+    `;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+
+    expect(r.stdout && JSON.parse(r.stdout)).toEqual({ own: false, other: true, absent: false });
+  });
+});

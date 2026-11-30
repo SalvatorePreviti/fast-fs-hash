@@ -296,9 +296,11 @@ describe.each(ALL_BACKENDS)("%s backend", (_name, backend) => {
         execFileSync("mkfifo", [fifo]);
         // The writer pauses between its two halves, so the reader's first read returns only the first.
         const writer = spawn("sh", ["-c", 'exec 3>"$0"; printf AAAA >&3; sleep 0.1; printf BBBB >&3', fifo]);
+        // Listened for before reading: the writer's exit can be delivered before addFile settles.
+        const exited = new Promise((r) => writer.once("exit", r));
         const s = new XxHash128Stream();
         await s.addFile(fifo);
-        await new Promise((r) => writer.once("exit", r));
+        await exited;
         expect(hex(s.digest())).toBe(hex(digestBuffer(Buffer.from("AAAABBBB"))));
       },
     );
