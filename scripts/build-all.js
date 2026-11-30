@@ -15,11 +15,15 @@ import { elapsed, getPackage, logError, logOk, logTitle, ROOT_DIR, runScript } f
 const { distDir: DIST_DIR } = getPackage("fast-fs-hash");
 
 const debug = process.argv.includes("--debug");
-const nativeArgs = debug ? ["--debug"] : ["--release"];
+// Each child skips rebuilding the other half: this builds both.
+const nativeArgs = [debug ? "--debug" : "--release", "--skip-other-half"];
 
 const t0 = performance.now();
 
-const results = await Promise.allSettled([runScript("build-native.js", nativeArgs), runScript("build-ts.js")]);
+const results = await Promise.allSettled([
+  runScript("build-native.js", nativeArgs),
+  runScript("build-ts.js", ["--skip-other-half"]),
+]);
 
 const failures = results.filter((r) => r.status === "rejected");
 if (failures.length > 0) {

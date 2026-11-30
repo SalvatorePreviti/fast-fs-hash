@@ -24,8 +24,8 @@ than a load error. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
 
 ```bash
 npm run build              # native addon + the package + generated files
-npm run build:native       # C++ addon only
-npm run build:ts           # the package's JS/TS
+npm run build:native       # C++ addon (and the package, when built from other native sources)
+npm run build:ts           # the package's JS/TS (and the local addon, when built from other sources)
 ```
 
 ## Test
