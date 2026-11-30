@@ -44,12 +44,20 @@ describe("calling the native addon with arguments of other shapes than its JavaS
     const script = `
       const b = require(${JSON.stringify(join(PKG_DIR, "build", "Release", "fast_fs_hash.node"))});
       const throwing = new Proxy({}, { get() { throw new Error("getter threw"); } });
+      const throwingAt = (i) => {
+        const list = ["/nonexistent-t166/a", "/nonexistent-t166/b"];
+        Object.defineProperty(list, i, { get() { throw new Error("element getter threw"); } });
+        return list;
+      };
       const fn = () => {};
       const calls = {
         "watchStart()": () => b.watchStart(),
         "watchStart(0, onChange)": () => b.watchStart(0, fn),
         "watchStart({}, 0)": () => b.watchStart({}, 0),
         "watchStart(throwing getters)": () => b.watchStart(throwing, fn),
+        "watchStart(a roots element throws)": () => b.watchStart({ roots: throwingAt(0), backend: "poll" }, fn),
+        "watchStart(the last files element throws)": () =>
+          b.watchStart({ roots: ["/nonexistent-t166"], files: throwingAt(1), backend: "poll" }, fn),
         "watchStart(symbol backend)": () => {
           const h = b.watchStart({ backend: Symbol() }, fn);
           const name = b.watchBackend(h);
@@ -91,6 +99,8 @@ describe("calling the native addon with arguments of other shapes than its JavaS
         "watchStart(0, onChange)": "TypeError",
         "watchStart({}, 0)": "TypeError",
         "watchStart(throwing getters)": "Error",
+        "watchStart(a roots element throws)": "Error",
+        "watchStart(the last files element throws)": "Error",
         "watchStart(symbol backend)": "poll",
         "watchWriteSnapshot(0, path)": "TypeError",
         "watchWriteSnapshot(root, {})": "TypeError",
