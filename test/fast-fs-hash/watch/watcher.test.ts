@@ -113,35 +113,32 @@ function seenIn(dir: string, batches: WatchBatch[]): string[] {
   );
 }
 
-/** What `batches` changed, as `seenIn` spells it and one batch merges it (a file deleted and created again an update,
- *  one created and deleted nothing, a folder deleted and created again nothing), sorted: under load a step's writes
- *  may span batches, each showing a state between them. */
+/** Every event delivered in `batches`, as `seenIn` spells it, sorted, with only what load splits across batches folded
+ *  (a step's writes may span several, each showing a state between them): an update after a create or an update of
+ *  the same path, and a create undone by a delete. A repeated create or delete, or a delete then a create, stays. */
 function netIn(dir: string, batches: WatchBatch[]): string[] {
-  const net = new Map<string, string>();
+  const out: string[] = [];
+  const last = new Map<string, number>(); // a path's latest create or update in `out`
   for (const b of batches) {
     for (const e of b.events) {
       const key = `${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`;
-      const was = net.get(key);
-      const type =
-        e.type === "create"
-          ? was === "delete"
-            ? e.isDir
-              ? undefined
-              : "update"
-            : "create"
-          : e.type === "delete"
-            ? was === "create"
-              ? undefined
-              : "delete"
-            : (was ?? "update");
-      if (type === undefined) {
-        net.delete(key);
-      } else {
-        net.set(key, type);
+      const at = last.get(key);
+      if (at !== undefined && e.type === "update") {
+        continue;
       }
+      if (at !== undefined && e.type === "delete" && out[at] === `create ${key}`) {
+        out[at] = "";
+        last.delete(key);
+        continue;
+      }
+      last.delete(key);
+      if (e.type !== "delete") {
+        last.set(key, out.length);
+      }
+      out.push(`${e.type} ${key}`);
     }
   }
-  return Array.from(net, ([key, type]) => `${type} ${key}`).sort();
+  return out.filter((x) => x !== "").sort();
 }
 
 /** `p`'s 8.3 short spelling (Windows), or `p` where the volume makes none. */
@@ -2559,7 +2556,7 @@ for (const backend of WATCH_BACKENDS) {
       const kept = relEvents(batches.splice(0), dir);
       await written(dir, { "a.log": "22" });
       const updated = relEvents(batches.splice(0), dir);
-      await watchers[0].flush(); // a change one flush late shows here, one never reported nowhere
+      await watchers[0].flush(); // a change one flush late shows here; one never reported shows nowhere
 
       expect([kept, updated, relEvents(batches, dir)]).toEqual([["create a.log"], ["update a.log"], []]);
     });
@@ -2608,7 +2605,7 @@ for (const backend of WATCH_BACKENDS) {
   });
 
   describe(`Watcher [${label}] — root presence`, () => {
-    /** Each flush()'s events since the last call, `type path` relative to `base`, sorted. */
+    /** The events since the last call, `type path` relative to `base`, as netIn folds them, sorted. */
     const stepper = (batches: WatchBatch[], base: string) => {
       let seen = 0;
       return (): string[] => {
@@ -2800,7 +2797,7 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "new.txt"), "1");
         await w.flush();
         const written = netIn(root, batches.splice(0));
-        await w.flush(); // a write one flush late shows here, one never reported nowhere
+        await w.flush(); // a write one flush late shows here; one never reported shows nowhere
 
         // The move leaves the root's path dangling for a moment: a scan on its own thread landing there sees a.txt
         // gone, then back (one batch merges the pair into an update). The move's own events never report it.
@@ -2812,6 +2809,8 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
+    // The files row and the removal row pass with a renamed root left to the root check too (the presence rewalk and
+    // check reach them): they pin the same outcome on that route.
     it.each(
       [
         { name: "over its empty folder", mode: "paths", overEmpty: true },
