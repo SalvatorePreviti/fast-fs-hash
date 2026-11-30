@@ -675,6 +675,27 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
+    it("reports only the files of a nested symlink root setPaths() drops behind a link the root over it lists as a file", async () => {
+      const root = freshDir();
+      const y = freshDir();
+      const out = freshDir();
+      writeFileSync(join(out, "f.txt"), "1");
+      symlinkSync(y, join(root, "x"));
+      symlinkSync(out, join(y, "L"));
+      const { w, batches } = await started(opts({ paths: [root, join(root, "x", "L")] }));
+      await w.flush();
+      batches.length = 0;
+
+      w.setPaths([root]);
+      await w.flush();
+      const atSetPaths = names(batches.splice(0));
+      writeFileSync(join(out, "f.txt"), "22");
+      writeFileSync(join(out, "g.txt"), "1");
+      await w.flush();
+
+      expect({ atSetPaths, written: names(batches) }).toEqual({ atSetPaths: ["delete f.txt"], written: [] });
+    });
+
     it("delivers a write made just before setPaths() adds a link into the kept root", async () => {
       const dir = freshDir();
       const kept = join(dir, "k");

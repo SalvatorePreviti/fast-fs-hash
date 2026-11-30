@@ -1200,7 +1200,7 @@ namespace fast_fs_hash {
       }
       FileMeta fm;
       const bool listed = this->isListedMember_(path);  // a listed path's meta is listedOnly, as statWatchedFile_'s
-      const bool follow = this->follow_ || listed || this->isRoot_(path);  // as statWatchedFile_ and the walks follow
+      const bool follow = this->statFollows_(path, listed);  // as statWatchedFile_ and the walks follow
       if (poll_stat_dir(path.c_str(), fm, follow)) {
         fm.listedOnly = listed;
         watch_classify_dir_meta(this->known_, path, true, fm, out);  // reuse the stat we just did

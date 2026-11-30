@@ -512,9 +512,11 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "a.txt"), "1");
       writeFileSync(join(dir, "b.txt"), "22");
       const batches = await startCollect(opts({ paths: root }));
-      // The live events up to a marker written after the step's change: a flush() would re-read the tree first.
+      // The live events up to a marker written after the step's change: a flush() would re-read the tree first. It
+      // is renamed in whole, so a poll never reads it half written.
       const step = async (marker: string) => {
-        writeFileSync(join(root, marker), "1");
+        writeFileSync(join(dir, marker), "1");
+        renameSync(join(dir, marker), join(root, marker));
         await waitFor(() => has(batches, join(root, marker), "create"));
         return batches
           .splice(0)
@@ -4467,6 +4469,39 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
 
       expect(seenIn(dir, batches)).toEqual(["update t/kept.txt"]);
+    });
+
+    it("reports a link not followed that is a listed file's folder as the tree's file: re-pointed, touched, removed", async () => {
+      const dir = layout();
+      for (const [q, text] of [
+        ["q", "1"],
+        ["q2", "22"],
+      ]) {
+        mkdirSync(join(dir, q));
+        writeFileSync(join(dir, q, "m.txt"), text);
+      }
+      const ln = join(dir, "t", "ln");
+      symlinkSync(join(dir, "q"), ln);
+      const batches = await startCollect(opts({ paths: [join(dir, "t")], files: [join(ln, "m.txt")] }));
+      const w = watchers[watchers.length - 1];
+      const step = async () => {
+        await w.flush();
+        return seenIn(dir, batches.splice(0)).sort();
+      };
+      await step(); // FSEvents may report the setup's link late
+
+      rmSync(ln);
+      symlinkSync(join(dir, "q2"), ln);
+      const repointed = await step();
+      lutimesSync(ln, new Date(2001, 0, 1), new Date(2001, 0, 1));
+      const touched = await step();
+      rmSync(ln);
+
+      expect({ repointed, touched, removed: await step() }).toEqual({
+        repointed: ["update t/ln", "update t/ln/m.txt"],
+        touched: w.backend === "kqueue" ? [] : ["update t/ln"], // kqueue's one node at the path follows the link
+        removed: ["delete t/ln", "delete t/ln/m.txt"],
+      });
     });
 
     it("watches a file given as a path in a listed file's folder, and nothing else there", async () => {

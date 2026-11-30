@@ -175,6 +175,15 @@ namespace fast_fs_hash {
       return !this->members_ || watch_tree_reaches(this->ignoreOrEmpty(), this->follow_, *this->treeRoots_, path, true);
     }
 
+    /** Whether a stat of `path` follows a link there as the walks do: when following, at a listed file, at a root
+     *  but a listed file's folder that a tree lists as its file. */
+    bool statFollows_(const std::string & path, bool listed) const {
+      if (this->follow_ || listed) {
+        return true;
+      }
+      return this->isRoot_(path) && (std::ranges::binary_search(*this->treeRoots_, path) || !this->treeLists_(path));
+    }
+
     /** Whether a tree's walk lists the entry `path`: a tree root, or in a folder treeWalks_ holds for (the entry's own
      *  rules are the caller's). What every event filter asks of an unlisted path on a watcher holding both kinds. */
     bool treeLists_(const std::string & path) const {
@@ -349,16 +358,17 @@ namespace fast_fs_hash {
     /** Watch `path` (a root, or a folder its root's walk reaches) and scan it into `fresh`. */
     virtual void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
       watch_scan_root(
-        path,
-        this->ignoreOrEmpty(),
-        this->follow_,
-        fresh,
-        this->directories_,
-        this->walkScope_(*this->roots_, path),
-        false,
-        nullptr,
-        !this->isRoot_(path)  // a folder a root's walk reaches, or a link it lists as a file when not following
+        path, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, this->walkScope_(*this->roots_, path)
       );
+    }
+
+    /** Watch `path`, a link a root's walk lists as a file (not following), and record its own lstat into `fresh`. A
+     *  backend whose folder watch reports its entries holds nothing for it. */
+    virtual void watchScanLink_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) {
+      FileMeta meta;
+      if (poll_stat_file(path.c_str(), meta, false)) {
+        fresh[path] = meta;
+      }
     }
 
    public:
@@ -457,13 +467,25 @@ namespace fast_fs_hash {
           }
           reached = unit_reaches_(ign, roots, roots[j], this->rootReal_[j], prefix, pReal);
         }
-        // A link no longer a root, under one: the walk over it, not following links, lists it as a file.
-        if (
-          reached ||
-          (resolvedOnce && links == nullptr && !this->follow_ && !std::ranges::binary_search(roots, prefix) &&
-           watch_is_link(prefix.c_str()) && !this->ignored_(prefix, false))
-        ) {
+        if (reached) {
           scan(prefix);
+        } else if (
+          resolvedOnce && links == nullptr && !this->follow_ && !std::ranges::binary_search(roots, prefix) &&
+          watch_is_link(prefix.c_str()) && !this->ignored_(prefix, false)
+        ) {
+          // A link no longer a root: a file of the walk reaching its folder, which does not follow it.
+          const std::string parent(prefix, 0, watch_parent_folder_len(prefix));
+          std::string parentReal;
+          watch_realpath(parent.c_str(), parentReal);
+          for (size_t j = 0; j < roots.size(); ++j) {
+            if (
+              watch_root_covers(roots[j], parent) &&
+              unit_reaches_(ign, roots, roots[j], this->rootReal_[j], parent, parentReal)
+            ) {
+              this->watchScanLink_(prefix, fresh);
+              break;
+            }
+          }
         }
       }
       for (size_t j = 0; j < roots.size(); ++j) {
@@ -514,7 +536,7 @@ namespace fast_fs_hash {
      *  member stat's: no walk read it. */
     bool statWatchedFile_(const std::string & path, FileMeta & meta) const {
       const bool listed = this->isListedMember_(path);
-      const bool found = poll_stat_file(path.c_str(), meta, this->follow_ || this->isRoot_(path) || listed);
+      const bool found = poll_stat_file(path.c_str(), meta, this->statFollows_(path, listed));
       meta.listedOnly = listed;
       return found;
     }

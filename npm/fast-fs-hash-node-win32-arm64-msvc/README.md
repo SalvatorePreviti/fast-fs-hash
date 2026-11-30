@@ -823,8 +823,9 @@ On Windows:
 
 Known limits: with `followSymlinks`, a link to the folder of a listed file outside the trees, or to a folder in it,
 reports only changes directly in that folder (`"poll"` reports them all); without it, `"kqueue"` on a system that cannot
-open a symlink itself (neither `O_SYMLINK` nor `O_PATH`, as on OpenBSD) does not report the symlinks in a tree; a root whose notifications fail for another
-reason is retried twice a second, unwatched and unreported until then.
+open a symlink itself (neither `O_SYMLINK` nor `O_PATH`, as on OpenBSD) does not report the symlinks in a tree, and
+nowhere reports a new mtime alone (`touch -h`) on a tree's symlink that is the folder of a listed file; a root whose
+notifications fail for another reason is retried twice a second, unwatched and unreported until then.
 
 On macOS, a watcher over the home folder (or `~/Library`) should list the home's `Library/Containers` and
 `Library/CloudStorage` in `ignore` (absolute: `path.join(os.homedir(), "Library", "Containers")`): even a stat inside

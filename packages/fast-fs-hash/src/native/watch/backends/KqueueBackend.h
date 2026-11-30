@@ -783,10 +783,7 @@ namespace fast_fs_hash {
       if (fd < 0) {
         fdsHeld_.fetch_sub(1, std::memory_order_relaxed);
         // A link now where the stat saw none (ELOOP; FreeBSD EMLINK): its folder's rescan reads it.
-        if (
-          (follow || (!info.meta.link && errno != ELOOP && errno != EMLINK)) &&
-          this->reportWatchFailure_(errno, "open", path)
-        ) {
+        if ((follow || (errno != ELOOP && errno != EMLINK)) && this->reportWatchFailure_(errno, "open", path)) {
           this->atLimit_ = true;
           this->w_->requestFallback();
         }
@@ -947,6 +944,10 @@ namespace fast_fs_hash {
     }
     /** A walk unit's (or a reached folder's) nodes opened, its metas into `fresh`. */
     void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
+      this->add_(path, nullptr, fresh);
+    }
+    /** A link a walk lists as a file: its own node, as add_ opens one for a link it meets. */
+    void watchScanLink_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
       this->add_(path, nullptr, fresh);
     }
 

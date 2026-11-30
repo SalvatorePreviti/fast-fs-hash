@@ -1217,29 +1217,26 @@ namespace fast_fs_hash {
     }
   }
 
-  /** A walk's start, read once as stat reads it (lstat unless `follow`: a link not followed is a file): its kind and
-   *  meta (a link's target's, `dev` its device or volume serial), `link` whether the path itself is a link (also when
-   *  it dangles: NONE). */
-  inline PollListed::Kind poll_stat_start_(
-    const std::string & path, bool follow, FileMeta & meta, uint64_t & dev, bool & link
-  ) {
+  /** A walk's start, read once as stat reads it: its kind and meta (a link's target's, `dev` its device or volume
+   *  serial), `link` whether the path itself is a link (also when it dangles: NONE). */
+  inline PollListed::Kind poll_stat_start_(const std::string & path, FileMeta & meta, uint64_t & dev, bool & link) {
 #ifndef _WIN32
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) {
       return PollListed::Kind::NONE;
     }
     link = S_ISLNK(st.st_mode);
-    if (link && follow && ::stat(path.c_str(), &st) != 0) {
+    if (link && ::stat(path.c_str(), &st) != 0) {
       return PollListed::Kind::NONE;
     }
     meta = poll_meta_from_stat_(st);
     meta.isDir = S_ISDIR(st.st_mode);
     dev = static_cast<uint64_t>(st.st_dev);
-    return meta.isDir                              ? PollListed::Kind::DIRECTORY
-      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? PollListed::Kind::REGULAR
-                                                   : PollListed::Kind::OTHER;
+    return meta.isDir       ? PollListed::Kind::DIRECTORY
+      : S_ISREG(st.st_mode) ? PollListed::Kind::REGULAR
+                            : PollListed::Kind::OTHER;
 #else
-    if (!poll_stat_(path.c_str(), follow, meta, &dev, &link)) {
+    if (!poll_stat_(path.c_str(), true, meta, &dev, &link)) {
       return PollListed::Kind::NONE;
     }
     return meta.isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
@@ -1267,10 +1264,9 @@ namespace fast_fs_hash {
     FileMeta rootMeta;
     uint64_t rdev = 0;
     bool rlink = false;
-    const PollListed::Kind kind =
-      poll_stat_start_(root, follow || !belowRoot, rootMeta, rdev, rlink);  // a root is followed
+    const PollListed::Kind kind = poll_stat_start_(root, rootMeta, rdev, rlink);
     if (kind == PollListed::Kind::REGULAR) {
-      if (belowRoot && follow && links && rlink) {
+      if (belowRoot && links && rlink) {
         links->push_back(WalkLink{.path = root, .dev = rdev, .ino = rootMeta.ino, .isDir = false});
       }
       onEntry(root, rootMeta);
