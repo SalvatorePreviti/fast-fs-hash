@@ -1388,7 +1388,8 @@ for (const backend of WATCH_BACKENDS) {
         const old = join(dir, "old.txt");
         writeFileSync(old, "old");
         const { w, batches } = await started(opts({ paths: dir, alwaysStat: true }));
-        execFileSync("touch", ["-d", "1969-12-31T23:59:59.999999999Z", old]); // Node's utimes keeps milliseconds
+        // touch: a Date holds only milliseconds, and Node turns a negative number into now
+        execFileSync("touch", ["-d", "1969-12-31T23:59:59.999999999Z", old]);
         await w.flush();
         expect(statted(batches)).toEqual([statOf("update", old)]);
       },
