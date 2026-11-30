@@ -1,7 +1,6 @@
 /**
- * The native build id: a hash of the addon's C++ sources, compiled into the addon (build-native.js) and into the
- * dist (build-package.js), so a dist loading an addon built from other sources fails with one clear error. Each half's
- * build rebuilds the other when their ids differ (build-native.js, build-ts.js), so a checkout never holds such a pair.
+ * The native build id: a hash of the addon's C++ sources, compiled into the addon (build-native.js) and the dist
+ * (build-package.js): the loader refuses a pair whose ids differ, and building either half alone rebuilds the other.
  */
 
 import crypto from "node:crypto";

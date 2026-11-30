@@ -96,6 +96,8 @@ namespace fast_fs_hash {
     if (!spec.IsObject()) {
       return external;
     }
+    // Each read is type-checked before use: an Is* check of the empty value a throwing read leaves is false, while a
+    // conversion of it aborts the process.
     const auto obj = spec.As<Napi::Object>();
     ignore->prefixes = watch_read_path_array_(obj.Get("paths"));
     for (const auto & line : watch_read_string_array_(obj.Get("final"))) {
@@ -117,15 +119,18 @@ namespace fast_fs_hash {
     const Napi::Value git = obj.Get("gitignore");
     if (git.IsObject()) {
       const auto gitEnv = git.As<Napi::Object>();
+      // Anything but a string is unset, as the JS spells an unset variable "".
+      const auto str = [](const Napi::Value & v) {
+        return v.IsString() ? v.As<Napi::String>().Utf8Value() : std::string();
+      };
       const Napi::Value global = gitEnv.Get("configGlobal");
       ignore->git = std::make_shared<GitIgnoreCache>(GitEnv{
-        .home = gitEnv.Get("home").As<Napi::String>().Utf8Value(),
-        .xdgConfigHome = gitEnv.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
-        .configGlobal = global.IsString() ? global.As<Napi::String>().Utf8Value() : std::string(),
+        .home = str(gitEnv.Get("home")),
+        .xdgConfigHome = str(gitEnv.Get("xdgConfigHome")),
+        .configGlobal = str(global),
         .hasConfigGlobal = global.IsString(),
-        .configSystem = git_config_bool_(gitEnv.Get("noSystem").As<Napi::String>().Utf8Value(), false)
-          ? std::string()
-          : gitEnv.Get("configSystem").As<Napi::String>().Utf8Value(),
+        .configSystem =
+          git_config_bool_(str(gitEnv.Get("noSystem")), false) ? std::string() : str(gitEnv.Get("configSystem")),
       });
     }
     return external;
@@ -275,8 +280,8 @@ namespace fast_fs_hash {
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    // Every field read before any is used: a throwing getter leaves the later reads empty, and a call on an empty
-    // value aborts the process.
+    // Every field read before any is used: once a read throws, a later conversion (ToBoolean, Utf8Value) aborts the
+    // process.
     const auto cfg = info[0].As<Napi::Object>();
     const Napi::Value roots = cfg.Get("roots");
     const Napi::Value files = cfg.Get("files");
@@ -318,7 +323,7 @@ namespace fast_fs_hash {
     watcher->setRef(ref.ToBoolean().Value());
 
     // A name, never coerced: a coercion runs JS that may throw.
-    std::string backend = backendName.IsString() ? backendName.As<Napi::String>().Utf8Value() : std::string();
+    std::string backend = backendName.IsString() ? backendName.As<Napi::String>().Utf8Value() : std::string("poll");
     // Made before the name moves: arguments are evaluated in no set order (MSVC: right to left).
     std::unique_ptr<IWatchBackend> made = watch_make_backend_(backend, watcher);
     watcher->attachBackend(std::move(made), std::move(backend));

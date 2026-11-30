@@ -1,9 +1,9 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-11-30T16:14:14.717Z",
+  "generatedAt": "2026-11-30T16:53:25.914Z",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "8922111931ee4a84b9f64e713a81c8770c2905f874714331109465195d038660",
+      "sha256": "b659f803a6ed63141fd54215cc593e0e7fe5d8d8b1b71ebabc4d22963462a717",
       "bytes": 83932,
       "lines": 2433
     },
@@ -225,9 +225,9 @@
         "lines": 397
       },
       "watch-binding.h": {
-        "sha256": "1b40840406f1371491fcb7fb8c74489518ef52151c21e2da5d6768d8b0caac61",
-        "bytes": 19481,
-        "lines": 489
+        "sha256": "d691f8c56ce01c306be7e12a5fbfab270a660508eec841a5611a3abaa1625cd1",
+        "bytes": 19678,
+        "lines": 494
       },
       "write-file-atomic-binding.h": {
         "sha256": "6b59908a29b8d52634da70e300e2598c08d39615a40b6353160caa490ad9467c",
