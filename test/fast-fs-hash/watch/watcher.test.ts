@@ -7,6 +7,7 @@ import {
   lutimesSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -50,7 +51,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const w of watchers.splice(0)) {
-    w.close();
+    void w.close();
   }
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
@@ -1232,7 +1233,7 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
         expect(has(batches, join(sub, `kept-${tag}.txt`), "create")).toBe(true);
         expect(has(batches, join(sub, "gen", `out-${tag}.js`))).toBe(false);
-        w.close();
+        void w.close();
       }
     });
 
@@ -1426,6 +1427,60 @@ for (const backend of WATCH_BACKENDS) {
         ["create build/x/f.txt", "create build/x/h.txt"],
         ["create kept.txt", "delete build/x/f.txt", "update build/x/h.txt"],
       ]);
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "reports a folder an absolute ignore path names under one root through another root linked to it",
+      async () => {
+        const dir = freshDir();
+        const real = join(dir, "real");
+        const link = join(dir, "link");
+        mkdirSync(join(real, "nm"), { recursive: true });
+        symlinkSync(real, link);
+        const batches = await startCollect(opts({ paths: [real, link], ignore: [join(real, "nm")] }));
+
+        writeFileSync(join(real, "nm", "f.txt"), "x");
+        writeFileSync(join(real, "kept.txt"), "k");
+        await watchers[watchers.length - 1].flush();
+
+        expect(relEvents(batches, dir)).toEqual([
+          "create link/kept.txt",
+          "create link/nm/f.txt",
+          "create real/kept.txt",
+        ]);
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "reports writes through a followed link into a folder a relative ignore path names, by the link's path",
+      async () => {
+        const dir = freshDir();
+        mkdirSync(join(dir, "nm", "pkg"), { recursive: true });
+        symlinkSync(join(dir, "nm", "pkg"), join(dir, "lib"));
+        const batches = await startCollect(opts({ paths: dir, followSymlinks: true, ignore: ["nm"] }));
+
+        writeFileSync(join(dir, "nm", "pkg", "f.txt"), "x");
+        await watchers[watchers.length - 1].flush();
+
+        expect(relEvents(batches, dir)).toEqual(["create lib/f.txt"]);
+      },
+    );
+
+    it("reports a file addFiles() lists inside a folder a relative ignore path names", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "nm"));
+      writeFileSync(join(dir, "nm", "f.txt"), "1");
+      const batches = await startCollect(opts({ paths: dir, ignore: ["nm"] }));
+      const w = watchers[watchers.length - 1];
+
+      w.addFiles(join(dir, "nm", "f.txt"));
+      await w.flush();
+      batches.length = 0;
+      writeFileSync(join(dir, "nm", "f.txt"), "22");
+      writeFileSync(join(dir, "nm", "g.txt"), "x");
+      await w.flush();
+
+      expect(relEvents(batches, dir)).toEqual(["update nm/f.txt"]);
     });
 
     it("watches a root inside a folder an ignore glob matches again when that folder is removed and recreated", async () => {
@@ -2165,6 +2220,29 @@ for (const backend of WATCH_BACKENDS) {
       }
     });
 
+    it("finds git's config by the env option alone, none of process.env's variables taken", async () => {
+      const dir = freshDir();
+      files(dir, {
+        "home/.gitconfig": "[core]\n\texcludesFile = ~/ign\n",
+        "home/ign": "*.tmp\n",
+        "svc/cfg": `[core]\n\texcludesFile = ${toPosix(join(dir, "svc", "ign"))}\n`,
+        "svc/ign": "*.log\n",
+        "repo/.git/": "",
+      });
+      const saved = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "svc", "cfg");
+      try {
+        const env = { HOME: join(dir, "home") };
+        const batches = await startCollect(opts({ paths: join(dir, "repo"), gitignore: true, env }));
+
+        await written(dir, { "repo/a.tmp": "x", "repo/b.log": "x", "repo/c.txt": "x" });
+
+        expect(relEvents(batches, join(dir, "repo"))).toEqual(["create b.log", "create c.txt"]);
+      } finally {
+        process.env.GIT_CONFIG_GLOBAL = saved;
+      }
+    });
+
     it("reads the XDG default ignore file, which a repository's relative core.excludesFile replaces", async () => {
       const dir = freshDir();
       const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
@@ -2337,6 +2415,42 @@ for (const backend of WATCH_BACKENDS) {
       } finally {
         [process.env.HOME, process.env.GIT_CONFIG_GLOBAL] = saved;
       }
+    });
+
+    it("applies the excludes file an includeIf onbranch: names once HEAD moves to that branch", async () => {
+      const dir = freshDir();
+      files(dir, {
+        "home/cfg": '[includeIf "onbranch:dev"]\n\tpath = ~/inc\n',
+        "home/inc": "[core]\n\texcludesFile = ~/ign\n",
+        "home/ign": "*.tmp\n",
+        "repo/.git/HEAD": "ref: refs/heads/main\n",
+        "repo/g.tmp": "1",
+      });
+      const env = { HOME: join(dir, "home"), GIT_CONFIG_GLOBAL: join(dir, "home", "cfg") };
+      const batches = await startCollect(opts({ paths: join(dir, "repo"), gitignore: true, env }));
+
+      await written(dir, { "repo/.git/HEAD": "ref: refs/heads/dev\n" });
+
+      expect(relEvents(batches, join(dir, "repo"))).toEqual(["delete g.tmp"]);
+    });
+
+    it("reads core.excludesFile again when a file the global config includes names another one", async () => {
+      const dir = freshDir();
+      files(dir, {
+        "home/cfg": "[include]\n\tpath = ~/inc\n",
+        "home/inc": "[core]\n\texcludesFile = ~/ign\n",
+        "home/ign": "*.tmp\n",
+        "home/ign2": "*.bak\n",
+        "repo/.git/": "",
+        "repo/g.tmp": "1",
+        "repo/g.bak": "1",
+      });
+      const env = { HOME: join(dir, "home"), GIT_CONFIG_GLOBAL: join(dir, "home", "cfg") };
+      const batches = await startCollect(opts({ paths: join(dir, "repo"), gitignore: true, env }));
+
+      await written(dir, { "home/inc": "[core]\n\texcludesFile = ~/ign2\n" });
+
+      expect(relEvents(batches, join(dir, "repo"))).toEqual(["create g.tmp", "delete g.bak"]);
     });
 
     it("reads core.excludesFile again when the repository's config names another file", async () => {
@@ -2649,10 +2763,12 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "new.txt"), "1");
         await w.flush();
 
-        expect({ moved, written: seenIn(root, batches).sort() }).toEqual({
-          moved: [],
-          written: c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
-        });
+        // The move leaves the root's path dangling for a moment: a check landing there sees a.txt gone, then back
+        // (one batch merges the pair into an update). Nothing else may be reported.
+        expect([[], ["delete a.txt", "create a.txt"], ["update a.txt"]]).toContainEqual(moved);
+        expect(seenIn(root, batches).sort()).toEqual(
+          c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
+        );
       },
     );
 
@@ -2687,15 +2803,22 @@ for (const backend of WATCH_BACKENDS) {
         c.setup(base);
         const root = join(base, "P");
         writeFileSync(join(root, "a.txt"), "1");
-        const batches = await startCollect(opts({ paths: [root] }));
+        const batches = await startCollect(opts({ paths: [root], alwaysStat: true }));
+        const a = toPosix(join(root, "a.txt"));
 
         c.move(base);
         writeFileSync(join(root, "a.txt"), "22");
-        await waitFor(() => has(batches, join(root, "a.txt"), "update"));
+        await waitFor(() => batches.some((b) => b.events.some((e) => e.path === a && e.size === 2)));
         writeFileSync(join(root, "new.txt"), "1");
         await waitFor(() => has(batches, join(root, "new.txt"), "create"));
 
-        expect(seenIn(root, batches)).toEqual(["update a.txt", "create new.txt"]);
+        // The move leaves the root's path dangling for a moment: a check landing there sees a.txt gone, then back
+        // (as it was, or already rewritten).
+        expect([
+          ["update a.txt", "create new.txt"],
+          ["delete a.txt", "create a.txt", "create new.txt"],
+          ["delete a.txt", "create a.txt", "update a.txt", "create new.txt"],
+        ]).toContainEqual(seenIn(root, batches));
       },
     );
 
@@ -4358,10 +4481,58 @@ for (const backend of WATCH_BACKENDS) {
       const dir = freshDir();
       const w = new Watcher(opts({ paths: dir }));
       await w.start().flush();
-      w.close();
-      w.close();
+      void w.close();
+      void w.close();
       expect(w.closed).toBe(true);
       expect(w.watching).toBe(false);
+    });
+
+    it("has removed fsevents' barrier folder once close() resolves, closed once or twice, disposed, or while starting", async () => {
+      const tmp = join(freshDir(), "tmp");
+      mkdirSync(tmp);
+      const ours = () =>
+        existsSync(join(tmp, "fast-fs-hash-barrier"))
+          ? readdirSync(join(tmp, "fast-fs-hash-barrier")).filter((n) => n.startsWith(`${process.pid}-`)).length
+          : 0;
+      const before = process.env.TMPDIR;
+      process.env.TMPDIR = tmp; // where fsevents makes its barrier folder
+      try {
+        const started = new Watcher(opts({ paths: freshDir() }));
+        await started.start().flush();
+        const held = ours();
+        void started.close();
+        await started.close(); // a second call waits as the first
+        const afterClose = ours();
+
+        const disposed = new Watcher(opts({ paths: freshDir() }));
+        await disposed.start().flush();
+        await disposed[Symbol.asyncDispose]();
+        const afterDispose = ours();
+
+        const dir = freshDir();
+        for (let i = 0; i < 200; ++i) {
+          writeFileSync(join(dir, `f${i}.txt`), "x");
+        }
+        const starting = new Watcher(opts({ paths: dir }));
+        starting.start();
+        await starting.close(); // while its baseline is being taken
+        const afterCloseWhileStarting = ours();
+
+        await new Watcher(opts({ paths: freshDir() })).close(); // never started
+
+        expect({ held, afterClose, afterDispose, afterCloseWhileStarting }).toEqual({
+          held: started.backend === "fsevents" ? 1 : 0,
+          afterClose: 0,
+          afterDispose: 0,
+          afterCloseWhileStarting: 0,
+        });
+      } finally {
+        if (before === undefined) {
+          delete process.env.TMPDIR;
+        } else {
+          process.env.TMPDIR = before;
+        }
+      }
     });
 
     // Call the dispose symbols directly — the `using`/`await using` *syntax* is
@@ -4446,7 +4617,7 @@ for (const backend of WATCH_BACKENDS) {
           const beside = new Watcher(opts({ paths: other })).start();
           watchers.push(beside); // closed by the teardown too, should flush() reject
           await beside.flush();
-          beside.close();
+          void beside.close();
         }
       }
       await waitFor(() => files.every((f) => has(batches, f, "create"))).catch(() => undefined);
@@ -4644,7 +4815,7 @@ for (const backend of WATCH_BACKENDS) {
       const w = new Watcher(opts({ paths: dir }));
       watchers.push(w);
       w.start();
-      w.close();
+      void w.close();
       expect(() => w.start()).toThrow(/closed/);
     });
 
@@ -4769,6 +4940,23 @@ for (const backend of WATCH_BACKENDS) {
       expect(has(batches, join(dir, "moved", "a.txt"), "update")).toBe(true);
     });
 
+    it("keeps the process alive until an awaited close() resolves, closed while starting or scanning", () => {
+      const dir = freshDir();
+      for (let i = 0; i < 2000; ++i) {
+        writeFileSync(join(dir, `f${i}.txt`), "1");
+      }
+      const args = { mode: "watch-close-await", dir, backend };
+      const r = spawnSync(process.execPath, [CHILD_SCRIPT, JSON.stringify(args)], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+
+      expect({ status: r.status, lines: r.stdout.trim().split("\n") }).toEqual({
+        status: 0,
+        lines: ["closed while starting", "closed while watching"],
+      });
+    });
+
     it("watches a tree once through a symlink cycle (followSymlinks)", () => {
       const dir = freshDir();
       writeFileSync(join(dir, "f.txt"), "1");
@@ -4851,7 +5039,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.start().flush();
 
       const next = w.once("change");
-      w.close();
+      void w.close();
       await expect(next).rejects.toThrow(/closed/i);
     });
 
@@ -4888,7 +5076,7 @@ for (const backend of WATCH_BACKENDS) {
         ended = true;
       })();
 
-      w.close();
+      void w.close();
       await loop;
       expect(ended).toBe(true);
     });
@@ -5214,7 +5402,7 @@ describe("regression fixes", () => {
     writeFileSync(join(dir, "b.txt"), "1"); // buffered while delivering
     await waitFor(() => has(signal, join(dir, "b.txt")));
 
-    w.close(); // close while the async onChange is still pending
+    void w.close(); // close while the async onChange is still pending
     release(); // let it settle — the buffered batch must not be delivered
     await new Promise((r) => setImmediate(r)); // what its settling would deliver runs before this
     expect(calls).toBe(1);
@@ -5235,7 +5423,7 @@ describe("regression fixes", () => {
     }
     await sleep(5); // scans now in flight on the pool
     for (const w of ws) {
-      w.close(); // deferred close races the in-flight scan → backend handle teardown
+      void w.close(); // deferred close races the in-flight scan → backend handle teardown
     }
     await sleep(50);
     for (const w of ws) {
@@ -5254,7 +5442,7 @@ describe("regression fixes", () => {
       paths: dir,
       leading: true,
       onChange: () => {
-        w.close();
+        void w.close();
         closed = true;
       },
     });
@@ -5297,7 +5485,7 @@ describe("regression fixes", () => {
     try {
       writeFileSync(join(dir, "a.txt"), "1");
       await waitFor(() => called); // onChange is now awaiting the gate
-      w.close();
+      void w.close();
       release();
       await new Promise((r) => setImmediate(r)); // the rejection has settled
       expect(uncaught).toEqual([]); // the post-close rejection was swallowed
@@ -5329,7 +5517,7 @@ describe("regression fixes", () => {
 
     writeFileSync(join(dir, "a.txt"), "1");
     await waitFor(() => called);
-    w.close();
+    void w.close();
     release();
     await new Promise((r) => setImmediate(r)); // the rejection has settled
 
@@ -5638,7 +5826,7 @@ describe("watcher API surface", () => {
     }
     release();
     await waitFor(() => collected.some((b) => b.overflow));
-    w.close();
+    void w.close();
     await iterate;
 
     expect(collected.some((b) => b.overflow)).toBe(true); // a drop surfaced as overflow

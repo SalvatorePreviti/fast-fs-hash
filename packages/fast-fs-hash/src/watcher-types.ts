@@ -145,17 +145,29 @@ export interface WatchOptions {
    * to the work tree's top included, then `.git/info/exclude`, then `core.excludesFile` (default
    * `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`); a nested repository reads its own; a `.gitignore` that
    * is not a regular file is not read. Under `core.ignoreCase` that tree's git files and `ignoreRules` match ignoring
-   * case. Git's config: `GIT_CONFIG_GLOBAL`, else the XDG `git/config` then `~/.gitconfig`, then the repository's
-   * `config` and, under its `extensions.worktreeConfig`, `config.worktree` (no system config, no includes), found by
-   * `process.env` as the watcher is made. Each file is read as the watcher first needs it; a `.gitignore` in a
-   * watched tree is read again when it changes, what it now ignores reported deleted and what it lets in created and
-   * watched, and so is a `.git` made or removed in a watched folder; the files no event of the trees reaches (a
+   * case. Git's config, found by {@link WatchOptions.env} as the watcher is made: the system config
+   * `GIT_CONFIG_SYSTEM` names (none unset or under `GIT_CONFIG_NOSYSTEM`), `GIT_CONFIG_GLOBAL` else the XDG
+   * `git/config` then `~/.gitconfig`, then the repository's `config` and, under its `extensions.worktreeConfig`,
+   * `config.worktree`, later files winning, each `include.path` read where it stands and each `includeIf` whose
+   * `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds (`HEAD` checked as the config is). Each file is read as the watcher first needs it; a `.gitignore`
+   * in a watched tree is read again when it changes, what it now ignores reported deleted and what it lets in created
+   * and watched, and so is a `.git` made or removed in a watched folder; the files no event of the trees reaches (a
    * `.gitignore` a rule ignores, a root's parent folders, the git directory, `core.excludesFile`, git's config) are
    * checked every half second (with `"poll"`, at each scan) and at each `flush()`. `ignoreRules` outrank
    * them; inside a work tree the `node_modules` default gives way to them. Git's index is not read: a tracked file
    * under an ignored folder is not watched. A listed root or `files` member is watched whatever they say. Default true.
    */
   gitignore?: boolean | undefined;
+
+  /**
+   * The environment git's config is found by for {@link WatchOptions.gitignore}: its `HOME` (on Windows, unset, its
+   * `USERPROFILE`), `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`, read as the
+   * watcher is made. Git compiles its own system config path in: to have it read, set `GIT_CONFIG_SYSTEM` to what
+   * `git var GIT_CONFIG_SYSTEM` prints. It replaces
+   * `process.env` whole: a variable it lacks is unset; its names are matched exactly, on Windows too. Default the
+   * calling thread's `process.env` (a worker's own).
+   */
+  env?: Readonly<Record<string, string | undefined>> | undefined;
 
   /**
    * How many levels of folders below each root to watch, as chokidar's `depth`: `0` watches the root's own files and
@@ -254,9 +266,11 @@ export interface GitIgnoreOptions {
   ignore?: readonly string[] | undefined;
   /** gitignore lines, as {@link WatchOptions.ignoreRules} reads them: a `.gitignore` at `root`. */
   ignoreRules?: readonly string[] | undefined;
-  /** Read git's ignore files, as {@link WatchOptions.gitignore} does (git's config found by `process.env` as the
-   *  object is made). Default true. */
+  /** Read git's ignore files, as {@link WatchOptions.gitignore} does (git's config found by `env` as the object is
+   *  made). Default true. */
   gitignore?: boolean | undefined;
+  /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
+  env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Levels of folders below `root` to keep, as {@link WatchOptions.depth} reads it. Default no limit. */
   depth?: number | undefined;
 }

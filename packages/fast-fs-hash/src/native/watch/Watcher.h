@@ -476,7 +476,11 @@ namespace fast_fs_hash {
       uv_async_send(&this->deliverAsync_);
     }
 
-    void close() {
+    /** Stop delivering at once; `done` resolves once every handle is closed and the backend deleted (its OS
+     *  resources freed: FSEvents' barrier folder removed), never at env teardown. */
+    void close(Napi::Promise::Deferred done) {
+      this->closeDone_.push_back(done);
+      this->updateRef_();  // held alive until it resolves: a close during the walk or a scan waits on a callback
       if (this->closing_) {
         return;
       }
@@ -512,7 +516,7 @@ namespace fast_fs_hash {
     void forceCloseAtTeardown() {
       this->closing_ = true;
       this->teardownClosing_ = true;  // onHandleClosed notifies AddonData when this one is gone
-      this->barriers_.clear();  // no JS may run at teardown: their promises go with the env
+      this->barriers_.clear();  // no JS may run at teardown: their promises (closeDone_'s too) go with the env
       uv_timer_stop(&this->debounceTimer_);
       uv_timer_stop(&this->presenceTimer_);
       if (this->starting_()) {
@@ -689,14 +693,8 @@ namespace fast_fs_hash {
       }
       const Napi::Env env(this->env_);
       const Napi::HandleScope scope(env);
-      // A uv callback has no microtask checkpoint: the scope runs the reactions when it closes.
-      // A terminating env (a worker exiting) refuses it: its promises go with it.
-      napi_value resource;
       napi_callback_scope cbScope;
-      if (
-        napi_get_reference_value(env, this->addon_->async_resource_ref_, &resource) != napi_ok ||
-        napi_open_callback_scope(env, resource, this->addon_->async_context_, &cbScope) != napi_ok
-      ) {
+      if (!open_callback_scope_(env, this->addon_, cbScope)) [[unlikely]] {
         this->barriers_.clear();
         this->updateRef_();
         return;
@@ -714,9 +712,17 @@ namespace fast_fs_hash {
       napi_close_callback_scope(env, cbScope);
     }
 
+    /** A uv callback has no microtask checkpoint: promises resolved in this scope run their reactions when it closes.
+     *  A terminating env (a worker exiting) refuses it: its promises go with it. */
+    static bool open_callback_scope_(napi_env env, AddonData * addon, napi_callback_scope & cbScope) noexcept {
+      napi_value resource;
+      return napi_get_reference_value(env, addon->async_resource_ref_, &resource) == napi_ok &&
+        napi_open_callback_scope(env, resource, addon->async_context_, &cbScope) == napi_ok;
+    }
+
     void updateRef_() noexcept {
       auto * handle = reinterpret_cast<uv_handle_t *>(&this->deliverAsync_);
-      if (this->refRequested_ || !this->barriers_.empty()) {
+      if (this->refRequested_ || !this->barriers_.empty() || !this->closeDone_.empty()) {
         uv_ref(handle);
       } else {
         uv_unref(handle);
@@ -766,12 +772,23 @@ namespace fast_fs_hash {
       }
       if (this->handlesClosing_ && this->closedHandles_ == this->totalHandles_ && this->retired_.empty()) {
         AddonData * addon = this->addon_;
+        napi_env env = this->env_;
         const bool teardown = this->teardownClosing_;
         const int32_t key = this->handleKey_;
-        delete this;
+        const std::vector<Napi::Promise::Deferred> done = std::move(this->closeDone_);
+        delete this;  // the backend's destructor frees what its stop left (FSEvents: the barrier folder)
         addon->heldWatchers.erase(key);
         if (teardown) {
           addon->onTeardownWatcherClosed_();
+        } else if (!done.empty()) {
+          const Napi::HandleScope scope(env);
+          napi_callback_scope cbScope;
+          if (open_callback_scope_(env, addon, cbScope)) [[likely]] {
+            for (const auto & deferred : done) {
+              deferred.Resolve(Napi::Env(env).Undefined());
+            }
+            napi_close_callback_scope(env, cbScope);
+          }
         }
       }
     }
@@ -1046,6 +1063,7 @@ namespace fast_fs_hash {
     bool wantClose_ = false;
     bool handlesClosing_ = false;  // beginHandleClose_ ran — guards against a double uv_close
     bool teardownClosing_ = false;  // closed by env teardown — notify AddonData when fully gone
+    std::vector<Napi::Promise::Deferred> closeDone_;  // close()'s promises: resolved once this is deleted
     int32_t handleKey_ = 0;  // key in AddonData::heldWatchers, for self-unregister
     int closedHandles_ = 0;
     int totalHandles_ = 0;

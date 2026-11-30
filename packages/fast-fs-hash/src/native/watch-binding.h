@@ -123,6 +123,9 @@ namespace fast_fs_hash {
         .xdgConfigHome = gitEnv.Get("xdgConfigHome").As<Napi::String>().Utf8Value(),
         .configGlobal = global.IsString() ? global.As<Napi::String>().Utf8Value() : std::string(),
         .hasConfigGlobal = global.IsString(),
+        .configSystem = git_config_bool_(gitEnv.Get("noSystem").As<Napi::String>().Utf8Value(), false)
+          ? std::string()
+          : gitEnv.Get("configSystem").As<Napi::String>().Utf8Value(),
       });
     }
     return external;
@@ -304,21 +307,24 @@ namespace fast_fs_hash {
     return Napi::Number::New(env, handle);
   }
 
-  /** watchClose(handle) — idempotent. */
+  /** watchClose(handle) — idempotent; resolves once the watcher's OS resources are freed (an unknown handle: at once).
+   */
   static Napi::Value bindWatchClose(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
+    auto deferred = Napi::Promise::Deferred::New(env);
     auto * addon = AddonData::get(env);
     if (addon != nullptr) [[likely]] {
-      const int32_t handle = info[0].As<Napi::Number>().Int32Value();
-      const auto it = addon->heldWatchers.find(handle);
-      if (it != addon->heldWatchers.end()) {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) [[likely]] {
         // Leave it in heldWatchers — close() begins the async handle teardown and the
         // watcher self-unregisters (+ self-deletes) in onHandleClosed. Keeping it
         // registered until then lets env teardown account for still-draining watchers.
-        it->second->close();
+        it->second->close(deferred);
+        return deferred.Promise();
       }
     }
-    return env.Undefined();
+    deferred.Resolve(env.Undefined());
+    return deferred.Promise();
   }
 
   /** watchSetTargets(handle, roots[], files[]|null) — replace the trees and the files in place. */

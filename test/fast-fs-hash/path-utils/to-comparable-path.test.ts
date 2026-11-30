@@ -54,7 +54,7 @@ describe("toComparablePath", () => {
     try {
       expect(w.files).toEqual([toComparablePath(import.meta.filename)]);
     } finally {
-      w.close();
+      void w.close();
     }
   });
 });

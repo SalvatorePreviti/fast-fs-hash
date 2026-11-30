@@ -19,6 +19,12 @@
 #include "lease-binding.h"
 #include "AddonData_impl.h"  // IWYU pragma: keep
 
+#if __has_include("fsh_build_id.h")
+#  include "fsh_build_id.h"  // IWYU pragma: keep (FSH_BUILD_ID)
+#else
+#  define FSH_BUILD_ID ""  // built without scripts/build-native.js: no id to check
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64)
 #  include "cpu-isa.h"
 #endif
@@ -89,6 +95,7 @@ namespace {
     // ABI guard — JS asserts these against its own constants at load, so a stale
     // native binary paired with newer JS fails loudly instead of misreading fields.
     exports.Set("cacheAbiVersion", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CACHE_ABI_VERSION)));
+    exports.Set("buildId", Napi::String::New(env, FSH_BUILD_ID));
     exports.Set(
       "cacheAbiStateHeaderSize", Napi::Number::New(env, static_cast<double>(fast_fs_hash::CacheStateBuf::HEADER_SIZE))
     );

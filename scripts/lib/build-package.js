@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { nativeBuildId } from "./native-build-id.js";
 import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
 
 const execAsync = promisify(exec);
@@ -54,6 +55,8 @@ async function buildBundle(pkg, recipe) {
       comments: recipe.comments,
     },
     ...(recipe.optimization ? { optimization: recipe.optimization } : {}),
+    // The addon's sources' hash, as build-native.js compiles it in: the loader checks the two match.
+    transform: { define: { __FSH_BUILD_ID__: JSON.stringify(nativeBuildId()) } },
     treeshake: true,
   });
 

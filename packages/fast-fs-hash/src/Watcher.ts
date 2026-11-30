@@ -191,12 +191,9 @@ function keepTrailingSpaces(text: string): string {
  * brace-expanded, paths normalized) with `.git`, and `depth` from the innermost root; `ignoreRules`; git's files;
  * `node_modules` outside every work tree. Only the absolute paths reach a listed file.
  */
-function nativeIgnore(
-  ignore: readonly string[] | undefined,
-  ignoreRules: readonly string[] | undefined,
-  gitignore: boolean | undefined,
-  depth: number | undefined,
-): WatchNativeIgnore {
+function nativeIgnore(options: GitIgnoreOptions | undefined): WatchNativeIgnore {
+  const ignore = options?.ignore;
+  const depth = options?.depth;
   const paths: string[] = [];
   const final: string[] = [];
   if (ignore) {
@@ -225,19 +222,21 @@ function nativeIgnore(
     paths,
     final,
     depth: depth !== undefined && depth >= 0 ? Math.floor(depth) : -1,
-    rules: ignoreRules ?? [],
+    rules: options?.ignoreRules ?? [],
     defaults: ["node_modules"],
-    gitignore: (gitignore ?? true) ? gitEnv() : null,
+    gitignore: (options?.gitignore ?? true) ? gitEnv(options?.env ?? process.env) : null,
   };
 }
 
-/** What git finds its config by: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL. */
-function gitEnv(): WatchNativeGitEnv {
-  const env = process.env;
+/** What git finds its config by in env: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL,
+ *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM. */
+function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
   return {
     home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
     xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
     configGlobal: env.GIT_CONFIG_GLOBAL ?? null,
+    configSystem: env.GIT_CONFIG_SYSTEM ?? "",
+    noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
   };
 }
 
@@ -361,7 +360,7 @@ export class Watcher {
   }
 
   #handle = -1;
-  #closed = false;
+  #closing: Promise<void> | null = null; // close()'s promise: set once closed
   #started = false;
 
   #roots: string[]; // the trees, watched by the rules
@@ -398,7 +397,7 @@ export class Watcher {
     this.#roots = toList(options.paths);
     this.#members = new Set(toList(options.files));
 
-    this.#ignore = ignoreCreate(nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, options.depth));
+    this.#ignore = ignoreCreate(nativeIgnore(options));
     const filter = options.filter;
     // A throw keeps its own event (no change is lost) and goes to the error listeners once per batch.
     this.#filter =
@@ -444,14 +443,14 @@ export class Watcher {
    * @throws Error if the watcher is already closed or its signal is aborted.
    */
   public start(): this {
-    if (this.#closed) {
+    if (this.#closing !== null) {
       throw new Error("Watcher is closed");
     }
     if (this.#started) {
       return this;
     }
     if (this.#signal?.aborted) {
-      this.#closed = true;
+      this.#closing = Promise.resolve();
       throw new Error("Watch aborted");
     }
 
@@ -484,29 +483,35 @@ export class Watcher {
   }
 
   /**
-   * Stop watching and release all resources. Synchronous and idempotent — the
-   * watcher stops delivering immediately; the OS handles are freed on the native
-   * loop shortly after, or, closed while {@link start}'s baseline is being taken,
-   * once its walk ends.
+   * Stop watching and release all resources. The watcher stops delivering at once; the
+   * promise resolves once its OS handles are freed (with `"fsevents"`, its barrier folder
+   * removed), on the native loop shortly after, or, closed while {@link start}'s baseline
+   * is being taken, once its walk ends. Idempotent: each call returns the same promise,
+   * which never rejects.
    */
-  public close(): void {
-    if (this.#closed) {
-      return;
+  public close(): Promise<void> {
+    const closing = this.#closing;
+    if (closing !== null) {
+      return closing;
     }
-    this.#closed = true;
     if (this.#signal && this.#onAbort) {
       this.#signal.removeEventListener("abort", this.#onAbort);
       this.#onAbort = undefined;
     }
+    let closed: Promise<void>;
     if (this.#handle >= 0) {
       this.#backend = watchBackend(this.#handle) ?? this.#backend; // a limit may have swapped it to "poll"
-      watchClose(this.#handle);
+      closed = watchClose(this.#handle);
       this.#handle = -1;
+    } else {
+      closed = Promise.resolve();
     }
+    this.#closing = closed;
     for (const wake of this.#closeWaiters) {
       wake();
     }
     this.#closeWaiters.clear();
+    return closed;
   }
 
   // --- Dynamic watched-set / roots ---
@@ -596,7 +601,7 @@ export class Watcher {
   public once(event: "error"): Promise<Error>;
   public once(event: "change" | "error"): Promise<WatchBatch | Error> {
     return new Promise((resolve, reject) => {
-      if (this.#closed) {
+      if (this.#closing !== null) {
         reject(new Error("Watcher is closed"));
         return;
       }
@@ -664,7 +669,7 @@ export class Watcher {
             yield b;
           }
         }
-        if (this.#closed) {
+        if (this.#closing !== null) {
           return;
         }
         await new Promise<void>((resolve) => {
@@ -764,7 +769,7 @@ export class Watcher {
     // Every change before the call is now delivered: the core waited out a busy listener and
     // delivered through a pause. An async listener may still be settling on that batch.
     const inFlight = this.#inFlight;
-    if (inFlight !== null && !this.#closed) {
+    if (inFlight !== null && this.#closing === null) {
       await new Promise<void>((resolve) => {
         this.#closeWaiters.add(resolve);
         void inFlight.then(() => {
@@ -779,12 +784,12 @@ export class Watcher {
 
   /** Armed and receiving events. */
   public get watching(): boolean {
-    return this.#started && !this.#closed;
+    return this.#started && this.#closing === null;
   }
 
   /** True once closed. */
   public get closed(): boolean {
-    return this.#closed;
+    return this.#closing !== null;
   }
 
   /** The current {@link WatchOptions.paths}, a copy (`[]` when none). */
@@ -826,14 +831,14 @@ export class Watcher {
 
   // --- Disposal ---
 
-  /** Teardown; enables `await using`. Equivalent to `close()`. */
-  public async [Symbol.asyncDispose](): Promise<void> {
-    this.close();
+  /** Teardown; enables `await using`: `close()`, resolving once its OS handles are freed. */
+  public [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
   }
 
-  /** Teardown; enables `using`. Equivalent to `close()`. */
+  /** Teardown; enables `using`: `close()`, not waiting for its OS handles to be freed. */
   public [Symbol.dispose](): void {
-    this.close();
+    void this.close();
   }
 
   // --- Internals ---
@@ -902,7 +907,7 @@ export class Watcher {
    * routed to the error listeners.
    */
   #deliver(batch: WatchBatch): void {
-    if (this.#closed) {
+    if (this.#closing !== null) {
       return; // never deliver after close (e.g. a buffered flush that settles late)
     }
     let pending: Promise<unknown>[] | null = null;
@@ -921,7 +926,7 @@ export class Watcher {
     }
     this.#inFlight = Promise.allSettled(pending).then((results) => {
       this.#inFlight = null;
-      if (this.#closed) {
+      if (this.#closing !== null) {
         return; // closed while an async onChange was settling: don't route errors post-close
       }
       for (const r of results) {
@@ -967,6 +972,8 @@ export interface WatchSnapshotOptions {
   ignoreRules?: readonly string[];
   /** Read git's ignore files, as {@link WatchOptions.gitignore} does. Default true. */
   gitignore?: boolean | undefined;
+  /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
+  env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Levels of folders below `root` to scan, as {@link WatchOptions.depth} reads it. Default no limit. */
   depth?: number | undefined;
   /** For {@link getWatchEventsSince}: an event is returned only when this returns true, as
@@ -995,7 +1002,7 @@ export function writeWatchSnapshot(
   return watchWriteSnapshot(
     toAbsPosix(root),
     resolve(snapshotPath),
-    ignoreCreate(nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, options?.depth)),
+    ignoreCreate(nativeIgnore(options)),
     options?.followSymlinks ?? false,
   );
 }
@@ -1013,7 +1020,7 @@ export async function getWatchEventsSince(
   const native = await watchEventsSince(
     toAbsPosix(root),
     resolve(snapshotPath),
-    ignoreCreate(nativeIgnore(options?.ignore, options?.ignoreRules, options?.gitignore, options?.depth)),
+    ignoreCreate(nativeIgnore(options)),
     options?.followSymlinks ?? false,
     options?.alwaysStat ?? false,
   );
@@ -1041,7 +1048,7 @@ export class GitIgnore {
 
   public constructor(options: GitIgnoreOptions = {}) {
     this.#roots = [toAbsPosix(options.root ?? ".")];
-    this.#ignore = ignoreCreate(nativeIgnore(options.ignore, options.ignoreRules, options.gitignore, options.depth));
+    this.#ignore = ignoreCreate(nativeIgnore(options));
   }
 
   /**

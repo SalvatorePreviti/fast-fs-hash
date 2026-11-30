@@ -14,9 +14,10 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { nativeBuildId } from "./lib/native-build-id.js";
 import { getPackage, logInfo, logOk, ROOT_DIR } from "./lib/utils.js";
 
 const { dir: PKG_DIR } = getPackage("fast-fs-hash");
@@ -37,6 +38,14 @@ try {
   }
 } catch {
   // no existing cache — nothing to reconcile
+}
+
+// The build id, as a header the addon includes: rewritten only when it changes, so the build tracks it as a source.
+const idHeader = path.resolve(OUT_DIR, "generated", "fsh_build_id.h");
+const idText = `#define FSH_BUILD_ID "${nativeBuildId()}"\n`;
+if (!existsSync(idHeader) || readFileSync(idHeader, "utf8") !== idText) {
+  mkdirSync(path.dirname(idHeader), { recursive: true });
+  writeFileSync(idHeader, idText);
 }
 
 const args = ["compile", "--out", OUT_DIR];

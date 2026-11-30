@@ -222,7 +222,14 @@ namespace fast_fs_hash {
     std::string xdgConfigHome;
     std::string configGlobal;
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
+    std::string configSystem;  // GIT_CONFIG_SYSTEM unless GIT_CONFIG_NOSYSTEM; empty: no system config
   };
+
+  /** Files read, each with its stamp as read, in reading order. */
+  using GitStampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
+
+  /** git's include depth limit (git stops with an error past it; the watcher follows no deeper include). */
+  inline constexpr int GIT_CONFIG_MAX_INCLUDE_DEPTH = 10;
 
   /** The git config values a watcher reads; a file read later overrides what an earlier one set. */
   struct GitConfig {
@@ -249,16 +256,180 @@ namespace fast_fs_hash {
       std::strtol(value.c_str(), nullptr, 0) != 0;
   }
 
-  /** Reads core.excludesFile, core.ignoreCase and extensions.worktreeConfig from one config file into `config`, in
-   *  git-config(1)'s syntax (sections and keys any case, quotes, escapes, `\` continuations, `#`/`;` comments);
-   *  include directives are not followed. An absent or unreadable file sets nothing. Its stamp into `stamp`. */
-  inline void git_config_read_(const std::string & path, GitConfig & config, GitFileStamp & stamp) {
+  /** What a config file is read for: the home a leading tilde names, and the git directory a gitdir condition matches.
+   */
+  struct GitConfigScope {
+    // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): a scope lives on the reader's stack only
+    const std::string & home;
+    const std::string & gitDir;  // absolute
+    // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
+    /** `hasconfig:remote.*.url:` matches against these, every remote URL of the config (null: not read yet). */
+    const std::vector<std::string> * remoteUrls = nullptr;
+    /** While the URLs are read: each one goes here, every `hasconfig:` condition taken as true, as git reads them. */
+    std::vector<std::string> * collectUrls = nullptr;
+    bool wantsUrls = false;  // a `hasconfig:` condition met before `remoteUrls` was read
+  };
+
+  /** `path`'s realpath, or empty when it does not resolve. */
+  inline std::string git_realpath_(const std::string & path) {
+#ifdef _WIN32
+    // As Git for Windows resolves one: the final path of what it opens (links and junctions followed), `/` separated.
+    std::wstring w;
+    const HANDLE h = git_wide_(path, w) ? ::CreateFileW(
+                                            w.c_str(),
+                                            0,
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                            nullptr,
+                                            OPEN_EXISTING,
+                                            FILE_FLAG_BACKUP_SEMANTICS,  // a folder too
+                                            nullptr
+                                          )
+                                        : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE) {
+      return std::string();
+    }
+    std::wstring real(::GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED), L'\0');
+    const DWORD n = real.empty()
+      ? 0
+      : ::GetFinalPathNameByHandleW(h, &real[0], static_cast<DWORD>(real.size()), FILE_NAME_NORMALIZED);
+    ::CloseHandle(h);
+    if (n == 0 || n >= real.size()) {
+      return std::string();
+    }
+    real.resize(n);
+    if (real.compare(0, 8, L"\\\\?\\UNC\\") == 0) {
+      real.replace(0, 8, L"\\\\");  // \\?\UNC\server\share → \\server\share
+    } else if (real.compare(0, 4, L"\\\\?\\") == 0) {
+      real.erase(0, 4);
+    }
+    const int len =
+      ::WideCharToMultiByte(CP_UTF8, 0, real.data(), static_cast<int>(real.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(len > 0 ? len : 0), '\0');
+    if (
+      len <= 0 ||
+      ::WideCharToMultiByte(CP_UTF8, 0, real.data(), static_cast<int>(real.size()), &out[0], len, nullptr, nullptr) <= 0
+    ) {
+      return std::string();
+    }
+    std::replace(out.begin(), out.end(), '\\', '/');
+    return out;
+#else
+    char * real = ::realpath(path.c_str(), nullptr);
+    std::string out = real != nullptr ? real : "";
+    ::free(real);  // NOLINT(cppcoreguidelines-no-malloc): realpath allocates with malloc
+    return out;
+#endif
+  }
+
+  /** git-config(1)'s `gitdir:` (`fold`: `gitdir/i:`) condition, as git's include_by_gitdir: a leading tilde the home,
+   *  a leading dot the config file's folder, a relative pattern any folder's, a trailing `/` everything under it,
+   *  matched against the git directory's realpath, then its absolute spelling. */
+  inline bool git_include_by_gitdir_(
+    std::string pattern, bool fold, const std::string & configPath, const GitConfigScope & scope
+  ) {
+    if (pattern.starts_with("~/")) {
+      if (scope.home.empty()) {
+        return false;
+      }
+      pattern = scope.home + pattern.substr(1);
+    }
+    size_t prefix = 0;  // matched literally: a `./` folder's own spelling holds no wildcard
+    if (pattern.size() >= 2 && pattern[0] == '.' && (pattern[1] == '/' || pattern[1] == '\\')) {
+      const std::string real = git_realpath_(configPath);
+      const size_t slash = real.find_last_of("/\\");
+      if (slash == std::string::npos) {
+        return false;
+      }
+      pattern.replace(0, 1, real, 0, slash);
+      prefix = slash + 1;
+    } else if (!git_absolute_(pattern)) {
+      pattern.insert(0, "**/");
+    }
+    if (pattern.ends_with('/')) {
+      pattern += "**";
+    }
+    const int flags = WM_PATHNAME | WM_WILDSTAR | (fold ? WM_CASEFOLD : 0);
+    for (const std::string & text : {git_realpath_(scope.gitDir), scope.gitDir}) {
+      if (
+        text.size() >= prefix && watch_equal_n(pattern.data(), text.data(), prefix, fold) &&
+        wildmatch(pattern.c_str() + prefix, text.c_str() + prefix, flags) == WM_MATCH
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** git-config(1)'s `onbranch:` condition, as git's include_by_branch: HEAD's branch (none detached), a trailing `/`
+   *  every branch under it. HEAD, read from the git directory, goes to `files`: a checkout reads the config again. */
+  inline bool git_include_by_branch_(std::string pattern, GitStampedFiles & files, const GitConfigScope & scope) {
+    if (scope.gitDir.empty()) {
+      return false;
+    }
+    const std::string head = scope.gitDir + "/HEAD";
     std::string text;
-    if (!git_read_file_(path, text, false, &stamp)) {
+    if (
+      !git_read_file_(head, text, false, &files.emplace_back(head, GitFileStamp()).second) ||
+      !text.starts_with("ref: refs/heads/")
+    ) {
+      return false;
+    }
+    std::string branch = text.substr(16);
+    while (!branch.empty() && (branch.back() == '\n' || branch.back() == '\r' || branch.back() == ' ')) {
+      branch.pop_back();
+    }
+    if (branch == ".invalid") {
+      return false;  // a reftable repository's placeholder: its HEAD is not in this file
+    }
+    if (pattern.ends_with('/')) {
+      pattern += "**";
+    }
+    return wildmatch(pattern.c_str(), branch.c_str(), WM_PATHNAME | WM_WILDSTAR) == WM_MATCH;
+  }
+
+  /** Whether an `includeIf` section's condition holds for `scope` (an unknown condition never does); a file it reads
+   *  goes to `files`. */
+  inline bool git_include_condition_(
+    const std::string & condition, const std::string & configPath, GitStampedFiles & files, GitConfigScope & scope
+  ) {
+    if (condition.starts_with("hasconfig:remote.*.url:")) {
+      if (scope.collectUrls != nullptr) {
+        return true;
+      }
+      if (scope.remoteUrls == nullptr) {
+        scope.wantsUrls = true;
+        return false;
+      }
+      const char * pattern = condition.c_str() + 23;
+      return std::ranges::any_of(*scope.remoteUrls, [pattern](const std::string & url) {
+        return wildmatch(pattern, url.c_str(), WM_PATHNAME | WM_WILDSTAR) == WM_MATCH;
+      });
+    }
+    if (condition.starts_with("onbranch:")) {
+      return git_include_by_branch_(condition.substr(9), files, scope);
+    }
+    if (condition.starts_with("gitdir:")) {
+      return git_include_by_gitdir_(condition.substr(7), false, configPath, scope);
+    }
+    if (condition.starts_with("gitdir/i:")) {
+      return git_include_by_gitdir_(condition.substr(9), true, configPath, scope);
+    }
+    return false;
+  }
+
+  /** Reads core.excludesFile, core.ignoreCase and extensions.worktreeConfig from a config file into `config` in
+   *  git-config(1)'s syntax, each included file read where its include stands, as git does; an absent or unreadable
+   *  file sets nothing. Each file read, with its stamp, goes to `files`. */
+  inline void git_config_read_(
+    const std::string & path, GitConfig & config, GitStampedFiles & files, GitConfigScope & scope, int depth = 0
+  ) {
+    std::string text;
+    if (!git_read_file_(path, text, false, &files.emplace_back(path, GitFileStamp()).second)) {
       return;
     }
-    enum class Section : uint8_t { OTHER, CORE, EXTENSIONS };
+    enum class Section : uint8_t { OTHER, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
     Section section = Section::OTHER;
+    std::string condition;  // Section::INCLUDE_IF's subsection
     const size_t n = text.size();
     const auto lower = [](char letter) {
       // ASCII case fold of a letter A-Z
@@ -285,15 +456,30 @@ namespace fast_fs_hash {
           name.push_back(lower(text[i]));
         }
         bool sub = false;  // `[core "x"]` is another section
+        std::string subsection;  // as written: `\"` and `\\` escaped, any other `\` dropped
         for (; i < n && text[i] != ']' && text[i] != '\n'; ++i) {
-          sub = sub || text[i] == '"';
+          if (text[i] == '"' && !sub) {
+            sub = true;
+            for (++i; i < n && text[i] != '"' && text[i] != '\n'; ++i) {
+              i += text[i] == '\\' && i + 1 < n && text[i + 1] != '\n' ? 1 : 0;
+              subsection.push_back(text[i]);
+            }
+          }
         }
         i += i < n && text[i] == ']' ? 1 : 0;
         section = Section::OTHER;
+        if (sub && name == "includeif") {
+          section = Section::INCLUDE_IF;
+          condition = std::move(subsection);
+        } else if (sub && name == "remote") {
+          section = Section::REMOTE;
+        }
         if (!sub && name == "core") {
           section = Section::CORE;
         } else if (!sub && name == "extensions") {
           section = Section::EXTENSIONS;
+        } else if (!sub && name == "include") {
+          section = Section::INCLUDE;
         }
       } else {
         std::string key;
@@ -359,6 +545,24 @@ namespace fast_fs_hash {
           config.ignoreCase = git_config_bool_(value, bare) ? 1 : 0;
         } else if (section == Section::EXTENSIONS && key == "worktreeconfig") {
           config.worktreeConfig = git_config_bool_(value, bare);
+        } else if (section == Section::REMOTE && key == "url" && !bare && scope.collectUrls != nullptr) {
+          scope.collectUrls->push_back(std::move(value));
+        } else if (
+          (section == Section::INCLUDE || section == Section::INCLUDE_IF) && key == "path" && !value.empty() &&
+          depth < GIT_CONFIG_MAX_INCLUDE_DEPTH &&
+          (section == Section::INCLUDE || git_include_condition_(condition, path, files, scope))
+        ) {
+          std::string included;
+          if (value.starts_with("~/")) {
+            included = scope.home.empty() ? std::string() : scope.home + value.substr(1);
+          } else if (git_absolute_(value)) {
+            included = std::move(value);
+          } else {
+            included = path.substr(0, path.find_last_of("/\\") + 1) + value;
+          }
+          if (!included.empty()) {
+            git_config_read_(included, config, files, scope, depth + 1);
+          }
         }
       }
     }
@@ -418,7 +622,7 @@ namespace fast_fs_hash {
       }
       std::vector<std::string> locks;
       locks.reserve(tops.size());
-      StampedFiles read;
+      GitStampedFiles read;
       std::string gitDir;
       std::string commonDir;
       for (const std::string & top : tops) {
@@ -583,10 +787,10 @@ namespace fast_fs_hash {
     }
 
     /** The rule files no tree event reaches, checked on disk: each root's parents up to its top, ignored
-     *  `.gitignore` files, each top's git-dir files, the excludes files, the global config. A changed one's rules are
+     *  `.gitignore` files, each top's git-dir and config files, the excludes files. A changed one's rules are
      *  read again when next needed; the folders it judged go to `governed`. Whether any changed. */
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
-      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES, GLOBAL };
+      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES };
       struct Check {
         std::string path;
         std::string folder;  // Kind::GITIGNORE and Kind::GIT: the parent folder; Kind::TOP: the top
@@ -653,11 +857,6 @@ namespace fast_fs_hash {
             Check{.path = kv.first, .folder = std::string(), .was = kv.second.stamp, .kind = Kind::EXCLUDES}
           );
         }
-        for (const auto & file : this->globalFiles_) {
-          checks.push_back(
-            Check{.path = file.first, .folder = std::string(), .was = file.second, .kind = Kind::GLOBAL}
-          );
-        }
       }
       std::vector<const Check *> changed;
       for (const Check & check : checks) {
@@ -677,14 +876,7 @@ namespace fast_fs_hash {
       const std::scoped_lock lk(this->mu_);
       // Each change is applied only if what it compared is still what the cache holds: a read meanwhile is newer.
       bool any = false;
-      bool global = false;
       for (const Check * check : changed) {
-        if (check->kind == Kind::GLOBAL) {
-          global = global || std::ranges::any_of(this->globalFiles_, [check](const auto & file) {
-                     return file.first == check->path && file.second == check->was;
-                   });
-          continue;  // every top is read again below
-        }
         if (check->kind == Kind::EXCLUDES) {
           const auto it = this->excludesFiles_.find(check->path);
           if (it != this->excludesFiles_.end() && it->second.stamp == check->was) {
@@ -723,7 +915,7 @@ namespace fast_fs_hash {
             continue;
           }
           // Git writes its config for much (a branch's upstream, a remote): what the watcher reads may be the same.
-          StampedFiles fresh;
+          GitStampedFiles fresh;
           std::string gitDir;
           std::string commonDir;
           topDirs_(check->folder, fresh, gitDir, commonDir);
@@ -738,38 +930,13 @@ namespace fast_fs_hash {
         governed.push_back(check->folder);
         any = true;
       }
-      if (global) {
-        StampedFiles fresh;
-        const GitConfig now = this->readGlobal_(fresh);
-        if (
-          now.ignoreCase == this->global_.ignoreCase && now.hasExcludesFile == this->global_.hasExcludesFile &&
-          now.excludesFile == this->global_.excludesFile
-        ) {
-          this->globalFiles_ = std::move(fresh);  // what every top read from it is the same
-          global = false;
-        }
-      }
-      if (global) {
-        this->globalRead_ = false;
-        this->global_ = GitConfig();
-        this->globalFiles_.clear();
-        this->excludesFiles_.clear();
-        for (const std::string & top : this->tops_) {
-          Folder & state = this->folders_[top];
-          if (state.topRead) {
-            resetTop_(state);
-            governed.push_back(top);
-            any = true;
-          }
-        }
-      }
       if (any) {
         this->id_.store(nextId_(), std::memory_order_release);
       }
       return any;
     }
 
-    /** Forget every file read, the global config included, each read again when next needed. Only on a cache no
+    /** Forget every file read, each read again when next needed. Only on a cache no
      *  watcher shares: the frames a watcher's walks memoize stay keyed to its id. */
     void clear() {
       const std::scoped_lock lk(this->mu_);
@@ -777,14 +944,9 @@ namespace fast_fs_hash {
       this->tops_.clear();
       this->unwatchedGitignores_.clear();
       this->excludesFiles_.clear();
-      this->globalRead_ = false;
-      this->global_ = GitConfig();
-      this->globalFiles_.clear();
     }
 
    private:
-    using StampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
-
     /** What a top's config gives the watcher: equal ones judge alike. */
     struct TopConfig {
       bool ignoreCase = false;  // core.ignoreCase
@@ -807,7 +969,7 @@ namespace fast_fs_hash {
       std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude; null: none
       std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile; null: none
       TopConfig config;  // a top's
-      StampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
+      GitStampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
     };
 
     struct ExcludesFile {
@@ -872,7 +1034,9 @@ namespace fast_fs_hash {
 
     /** A top's git directory (a worktree's `.git` file names it) and its common directory; the files read go to
      *  `files`. */
-    static void topDirs_(const std::string & top, StampedFiles & files, std::string & gitDir, std::string & commonDir) {
+    static void topDirs_(
+      const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
+    ) {
       gitDir = top + "/.git";
       commonDir = gitDir;
       std::string text;
@@ -898,21 +1062,25 @@ namespace fast_fs_hash {
       }
     }
 
-    /** What a top's config gives: the common directory's config, then config.worktree under its
-     *  extensions.worktreeConfig, over the global config; the files read go to `files`. */
+    /** What a top's config gives (readConfigs_); the files read go to `files`. */
     TopConfig topConfig_(
-      const std::string & top, const std::string & gitDir, const std::string & commonDir, StampedFiles & files
+      const std::string & top, const std::string & gitDir, const std::string & commonDir, GitStampedFiles & files
     ) {
-      if (!this->globalRead_) {
-        this->globalRead_ = true;
-        this->global_ = this->readGlobal_(this->globalFiles_);
-      }
-      GitConfig config = this->global_;
-      config.worktreeConfig = false;  // honoured only in the repository's own config
-      git_config_read_(commonDir + "/config", config, files.emplace_back(commonDir + "/config", GitFileStamp()).second);
-      if (config.worktreeConfig) {
-        const std::string worktree = gitDir + "/config.worktree";
-        git_config_read_(worktree, config, files.emplace_back(worktree, GitFileStamp()).second);
+      GitConfigScope scope{.home = this->env_.home, .gitDir = gitDir};
+      GitConfig config;
+      const size_t mark = files.size();
+      this->readConfigs_(config, files, scope, gitDir, commonDir);
+      std::vector<std::string> urls;
+      if (scope.wantsUrls) [[unlikely]] {
+        // A hasconfig:remote.*.url condition: as git, every remote URL of the config first, then the config again.
+        GitConfig unused;
+        GitStampedFiles collected;  // a file holding a URL is one the second read stamps: git refuses one elsewhere
+        GitConfigScope collect{.home = this->env_.home, .gitDir = gitDir, .collectUrls = &urls};
+        this->readConfigs_(unused, collected, collect, gitDir, commonDir);
+        files.resize(mark);
+        config = GitConfig();
+        scope.remoteUrls = &urls;
+        this->readConfigs_(config, files, scope, gitDir, commonDir);
       }
       TopConfig topConfig;
       topConfig.ignoreCase = config.ignoreCase == 1;
@@ -927,6 +1095,39 @@ namespace fast_fs_hash {
           git_absolute_(config.excludesFile) ? config.excludesFile : top + "/" + config.excludesFile;
       }
       return topConfig;
+    }
+
+    /** A top's config files in git's order into `config`: the system config, the global one (GIT_CONFIG_GLOBAL, else
+     *  XDG git/config then HOME's .gitconfig), the common directory's config, then config.worktree under its
+     *  extensions.worktreeConfig; the files read go to `files`. */
+    void readConfigs_(
+      GitConfig & config,
+      GitStampedFiles & files,
+      GitConfigScope & scope,
+      const std::string & gitDir,
+      const std::string & commonDir
+    ) const {
+      const GitEnv & env = this->env_;
+      if (!env.configSystem.empty()) {
+        git_config_read_(env.configSystem, config, files, scope);
+      }
+      if (env.hasConfigGlobal) {
+        if (!env.configGlobal.empty()) {
+          git_config_read_(env.configGlobal, config, files, scope);
+        }
+      } else {
+        if (!this->xdgGit_.empty()) {
+          git_config_read_(this->xdgGit_ + "/config", config, files, scope);
+        }
+        if (!env.home.empty()) {
+          git_config_read_(env.home + "/.gitconfig", config, files, scope);
+        }
+      }
+      config.worktreeConfig = false;  // honoured only in the repository's own config
+      git_config_read_(commonDir + "/config", config, files, scope);
+      if (config.worktreeConfig) {
+        git_config_read_(gitDir + "/config.worktree", config, files, scope);
+      }
     }
 
     /** A top's git directory read: info/exclude, its config, the excludes file it names. */
@@ -950,31 +1151,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The global config: GIT_CONFIG_GLOBAL, else XDG git/config then HOME's .gitconfig; the files read go to
-     *  `files`. */
-    GitConfig readGlobal_(StampedFiles & files) const {
-      GitConfig global;
-      const auto read = [&global, &files](const std::string & path) {
-        git_config_read_(path, global, files.emplace_back(path, GitFileStamp()).second);
-      };
-      if (this->env_.hasConfigGlobal) {
-        if (!this->env_.configGlobal.empty()) {
-          read(this->env_.configGlobal);
-        }
-        return global;
-      }
-      if (!this->xdgGit_.empty()) {
-        read(this->xdgGit_ + "/config");
-      }
-      if (!this->env_.home.empty()) {
-        read(this->env_.home + "/.gitconfig");
-      }
-      return global;
-    }
-
     /** `files` takes `fresh`'s stamps when it holds every file `fresh` read and `changed` is one of them (a re-read
      *  that gives what the cache holds). */
-    static bool restamp_(StampedFiles & files, const StampedFiles & fresh, const std::string & changed) {
+    static bool restamp_(GitStampedFiles & files, const GitStampedFiles & fresh, const std::string & changed) {
       if (std::ranges::none_of(fresh, [&changed](const auto & file) {
             return file.first == changed;
           })) {
@@ -1067,9 +1246,6 @@ namespace fast_fs_hash {
     std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
     std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored
     std::unordered_map<std::string, ExcludesFile> excludesFiles_;  // by resolved path
-    bool globalRead_ = false;
-    GitConfig global_;
-    StampedFiles globalFiles_;  // the global config files read
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_
     const std::string defaultExcludes_;  // core.excludesFile unset: XDG git/ignore
   };

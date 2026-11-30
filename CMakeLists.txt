@@ -98,6 +98,8 @@ include_directories(${NODE_ADDON_API_DIR})
 
 # Native C++ headers
 include_directories(${NATIVE_SRC_DIR})
+# fsh_build_id.h: the native sources' hash scripts/build-native.js writes, checked against the dist's at load.
+include_directories("${CMAKE_BINARY_DIR}/generated")
 include_directories(${NATIVE_SRC_DIR}/core)
 include_directories(${NATIVE_SRC_DIR}/io)
 include_directories(${NATIVE_SRC_DIR}/workers)

@@ -36,13 +36,17 @@ export interface WatchNativeIgnore {
   gitignore: WatchNativeGitEnv | null;
 }
 
-/** The environment git's config is found by, from the calling thread's `process.env` (a worker's own: native code
- *  reading the process environment would not see it). */
+/** The environment git's config is found by, from the `env` option, else the calling thread's `process.env` (a
+ *  worker's own: native code reading the process environment would not see it). */
 export interface WatchNativeGitEnv {
   home: string;
   xdgConfigHome: string;
   /** GIT_CONFIG_GLOBAL; null when unset. */
   configGlobal: string | null;
+  /** GIT_CONFIG_SYSTEM; empty when unset (no system config). */
+  configSystem: string;
+  /** GIT_CONFIG_NOSYSTEM, a git boolean; empty when unset. */
+  noSystem: string;
 }
 
 /** Opaque: the native ignore set built by `ignoreCreate`, shared by the watcher or snapshot it is passed to. */
@@ -294,7 +298,7 @@ export interface BindingExportNative {
   ): number;
   /** The backends this build runs on this OS, the platform's default first. */
   watchBackends(this: void): WatchBackendName[];
-  watchClose(this: void, handle: number): void;
+  watchClose(this: void, handle: number): Promise<void>;
   watchSetTargets(this: void, handle: number, roots: readonly string[], files: readonly string[] | null): void;
   watchSetRef(this: void, handle: number, keepAlive: boolean): void;
   /** Hold delivery: `paused` lets only a flush() deliver; `busy` (an async listener settling) holds all. */
@@ -375,6 +379,9 @@ export interface BindingExportNative {
   ): Promise<boolean>;
   getCpuFeatures(this: void): { avx2: boolean; avx512: boolean };
   cacheAbiVersion: number;
+  /** The native sources' hash it was built from; empty when built without scripts/build-native.js; absent in an addon
+   *  older than the check. */
+  buildId: string | undefined;
   cacheAbiStateHeaderSize: number;
   cacheAbiHeaderSize: number;
 }
@@ -476,9 +483,20 @@ function loadBinding(): BindingExportNative {
   return baseline;
 }
 
-/** Fail loudly if the loaded `.node` predates the current JS cache layout —
- *  a mismatch silently misreads state-buffer fields (e.g. corrupts cachePath). */
+/** The native sources' hash the bundler defines (scripts/lib/build-package.js); absent when run from source. */
+declare const __FSH_BUILD_ID__: string;
+
+/** Fail loudly if the loaded `.node` was built from other native sources than this JS (its calls could abort the
+ *  process), or predates the current JS cache layout (a mismatch silently misreads state-buffer fields). */
 function assertNativeAbi(b: BindingExportNative): void {
+  const jsBuildId = typeof __FSH_BUILD_ID__ === "string" ? __FSH_BUILD_ID__ : "";
+  if (jsBuildId !== "" && b.buildId !== "" && b.buildId !== jsBuildId) {
+    throw new Error(
+      `fast-fs-hash: the native addon was built from other sources than this JavaScript ` +
+        `(addon ${b.buildId ?? "without a build id"}, JavaScript ${jsBuildId}). ` +
+        `Rebuild both (\`npm run build\`), or reinstall the package.`,
+    );
+  }
   if (
     b.cacheAbiVersion !== CACHE_ABI_VERSION ||
     b.cacheAbiStateHeaderSize !== STATE_HEADER_SIZE ||

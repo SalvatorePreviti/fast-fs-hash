@@ -86,9 +86,20 @@ if (args.mode === "watch-error-codes") {
   const codes = [];
   const w = watch({ paths: args.paths ?? args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
   await w.flush();
-  w.close();
+  void w.close();
   const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify(codes)}\n`); // fd 1 is open; console.log would need a new fd, and none may be left
+}
+
+if (args.mode === "watch-close-await") {
+  // close() awaited where only its own teardown can keep the process alive; prints a line after each await.
+  await watch({ paths: args.dir, backend: args.backend }).close(); // during the baseline
+  console.log("closed while starting");
+  const scanning = watch({ paths: args.dir, backend: args.backend, pollIntervalMs: 1 });
+  await scanning.flush();
+  await new Promise((resolve) => setTimeout(resolve, 20)); // a poll scan of the tree is likely in flight
+  await scanning.close();
+  console.log("closed while watching");
 }
 
 if (args.mode === "watch-close-then-start") {
@@ -96,14 +107,14 @@ if (args.mode === "watch-close-then-start") {
   // (A's handles cannot finish closing meanwhile); prints B's { backend, codes } as JSON.
   const a = watch({ paths: args.dir, backend: args.backend });
   await a.flush();
-  a.close();
+  void a.close();
   const codes = [];
   const b = watch({ paths: args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
   const until = Date.now() + 100;
   while (Date.now() < until) {}
   await b.flush();
   const backend = b.backend;
-  b.close();
+  void b.close();
   const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
 }
@@ -155,13 +166,13 @@ if (args.mode === "watch-limit") {
   renameSync(`${args.dir}.second.tmp`, join(args.dir, args.second));
   await w.flush();
   const result = { codes, backend: w.backend, events: [first, events], freeFds: [before, freeFds()] };
-  w.close();
+  void w.close();
   if (args.small) {
     const again = [];
     const w2 = watch({ paths: args.small, backend: args.backend, onError: (e) => again.push(e.code) });
     await w2.flush();
     result.again = { codes: again, backend: w2.backend };
-    w2.close();
+    void w2.close();
   }
   writeSync(1, `${JSON.stringify(result)}\n`);
 }

@@ -203,6 +203,6 @@ describe("cachePath setter", () => {
     expect(cache.watcher).toBe(watcher);
     expect(watcher?.closed).toBe(false);
 
-    cache.closeWatcher();
+    void cache.closeWatcher();
   });
 });

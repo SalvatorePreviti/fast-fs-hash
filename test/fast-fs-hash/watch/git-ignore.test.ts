@@ -60,7 +60,7 @@ describe("Watcher.isIgnored", () => {
       );
       expect(rels.filter((rel) => !delivered.has(rel))).toEqual(expected);
     } finally {
-      w.close();
+      void w.close();
     }
     expect(leftOut(dir, rels, (p) => w.isIgnored(p))).toEqual(expected);
   });
@@ -191,6 +191,169 @@ describe("GitIgnore", () => {
     } finally {
       process.env.GIT_CONFIG_GLOBAL = saved;
     }
+  });
+
+  it("finds git's config by the env option, not process.env", () => {
+    const dir = tree({ ".git/": "", ign: "*.tmp\n" });
+    writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${join(dir, "ign").replaceAll("\\", "/")}\n`);
+    const rules = new GitIgnore({ root: dir, env: { GIT_CONFIG_GLOBAL: join(dir, "cfg") } });
+
+    expect(leftOut(dir, ["a.tmp", "b.txt"], (p) => rules.isIgnored(p))).toEqual(["a.tmp"]);
+  });
+
+  it("follows include.path as git does: from the including file's folder or HOME, nested, in place of the line", () => {
+    const dir = tree({ "repo/.git/": "", "home/": "", "home/sub/": "", tmp: "*.tmp\n", bak: "*.bak\n" });
+    const repo = join(dir, "repo");
+    const posix = (rel: string) => join(dir, rel).replaceAll("\\", "/");
+    const home = join(dir, "home");
+    const rules = new GitIgnore({ root: repo, env: { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") } });
+    const verdict = (global: string, others: Record<string, string>) => {
+      writeFileSync(join(home, "cfg"), global);
+      for (const [rel, text] of Object.entries(others)) {
+        writeFileSync(join(home, rel), text);
+      }
+      rules.clear();
+      return leftOut(repo, ["a.tmp", "a.bak", "a.txt"], (p) => rules.isIgnored(p));
+    };
+
+    expect({
+      relative: verdict("[include]\n\tpath = inc\n", { inc: `[core]\n\texcludesFile = ${posix("tmp")}\n` }),
+      home: verdict("[include]\n\tpath = ~/sub/inc\n", { "sub/inc": `[core]\n\texcludesFile = ${posix("bak")}\n` }),
+      nested: verdict("[include]\n\tpath = sub/outer\n", {
+        "sub/outer": "[include]\n\tpath = inner\n",
+        "sub/inner": `[core]\n\texcludesFile = ${posix("tmp")}\n`,
+      }),
+      laterLineWins: verdict(`[include]\n\tpath = inc\n[core]\n\texcludesFile = ${posix("bak")}\n`, {
+        inc: `[core]\n\texcludesFile = ${posix("tmp")}\n`,
+      }),
+      includedLaterWins: verdict(`[core]\n\texcludesFile = ${posix("bak")}\n[include]\n\tpath = inc\n`, {
+        inc: `[core]\n\texcludesFile = ${posix("tmp")}\n`,
+      }),
+      missing: verdict(`[include]\n\tpath = absent\n[core]\n\texcludesFile = ${posix("bak")}\n`, {}),
+      cycle: verdict(`[core]\n\texcludesFile = ${posix("bak")}\n[include]\n\tpath = cfg\n`, {}),
+    }).toEqual({
+      relative: ["a.tmp"],
+      home: ["a.bak"],
+      nested: ["a.tmp"],
+      laterLineWins: ["a.bak"],
+      includedLaterWins: ["a.tmp"],
+      missing: ["a.bak"],
+      cycle: ["a.bak"],
+    });
+  });
+
+  it("follows includeIf gitdir: and gitdir/i: where the repository's git directory matches, as git does", () => {
+    const dir = tree({ "work/repo/.git/": "", "other/repo/.git/": "", "home/repo/.git/": "", tmp: "*.tmp\n" });
+    const home = join(dir, "home");
+    const posix = (rel: string) => join(dir, rel).replaceAll("\\", "/");
+    writeFileSync(join(home, "inc"), `[core]\n\texcludesFile = ${posix("tmp")}\n`);
+    symlinkSync(join(dir, "work"), join(dir, "linked"));
+    const verdict = (condition: string, root: string) => {
+      writeFileSync(join(home, "cfg"), `[includeIf "${condition}"]\n\tpath = inc\n`);
+      const env = { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") };
+      const rules = new GitIgnore({ root: join(dir, root), env });
+      return rules.isIgnored(join(dir, root, "a.tmp"));
+    };
+
+    expect({
+      absolute: [verdict(`gitdir:${posix("work")}/`, "work/repo"), verdict(`gitdir:${posix("work")}/`, "other/repo")],
+      exactDir: verdict(`gitdir:${posix("work/repo/.git")}`, "work/repo"),
+      home: [verdict("gitdir:~/repo/", "home/repo"), verdict("gitdir:~/../work/", "work/repo")],
+      unanchored: [verdict("gitdir:work/repo/", "work/repo"), verdict("gitdir:work/repo/", "other/repo")],
+      glob: verdict(`gitdir:${posix("*/repo")}/`, "other/repo"),
+      fromConfigFolder: [verdict("gitdir:./repo/", "home/repo"), verdict("gitdir:./../work/", "work/repo")],
+      caseFolded: [
+        verdict(`gitdir/i:${posix("WORK")}/`, "work/repo"),
+        verdict(`gitdir:${posix("WORK")}/`, "work/repo"),
+      ],
+      byLinkSpelling: verdict(`gitdir:${posix("linked")}/`, "linked/repo"),
+      byRealPath: verdict(`gitdir:${posix("work")}/`, "linked/repo"),
+      otherCondition: verdict("nosuch:x", "work/repo"),
+    }).toEqual({
+      absolute: [true, false],
+      exactDir: true,
+      home: [true, false],
+      unanchored: [true, false],
+      glob: true,
+      fromConfigFolder: [true, false],
+      caseFolded: [true, false],
+      byLinkSpelling: true,
+      byRealPath: true,
+      otherCondition: false,
+    });
+  });
+
+  it("follows includeIf onbranch: where HEAD's branch matches, as git does", () => {
+    const dir = tree({ "repo/.git/": "", "home/": "", tmp: "*.tmp\n" });
+    const home = join(dir, "home");
+    writeFileSync(join(home, "inc"), `[core]\n\texcludesFile = ${join(dir, "tmp").replaceAll("\\", "/")}\n`);
+    const verdict = (condition: string, head: string) => {
+      writeFileSync(join(home, "cfg"), `[includeIf "onbranch:${condition}"]\n\tpath = inc\n`);
+      writeFileSync(join(dir, "repo", ".git", "HEAD"), head);
+      const rules = new GitIgnore({
+        root: join(dir, "repo"),
+        env: { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") },
+      });
+      return rules.isIgnored(join(dir, "repo", "a.tmp"));
+    };
+
+    expect({
+      branch: [verdict("main", "ref: refs/heads/main\n"), verdict("main", "ref: refs/heads/dev\n")],
+      folder: [verdict("feature/", "ref: refs/heads/feature/x\n"), verdict("feature/", "ref: refs/heads/main\n")],
+      starStopsAtSlash: [verdict("f*", "ref: refs/heads/feature/x\n"), verdict("f*", "ref: refs/heads/fix\n")],
+      detached: verdict("main", "0123456789abcdef0123456789abcdef01234567\n"),
+    }).toEqual({
+      branch: [true, false],
+      folder: [true, false],
+      starStopsAtSlash: [false, true],
+      detached: false,
+    });
+  });
+
+  it("follows includeIf hasconfig:remote.*.url: where a remote's URL anywhere in the config matches, as git does", () => {
+    const dir = tree({ "repo/.git/": "", "home/": "", tmp: "*.tmp\n" });
+    const home = join(dir, "home");
+    writeFileSync(join(home, "inc"), `[core]\n\texcludesFile = ${join(dir, "tmp").replaceAll("\\", "/")}\n`);
+    const verdict = (pattern: string, local: string, global = "") => {
+      writeFileSync(join(home, "cfg"), `${global}[includeIf "hasconfig:remote.*.url:${pattern}"]\n\tpath = inc\n`);
+      writeFileSync(join(dir, "repo", ".git", "config"), local);
+      const rules = new GitIgnore({
+        root: join(dir, "repo"),
+        env: { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") },
+      });
+      return rules.isIgnored(join(dir, "repo", "a.tmp"));
+    };
+    const origin = '[remote "origin"]\n\turl = https://example.com/acme/tool.git\n';
+
+    expect({
+      inLaterRepoConfig: [
+        verdict("https://example.com/acme/**", origin),
+        verdict("https://example.com/other/**", origin),
+      ],
+      inGlobalBefore: verdict("https://example.com/acme/**", "", origin),
+      starStopsAtSlash: [verdict("https://example.com/*", origin), verdict("https://example.com/acme/*", origin)],
+      noRemote: verdict("**", ""),
+    }).toEqual({
+      inLaterRepoConfig: [true, false],
+      inGlobalBefore: true,
+      starStopsAtSlash: [false, true],
+      noRemote: false,
+    });
+  });
+
+  it("reads the system config GIT_CONFIG_SYSTEM names, below the global one, none under GIT_CONFIG_NOSYSTEM", () => {
+    const dir = tree({ "repo/.git/": "", tmp: "*.tmp\n", bak: "*.bak\n" });
+    const repo = join(dir, "repo");
+    writeFileSync(join(dir, "system"), `[core]\n\texcludesFile = ${join(dir, "tmp").replaceAll("\\", "/")}\n`);
+    writeFileSync(join(dir, "global"), `[core]\n\texcludesFile = ${join(dir, "bak").replaceAll("\\", "/")}\n`);
+    const verdict = (env: Record<string, string>) =>
+      leftOut(repo, ["a.tmp", "a.bak"], (p) => new GitIgnore({ root: repo, env: { HOME: dir, ...env } }).isIgnored(p));
+
+    expect({
+      system: verdict({ GIT_CONFIG_SYSTEM: join(dir, "system") }),
+      globalOver: verdict({ GIT_CONFIG_SYSTEM: join(dir, "system"), GIT_CONFIG_GLOBAL: join(dir, "global") }),
+      noSystem: verdict({ GIT_CONFIG_SYSTEM: join(dir, "system"), GIT_CONFIG_NOSYSTEM: "1" }),
+    }).toEqual({ system: ["a.tmp"], globalOver: ["a.bak"], noSystem: [] });
   });
 
   it("matches a '*' never across a '/', and '**/' before a name or path in every folder, as gitignore(5) says", () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { WatchBatch, Watcher } from "fast-fs-hash";
@@ -21,7 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const w of watchers.splice(0)) {
-    w.close();
+    void w.close();
   }
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
@@ -116,13 +116,43 @@ describe("FileHashCache.watch()", () => {
     }
   });
 
+  it("has removed fsevents' barrier folder once closeWatcher() resolves", async () => {
+    const tmp = join(freshDir(), "tmp");
+    mkdirSync(tmp);
+    const ours = () =>
+      existsSync(join(tmp, "fast-fs-hash-barrier"))
+        ? readdirSync(join(tmp, "fast-fs-hash-barrier")).filter((n) => n.startsWith(`${process.pid}-`)).length
+        : 0;
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = tmp; // where fsevents makes its barrier folder
+    try {
+      const dir = freshDir();
+      const a = join(dir, "a.txt");
+      write(a, "a");
+      const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1d.fsh"), files: [a], rootPath: dir, version: 1 });
+      const w = await watchSettled(cache, FAST);
+      const held = ours();
+      await cache.closeWatcher();
+      const afterClose = ours();
+      await cache.closeWatcher(); // nothing watched
+
+      expect({ held, afterClose }).toEqual({ held: w.backend === "fsevents" ? 1 : 0, afterClose: 0 });
+    } finally {
+      if (before === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = before;
+      }
+    }
+  });
+
   it("sees a change made after closeWatcher() at the next open", async () => {
     const dir = freshDir();
     const a = join(dir, "a.txt");
     write(a, "a");
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "c1c.fsh"), files: [a], rootPath: dir, version: 1 });
     await watchSettled(cache, FAST);
-    cache.closeWatcher();
+    void cache.closeWatcher();
 
     write(a, "a-changed-longer");
     const session = await cache.open();
@@ -343,7 +373,7 @@ describe("FileHashCache.watch()", () => {
 
     expect(() => cache.watch(FAST)).toThrow(/already watching/i);
 
-    cache.closeWatcher();
+    void cache.closeWatcher();
     expect(w.closed).toBe(true);
     expect(cache.watcher).toBeNull();
 
@@ -541,7 +571,7 @@ describe("FileHashCache.watch()", () => {
     write(a, "a");
     const cache = new FileHashCache({ cachePath: join(TMP_DIR, "t2.fsh"), files: [a], rootPath: dir, version: 1 });
     const w = await watchSettled(cache, FAST);
-    w.close();
+    void w.close();
     write(a, "a, after the watcher closed");
     const seen = { watching: cache.watching, watcher: cache.watcher, status: await openStatus(cache) };
     const again = cache.watch(FAST).watcher as Watcher;

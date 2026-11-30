@@ -45,6 +45,7 @@
 #  include <cstring>
 #  include <memory>
 #  include <string>
+#  include <string_view>
 #  include <unordered_map>
 #  include <unordered_set>
 #  include <utility>
@@ -210,6 +211,8 @@ namespace fast_fs_hash {
       if (retired) {
         self->retire_(stream);
       } else if (current && met != 0) {
+        self->stalled_ = false;  // fseventsd delivers again
+        self->restreamBackoffMs_ = 0;
         self->seenSeq_ = met > self->seenSeq_ ? met : self->seenSeq_;
         if (self->retiring_.empty()) {
           self->meet_(self->seenSeq_);
@@ -304,6 +307,13 @@ namespace fast_fs_hash {
       const uint64_t seq = this->w_->barrierAsked();
       if (this->stream_ == nullptr) {
         this->meet_(seq);  // nothing is watched
+      } else if (this->stalled_) {
+        // No cookie came since the last stall: a rescan answers at once, the cookie only tells when delivery resumes.
+        if (!this->crossVolume_) {
+          this->writeCookie_(seq);
+        }
+        this->restreamAfterStall_();
+        this->rescanAndMeet_(false);
       } else if (seq != this->answeredSeq_) {
         if (!this->crossVolume_ && this->writeCookie_(seq)) {
           this->answeredSeq_ = seq;
@@ -346,8 +356,8 @@ namespace fast_fs_hash {
     }
 
     /** No cookie met for `stallMs_`: fseventsd stopped delivering (restarted or wedged), and a retiring stream that
-     *  never reports its cookie would hold every barrier back. Every stream stops outright; a new one starts and
-     *  every root is rescanned, which meets every barrier asked (as watchman's cookie timeout answers a query). */
+     *  never reports its cookie would hold every barrier back. Every root is rescanned, which meets every barrier asked
+     *  (as watchman's cookie timeout answers a query); until a cookie arrives again barriers are answered so. */
     static void stall_cb_(void * ctx) {
       auto * self = static_cast<FSEventsBackend *>(ctx);
       const bool armed = self->stallArmed_;
@@ -356,14 +366,29 @@ namespace fast_fs_hash {
         return;
       }
       self->stopRetiring_();
-      if (self->stream_ != nullptr) {
-        fsevents_stop_(self->stream_);
-        self->stream_ = nullptr;
-      }
-      self->answeredSeq_ = UNANSWERED;
-      self->buildStream_();
+      self->stalled_ = true;
+      self->restreamAfterStall_();
       self->checkEveryRoot_ = true;
       self->rescanAndMeet_(true);
+    }
+
+    /** A restarted fseventsd delivers only to a new stream, while a wedged one is loaded further by each: a stall
+     *  replaces the stream at most once per backoff, which doubles from `stallMs_` until a cookie arrives. */
+    void restreamAfterStall_() {
+      const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000;
+      if (now < this->nextRestreamMs_) {
+        return;
+      }
+      this->restreamBackoffMs_ = std::min<uint64_t>(
+        this->restreamBackoffMs_ == 0 ? this->stallMs_ : this->restreamBackoffMs_ * 2, MAX_RESTREAM_BACKOFF_MS
+      );
+      this->nextRestreamMs_ = now + this->restreamBackoffMs_;
+      if (this->stream_ != nullptr) {
+        fsevents_stop_(this->stream_);
+        this->stream_ = nullptr;
+      }
+      this->answeredSeq_ = UNANSWERED;
+      this->buildStream_();
     }
 
     /** A rename at a root's real path (its folder or file moved, or its name's case changed): the root is checked at
@@ -830,6 +855,8 @@ namespace fast_fs_hash {
         }
       }
 
+      this->excluded_ = this->wantedExclusions_();
+
       FSEventStreamContext ctx{};
       ctx.info = this;
       this->stream_ = FSEventStreamCreate(
@@ -847,6 +874,18 @@ namespace fast_fs_hash {
         this->w_->reportError("fast-fs-hash: FSEventStreamCreate failed");
         this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
         return;
+      }
+      if (!this->excluded_.empty()) {
+        CFMutableArrayRef cfExcluded = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
+        for (const auto & path : this->excluded_) {
+          CFStringRef cfPath = CFStringCreateWithCString(nullptr, path.c_str(), kCFStringEncodingUTF8);
+          if (cfPath != nullptr) {
+            CFArrayAppendValue(cfExcluded, cfPath);
+            CFRelease(cfPath);
+          }
+        }
+        FSEventStreamSetExclusionPaths(this->stream_, cfExcluded);  // refused: the callback still filters them
+        CFRelease(cfExcluded);
       }
       FSEventStreamSetDispatchQueue(this->stream_, this->queue_);
       if (FSEventStreamStart(this->stream_) == 0U) {
@@ -977,6 +1016,87 @@ namespace fast_fs_hash {
       return false;
     }
 
+    /** The physical folders fseventsd drops (at most 8, existing first): what absolute `ignore` paths and final rules
+     *  ignore as file and folder under every root reaching it, holding no streamed path (a listed file's folder is a
+     *  root). None with followSymlinks: a followed link may spell a path there otherwise. */
+    std::vector<std::string> wantedExclusions_() const {
+      std::vector<std::string> wanted;
+      const IgnoreSet * ign = this->ignore_.get();
+      if (ign == nullptr || this->follow_ || !this->roots_ || !this->treeRoots_) {
+        return wanted;
+      }
+      const std::vector<std::string> & roots = *this->roots_;
+      std::vector<std::string> candidates;
+      for (size_t i = 0; i < roots.size() && i < this->rootReal_.size(); ++i) {
+        const std::string & real = this->rootReal_[i];
+        if (real.empty()) {
+          continue;  // missing
+        }
+        const std::string & root = roots[i];
+        const std::string_view realBase(real.data(), real.back() == '/' ? real.size() - 1 : real.size());
+        const size_t rootLen = root.back() == '/' ? root.size() - 1 : root.size();
+        for (const std::string & prefix : ign->prefixes) {
+          if (prefix.size() > root.size() && watch_root_covers(root, prefix)) {
+            candidates.emplace_back(realBase).append(prefix, rootLen);
+          }
+        }
+        for (const IgnorePattern & pattern : ign->finalRules.patterns) {
+          if (!pattern.negated && (pattern.kind == IgnoreKind::Literal || pattern.kind == IgnoreKind::PathSuffix)) {
+            candidates.emplace_back(realBase).append(1, '/').append(pattern.glob);
+          }
+        }
+      }
+      if (candidates.empty()) {
+        return wanted;
+      }
+      IgnoreSet fixed;  // what nothing re-includes: git's files, ignoreRules and the defaults change or yield
+      fixed.prefixes = ign->prefixes;
+      fixed.finalRules = ign->finalRules;
+      IgnoreBases bases;
+      std::vector<GitFrame> frames;
+      const auto fixedIgnored = [&](const std::string & path) {
+        watch_ignore_bases(*this->treeRoots_, path.c_str(), path.size(), bases);
+        return watch_path_ignored(
+                 fixed, path.c_str(), path.size(), bases.at.data(), bases.at.size(), bases.isRoot, false, frames
+               ) &&
+          watch_path_ignored(
+                 fixed, path.c_str(), path.size(), bases.at.data(), bases.at.size(), bases.isRoot, true, frames
+          );
+      };
+      std::vector<std::string> absent;
+      struct stat st;
+      for (const std::string & excluded : candidates) {
+        bool safe = std::ranges::find(wanted, excluded) == wanted.end() &&
+          std::ranges::find(absent, excluded) == absent.end() &&
+          (this->cookieDir_.empty() || !watch_root_covers(excluded, this->cookieDir_));
+        for (size_t j = 0; safe && j < roots.size() && j < this->rootReal_.size(); ++j) {
+          const std::string & real = this->rootReal_[j];
+          if (real.empty()) {
+            continue;
+          }
+          if (watch_root_covers(excluded, real)) {
+            safe = false;  // a root streams at or under it
+          } else if (watch_root_covers(real, excluded)) {
+            // The spelling this root gives the folder must be ignored too.
+            const std::string & root = roots[j];
+            const size_t rootLen = root.back() == '/' ? root.size() - 1 : root.size();
+            const size_t realLen = real.back() == '/' ? real.size() - 1 : real.size();
+            safe = fixedIgnored(root.substr(0, rootLen) + excluded.substr(realLen));
+          }
+        }
+        if (safe) {
+          (::lstat(excluded.c_str(), &st) == 0 ? wanted : absent).push_back(excluded);
+        }
+      }
+      for (std::string & excluded : absent) {
+        wanted.push_back(std::move(excluded));
+      }
+      if (wanted.size() > MAX_EXCLUSIONS) {
+        wanted.resize(MAX_EXCLUSIONS);
+      }
+      return wanted;
+    }
+
     struct RetiringStream {
       FSEventStreamRef stream;
       uint64_t retireAt;  // the cookie number from which a cookie it reports retires it
@@ -987,6 +1107,8 @@ namespace fast_fs_hash {
     bool stopped_ = false;  // the teardown ran (on the queue, which alone reads it: serial, so no atomic)
     std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
     uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported, met once none retires (queue)
+    static constexpr size_t MAX_EXCLUSIONS = 8;  // FSEventStreamSetExclusionPaths refuses more
+    std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
     std::vector<std::pair<uint64_t, uint64_t>> rootRealIds_;  // lstat (dev, ino) of each rootReal_, (0, 0) if none
     std::vector<std::string> renamedRoots_;  // roots a stream saw renamed at their real path, case included (queue)
@@ -1003,6 +1125,10 @@ namespace fast_fs_hash {
     uint64_t metSeq_ = 0;  // the highest barrier this backend met (queue)
     uint64_t stallMs_ = 10000;  // a cookie normally arrives in milliseconds; FAST_FS_HASH_FSEVENTS_STALL_MS sets it
     bool stallArmed_ = false;  // stallTimer_ runs: a barrier waits on a cookie (queue)
+    bool stalled_ = false;  // a stall fired and no cookie came since: barriers are answered by rescan (queue)
+    static constexpr uint64_t MAX_RESTREAM_BACKOFF_MS = 300000;
+    uint64_t restreamBackoffMs_ = 0;  // the wait after the last stall's restream; 0 once a cookie arrives (queue)
+    uint64_t nextRestreamMs_ = 0;  // CLOCK_UPTIME_RAW ms before which a stall keeps the stream (queue)
     dispatch_source_t stallTimer_ = nullptr;
     // `known_` (from SnapshotBackendBase) is written on the stream's queue, or on the loop
     // thread once the stream is stopped (the swap to poll): never beside a callback, so no lock.

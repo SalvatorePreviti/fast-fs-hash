@@ -41,7 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const w of watchers.splice(0)) {
-    w.close();
+    void w.close();
   }
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
@@ -186,7 +186,7 @@ for (const backend of WATCH_BACKENDS) {
       watchers.push(w);
 
       await w.flush();
-      w.close();
+      void w.close();
       await w.flush();
 
       expect(w.watching).toBe(false);
@@ -198,7 +198,7 @@ for (const backend of WATCH_BACKENDS) {
 
       writeFileSync(join(dir, "a.txt"), "1");
       const flushed = w.flush();
-      w.close();
+      void w.close();
       await flushed;
 
       expect(batches).toEqual([]);
@@ -1684,7 +1684,7 @@ for (const backend of WATCH_BACKENDS) {
       const flushed = w.flush().then(() => "resolved");
 
       expect(await Promise.race([flushed, sixthCall])).toBe("resolved");
-      w.close(); // the listener would write forever
+      void w.close(); // the listener would write forever
     });
 
     it("resolves when the watcher closes while it waits on an async listener", async () => {
@@ -1704,7 +1704,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "a.txt"), "1");
       const flushed = w.flush();
       await listenerCalled;
-      w.close();
+      void w.close();
 
       await flushed;
     });
@@ -1836,6 +1836,18 @@ for (const backend of WATCH_BACKENDS) {
 
       expect({ code, errors }).toEqual({ code: 1, errors: [] });
     });
+
+    it("lets a worker exit with a close() pending", async () => {
+      const dir = freshDir();
+      const worker = new Worker(WORKER_SCRIPT, { workerData: { mode: "watch-close-teardown", dir, backend } });
+      const errors: unknown[] = [];
+      worker.on("error", (e) => errors.push(e));
+      await new Promise<void>((r) => worker.once("message", () => r()));
+
+      const code = await worker.terminate();
+
+      expect({ code, errors }).toEqual({ code: 1, errors: [] });
+    });
   });
 
   describe(`Watcher.start() [${label}] — calls before its baseline is taken`, () => {
@@ -1861,7 +1873,7 @@ for (const backend of WATCH_BACKENDS) {
       const w = new Watcher(opts({ paths: dir, onChange: (b) => batches.push(b) }));
       watchers.push(w);
       const flushed = w.start().flush();
-      w.close();
+      void w.close();
       await flushed;
       const { w: witness, batches: seen } = await started(opts({ paths: dir }));
 
@@ -1940,6 +1952,42 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
 
     await expect.poll(() => names(batches)).toEqual([...flushed, "create b.txt"]);
     expect(flushed).toEqual(["create a.txt"]);
+  });
+
+  it("answers each flush() after a stall at once, by rescan, while cookies stay unreported", async () => {
+    const dir = freshDir();
+    const stallMs = 400;
+    process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = String(stallMs);
+    let watcher;
+    try {
+      watcher = await started({ ...HELD, debounceMs: 10, maxDebounceMs: 10, paths: dir });
+    } finally {
+      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+    }
+    const { w, batches } = watcher;
+    await w.flush();
+    const cookies = newestCookieDir();
+    renameSync(cookies, `${cookies}-held`);
+    symlinkSync(freshDir(), cookies);
+    const waits: boolean[] = [];
+    try {
+      writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush(); // the stall
+      for (const name of ["b.txt", "c.txt"]) {
+        writeFileSync(join(dir, name), "1");
+        const from = performance.now();
+        await w.flush();
+        waits.push(performance.now() - from >= stallMs);
+      }
+    } finally {
+      rmSync(cookies);
+      renameSync(`${cookies}-held`, cookies);
+    }
+
+    expect([names(batches), waits]).toEqual([
+      ["create a.txt", "create b.txt", "create c.txt"],
+      [false, false],
+    ]);
   });
 
   it("answers flush() after setPaths() replaced a stream whose cookies are never reported", async () => {

@@ -449,8 +449,9 @@ build tools. It watches recursive directory roots (or a known **set of files**) 
 - **git's ignore rules, natively** — every `.gitignore`, `info/exclude` and `core.excludesFile`, as git
   reads them; `watcher.isIgnored(path)` and the standalone `GitIgnore` class answer the same queries.
 - **Normalized paths** — forward-slash, absolute, comparable by identity to bundler ids.
-- **Lifecycle for dev servers** — `unref` by default (holds the process open only while a `flush()`
-  is pending), idempotent `close()`, `Symbol.dispose` / `Symbol.asyncDispose`, `AbortSignal`.
+- **Lifecycle for dev servers** — `unref` by default (holds the process open only while a `flush()` or `close()`
+  is pending), idempotent `close()` (its promise resolves once the OS resources are freed), `Symbol.dispose` /
+  `Symbol.asyncDispose`, `AbortSignal`.
 
 ### Basic usage
 
@@ -560,15 +561,22 @@ from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HO
 `~/.config/git/ignore`; `~/` is the home, a relative path is relative to the work tree's top). A nested repository
 reads its own files only; a `.gitignore` that is not a regular file (a symlink, a FIFO) is not read. Under
 `core.ignoreCase` (git sets it in a repository it makes on a case-insensitive file system, as on macOS and Windows by
-default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from
-`GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or `~/.config/git/config`) then `~/.gitconfig`, then the
-repository's `config` (and `config.worktree` under its `extensions.worktreeConfig`), later files winning; the system
-config and `include`/`includeIf` are not read. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
+default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from the
+system config `GIT_CONFIG_SYSTEM` names (git compiles its own default in, so pass what `git var GIT_CONFIG_SYSTEM`
+prints; none under `GIT_CONFIG_NOSYSTEM`), then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
+`~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
+`extensions.worktreeConfig`), later files winning. Each `include.path` is read where it stands, a relative path from
+its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
+so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
+work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
+was given; another condition never holds). An included file is checked as the other config files are, and so is
+`HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
 repository's rules. Git's index is not read: a tracked file under an ignored folder is not watched. `HOME`,
-`XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL` are the calling thread's `process.env` (a worker's own) when the watcher is
-made or the snapshot function called. Each file is read as the watcher first needs it. A `.gitignore` in a watched tree
-is read again when it changes: what it now ignores is reported deleted, what it no longer ignores created and watched.
-A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way. The files no
+`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` are read from the `env` option when the watcher is made or the snapshot
+function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
+git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
+first needs it. A `.gitignore` in a watched tree is read again when it changes: what it now ignores is reported
+deleted, what it no longer ignores created and watched. A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way. The files no
 event of the trees reaches (a `.gitignore` a rule ignores, which git still reads; a `.gitignore` or `.git` in a root's
 parent folders; `info/exclude`, `core.excludesFile`, git's config) are checked with the roots, every half second
 (with `"poll"`, at each scan) and at each `flush()`, and a change applies the same way; a rewrite of the same size
@@ -616,6 +624,7 @@ A symlink is judged as itself, as git does. Git's index is not read: a tracked f
 // esbuild, …) or a Node that supports the syntax, `using` auto-closes it:
 using w = new Watcher({ paths: "./src", onChange }).start();
 // ...auto-closed at scope exit.
+// `await using` also waits until the OS resources are freed, as `await w.close()` does.
 // Otherwise call w.close() (or w[Symbol.dispose]()) explicitly — the methods work on Node 22.
 ```
 
@@ -691,30 +700,31 @@ cache.closeWatcher(); // when done
 
 ### Watcher options
 
-| Option           | Type                       | Default     | Description                                                                                                           |
-| ---------------- | -------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| `paths`          | `string \| string[]`       | —           | Directories (recursive) and/or files to watch.                                                                        |
-| `files`          | `string[]`                 | —           | Files watched whatever the rules say, each through its own folder alone.                                              |
-| `ignore`         | `string[]`                 | —           | Paths and globs not to watch, like @parcel/watcher.                                                                   |
-| `ignoreRules`    | `string[]`                 | —           | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                         |
-| `gitignore`      | `boolean`                  | `true`      | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                          |
-| `depth`          | `number`                   | —           | Levels of folders below each root to watch (`0`: the root's own entries).                                             |
-| `filter`         | `(path, isDir) => boolean` | —           | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`. |
-| `debounceMs`     | `number`                   | `30`        | Debounce window before a batch is delivered.                                                                          |
-| `maxDebounceMs`  | `number`                   | `300`       | Hard cap on how long debouncing may delay a batch.                                                                    |
-| `leading`        | `boolean`                  | `false`     | Deliver the first change of a burst immediately, then debounce.                                                       |
-| `waitForGit`     | `boolean`                  | `false`     | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                 |
-| `alwaysStat`     | `boolean`                  | `false`     | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                           |
-| `normalizePaths` | `boolean`                  | `true`      | Emit forward-slash, absolute paths.                                                                                   |
-| `followSymlinks` | `boolean`                  | `false`     | Follow symlinks: every path to a file; a symlink root or member always.                                               |
-| `directories`    | `boolean`                  | `false`     | Also emit directory create/delete (`isDir`). Supported on all backends.                                               |
-| `backend`        | `WatchBackend`             | `"default"` | The OS mechanism; see [Watcher backends](#watcher-backends).                                                          |
-| `pollIntervalMs` | `number`                   | `50`        | Poll interval for the poll/fallback backend.                                                                          |
-| `maxQueue`       | `number`                   | `4096`      | Max batches buffered for a `for await` consumer before oldest drop→overflow.                                          |
-| `ref`            | `boolean`                  | `false`     | Keep the process alive while watching.                                                                                |
-| `signal`         | `AbortSignal`              | —           | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                                          |
-| `onChange`       | `(batch) => void`          | —           | Change listener (also attachable via `.on("change", …)`).                                                             |
-| `onError`        | `(err) => void`            | —           | Error listener.                                                                                                       |
+| Option           | Type                                  | Default       | Description                                                                                                                            |
+| ---------------- | ------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `paths`          | `string \| string[]`                  | —             | Directories (recursive) and/or files to watch.                                                                                         |
+| `files`          | `string[]`                            | —             | Files watched whatever the rules say, each through its own folder alone.                                                               |
+| `ignore`         | `string[]`                            | —             | Paths and globs not to watch, like @parcel/watcher.                                                                                    |
+| `ignoreRules`    | `string[]`                            | —             | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                                          |
+| `gitignore`      | `boolean`                             | `true`        | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                                           |
+| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`). |
+| `depth`          | `number`                              | —             | Levels of folders below each root to watch (`0`: the root's own entries).                                                              |
+| `filter`         | `(path, isDir) => boolean`            | —             | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`.                  |
+| `debounceMs`     | `number`                              | `30`          | Debounce window before a batch is delivered.                                                                                           |
+| `maxDebounceMs`  | `number`                              | `300`         | Hard cap on how long debouncing may delay a batch.                                                                                     |
+| `leading`        | `boolean`                             | `false`       | Deliver the first change of a burst immediately, then debounce.                                                                        |
+| `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                  |
+| `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                            |
+| `normalizePaths` | `boolean`                             | `true`        | Emit forward-slash, absolute paths.                                                                                                    |
+| `followSymlinks` | `boolean`                             | `false`       | Follow symlinks: every path to a file; a symlink root or member always.                                                                |
+| `directories`    | `boolean`                             | `false`       | Also emit directory create/delete (`isDir`). Supported on all backends.                                                                |
+| `backend`        | `WatchBackend`                        | `"default"`   | The OS mechanism; see [Watcher backends](#watcher-backends).                                                                           |
+| `pollIntervalMs` | `number`                              | `50`          | Poll interval for the poll/fallback backend.                                                                                           |
+| `maxQueue`       | `number`                              | `4096`        | Max batches buffered for a `for await` consumer before oldest drop→overflow.                                                           |
+| `ref`            | `boolean`                             | `false`       | Keep the process alive while watching.                                                                                                 |
+| `signal`         | `AbortSignal`                         | —             | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                                                           |
+| `onChange`       | `(batch) => void`                     | —             | Change listener (also attachable via `.on("change", …)`).                                                                              |
+| `onError`        | `(err) => void`                       | —             | Error listener.                                                                                                                        |
 
 Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], paths: string[], overflow: boolean }`.
 There is no rename event: a file moved is a `delete` of its old path and a `create` of its new one, and so is a folder
@@ -729,7 +739,7 @@ the change, the last one when a batch merges several. A `delete` and a folder ev
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
 paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped without blocking (`w.start()` /
-`w.close()`: a close during the baseline frees the OS resources once its walk ends).
+`w.close()`, whose promise resolves once the OS resources are freed: closed during the baseline, once its walk ends).
 While paused, events keep coalescing. `await w.flush()` resolves once every change made before the call has reached the
 listeners, without waiting for the debounce: it delivers through a pause (which stays) and waits for an async `onChange` in
 flight. Each `flush()` rescans the roots with the `"poll"` backend (re-stating each listed file rather than its folder),

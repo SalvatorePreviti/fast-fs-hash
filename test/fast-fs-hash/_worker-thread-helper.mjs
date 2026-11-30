@@ -92,6 +92,16 @@ if (!isMainThread && parentPort && workerData) {
     writeFileSync(path.join(workerData.dir, "b.txt"), "1");
     void w.flush();
     parentPort.postMessage({ asked: true });
+  } else if (workerData.mode === "watch-close-teardown") {
+    // Terminated with close() pending: the loop never runs the close callbacks that would resolve it.
+    const { Watcher } = await import("fast-fs-hash");
+    const w = new Watcher({ paths: workerData.dir, backend: workerData.backend, onChange: () => {} });
+    await w.start().flush();
+    void w.close();
+    parentPort.postMessage({ closing: true });
+    for (;;) {
+      // busy until terminate()
+    }
   } else if (workerData.mode === "watch-start-teardown") {
     // Terminated before this thread's event loop takes start()'s result: it never yields to the loop again.
     const { Watcher } = await import("fast-fs-hash");

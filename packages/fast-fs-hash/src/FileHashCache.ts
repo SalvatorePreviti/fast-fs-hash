@@ -407,13 +407,15 @@ export class FileHashCache {
     return this.watcher !== null;
   }
 
-  /** Stop the active {@link watch} (if any) and release its resources. Idempotent. */
-  public closeWatcher(): void {
+  /** Stop the {@link watch} (if any) and release its resources, as {@link Watcher.close}: the promise resolves once
+   *  the watcher's OS handles are freed (at once when no watch() was made or it was already released). Idempotent. */
+  public closeWatcher(): Promise<void> {
     const i = this.#i;
-    i.watcher?.close();
+    const closed = i.watcher?.close() ?? Promise.resolve();
     i.watcher = null;
     i.watchBaseline = null;
     i.onFilesChanged = null;
+    return closed;
   }
 
   /**

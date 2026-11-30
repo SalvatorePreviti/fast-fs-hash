@@ -249,6 +249,23 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     expect(reply.paths).toEqual(["b.txt"]);
   });
 
+  it("finds git's config by the env option, not process.env", async () => {
+    const dir = freshDir();
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(dir, "ign"), "*.tmp\n");
+    writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${toPosix(join(dir, "ign"))}\n`);
+    const env = { GIT_CONFIG_GLOBAL: join(dir, "cfg") };
+    const snap = join(dir, "s.snap");
+    await writeWatchSnapshot(repo, snap, { env });
+    writeFileSync(join(repo, "a.tmp"), "x");
+    writeFileSync(join(repo, "b.txt"), "x");
+
+    const batch = await getWatchEventsSince(repo, snap, { env });
+
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(repo, e.path))}`)).toEqual(["create b.txt"]);
+  });
+
   it.skipIf(process.platform === "win32")(
     "never opens a .gitignore that is a FIFO, as nothing writes to it",
     async () => {
