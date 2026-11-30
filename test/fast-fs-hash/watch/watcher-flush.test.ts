@@ -1370,8 +1370,14 @@ for (const backend of WATCH_BACKENDS) {
 
       expect({ created, written: statted(batches) }).toEqual({
         created: createdWant,
-        // The time set, not fs.statSync's: Node on Windows wraps a time before 1970 by 2^32 seconds.
-        written: [statOf("update", a), { event: "update old.txt", size: 3, mtimeMs: oldMtime.getTime() }],
+        // fs.statSync's, not the time set, as Node 22's utimes keeps microseconds (-157766400122.999); on Windows the
+        // time set, as Node there wraps a time before 1970 by 2^32 seconds.
+        written: [
+          statOf("update", a),
+          process.platform === "win32"
+            ? { event: "update old.txt", size: 3, mtimeMs: oldMtime.getTime() }
+            : statOf("update", old),
+        ],
       });
     });
 
