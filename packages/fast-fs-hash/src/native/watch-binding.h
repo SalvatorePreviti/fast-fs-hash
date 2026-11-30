@@ -280,8 +280,8 @@ namespace fast_fs_hash {
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    // Every field read before any is used: once a read throws, a later conversion (ToBoolean, Utf8Value) aborts the
-    // process.
+    // Every field and list element read before any is used: once a read throws, a later conversion (ToBoolean,
+    // Utf8Value) aborts the process.
     const auto cfg = info[0].As<Napi::Object>();
     const Napi::Value roots = cfg.Get("roots");
     const Napi::Value files = cfg.Get("files");
@@ -296,6 +296,8 @@ namespace fast_fs_hash {
     const Napi::Value alwaysStat = cfg.Get("alwaysStat");
     const Napi::Value ref = cfg.Get("ref");
     const Napi::Value backendName = cfg.Get("backend");
+    std::vector<std::string> rootPaths = watch_read_path_array_(roots);
+    std::shared_ptr<const std::unordered_set<std::string>> members = watch_members_(files);
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();
     }
@@ -306,8 +308,8 @@ namespace fast_fs_hash {
       watcher->setOnError(info[2].As<Napi::Function>());
     }
     watcher->configure(
-      watch_read_path_array_(roots),
-      watch_members_(files),
+      std::move(rootPaths),
+      std::move(members),
       watch_ignore_(ignore),
       followSymlinks.ToBoolean().Value(),
       directories.ToBoolean().Value(),
