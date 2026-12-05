@@ -1953,20 +1953,25 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
     expect(names(batches)).toEqual(["create a.txt"]);
   });
 
-  it("still delivers when the barrier directory is not writable", async () => {
+  it("still delivers creates and deletes when the barrier directory is not writable", async () => {
     const dir = freshDir();
     const { w, batches } = await started({ ...HELD, paths: dir });
     const cookies = newestCookieDir();
 
     chmodSync(cookies, 0o500);
+    let created: string[];
     try {
       writeFileSync(join(dir, "a.txt"), "1");
+      await w.flush();
+      created = names(batches.splice(0));
+      // Each flush() is answered by a rescan: the delete it finds lies under a root that resolves.
+      rmSync(join(dir, "a.txt"));
       await w.flush();
     } finally {
       chmodSync(cookies, 0o700);
     }
 
-    expect(names(batches)).toEqual(["create a.txt"]);
+    expect({ created, deleted: names(batches) }).toEqual({ created: ["create a.txt"], deleted: ["delete a.txt"] });
   });
 
   it("answers flush() when its cookie is never reported, and keeps reporting changes after", async () => {
