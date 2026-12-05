@@ -317,7 +317,7 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** Stat one path as stat (`follow`) or lstat do: a reparse point is a link (`*link` set), read through
+  /** Stat one path as stat (`follow`) or lstat do: a link (watch_win_is_link: `*link` set) is read through
    *  poll_stat_target_ when followed, else a file by its own attributes (meta.link), as lstat reads a symlink. Any
    *  other path is read without opening it: ino and `dev` 0. */
   inline bool poll_stat_(
@@ -328,7 +328,7 @@ namespace fast_fs_hash {
     if (w.empty() || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
       return false;
     }
-    const bool reparse = (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    const bool reparse = watch_win_is_link(w, fad.dwFileAttributes);
     if (reparse) [[unlikely]] {
       if (link) {
         *link = true;
@@ -719,7 +719,7 @@ namespace fast_fs_hash {
    *  none; a reparse point's is the link's own). */
   struct PollDirEntry {
     std::string name;
-    uint32_t attrs;
+    uint32_t attrs;  // FILE_ATTRIBUTE_*, the reparse bit only on a link (watch_win_link_tag)
     uint64_t size;
     uint64_t mtime_ns;
     uint64_t fileId;
@@ -770,10 +770,15 @@ namespace fast_fs_hash {
       if (name.empty()) [[unlikely]] {
         return;
       }
+      // A reparse point's tag is in EaSize (MS-FSCC): only a link's keeps the reparse bit.
+      uint32_t attrs = static_cast<uint32_t>(e->FileAttributes);
+      if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && !watch_win_link_tag(e->EaSize)) [[unlikely]] {
+        attrs &= ~static_cast<uint32_t>(FILE_ATTRIBUTE_REPARSE_POINT);
+      }
       out.push_back(
         PollDirEntry{
           std::move(name),
-          static_cast<uint32_t>(e->FileAttributes),
+          attrs,
           static_cast<uint64_t>(e->EndOfFile.QuadPart),
           static_cast<uint64_t>(e->LastWriteTime.QuadPart) * 100ULL,
           fileId
@@ -816,7 +821,7 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** A listed entry into a walk's entry, as poll_stat_ reads its path: a reparse point is a link, its target's kind,
+  /** A listed entry into a walk's entry, as poll_stat_ reads its path: a link (the reparse bit), its target's kind,
    *  id and meta when followed (NONE when it dangles), else a file by its own attributes; a plain one lies on
    *  `dirDev`. */
   inline void poll_listed_from_entry_(
@@ -1501,8 +1506,9 @@ namespace fast_fs_hash {
             return false;
           }
 #else
-          const DWORD attrs = ::GetFileAttributesW(poll_widen_(part).c_str());
-          if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+          const std::wstring wpart = poll_widen_(part);
+          const DWORD attrs = ::GetFileAttributesW(wpart.c_str());
+          if (attrs == INVALID_FILE_ATTRIBUTES || watch_win_is_link(wpart, attrs)) {
             return false;
           }
 #endif

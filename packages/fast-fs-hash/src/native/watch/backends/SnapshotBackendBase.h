@@ -111,11 +111,12 @@ namespace fast_fs_hash {
       (cpath[n] == '/' || cpath[n] == '\0' || (n != 0 && prefix.back() == '/'));
   }
 
-  /** Whether `path` itself is a link (a symlink; on Windows any reparse point: a symlink, junction or mount point). */
+  /** Whether `path` itself is a link (a symlink; on Windows a junction or an app execution alias too). */
   inline bool watch_is_link(const char * path) {
 #ifdef _WIN32
-    const DWORD attr = ::GetFileAttributesW(poll_widen_(path).c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    const std::wstring w = poll_widen_(path);
+    const DWORD attr = ::GetFileAttributesW(w.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && watch_win_is_link(w, attr);
 #else
     struct stat lst;
     return ::lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode);

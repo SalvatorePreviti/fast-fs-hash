@@ -108,10 +108,9 @@ namespace fast_fs_hash {
       return s;
     }
     WIN32_FILE_ATTRIBUTE_DATA d;
-    const DWORD refused = FILE_ATTRIBUTE_DIRECTORY | (noFollow ? FILE_ATTRIBUTE_REPARSE_POINT : 0);
     if (
       git_wide_(path, w) && ::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d) &&
-      (d.dwFileAttributes & refused) == 0
+      (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && !(noFollow && watch_win_is_link(w, d.dwFileAttributes))
     ) {
       s.present = true;
       s.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;

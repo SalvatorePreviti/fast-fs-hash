@@ -14,6 +14,33 @@
 
 namespace fast_fs_hash {
 
+#ifdef _WIN32
+#  ifndef IO_REPARSE_TAG_APPEXECLINK
+#    define IO_REPARSE_TAG_APPEXECLINK (0x8000001BL)
+#  endif
+
+  /** Whether a reparse point with `tag` is a link, as Node's lstat reads one: a symlink, a junction or an app execution
+   *  alias. Any other (a cloud-file placeholder, a deduplicated file) is the file or folder its attributes say. */
+  FSH_FORCE_INLINE bool watch_win_link_tag(DWORD tag) noexcept {
+    return tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_APPEXECLINK;
+  }
+
+  /** Whether `path` (wide), whose attributes are `attrs`, is a link: only a reparse point pays a read of its tag. One
+   *  whose tag cannot be read stays a link. */
+  inline bool watch_win_is_link(const std::wstring & path, DWORD attrs) noexcept {
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
+      return false;
+    }
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = ::FindFirstFileW(path.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
+      return true;
+    }
+    ::FindClose(h);
+    return watch_win_link_tag(fd.dwReserved0);
+  }
+#endif
+
   /** Whether `path[0, len)` is a Windows volume root spelled without its trailing `/`: a drive (`X:`) or a share
    *  (`//srv/share`, not a `//?/` or `//./` device path). Never on POSIX. */
   FSH_FORCE_INLINE bool watch_is_bare_volume_root(const char * path, size_t len) noexcept {
