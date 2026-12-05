@@ -365,7 +365,13 @@ namespace fast_fs_hash {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
       const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
-        it->second->updateTargets(watch_read_path_array_(info[1]), watch_members_(info[2]));
+        // Both lists are read whole before the watcher changes: a getter that throws leaves its targets as they were.
+        std::vector<std::string> roots = watch_read_path_array_(info[1]);
+        std::shared_ptr<const std::unordered_set<std::string>> members = watch_members_(info[2]);
+        if (env.IsExceptionPending()) [[unlikely]] {
+          return env.Undefined();
+        }
+        it->second->updateTargets(std::move(roots), std::move(members));
       }
     }
     return env.Undefined();

@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
+
+import { binding as b } from "../../packages/fast-fs-hash/src/init-native";
 
 const PKG_DIR = join(__dirname, "..", "..", "packages", "fast-fs-hash");
 
@@ -111,6 +114,54 @@ describe("calling the native addon with arguments of other shapes than its JavaS
         "ignoreCreate(gitignore home 1)": false,
       },
     });
+  });
+
+  it("keeps a watcher's targets when a new roots list throws while read", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), `ffh-set-targets-${process.pid}-`)));
+    const events: string[] = [];
+    const config = {
+      roots: [dir],
+      files: null,
+      ignore: b.ignoreCreate({
+        paths: [],
+        final: [],
+        depth: -1,
+        rules: [],
+        defaults: [],
+        gitignore: null,
+      }),
+      followSymlinks: false,
+      directories: false,
+      pollIntervalMs: 10,
+      debounceMs: 0,
+      maxDebounceMs: 0,
+      leading: false,
+      alwaysStat: false,
+      ref: false,
+      backend: "poll" as const,
+      waitForGit: false,
+    };
+    const handle = b.watchStart(config, (batch) => {
+      batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path}`));
+    });
+    try {
+      await b.watchFlush(handle);
+      const roots = [dir, join(dir, "missing")];
+      Object.defineProperty(roots, 0, {
+        get() {
+          throw new Error("element getter threw");
+        },
+      });
+      expect(() => b.watchSetTargets(handle, roots, null)).toThrow("element getter threw");
+      writeFileSync(join(dir, "a.txt"), "a");
+      await b.watchFlush(handle);
+
+      // 1: a create.
+      expect(events).toEqual([`1 ${join(dir, "a.txt")}`]);
+    } finally {
+      await b.watchClose(handle);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
