@@ -18,11 +18,16 @@ namespace fast_fs_hash {
 #  ifndef IO_REPARSE_TAG_APPEXECLINK
 #    define IO_REPARSE_TAG_APPEXECLINK (0x8000001BL)
 #  endif
+#  ifndef IO_REPARSE_TAG_LX_SYMLINK
+#    define IO_REPARSE_TAG_LX_SYMLINK (0xA000001DL)
+#  endif
 
-  /** Whether a reparse point with `tag` is a link, as Node's lstat reads one: a symlink, a junction or an app execution
-   *  alias. Any other (a cloud-file placeholder, a deduplicated file) is the file or folder its attributes say. */
+  /** Whether a reparse point with `tag` is a link: the tags Node's lstat can read as one (a symlink, a WSL symlink, a
+   *  junction or mount point, an app execution alias), by the tag alone, so a folder a volume is mounted in is a link
+   *  here. Any other (a cloud-file placeholder, a deduplicated file) is the file or folder its attributes say. */
   FSH_FORCE_INLINE bool watch_win_link_tag(DWORD tag) noexcept {
-    return tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_APPEXECLINK;
+    return tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_APPEXECLINK ||
+      tag == IO_REPARSE_TAG_LX_SYMLINK;
   }
 
   /** Whether `path` (wide), whose attributes are `attrs`, is a link: only a reparse point pays a read of its tag. One

@@ -221,7 +221,8 @@ namespace fast_fs_hash {
      *  root's none (the root checks watch it once it appears). */
     void openRoot_(size_t i) {
       const std::string & root = (*this->roots_)[i];
-      const DWORD attr = GetFileAttributesW(poll_widen_(root).c_str());
+      const std::wstring wroot = poll_widen_(root);
+      const DWORD attr = GetFileAttributesW(wroot.c_str());
       if (attr == INVALID_FILE_ATTRIBUTES) {
         return;
       }
@@ -233,7 +234,7 @@ namespace fast_fs_hash {
       // that is a link, its target's folder, filtered to the target and reported as the root.
       std::string file = root;
       std::string report;
-      if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) && watch_realpath(root.c_str(), file)) {
+      if (watch_win_is_link(wroot, attr) && watch_realpath(root.c_str(), file)) {
         report = root;
       }
       if (const size_t folder = watch_parent_folder_len(file)) {
