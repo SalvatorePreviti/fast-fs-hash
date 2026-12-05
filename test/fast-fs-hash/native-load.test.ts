@@ -116,20 +116,17 @@ describe("calling the native addon with arguments of other shapes than its JavaS
     });
   });
 
-  it("keeps a watcher's targets when a new roots list throws while read", async () => {
+  it("keeps a watcher's targets when a new roots or files list throws while read", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), `ffh-set-targets-${process.pid}-`)));
+    const tree = join(dir, "tree");
+    const member = join(dir, "m.txt");
+    mkdirSync(tree);
+    writeFileSync(member, "0");
     const events: string[] = [];
     const config = {
-      roots: [dir],
-      files: null,
-      ignore: b.ignoreCreate({
-        paths: [],
-        final: [],
-        depth: -1,
-        rules: [],
-        defaults: [],
-        gitignore: null,
-      }),
+      roots: [tree],
+      files: [member],
+      ignore: b.ignoreCreate({ paths: [], final: [], depth: -1, rules: [], defaults: [], gitignore: null }),
       followSymlinks: false,
       directories: false,
       pollIntervalMs: 10,
@@ -144,20 +141,33 @@ describe("calling the native addon with arguments of other shapes than its JavaS
     const handle = b.watchStart(config, (batch) => {
       batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path}`));
     });
-    try {
-      await b.watchFlush(handle);
-      const roots = [dir, join(dir, "missing")];
-      Object.defineProperty(roots, 0, {
+    const throwingAt0 = (list: string[]) => {
+      Object.defineProperty(list, 0, {
         get() {
           throw new Error("element getter threw");
         },
       });
-      expect(() => b.watchSetTargets(handle, roots, null)).toThrow("element getter threw");
-      writeFileSync(join(dir, "a.txt"), "a");
+      return list;
+    };
+    try {
+      await b.watchFlush(handle);
+      expect(() => b.watchSetTargets(handle, throwingAt0([tree, join(dir, "missing")]), [member])).toThrow(
+        "element getter threw",
+      );
+      writeFileSync(join(tree, "a.txt"), "a");
+      await b.watchFlush(handle);
+      const afterRoots = events.splice(0);
+      expect(() => b.watchSetTargets(handle, [tree], throwingAt0([member, join(dir, "other.txt")]))).toThrow(
+        "element getter threw",
+      );
+      writeFileSync(member, "12");
       await b.watchFlush(handle);
 
-      // 1: a create.
-      expect(events).toEqual([`1 ${join(dir, "a.txt")}`]);
+      // 1: a create, 2: an update.
+      expect({ afterRoots, afterFiles: events }).toEqual({
+        afterRoots: [`1 ${join(tree, "a.txt")}`],
+        afterFiles: [`2 ${member}`],
+      });
     } finally {
       await b.watchClose(handle);
       rmSync(dir, { recursive: true, force: true });
