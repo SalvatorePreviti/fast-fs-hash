@@ -74,6 +74,21 @@ function newestCookieDir(): string {
   return dirs.reduce((a, b) => (statSync(b).birthtimeMs > statSync(a).birthtimeMs ? b : a));
 }
 
+/** Its cookies land where no stream reports them, as when fseventsd stops delivering: in a folder of the barrier
+ *  base, which every watcher drops as another's, so even a stream built after a stall, reading them through the
+ *  link, reports none. */
+function holdCookies(cookies: string): void {
+  renameSync(cookies, `${cookies}-held`);
+  mkdirSync(`${cookies}-unreported`);
+  symlinkSync(`${cookies}-unreported`, cookies);
+}
+
+function releaseCookies(cookies: string): void {
+  rmSync(cookies);
+  rmSync(`${cookies}-unreported`, { recursive: true });
+  renameSync(`${cookies}-held`, cookies);
+}
+
 for (const backend of WATCH_BACKENDS) {
   const label = backend;
   const opts = (extra?: Partial<WatchOptions>): WatchOptions => ({ backend, ...HELD, ...extra });
@@ -1966,15 +1981,12 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
     const { w, batches } = watcher;
     await w.flush(); // met by its cookie: no earlier cookie is left to arrive late
     const cookies = newestCookieDir();
-    // The cookie lands where no stream looks, as when fseventsd stops delivering.
-    renameSync(cookies, `${cookies}-held`);
-    symlinkSync(freshDir(), cookies);
+    holdCookies(cookies);
     try {
       writeFileSync(join(dir, "a.txt"), "1");
       await w.flush();
     } finally {
-      rmSync(cookies);
-      renameSync(`${cookies}-held`, cookies);
+      releaseCookies(cookies);
     }
     const flushed = names(batches);
     writeFileSync(join(dir, "b.txt"), "1");
@@ -1996,8 +2008,7 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
     const { w, batches } = watcher;
     await w.flush();
     const cookies = newestCookieDir();
-    renameSync(cookies, `${cookies}-held`);
-    symlinkSync(freshDir(), cookies);
+    holdCookies(cookies);
     const waits: boolean[] = [];
     try {
       writeFileSync(join(dir, "a.txt"), "1");
@@ -2009,8 +2020,7 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
         waits.push(performance.now() - from >= stallMs);
       }
     } finally {
-      rmSync(cookies);
-      renameSync(`${cookies}-held`, cookies);
+      releaseCookies(cookies);
     }
 
     expect([names(batches), waits]).toEqual([
@@ -2032,8 +2042,7 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
     const { w, batches } = watcher;
     await w.flush();
     const cookies = newestCookieDir();
-    renameSync(cookies, `${cookies}-held`);
-    symlinkSync(freshDir(), cookies);
+    holdCookies(cookies);
     try {
       w.setPaths([dir, other]);
       // Past the stall time, so the cookie retiring the replaced stream timed out before the next flush.
@@ -2041,8 +2050,7 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
       writeFileSync(join(dir, "a.txt"), "1");
       await w.flush();
     } finally {
-      rmSync(cookies);
-      renameSync(`${cookies}-held`, cookies);
+      releaseCookies(cookies);
     }
 
     expect(names(batches)).toEqual(["create a.txt"]);
