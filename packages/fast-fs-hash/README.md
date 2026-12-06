@@ -798,7 +798,7 @@ With `waitForGit: true`, nothing is delivered while git holds the index of the w
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
 branch. The work tree is the innermost folder holding `.git` at or above each root, found at `start()` and at each
-change of the roots (with `gitState`, every half second as well); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
+change of the roots (with `gitState`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
 left behind by a crashed git process holds delivery until it is removed, as it stops git itself.
 
 With `gitState: true`, a batch also carries a `"git"` event, its `path` the work tree's top folder (`isDir` true), when

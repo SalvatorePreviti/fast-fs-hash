@@ -220,6 +220,20 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["create x/f.txt", "git ."]);
   });
 
+  it("takes a root added in another work tree as its baseline, then reports that work tree's commits", async () => {
+    const first = repo();
+    const second = repo();
+    const s = await started(join(first, ".."), { backend, paths: first, gitState: true });
+
+    s.w.add(second);
+    const added = await s.events();
+    git(second, "commit", "-q", "--allow-empty", "-m", "b");
+    expect({ added, committed: await s.events() }).toEqual({
+      added: [],
+      committed: [`git ${relative(join(first, ".."), second)}`],
+    });
+  });
+
   it("reports a git move made while starting, the roots changed before the start ended", async () => {
     const dir = repo();
     mkdirSync(join(dir, "x"));

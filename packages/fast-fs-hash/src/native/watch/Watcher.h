@@ -250,8 +250,8 @@ namespace fast_fs_hash {
       auto roots = watch_subscribed_roots(tree, members.get());
       this->waitForGit_ = waitForGit;
       this->gitState_ = gitState;
-      if (waitForGit || gitState) {
-        this->resolveGitTrees_(roots, false, nullptr);  // their git state's baseline is the start task's
+      if (waitForGit) {
+        this->resolveGitTrees_(roots, false, nullptr);  // before any delivery; their state is the start task's
       }
       const std::scoped_lock lk(this->cfgMu_);
       this->treeRoots_ = std::move(tree);
@@ -1194,9 +1194,9 @@ namespace fast_fs_hash {
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
     bool waitForGit_ = false;  // hold a due burst while a gitTrees_ index.lock exists
     bool gitState_ = false;  // report a move of gitTrees_' git state
-    /** The work trees holding gitRoots_, with waitForGit or gitState: resolved at configure and each target change,
-     *  under gitState at each presence check too. Under gitState the start task takes their state, the loop thread
-     *  reading only each one's indexLock meanwhile, and a target change while starting waits for finishStart_. */
+    /** The work trees holding gitRoots_, with waitForGit or gitState: resolved at configure (waitForGit) or in the
+     *  start task, at each target change, and under gitState at each presence check. Under gitState the start task
+     *  takes their state (the loop thread reads only indexLock); a target change then waits for finishStart_. */
     std::vector<GitWorkTreeState> gitTrees_;
     std::shared_ptr<const std::vector<std::string>> gitRoots_;  // the roots gitTrees_ was resolved for, as gitTrees_
     std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
@@ -1230,8 +1230,16 @@ namespace fast_fs_hash {
           watcher->loadSnapshot_();
         }
         if (watcher->gitState_) [[unlikely]] {
+          if (!watcher->waitForGit_) {
+            std::shared_ptr<const std::vector<std::string>> roots;
+            {
+              const std::scoped_lock lk(watcher->cfgMu_);
+              roots = watcher->roots_;
+            }
+            watcher->resolveGitTrees_(std::move(roots), false, nullptr);  // no delivery reads them meanwhile
+          }
           for (GitWorkTreeState & tree : watcher->gitTrees_) {
-            tree.refresh();  // the baseline of the work trees configure found
+            tree.refresh();  // the baseline
           }
         }
         watcher->backend_->start();
