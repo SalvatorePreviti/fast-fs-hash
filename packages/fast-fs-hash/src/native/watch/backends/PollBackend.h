@@ -719,7 +719,7 @@ namespace fast_fs_hash {
    *  none; a reparse point's is the link's own). */
   struct PollDirEntry {
     std::string name;
-    uint32_t attrs;  // FILE_ATTRIBUTE_*, the reparse bit only on a link (watch_win_link_tag)
+    uint32_t attrs;  // FILE_ATTRIBUTE_*, the reparse bit only on a link (fsh_win_link_tag)
     uint64_t size;
     uint64_t mtime_ns;
     uint64_t fileId;
@@ -772,7 +772,7 @@ namespace fast_fs_hash {
       }
       // A reparse point's tag is in EaSize (MS-FSCC): only a link's keeps the reparse bit.
       uint32_t attrs = static_cast<uint32_t>(e->FileAttributes);
-      if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && !watch_win_link_tag(e->EaSize)) [[unlikely]] {
+      if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && !fsh_win_link_tag(e->EaSize)) [[unlikely]] {
         attrs &= ~static_cast<uint32_t>(FILE_ATTRIBUTE_REPARSE_POINT);
       }
       out.push_back(

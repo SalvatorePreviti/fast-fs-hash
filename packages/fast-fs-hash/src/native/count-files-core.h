@@ -536,10 +536,12 @@ namespace fast_fs_hash {
           }
         }
 
+        // A listing's dwReserved0 holds a reparse point's tag: only a link is skipped, as Node's lstat reads it.
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-        const bool isFile = !isDir && !isReparse;
-        const bool descend = isDir && !isReparse && o.recursive;
+        const bool isLink =
+          (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(fd.dwReserved0);
+        const bool isFile = !isDir && !isLink;
+        const bool descend = isDir && !isLink && o.recursive;
 
         // UTF-16 → UTF-8 allocates, so only convert when the name is really used:
         // to build a subdirectory path, or to run a filter over it.
@@ -617,8 +619,9 @@ namespace fast_fs_hash {
         }
 
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-        const bool isFile = !isDir && !isReparse;
+        const bool isLink =
+          (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(fd.dwReserved0);
+        const bool isFile = !isDir && !isLink;
 
         int wlen = 0;
         while (wname[wlen]) {
@@ -626,7 +629,7 @@ namespace fast_fs_hash {
         }
         const std::string name = count_narrow_(wname, wlen);
 
-        if (isDir && !isReparse && o.recursive && !(hasExclude && count_name_excluded_(name.c_str(), o))) {
+        if (isDir && !isLink && o.recursive && !(hasExclude && count_name_excluded_(name.c_str(), o))) {
           stack.push_back(dir + "/" + name);
         }
         if (o.onlyFiles && !isFile) {
@@ -639,8 +642,8 @@ namespace fast_fs_hash {
         if (isFile) {
           ++res.files;
           res.bytes += (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-        } else if (isReparse) {
-          ++res.others;  // symlink / junction (incl. reparse-point directories)
+        } else if (isLink) {
+          ++res.others;  // symlink / junction
         } else {
           ++res.dirs;  // real directory
         }

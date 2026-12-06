@@ -915,7 +915,7 @@ namespace fast_fs_hash {
         return false;
       }
       const bool reparse =
-        (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && watch_win_link_tag(fd.dwReserved0);
+        (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(fd.dwReserved0);
       if (reparse) [[unlikely]] {
         *link = true;
         if (follow) {

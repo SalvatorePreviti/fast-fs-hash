@@ -158,6 +158,23 @@ namespace fast_fs_hash {
   static FSH_FORCE_INLINE void clearStreamBusy(uint8_t * state_ptr) noexcept {
     *reinterpret_cast<uint64_t *>(state_ptr + STREAM_STATE_TAG_OFFSET) = STREAM_STATE_MAGIC_IDLE;
   }
+
+#ifdef _WIN32
+#  ifndef IO_REPARSE_TAG_APPEXECLINK
+#    define IO_REPARSE_TAG_APPEXECLINK (0x8000001BL)
+#  endif
+#  ifndef IO_REPARSE_TAG_LX_SYMLINK
+#    define IO_REPARSE_TAG_LX_SYMLINK (0xA000001DL)
+#  endif
+
+  /** Whether a reparse point with `tag` is a link: the tags Node's lstat can read as one (a symlink, a WSL symlink, a
+   *  junction or mount point, an app execution alias), by the tag alone, so a folder a volume is mounted in is a link
+   *  here. Any other (a cloud-file placeholder, a deduplicated file) is the file or folder its attributes say. */
+  FSH_FORCE_INLINE bool fsh_win_link_tag(DWORD tag) noexcept {
+    return tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_APPEXECLINK ||
+      tag == IO_REPARSE_TAG_LX_SYMLINK;
+  }
+#endif
 }  // namespace fast_fs_hash
 
 #endif
