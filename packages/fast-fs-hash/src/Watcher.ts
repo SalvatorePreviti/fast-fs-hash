@@ -22,6 +22,7 @@ import type {
   WatchBackend,
   WatchBackendName,
   WatchBatch,
+  WatchChanges,
   WatchChangeListener,
   WatchErrorCode,
   WatchErrorListener,
@@ -89,6 +90,11 @@ const DEFAULT_DEBOUNCE_MS = 30;
 const DEFAULT_MAX_DEBOUNCE_MS = 300;
 const DEFAULT_POLL_INTERVAL_MS = 50;
 const DEFAULT_MAX_QUEUE = 4096;
+/** The events {@link Watcher.changesSince} answers from, at most: the oldest batches past it are dropped. */
+let historyMaxEvents = 100_000;
+/** Each watcher's clock id: this process's, then a count, so clocks of other watchers and processes never match. */
+let clockIds = 0;
+const CLOCK_PREFIX = `${process.pid.toString(36)}.${Math.floor(Math.random() * 0x7fffffff).toString(36)}.`;
 
 const NO_ROOTS: readonly string[] = [];
 const EMPTY_U8 = new Uint8Array(0);
@@ -336,6 +342,18 @@ function postProcessBatch(
   return makeWatchBatch(paths, types, dirs, sizes, mtimes);
 }
 
+/**
+ * Set the history cap of the watchers' {@link Watcher.changesSince} to `maxEvents`; returns the restore.
+ * @internal Tests: the cap's eviction without 100 000 events.
+ */
+export function setWatcherHistoryCap(maxEvents: number): () => void {
+  const before = historyMaxEvents;
+  historyMaxEvents = maxEvents;
+  return () => {
+    historyMaxEvents = before;
+  };
+}
+
 /** Set by Watcher's static block, which alone reads its handle. */
 let pendingOf: (w: Watcher) => string[];
 
@@ -391,6 +409,11 @@ export class Watcher {
 
   #pauseDepth = 0; // re-entrant: every pause() must be matched by a resume() (or resume(true))
   #inFlight: Promise<void> | null = null; // an async onChange's settling: the core holds what follows until it ends
+  #clockId: string | undefined; // set by the first clock read: from then on every delivered batch is kept
+  #clockSeq = 0; // the count of batches delivered since the first clock read
+  #history: (WatchBatch | undefined)[] = []; // the batches kept, oldest first from #historyHead
+  #historyHead = 0;
+  #historyEvents = 0; // the events the kept batches hold
 
   public constructor(options: WatchOptions = {}) {
     this.#backend = resolveBackend(options.backend);
@@ -738,6 +761,63 @@ export class Watcher {
     return this;
   }
 
+  /**
+   * A clock naming every change delivered so far, to pass to {@link changesSince} later. Read inside a change
+   * listener, it names the batch being delivered too. The first read (or {@link changesSince} call) starts keeping the
+   * changes delivered (the last 100 000 events), so a clock is cheap to take and a watcher never asked keeps nothing.
+   * To name every change on disk now, `await flush()` first.
+   */
+  public get clock(): string {
+    const id = (this.#clockId ??= `${CLOCK_PREFIX}${(++clockIds).toString(36)}`);
+    return `${id}:${this.#clockSeq}`;
+  }
+
+  /**
+   * The changes delivered after `clock` (one {@link clock} read earlier from this watcher), merged per path, and the
+   * clock to pass next: see {@link WatchChanges}. Answers from what was delivered, so `await flush()` first for every
+   * change on disk. `fresh` is true, with no events, for a clock it cannot answer (another watcher's, not a clock,
+   * or older than the last 100 000 events kept): rescan then. Answers after {@link close} too.
+   */
+  public changesSince(clock: string): WatchChanges {
+    const now = this.clock;
+    const colon = clock.lastIndexOf(":");
+    const seqText = clock.slice(colon + 1);
+    const seq = Number(seqText);
+    const kept = this.#history.length - this.#historyHead;
+    const oldest = this.#clockSeq - kept; // the earliest clock the kept batches answer
+    if (clock.slice(0, colon) !== this.#clockId || String(seq) !== seqText || seq < oldest || seq > this.#clockSeq) {
+      return { clock: now, fresh: true, events: [] };
+    }
+    // Each path's first and last event after the clock, keyed by kind too: a kind change is two paths' worth.
+    const changed = new Map<string, { first: WatchEvent; last: WatchEvent }>();
+    const history = this.#history;
+    for (let i = this.#historyHead + (seq - oldest); i < history.length; ++i) {
+      for (const event of (history[i] as WatchBatch).events) {
+        const key = event.isDir ? `${event.path}\0` : event.path;
+        const seen = changed.get(key);
+        if (seen === undefined) {
+          changed.set(key, { first: event, last: event });
+        } else {
+          seen.last = event;
+        }
+      }
+    }
+    const events: WatchEvent[] = [];
+    for (const { first, last } of changed.values()) {
+      const before = first.type !== "create";
+      if (last.type === "delete") {
+        if (before) {
+          events.push(last);
+        }
+      } else if (!before) {
+        events.push(last.type === "create" ? last : { ...last, type: "create" });
+      } else if (!last.isDir) {
+        events.push(last.type === "update" ? last : { ...last, type: "update" });
+      }
+    }
+    return { clock: now, fresh: false, events };
+  }
+
   /** True while delivery is suspended by one or more {@link pause} calls. */
   public get paused(): boolean {
     return this.#pauseDepth > 0;
@@ -910,6 +990,9 @@ export class Watcher {
     if (this.#closing !== null) {
       return; // never deliver after close (e.g. a buffered flush that settles late)
     }
+    if (this.#clockId !== undefined) {
+      this.#keep(batch); // before the listeners: a clock read in one names this batch
+    }
     let pending: Promise<unknown>[] | null = null;
     for (const cb of this.#changeListeners) {
       try {
@@ -937,6 +1020,26 @@ export class Watcher {
       this.#pushHold(); // what the core held meanwhile and is due is delivered inside this call
     });
     this.#pushHold();
+  }
+
+  /** Keep `batch` for {@link changesSince}, dropping the oldest batches past the cap. A kept batch holds its events
+   *  once changesSince has read them: the cap bounds both. */
+  #keep(batch: WatchBatch): void {
+    const history = this.#history;
+    history.push(batch);
+    ++this.#clockSeq;
+    let events = this.#historyEvents + batch.paths.length;
+    let head = this.#historyHead;
+    while (events > historyMaxEvents && head < history.length) {
+      events -= (history[head] as WatchBatch).paths.length;
+      history[head++] = undefined;
+    }
+    if (head * 2 > history.length) {
+      history.splice(0, head); // reclaim the dropped prefix: it moves fewer batches than were dropped since the last
+      head = 0;
+    }
+    this.#historyHead = head;
+    this.#historyEvents = events;
   }
 
   #onNativeError = (err: Error): void => {

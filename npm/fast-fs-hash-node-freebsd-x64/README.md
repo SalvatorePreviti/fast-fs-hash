@@ -759,6 +759,22 @@ and with `"fsevents"` for a root on another volume than the temp folder or when 
 With `"windows"`, a write to a file still held open (by any program, this one too) is reported once it is closed, as
 Windows reports it only then: a `flush()` before does not wait for it.
 
+A consumer that is not always listening (one restarted, or one that polls) can ask a running watcher what changed since
+a point instead of rescanning: `w.clock` names every change delivered so far, and `w.changesSince(clock)` answers the
+changes delivered after it, merged one per path (`create`, `update` or `delete`, as the path was before and is now; a path that changed kind gets
+the old kind's `delete`, then the new kind's `create`),
+with the clock to pass next. `await w.flush()` first to include every change on disk. A watcher keeps the changes only
+from the first `clock` read or `changesSince` call, the last 100 000 events; a clock older than that, another watcher's or not a clock gets
+`fresh: true` and no events: rescan then.
+
+```ts
+let clock = w.clock;
+// ... later
+await w.flush();
+const { events, fresh, clock: next } = w.changesSince(clock);
+clock = next;
+```
+
 With `waitForGit: true`, nothing is delivered while git holds the index of the work tree holding a root or listed file
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched

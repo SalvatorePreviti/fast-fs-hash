@@ -61,6 +61,20 @@ export interface WatchBatch {
   readonly overflow: boolean;
 }
 
+/** What {@link Watcher.changesSince} answers. */
+export interface WatchChanges {
+  /** The clock to pass next: it names every change delivered so far. */
+  readonly clock: string;
+  /** True when the clock passed cannot be answered: another watcher's, not a clock, or older than the changes this
+   *  watcher keeps (the last 100 000 events). `events` is then empty: rescan what you track. */
+  readonly fresh: boolean;
+  /** The changes delivered after the clock, merged per path: a `create` for a path that was absent then, a `delete`
+   *  for one gone now, an `update` for a file changed or replaced in between, nothing for a path created and deleted
+   *  again or a folder replaced; a path that changed kind gets the old kind's `delete`, then the new kind's `create`.
+   *  In the order each path first changed; `size` and `mtimeMs` (with `alwaysStat`) are the last change's. */
+  readonly events: readonly WatchEvent[];
+}
+
 /** Event filter: return `true` to deliver the event for `path`. Runs in JavaScript on every
  *  event, after the native layer has walked and watched the path: use `ignore` to skip a tree.
  *  `path` is always the forward-slash form, even under `normalizePaths: false`, so one filter

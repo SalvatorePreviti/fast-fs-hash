@@ -1,21 +1,21 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-12-06T00:08:45.005Z",
+  "generatedAt": "2026-12-06T01:05:09.862Z",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "f714b22f44e5019e85b2654b3d6af3f547a547175e6b87047dbc0362fa03a86c",
-      "bytes": 83928,
-      "lines": 2435
+      "sha256": "2898451892856014e7fa7310e83cb6ed86184d60ed46ae4b4bef6148c154e263",
+      "bytes": 86096,
+      "lines": 2507
     },
     "index.d.cts": {
-      "sha256": "a600497a4c53d20b5f7760bfbd579b3b04acfa056dfe67494e3b58d896cb3f40",
-      "bytes": 132093,
-      "lines": 2401
+      "sha256": "dd5949a71269dd56da595803c004ec7e18c78017530a057896b650709834d729",
+      "bytes": 134031,
+      "lines": 2428
     },
     "index.d.ts": {
-      "sha256": "a600497a4c53d20b5f7760bfbd579b3b04acfa056dfe67494e3b58d896cb3f40",
-      "bytes": 132093,
-      "lines": 2401
+      "sha256": "dd5949a71269dd56da595803c004ec7e18c78017530a057896b650709834d729",
+      "bytes": 134031,
+      "lines": 2428
     },
     "index.mjs": {
       "sha256": "1a3045378518dab2dba84d82f4c9f56818dce9a83f2fe372a449e842822dfb2d",
@@ -48,9 +48,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "275d83472a3218845abb4de3258650606245066f228d7685b32cf8ac3a45a74c",
-        "bytes": 39434,
-        "lines": 1070
+        "sha256": "75d4729518aad59fe3c038bc9cc83b443b0c915a3ff30463236f133ce19b8b8c",
+        "bytes": 44228,
+        "lines": 1173
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
@@ -83,9 +83,9 @@
         "lines": 206
       },
       "index.ts": {
-        "sha256": "d8c8fa2378eb973fbf7c22fff30c815c048a01750b5b80cc1406f729ee68f78b",
-        "bytes": 42997,
-        "lines": 1045
+        "sha256": "e81083f3067440650fdccab46c6e2293dd8e8b2c5c3b709bb74dfd181c15e57f",
+        "bytes": 43013,
+        "lines": 1046
       },
       "init-native.ts": {
         "sha256": "c2ca9902733f03362062cd5dfbd42de6f38027b2356fb9ec3fc21bbd8e94072d",
@@ -108,9 +108,9 @@
         "lines": 443
       },
       "watcher-types.ts": {
-        "sha256": "033ed4723e86a8bb71253eda0308c7beadd6414d92dd4634e4b7ecdd33c5276c",
-        "bytes": 17708,
-        "lines": 276
+        "sha256": "84824f94dd7b57c55ccd986150c4b5ac98a2a24882fe240fd30d58cdb794e422",
+        "bytes": 18639,
+        "lines": 290
       }
     },
     "native": {

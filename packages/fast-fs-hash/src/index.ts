@@ -97,6 +97,7 @@ export type {
   WatchBackend,
   WatchBackendName,
   WatchBatch,
+  WatchChanges,
   WatchChangeListener,
   WatchErrorCode,
   WatchErrorListener,
