@@ -100,6 +100,7 @@ namespace fast_fs_hash {
     Create = 1,
     Update = 2,
     Delete = 3,
+    Git = 4,  // a work tree's git state moved (gitState): the path is its top
   };
 
   /** Per-file stat snapshot used for poll/brute-force change detection.

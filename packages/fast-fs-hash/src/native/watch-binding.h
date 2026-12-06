@@ -266,9 +266,9 @@ namespace fast_fs_hash {
    *
    * config = { roots[], files[]|null, ignore: an ignoreCreate handle,
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            directories, leading, alwaysStat, ref, backend, waitForGit, since, snapshot: path | Uint8Array,
-   * snapshotKey } Paths are absolute, forward-slash normalized. `roots` are the trees to watch by the rules; `files`
-   * (null: none) the files watched whatever the rules say.
+   *            directories, leading, alwaysStat, ref, backend, waitForGit, gitState, since, snapshot: path |
+   * Uint8Array, snapshotKey } Paths are absolute, forward-slash normalized. `roots` are the trees to watch by the
+   * rules; `files` (null: none) the files watched whatever the rules say.
    */
   static Napi::Value bindWatchStart(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
@@ -291,6 +291,7 @@ namespace fast_fs_hash {
     const Napi::Value followSymlinks = cfg.Get("followSymlinks");
     const Napi::Value directories = cfg.Get("directories");
     const Napi::Value waitForGit = cfg.Get("waitForGit");
+    const Napi::Value gitState = cfg.Get("gitState");
     const Napi::Value pollIntervalMs = cfg.Get("pollIntervalMs");
     const Napi::Value debounceMs = cfg.Get("debounceMs");
     const Napi::Value maxDebounceMs = cfg.Get("maxDebounceMs");
@@ -318,7 +319,8 @@ namespace fast_fs_hash {
       watch_ignore_(ignore),
       followSymlinks.ToBoolean().Value(),
       directories.ToBoolean().Value(),
-      waitForGit.ToBoolean().Value()
+      waitForGit.ToBoolean().Value(),
+      gitState.ToBoolean().Value()
     );
     watcher->setDelivery(
       watch_read_u32_(pollIntervalMs, WATCH_DEFAULT_POLL_INTERVAL_MS),

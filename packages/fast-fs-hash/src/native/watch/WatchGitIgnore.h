@@ -567,6 +567,73 @@ namespace fast_fs_hash {
     }
   }
 
+  /** A top's git directory (a worktree's `.git` file names it) and its common directory; the files read go to
+   *  `files`. */
+  inline void git_top_dirs_(
+    const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
+  ) {
+    gitDir = top + "/.git";
+    commonDir = gitDir;
+    std::string text;
+    if (
+      git_read_file_(gitDir, text, false, &files.emplace_back(gitDir, GitFileStamp()).second) &&
+      text.starts_with("gitdir: ")
+    ) {
+      std::string named = text.substr(8);
+      while (!named.empty() && (named.back() == '\n' || named.back() == '\r' || named.back() == ' ')) {
+        named.pop_back();
+      }
+      gitDir = git_absolute_(named) ? named : top + "/" + named;
+      commonDir = gitDir;
+      const std::string common = gitDir + "/commondir";
+      if (git_read_file_(common, text, false, &files.emplace_back(common, GitFileStamp()).second)) {
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+          text.pop_back();
+        }
+        if (!text.empty()) {
+          commonDir = git_absolute_(text) ? text : gitDir + "/" + text;
+        }
+      }
+    }
+  }
+
+  /** The work trees holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself included,
+   *  `/` never), one per work tree. */
+  inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots) {
+    std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
+    std::set<std::string> tops;
+    std::vector<std::string> chain;
+    for (const std::string & root : roots) {
+      std::string folder = root;
+      std::string top;
+      chain.clear();
+      while (folder.size() > 1) {  // `/` is never a work tree's top, as for the ignore rules
+        const auto known = topOf.find(folder);
+        if (known != topOf.end()) {
+          top = known->second;
+          break;
+        }
+        chain.push_back(folder);
+        if (git_exists_(folder + "/.git")) {
+          top = folder;
+          break;
+        }
+        const size_t slash = folder.rfind('/');
+        if (slash == std::string::npos) {
+          break;  // a drive (`C:`)
+        }
+        folder.resize(slash);
+      }
+      for (const std::string & walked : chain) {
+        topOf.emplace(walked, top);
+      }
+      if (!top.empty()) {
+        tops.insert(top);
+      }
+    }
+    return {tops.begin(), tops.end()};
+  }
+
   /** The git ignore files read, each parsed when first needed and again once a change is seen (or at `clear`): per
    *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase.
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
@@ -585,47 +652,17 @@ namespace fast_fs_hash {
       xdgGit_(xdg_git_(this->env_)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
-    /** The `index.lock` paths of the work trees holding `roots`: each root's innermost folder with a `.git` (the
-     *  root itself included, `/` never), the lock in its git directory (a linked worktree's own), one per work tree. */
+    /** The `index.lock` paths of the work trees holding `roots` (git_work_tree_tops), each in its git directory (a
+     *  linked worktree's own). */
     static std::vector<std::string> indexLocks(const std::vector<std::string> & roots) {
-      std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
-      std::set<std::string> tops;
-      std::vector<std::string> chain;
-      for (const std::string & root : roots) {
-        std::string folder = root;
-        std::string top;
-        chain.clear();
-        while (folder.size() > 1) {  // `/` is never a work tree's top, as for the ignore rules
-          const auto known = topOf.find(folder);
-          if (known != topOf.end()) {
-            top = known->second;
-            break;
-          }
-          chain.push_back(folder);
-          if (git_exists_(folder + "/.git")) {
-            top = folder;
-            break;
-          }
-          const size_t slash = folder.rfind('/');
-          if (slash == std::string::npos) {
-            break;  // a drive (`C:`)
-          }
-          folder.resize(slash);
-        }
-        for (const std::string & walked : chain) {
-          topOf.emplace(walked, top);
-        }
-        if (!top.empty()) {
-          tops.insert(top);
-        }
-      }
+      const std::vector<std::string> tops = git_work_tree_tops(roots);
       std::vector<std::string> locks;
       locks.reserve(tops.size());
       GitStampedFiles read;
       std::string gitDir;
       std::string commonDir;
       for (const std::string & top : tops) {
-        topDirs_(top, read, gitDir, commonDir);
+        git_top_dirs_(top, read, gitDir, commonDir);
         locks.push_back(gitDir + "/index.lock");
       }
       return locks;
@@ -917,7 +954,7 @@ namespace fast_fs_hash {
           GitStampedFiles fresh;
           std::string gitDir;
           std::string commonDir;
-          topDirs_(check->folder, fresh, gitDir, commonDir);
+          git_top_dirs_(check->folder, fresh, gitDir, commonDir);
           if (
             this->topConfig_(check->folder, gitDir, commonDir, fresh) == state.config &&
             restamp_(state.topFiles, fresh, check->path)
@@ -1031,36 +1068,6 @@ namespace fast_fs_hash {
       out.push_back(GitFrame{.rules = state.exclude, .base = len + 1, .top = len, .fold = state.config.ignoreCase});
     }
 
-    /** A top's git directory (a worktree's `.git` file names it) and its common directory; the files read go to
-     *  `files`. */
-    static void topDirs_(
-      const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
-    ) {
-      gitDir = top + "/.git";
-      commonDir = gitDir;
-      std::string text;
-      if (
-        git_read_file_(gitDir, text, false, &files.emplace_back(gitDir, GitFileStamp()).second) &&
-        text.starts_with("gitdir: ")
-      ) {
-        std::string named = text.substr(8);
-        while (!named.empty() && (named.back() == '\n' || named.back() == '\r' || named.back() == ' ')) {
-          named.pop_back();
-        }
-        gitDir = git_absolute_(named) ? named : top + "/" + named;
-        commonDir = gitDir;
-        const std::string common = gitDir + "/commondir";
-        if (git_read_file_(common, text, false, &files.emplace_back(common, GitFileStamp()).second)) {
-          while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-            text.pop_back();
-          }
-          if (!text.empty()) {
-            commonDir = git_absolute_(text) ? text : gitDir + "/" + text;
-          }
-        }
-      }
-    }
-
     /** What a top's config gives (readConfigs_); the files read go to `files`. */
     TopConfig topConfig_(
       const std::string & top, const std::string & gitDir, const std::string & commonDir, GitStampedFiles & files
@@ -1135,7 +1142,7 @@ namespace fast_fs_hash {
       state.topFiles.clear();
       std::string gitDir;
       std::string commonDir;
-      topDirs_(top, state.topFiles, gitDir, commonDir);
+      git_top_dirs_(top, state.topFiles, gitDir, commonDir);
       const std::string exclude = commonDir + "/info/exclude";
       state.exclude = readRules_(exclude, false, state.topFiles.emplace_back(exclude, GitFileStamp()).second);
       state.config = this->topConfig_(top, gitDir, commonDir, state.topFiles);

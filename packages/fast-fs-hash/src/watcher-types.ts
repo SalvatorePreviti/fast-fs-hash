@@ -4,14 +4,14 @@
  * @module
  */
 
-/** What happened to a single path. */
-export type WatchEventType = "create" | "update" | "delete";
+/** What happened to a single path; `"git"` (only with {@link WatchOptions.gitState}): a work tree's git state moved. */
+export type WatchEventType = "create" | "update" | "delete" | "git";
 
 /** A single coalesced filesystem change. */
 export interface WatchEvent {
   /** Absolute path. Forward-slash + drive-case normalized unless `normalizePaths: false`. */
   readonly path: string;
-  /** What happened to the path. */
+  /** What happened to the path. A `"git"` event's path is the work tree's top folder, `isDir` true. */
   readonly type: WatchEventType;
   /** True for a directory event (only emitted when `directories: true`, a root's own folder included);
    *  directories never `update`. A path that changes kind gets a `delete` of the old kind, then a `create` of the
@@ -71,7 +71,8 @@ export interface WatchChanges {
   /** The changes delivered after the clock, merged per path: a `create` for a path that was absent then, a `delete`
    *  for one gone now, an `update` for a file changed or replaced in between, nothing for a path created and deleted
    *  again or a folder replaced; a path that changed kind gets the old kind's `delete`, then the new kind's `create`.
-   *  In the order each path first changed; `size` and `mtimeMs` (with `alwaysStat`) are the last change's. */
+   *  In the order each path first changed; `size` and `mtimeMs` (with `alwaysStat`) are the last change's. One
+   *  `"git"` event per work tree whose git state moved ({@link WatchOptions.gitState}). */
   readonly events: readonly WatchEvent[];
 }
 
@@ -240,6 +241,15 @@ export interface WatchOptions {
    * Default false.
    */
   waitForGit?: boolean;
+  /**
+   * Report a `"git"` event, naming the work tree's top folder, when the git state of a work tree holding the roots
+   * moves with no file written: HEAD names another branch or commit, the branch HEAD names moves (a commit, a reset,
+   * `git update-ref`; loose or packed), or the index changes (a file staged or unstaged). A ref rewritten or packed
+   * with the commit it held is no move. The work trees are found as for {@link waitForGit}, checked every half second
+   * and at each `flush()`, so a flush delivers a move made before it; one made or removed later (`git init`, `.git`
+   * deleted) is reported too. {@link filter} is not asked about it. Default false.
+   */
+  gitState?: boolean | undefined;
 
   /** Poll interval in ms for the poll/brute-force backend. Default 50. */
   pollIntervalMs?: number;

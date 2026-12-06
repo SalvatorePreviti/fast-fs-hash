@@ -1991,6 +1991,7 @@ namespace fast_fs_hash {
     if (!moved.empty() && this->backend_) {
       this->backend_->onPresenceChanged(moved, false);  // the files the roots took or brought
     }
+    this->checkGitState_();
   }
 
   inline void Watcher::takeSnapshots_(uint64_t seq, IWatchBackend * backend) {

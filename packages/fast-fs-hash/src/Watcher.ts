@@ -101,8 +101,11 @@ const CLOCK_PREFIX = `${process.pid.toString(36)}.${Math.floor(Math.random() * 0
 const NO_ROOTS: readonly string[] = [];
 const EMPTY_U8 = new Uint8Array(0);
 
-/** WatchEventType by native code (1=create, 2=update, 3=delete); index 0 (None) is never emitted. */
-const TYPE_BY_CODE: readonly WatchEventType[] = ["create", "create", "update", "delete"];
+/** WatchEventType by native code (1=create, 2=update, 3=delete, 4=git); index 0 (None) is never emitted. */
+const TYPE_BY_CODE: readonly WatchEventType[] = ["create", "create", "update", "delete", "git"];
+
+/** The native code of a `"git"` event: no filter judges it. */
+const TYPE_CODE_GIT = 4;
 
 /** True for a promise-like value (an async listener returns one despite the `void` type). */
 function isThenable(v: unknown): v is Promise<unknown> {
@@ -315,7 +318,7 @@ function postProcessBatch(
     for (let i = 0; i < n; i++) {
       const path = paths[i];
       const isDir = dirs[i] !== 0;
-      if (filter(path, isDir)) {
+      if (types[i] === TYPE_CODE_GIT || filter(path, isDir)) {
         keptPaths.push(path);
         keptTypes.push(types[i]);
         keptDirs.push(dirs[i]);
@@ -402,6 +405,7 @@ export class Watcher {
   #snapshot: string | Uint8Array | undefined;
   #snapshotKey: string; // every option shaping which entries the baseline holds: a snapshot must match it
   #waitForGit: boolean;
+  #gitState: boolean;
   #ref: boolean;
   #maxQueue: number;
   #backend: WatchBackendName;
@@ -456,6 +460,7 @@ export class Watcher {
     }
     this.#snapshot = typeof snapshot === "string" ? resolve(snapshot) : snapshot;
     this.#waitForGit = options.waitForGit ?? false;
+    this.#gitState = options.gitState ?? false;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
     this.#signal = options.signal;
@@ -505,6 +510,7 @@ export class Watcher {
       ref: this.#ref,
       backend: this.#backend,
       waitForGit: this.#waitForGit,
+      gitState: this.#gitState,
       since: this.#since,
       snapshot: this.#snapshot,
       snapshotKey: this.#snapshotKey,
@@ -806,12 +812,14 @@ export class Watcher {
     if (clock.slice(0, colon) !== this.#clockId || String(seq) !== seqText || seq < oldest || seq > this.#clockSeq) {
       return { clock: now, fresh: true, events: [] };
     }
-    // Each path's first and last event after the clock, keyed by kind too: a kind change is two paths' worth.
+    // Each path's first and last event after the clock, keyed by kind too: a kind change is two paths' worth, a git
+    // move a third.
     const changed = new Map<string, { first: WatchEvent; last: WatchEvent }>();
     const history = this.#history;
     for (let i = this.#historyHead + (seq - oldest); i < history.length; ++i) {
       for (const event of (history[i] as WatchBatch).events) {
-        const key = event.isDir ? `${event.path}\0` : event.path;
+        const type = event.type;
+        const key = type === "git" ? `${event.path}\0git` : event.isDir ? `${event.path}\0` : event.path;
         const seen = changed.get(key);
         if (seen === undefined) {
           changed.set(key, { first: event, last: event });
@@ -823,7 +831,9 @@ export class Watcher {
     const events: WatchEvent[] = [];
     for (const { first, last } of changed.values()) {
       const before = first.type !== "create";
-      if (last.type === "delete") {
+      if (last.type === "git") {
+        events.push(last);
+      } else if (last.type === "delete") {
         if (before) {
           events.push(last);
         }

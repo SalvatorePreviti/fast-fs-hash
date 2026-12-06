@@ -23,6 +23,7 @@
 
 #include "../core/AddonData.h"
 #include "WatchGitIgnore.h"
+#include "WatchGitState.h"
 #include "WatchGlob.h"
 #include "WatchTypes.h"
 
@@ -229,14 +230,16 @@ namespace fast_fs_hash {
     void setOnError(Napi::Function callback) { this->onError_ = Napi::Persistent(callback); }
 
     /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say; `waitForGit` holds
-     *  delivery while git holds the index of a work tree holding them. */
+     *  delivery while git holds the index of a work tree holding them; `gitState` reports a move of such a work
+     *  tree's git state (checkGitState_). */
     void configure(
       std::vector<std::string> treeRoots,
       std::shared_ptr<const std::unordered_set<std::string>> members,
       std::shared_ptr<const IgnoreSet> ignore,
       bool followSymlinks,
       bool directories,
-      bool waitForGit
+      bool waitForGit,
+      bool gitState
     ) {
       if (!ignore) {
         ignore = std::make_shared<const IgnoreSet>();
@@ -248,6 +251,10 @@ namespace fast_fs_hash {
       this->waitForGit_ = waitForGit;
       if (waitForGit) {
         this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
+      }
+      this->gitState_ = gitState;
+      if (gitState) {
+        this->resolveGitTrees_(*roots, nullptr);
       }
       const std::scoped_lock lk(this->cfgMu_);
       this->treeRoots_ = std::move(tree);
@@ -398,6 +405,9 @@ namespace fast_fs_hash {
       if (this->waitForGit_ && rootsChanged) {
         this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
       }
+      if (this->gitState_ && rootsChanged) {
+        this->resolveGitTrees_(*roots, nullptr);  // an added root's work tree is its baseline, no move
+      }
       {
         const std::scoped_lock lk(this->cfgMu_);
         this->treeRoots_ = tree;
@@ -441,7 +451,15 @@ namespace fast_fs_hash {
         this->merge_(event);
       }
       for (auto it = this->pending_.begin(); it != this->pending_.end();) {
-        it = watch_targets_cover(treeRoots, members, it->first) ? std::next(it) : this->pending_.erase(it);
+        if (watch_targets_cover(treeRoots, members, it->first)) [[likely]] {
+          ++it;
+        } else if (it->second.git) {
+          it->second.file = WatchEventType::None;  // a work tree's top above the roots: its git move only
+          it->second.dir = WatchEventType::None;
+          ++it;
+        } else {
+          it = this->pending_.erase(it);
+        }
       }
       if (!inboxed.empty()) {
         uv_async_send(&this->deliverAsync_);  // what was inboxed is armed at the next turn, as drainInbox_ would
@@ -919,6 +937,10 @@ namespace fast_fs_hash {
         }
         it = this->pending_.emplace(event.path, PendingEvent{}).first;
       }
+      if (event.type == WatchEventType::Git) [[unlikely]] {
+        it->second.git = true;
+        return;
+      }
       WatchEventType & slot = isDir ? it->second.dir : it->second.file;
       switch (event.type) {
         case WatchEventType::Create:
@@ -943,7 +965,8 @@ namespace fast_fs_hash {
         it->second.size = event.size;  // the latest stat: a create or update merged into this one reports it
         it->second.mtime_ns = event.mtime_ns;
       }
-      if (it->second.file == WatchEventType::None && it->second.dir == WatchEventType::None) [[unlikely]] {
+      if (it->second.file == WatchEventType::None && it->second.dir == WatchEventType::None && !it->second.git)
+        [[unlikely]] {
         this->pending_.erase(it);
       }
     }
@@ -1017,12 +1040,53 @@ namespace fast_fs_hash {
         if (pending.dir != WatchEventType::None && !dirFirst) [[unlikely]] {
           out.push_back(RawEvent{.path = kv.first, .type = pending.dir, .isDir = true});
         }
+        if (pending.git) [[unlikely]] {
+          out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Git, .isDir = true});
+        }
       }
       this->pending_.clear();
       if (this->onChange_.IsEmpty() || out.empty()) {
         return;
       }
       this->deliver_(out);
+    }
+
+    /** The work trees holding `roots` with each one's git state: a kept one's read again, a new one's taken. With
+     *  `moved`, each top whose state moved, appeared or vanished goes there; without, the states are a baseline. */
+    void resolveGitTrees_(const std::vector<std::string> & roots, std::vector<RawEvent> * moved) {
+      std::vector<std::string> tops = git_work_tree_tops(roots);
+      std::vector<GitWorkTreeState> next;
+      next.reserve(tops.size());
+      for (std::string & top : tops) {
+        const auto kept = std::ranges::find(this->gitTrees_, top, &GitWorkTreeState::top);
+        const bool known = kept != this->gitTrees_.end();
+        GitWorkTreeState & state = known ? next.emplace_back(std::move(*kept)) : next.emplace_back(std::move(top));
+        if ((state.refresh() || !known) && moved != nullptr) [[unlikely]] {
+          moved->push_back(RawEvent{.path = state.top, .type = WatchEventType::Git, .isDir = true});
+        }
+        if (known) {
+          kept->top.clear();  // taken: what is left named vanished
+        }
+      }
+      if (moved != nullptr) {
+        for (const GitWorkTreeState & gone : this->gitTrees_) {
+          if (!gone.top.empty()) [[unlikely]] {
+            moved->push_back(RawEvent{.path = gone.top, .type = WatchEventType::Git, .isDir = true});
+          }
+        }
+      }
+      this->gitTrees_ = std::move(next);
+    }
+
+    /** At each presence check (every half second, and inside each barrier's ask: a flush delivers what moved before
+     *  it): the work trees holding the roots, a move of one's git state queued as a git event naming its top. */
+    void checkGitState_() {
+      if (!this->gitState_) [[likely]] {
+        return;
+      }
+      std::vector<RawEvent> moved;
+      this->resolveGitTrees_(*this->roots_, &moved);
+      this->ingestSoon(moved);
     }
 
     bool gitLocked_() const {
@@ -1125,6 +1189,8 @@ namespace fast_fs_hash {
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
     bool waitForGit_ = false;  // hold a due burst while one of gitLocks_ exists
     std::vector<std::string> gitLocks_;  // index.lock of each work tree holding roots_ (configure, updateTargets)
+    bool gitState_ = false;  // report a move of gitTrees_' git state
+    std::vector<GitWorkTreeState> gitTrees_;  // the work trees holding roots_ (loop thread)
     std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
     bool refRequested_ = false;  // the caller's ref(); a pending barrier refs as well
 
@@ -1133,6 +1199,7 @@ namespace fast_fs_hash {
     struct PendingEvent {
       WatchEventType file = WatchEventType::None;
       WatchEventType dir = WatchEventType::None;
+      bool git = false;  // the path is a work tree's top whose git state moved
       uint64_t size = 0;  // the file's, as RawEvent's
       uint64_t mtime_ns = 0;
     };

@@ -70,6 +70,7 @@ export interface WatchNativeConfig {
   /** A name from {@link BindingExportNative.watchBackends}. */
   backend: WatchBackendName;
   waitForGit: boolean;
+  gitState: boolean;
   /** Report at start the files modified at or after it (ms since 1970); undefined or not finite: none. */
   since: number | undefined;
   /** A snapshot to restore at start: an absolute path, or its bytes. */
@@ -80,7 +81,7 @@ export interface WatchNativeConfig {
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
- *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete). */
+ *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete, 4=git). */
 export interface WatchNativeBatch {
   paths: string[];
   types: Uint8Array;
