@@ -750,6 +750,7 @@ cache.closeWatcher(); // when done
 | `maxDebounceMs`  | `number`                              | `300`         | Hard cap on how long debouncing may delay a batch.                                                                                            |
 | `leading`        | `boolean`                             | `false`       | Deliver the first change of a burst immediately, then debounce.                                                                               |
 | `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                         |
+| `gitState`       | `boolean`                             | `false`       | Report a `"git"` event when the roots' work tree's HEAD, its branch or the index moves. See below.                                            |
 | `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                                   |
 | `since`          | `number`                              | —             | Report at start each file modified at or after it (ms since 1970) as an `update`. See below.                                                  |
 | `snapshot`       | `string \| Uint8Array`                | —             | Resume from `writeSnapshot()`'s path or bytes: report at start what changed since. See [Snapshot](#snapshot--since-offline-change-detection). |
@@ -811,6 +812,15 @@ at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on ch
 branch. The work tree is the innermost folder holding `.git` at or above each root, found at `start()` and at each
 change of the roots; a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
 left behind by a crashed git process holds delivery until it is removed, as it stops git itself.
+
+With `gitState: true`, a batch also carries a `"git"` event, its `path` the work tree's top folder (`isDir` true), when
+that work tree's git state moves with no file written: HEAD names another branch or commit, the branch it names moves (a
+commit, a reset, `git update-ref`, loose or packed), or the index changes (a file staged or unstaged). A consumer
+keeping git's answer for the tree asks git again only then. A ref rewritten or packed with the commit it held, and
+git's own index refresh (as `git status` makes), are no move. The work trees are found as for `waitForGit`, checked
+every half second and at each `flush()`, so a flush delivers a move made before it; one made or removed later (`git
+init`, `.git` deleted) is reported too. `filter` is not asked about it; `changesSince` merges a work tree's moves into
+one `"git"` event.
 
 A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed
 with its parent folder) as a `delete` of each file under it, one missing at start or created again later as a `create`
