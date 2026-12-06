@@ -58,6 +58,7 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       const bool opened = this->openRoots_();
       this->baselineFollowing_();
+      this->w_->reportSince(this->known_);  // before run_(): the watcher thread owns known_ from then
       if (opened) {
         this->run_();
       }

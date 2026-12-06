@@ -52,10 +52,12 @@ namespace fast_fs_hash {
         this->reportWatchFailure_(errno, "inotify_init1", {});
         this->refreshConfig_();
         this->baselineKnown_();  // the poll taking over starts from it
+        this->w_->reportSince(this->known_);
         this->w_->requestFallback();
         return;
       }
       this->reArm_(nullptr);  // silent baseline: the watches' events queue in fd_ until started()
+      this->w_->reportSince(this->known_);
     }
 
     void started() override {

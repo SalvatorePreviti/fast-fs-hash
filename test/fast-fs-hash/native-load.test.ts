@@ -137,6 +137,7 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       ref: false,
       backend: "poll" as const,
       waitForGit: false,
+      since: undefined,
     };
     const handle = b.watchStart(config, (batch) => {
       batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path}`));

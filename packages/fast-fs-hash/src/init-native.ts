@@ -70,6 +70,8 @@ export interface WatchNativeConfig {
   /** A name from {@link BindingExportNative.watchBackends}. */
   backend: WatchBackendName;
   waitForGit: boolean;
+  /** Report at start the files modified at or after it (ms since 1970); undefined or not finite: none. */
+  since: number | undefined;
 }
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).

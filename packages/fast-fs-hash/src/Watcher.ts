@@ -396,6 +396,7 @@ export class Watcher {
   #maxDebounceMs: number;
   #leading: boolean;
   #alwaysStat: boolean;
+  #since: number | undefined;
   #waitForGit: boolean;
   #ref: boolean;
   #maxQueue: number;
@@ -442,6 +443,7 @@ export class Watcher {
     this.#maxDebounceMs = options.maxDebounceMs ?? DEFAULT_MAX_DEBOUNCE_MS;
     this.#leading = options.leading ?? false;
     this.#alwaysStat = options.alwaysStat ?? false;
+    this.#since = options.since;
     this.#waitForGit = options.waitForGit ?? false;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
@@ -459,7 +461,8 @@ export class Watcher {
    * Start watching. Returns at once: the baseline (what is in each root, or each
    * member) is taken and the OS subscribed on a native thread, never blocking
    * JavaScript. A change made before the baseline reads its path is part of it, not
-   * an event; `await w.start().flush()` resolves once the baseline is taken, and
+   * an event (unless {@link WatchOptions.since} reports it);
+   * `await w.start().flush()` resolves once the baseline is taken, and
    * every change after that is reported. Target changes and `close()` made before
    * then apply once it is taken (`close()` stops delivery at once).
    * Idempotent; returns `this` for chaining.
@@ -491,6 +494,7 @@ export class Watcher {
       ref: this.#ref,
       backend: this.#backend,
       waitForGit: this.#waitForGit,
+      since: this.#since,
     };
     this.#handle = watchStart(config, this.#onNativeChange, this.#onNativeError);
     this.#started = true;

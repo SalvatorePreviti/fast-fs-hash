@@ -727,6 +727,7 @@ cache.closeWatcher(); // when done
 | `leading`        | `boolean`                             | `false`       | Deliver the first change of a burst immediately, then debounce.                                                                        |
 | `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                  |
 | `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                            |
+| `since`          | `number`                              | —             | Report at start each file modified at or after it (ms since 1970) as an `update`. See below.                                           |
 | `normalizePaths` | `boolean`                             | `true`        | Emit forward-slash, absolute paths.                                                                                                    |
 | `followSymlinks` | `boolean`                             | `false`       | Follow symlinks: every path to a file. Else a symlink is a file itself. A symlink root or member: always.                              |
 | `directories`    | `boolean`                             | `false`       | Also emit directory create/delete (`isDir`). Supported on all backends.                                                                |
@@ -748,6 +749,10 @@ an `update`, and a folder deleted and created again reports only its files' chan
 With `alwaysStat: true`, each file `create` and `update` event also carries `size` (bytes) and `mtimeMs` (as
 `fs.Stats.mtimeMs`), from the stat the watcher judged the change by, with no extra file system call: the values as of
 the change, the last one when a batch merges several. A `delete` and a folder event have both `undefined`.
+
+With `since` (milliseconds since 1970, as `Date.now()`), a tool restarted catches up: once `start()` has read the trees,
+each watched file modified at or after it comes as an `update` in the first batch (`await w.start().flush()` waits for
+it). Folders and files deleted meanwhile are not reported (`getWatchEventsSince` reports those), nor roots added later.
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
 paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped without blocking (`w.start()` /

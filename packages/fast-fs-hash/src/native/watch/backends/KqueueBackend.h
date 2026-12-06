@@ -79,10 +79,12 @@ namespace fast_fs_hash {
         this->reportWatchFailure_(errno, "kqueue", {});  // any cause leaves nothing to watch with: polling takes over
         this->refreshConfig_();
         this->baselineKnown_();  // the poll taking over starts from it
+        this->w_->reportSince(this->known_);
         this->w_->requestFallback();
         return;
       }
       this->arm_(nullptr);  // silent baseline: the nodes' events queue in kq_ until started()
+      this->w_->reportSince(this->known_);
     }
 
     void started() override {

@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_WATCH_BINDING_H
 
 #include <algorithm>
+#include <cmath>
 
 #include "napi-helpers.h"
 #include "watch/WatchGitIgnore.h"
@@ -264,7 +265,7 @@ namespace fast_fs_hash {
    *
    * config = { roots[], files[]|null, ignore: an ignoreCreate handle,
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            directories, leading, alwaysStat, ref, backend, waitForGit }
+   *            directories, leading, alwaysStat, ref, backend, waitForGit, since }
    * Paths are absolute, forward-slash normalized. `roots` are the trees to watch by
    * the rules; `files` (null: none) the files watched whatever the rules say.
    */
@@ -296,6 +297,7 @@ namespace fast_fs_hash {
     const Napi::Value alwaysStat = cfg.Get("alwaysStat");
     const Napi::Value ref = cfg.Get("ref");
     const Napi::Value backendName = cfg.Get("backend");
+    const Napi::Value since = cfg.Get("since");
     std::vector<std::string> rootPaths = watch_read_path_array_(roots);
     std::shared_ptr<const std::unordered_set<std::string>> members = watch_members_(files);
     if (env.IsExceptionPending()) [[unlikely]] {
@@ -323,6 +325,12 @@ namespace fast_fs_hash {
       alwaysStat.ToBoolean().Value()
     );
     watcher->setRef(ref.ToBoolean().Value());
+    if (since.IsNumber()) {
+      const double sinceMs = since.As<Napi::Number>().DoubleValue();
+      if (std::isfinite(sinceMs)) {
+        watcher->setSince(sinceMs);  // compared with each file's mtimeMs as Node computes it, on every platform
+      }
+    }
 
     // A name, never coerced: a coercion runs JS that may throw.
     std::string backend = backendName.IsString() ? backendName.As<Napi::String>().Utf8Value() : std::string("poll");

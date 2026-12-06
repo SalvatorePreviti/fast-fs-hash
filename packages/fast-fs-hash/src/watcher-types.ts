@@ -210,6 +210,14 @@ export interface WatchOptions {
    */
   alwaysStat?: boolean;
   /**
+   * Milliseconds since 1970 (as `Date.now()` or `fs.Stats`' `mtimeMs`): once the watcher has read the trees at
+   * {@link Watcher.start}, each watched file modified at or after it comes as an `update` in the first batch
+   * (`await watcher.start().flush()` waits for it), so a tool restarted can catch up on what changed while it was not
+   * running. Folders are never reported, nor files deleted meanwhile (use {@link getWatchEventsSince} for those).
+   * Only at start: roots added later are not. Default `undefined`: nothing is reported at start.
+   */
+  since?: number | undefined;
+  /**
    * Hold delivery while git holds the index of a work tree holding the roots (`index.lock` exists in its git
    * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch
    * once it is released, at most 50 ms after (or `debounceMs`, if longer), instead of one batch per `maxDebounceMs`.

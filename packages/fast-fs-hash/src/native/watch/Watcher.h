@@ -31,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -261,6 +262,31 @@ namespace fast_fs_hash {
       this->maxDebounceMs_ = maxDebounceMs;
       this->leading_ = leading;
       this->alwaysStat_ = alwaysStat;
+    }
+
+    /** Report at start the files modified at or after `sinceMs` (as `Stats.mtimeMs`); before start only. */
+    void setSince(double sinceMs) noexcept { this->sinceMs_ = sinceMs; }
+
+    /** A backend's initial baseline taken, on the thread owning `baseline`: its files modified at or after since go
+     *  to the core as updates. Any thread: since is set before start and read only. */
+    void reportSince(const std::unordered_map<std::string, FileMeta> & baseline) {
+      if (!this->sinceMs_) [[likely]] {
+        return;
+      }
+      const double since = *this->sinceMs_;
+      std::vector<RawEvent> evs;
+      for (const auto & [path, meta] : baseline) {
+        if (!meta.isDir && watch_mtime_ms(meta.mtime_ns) >= since) {
+          evs.push_back(
+            RawEvent{
+              .path = path, .type = WatchEventType::Update, .isDir = false, .size = meta.size, .mtime_ns = meta.mtime_ns
+            }
+          );
+        }
+      }
+      if (!evs.empty()) {
+        this->pushEventsFromBackendThread(std::move(evs));
+      }
     }
 
     void attachBackend(std::unique_ptr<IWatchBackend> backend, std::string name) noexcept {
@@ -1002,6 +1028,7 @@ namespace fast_fs_hash {
     uint32_t maxDebounceMs_ = WATCH_DEFAULT_MAX_DEBOUNCE_MS;
     bool leading_ = false;
     bool alwaysStat_ = false;  // batches carry each file create's and update's size and mtime
+    std::optional<double> sinceMs_;  // WatchOptions.since: set before start, read by the backends' start
 
    public:
     uint32_t pollIntervalMs() const noexcept { return this->pollIntervalMs_; }

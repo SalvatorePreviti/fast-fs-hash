@@ -1008,6 +1008,7 @@ namespace fast_fs_hash {
       bool unitsOnly = false;
       if (!started) {
         self->baselineKnown_(walkLinks);
+        self->w_->reportSince(self->known_);  // on the queue owning known_, before the stream's events are read
       } else if (presenceRewalk || self->mixedChange_(old)) {
         old.known = std::move(self->known_);
         self->baselineKnown_(walkLinks);

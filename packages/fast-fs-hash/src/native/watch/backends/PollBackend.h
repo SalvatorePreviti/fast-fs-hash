@@ -1562,6 +1562,7 @@ namespace fast_fs_hash {
     void start() override {
       this->scan_();  // the baseline (no events: no root was scanned before)
       this->scanEvents_.clear();
+      this->w_->reportSince(this->snapshot_);
     }
 
     void started() override {
