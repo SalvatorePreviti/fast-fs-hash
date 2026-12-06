@@ -206,7 +206,8 @@ namespace fast_fs_hash {
     std::string gitDir;  // HEAD and the index (a linked worktree's own)
     std::string commonDir;  // the refs and packed-refs
     std::string head;  // HEAD's text
-    std::string oid;  // what the ref HEAD names holds; empty detached (HEAD holds the oid) or unborn
+    std::string oid;  // the oid HEAD's loose or packed ref holds, or a reftable repository's table lists' text; empty
+                      // detached (HEAD holds the oid) or unborn
     GitFileStamp headStamp;
     GitFileStamp refStamp;  // the loose ref's, else the reftable list's
     GitFileStamp packedStamp;  // packed-refs', read only while the loose ref is absent

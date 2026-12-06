@@ -817,10 +817,11 @@ With `gitState: true`, a batch also carries a `"git"` event, its `path` the work
 that work tree's git state moves with no file written: HEAD names another branch or commit, the branch it names moves (a
 commit, a reset, `git update-ref`, loose or packed), or the index changes (a file staged or unstaged). A consumer
 keeping git's answer for the tree asks git again only then. A loose or packed ref rewritten or packed with the commit it
-held, and git's own index refresh (as `git status` makes), are no move; in a reftable repository any table written or
-compacted is one (any ref written, `git pack-refs`). The work trees are found as for `waitForGit`, checked
-every half second and at each `flush()`, so a flush delivers a move made before it; one made or removed later (`git
-init`, `.git` deleted) is reported too. `filter` is not asked about it; `changesSince` merges a work tree's moves into
+held, and git's own index refresh (as `git status` makes), are no move; in a reftable repository a table of its shared
+refs, or of the work tree's own, written or compacted is one (`git pack-refs` too). The work trees are found as for
+`waitForGit`, checked every half second and at each `flush()`, so a flush delivers a move made before it; one made or
+removed later (`git init`, `.git` deleted) is reported too. A root added before `start()` ends has its work tree's
+state taken when the start ends. `filter` is not asked about it; `changesSince` merges a work tree's moves into
 one `"git"` event.
 
 A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed

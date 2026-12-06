@@ -247,10 +247,11 @@ export interface WatchOptions {
    * Report a `"git"` event, naming the work tree's top folder, when the git state of a work tree holding the roots
    * moves with no file written: HEAD names another branch or commit, the branch HEAD names moves (a commit, a reset,
    * `git update-ref`, loose or packed), or the index changes (a file staged or unstaged). A loose or packed ref
-   * rewritten or packed with the commit it held is no move; in a reftable repository any table written or compacted
-   * is one (any ref written, `git pack-refs`). The work trees are found as for
+   * rewritten or packed with the commit it held is no move; in a reftable repository a table of its shared refs, or of
+   * the work tree's own, written or compacted is one (`git pack-refs` too). The work trees are found as for
    * {@link waitForGit}, checked every half second and at each `flush()`, so a flush delivers a move made before it;
-   * one made or removed later (`git init`, `.git` deleted) is reported too. {@link filter} is not asked about it.
+   * one made or removed later (`git init`, `.git` deleted) is reported too. A root added before `start()` ends
+   * has its work tree's state taken when the start ends. {@link filter} is not asked about it.
    * Default false.
    */
   gitState?: boolean | undefined;
