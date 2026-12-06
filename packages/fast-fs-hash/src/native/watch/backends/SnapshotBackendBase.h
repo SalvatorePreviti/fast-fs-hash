@@ -111,7 +111,7 @@ namespace fast_fs_hash {
       (cpath[n] == '/' || cpath[n] == '\0' || (n != 0 && prefix.back() == '/'));
   }
 
-  /** Whether `path` itself is a link (a symlink; on Windows a junction or an app execution alias too). */
+  /** Whether `path` itself is a link (a symlink; on Windows any reparse point watch_win_link_tag takes for one). */
   inline bool watch_is_link(const char * path) {
 #ifdef _WIN32
     const std::wstring w = poll_widen_(path);
