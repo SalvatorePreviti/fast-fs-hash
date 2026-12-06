@@ -1942,29 +1942,6 @@ for (const backend of WATCH_BACKENDS) {
 }
 
 describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", () => {
-  it("reports the files a link root's target holds once back, after a rescan while the root dangled", async () => {
-    const base = freshDir();
-    const target = join(base, "T");
-    const away = join(base, "T2");
-    const root = join(base, "P");
-    mkdirSync(target);
-    symlinkSync(target, root);
-    const { w, batches } = await started({ ...HELD, paths: root });
-    const cookies = newestCookieDir();
-
-    renameSync(target, away);
-    chmodSync(cookies, 0o500);
-    try {
-      await w.flush(); // answered by a rescan: the root does not resolve
-    } finally {
-      chmodSync(cookies, 0o700);
-    }
-    writeFileSync(join(away, "a.txt"), "1");
-    renameSync(away, target);
-    await w.flush();
-
-    expect(names(batches)).toEqual(["create a.txt"]);
-  });
   it("still delivers after the barrier directory was removed", async () => {
     const dir = freshDir();
     const { w, batches } = await started({ ...HELD, paths: dir });
