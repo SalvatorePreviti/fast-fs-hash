@@ -3081,6 +3081,29 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
+    it.skipIf(WINDOWS)(
+      "reports a file changed in a nested root moved away and back as an update, the unchanged ones not at all",
+      async () => {
+        const base = freshDir();
+        const root = join(base, "P");
+        const nested = join(root, "c");
+        const away = join(base, "X");
+        mkdirSync(nested, { recursive: true });
+        writeFileSync(join(nested, "x.txt"), "1");
+        writeFileSync(join(nested, "y.txt"), "2");
+        const batches = await startCollect(opts({ paths: [root, nested] }));
+        const w = watchers[watchers.length - 1];
+
+        renameSync(nested, away);
+        await aMomentLater(); // the move's events handled while the nested root is away
+        writeFileSync(join(away, "x.txt"), "11");
+        renameSync(away, nested);
+        await w.flush();
+
+        expect(netIn(root, batches)).toEqual(["update c/x.txt"]);
+      },
+    );
+
     it.skipIf(WINDOWS).each([false, true])(
       "reports a folder renamed inside a link root while the root dangles, once the root is made again unchanged (followSymlinks: %s)",
       async (followSymlinks) => {

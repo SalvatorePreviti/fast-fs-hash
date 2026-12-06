@@ -369,9 +369,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Open + register a watch for `root` (descending into directories), its metas into `into`. Emits
-     *  creates for files when `out` is non-null. Iterative (explicit stack) so a
-     *  deep tree can't overflow the loop thread's stack.
+    /** Open + register a watch for `root` (descending into directories), its metas into `into`, or classified into
+     *  `out` against known_ when given (the one per-path rule). Iterative (explicit stack) so a deep tree can't
+     *  overflow the loop thread's stack.
      *
      *  From a member's folder outside the trees (`shallow`) only a watcher root's direct entries are
      *  registered and no other directory is enumerated: kqueue needs an open fd per
@@ -485,26 +485,18 @@ namespace fast_fs_hash {
 
         if (!isDir) {
           info.meta.listedOnly = this->isListedMember_(path);  // as statWatchedFile_: a listed path's meta
-          into[path] = info.meta;
           if (out != nullptr) {
-            out->push_back(
-              RawEvent{
-                .path = path,
-                .type = WatchEventType::Create,
-                .isDir = false,
-                .size = info.meta.size,
-                .mtime_ns = info.meta.mtime_ns,
-              }
-            );
+            this->classifyRead_(path, true, info.meta, *out);
+          } else {
+            into[path] = info.meta;
           }
           continue;
         }
         if (this->directories_ && (!shallow || this->isListedMember_(path))) {  // there a folder only as a member
-          into[path] = info.meta;  // the baseline a rebuild's diff reads
           if (out != nullptr) {
-            out->push_back(
-              RawEvent{.path = path, .type = WatchEventType::Create, .isDir = true}
-            );  // dir create (opt-in)
+            this->classifyRead_(path, true, info.meta, *out);
+          } else {
+            into[path] = info.meta;  // the baseline a rebuild's diff reads
           }
         }
         if (!enumerate) {

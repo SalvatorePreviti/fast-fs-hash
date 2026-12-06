@@ -100,7 +100,7 @@ namespace fast_fs_hash {
     }
 
     /** The rule files no tree event reaches checked (checkRuleFiles_); a dangling link whose folder is still watched
-     *  and that resolves now is watched, its files reported as created; one no longer a link there is forgotten. */
+     *  and that resolves now is watched, its files classified; one no longer a link there is forgotten. */
     void checkResolutions(bool /*barrier*/) override {
       this->checkRuleFiles_();
       std::vector<RawEvent> out;
@@ -131,7 +131,7 @@ namespace fast_fs_hash {
     /** Whether folder `dir` is watched. */
     virtual bool watchesFolder_(const std::string & dir) const = 0;
 
-    /** `path`, a followed link resolving now, watched and its files reported as created into `out`. */
+    /** `path`, a followed link resolving now, watched and its files classified into `out`. */
     virtual void watchResolved_(const std::string & path, std::vector<RawEvent> & out) = 0;
 
     /** Every watch made again for the current config, silently. */
