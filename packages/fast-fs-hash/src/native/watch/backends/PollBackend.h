@@ -2017,6 +2017,18 @@ namespace fast_fs_hash {
     }
   }
 
+  inline void Watcher::settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due) {
+    for (auto & ask : due) {
+      if (!ask.taken || this->closing_) {
+        ask.deferred.Reject(Napi::Error::New(env, "Watcher is closed").Value());
+      } else if (ask.list) {
+        ask.deferred.Resolve(watch_snapshot_paths(env, ask.bytes, this->directories_));
+      } else {
+        ask.deferred.Resolve(Napi::Buffer<char>::Copy(env, ask.bytes.data(), ask.bytes.size()));
+      }
+    }
+  }
+
   inline void Watcher::loadSnapshot_() {
     if (!this->snapshotPath_.empty()) {
       FfshFile file(this->snapshotPath_.c_str());

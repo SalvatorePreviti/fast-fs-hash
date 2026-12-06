@@ -277,10 +277,20 @@ namespace fast_fs_hash {
     /** Report at start the files modified at or after `sinceMs` (as `Stats.mtimeMs`); before start only. */
     void setSince(double sinceMs) noexcept { this->sinceMs_ = sinceMs; }
 
-    /** Loop thread: resolve `deferred` with the baseline as a snapshot (a Buffer) once every change on disk before the
-     *  call is delivered, the baseline copied where the backend meets that barrier: it holds exactly what was
-     * delivered. Rejected when closing. */
-    void snapshot(Napi::Promise::Deferred deferred) {
+    /** A writeSnapshot or getWatched asked: met with barrier `seq`, its bytes filled where the barrier is met (under
+     *  inboxMu_). */
+    struct SnapshotAsk {
+      uint64_t seq;
+      Napi::Promise::Deferred deferred;
+      std::string bytes;
+      bool list;  // getWatched: resolved with the paths, not the bytes
+      bool taken;
+    };
+
+    /** Loop thread: resolve `deferred` with the baseline as a snapshot (a Buffer), or with `list` as its paths, once
+     *  every change on disk before the call is delivered, the baseline copied where the backend meets that barrier: it
+     *  holds exactly what was delivered. Rejected when closing. */
+    void snapshot(Napi::Promise::Deferred deferred, bool list) {
       if (this->closing_) {
         deferred.Reject(Napi::Error::New(Napi::Env(this->env_), "Watcher is closed").Value());
         return;
@@ -288,7 +298,9 @@ namespace fast_fs_hash {
       const uint64_t seq = this->barrierAsked_.load(std::memory_order_relaxed) + 1;
       {
         const std::scoped_lock lk(this->inboxMu_);
-        this->snapshotAsks_.push_back(SnapshotAsk{.seq = seq, .deferred = deferred, .bytes = {}, .taken = false});
+        this->snapshotAsks_.push_back(
+          SnapshotAsk{.seq = seq, .deferred = deferred, .bytes = {}, .list = list, .taken = false}
+        );
       }
       this->barrier(Napi::Promise::Deferred::New(Napi::Env(this->env_)));
     }
@@ -686,6 +698,10 @@ namespace fast_fs_hash {
      *  for each snapshot asked at or before it (defined in PollBackend.h). */
     void takeSnapshots_(uint64_t seq, IWatchBackend * backend);
 
+    /** Loop thread: each ask's promise resolved with its snapshot (a Buffer) or its paths (getWatched), or rejected
+     *  once closing (defined in PollBackend.h). */
+    void settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due);
+
     /** On the start task, before the backend's baseline: the snapshot read and parsed into restore_, or reported
      *  through onError (defined in WatchSnapshotFormat.h). */
     void loadSnapshot_();
@@ -788,13 +804,7 @@ namespace fast_fs_hash {
         this->updateRef_();
         return;
       }
-      for (auto & ask : due) {
-        if (ask.taken && !this->closing_) {
-          ask.deferred.Resolve(Napi::Buffer<char>::Copy(env, ask.bytes.data(), ask.bytes.size()));
-        } else {
-          ask.deferred.Reject(Napi::Error::New(env, "Watcher is closed").Value());
-        }
-      }
+      this->settleSnapshots_(env, due);
       size_t kept = 0;
       for (auto & barrier : this->barriers_) {
         if (barrier.first <= upTo) {
@@ -1104,13 +1114,6 @@ namespace fast_fs_hash {
     std::string snapshotBytes_;  // WatchOptions.snapshot as bytes, or the file read; freed once parsed
     std::unique_ptr<WatchBaseline> restore_;  // the snapshot parsed: diffed at reportStart, then freed
 
-    /** A writeSnapshot asked: met with barrier `seq`, its bytes filled where the barrier is met (under inboxMu_). */
-    struct SnapshotAsk {
-      uint64_t seq;
-      Napi::Promise::Deferred deferred;
-      std::string bytes;
-      bool taken;
-    };
     std::vector<SnapshotAsk> snapshotAsks_;  // guarded by inboxMu_
 
    public:

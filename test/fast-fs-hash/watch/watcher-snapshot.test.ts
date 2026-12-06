@@ -172,6 +172,28 @@ describe.each(WATCH_BACKENDS)("Watcher snapshot (%s)", (backend) => {
   });
 });
 
+describe.each(WATCH_BACKENDS)("Watcher getWatched (%s)", (backend) => {
+  it("lists every watched file, folders only with directories: true, up to the changes delivered before the call", async () => {
+    const dir = freshDir();
+    const other = freshDir();
+    files(dir, { "a.txt": "1", "gone.txt": "1", "sub/b.txt": "1", "node_modules/x.js": "1" });
+    files(other, { "listed.txt": "1", "unlisted.txt": "1" });
+    const options = { backend, paths: dir, files: [join(other, "listed.txt")], ignore: ["**/node_modules/**"] };
+    const plain = (await started(dir, options)).w;
+    const dirs = (await started(dir, { ...options, directories: true })).w;
+    files(dir, { "new.txt": "1" });
+    rmSync(join(dir, "gone.txt"));
+    const names = (paths: string[]) => paths.map((p) => relative(TMP_DIR, p).replaceAll("\\", "/")).sort();
+    const listed = join(other, "listed.txt");
+    const filesWatched = [listed, join(dir, "a.txt"), join(dir, "new.txt"), join(dir, "sub/b.txt")];
+
+    expect([names(await plain.getWatched()), names(await dirs.getWatched())]).toEqual([
+      names(filesWatched),
+      names([...filesWatched, dir, join(dir, "sub")]),
+    ]);
+  });
+});
+
 describe("Watcher snapshot options", () => {
   it("starts without a snapshot taken with other directories or followSymlinks options, reporting ESNAPSHOT", async () => {
     const dir = freshDir();
@@ -199,11 +221,15 @@ describe("Watcher snapshot options", () => {
     expect(() => new Watcher({ paths: freshDir(), since: 0, snapshot: new Uint8Array() })).toThrow(TypeError);
   });
 
-  it("rejects writeSnapshot() on a closed watcher", async () => {
+  it("rejects writeSnapshot() and getWatched() before start and once closed", async () => {
     const dir = freshDir();
+    const idle = new Watcher({ paths: dir });
     const w = (await started(dir, { paths: dir })).w;
     await w.close();
 
+    await expect(idle.writeSnapshot()).rejects.toThrow("not started");
+    await expect(idle.getWatched()).rejects.toThrow("not started");
     await expect(w.writeSnapshot()).rejects.toThrow("closed");
+    await expect(w.getWatched()).rejects.toThrow("closed");
   });
 });

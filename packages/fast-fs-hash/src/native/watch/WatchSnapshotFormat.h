@@ -119,6 +119,37 @@ namespace fast_fs_hash {
     }
   };
 
+  /** The entries' paths in `data`, a snapshot watch_snapshot_serialize wrote whole: folders only with `withDirs`. */
+  inline Napi::Array watch_snapshot_paths(Napi::Env env, const std::string & data, bool withDirs) {
+    WatchSnapReader reader{.at = data.data() + sizeof(WATCH_RESTORE_MAGIC) + 1, .end = data.data() + data.size()};
+    std::string skip;
+    uint32_t count32;
+    reader.take(&count32, sizeof(count32));
+    for (uint32_t i = 0; i < count32; ++i) {
+      reader.str(skip);
+    }
+    reader.take(&count32, sizeof(count32));
+    for (uint32_t i = 0; count32 != WATCH_SNAP_NO_MEMBERS && i < count32; ++i) {
+      reader.str(skip);
+    }
+    uint64_t count;
+    reader.take(&count, sizeof(count));
+    auto paths = Napi::Array::New(env);
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+      uint32_t len;
+      reader.take(&len, sizeof(len));
+      const char * path = reader.at;
+      reader.at += len + 24;
+      uint8_t entry;
+      reader.take(&entry, 1);
+      if (withDirs || (entry & WATCH_SNAP_DIR) == 0) {
+        paths.Set(n++, watch_js_path(env, std::string(path, len)));
+      }
+    }
+    return paths;
+  }
+
   /** `data` parsed into `head` and `out` (known, treeRoots, members); false for bytes no snapshot of this format
    *  holds whole. */
   inline bool watch_snapshot_parse(const char * data, size_t len, WatchSnapshotHead & head, WatchBaseline & out) {

@@ -311,7 +311,9 @@ export interface BindingExportNative {
   watchBackend(this: void, handle: number): WatchBackendName | undefined;
   watchFlush(this: void, handle: number): Promise<void>;
   /** The baseline as a snapshot once every change before the call is delivered; rejects once closed. */
-  watchSnapshot(this: void, handle: number): Promise<Buffer>;
+  watchSnapshot(this: void, handle: number, list: false): Promise<Buffer>;
+  /** The baseline's paths (folders with `directories`), as the snapshot would hold them. */
+  watchSnapshot(this: void, handle: number, list: true): Promise<string[]>;
   /** The paths the core holds undelivered now (internal: tests' "reached and held"); none for an unknown handle. */
   watchPending(this: void, handle: number): string[];
   watchWriteSnapshot(

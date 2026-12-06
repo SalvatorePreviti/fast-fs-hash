@@ -497,8 +497,8 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
-  /** `watchSnapshot(handle)` → Promise<Buffer>: the baseline as a snapshot once every change before the call is
-   *  delivered; rejected once closed. */
+  /** `watchSnapshot(handle, list)` → Promise<Buffer | string[]>: the baseline as a snapshot, or with `list` its
+   *  paths, once every change before the call is delivered; rejected once closed. */
   static Napi::Value bindWatchSnapshot(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const auto deferred = Napi::Promise::Deferred::New(env);
@@ -507,7 +507,7 @@ namespace fast_fs_hash {
     if (addon != nullptr) [[likely]] {
       const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
-        it->second->snapshot(deferred);
+        it->second->snapshot(deferred, info[1].ToBoolean().Value());
         return promise;
       }
     }

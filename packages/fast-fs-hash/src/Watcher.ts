@@ -838,6 +838,22 @@ export class Watcher {
   }
 
   /**
+   * Every path the watcher watches: each file under {@link WatchOptions.paths} the rules keep and each
+   * {@link WatchOptions.files} member that exists, and with `directories`, each folder under the roots and the roots
+   * themselves. Read from the watcher's state, no file system read, once every change made before the call has been
+   * delivered (as {@link flush}), so it agrees with the events received; in no set order, before `filter`.
+   * Rejects before {@link start} and after {@link close}.
+   */
+  public async getWatched(): Promise<string[]> {
+    const started = this.#started;
+    if (!started || this.#closing !== null) {
+      throw new Error(started ? "Watcher is closed" : "Watcher is not started");
+    }
+    const paths = await watchSnapshot(this.#handle, true);
+    return !this.#normalizePaths && isWindows ? paths.map(fromPosix) : paths;
+  }
+
+  /**
    * Write what the watcher knows of the files it watches, to restore from in a later watcher's
    * {@link WatchOptions.snapshot} (on this machine: inodes are compared). Written from the watcher's state, no file
    * system read, once every change made before the call has been delivered (as {@link flush}): a restore reports
@@ -851,7 +867,7 @@ export class Watcher {
     if (!started || this.#closing !== null) {
       throw new Error(started ? "Watcher is closed" : "Watcher is not started");
     }
-    const bytes = await watchSnapshot(this.#handle);
+    const bytes = await watchSnapshot(this.#handle, false);
     if (path === undefined) {
       return bytes;
     }
