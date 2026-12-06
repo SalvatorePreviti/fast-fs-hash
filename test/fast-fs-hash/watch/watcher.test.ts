@@ -198,6 +198,25 @@ for (const backend of WATCH_BACKENDS) {
   }
 
   describe(`Watcher [${label}] — tree mode`, () => {
+    it.skipIf(WINDOWS)("reports a nested root's files deleted when it is made again unreadable", async () => {
+      const root = freshDir();
+      const nested = join(root, "c");
+      mkdirSync(nested);
+      writeFileSync(join(nested, "a.txt"), "1");
+      const batches = await startCollect(opts({ paths: [root, nested] }));
+      const w = watchers[watchers.length - 1];
+
+      rmSync(nested, { recursive: true });
+      mkdirSync(nested, { mode: 0o000 });
+      try {
+        await w.flush();
+      } finally {
+        chmodSync(nested, 0o700);
+      }
+
+      expect(netIn(root, batches)).toEqual(["delete c/a.txt"]);
+    });
+
     it("detects file creation under a watched root", async () => {
       const dir = freshDir();
       const batches = await startCollect(opts({ paths: dir }));
