@@ -252,10 +252,7 @@ namespace fast_fs_hash {
       if (waitForGit) {
         this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
       }
-      this->gitState_ = gitState;
-      if (gitState) {
-        this->resolveGitTrees_(*roots, nullptr);
-      }
+      this->gitState_ = gitState;  // the work trees' baseline is taken by the start task
       const std::scoped_lock lk(this->cfgMu_);
       this->treeRoots_ = std::move(tree);
       this->roots_ = std::move(roots);
@@ -405,7 +402,8 @@ namespace fast_fs_hash {
       if (this->waitForGit_ && rootsChanged) {
         this->gitLocks_ = GitIgnoreCache::indexLocks(*roots);
       }
-      if (this->gitState_ && rootsChanged) {
+      if (this->gitState_ && rootsChanged && !starting) {
+        this->checkGitState_();  // a move before the call, under the old roots, is reported
         this->resolveGitTrees_(*roots, nullptr);  // an added root's work tree is its baseline, no move
       }
       {
@@ -771,6 +769,9 @@ namespace fast_fs_hash {
       if (this->targetsChangedWhileStarting_) {
         this->targetsChangedWhileStarting_ = false;
         this->backend_->drainForTargetChange();  // what the walk's watches queued, judged by the walk's targets
+        if (this->gitState_) {
+          this->resolveGitTrees_(*this->roots_, nullptr);  // the new targets' work trees, part of the baseline
+        }
         this->retargetBackend_(true, false);
         const WatchConfigSnapshot cfg = this->snapshotConfig();
         this->pruneUndelivered_(cfg.treeRoots, cfg.members);
@@ -1190,7 +1191,7 @@ namespace fast_fs_hash {
     bool waitForGit_ = false;  // hold a due burst while one of gitLocks_ exists
     std::vector<std::string> gitLocks_;  // index.lock of each work tree holding roots_ (configure, updateTargets)
     bool gitState_ = false;  // report a move of gitTrees_' git state
-    std::vector<GitWorkTreeState> gitTrees_;  // the work trees holding roots_ (loop thread)
+    std::vector<GitWorkTreeState> gitTrees_;  // the work trees holding roots_ (the start task, then the loop thread)
     std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
     bool refRequested_ = false;  // the caller's ref(); a pending barrier refs as well
 
@@ -1220,6 +1221,15 @@ namespace fast_fs_hash {
         Watcher * watcher = this->w;
         if (watcher->snapshotGiven_) [[unlikely]] {
           watcher->loadSnapshot_();
+        }
+        if (watcher->gitState_) [[unlikely]] {
+          // The loop thread reaches gitTrees_ only once the start is done (finishStart_).
+          std::shared_ptr<const std::vector<std::string>> roots;
+          {
+            const std::scoped_lock lk(watcher->cfgMu_);
+            roots = watcher->roots_;
+          }
+          watcher->resolveGitTrees_(*roots, nullptr);
         }
         watcher->backend_->start();
         // Under inboxMu_: drainInbox_ reads DONE there, so no close it leads to can free the watcher before the send.

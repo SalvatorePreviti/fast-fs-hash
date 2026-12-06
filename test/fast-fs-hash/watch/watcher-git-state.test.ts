@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -40,8 +40,11 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+function git(cwd: string, ...args: (string | { input: string })[]): string {
+  const last = args.at(-1);
+  const input = typeof last === "object" ? last.input : undefined;
+  const argv = args.filter((arg) => typeof arg === "string");
+  return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
 }
 
 /** A work tree with one commit of a.txt on branch main. */
@@ -106,7 +109,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["git ."]);
   });
 
-  it("reports the index's entries changing: a file staged, then unstaged", async () => {
+  it("reports the index's entries changing: a file staged, then unstaged, then the index made unreadable", async () => {
     const dir = repo();
     const s = await started(dir, { backend, paths: dir, gitState: true });
 
@@ -114,7 +117,21 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["create b.txt"]);
     git(dir, "add", "b.txt");
     expect(await s.events()).toEqual(["git ."]);
+    git(dir, "write-tree"); // the cache tree extension written, the entries kept
+    expect(await s.events()).toEqual([]);
     git(dir, "rm", "-q", "--cached", "b.txt");
+    expect(await s.events()).toEqual(["git ."]);
+    git(dir, "update-index", "--chmod=+x", "a.txt"); // the mode alone
+    expect(await s.events()).toEqual(["git ."]);
+    const oid = git(dir, "rev-parse", ":a.txt");
+    // a.txt moved to stage 2 with the same mode and object: the stage alone
+    git(dir, "update-index", "--index-info", { input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\ta.txt\n` });
+    expect(await s.events()).toEqual(["git ."]);
+    git(dir, "update-index", "--index-info", { input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\tc.txt\n` });
+    expect(await s.events()).toEqual(["git ."]); // the path alone
+    writeFileSync(join(dir, ".git", "index"), "not an index"); // one it cannot read: moved when rewritten
+    expect(await s.events()).toEqual(["git ."]);
+    writeFileSync(join(dir, ".git", "index"), "still not an index");
     expect(await s.events()).toEqual(["git ."]);
   });
 
@@ -148,6 +165,26 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     },
   );
 
+  it("reports no git move for the index rewritten in another version, and a path renamed in index v4", async () => {
+    const dir = repo();
+    mkdirSync(join(dir, "dir"));
+    for (const name of ["dir/aa.txt", "dir/ab.txt", "dir/b.txt", "top.txt"]) {
+      writeFileSync(join(dir, name), name); // names sharing prefixes, as index v4 strips them
+    }
+    git(dir, "add", ".");
+    const s = await started(dir, { backend, paths: dir, gitState: true });
+
+    for (const version of ["4", "3", "2", "4"]) {
+      git(dir, "update-index", "--index-version", version);
+      expect(await s.events()).toEqual([]);
+    }
+    const oid = git(dir, "rev-parse", ":dir/ab.txt");
+    git(dir, "update-index", "--index-info", {
+      input: `0 ${"0".repeat(40)}\tdir/ab.txt\n100644 ${oid} 0\tdir/ac.txt\n`,
+    });
+    expect(await s.events()).toEqual(["git ."]);
+  });
+
   it("names the work tree's top for a root below it, once for two roots in it", async () => {
     const dir = repo();
     mkdirSync(join(dir, "x"));
@@ -168,6 +205,43 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     git(dir, "commit", "-q", "--allow-empty", "-m", "b");
     expect(await s.events()).toEqual([]);
     git(real, "commit", "-q", "--allow-empty", "-m", "c");
+    expect(await s.events()).toEqual(["git ."]);
+  });
+
+  it("reports a git move made just before the roots change, the work tree's top above them", async () => {
+    const dir = repo();
+    mkdirSync(join(dir, "x"));
+    mkdirSync(join(dir, "y"));
+    const s = await started(dir, { backend, paths: join(dir, "x"), gitState: true });
+
+    writeFileSync(join(dir, "x", "f.txt"), "1");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "b");
+    s.w.add(join(dir, "y"));
+    expect(await s.events()).toEqual(["create x/f.txt", "git ."]);
+  });
+
+  it("reports a commit in a reftable repository, and any ref written there", async () => {
+    const dir = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "a");
+    const real = realpathSync(dir);
+    const s = await started(real, { backend, paths: real, gitState: true });
+
+    git(real, "commit", "-q", "--allow-empty", "-m", "b");
+    expect(await s.events()).toEqual(["git ."]);
+    git(real, "tag", "t1");
+    expect(await s.events()).toEqual(["git ."]);
+  });
+
+  it("with a split index, reports an entry its shared index holds being unstaged", async () => {
+    const dir = repo();
+    utimesSync(join(dir, "a.txt"), 1e9, 1e9); // not racily clean: git moves it to the shared index
+    git(dir, "update-index", "--refresh");
+    git(dir, "update-index", "--split-index");
+    const s = await started(dir, { backend, paths: dir, gitState: true });
+
+    git(dir, "rm", "-q", "--cached", "a.txt"); // recorded in the link extension's deletions
     expect(await s.events()).toEqual(["git ."]);
   });
 

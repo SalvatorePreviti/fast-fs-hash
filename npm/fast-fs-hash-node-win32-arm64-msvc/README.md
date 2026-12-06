@@ -604,7 +604,7 @@ them, `1` one level more. A deeper path is left out as the rules leave one out (
 Each root counts from itself, a nested one included, and a `files` member is watched at any depth.
 
 `filter: (path, isDir) => boolean` decides in JavaScript which events are delivered (true keeps one). It runs on every
-event, and the paths it drops are still walked and watched: prefer `ignore` where a pattern can say it.
+file and folder event, and the paths it drops are still walked and watched: prefer `ignore` where a pattern can say it.
 
 ### Asking what is ignored
 
@@ -815,7 +815,7 @@ left behind by a crashed git process holds delivery until it is removed, as it s
 
 With `gitState: true`, a batch also carries a `"git"` event, its `path` the work tree's top folder (`isDir` true), when
 that work tree's git state moves with no file written: HEAD names another branch or commit, the branch it names moves (a
-commit, a reset, `git update-ref`, loose or packed), or the index changes (a file staged or unstaged). A consumer
+commit, a reset, `git update-ref`, loose or packed; in a reftable repository any ref written), or the index changes (a file staged or unstaged). A consumer
 keeping git's answer for the tree asks git again only then. A ref rewritten or packed with the commit it held, and
 git's own index refresh (as `git status` makes), are no move. The work trees are found as for `waitForGit`, checked
 every half second and at each `flush()`, so a flush delivers a move made before it; one made or removed later (`git

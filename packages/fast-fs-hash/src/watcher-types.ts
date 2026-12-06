@@ -51,7 +51,8 @@ export type WatchBackendName = "fsevents" | "inotify" | "kqueue" | "windows" | "
 /** A debounced, coalesced batch delivered to `onChange`. */
 export interface WatchBatch {
   /** The coalesced events: one per path, or two for a path that changed kind (the old kind's `delete` first): the
-   *  trees' paths the rules keep and the listed `files`. */
+   *  trees' paths the rules keep and the listed `files`; with {@link WatchOptions.gitState}, a `"git"` event for a
+   *  work tree's top folder too, which may lie above the roots. */
   readonly events: readonly WatchEvent[];
   /** The changed paths (convenience): `events`' paths, index for index. */
   readonly paths: readonly string[];
@@ -77,7 +78,8 @@ export interface WatchChanges {
 }
 
 /** Event filter: return `true` to deliver the event for `path`. Runs in JavaScript on every
- *  event, after the native layer has walked and watched the path: use `ignore` to skip a tree.
+ *  file and folder event (never a `"git"` one), after the native layer has walked and watched the path: use
+ *  `ignore` to skip a tree.
  *  `path` is always the forward-slash form, even under `normalizePaths: false`, so one filter
  *  works on every platform. */
 export type WatchFilter = (path: string, isDir: boolean) => boolean;
@@ -194,7 +196,7 @@ export interface WatchOptions {
   depth?: number | undefined;
 
   /** Deliver only the events this returns true for; see {@link WatchFilter}. The paths it drops are
-   *  still walked and watched, and it runs on every event: prefer `ignore` where a pattern can say it.
+   *  still walked and watched, and it runs on every file and folder event: prefer `ignore` where a pattern can say it.
    *  A throw keeps the event it was asked about (no change is lost); a batch's first throw goes to the `error`
    *  listeners. */
   filter?: WatchFilter | undefined;
@@ -244,10 +246,11 @@ export interface WatchOptions {
   /**
    * Report a `"git"` event, naming the work tree's top folder, when the git state of a work tree holding the roots
    * moves with no file written: HEAD names another branch or commit, the branch HEAD names moves (a commit, a reset,
-   * `git update-ref`; loose or packed), or the index changes (a file staged or unstaged). A ref rewritten or packed
-   * with the commit it held is no move. The work trees are found as for {@link waitForGit}, checked every half second
-   * and at each `flush()`, so a flush delivers a move made before it; one made or removed later (`git init`, `.git`
-   * deleted) is reported too. {@link filter} is not asked about it. Default false.
+   * `git update-ref`; loose or packed; in a reftable repository any ref written), or the index changes (a file staged
+   * or unstaged). A ref rewritten or packed with the commit it held is no move. The work trees are found as for
+   * {@link waitForGit}, checked every half second and at each `flush()`, so a flush delivers a move made before it;
+   * one made or removed later (`git init`, `.git` deleted) is reported too. {@link filter} is not asked about it.
+   * Default false.
    */
   gitState?: boolean | undefined;
 
