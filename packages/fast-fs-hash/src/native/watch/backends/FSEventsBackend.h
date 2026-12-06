@@ -463,6 +463,7 @@ namespace fast_fs_hash {
       this->checkRuleFiles_();
       std::vector<RawEvent> out;
       const bool restreamed = this->resolveDangling_(out);
+      this->rewalkKeptRoots_(out);
       this->pushEvents_(out);
       if (restreamed) {
         this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced

@@ -169,6 +169,7 @@ namespace fast_fs_hash {
           ++it;
         }
       }
+      this->rewalkKeptRoots_(out);
       this->ingestSoon_(out);
     }
 
@@ -474,7 +475,7 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> reachedMembers;  // with files listed: those the rules let the walk meet
       WatchWalkScope scope = this->treeRoots_ ? watch_walk_scope(*this->treeRoots_, path) : WatchWalkScope();
       scope.stop = &this->walksStopped_;  // ends at cancelWalks
-      watch_scan_root_each(
+      const bool started = watch_scan_root_each(
         path,
         this->ignoreOrEmpty(),
         this->follow_,
@@ -514,6 +515,10 @@ namespace fast_fs_hash {
         this->follow_ ? &links : nullptr,
         !isRoot
       );
+      if (!started && !isRoot) {  // a root's own start is the presence check's
+        // Read through a root not resolving: that root is walked again at the next check if it is back.
+        this->rootGone_(path, true);
+      }
       if (listsMembers && !this->walksStopped_.load(std::memory_order_relaxed)) {
         // A listed file under `path` the rules hid from the walk is read as reArm_ reads it, so every walk keeps it.
         std::unordered_map<std::string, FileMeta> listed;
@@ -561,67 +566,6 @@ namespace fast_fs_hash {
       );
     }
 
-    /** A directory disappeared: emit deletes for known files (and dirs) under it and drop its watches. A
-     *  watcher root below it is its own walk, which dir's may not reach (a link root): it is watched again
-     *  instead, reporting only what changed; so is `dir` itself when `rewatch`. */
-    void removeSubtree_(const std::string & dir, std::vector<RawEvent> & out, bool rewatch = false) {
-      const std::string prefix = watch_below_prefix(dir);
-      std::vector<std::string> below = this->rootsUnder_(prefix);
-      if (rewatch) {
-        below.push_back(dir);  // walked last, after the roots below it
-      }
-      std::unordered_map<std::string, FileMeta> before;
-      for (auto it = this->known_.begin(); it != this->known_.end();) {
-        const std::string & knownPath = it->first;
-        if (knownPath != dir && !knownPath.starts_with(prefix)) {
-          ++it;
-        } else if (std::ranges::any_of(below, [&knownPath](const std::string & root) {
-                     return watch_root_covers(root, knownPath);
-                   })) {
-          before.insert(this->known_.extract(it++));
-        } else {
-          out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
-          it = this->known_.erase(it);
-        }
-      }
-      for (auto it = this->dirToWd_.begin(); it != this->dirToWd_.end();) {
-        if (it->first == dir || it->first.starts_with(prefix)) {
-          const auto paths = this->wdToDirs_.find(it->second);
-          if (paths != this->wdToDirs_.end()) {
-            auto & list = paths->second;
-            std::erase(list, it->first);
-            if (list.empty()) {  // the wd's last path: another path to the inode keeps the watch
-              ::inotify_rm_watch(this->fd_, it->second);
-              this->wdToDirs_.erase(paths);
-            }
-          }
-          it = this->dirToWd_.erase(it);
-        } else {
-          ++it;
-        }
-      }
-      if (below.empty()) {
-        return;
-      }
-      std::unordered_map<std::string, FileMeta> fresh;
-      RootsSeen seen;
-      for (const auto & root : below) {
-        this->silentWalk_(root, fresh);
-        if (!this->dirToWd_.contains(root)) {
-          this->w_->rootLost(root);  // gone now: back before the next presence check, it is still watched again
-          this->rootMissing_(root, seen);
-        }
-      }
-      watch_diff_keeping(before, fresh, out, [&](const std::string & path, const FileMeta & meta) {
-        if (!this->rootGone_(path, meta.isDir, &seen)) {
-          return false;
-        }
-        this->known_.emplace(path, meta);  // the root check's: its root does not resolve
-        return true;
-      });
-      this->known_.merge(fresh);
-    }
-
     /** Rebuild all watches + the known-file baseline from the current config.
      *  If `out` is non-null, diff the fresh baseline against the old one and emit. */
     void reArm_(std::vector<RawEvent> * out) {
@@ -665,24 +609,16 @@ namespace fast_fs_hash {
         }
       }
 
-      if (out != nullptr) {
-        RootsSeen seen;
-        std::vector<std::pair<std::string, FileMeta>> kept;  // what a root not resolving held: the root check's
-        watch_diff_keeping(this->known_, fresh, *out, [&](const std::string & path, const FileMeta & meta) {
-          if (!this->rootGone_(path, meta.isDir, &seen)) {
-            return false;
-          }
-          kept.emplace_back(path, meta);
-          return true;
-        });
-        for (auto & entry : kept) {
-          fresh.insert(std::move(entry));
-        }
+      if (out == nullptr) {
+        this->known_ = std::move(fresh);
+        return;
       }
-      this->known_ = std::move(fresh);
+      RootsSeen seen;
+      this->adoptKeeping_(std::exchange(this->known_, {}), fresh, *out, seen);
     }
 
-    /** Every watch under an outer prefix dropped; its known_ entries rediffUnits_ already took. */
+    /** Every watch under an outer prefix dropped; its known_ entries the caller (rediffUnits_, removeSubtree_) already
+     *  took. */
     void unwatchUnder_(const std::vector<std::string> & outer) override {
       std::vector<std::string> under;
       for (const auto & kv : this->dirToWd_) {
@@ -696,8 +632,9 @@ namespace fast_fs_hash {
     }
 
     /** A walk unit's (or a reached folder's) folders watched, its files into `fresh`. */
-    void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
+    bool watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
       this->silentWalk_(path, fresh);
+      return this->dirToWd_.contains(path);
     }
 
     /** Add watches under `path` and record its files (in files mode its members) into `fresh` — no events emitted. */

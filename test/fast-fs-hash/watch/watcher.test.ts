@@ -1698,7 +1698,7 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["update L"]);
     });
 
-    it("reports a listed folder made after start inside an ignored folder as a folder, then its file", async () => {
+    it("reports a listed folder made after start inside an ignored folder as a folder, nothing for an unlisted file in it", async () => {
       const dir = freshDir();
       mkdirSync(join(dir, "build"));
       const sub = join(dir, "build", "sub");
@@ -3053,6 +3053,98 @@ for (const backend of WATCH_BACKENDS) {
           relinked,
         );
         expect(seenIn(root, batches)).toEqual(["update a.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each(["paths", "files"])(
+      "reports a file of a %s watcher deleted while its link root dangles, once the root is made again unchanged",
+      async (mode) => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const root = join(base, "P");
+        mkdirSync(target);
+        writeFileSync(join(target, "a.txt"), "1");
+        writeFileSync(join(target, "b.txt"), "2");
+        symlinkSync(target, root);
+        const batches = await startCollect(
+          opts(mode === "files" ? { files: [join(root, "a.txt"), join(root, "b.txt")] } : { paths: [root] }),
+        );
+        const w = watchers[watchers.length - 1];
+
+        rmSync(join(target, "a.txt"));
+        rmSync(root);
+        await aMomentLater(); // the removal's event handled while the root dangles
+        symlinkSync(target, root);
+        await w.flush();
+
+        expect(netIn(root, batches)).toEqual(["delete a.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each([false, true])(
+      "reports a folder renamed inside a link root while the root dangles, once the root is made again unchanged (followSymlinks: %s)",
+      async (followSymlinks) => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const root = join(base, "P");
+        mkdirSync(join(target, "d"), { recursive: true });
+        writeFileSync(join(target, "d", "x.txt"), "1");
+        symlinkSync(target, root);
+        const batches = await startCollect(opts({ paths: [root], followSymlinks }));
+        const w = watchers[watchers.length - 1];
+
+        renameSync(join(target, "d"), join(target, "e"));
+        rmSync(root);
+        await aMomentLater(); // the rename's events handled while the root dangles
+        symlinkSync(target, root);
+        await w.flush();
+
+        expect(netIn(root, batches).sort()).toEqual(["create e/x.txt", "delete d/x.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS)(
+      "reports the files of a folder moved into a link root's target while the root dangles, once the root is made again unchanged",
+      async () => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const root = join(base, "P");
+        mkdirSync(target);
+        mkdirSync(join(base, "O", "f"), { recursive: true });
+        writeFileSync(join(base, "O", "f", "a.txt"), "1");
+        symlinkSync(target, root);
+        const batches = await startCollect(opts({ paths: [root] }));
+        const w = watchers[watchers.length - 1];
+
+        rmSync(root);
+        renameSync(join(base, "O", "f"), join(target, "f"));
+        await aMomentLater(); // the move's events handled while the root dangles
+        symlinkSync(target, root);
+        await w.flush();
+
+        expect(netIn(root, batches)).toEqual(["create f/a.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS)(
+      "reports a file made in a link root's target while the root dangles, once the root is made again unchanged",
+      async () => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const root = join(base, "P");
+        mkdirSync(join(target, "d"), { recursive: true });
+        symlinkSync(target, root);
+        const batches = await startCollect(opts({ paths: [root] }));
+        const w = watchers[watchers.length - 1];
+
+        rmSync(root);
+        writeFileSync(join(target, "n.txt"), "1");
+        writeFileSync(join(target, "d", "m.txt"), "2");
+        await aMomentLater(); // the writes' events handled while the root dangles
+        symlinkSync(target, root);
+        await w.flush();
+
+        expect(netIn(root, batches).sort()).toEqual(["create d/m.txt", "create n.txt"]);
       },
     );
 

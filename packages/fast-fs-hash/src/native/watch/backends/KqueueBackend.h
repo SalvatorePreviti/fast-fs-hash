@@ -199,6 +199,7 @@ namespace fast_fs_hash {
           ++it;
         }
       }
+      this->rewalkKeptRoots_(out);
       this->ingestSoon_(out);
     }
 
@@ -569,6 +570,10 @@ namespace fast_fs_hash {
           }
         }
         if (info.kind == PollListed::Kind::NONE) {
+          if (!listed) {
+            // Read through a root not resolving: that root is walked again at the next check if it is back.
+            this->rootGone_(path, false);
+          }
           if ((this->follow_ || this->isListedMember_(path)) && !(rootIsTarget && path == root)) {
             this->noteDangling_(path);  // a missing root is presence's
           }
@@ -862,64 +867,9 @@ namespace fast_fs_hash {
       delete node;
     }
 
-    /** Close + forget every node at/under `dir`; emit deletes for files. A watcher root below `dir` is its own
-     *  walk, which dir's may not reach (a link root): it is re-added instead, reporting only what changed; so is
-     *  `dir` itself when `rewatch`. */
-    void removeSubtree_(const std::string & dir, std::vector<RawEvent> & out, bool rewatch = false) {
-      const std::string prefix = watch_below_prefix(dir);
-      std::vector<std::string> below = this->rootsUnder_(prefix);
-      if (rewatch) {
-        below.insert(below.begin(), dir);  // re-added last, after the roots below it
-      }
-      std::vector<std::string> keys;
-      for (const auto & kv : this->byPath_) {
-        if (kv.first == dir || kv.first.starts_with(prefix)) {
-          keys.push_back(kv.first);
-        }
-      }
-      std::unordered_map<std::string, FileMeta> before;
-      std::vector<RawEvent> none;
-      for (const auto & k : keys) {
-        const auto it = this->byPath_.find(k);
-        if (it == this->byPath_.end()) {
-          continue;
-        }
-        if (std::ranges::any_of(below, [&k](const std::string & root) {
-              return watch_root_covers(root, k);
-            })) {
-          const auto knownIt = this->known_.find(k);
-          if (knownIt != this->known_.end()) {
-            before.insert(this->known_.extract(knownIt));
-          }
-          this->remove_(it->second, none, false);
-        } else {
-          this->remove_(it->second, out, true);
-        }
-      }
-      if (below.empty()) {
-        return;
-      }
-      std::unordered_map<std::string, FileMeta> fresh;
-      RootsSeen seen;
-      for (auto root = below.rbegin(); root != below.rend(); ++root) {  // each root before its ancestors, as arm_
-        this->add_(*root, nullptr, fresh);
-        if (!this->byPath_.contains(*root)) {
-          this->w_->rootLost(*root);  // gone now: back before the next presence check, it is still watched again
-          this->rootMissing_(*root, seen);
-        }
-      }
-      watch_diff_keeping(before, fresh, out, [&](const std::string & path, const FileMeta & meta) {
-        if (!this->rootGone_(path, meta.isDir, &seen)) {
-          return false;
-        }
-        this->known_.emplace(path, meta);  // the root check's: its root does not resolve
-        return true;
-      });
-      this->known_.merge(fresh);
-    }
-
    protected:
-    /** Every node under an outer prefix closed silently; its known_ entries rediffUnits_ already took. */
+    /** Every node under an outer prefix closed silently; its known_ entries the caller (rediffUnits_, removeSubtree_)
+     *  already took. */
     void unwatchUnder_(const std::vector<std::string> & outer) override {
       std::vector<KNode *> under;
       for (const auto & kv : this->byPath_) {
@@ -933,8 +883,9 @@ namespace fast_fs_hash {
       }
     }
     /** A walk unit's (or a reached folder's) nodes opened, its metas into `fresh`. */
-    void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
+    bool watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
       this->add_(path, nullptr, fresh);
+      return this->byPath_.contains(path);
     }
     /** A link a walk lists as a file: its own node, as add_ opens one for a link it meets. */
     void watchScanLink_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {

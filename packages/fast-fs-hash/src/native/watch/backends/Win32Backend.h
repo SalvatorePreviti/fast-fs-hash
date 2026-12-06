@@ -378,7 +378,7 @@ namespace fast_fs_hash {
 
     /** A root's handle opened and armed before its walk reads what it covers; a folder another root's walk reaches
      *  is covered by that root's handle. */
-    void watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
+    bool watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
       const std::vector<std::string> & roots = *this->roots_;
       const auto it = std::lower_bound(roots.begin(), roots.end(), path);
       if (
@@ -389,7 +389,7 @@ namespace fast_fs_hash {
       ) {
         this->openRoot_(static_cast<size_t>(it - roots.begin()));
       }
-      SnapshotBackendBase::watchScan_(path, fresh);
+      return SnapshotBackendBase::watchScan_(path, fresh);
     }
 
     /** Close `wd`'s handle; freed now when no request of its own is pending, else by opDone_ once they drained. */
@@ -824,6 +824,7 @@ namespace fast_fs_hash {
           this->reopenRoots_(out);
           this->relinkTargets_(out);
           this->resolveDangling_(out);
+          this->rewalkKeptRoots_(out);
           this->checkRuleFiles_();
           this->pushEvents_(out);
           continue;
