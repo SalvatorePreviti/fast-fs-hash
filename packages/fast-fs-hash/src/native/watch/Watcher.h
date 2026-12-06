@@ -251,7 +251,9 @@ namespace fast_fs_hash {
       this->waitForGit_ = waitForGit;
       this->gitState_ = gitState;
       if (waitForGit) {
-        this->resolveGitTrees_(roots, false, nullptr);  // before any delivery; their state is the start task's
+        this->resolveGitTrees_(
+          roots, false, nullptr
+        );  // before any delivery; under gitState, the start task takes their state
       }
       const std::scoped_lock lk(this->cfgMu_);
       this->treeRoots_ = std::move(tree);
