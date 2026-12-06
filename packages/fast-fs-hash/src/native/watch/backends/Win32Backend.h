@@ -324,12 +324,7 @@ namespace fast_fs_hash {
         return;
       }
       std::sort(dirs.begin(), dirs.end());
-      std::vector<std::string> added;
-      if (!this->followsLinks_()) {
-        this->rescanSubtreesAndDiff_(dirs, out);
-      } else if (this->rescanFollowing_(dirs, out, added)) {
-        this->followTargets_(added, out);
-      }
+      this->rescanDirsFollowing_(dirs, out);
       if (this->members_) {
         this->refreshMemberLinks_(dirs, out);
       }
@@ -609,9 +604,8 @@ namespace fast_fs_hash {
       }
       this->relink_.clear();
       this->watchExtra_();
-      std::vector<std::string> added;
-      if (!tree.empty() && this->followsLinks_() && this->rescanFollowing_(tree, out, added)) {
-        this->followTargets_(added, out);
+      if (!tree.empty() && this->followsLinks_()) {
+        this->rescanDirsFollowing_(tree, out);
       }
       if (!listed.empty()) {
         this->refreshMemberLinks_(listed, out);
@@ -1093,12 +1087,7 @@ namespace fast_fs_hash {
       if (!structural.empty()) {
         std::sort(structural.begin(), structural.end());
         structural.erase(std::unique(structural.begin(), structural.end()), structural.end());
-        std::vector<std::string> added;
-        if (!this->followsLinks_()) {
-          this->rescanSubtreesAndDiff_(structural, out, nullptr, true);  // one pass over known_ for the buffer
-        } else if (this->rescanFollowing_(structural, out, added, true)) {
-          this->followTargets_(added, out);
-        }
+        this->rescanDirsFollowing_(structural, out, true);  // one pass over known_ for the buffer
       }
       if (!memberLinks.empty()) {
         std::sort(memberLinks.begin(), memberLinks.end());
@@ -1167,12 +1156,7 @@ namespace fast_fs_hash {
     }
 
     void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {
-      std::vector<std::string> added;
-      if (!this->followsLinks_()) {
-        this->rescanSubtreesAndDiff_(dirs, out);
-      } else if (this->rescanFollowing_(dirs, out, added)) {
-        this->followTargets_(added, out);
-      }
+      this->rescanDirsFollowing_(dirs, out);
     }
 
     /** Overflow recovery: rescan one root's subtree and diff against `known_`. */
@@ -1186,26 +1170,7 @@ namespace fast_fs_hash {
         this->classifyFile_(wd->report.empty() ? wd->file : wd->report, out);  // single-file root: only its file
         return;
       }
-      std::vector<std::string> added;
-      if (!this->followsLinks_()) {
-        this->rescanSubtreesAndDiff_({wd->path}, out);  // scoped rescan+diff (shared with FSEvents)
-      } else if (this->rescanFollowing_({wd->path}, out, added)) {
-        this->followTargets_(added, out);
-      }
-    }
-
-    /** Every target rescanned into `out` (rescanAllAndDiff_), the followed links with it. */
-    void rescanAllFollowing_(std::vector<RawEvent> & out) {
-      if (!this->followsLinks_()) {
-        this->rescanAllAndDiff_(out);
-        return;
-      }
-      WalkLinks links;
-      this->rescanAllAndDiff_(out, &links);
-      std::vector<std::string> added;
-      if (this->refollow_(nullptr, links, added)) {
-        this->followTargets_(added, out);
-      }
+      this->rescanDirsFollowing_({wd->path}, out);
     }
 
     HANDLE iocp_ = nullptr;

@@ -21,7 +21,7 @@
 
 #ifdef __linux__
 
-#  include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via PollBackend
+#  include "LoopFdBackend.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via PollBackend
 
 #  include <sys/inotify.h>
 #  include <dirent.h>
@@ -34,163 +34,30 @@
 
 namespace fast_fs_hash {
 
-  class InotifyBackend final : public SnapshotBackendBase {
+  class InotifyBackend final : public LoopFdBackend {
    public:
-    explicit InotifyBackend(Watcher * watcher) noexcept : SnapshotBackendBase(watcher) {}
-
-    ~InotifyBackend() override {
-      if (this->fd_ >= 0) {
-        ::close(this->fd_);
-        this->fd_ = -1;
-      }
-    }
-
-    void start() override {
-      this->fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-      if (this->fd_ < 0) {
-        // EMFILE: fs.inotify.max_user_instances; any cause leaves nothing to watch with, so polling takes over.
-        this->reportWatchFailure_(errno, "inotify_init1", {});
-        this->refreshConfig_();
-        this->baselineKnown_();  // the poll taking over starts from it
-        this->w_->reportSince(this->known_);
-        this->w_->requestFallback();
-        return;
-      }
-      this->reArm_(nullptr);  // silent baseline: the watches' events queue in fd_ until started()
-      this->w_->reportSince(this->known_);
-    }
-
-    void started() override {
-      if (this->fd_ < 0) {
-        return;
-      }
-      uv_poll_init(this->w_->loop(), &this->poll_, this->fd_);
-      this->poll_.data = this;
-      uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
-      uv_poll_start(&this->poll_, UV_READABLE, poll_cb_);
-      this->polling_ = true;
-    }
-
-    /** Events queued for the old watches, read while the old targets still judge them (an
-     *  overflow among them re-arms against those). */
-    void drainForTargetChange() override {
-      if (this->polling_) {
-        std::vector<RawEvent> out;
-        this->drain_(out);
-        this->ingestSoon_(out);
-      }
-    }
-
-    void onTargetsChanged() override { this->retarget_(nullptr); }
-
-    void onMembersChanged() override { this->retarget_(nullptr); }
-
-    /** A root moved (its kind or inode): a watch follows its inode, so one may watch a folder no longer at its
-     *  path, with no event on it: they are re-added (covering a target change made in the same call). */
-    void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
-      this->retarget_(&moved);
-    }
-
-    /** Trees alone re-walk the changed walk units (rediffUnits_), the `moved` roots' too; files alone watch the added
-     *  roots and members (retargetMembers_); files at a presence move, followSymlinks with trees alone and a mixed
-     *  change re-add every watch. What changed after the drain, under paths both sets watch, comes from the diff. */
-    void retarget_(const std::vector<std::string> * moved) {
-      if (this->fd_ < 0) {
-        return;
-      }
-      WatchBaseline old = this->takeBaseline();
-      const std::vector<std::string> oldReal = std::move(this->rootReal_);
-      this->refreshConfig_();
-      std::vector<RawEvent> out;
-      const bool mixed = this->mixedChange_(old);  // every target walked again, diffed by coverage
-      if (moved == nullptr && !mixed && this->members_) {
-        this->known_ = std::move(old.known);
-        this->retargetMembers_(*old.roots, *old.members);
-      } else if (!mixed && !this->members_ && !this->follow_) {
-        this->known_ = std::move(old.known);
-        this->resolveRootReal_();
-        this->rediffUnits_(old.roots, oldReal, out, moved);
-      } else {
-        this->reArm_(nullptr);
-        this->diffKept_(old, out);
-      }
-      this->ingestSoon_(out);
-    }
-
-    bool beginStop() override {
-      if (this->polling_) {
-        uv_poll_stop(&this->poll_);
-        this->polling_ = false;
-      }
-      return true;  // synchronous; fd closed in the destructor after the poll handle closes
-    }
-
-    int handleCount() const override { return this->fd_ >= 0 ? 1 : 0; }
-
-    void closeHandles() override {
-      if (this->fd_ >= 0) {
-        uv_close(reinterpret_cast<uv_handle_t *>(&this->poll_), handle_closed_);
-      }
-    }
-
-    /** Close cb for `poll_` (`.data` == this backend); recovers the Watcher. */
-    static void handle_closed_(uv_handle_t * handle) {
-      auto * self = static_cast<InotifyBackend *>(handle->data);
-      self->w_->onHandleClosed(self);
-    }
-
-    /** The kernel queues an event before the syscall that caused it returns: reading
-     *  the fd to EAGAIN now takes every change made before the call. */
-    void requestBarrier(uint64_t seq) override {
-      if (this->polling_) {
-        std::vector<RawEvent> out;
-        this->drain_(out);
-        this->ingestSoon_(out);
-      }
-      this->w_->barrierMet(seq);
-    }
-
-    /** The rule files no tree event reaches checked (checkRuleFiles_); a dangling link whose folder is still watched
-     *  and that resolves now is watched, its files reported as created; one no longer a link there is forgotten. */
-    void checkResolutions(bool /*barrier*/) override {
-      this->checkRuleFiles_();
-      std::vector<RawEvent> out;
-      struct stat st;
-      for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
-        const std::string & link = *it;
-        const size_t slash = watch_parent_folder_len(link);
-        if (slash == 0 || (!this->dirToWd_.contains(link.substr(0, slash))) || !this->followedLink_(link)) {
-          it = this->dangling_.erase(it);
-        } else if (::stat(link.c_str(), &st) == 0) {
-          const std::string path = link;
-          it = this->dangling_.erase(it);
-          this->addSubtree_(path, out);  // may note dangling links under it: a set insert keeps `it` valid
-        } else {
-          ++it;
-        }
-      }
-      this->rewalkKeptRoots_(out);
-      this->ingestSoon_(out);
-    }
+    explicit InotifyBackend(Watcher * watcher) noexcept : LoopFdBackend(watcher) {}
 
    private:
     static constexpr uint32_t WATCH_MASK = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM |
       IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_EXCL_UNLINK;
 
-    static void poll_cb_(uv_poll_t * handle, int status, int) {
-      auto * self = static_cast<InotifyBackend *>(handle->data);
-      if (status < 0) {
-        self->reportWatchFailure_(-status, "uv_poll", {});  // the fd can no longer be read: polling takes over
-        self->w_->requestFallback();
-        return;
+   protected:
+    int openFd_() override {
+      const int fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+      if (fd < 0) {
+        this->reportWatchFailure_(errno, "inotify_init1", {});  // EMFILE: fs.inotify.max_user_instances
       }
-      std::vector<RawEvent> out;
-      self->drain_(out);
-      self->ingest_(out);
+      return fd;
     }
 
-    /** Read all queued inotify events (until EAGAIN) and classify them. */
-    void drain_(std::vector<RawEvent> & out) {
+    bool watchesFolder_(const std::string & dir) const override { return this->dirToWd_.contains(dir); }
+
+    void watchResolved_(const std::string & path, std::vector<RawEvent> & out) override {
+      this->addSubtree_(path, out);
+    }
+
+    void drain_(std::vector<RawEvent> & out) override {
       alignas(struct inotify_event) char buf[64 * 1024];
       for (;;) {
         const ssize_t n = ::read(this->fd_, buf, sizeof(buf));
@@ -212,6 +79,9 @@ namespace fast_fs_hash {
       }
     }
 
+    void rearm_() override { this->reArm_(nullptr); }
+
+   private:
     void handleEvent_(const struct inotify_event * event, std::vector<RawEvent> & out) {
       if ((event->mask & IN_Q_OVERFLOW) != 0U) {
         this->reArm_(&out);  // dropped events: the re-baseline's diff recovers them
@@ -404,11 +274,12 @@ namespace fast_fs_hash {
       }
     }
 
+   protected:
     /** Files mode: the watches reArm_ would hold for the new targets (each root, each member link), only the added
      *  ones made and the rest dropped; added members stat'd silently, removed ones forgotten (rediffMembers_). */
     void retargetMembers_(
       const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers
-    ) {
+    ) override {
       std::vector<std::string> stale;  // a removed root or member link, or a folder an event's walk watched
       for (const auto & kv : this->dirToWd_) {
         if (!this->isRoot_(kv.first) && !(this->isListedMember_(kv.first) && this->followedLink_(kv.first))) {
@@ -436,6 +307,7 @@ namespace fast_fs_hash {
       this->rediffMembers_(oldMembers);
     }
 
+   private:
     /** inotify_add_watch on `path`; record the wd↔path mapping. */
     void watchPath_(const std::string & path) {
       if (this->atLimit_ || (this->dirToWd_.contains(path))) {
@@ -685,9 +557,6 @@ namespace fast_fs_hash {
       );
     }
 
-    int fd_ = -1;
-    uv_poll_t poll_;
-    bool polling_ = false;
     bool atLimit_ = false;  // a limit was hit: no more watch calls, the core swaps to polling
 
     std::unordered_map<int, std::vector<std::string>> wdToDirs_;  // watch descriptor → every path watching its inode

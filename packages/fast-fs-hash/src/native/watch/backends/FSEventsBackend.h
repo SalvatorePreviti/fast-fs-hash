@@ -223,13 +223,7 @@ namespace fast_fs_hash {
    protected:
     /** Rescan `dirs` (sorted, unique) into `out`: their files, the links followed there and the member links. */
     void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {
-      bool restreamed = false;
-      if (this->followsLinks_()) {
-        std::vector<std::string> added;
-        restreamed = this->rescanFollowing_(dirs, out, added) && this->followTargets_(added, out);
-      } else {
-        this->rescanSubtreesAndDiff_(dirs, out);
-      }
+      bool restreamed = this->rescanDirsFollowing_(dirs, out);
       // A member link made, re-pointed or removed there.
       restreamed = (this->members_ && this->refreshMemberLinks_(dirs, out)) || restreamed;
       if (restreamed) {
@@ -268,15 +262,7 @@ namespace fast_fs_hash {
       this->answeredSeq_ = asked;  // a later ask of it needs no second rescan; a restream below resets it
       this->stopRetiring_();
       std::vector<RawEvent> out;
-      bool restreamed = false;
-      if (this->followsLinks_()) {
-        WalkLinks links;
-        this->rescanAllAndDiff_(out, &links);
-        std::vector<std::string> added;
-        restreamed = this->refollow_(nullptr, links, added) && this->followTargets_(added, out);
-      } else {
-        this->rescanAllAndDiff_(out);
-      }
+      bool restreamed = this->rescanAllFollowing_(out);
       if (dropped && this->members_) {
         // A member link re-pointed in the dropped batch: every member link read again, as a presence move does.
         std::vector<std::string> added;

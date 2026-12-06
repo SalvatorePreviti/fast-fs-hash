@@ -788,7 +788,8 @@ namespace fast_fs_hash {
         for (auto it = this->retired_.begin(); it != this->retired_.end(); ++it) {
           if (it->first.get() == from) {
             if (--it->second == 0) {
-              this->retired_.erase(it);  // its destructor closes what beginStop left open (kqueue: only kq_)
+              this->retired_.erase(it);  // its destructor closes what beginStop left open (kqueue, inotify: only the
+                                         // queue's fd_, by ~LoopFdBackend)
             }
             break;
           }

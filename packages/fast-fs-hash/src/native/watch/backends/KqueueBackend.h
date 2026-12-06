@@ -23,7 +23,7 @@
 // (not `void *`), which the EV_SET below would not accept — it routes to poll.
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
 
-#  include "SnapshotBackendBase.h"  // known_, diffKept_; poll_stat_file / poll_meta_from_stat_ via PollBackend
+#  include "LoopFdBackend.h"  // known_, diffKept_; poll_stat_file / poll_meta_from_stat_ via PollBackend
 
 #  include <sys/event.h>
 #  include <sys/stat.h>
@@ -61,146 +61,18 @@ namespace fast_fs_hash {
   static constexpr int KQUEUE_LINK_FLAGS = O_NOFOLLOW;
 #  endif
 
-  class KqueueBackend final : public SnapshotBackendBase {
+  class KqueueBackend final : public LoopFdBackend {
    public:
-    explicit KqueueBackend(Watcher * watcher) noexcept : SnapshotBackendBase(watcher) {}
+    explicit KqueueBackend(Watcher * watcher) noexcept : LoopFdBackend(watcher) {}
 
-    ~KqueueBackend() override {
-      this->removeAll_();
-      if (this->kq_ >= 0) {
-        ::close(this->kq_);
-        this->kq_ = -1;
-      }
-    }
-
-    void start() override {
-      this->kq_ = ::kqueue();
-      if (this->kq_ < 0) {
-        this->reportWatchFailure_(errno, "kqueue", {});  // any cause leaves nothing to watch with: polling takes over
-        this->refreshConfig_();
-        this->baselineKnown_();  // the poll taking over starts from it
-        this->w_->reportSince(this->known_);
-        this->w_->requestFallback();
-        return;
-      }
-      this->arm_(nullptr);  // silent baseline: the nodes' events queue in kq_ until started()
-      this->w_->reportSince(this->known_);
-    }
-
-    void started() override {
-      if (this->kq_ < 0) {
-        return;
-      }
-      uv_poll_init(this->w_->loop(), &this->poll_, this->kq_);
-      this->poll_.data = this;
-      uv_unref(reinterpret_cast<uv_handle_t *>(&this->poll_));  // keepalive is the core's deliverAsync_
-      uv_poll_start(&this->poll_, UV_READABLE, poll_cb_);
-      this->polling_ = true;
-    }
-
-    /** Events for the old watches, read before they close, judged by the old targets. */
-    void drainForTargetChange() override {
-      if (this->polling_) {
-        std::vector<RawEvent> out;
-        this->drain_(out);
-        this->ingestSoon_(out);
-      }
-    }
-
-    void onTargetsChanged() override { this->retarget_(nullptr); }
-
-    /** A root moved (its kind or inode): its nodes may watch a folder no longer at its path, with no event on them,
-     *  so they are re-opened (covering a target change made in the same call). */
-    void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
-      this->retarget_(&moved);
-    }
-
-    /** Trees alone re-open the changed walk units (rediffUnits_), the `moved` roots' too; files alone the changed
-     *  members and roots (retargetMembers_); files at a presence move, followSymlinks with trees alone and a mixed
-     *  change (mixedChange_) every node. What changed meanwhile, under paths both sets watch, is diffed. */
-    void retarget_(const std::vector<std::string> * moved) {
-      if (this->kq_ < 0) {
-        return;
-      }
-      WatchBaseline old = this->takeBaseline();
-      const std::vector<std::string> oldReal = std::move(this->rootReal_);
-      this->refreshConfig_();
-      std::vector<RawEvent> out;
-      const bool mixed = this->mixedChange_(old);  // every target opened again, diffed by coverage
-      if (moved == nullptr && !mixed && this->members_) {
-        this->known_ = std::move(old.known);
-        this->retargetMembers_(*old.roots, *old.members);
-      } else if (!mixed && !this->members_ && !this->follow_) {
-        this->known_ = std::move(old.known);
-        this->resolveRootReal_();
-        this->rediffUnits_(old.roots, oldReal, out, moved);
-      } else {
-        this->arm_(nullptr);
-        this->diffKept_(old, out);
-      }
-      this->ingestSoon_(out);
-    }
-
-    /** Files mode holds an fd per member: a member change is a target change. */
-    void onMembersChanged() override { this->onTargetsChanged(); }
+    ~KqueueBackend() override { this->removeAll_(); }
 
     bool beginStop() override {
-      if (this->polling_) {
-        uv_poll_stop(&this->poll_);
-        this->polling_ = false;
-      }
-      // The nodes' fds back to the shared budget now, not once poll_ finishes closing: a watcher started in the
-      // meantime counts them. kq_ stays open until then, for the poll handle.
+      LoopFdBackend::beginStop();
+      // The nodes' fds back to the shared budget now, not once the poll handle finishes closing: a watcher started in
+      // the meantime counts them. fd_ stays open until then, for the poll handle.
       this->removeAll_();
       return true;
-    }
-
-    int handleCount() const override { return this->kq_ >= 0 ? 1 : 0; }
-
-    void closeHandles() override {
-      if (this->kq_ >= 0) {
-        uv_close(reinterpret_cast<uv_handle_t *>(&this->poll_), handle_closed_);
-      }
-    }
-
-    /** Close cb for `poll_` (`.data` == this backend); recovers the Watcher. */
-    static void handle_closed_(uv_handle_t * handle) {
-      auto * self = static_cast<KqueueBackend *>(handle->data);
-      self->w_->onHandleClosed(self);
-    }
-
-    /** kevent reports a vnode change before the syscall that caused it returns: a
-     *  zero-timeout drain now takes every change made before the call. */
-    void requestBarrier(uint64_t seq) override {
-      if (this->polling_) {
-        std::vector<RawEvent> out;
-        this->drain_(out);
-        this->ingestSoon_(out);
-      }
-      this->w_->barrierMet(seq);
-    }
-
-    /** The rule files no tree event reaches checked (checkRuleFiles_); a dangling link whose folder is still watched
-     *  and that resolves now is watched, its files reported as created; one no longer a link there is forgotten. */
-    void checkResolutions(bool /*barrier*/) override {
-      this->checkRuleFiles_();
-      std::vector<RawEvent> out;
-      struct stat st;
-      for (auto it = this->dangling_.begin(); it != this->dangling_.end();) {
-        const std::string & link = *it;
-        const size_t slash = watch_parent_folder_len(link);
-        if (slash == 0 || !this->byPath_.contains(link.substr(0, slash)) || !this->followedLink_(link)) {
-          it = this->dangling_.erase(it);
-        } else if (::stat(link.c_str(), &st) == 0) {
-          const std::string path = link;
-          it = this->dangling_.erase(it);
-          this->add_(path, &out, this->known_);  // may note dangling links under it: a set insert keeps `it` valid
-        } else {
-          ++it;
-        }
-      }
-      this->rewalkKeptRoots_(out);
-      this->ingestSoon_(out);
     }
 
    private:
@@ -225,23 +97,26 @@ namespace fast_fs_hash {
     static constexpr uint32_t VNODE_FFLAGS =
       NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_RENAME | NOTE_REVOKE | NOTE_LINK;
 
-    static void poll_cb_(uv_poll_t * handle, int status, int) {
-      auto * self = static_cast<KqueueBackend *>(handle->data);
-      if (status < 0) {
-        self->reportWatchFailure_(-status, "uv_poll", {});  // the fd can no longer be read: polling takes over
-        self->w_->requestFallback();
-        return;
+   protected:
+    int openFd_() override {
+      const int fd = ::kqueue();
+      if (fd < 0) {
+        this->reportWatchFailure_(errno, "kqueue", {});
       }
-      std::vector<RawEvent> out;
-      self->drain_(out);
-      self->ingest_(out);
+      return fd;
     }
 
-    void drain_(std::vector<RawEvent> & out) {
+    bool watchesFolder_(const std::string & dir) const override { return this->byPath_.contains(dir); }
+
+    void watchResolved_(const std::string & path, std::vector<RawEvent> & out) override {
+      this->add_(path, &out, this->known_);
+    }
+
+    void drain_(std::vector<RawEvent> & out) override {
       struct kevent evs[64];
       const struct timespec zero{.tv_sec = 0, .tv_nsec = 0};
       for (;;) {
-        const int n = ::kevent(this->kq_, nullptr, 0, evs, 64, &zero);
+        const int n = ::kevent(this->fd_, nullptr, 0, evs, 64, &zero);
         if (n <= 0) {
           break;
         }
@@ -254,7 +129,6 @@ namespace fast_fs_hash {
       }
     }
 
-   protected:
     /** Each folder's nodes closed and opened again under the new rules, diffed (removeSubtree_'s rewatch). */
     void refilter_(const std::vector<std::string> & dirs, std::vector<RawEvent> & out) override {
       for (const std::string & dir : dirs) {
@@ -781,7 +655,7 @@ namespace fast_fs_hash {
       // kevent carries the generation back through its void * udata
       // NOLINTNEXTLINE(performance-no-int-to-ptr)
       EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, VNODE_FFLAGS, 0, reinterpret_cast<void *>(gen));
-      ::kevent(this->kq_, &kev, 1, nullptr, 0, nullptr);
+      ::kevent(this->fd_, &kev, 1, nullptr, 0, nullptr);
       // After the kevent: a change from here on is an event on it, one before it is in this stat.
       if (::fstat(fd, &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))) {
         closeNodeFd_(fd);  // not a file, folder or link not followed: swapped in since the listing
@@ -907,11 +781,12 @@ namespace fast_fs_hash {
       this->dangling_.clear();
     }
 
+   protected:
     /** Files mode: the nodes of removed members and roots closed, added ones opened and baselined silently (as at
-     *  start()); kept nodes untouched, so nothing is reported for them. Leaves the nodes `arm_` would open. */
+     *  start()); kept nodes untouched, so nothing is reported for them. Leaves the nodes `rearm_` would open. */
     void retargetMembers_(
       const std::vector<std::string> & oldRoots, const std::unordered_set<std::string> & oldMembers
-    ) {
+    ) override {
       const auto & roots = *this->roots_;
       const auto & members = *this->members_;
       std::vector<RawEvent> none;
@@ -927,7 +802,7 @@ namespace fast_fs_hash {
           this->known_.erase(member);  // a root's node stays: only its entry as a member goes
         }
       }
-      // Deepest first, as arm_: a root that is a member folder of a shallower root is listed as a root.
+      // Deepest first, as rearm_: a root that is a member folder of a shallower root is listed as a root.
       std::vector<const std::string *> added;
       for (const auto & root : roots) {
         if (!std::ranges::binary_search(oldRoots, root)) {
@@ -951,7 +826,7 @@ namespace fast_fs_hash {
           continue;
         }
         if (members.contains(root)) {
-          this->linkToParent_(root);  // a member folder of its parent's root, as arm_ leaves it
+          this->linkToParent_(root);  // a member folder of its parent's root, as rearm_ leaves it
         } else {
           this->remove_(it->second, none, false);  // the members in it went above
         }
@@ -969,8 +844,7 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Rebuild all watches from the current config (silent unless `out` given). */
-    void arm_(std::vector<RawEvent> * out) {
+    void rearm_() override {
       this->refreshConfig_();
       this->removeAll_();
       this->fdBudget_ = ::getdtablesize() / 2;  // the rest stays the process's own
@@ -988,14 +862,12 @@ namespace fast_fs_hash {
           return lhs->size() > rhs->size();
         });
         for (const std::string * root : order) {
-          this->add_(*root, out, this->known_);
+          this->add_(*root, nullptr, this->known_);
         }
       }
     }
 
-    int kq_ = -1;
-    uv_poll_t poll_;
-    bool polling_ = false;
+   private:
     bool atLimit_ = false;  // a limit was hit: no more watch calls, the core swaps to polling
     int fdBudget_ = 0;  // node fds all kqueue watchers may hold together: half the process's limit
     static inline std::atomic<int> fdsHeld_{0};  // node fds held by every kqueue watcher in the process

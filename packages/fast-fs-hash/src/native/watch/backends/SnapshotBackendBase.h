@@ -1524,6 +1524,32 @@ namespace fast_fs_hash {
     virtual bool watchExtra_() { return false; }
 
    public:
+    /** `dirs` rescanned and diffed, the links in them followed where the backend follows links (`ownTreeOnly` as
+     *  rescanSubtreesAndDiff_'s): whether the watch on the targets was replaced. */
+    bool rescanDirsFollowing_(
+      const std::vector<std::string> & dirs, std::vector<RawEvent> & out, bool ownTreeOnly = false
+    ) {
+      if (!this->followsLinks_()) {
+        this->rescanSubtreesAndDiff_(dirs, out, nullptr, ownTreeOnly);
+        return false;
+      }
+      std::vector<std::string> added;
+      return this->rescanFollowing_(dirs, out, added, ownTreeOnly) && this->followTargets_(added, out);
+    }
+
+    /** Every target rescanned into `out` (rescanAllAndDiff_), the followed links with it: whether the watch on the
+     *  targets was replaced. */
+    bool rescanAllFollowing_(std::vector<RawEvent> & out) {
+      if (!this->followsLinks_()) {
+        this->rescanAllAndDiff_(out);
+        return false;
+      }
+      WalkLinks links;
+      this->rescanAllAndDiff_(out, &links);
+      std::vector<std::string> added;
+      return this->refollow_(nullptr, links, added) && this->followTargets_(added, out);
+    }
+
     /** Each dangling link that resolves now is followed (a tree's links rescanned, a member's read again) into `out`:
      *  whether the watch on the targets was replaced. */
     bool resolveDangling_(std::vector<RawEvent> & out) {
@@ -1545,8 +1571,7 @@ namespace fast_fs_hash {
         }
       }
       if (!resolved.empty() && this->followsLinks_()) {
-        std::vector<std::string> added;
-        rewatched = (this->rescanFollowing_(resolved, out, added) && this->followTargets_(added, out)) || rewatched;
+        rewatched = this->rescanDirsFollowing_(resolved, out) || rewatched;
       }
       return rewatched;
     }
