@@ -195,9 +195,9 @@ namespace fast_fs_hash {
     /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
     virtual WatchBaseline takeBaseline() { return {}; }
 
-    /** Make every OS event before this call reach the core, then report `seq` met
-     *  through `Watcher::barrierMet`, after the events it pushed or ingested. A rescan
-     *  (a drop's, or a fallback's) meets every barrier asked before it started. */
+    /** Make every OS event before this call reach the core, then report `seq` met through `Watcher::barrierMet`
+     *  with them: after the events it pushed, or beside those it ingests in the same callback (the met is delivered on
+     *  a later loop turn). A rescan (a drop's, or a fallback's) meets every barrier asked before it started. */
     virtual void requestBarrier(uint64_t seq) = 0;
   };
 
@@ -416,9 +416,6 @@ namespace fast_fs_hash {
     /** The backend half of a target change, the config already swapped. */
     void retargetBackend_(bool rootsChanged, bool membersChanged) {
       const std::vector<std::string> moved = this->refreshPresence_();
-      if (!this->backend_) {
-        return;
-      }
       if (!moved.empty()) {
         this->backend_->onPresenceChanged(moved, true);
       } else if (rootsChanged) {
@@ -571,10 +568,8 @@ namespace fast_fs_hash {
     }
 
     void stopBackend_() {
-      if (this->backend_) {
-        this->backend_->cancelWalks();
-      }
-      const bool stopped = this->backend_ ? this->backend_->beginStop() : true;
+      this->backend_->cancelWalks();
+      const bool stopped = this->backend_->beginStop();
       if (stopped) {
         this->beginHandleClose_();
       } else {
@@ -593,10 +588,8 @@ namespace fast_fs_hash {
         this->startState_.store(START_IDLE, std::memory_order_relaxed);
         this->backend_->started();
       }
-      if (this->backend_) {
-        this->backend_->cancelWalks();
-        this->backend_->beginStop();  // best-effort; pool already down so no scan runs
-      }
+      this->backend_->cancelWalks();
+      this->backend_->beginStop();  // best-effort; pool already down so no scan runs
       this->beginHandleClose_();  // idempotent (guarded) if a deferred close already began it
     }
 
@@ -835,9 +828,7 @@ namespace fast_fs_hash {
 
     static void presence_timer_cb_(uv_timer_t * handle) {
       auto * self = static_cast<Watcher *>(handle->data);
-      if (self->backend_) {
-        self->backend_->drainForTargetChange();
-      }
+      self->backend_->drainForTargetChange();
       self->checkPresence_(false);
     }
 
@@ -910,13 +901,11 @@ namespace fast_fs_hash {
       }
       this->handlesClosing_ = true;
       this->wantClose_ = false;
-      this->totalHandles_ = 3 + (this->backend_ ? this->backend_->handleCount() : 0);
+      this->totalHandles_ = 3 + this->backend_->handleCount();
       uv_close(reinterpret_cast<uv_handle_t *>(&this->debounceTimer_), core_handle_closed_);
       uv_close(reinterpret_cast<uv_handle_t *>(&this->deliverAsync_), core_handle_closed_);
       uv_close(reinterpret_cast<uv_handle_t *>(&this->presenceTimer_), core_handle_closed_);
-      if (this->backend_) {
-        this->backend_->closeHandles();  // each backend uses a close cb that recovers its Watcher
-      }
+      this->backend_->closeHandles();  // each backend uses a close cb that recovers its Watcher
     }
 
     // ---- Coalescing + delivery (loop thread) ----

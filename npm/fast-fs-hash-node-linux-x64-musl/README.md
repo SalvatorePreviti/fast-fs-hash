@@ -897,11 +897,11 @@ On a network volume (NFS, SMB) the event backends may miss the changes made from
 
 `onError` receives a `WatchError` for backend problems — an `Error` subclass with a `code`:
 
-| `code`     | Meaning                                                                                                                                                                                                                       |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EBACKEND` | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`.                                                |
-| `ELIMIT`   | The OS watch or descriptor limit was hit (inotify's `fs.inotify.max_user_watches`, kqueue's descriptors): the watcher gives back every watch it held and polls the whole tree from then on; `watcher.backend` reads `"poll"`. |
-| `ESNAPSHOT` | The `snapshot` option cannot be used (unreadable, not a snapshot, or taken with other ignore, `followSymlinks` or `directories` options): the watcher starts without it. |
+| `code`      | Meaning                                                                                                                                                                                                                       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EBACKEND`  | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`.                                                |
+| `ELIMIT`    | The OS watch or descriptor limit was hit (inotify's `fs.inotify.max_user_watches`, kqueue's descriptors): the watcher gives back every watch it held and polls the whole tree from then on; `watcher.backend` reads `"poll"`. |
+| `ESNAPSHOT` | The `snapshot` option cannot be used (unreadable, not a snapshot, or taken with other ignore, `followSymlinks` or `directories` options): the watcher starts without it.                                                      |
 
 Each code is reported once per backend. A file or folder removed while it is being watched, or a root that does not
 exist, is no error. Codes are forward-compatible: treat an unknown code as `EBACKEND`.

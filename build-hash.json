@@ -1,21 +1,21 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-12-06T13:33:04.135Z",
+  "generatedAt": "2026-12-06T13:40:05.875Z",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "5e8301b07639415ece226301c649552c2edffd4cff42990233b177da129fde01",
+      "sha256": "ccacb61f9aab737a7518ead4e594e4bfdcd0d0ccf989a0736ef832a86f63a8c6",
       "bytes": 87386,
       "lines": 2538
     },
     "index.d.cts": {
-      "sha256": "f01c6dc1239da88b0ef8ff7958facc3328e5bf8ead8cf9212b34e651e46d72ec",
-      "bytes": 136908,
-      "lines": 2465
+      "sha256": "306b756d5bdde7e7bb8d001197b944f03e963b9e10ebf1d56bae7ed434ab93fe",
+      "bytes": 136939,
+      "lines": 2466
     },
     "index.d.ts": {
-      "sha256": "f01c6dc1239da88b0ef8ff7958facc3328e5bf8ead8cf9212b34e651e46d72ec",
-      "bytes": 136908,
-      "lines": 2465
+      "sha256": "306b756d5bdde7e7bb8d001197b944f03e963b9e10ebf1d56bae7ed434ab93fe",
+      "bytes": 136939,
+      "lines": 2466
     },
     "index.mjs": {
       "sha256": "1a3045378518dab2dba84d82f4c9f56818dce9a83f2fe372a449e842822dfb2d",
@@ -108,9 +108,9 @@
         "lines": 443
       },
       "watcher-types.ts": {
-        "sha256": "d5c16d4c907655b2f8f6dc0de18977a853945a511e8ae6a6a4dbc3dbb93c5d2c",
-        "bytes": 20193,
-        "lines": 309
+        "sha256": "56a9dded44679cb8dc24cda0deafd9124a9f8fc54084d37b5e1abb036f7829e1",
+        "bytes": 20222,
+        "lines": 310
       }
     },
     "native": {
@@ -225,7 +225,7 @@
         "lines": 397
       },
       "watch-binding.h": {
-        "sha256": "85a3ffef0b76c090342df89161fdabfd30ac08bf4a28f5fec5dda25fe743a5bd",
+        "sha256": "dda277204dc7ac46368334fae49bc29470bffb57fe6a7f15e9c56fbbb90fc455",
         "bytes": 22135,
         "lines": 543
       },

@@ -235,7 +235,7 @@ describe("Watcher snapshot options", () => {
     expect([errors, other.events(), same.events()]).toEqual([["ESNAPSHOT"], [], []]);
   });
 
-  it("polling, a change a leading-edge listener makes while writeSnapshot() waits is reported at the restore", async () => {
+  it("polling, a change a leading-edge listener makes while writeSnapshot() waits is reported live or at the restore", async () => {
     const dir = freshDir();
     let w: Watcher | undefined;
     const delivered: string[] = [];
