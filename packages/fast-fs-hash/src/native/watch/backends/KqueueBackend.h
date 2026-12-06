@@ -332,27 +332,11 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Re-stat a watched file node; emit update (meta-gated against known_) or delete. */
+    /** Re-stat a watched file node (classifyFile_); its node closed once the file is gone and not kept. */
     void classifyFileNode_(KNode * node, std::vector<RawEvent> & out) {
-      FileMeta meta;
-      if (!this->statWatchedFile_(node->path, meta)) {
-        if (!this->eventRootGone_(node->path, false)) {  // else the root check's: its root does not resolve
-          this->remove_(node, out, true);
-        }
-        return;
-      }
-      FileMeta & known = this->known_[node->path];
-      if (known.differs(meta)) {
-        known = meta;
-        out.push_back(
-          RawEvent{
-            .path = node->path,
-            .type = WatchEventType::Update,
-            .isDir = false,
-            .size = meta.size,
-            .mtime_ns = meta.mtime_ns,
-          }
-        );
+      if (this->classifyFile_(node->path, out)) {
+        std::vector<RawEvent> none;  // nothing to report: classifyFile_ sent any delete
+        this->remove_(node, none, false);
       }
     }
 
@@ -416,7 +400,7 @@ namespace fast_fs_hash {
           if (S_ISLNK(st.st_mode) && this->isRoot_(child)) [[unlikely]] {
             // A root at the link, as add_ lists it: no node of this folder's; a file in known_ but where a tree root.
             if (!std::ranges::binary_search(*this->treeRoots_, child)) {
-              watch_classify_meta(this->known_, child, true, poll_meta_from_stat_(st), out);
+              this->classifyRead_(child, true, poll_meta_from_stat_(st), out);
             }
             continue;
           }
@@ -447,19 +431,13 @@ namespace fast_fs_hash {
             // (not the spurious lone delete the old node's NOTE_DELETE would emit).
             const auto knownIt = this->known_.find(child);
             if (knownIt != this->known_.end() && knownIt->second.ino != static_cast<uint64_t>(st.st_ino)) {
+              const FileMeta old = knownIt->second;
               this->remove_(existing->second, out, false);
               this->add_(child, nullptr, this->known_);
               const auto added = this->known_.find(child);  // the watched object's fstat: what the next change meets
               const FileMeta now = added != this->known_.end() ? added->second : poll_meta_from_stat_(st);
-              out.push_back(
-                RawEvent{
-                  .path = child,
-                  .type = WatchEventType::Update,
-                  .isDir = false,
-                  .size = now.size,
-                  .mtime_ns = now.mtime_ns,
-                }
-              );
+              this->known_[child] = old;  // classified against what was reported: an update (the inode differs)
+              this->classifyRead_(child, true, now, out);
             }
           }
         }

@@ -950,10 +950,10 @@ namespace fast_fs_hash {
       std::vector<std::string> & gone,
       std::vector<std::string> & memberLinks
     ) {
-      if (this->isRoot_(path) || (this->members_ && !this->members_->count(path) && !this->treeLists_(path))) {
+      if (this->isRoot_(path) || !this->classifiable_(path)) {
         // A root, whose content is its own handle's and the root checks'; where no tree lists it only members, which
         // lie directly in their folders.
-        this->classify_(path, out);
+        this->classifyPath_(path, out);
         return;
       }
       const bool listed = this->isListedMember_(path);
@@ -962,7 +962,7 @@ namespace fast_fs_hash {
       if (follows && removed && this->knownLink_(path)) {
         if (listed) {
           memberLinks.push_back(path);
-          this->classify_(path, out);
+          this->classifyPath_(path, out);
         } else {
           structural.push_back(path);  // a followed link gone: what it reached, and its target's handle
         }
@@ -972,7 +972,7 @@ namespace fast_fs_hash {
       const bool knownFile = known != this->known_.end() && !known->second.isDir;
       if (action == FILE_ACTION_REMOVED) {
         if (knownFile) {
-          this->classify_(path, out);
+          this->classifyPath_(path, out);
         } else if (std::find(gone.begin(), gone.end(), path) == gone.end()) {
           structural.push_back(path);
         }
@@ -998,36 +998,14 @@ namespace fast_fs_hash {
         return;
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
-        this->classifyRead_(path, present, fm, listed, out);
+        fm.listedOnly = listed;  // as statWatchedFile_
+        this->classifyRead_(path, present, fm, out);
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {
         gone.push_back(path);
       } else if (std::find(gone.begin(), gone.end(), path) == gone.end()) {
         structural.push_back(path);  // a folder renamed away
-      }
-    }
-
-    /** classify_ from a read already made: `present` with its meta `fm` (a folder's only with directories), else gone.
-     */
-    void classifyRead_(
-      const std::string & path, bool present, FileMeta & fm, bool listed, std::vector<RawEvent> & out
-    ) {
-      fm.listedOnly = listed;
-      if (!present) {
-        const auto known = this->known_.find(path);
-        if (known == this->known_.end() || this->eventRootGone_(path, known->second.isDir)) {
-          return;  // nothing to delete, or the root check's: its root does not resolve
-        }
-      }
-      if (!this->directories_) {
-        watch_classify_meta(this->known_, path, present && !fm.isDir, fm, out);
-      } else if (present) {
-        (fm.isDir ? watch_classify_dir_meta : watch_classify_meta)(this->known_, path, true, fm, out);
-      } else if (const auto it = this->known_.find(path); it != this->known_.end()) {
-        const bool wasDir = it->second.isDir;
-        this->known_.erase(it);
-        out.push_back(RawEvent{path, WatchEventType::Delete, wasDir});
       }
     }
 
@@ -1193,36 +1171,6 @@ namespace fast_fs_hash {
         this->rescanSubtreesAndDiff_(dirs, out);
       } else if (this->rescanFollowing_(dirs, out, added)) {
         this->followTargets_(added, out);
-      }
-    }
-
-    /** Classify a changed path, dir-aware when `directories: true`. The notification
-     *  carries no type, so we stat: dir → create/delete only; file → create/update/
-     *  delete; gone → use the known_ record's type for the correct isDir on delete. */
-    void classify_(const std::string & path, std::vector<RawEvent> & out) {
-      if (!this->directories_) {
-        this->classifyFile_(path, out);  // files only (default)
-        return;
-      }
-      if (this->members_ && !this->members_->count(path) && !this->treeLists_(path)) {
-        return;  // as classifyFile_: where no tree lists it only members
-      }
-      FileMeta fm;
-      const bool listed = this->isListedMember_(path);  // a listed path's meta is listedOnly, as statWatchedFile_'s
-      const bool follow = this->statFollows_(path, listed);  // as statWatchedFile_ and the walks follow
-      if (poll_stat_dir(path.c_str(), fm, follow)) {
-        fm.listedOnly = listed;
-        watch_classify_dir_meta(this->known_, path, true, fm, out);  // reuse the stat we just did
-      } else if (poll_stat_file(path.c_str(), fm, follow)) {
-        fm.listedOnly = listed;
-        watch_classify_meta(this->known_, path, true, fm, out);
-      } else {
-        auto it = this->known_.find(path);  // gone: emit the delete with the right isDir, unless the root check's
-        if (it != this->known_.end() && !this->eventRootGone_(path, it->second.isDir)) {
-          const bool wasDir = it->second.isDir;
-          this->known_.erase(it);
-          out.push_back(RawEvent{path, WatchEventType::Delete, wasDir});
-        }
       }
     }
 

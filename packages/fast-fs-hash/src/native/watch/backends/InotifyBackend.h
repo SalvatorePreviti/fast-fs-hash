@@ -550,8 +550,12 @@ namespace fast_fs_hash {
           }
         },
         [&](const std::string & found, const FileMeta & meta) {
-          if (!shallow || this->isListedMember_(found)) {  // as classifyFile_, from the walk's stat
-            watch_classify_meta(this->known_, found, true, meta, out);
+          if (!shallow) {
+            this->classifyRead_(found, true, meta, out);
+          } else if (this->isListedMember_(found)) {
+            FileMeta listed = meta;
+            listed.listedOnly = true;  // no tree walks a member's folder: read as a listed file's stat is
+            this->classifyRead_(found, true, listed, out);
           }
         }
       );

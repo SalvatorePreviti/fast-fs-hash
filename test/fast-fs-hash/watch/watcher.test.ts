@@ -1682,6 +1682,38 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["update a.txt", "update build/out.js"]);
     });
 
+    it.skipIf(WINDOWS)("reports a link that is a root inside a watched folder re-pointed as an update", async () => {
+      const dir = freshDir();
+      writeFileSync(join(dir, "a.txt"), "1");
+      writeFileSync(join(dir, "b.txt"), "22");
+      const link = join(dir, "L");
+      symlinkSync(join(dir, "a.txt"), link);
+      const batches = await startCollect(opts({ paths: [dir, link] }));
+      const w = watchers[watchers.length - 1];
+
+      rmSync(link);
+      symlinkSync(join(dir, "b.txt"), link);
+      await w.flush();
+
+      expect(relEvents(batches, dir)).toEqual(["update L"]);
+    });
+
+    it("reports a listed folder made after start inside an ignored folder as a folder, then its file", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "build"));
+      const sub = join(dir, "build", "sub");
+      const batches = await startCollect(opts({ paths: dir, files: [sub], ignore: ["**/build"], directories: true }));
+      const w = watchers[watchers.length - 1];
+
+      mkdirSync(sub);
+      await w.flush();
+      const made = relEvents(batches.splice(0), dir);
+      writeFileSync(join(sub, "a.txt"), "1");
+      await w.flush();
+
+      expect({ made, file: relEvents(batches, dir) }).toEqual({ made: ["create build/sub"], file: [] });
+    });
+
     it("ignores a pattern without a slash at any depth, in folders there at start and made after", async () => {
       const dir = freshDir();
       mkdirSync(join(dir, "old"));
@@ -3023,6 +3055,21 @@ for (const backend of WATCH_BACKENDS) {
         expect(seenIn(root, batches)).toEqual(["update a.txt"]);
       },
     );
+
+    it("reports a change to a file watched by its path once it is no longer also a listed file", async () => {
+      const dir = freshDir();
+      const file = join(dir, "a.txt");
+      writeFileSync(file, "1");
+      const batches = await startCollect(opts({ paths: [file], files: [file] }));
+      const w = watchers[watchers.length - 1];
+
+      w.removeFiles(file);
+      await w.flush();
+      writeFileSync(file, "22");
+      await w.flush();
+
+      expect(seenIn(dir, batches)).toEqual(["update a.txt"]);
+    });
 
     it.each(
       [

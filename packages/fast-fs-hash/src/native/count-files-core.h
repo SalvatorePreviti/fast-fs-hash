@@ -536,7 +536,8 @@ namespace fast_fs_hash {
           }
         }
 
-        // A listing's dwReserved0 holds a reparse point's tag: only a link is skipped, as Node's lstat reads it.
+        // A listing's dwReserved0 holds a reparse point's tag: only a link is neither descended nor a file, as Node's
+        // lstat reads it.
         const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool isLink =
           (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(fd.dwReserved0);
@@ -643,7 +644,7 @@ namespace fast_fs_hash {
           ++res.files;
           res.bytes += (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
         } else if (isLink) {
-          ++res.others;  // symlink / junction
+          ++res.others;  // a link (fsh_win_link_tag)
         } else {
           ++res.dirs;  // real directory
         }

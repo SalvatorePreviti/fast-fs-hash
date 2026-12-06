@@ -521,21 +521,59 @@ namespace fast_fs_hash {
       return outer;
     }
 
-    /** Re-stat `path` and emit create/update/delete against `known_` (meta-gated). Where no tree lists it only a
-     *  member is classified: a non-member's entry would read as a create once setFiles() adds it. */
-    void classifyFile_(const std::string & path, std::vector<RawEvent> & out) {
-      if (this->members_ && !this->members_->contains(path) && !this->treeLists_(path)) {
-        return;
+    /** Whether an event at `path` is classified: where no tree lists it only a member is, as a non-member's entry
+     *  would read as a create once setFiles() adds it. */
+    bool classifiable_(const std::string & path) const {
+      return !this->members_ || this->members_->contains(path) || this->treeLists_(path);
+    }
+
+    /** Re-stat file `path` and classify it (classifyRead_); true when it is gone and not kept. */
+    bool classifyFile_(const std::string & path, std::vector<RawEvent> & out) {
+      if (!this->classifiable_(path)) {
+        return false;
       }
       FileMeta meta;
       const bool exists = this->statWatchedFile_(path, meta);
-      if (!exists) [[unlikely]] {
-        const auto known = this->known_.find(path);
-        if (known == this->known_.end() || this->eventRootGone_(path, known->second.isDir)) {
-          return;  // nothing to delete, or the root check's: its root does not resolve
-        }
+      return this->classifyRead_(path, exists, meta, out);
+    }
+
+    /** classifyFile_ for a path that may be a folder: one reported only with `directories`. */
+    bool classifyPath_(const std::string & path, std::vector<RawEvent> & out) {
+      if (!this->directories_) {
+        return this->classifyFile_(path, out);
       }
-      watch_classify_meta(this->known_, path, exists, meta, out);
+      if (!this->classifiable_(path)) {
+        return false;
+      }
+      FileMeta meta;
+      const bool present = this->statWatchedPath_(path, meta);
+      return this->classifyRead_(path, present, meta, out);
+    }
+
+    /** The one per-path rule: create/update/delete of `path` against `known_` from a read already made (`present`
+     *  with `meta`, its listedOnly set), meta-gated, a folder's only with `directories`. A gone path whose root does
+     *  not resolve is kept for the root check. True when it is gone and not kept. */
+    bool classifyRead_(const std::string & path, bool present, const FileMeta & meta, std::vector<RawEvent> & out) {
+      if (!present) [[unlikely]] {
+        const auto known = this->known_.find(path);
+        if (known == this->known_.end()) {
+          return true;
+        }
+        if (this->eventRootGone_(path, known->second.isDir)) {
+          return false;
+        }
+        out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = known->second.isDir});
+        this->known_.erase(known);
+        return true;
+      }
+      if (!meta.isDir) {
+        watch_classify_meta(this->known_, path, true, meta, out);
+      } else if (this->directories_) {
+        watch_classify_dir_meta(this->known_, path, true, meta, out);
+      } else {
+        watch_classify_meta(this->known_, path, false, meta, out);  // a file became a folder: only its delete
+      }
+      return false;
     }
 
     /** Stat a file the backend watches, following a link where statFollows_ says. A listed file's meta is
@@ -543,6 +581,15 @@ namespace fast_fs_hash {
     bool statWatchedFile_(const std::string & path, FileMeta & meta) const {
       const bool listed = this->isListedMember_(path);
       const bool found = poll_stat_file(path.c_str(), meta, this->statFollows_(path, listed));
+      meta.listedOnly = listed;
+      return found;
+    }
+
+    /** statWatchedFile_ for a path that may be a folder. */
+    bool statWatchedPath_(const std::string & path, FileMeta & meta) const {
+      const bool listed = this->isListedMember_(path);
+      const bool follow = this->statFollows_(path, listed);
+      const bool found = poll_stat_dir(path.c_str(), meta, follow) || poll_stat_file(path.c_str(), meta, follow);
       meta.listedOnly = listed;
       return found;
     }
