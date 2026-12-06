@@ -135,28 +135,35 @@ describe("Watcher.changesSince()", () => {
   it("answers only the changes after a clock taken between them", async () => {
     const dir = freshDir();
     const w = await started({ ...HELD, paths: dir });
-    w.clock;
+    const start = w.clock;
     writeFileSync(join(dir, "a.txt"), "1");
     await w.flush();
     const middle = w.clock;
     writeFileSync(join(dir, "b.txt"), "1");
     await w.flush();
 
-    expect(names(w.changesSince(middle))).toEqual(["create b.txt"]);
+    expect([names(w.changesSince(start)), names(w.changesSince(middle))]).toEqual([
+      ["create a.txt", "create b.txt"],
+      ["create b.txt"],
+    ]);
   });
 
   it("names, read inside a listener, the batch being delivered", async () => {
     const dir = freshDir();
     const clocks: string[] = [];
     const w = await started({ ...HELD, paths: dir, onChange: () => void clocks.push(w.clock) });
-    w.clock;
+    const start = w.clock;
 
     writeFileSync(join(dir, "a.txt"), "1");
     await w.flush();
     writeFileSync(join(dir, "b.txt"), "1");
     await w.flush();
 
-    expect(clocks.map((c) => names(w.changesSince(c)))).toEqual([["create b.txt"], []]);
+    expect([names(w.changesSince(start)), ...clocks.map((c) => names(w.changesSince(c)))]).toEqual([
+      ["create a.txt", "create b.txt"],
+      ["create b.txt"],
+      [],
+    ]);
   });
 
   it("holds a paused watcher's changes out until flush() delivers them", async () => {
