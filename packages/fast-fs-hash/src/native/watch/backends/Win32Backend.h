@@ -208,6 +208,12 @@ namespace fast_fs_hash {
     void run_() {
       this->resolveRootRealIfNeeded_();  // the targets a root covers get no handle of their own
       this->watchExtra_();
+      for (const auto & [link, target] : this->followed_) {
+        // Its handle opened after the walk read it: read again at the first check, so a write in between is reported.
+        if (std::ranges::binary_search(this->watchedExtra_, target)) {
+          this->relink_.push_back(link);
+        }
+      }
       unsigned tid = 0;
       this->thread_ = _beginthreadex(nullptr, 64 * 1024, threadEntry_, this, 0, &tid);
       if (this->thread_ == 0) {
@@ -1180,7 +1186,7 @@ namespace fast_fs_hash {
     int outstanding_ = 0;  // reads and oplock requests whose packet has not drained (watcher thread once launched)
     std::vector<WatchDir *> dirs_;
     std::vector<WatchDir *> regrants_;  // whose oplock is asked for again at regrantAt (watcher thread once launched)
-    std::vector<std::string> relink_;  // followed links whose target's handle closed or overflowed (watcher thread)
+    std::vector<std::string> relink_;  // followed links whose target's handle opened, closed or overflowed since read
     // `known_` lives in SnapshotBackendBase; touched only on the watcher thread once
     // launched (baseline built before launch).
   };
