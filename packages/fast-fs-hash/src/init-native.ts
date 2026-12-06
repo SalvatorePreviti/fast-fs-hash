@@ -74,6 +74,8 @@ export interface WatchNativeConfig {
   since: number | undefined;
   /** A snapshot to restore at start: an absolute path, or its bytes. */
   snapshot: string | Uint8Array | undefined;
+  /** The options shaping the baseline's entries, written in each snapshot; a restored one must hold the same. */
+  snapshotKey: string;
 }
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).

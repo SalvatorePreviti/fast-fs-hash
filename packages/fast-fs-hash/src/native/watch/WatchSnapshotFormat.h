@@ -22,8 +22,6 @@
 namespace fast_fs_hash {
 
   static constexpr char WATCH_RESTORE_MAGIC[5] = {'F', 'S', 'H', 'W', '2'};
-  static constexpr uint8_t WATCH_SNAP_FOLLOW = 1;
-  static constexpr uint8_t WATCH_SNAP_DIRECTORIES = 2;
   static constexpr uint8_t WATCH_SNAP_DIR = 1;
   static constexpr uint8_t WATCH_SNAP_LISTED = 2;
   static constexpr uint8_t WATCH_SNAP_LINK = 4;
@@ -39,15 +37,16 @@ namespace fast_fs_hash {
     buf.append(str);
   }
 
-  /** `known` and its targets serialized into `buf` (cleared): one pass, the buffer sized first. */
+  /** `known`, its targets and `key` (the options shaping a baseline's entries) serialized into `buf` (cleared): one
+   *  pass, the buffer sized first. */
   inline void watch_snapshot_serialize(
-    const WatchSnapshotHead & head,
+    const std::string & key,
     const std::shared_ptr<const std::vector<std::string>> & treeRoots,
     const std::shared_ptr<const std::unordered_set<std::string>> & members,
     const std::unordered_map<std::string, FileMeta> & known,
     std::string & buf
   ) {
-    size_t size = sizeof(WATCH_RESTORE_MAGIC) + 1 + 4 + 4 + 8;
+    size_t size = sizeof(WATCH_RESTORE_MAGIC) + 4 + key.size() + 4 + 4 + 8;
     if (treeRoots) {
       for (const std::string & root : *treeRoots) {
         size += 4 + root.size();
@@ -64,9 +63,7 @@ namespace fast_fs_hash {
     buf.clear();
     buf.reserve(size);
     buf.append(WATCH_RESTORE_MAGIC, sizeof(WATCH_RESTORE_MAGIC));
-    const uint8_t flags =
-      (head.followSymlinks ? WATCH_SNAP_FOLLOW : 0) | (head.directories ? WATCH_SNAP_DIRECTORIES : 0);
-    watch_snap_put_(buf, &flags, 1);
+    watch_snap_put_str_(buf, key);
     const auto nTree = static_cast<uint32_t>(treeRoots ? treeRoots->size() : 0);
     watch_snap_put_(buf, &nTree, sizeof(nTree));
     if (treeRoots) {
@@ -119,10 +116,11 @@ namespace fast_fs_hash {
     }
   };
 
-  /** The entries' paths in `data`, a snapshot watch_snapshot_serialize wrote whole: folders only with `withDirs`. */
-  inline Napi::Array watch_snapshot_paths(Napi::Env env, const std::string & data, bool withDirs) {
-    WatchSnapReader reader{.at = data.data() + sizeof(WATCH_RESTORE_MAGIC) + 1, .end = data.data() + data.size()};
+  /** The entries' paths in `data`, a snapshot watch_snapshot_serialize wrote whole (folders only with directories). */
+  inline Napi::Array watch_snapshot_paths(Napi::Env env, const std::string & data) {
+    WatchSnapReader reader{.at = data.data() + sizeof(WATCH_RESTORE_MAGIC), .end = data.data() + data.size()};
     std::string skip;
+    reader.str(skip);
     uint32_t count32;
     reader.take(&count32, sizeof(count32));
     for (uint32_t i = 0; i < count32; ++i) {
@@ -140,30 +138,23 @@ namespace fast_fs_hash {
       uint32_t len;
       reader.take(&len, sizeof(len));
       const char * path = reader.at;
-      reader.at += len + 24;
-      uint8_t entry;
-      reader.take(&entry, 1);
-      if (withDirs || (entry & WATCH_SNAP_DIR) == 0) {
-        paths.Set(n++, watch_js_path(env, std::string(path, len)));
-      }
+      reader.at += len + 25;
+      paths.Set(n++, watch_js_path(env, std::string(path, len)));
     }
     return paths;
   }
 
-  /** `data` parsed into `head` and `out` (known, treeRoots, members); false for bytes no snapshot of this format
+  /** `data` parsed into `key` and `out` (known, treeRoots, members); false for bytes no snapshot of this format
    *  holds whole. */
-  inline bool watch_snapshot_parse(const char * data, size_t len, WatchSnapshotHead & head, WatchBaseline & out) {
+  inline bool watch_snapshot_parse(const char * data, size_t len, std::string & key, WatchBaseline & out) {
     if (len < sizeof(WATCH_RESTORE_MAGIC) || std::memcmp(data, WATCH_RESTORE_MAGIC, sizeof(WATCH_RESTORE_MAGIC)) != 0) {
       return false;
     }
     WatchSnapReader reader{.at = data + sizeof(WATCH_RESTORE_MAGIC), .end = data + len};
-    uint8_t flags;
     uint32_t nTree;
-    if (!reader.take(&flags, 1) || !reader.take(&nTree, sizeof(nTree))) {
+    if (!reader.str(key) || !reader.take(&nTree, sizeof(nTree))) {
       return false;
     }
-    head.followSymlinks = (flags & WATCH_SNAP_FOLLOW) != 0;
-    head.directories = (flags & WATCH_SNAP_DIRECTORIES) != 0;
     auto tree = std::make_shared<std::vector<std::string>>(std::min<size_t>(nTree, len));
     for (std::string & root : *tree) {
       if (!reader.str(root)) {

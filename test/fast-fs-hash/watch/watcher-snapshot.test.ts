@@ -160,14 +160,17 @@ describe.each(WATCH_BACKENDS)("Watcher snapshot (%s)", (backend) => {
     const onError = (e: Error & { code?: string }) => void errors.push(e.code ?? e.message);
     const missing = await started(dir, { backend, paths: dir, snapshot: join(dir, "missing.snap"), onError });
     const garbage = await started(dir, { backend, paths: dir, snapshot: new Uint8Array([1, 2, 3]), onError });
+    const empty = await started(dir, { backend, paths: dir, snapshot: new Uint8Array(0), onError });
     files(dir, { "a.txt": "22" });
     await missing.w.flush();
     await garbage.w.flush();
+    await empty.w.flush();
 
-    expect({ errors, missing: missing.events(), garbage: garbage.events() }).toEqual({
-      errors: ["ESNAPSHOT", "ESNAPSHOT"],
+    expect({ errors, missing: missing.events(), garbage: garbage.events(), empty: empty.events() }).toEqual({
+      errors: ["ESNAPSHOT", "ESNAPSHOT", "ESNAPSHOT"],
       missing: ["update a.txt"],
       garbage: ["update a.txt"],
+      empty: ["update a.txt"],
     });
   });
 });
@@ -215,6 +218,72 @@ describe("Watcher snapshot options", () => {
     const same = await started(dir, { paths: dir, directories: true, snapshot: bytes, onError });
 
     expect([errors, noDirs.events(), follow.events(), same.events()]).toEqual([["ESNAPSHOT", "ESNAPSHOT"], [], [], []]);
+  });
+
+  it("starts without a snapshot taken with other ignore rules, reporting ESNAPSHOT, so no ignored file comes as created", async () => {
+    const dir = freshDir();
+    files(dir, { "a.txt": "1", "dist/x.js": "1" });
+    const before = await started(dir, { paths: dir, ignore: ["dist"] });
+    const bytes = await before.w.writeSnapshot();
+    await before.w.close();
+    const errors: string[] = [];
+    const onError = (e: Error & { code?: string }) => void errors.push(e.code ?? e.message);
+
+    const other = await started(dir, { paths: dir, snapshot: bytes, onError });
+    const same = await started(dir, { paths: dir, ignore: ["dist"], snapshot: bytes, onError });
+
+    expect([errors, other.events(), same.events()]).toEqual([["ESNAPSHOT"], [], []]);
+  });
+
+  it("polling, a change a leading-edge listener makes while writeSnapshot() waits is reported at the restore", async () => {
+    const dir = freshDir();
+    let w: Watcher | undefined;
+    const delivered: string[] = [];
+    w = new Watcher({
+      gitignore: false,
+      backend: "poll",
+      paths: dir,
+      leading: true,
+      onChange: (b) => {
+        delivered.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
+        if (b.events.some((e) => e.path.endsWith("a.txt"))) {
+          files(dir, { "y.txt": "1" });
+          void w?.flush(); // a second scan, started from inside the first one's delivery
+        }
+      },
+    });
+    watchers.push(w);
+    await w.start().flush();
+    files(dir, { "a.txt": "1" });
+    const bytes = await w.writeSnapshot();
+    await w.close();
+
+    const after = await started(dir, { backend: "poll", paths: dir, snapshot: bytes });
+
+    expect([...delivered.filter((e) => e.endsWith("y.txt")), ...after.events()]).toContain("create y.txt");
+  });
+
+  it.each(WATCH_BACKENDS)("reports no delete for a root added right after start, restored (%s)", async (backend) => {
+    const base = freshDir();
+    files(base, { "a/x.txt": "1", "b/y.txt": "1" });
+    const [a, b] = [join(base, "a"), join(base, "b")];
+    const before = await started(base, { backend, paths: [a, b] });
+    const bytes = await before.w.writeSnapshot();
+    await before.w.close();
+
+    const batches: string[] = [];
+    const w = new Watcher({
+      gitignore: false,
+      backend,
+      paths: a,
+      snapshot: bytes,
+      onChange: (batch) => void batches.push(...batch.events.map((e) => `${e.type} ${relative(base, e.path)}`)),
+    });
+    watchers.push(w);
+    w.start().add(b);
+    await w.flush();
+
+    expect(batches).toEqual([]);
   });
 
   it("refuses since together with a snapshot", () => {

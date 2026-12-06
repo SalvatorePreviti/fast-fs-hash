@@ -1608,7 +1608,7 @@ namespace fast_fs_hash {
     void start() override {
       this->scan_();  // the baseline (no events: no root was scanned before)
       this->scanEvents_.clear();
-      this->w_->reportStart(this->snapshot_);
+      this->w_->reportStart(this->snapshot_, this->scannedTreeRoots_, this->scannedMembers_);
     }
 
     void started() override {
@@ -1617,9 +1617,9 @@ namespace fast_fs_hash {
     }
 
     /** The snapshot is read under scanMu_: a scan on the pool may be writing it. */
-    void writeBaseline(const WatchSnapshotHead & head, std::string & out) override {
+    void writeBaseline(const std::string & key, std::string & out) override {
       const std::scoped_lock lk(this->scanMu_);
-      watch_snapshot_serialize(head, this->scannedTreeRoots_, this->scannedMembers_, this->snapshot_, out);
+      watch_snapshot_serialize(key, this->scannedTreeRoots_, this->scannedMembers_, this->snapshot_, out);
     }
 
     /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
@@ -1748,12 +1748,14 @@ namespace fast_fs_hash {
         return;
       }
       const uint64_t covers = self->scanCovers_;  // before ingest: its JS may start another scan
+      if (covers != 0 && self->w_->barrierOutstanding() != 0) {
+        // Before ingest's JS can start another scan: a snapshot asked is copied as this scan left it. Delivered at the
+        // next loop turn, with what ingest merges now.
+        self->w_->barrierMet(covers, self);
+      }
       if (!evs.empty()) {
         self->w_->ingest(evs);  // a leading-edge onChange may close us, or ask another barrier, here; an empty scan
                                 // never restarts the debounce of what is pending
-      }
-      if (covers != 0 && self->w_->barrierOutstanding() != 0) {
-        self->w_->barrierMet(covers, self);
       }
       if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
         self->kickScan_();  // asked while this scan ran
@@ -1995,34 +1997,27 @@ namespace fast_fs_hash {
     {
       const std::scoped_lock lk(this->inboxMu_);
       if (std::ranges::none_of(this->snapshotAsks_, [seq](const SnapshotAsk & ask) {
-            return !ask.taken && ask.seq <= seq;
+            return ask.bytes.empty() && ask.seq <= seq;
           })) [[likely]] {
         return;
       }
     }
-    const WatchSnapshotHead head{.followSymlinks = this->followSymlinks_, .directories = this->directories_};
     std::string bytes;
-    if (backend != nullptr) {
-      backend->writeBaseline(head, bytes);
-    } else {
-      const WatchConfigSnapshot cfg = this->snapshotConfig();
-      watch_snapshot_serialize(head, cfg.treeRoots, cfg.members, {}, bytes);
-    }
+    backend->writeBaseline(this->snapshotKey_, bytes);
     const std::scoped_lock lk(this->inboxMu_);
     for (auto & ask : this->snapshotAsks_) {
-      if (!ask.taken && ask.seq <= seq) {
-        ask.bytes = bytes;
-        ask.taken = true;
+      if (ask.bytes.empty() && ask.seq <= seq) {
+        ask.bytes = bytes;  // never empty: a snapshot starts with its magic
       }
     }
   }
 
   inline void Watcher::settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due) {
     for (auto & ask : due) {
-      if (!ask.taken || this->closing_) {
+      if (ask.bytes.empty() || this->closing_) {
         ask.deferred.Reject(Napi::Error::New(env, "Watcher is closed").Value());
       } else if (ask.list) {
-        ask.deferred.Resolve(watch_snapshot_paths(env, ask.bytes, this->directories_));
+        ask.deferred.Resolve(watch_snapshot_paths(env, ask.bytes));
       } else {
         ask.deferred.Resolve(Napi::Buffer<char>::Copy(env, ask.bytes.data(), ask.bytes.size()));
       }
@@ -2044,26 +2039,33 @@ namespace fast_fs_hash {
         return;
       }
     }
-    WatchSnapshotHead head;
+    std::string key;
     auto restore = std::make_unique<WatchBaseline>();
-    const bool parsed = watch_snapshot_parse(this->snapshotBytes_.data(), this->snapshotBytes_.size(), head, *restore);
+    const bool parsed = watch_snapshot_parse(this->snapshotBytes_.data(), this->snapshotBytes_.size(), key, *restore);
     std::string().swap(this->snapshotBytes_);
     if (!parsed) {
       this->reportError("not a watch snapshot, or written by another version", "ESNAPSHOT");
       return;
     }
-    // Both options change what an entry is (a link's meta, the folders held): another's entries would all differ.
-    if (head.followSymlinks != this->followSymlinks_ || head.directories != this->directories_) {
-      this->reportError("the watch snapshot was taken with other followSymlinks or directories options", "ESNAPSHOT");
+    // The rules and options decide which entries a baseline holds and what each means: under others, an entry the old
+    // rules left out would come as created.
+    if (key != this->snapshotKey_) {
+      this->reportError(
+        "the watch snapshot was taken with other ignore, followSymlinks or directories options", "ESNAPSHOT"
+      );
       return;
     }
     this->restore_ = std::move(restore);
   }
 
-  inline void Watcher::reportRestore_(const std::unordered_map<std::string, FileMeta> & baseline) {
-    const WatchConfigSnapshot cfg = this->snapshotConfig();
+  inline void Watcher::reportRestore_(
+    const std::unordered_map<std::string, FileMeta> & baseline,
+    const std::shared_ptr<const std::vector<std::string>> & treeRoots,
+    const std::shared_ptr<const std::unordered_set<std::string>> & members
+  ) {
+    const WatchConfigSnapshot cfg = this->snapshotConfig();  // its ignore and follow: fixed for the watcher's life
     std::vector<RawEvent> evs;
-    watch_diff_kept(*this->restore_, baseline, *cfg.ignore, cfg.followSymlinks, cfg.treeRoots, cfg.members, evs);
+    watch_diff_kept(*this->restore_, baseline, *cfg.ignore, cfg.followSymlinks, treeRoots, members, evs);
     this->restore_.reset();
     if (!evs.empty()) {
       this->pushEventsFromBackendThread(std::move(evs));

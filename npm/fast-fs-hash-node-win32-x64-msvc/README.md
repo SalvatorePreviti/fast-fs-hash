@@ -662,7 +662,7 @@ await next.start().flush(); // the first batch: what changed while nothing ran
 `writeSnapshot()` reads no file system: it serializes the watcher's state once every change made before the call has
 been delivered, so a restore reports each change made after it once (one made during the call, at least once). The
 restore is folded into the walk `start()` makes anyway, and compares only the paths both watchers watch (other roots or
-files are fine). A snapshot that cannot be read, is not one, or was taken with other `followSymlinks` or `directories`
+files are fine). A snapshot that cannot be read, is not one, or was taken with other ignore rules, `followSymlinks` or `directories`
 options goes to `onError` as `ESNAPSHOT`, and the watcher starts without it. It holds inodes: restore it on the machine
 that wrote it. `await w.getWatched()` lists every path the watcher watches, read the same way.
 
@@ -901,6 +901,7 @@ On a network volume (NFS, SMB) the event backends may miss the changes made from
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EBACKEND` | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`.                                                |
 | `ELIMIT`   | The OS watch or descriptor limit was hit (inotify's `fs.inotify.max_user_watches`, kqueue's descriptors): the watcher gives back every watch it held and polls the whole tree from then on; `watcher.backend` reads `"poll"`. |
+| `ESNAPSHOT` | The `snapshot` option cannot be used (unreadable, not a snapshot, or taken with other ignore, `followSymlinks` or `directories` options): the watcher starts without it. |
 
 Each code is reported once per backend. A file or folder removed while it is being watched, or a root that does not
 exist, is no error. Codes are forward-compatible: treat an unknown code as `EBACKEND`.

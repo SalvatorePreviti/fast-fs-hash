@@ -130,12 +130,6 @@ namespace fast_fs_hash {
     std::shared_ptr<const std::vector<std::string>> treeRoots;  // with members, what `known` covers
   };
 
-  /** The options shaping a baseline's entries, written in a snapshot (WatchSnapshotFormat.h). */
-  struct WatchSnapshotHead {
-    bool followSymlinks = false;
-    bool directories = false;
-  };
-
   /**
    * Backend interface. One concrete backend per watcher, chosen by platform /
    * the `backend` option. Lives and is driven entirely on the loop thread
@@ -195,8 +189,8 @@ namespace fast_fs_hash {
     virtual void checkResolutions(bool /*barrier*/) {}
 
     /** On the thread meeting a barrier, which owns the baseline: the baseline and the targets it covers serialized
-     *  into `out` (watch_snapshot_serialize). */
-    virtual void writeBaseline(const WatchSnapshotHead & head, std::string & out) = 0;
+     *  into `out` with `key` (watch_snapshot_serialize). */
+    virtual void writeBaseline(const std::string & key, std::string & out) = 0;
 
     /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
     virtual WatchBaseline takeBaseline() { return {}; }
@@ -284,38 +278,41 @@ namespace fast_fs_hash {
       Napi::Promise::Deferred deferred;
       std::string bytes;
       bool list;  // getWatched: resolved with the paths, not the bytes
-      bool taken;
     };
 
-    /** Loop thread: resolve `deferred` with the baseline as a snapshot (a Buffer), or with `list` as its paths, once
-     *  every change on disk before the call is delivered, the baseline copied where the backend meets that barrier: it
-     *  holds exactly what was delivered. Rejected when closing. */
+    /** Loop thread: resolve `deferred` with the baseline as a snapshot (a Buffer), or `list`: its paths, once a barrier
+     *  delivered every change on disk before the call, copied where the backend meets it: it holds every change that
+     *  barrier delivers (one read after the copy comes again at a restore). Rejected when closing. */
     void snapshot(Napi::Promise::Deferred deferred, bool list) {
       if (this->closing_) {
         deferred.Reject(Napi::Error::New(Napi::Env(this->env_), "Watcher is closed").Value());
         return;
       }
-      const uint64_t seq = this->barrierAsked_.load(std::memory_order_relaxed) + 1;
-      {
-        const std::scoped_lock lk(this->inboxMu_);
-        this->snapshotAsks_.push_back(
-          SnapshotAsk{.seq = seq, .deferred = deferred, .bytes = {}, .list = list, .taken = false}
-        );
-      }
-      this->barrier(Napi::Promise::Deferred::New(Napi::Env(this->env_)));
+      SnapshotAsk ask{.seq = 0, .deferred = deferred, .bytes = {}, .list = list};
+      this->barrier(Napi::Promise::Deferred::New(Napi::Env(this->env_)), &ask);
     }
+
+    /** The options shaping a baseline's entries (ignore, followSymlinks, directories), written in each snapshot: one
+     *  restored must hold the same. Before start. */
+    void setSnapshotKey(std::string key) { this->snapshotKey_ = std::move(key); }
 
     /** Restore from a snapshot (WatchOptions.snapshot) at start: its path, read on the pool, or its bytes. */
     void setSnapshot(std::string path, std::string bytes) {
       this->snapshotPath_ = std::move(path);
       this->snapshotBytes_ = std::move(bytes);
+      this->snapshotGiven_ = true;
     }
 
-    /** A backend's initial baseline taken, on the thread owning `baseline`: what changed since the restored snapshot,
-     *  or its files modified at or after since as updates, go to the core. Any thread: both are set before start. */
-    void reportStart(const std::unordered_map<std::string, FileMeta> & baseline) {
+    /** A backend's initial baseline taken, on the thread owning `baseline`, for the targets `treeRoots` and `members`:
+     *  what changed since the restored snapshot, or its files modified at or after since as updates, go to the core.
+     *  Any thread: both are set before start. */
+    void reportStart(
+      const std::unordered_map<std::string, FileMeta> & baseline,
+      const std::shared_ptr<const std::vector<std::string>> & treeRoots,
+      const std::shared_ptr<const std::unordered_set<std::string>> & members
+    ) {
       if (this->restore_) {
-        this->reportRestore_(baseline);
+        this->reportRestore_(baseline, treeRoots, members);
         return;
       }
       if (!this->sinceMs_) [[likely]] {
@@ -457,10 +454,6 @@ namespace fast_fs_hash {
     /** Returns at once: the backend's baseline runs on the pool, and finishStart_ arms the rest once it is taken. */
     void start() {
       this->refreshPresence_();
-      if (!this->backend_) {
-        this->startPresenceTimer_();
-        return;
-      }
       this->startState_.store(START_RUNNING, std::memory_order_relaxed);
       this->startTask_.w = this;
       this->addon_->pool.enqueue(this->startTask_);
@@ -503,23 +496,24 @@ namespace fast_fs_hash {
 
     /** Resolve `deferred` once every change on disk before this call has been delivered
      *  (the debounce bypassed). Resolved at once when closing; resolved by close(). */
-    void barrier(Napi::Promise::Deferred deferred) {
+    void barrier(Napi::Promise::Deferred deferred, SnapshotAsk * ask = nullptr) {
       if (this->closing_) {
         deferred.Resolve(Napi::Env(this->env_).Undefined());
         return;
       }
       const uint64_t seq = this->barrierAsked_.load(std::memory_order_relaxed) + 1;
       this->barrierAsked_.store(seq, std::memory_order_release);
+      if (ask != nullptr) {  // before the backend is asked: a loop-thread backend meets it inside the call
+        ask->seq = seq;
+        const std::scoped_lock lk(this->inboxMu_);
+        this->snapshotAsks_.push_back(std::move(*ask));
+      }
       this->barriers_.emplace_back(seq, deferred);
       this->updateRef_();  // a pending barrier keeps the process alive until it resolves
       if (this->starting_()) {
         return;  // asked of the backend once its baseline is taken (finishStart_)
       }
-      if (this->backend_) {
-        this->askBackendBarrier_(seq);
-      } else {
-        this->barrierMet(seq, nullptr);
-      }
+      this->askBackendBarrier_(seq);
     }
 
     void askBackendBarrier_(uint64_t seq) {
@@ -537,7 +531,7 @@ namespace fast_fs_hash {
       return asked > this->barrierMet_ ? asked : 0;
     }
 
-    /** `backend` (null: none) met barrier `seq`, after ingesting or pushing every earlier event, on the thread owning
+    /** `backend` met barrier `seq`, after ingesting or pushing every earlier event, on the thread owning
      *  its baseline. Any thread; it is delivered at the next loop turn, never inside a JS call. */
     void barrierMet(uint64_t seq, IWatchBackend * backend) {
       if (this->fallbackWanted_.load(std::memory_order_acquire)) {
@@ -694,7 +688,7 @@ namespace fast_fs_hash {
     /** Replace the backend by a PollBackend seeded with its baseline (defined in PollBackend.h). */
     void swapToPoll_();
 
-    /** On the thread meeting barrier `seq` (`backend`'s, owning its baseline; null: none): the baseline serialized
+    /** On the thread meeting barrier `seq` (`backend`'s, owning its baseline): the baseline serialized
      *  for each snapshot asked at or before it (defined in PollBackend.h). */
     void takeSnapshots_(uint64_t seq, IWatchBackend * backend);
 
@@ -703,11 +697,15 @@ namespace fast_fs_hash {
     void settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due);
 
     /** On the start task, before the backend's baseline: the snapshot read and parsed into restore_, or reported
-     *  through onError (defined in WatchSnapshotFormat.h). */
+     *  through onError (defined in PollBackend.h). */
     void loadSnapshot_();
 
     /** `baseline` diffed against restore_ under the paths both watch, pushed to the core; restore_ freed. */
-    void reportRestore_(const std::unordered_map<std::string, FileMeta> & baseline);
+    void reportRestore_(
+      const std::unordered_map<std::string, FileMeta> & baseline,
+      const std::shared_ptr<const std::vector<std::string>> & treeRoots,
+      const std::shared_ptr<const std::unordered_set<std::string>> & members
+    );
 
     /** At the async turn: swap a failed backend, deliver errors and ingest the inbox, deliver what
      *  is due (deliverDue_), then resolve the barriers whose batch went. */
@@ -1110,6 +1108,8 @@ namespace fast_fs_hash {
     bool leading_ = false;
     bool alwaysStat_ = false;  // batches carry each file create's and update's size and mtime
     std::optional<double> sinceMs_;  // WatchOptions.since: set before start, read by the backends' start
+    std::string snapshotKey_;  // setSnapshotKey: written in each snapshot, matched by a restored one
+    bool snapshotGiven_ = false;  // WatchOptions.snapshot set: restored, or ESNAPSHOT reported
     std::string snapshotPath_;  // WatchOptions.snapshot as a path, read by the start task
     std::string snapshotBytes_;  // WatchOptions.snapshot as bytes, or the file read; freed once parsed
     std::unique_ptr<WatchBaseline> restore_;  // the snapshot parsed: diffed at reportStart, then freed
@@ -1162,7 +1162,7 @@ namespace fast_fs_hash {
       Watcher * w = nullptr;
       void run() noexcept override {
         Watcher * watcher = this->w;
-        if (!watcher->snapshotPath_.empty() || !watcher->snapshotBytes_.empty()) [[unlikely]] {
+        if (watcher->snapshotGiven_) [[unlikely]] {
           watcher->loadSnapshot_();
         }
         watcher->backend_->start();

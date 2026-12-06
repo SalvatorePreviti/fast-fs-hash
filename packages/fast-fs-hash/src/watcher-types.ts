@@ -224,8 +224,8 @@ export interface WatchOptions {
    * changed or deleted since the snapshot, once, as the net change (`await watcher.start().flush()` waits for it), so
    * a tool restarted catches up on what changed while it was not running. Only the paths both the snapshot's
    * watcher and this one watch are compared. A snapshot that cannot be read, is not one, or was taken with other
-   * `followSymlinks` or `directories` options is reported through `onError` (`ESNAPSHOT`) and the watcher starts
-   * without it. Not with {@link since}. Default `undefined`.
+   * ignore rules (`ignore`, `gitignore`, `depth`), `followSymlinks` or `directories` is reported through `onError`
+   * (`ESNAPSHOT`) and the watcher starts without it. Not with {@link since}. Default `undefined`.
    */
   snapshot?: string | Uint8Array | undefined;
   /**

@@ -139,6 +139,7 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       waitForGit: false,
       since: undefined,
       snapshot: undefined,
+      snapshotKey: "",
     };
     const handle = b.watchStart(config, (batch) => {
       batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path}`));

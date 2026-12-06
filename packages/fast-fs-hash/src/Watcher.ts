@@ -400,6 +400,7 @@ export class Watcher {
   #alwaysStat: boolean;
   #since: number | undefined;
   #snapshot: string | Uint8Array | undefined;
+  #snapshotKey: string; // every option shaping which entries the baseline holds: a snapshot must match it
   #waitForGit: boolean;
   #ref: boolean;
   #maxQueue: number;
@@ -424,7 +425,8 @@ export class Watcher {
     this.#roots = toList(options.paths);
     this.#members = new Set(toList(options.files));
 
-    this.#ignore = ignoreCreate(nativeIgnore(options));
+    const ignoreSpec = nativeIgnore(options);
+    this.#ignore = ignoreCreate(ignoreSpec);
     const filter = options.filter;
     // A throw keeps its own event (no change is lost) and goes to the error listeners once per batch.
     this.#filter =
@@ -440,6 +442,7 @@ export class Watcher {
 
     this.#followSymlinks = options.followSymlinks ?? false;
     this.#directories = options.directories ?? false;
+    this.#snapshotKey = JSON.stringify([ignoreSpec, this.#followSymlinks, this.#directories]);
     this.#normalizePaths = options.normalizePaths ?? true;
     this.#pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.#debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
@@ -504,6 +507,7 @@ export class Watcher {
       waitForGit: this.#waitForGit,
       since: this.#since,
       snapshot: this.#snapshot,
+      snapshotKey: this.#snapshotKey,
     };
     this.#handle = watchStart(config, this.#onNativeChange, this.#onNativeError);
     this.#snapshot = undefined; // copied or read by the native start: not held for the watcher's life

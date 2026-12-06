@@ -206,8 +206,8 @@ namespace fast_fs_hash {
     }
 
     /** On the thread meeting a barrier: the one writing known_ (the loop, FSEvents' queue, Win32's watcher thread). */
-    void writeBaseline(const WatchSnapshotHead & head, std::string & out) override {
-      watch_snapshot_serialize(head, this->treeRoots_, this->members_, this->known_, out);
+    void writeBaseline(const std::string & key, std::string & out) override {
+      watch_snapshot_serialize(key, this->treeRoots_, this->members_, this->known_, out);
     }
 
     WatchBaseline takeBaseline() override {
