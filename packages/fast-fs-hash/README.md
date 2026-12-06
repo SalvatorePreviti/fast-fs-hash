@@ -51,27 +51,27 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
 
 Every export, grouped by the job it does. Each links to its section.
 
-| Task                                          | API                                                                                                    |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Cache a build on a file set**               | [`FileHashCache`](#filehashcache--binary-cache-invalidation)                                           |
-| **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                      |
-| **Detect changes while you were not running** | [`writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection)               |
-| **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                       |
-| **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                            |
-| **Hash without allocating**                   | [`…To` variants](#zero-allocation-to-variants)                                                         |
-| **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                  |
-| **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience) |
-| **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                       |
-| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                   |
-| **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                     |
-| **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                |
-| **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                               |
-| **Enforce cache retention**                   | [`pruneFiles`, `removeFiles`](#prune-files)                                                            |
-| **Reclaim node's compile cache**              | [`pruneNodeCompileCache`](#prunenodecompilecache)                                                      |
-| **Run a chore once per interval**             | [`tryLease`, `withLease`](#global-leases)                                                              |
-| **Compress a block**                          | [`lz4CompressBlock`, `lz4DecompressBlock`, `lz4ReadAndCompress`](#lz4-block-compression)               |
-| **Normalize paths**                           | [`toRelativePath`, `normalizeFilePaths`, `findCommonRootPath`](#utility-functions)                     |
-| **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                 |
+| Task                                          | API                                                                                                                    |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Cache a build on a file set**               | [`FileHashCache`](#filehashcache--binary-cache-invalidation)                                                           |
+| **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
+| **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
+| **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
+| **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
+| **Hash without allocating**                   | [`…To` variants](#zero-allocation-to-variants)                                                                         |
+| **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                                  |
+| **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
+| **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
+| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                                   |
+| **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
+| **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                                |
+| **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                                               |
+| **Enforce cache retention**                   | [`pruneFiles`, `removeFiles`](#prune-files)                                                                            |
+| **Reclaim node's compile cache**              | [`pruneNodeCompileCache`](#prunenodecompilecache)                                                                      |
+| **Run a chore once per interval**             | [`tryLease`, `withLease`](#global-leases)                                                                              |
+| **Compress a block**                          | [`lz4CompressBlock`, `lz4DecompressBlock`, `lz4ReadAndCompress`](#lz4-block-compression)                               |
+| **Normalize paths**                           | [`toRelativePath`, `normalizeFilePaths`, `findCommonRootPath`](#utility-functions)                                     |
+| **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
@@ -630,7 +630,31 @@ using w = new Watcher({ paths: "./src", onChange }).start();
 
 ### Snapshot / since (offline change detection)
 
-Detect what changed while nothing was watching:
+A watcher can save what it knows and a later one resume from it: the restarted watcher's first batch holds each file
+created, changed or deleted since the snapshot, once (the net change: a file edited then deleted is one `delete`).
+
+```ts
+import { Watcher } from "fast-fs-hash";
+
+const w = new Watcher({ paths: "./src", onChange });
+await w.start().flush();
+// …before exiting:
+await w.writeSnapshot(".cache/watch.snap"); // or: const bytes = await w.writeSnapshot();
+await w.close();
+
+// …on the next run:
+const next = new Watcher({ paths: "./src", onChange, snapshot: ".cache/watch.snap" }); // or snapshot: bytes
+await next.start().flush(); // the first batch: what changed while nothing ran
+```
+
+`writeSnapshot()` reads no file system: it serializes the watcher's state once every change made before the call has
+been delivered, so a restore reports each change made after it once (one made during the call, at least once). The
+restore is folded into the walk `start()` makes anyway, and compares only the paths both watchers watch (other roots or
+files are fine). A snapshot that cannot be read, is not one, or was taken with other `followSymlinks` or `directories`
+options goes to `onError` as `ESNAPSHOT`, and the watcher starts without it. It holds inodes: restore it on the machine
+that wrote it. `await w.getWatched()` lists every path the watcher watches, read the same way.
+
+Without a running watcher, detect what changed under one root:
 
 ```ts
 import { writeWatchSnapshot, getWatchEventsSince } from "fast-fs-hash";
@@ -700,32 +724,33 @@ cache.closeWatcher(); // when done
 
 ### Watcher options
 
-| Option           | Type                                  | Default       | Description                                                                                                                            |
-| ---------------- | ------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `paths`          | `string \| string[]`                  | —             | Directories (recursive) and/or files to watch.                                                                                         |
-| `files`          | `string[]`                            | —             | Files watched whatever the rules say, each through its own folder alone.                                                               |
-| `ignore`         | `string[]`                            | —             | Paths and globs not to watch, like @parcel/watcher.                                                                                    |
-| `ignoreRules`    | `string[]`                            | —             | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                                          |
-| `gitignore`      | `boolean`                             | `true`        | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                                           |
-| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`). |
-| `depth`          | `number`                              | —             | Levels of folders below each root to watch (`0`: the root's own entries).                                                              |
-| `filter`         | `(path, isDir) => boolean`            | —             | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`.                  |
-| `debounceMs`     | `number`                              | `30`          | Debounce window before a batch is delivered.                                                                                           |
-| `maxDebounceMs`  | `number`                              | `300`         | Hard cap on how long debouncing may delay a batch.                                                                                     |
-| `leading`        | `boolean`                             | `false`       | Deliver the first change of a burst immediately, then debounce.                                                                        |
-| `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                  |
-| `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                            |
-| `since`          | `number`                              | —             | Report at start each file modified at or after it (ms since 1970) as an `update`. See below.                                           |
-| `normalizePaths` | `boolean`                             | `true`        | Emit forward-slash, absolute paths.                                                                                                    |
-| `followSymlinks` | `boolean`                             | `false`       | Follow symlinks: every path to a file. Else a symlink is a file itself. A symlink root or member: always.                              |
-| `directories`    | `boolean`                             | `false`       | Also emit directory create/delete (`isDir`). Supported on all backends.                                                                |
-| `backend`        | `WatchBackend`                        | `"default"`   | The OS mechanism; see [Watcher backends](#watcher-backends).                                                                           |
-| `pollIntervalMs` | `number`                              | `50`          | Poll interval for the poll/fallback backend.                                                                                           |
-| `maxQueue`       | `number`                              | `4096`        | Max batches buffered for a `for await` consumer before oldest drop→overflow.                                                           |
-| `ref`            | `boolean`                             | `false`       | Keep the process alive while watching.                                                                                                 |
-| `signal`         | `AbortSignal`                         | —             | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                                                           |
-| `onChange`       | `(batch) => void`                     | —             | Change listener (also attachable via `.on("change", …)`).                                                                              |
-| `onError`        | `(err) => void`                       | —             | Error listener.                                                                                                                        |
+| Option           | Type                                  | Default       | Description                                                                                                                                   |
+| ---------------- | ------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paths`          | `string \| string[]`                  | —             | Directories (recursive) and/or files to watch.                                                                                                |
+| `files`          | `string[]`                            | —             | Files watched whatever the rules say, each through its own folder alone.                                                                      |
+| `ignore`         | `string[]`                            | —             | Paths and globs not to watch, like @parcel/watcher.                                                                                           |
+| `ignoreRules`    | `string[]`                            | —             | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                                                 |
+| `gitignore`      | `boolean`                             | `true`        | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                                                  |
+| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`).        |
+| `depth`          | `number`                              | —             | Levels of folders below each root to watch (`0`: the root's own entries).                                                                     |
+| `filter`         | `(path, isDir) => boolean`            | —             | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`.                         |
+| `debounceMs`     | `number`                              | `30`          | Debounce window before a batch is delivered.                                                                                                  |
+| `maxDebounceMs`  | `number`                              | `300`         | Hard cap on how long debouncing may delay a batch.                                                                                            |
+| `leading`        | `boolean`                             | `false`       | Deliver the first change of a burst immediately, then debounce.                                                                               |
+| `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                         |
+| `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                                   |
+| `since`          | `number`                              | —             | Report at start each file modified at or after it (ms since 1970) as an `update`. See below.                                                  |
+| `snapshot`       | `string \| Uint8Array`                | —             | Resume from `writeSnapshot()`'s path or bytes: report at start what changed since. See [Snapshot](#snapshot--since-offline-change-detection). |
+| `normalizePaths` | `boolean`                             | `true`        | Emit forward-slash, absolute paths.                                                                                                           |
+| `followSymlinks` | `boolean`                             | `false`       | Follow symlinks: every path to a file. Else a symlink is a file itself. A symlink root or member: always.                                     |
+| `directories`    | `boolean`                             | `false`       | Also emit directory create/delete (`isDir`). Supported on all backends.                                                                       |
+| `backend`        | `WatchBackend`                        | `"default"`   | The OS mechanism; see [Watcher backends](#watcher-backends).                                                                                  |
+| `pollIntervalMs` | `number`                              | `50`          | Poll interval for the poll/fallback backend.                                                                                                  |
+| `maxQueue`       | `number`                              | `4096`        | Max batches buffered for a `for await` consumer before oldest drop→overflow.                                                                  |
+| `ref`            | `boolean`                             | `false`       | Keep the process alive while watching.                                                                                                        |
+| `signal`         | `AbortSignal`                         | —             | Close the watcher on abort, as `close()`; already aborted, `start()` throws.                                                                  |
+| `onChange`       | `(batch) => void`                     | —             | Change listener (also attachable via `.on("change", …)`).                                                                                     |
+| `onError`        | `(err) => void`                       | —             | Error listener.                                                                                                                               |
 
 Each `onChange` receives a `WatchBatch`: `{ events: { path, type, isDir }[], paths: string[], overflow: boolean }`.
 There is no rename event: a file moved is a `delete` of its old path and a `create` of its new one, and so is a folder
@@ -740,7 +765,7 @@ the change, the last one when a batch merges several. A `delete` and a folder ev
 
 With `since` (milliseconds since 1970, as `Date.now()`), a tool restarted catches up: once `start()` has read the trees,
 each watched file modified at or after it comes as an `update` in the first batch (`await w.start().flush()` waits for
-it). Folders and files deleted meanwhile are not reported (`getWatchEventsSince` reports those), nor roots added later.
+it). Folders and files deleted meanwhile are not reported (a `snapshot` reports those), nor roots added later.
 
 The `Watcher` can also be consumed by pulling — `for await (const batch of w)` or `await w.once("change")` —
 paused/resumed (`w.pause()` / `w.resume()`, re-entrant), and started/stopped without blocking (`w.start()` /
