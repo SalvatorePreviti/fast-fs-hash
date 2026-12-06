@@ -1535,6 +1535,46 @@ namespace fast_fs_hash {
       watch_tree_reaches(ign, follow, *tree, path, meta.isDir);
   }
 
+  /** `known` against `old`, another target set's baseline (a retarget's, a restored snapshot's), over the paths both
+   *  watch: create and update where old covered the path, delete where both cover it; the rest is silent. */
+  inline void watch_diff_kept(
+    const WatchBaseline & old,
+    const std::unordered_map<std::string, FileMeta> & known,
+    const IgnoreSet & ign,
+    bool follow,
+    const std::shared_ptr<const std::vector<std::string>> & treeRoots,
+    const std::shared_ptr<const std::unordered_set<std::string>> & members,
+    std::vector<RawEvent> & out
+  ) {
+    for (const auto & kv : known) {
+      if (!watch_targets_cover_entry(ign, follow, old.treeRoots, old.members, kv.first, kv.second)) {
+        continue;
+      }
+      const auto it = old.known.find(kv.first);
+      if (it == old.known.end()) {
+        out.push_back(
+          RawEvent{
+            .path = kv.first,
+            .type = WatchEventType::Create,
+            .isDir = kv.second.isDir,
+            .size = kv.second.size,
+            .mtime_ns = kv.second.mtime_ns,
+          }
+        );
+      } else {
+        watch_emit_present(kv.first, it->second, kv.second, out);
+      }
+    }
+    for (const auto & kv : old.known) {
+      if (
+        !known.contains(kv.first) && watch_targets_cover_entry(ign, follow, treeRoots, members, kv.first, kv.second) &&
+        watch_targets_cover_entry(ign, follow, old.treeRoots, old.members, kv.first, kv.second)
+      ) {
+        out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
+      }
+    }
+  }
+
   /**
    * Portable poll/brute-force backend (fallback + `backend: "poll"`).
    *

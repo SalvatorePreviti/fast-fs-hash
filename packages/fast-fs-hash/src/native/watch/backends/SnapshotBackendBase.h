@@ -217,35 +217,7 @@ namespace fast_fs_hash {
     /** Diff the new baseline against `old` over the paths both watch: a change whose
      *  event was unread at the rebuild is delivered, not absorbed; the rest is silent. */
     void diffKept_(const WatchBaseline & old, std::vector<RawEvent> & out) const {
-      const IgnoreSet & ign = this->ignoreOrEmpty();
-      for (const auto & kv : this->known_) {
-        if (!watch_targets_cover_entry(ign, this->follow_, old.treeRoots, old.members, kv.first, kv.second)) {
-          continue;
-        }
-        const auto it = old.known.find(kv.first);
-        if (it == old.known.end()) {
-          out.push_back(
-            RawEvent{
-              .path = kv.first,
-              .type = WatchEventType::Create,
-              .isDir = kv.second.isDir,
-              .size = kv.second.size,
-              .mtime_ns = kv.second.mtime_ns,
-            }
-          );
-        } else {
-          watch_emit_present(kv.first, it->second, kv.second, out);
-        }
-      }
-      for (const auto & kv : old.known) {
-        if (
-          !this->known_.contains(kv.first) &&
-          watch_targets_cover_entry(ign, this->follow_, this->treeRoots_, this->members_, kv.first, kv.second) &&
-          watch_targets_cover_entry(ign, this->follow_, old.treeRoots, old.members, kv.first, kv.second)
-        ) {
-          out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
-        }
-      }
+      watch_diff_kept(old, this->known_, this->ignoreOrEmpty(), this->follow_, this->treeRoots_, this->members_, out);
     }
 
     /** Each root's realpath into rootReal_, for the roots in place (empty when missing). */
