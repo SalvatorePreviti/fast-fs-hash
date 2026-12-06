@@ -199,8 +199,8 @@ namespace fast_fs_hash {
   }
 
   /** A work tree's git state as `gitState` reports its moves: HEAD's text, the oid the ref it names holds (loose, else
-   *  packed; a reftable repository's table lists), and the index. Each file is read again only when its stamp moved,
-   *  and a move is a change of what it holds, never a rewrite alone. Loop thread only. */
+   *  packed; a reftable repository's table lists), and the index, each re-read once its stamp moved and moved only when
+   *  what it holds changed. The start task takes the first state, then the loop thread alone. */
   struct GitWorkTreeState {
     std::string top;
     std::string gitDir;  // HEAD and the index (a linked worktree's own)
@@ -214,26 +214,31 @@ namespace fast_fs_hash {
     GitFileStamp tableStamp;  // a reftable repository's linked worktree: its own table list, HEAD's ref there
     GitFileStamp indexStamp;
     XXH128_hash_t index{};  // git_index_digest_'s, else the stamp's fields: an unreadable index moves when rewritten
-    size_t oidSize = 20;  // SHA-1's; SHA-256's under extensions.objectFormat
+    size_t oidSize = 0;  // SHA-1's 20, SHA-256's 32 under extensions.objectFormat; 0 until the first refresh
+    std::string indexLock;  // waitForGit's: git holds the index while it exists
 
     explicit GitWorkTreeState(std::string workTreeTop) : top(std::move(workTreeTop)) {
       GitStampedFiles read;
       git_top_dirs_(this->top, read, this->gitDir, this->commonDir);
-      std::string config;
-      if (git_read_file_(this->commonDir + "/config", config, false)) {
-        for (char & letter : config) {
-          letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
-        }
-        const size_t key = config.find("objectformat");
-        const size_t value = key == std::string::npos ? key : config.find_first_not_of(" \t=", key + 12);
-        if (value != std::string::npos && config.compare(value, 6, "sha256") == 0) {
-          this->oidSize = 32;
-        }
-      }
+      this->indexLock = this->gitDir + "/index.lock";
     }
 
-    /** Read what moved since the last call; whether the state differs. */
+    /** Read what moved since the last call (the first call takes the state); whether the state differs. */
     bool refresh() {
+      if (this->oidSize == 0) [[unlikely]] {
+        this->oidSize = 20;
+        std::string config;
+        if (git_read_file_(this->commonDir + "/config", config, false)) {
+          for (char & letter : config) {
+            letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+          }
+          const size_t key = config.find("objectformat");
+          const size_t value = key == std::string::npos ? key : config.find_first_not_of(" \t=", key + 12);
+          if (value != std::string::npos && config.compare(value, 6, "sha256") == 0) {
+            this->oidSize = 32;
+          }
+        }
+      }
       bool moved = false;
       const GitFileStamp headStamp = git_stamp_(this->gitDir + "/HEAD", false);
       const bool headRead = headStamp != this->headStamp;

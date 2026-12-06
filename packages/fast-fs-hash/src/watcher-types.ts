@@ -237,9 +237,9 @@ export interface WatchOptions {
    * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch
    * once it is released, at most 50 ms after (or `debounceMs`, if longer), instead of one batch per `maxDebounceMs`.
    * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, found as the
-   * watcher starts and at each target change; repositories nested inside a tree are not checked. `flush()` delivers
-   * through the hold. A lock left behind by a git process that crashed holds delivery until it is removed (git itself
-   * refuses to run until then).
+   * watcher starts and at each target change (with {@link gitState}, every half second as well); repositories nested
+   * inside a tree are not checked. `flush()` delivers through the hold. A lock left behind by a git process that
+   * crashed holds delivery until it is removed (git itself refuses to run until then).
    * Default false.
    */
   waitForGit?: boolean;

@@ -652,22 +652,6 @@ namespace fast_fs_hash {
       xdgGit_(xdg_git_(this->env_)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
-    /** The `index.lock` paths of the work trees holding `roots` (git_work_tree_tops), each in its git directory (a
-     *  linked worktree's own). */
-    static std::vector<std::string> indexLocks(const std::vector<std::string> & roots) {
-      const std::vector<std::string> tops = git_work_tree_tops(roots);
-      std::vector<std::string> locks;
-      locks.reserve(tops.size());
-      GitStampedFiles read;
-      std::string gitDir;
-      std::string commonDir;
-      for (const std::string & top : tops) {
-        git_top_dirs_(top, read, gitDir, commonDir);
-        locks.push_back(gitDir + "/index.lock");
-      }
-      return locks;
-    }
-
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
      *  per-thread memo of its frames keys on it. */
     uint64_t id() const noexcept { return this->id_.load(std::memory_order_acquire); }
@@ -1016,7 +1000,7 @@ namespace fast_fs_hash {
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
     bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
-      top = top && folder != "/";  // `/` is never a work tree's top, as for indexLocks
+      top = top && folder != "/";  // `/` is never a work tree's top, as for git_work_tree_tops
       const int8_t was = state.isTop;
       const bool unseen = state.topUnseen;
       state.topUnseen = lazy && top;

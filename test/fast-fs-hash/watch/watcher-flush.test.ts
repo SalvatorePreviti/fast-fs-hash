@@ -1325,6 +1325,38 @@ for (const backend of WATCH_BACKENDS) {
       }
     });
 
+    it("holds for the index lock of a work tree made after start, with gitState on too (waitForGit)", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ffh-nogit-")); // the checkout's own work tree holds every fixture
+      try {
+        const timing = { paths: dir, debounceMs: 2, maxDebounceMs: 5, gitState: true };
+        const { w, batches } = await started(opts({ ...timing, waitForGit: true }));
+        const plain = await started(opts(timing));
+        mkdirSync(join(dir, ".git"));
+        const lock = join(dir, ".git", "index.lock");
+        writeFileSync(lock, "");
+        await w.flush(); // the new work tree's git event
+        await plain.w.flush();
+        batches.length = 0;
+        plain.batches.length = 0;
+
+        writeFileSync(join(dir, "a.txt"), "1");
+        await held(w, join(dir, "a.txt"));
+        await waitUntil(() => plain.batches.length > 0); // without waitForGit it went out past its debounce
+        await osTurn();
+        const whileLocked = names(batches);
+        rmSync(lock);
+        await waitUntil(() => batches.length > 0);
+
+        expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
+          plain: ["create a.txt"],
+          whileLocked: [],
+          after: ["create a.txt"],
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("holds for the index lock of the work tree setPaths() moves it to (waitForGit)", async () => {
       const first = freshDir();
       mkdirSync(join(first, ".git"));
