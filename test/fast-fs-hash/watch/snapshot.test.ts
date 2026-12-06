@@ -81,7 +81,7 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
   it("reports a symlink in the tree, not followed, as a file: made, pointed elsewhere, removed", async () => {
     const dir = freshDir();
     writeFileSync(join(dir, "a.txt"), "a");
-    writeFileSync(join(dir, "b.txt"), "bb");
+    writeFileSync(join(dir, "bb.txt"), "bb");
     symlinkSync("a.txt", join(dir, "kept"));
     symlinkSync("a.txt", join(dir, "moved"));
     symlinkSync("a.txt", join(dir, "gone"));
@@ -89,7 +89,7 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     await writeWatchSnapshot(dir, snap);
 
     rmSync(join(dir, "moved"));
-    symlinkSync("b.txt", join(dir, "moved"));
+    symlinkSync("bb.txt", join(dir, "moved")); // a longer target: Linux reuses the inode within one mtime tick
     rmSync(join(dir, "gone"));
     symlinkSync("missing", join(dir, "made"));
     const batch = await getWatchEventsSince(dir, snap);

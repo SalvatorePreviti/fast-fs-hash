@@ -72,8 +72,8 @@ describe.each(WATCH_BACKENDS)("Watcher since (%s)", (backend) => {
     writeFileSync(join(ownDir, "own.txt"), "x"); // its own mtime, sub-millisecond, as written
     const own = statSync(join(ownDir, "own.txt")).mtimeMs;
     const oddDir = freshDir();
-    const odd = 1_733_450_000_123; // a whole millisecond a double holds only roughly in nanoseconds
-    fileAt(join(oddDir, "odd.txt"), odd / 1000);
+    fileAt(join(oddDir, "odd.txt"), 1_733_450_000.123); // a millisecond a double holds only roughly in nanoseconds
+    const odd = statSync(join(oddDir, "odd.txt")).mtimeMs; // as stored: Linux keeps 122.9999 ms of it
 
     const [reported, edge, without, zero, atOwn, atOdd] = await Promise.all([
       startBatches(dir, { backend, paths: dir, since: SINCE_MS }),
