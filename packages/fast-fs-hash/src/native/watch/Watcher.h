@@ -404,7 +404,7 @@ namespace fast_fs_hash {
       }
       if (this->gitState_ && rootsChanged && !starting) {
         this->checkGitState_();  // a move before the call, under the old roots, is reported
-        this->resolveGitTrees_(*roots, nullptr);  // an added root's work tree is its baseline, no move
+        this->resolveGitTrees_(roots, nullptr);  // an added root's work tree is its baseline, no move
       }
       {
         const std::scoped_lock lk(this->cfgMu_);
@@ -770,7 +770,8 @@ namespace fast_fs_hash {
         this->targetsChangedWhileStarting_ = false;
         this->backend_->drainForTargetChange();  // what the walk's watches queued, judged by the walk's targets
         if (this->gitState_) {
-          this->resolveGitTrees_(*this->roots_, nullptr);  // the new targets' work trees, part of the baseline
+          this->checkGitState_();  // a move since the start task's baseline, under its roots, is reported
+          this->resolveGitTrees_(this->roots_, nullptr);  // the new targets' work trees, part of the baseline
         }
         this->retargetBackend_(true, false);
         const WatchConfigSnapshot cfg = this->snapshotConfig();
@@ -1054,8 +1055,8 @@ namespace fast_fs_hash {
 
     /** The work trees holding `roots` with each one's git state: a kept one's read again, a new one's taken. With
      *  `moved`, each top whose state moved, appeared or vanished goes there; without, the states are a baseline. */
-    void resolveGitTrees_(const std::vector<std::string> & roots, std::vector<RawEvent> * moved) {
-      std::vector<std::string> tops = git_work_tree_tops(roots);
+    void resolveGitTrees_(std::shared_ptr<const std::vector<std::string>> roots, std::vector<RawEvent> * moved) {
+      std::vector<std::string> tops = git_work_tree_tops(*roots);
       std::vector<GitWorkTreeState> next;
       next.reserve(tops.size());
       for (std::string & top : tops) {
@@ -1077,16 +1078,17 @@ namespace fast_fs_hash {
         }
       }
       this->gitTrees_ = std::move(next);
+      this->gitRoots_ = std::move(roots);
     }
 
     /** At each presence check (every half second, and inside each barrier's ask: a flush delivers what moved before
      *  it): the work trees holding the roots, a move of one's git state queued as a git event naming its top. */
     void checkGitState_() {
-      if (!this->gitState_) [[likely]] {
-        return;
+      if (!this->gitState_ || !this->gitRoots_) [[likely]] {
+        return;  // off, or before the start task's baseline
       }
       std::vector<RawEvent> moved;
-      this->resolveGitTrees_(*this->roots_, &moved);
+      this->resolveGitTrees_(this->gitRoots_, &moved);
       this->ingestSoon(moved);
     }
 
@@ -1191,7 +1193,8 @@ namespace fast_fs_hash {
     bool waitForGit_ = false;  // hold a due burst while one of gitLocks_ exists
     std::vector<std::string> gitLocks_;  // index.lock of each work tree holding roots_ (configure, updateTargets)
     bool gitState_ = false;  // report a move of gitTrees_' git state
-    std::vector<GitWorkTreeState> gitTrees_;  // the work trees holding roots_ (the start task, then the loop thread)
+    std::vector<GitWorkTreeState> gitTrees_;  // the work trees holding gitRoots_ (the start task, then the loop thread)
+    std::shared_ptr<const std::vector<std::string>> gitRoots_;  // the roots gitTrees_ was resolved for, as gitTrees_
     std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
     bool refRequested_ = false;  // the caller's ref(); a pending barrier refs as well
 
@@ -1229,7 +1232,7 @@ namespace fast_fs_hash {
             const std::scoped_lock lk(watcher->cfgMu_);
             roots = watcher->roots_;
           }
-          watcher->resolveGitTrees_(*roots, nullptr);
+          watcher->resolveGitTrees_(std::move(roots), nullptr);
         }
         watcher->backend_->start();
         // Under inboxMu_: drainInbox_ reads DONE there, so no close it leads to can free the watcher before the send.

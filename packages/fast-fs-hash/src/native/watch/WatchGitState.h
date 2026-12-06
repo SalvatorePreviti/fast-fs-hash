@@ -199,7 +199,7 @@ namespace fast_fs_hash {
   }
 
   /** A work tree's git state as `gitState` reports its moves: HEAD's text, the oid the ref it names holds (loose, else
-   *  packed; a reftable repository's table list), and the index. Each file is read again only when its stamp moved,
+   *  packed; a reftable repository's table lists), and the index. Each file is read again only when its stamp moved,
    *  and a move is a change of what it holds, never a rewrite alone. Loop thread only. */
   struct GitWorkTreeState {
     std::string top;
@@ -210,6 +210,7 @@ namespace fast_fs_hash {
     GitFileStamp headStamp;
     GitFileStamp refStamp;  // the loose ref's, else the reftable list's
     GitFileStamp packedStamp;  // packed-refs', read only while the loose ref is absent
+    GitFileStamp tableStamp;  // a reftable repository's linked worktree: its own table list, HEAD's ref there
     GitFileStamp indexStamp;
     XXH128_hash_t index{};  // git_index_digest_'s, else the stamp's fields: an unreadable index moves when rewritten
     size_t oidSize = 20;  // SHA-1's; SHA-256's under extensions.objectFormat
@@ -251,10 +252,14 @@ namespace fast_fs_hash {
       }
       GitFileStamp refStamp;
       GitFileStamp packedStamp;
+      GitFileStamp tableStamp;
       std::string refPath;
       if (ref == "refs/heads/.invalid") [[unlikely]] {
         refPath = this->commonDir + "/reftable/tables.list";  // reftable: HEAD's ref lives in the tables
         refStamp = git_stamp_(refPath, false);
+        if (this->gitDir != this->commonDir) {
+          tableStamp = git_stamp_(this->gitDir + "/reftable/tables.list", false);
+        }
       } else if (!ref.empty()) {
         refPath = this->commonDir + "/" + ref;
         refStamp = git_stamp_(refPath, false);
@@ -262,9 +267,12 @@ namespace fast_fs_hash {
           packedStamp = git_stamp_(this->commonDir + "/packed-refs", false);
         }
       }
-      if (headRead || refStamp != this->refStamp || packedStamp != this->packedStamp) {
+      if (
+        headRead || refStamp != this->refStamp || packedStamp != this->packedStamp || tableStamp != this->tableStamp
+      ) {
         this->refStamp = refStamp;
         this->packedStamp = packedStamp;
+        this->tableStamp = tableStamp;
         std::string oid;
         std::string text;
         if (refStamp.present) {
@@ -273,6 +281,10 @@ namespace fast_fs_hash {
           }
         } else if (packedStamp.present && git_read_file_(this->commonDir + "/packed-refs", text, false)) {
           oid = git_packed_oid_(text, ref);
+        }
+        if (tableStamp.present && git_read_file_(this->gitDir + "/reftable/tables.list", text, false)) {
+          oid += '\n';
+          oid += git_trim_line_(text);
         }
         if (oid != this->oid) {
           this->oid = std::move(oid);

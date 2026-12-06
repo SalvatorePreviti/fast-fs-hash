@@ -220,6 +220,28 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["create x/f.txt", "git ."]);
   });
 
+  it("reports a git move made while starting, the roots changed before the start ended", async () => {
+    const dir = repo();
+    mkdirSync(join(dir, "x"));
+    mkdirSync(join(dir, "y"));
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: join(dir, "x"),
+      gitState: true,
+      gitignore: false,
+      debounceMs: 10_000,
+      maxDebounceMs: 10_000,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    w.start();
+    w.add(join(dir, "y")); // while the start task runs
+    git(dir, "commit", "-q", "--allow-empty", "-m", "b");
+    await w.flush();
+    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`))).toEqual(["git ."]);
+  });
+
   it("reports a commit in a reftable repository, and any ref written there", async () => {
     const dir = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(dir, { recursive: true });
@@ -231,6 +253,21 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     git(real, "commit", "-q", "--allow-empty", "-m", "b");
     expect(await s.events()).toEqual(["git ."]);
     git(real, "tag", "t1");
+    expect(await s.events()).toEqual(["git ."]);
+  });
+
+  it("watching a reftable repository's linked worktree, reports its HEAD switched to a branch at the same commit", async () => {
+    const dir = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "a");
+    git(dir, "branch", "side2");
+    const linked = join(TMP_DIR, `l${dirSeq++}`);
+    git(dir, "worktree", "add", "-q", "-b", "side", linked);
+    const real = realpathSync(linked);
+    const s = await started(real, { backend, paths: real, gitState: true });
+
+    git(real, "switch", "-q", "side2"); // HEAD's ref lives in the worktree's own table list
     expect(await s.events()).toEqual(["git ."]);
   });
 
