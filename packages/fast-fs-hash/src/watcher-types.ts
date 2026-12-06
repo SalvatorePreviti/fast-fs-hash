@@ -84,11 +84,12 @@ export type WatchFilter = (path: string, isDir: boolean) => boolean;
 /** Code on a `WatchError`. `ELIMIT` = the OS watch or descriptor limit was hit: the
  *  watcher gives back what it held and polls the whole tree from then on;
  *  `EBACKEND` = any other backend failure, such as a folder the process may not read
- *  (its message names the path). Each is reported once per backend; a file or folder
+ *  (its message names the path); `ESNAPSHOT` = {@link WatchOptions.snapshot} cannot be used (the watcher starts
+ *  without it). Each is reported once per backend; a file or folder
  *  removed while it is being watched, or a root that does not exist, is no error.
  *  Forward-compatible — treat unknown codes as `EBACKEND`. A change listener that
  *  throws is forwarded as-is (not a WatchError). */
-export type WatchErrorCode = "EBACKEND" | "ELIMIT";
+export type WatchErrorCode = "EBACKEND" | "ELIMIT" | "ESNAPSHOT";
 
 /** Change listener. May be async: if it returns a promise the watcher awaits it
  *  and won't deliver the next (coalesced) batch until it settles, so async
@@ -217,6 +218,16 @@ export interface WatchOptions {
    * Only at start: roots added later are not. Default `undefined`: nothing is reported at start.
    */
   since?: number | undefined;
+  /**
+   * Resume from a snapshot {@link Watcher.writeSnapshot} wrote: its path, or its bytes. Once the watcher has read the
+   * trees at {@link Watcher.start}, the first batch reports each file (and folder, with `directories`) created,
+   * changed or deleted since the snapshot, once, as the net change (`await watcher.start().flush()` waits for it), so
+   * a tool restarted catches up on what changed while it was not running. Only the paths both the snapshot's
+   * watcher and this one watch are compared. A snapshot that cannot be read, is not one, or was taken with other
+   * `followSymlinks` or `directories` options is reported through `onError` (`ESNAPSHOT`) and the watcher starts
+   * without it. Not with {@link since}. Default `undefined`.
+   */
+  snapshot?: string | Uint8Array | undefined;
   /**
    * Hold delivery while git holds the index of a work tree holding the roots (`index.lock` exists in its git
    * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch

@@ -34,12 +34,12 @@ namespace fast_fs_hash {
       if (this->fd_ < 0) {  // nothing to watch with: polling takes over
         this->refreshConfig_();
         this->baselineKnown_();  // the poll taking over starts from it
-        this->w_->reportSince(this->known_);
+        this->w_->reportStart(this->known_);
         this->w_->requestFallback();
         return;
       }
       this->rearm_();  // silent baseline: the watches' events queue in fd_ until started()
-      this->w_->reportSince(this->known_);
+      this->w_->reportStart(this->known_);
     }
 
     void started() override {
@@ -96,7 +96,7 @@ namespace fast_fs_hash {
         this->drain_(out);
         this->ingestSoon_(out);
       }
-      this->w_->barrierMet(seq);
+      this->w_->barrierMet(seq, this);
     }
 
     /** The rule files no tree event reaches checked (checkRuleFiles_); a dangling link whose folder is still watched

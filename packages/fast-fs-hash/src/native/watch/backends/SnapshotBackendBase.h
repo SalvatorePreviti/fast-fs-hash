@@ -161,7 +161,7 @@ namespace fast_fs_hash {
 
     /** Re-baseline for the new member set; what changed under paths both sets watch goes to `out`. */
     void rebaselineMembers_(std::vector<RawEvent> & out) {
-      const WatchBaseline old = this->takeBaseline();
+      WatchBaseline old = this->takeBaseline();
       this->refreshConfig_();
       this->baselineKnown_();
       this->diffKept_(old, out);
@@ -205,6 +205,11 @@ namespace fast_fs_hash {
       return oldBoth || nowBoth || static_cast<bool>(old.members) != static_cast<bool>(this->members_);
     }
 
+    /** On the thread meeting a barrier: the one writing known_ (the loop, FSEvents' queue, Win32's watcher thread). */
+    void writeBaseline(const WatchSnapshotHead & head, std::string & out) override {
+      watch_snapshot_serialize(head, this->treeRoots_, this->members_, this->known_, out);
+    }
+
     WatchBaseline takeBaseline() override {
       return {
         .known = std::move(this->known_),
@@ -216,7 +221,7 @@ namespace fast_fs_hash {
 
     /** Diff the new baseline against `old` over the paths both watch: a change whose
      *  event was unread at the rebuild is delivered, not absorbed; the rest is silent. */
-    void diffKept_(const WatchBaseline & old, std::vector<RawEvent> & out) const {
+    void diffKept_(WatchBaseline & old, std::vector<RawEvent> & out) const {
       watch_diff_kept(old, this->known_, this->ignoreOrEmpty(), this->follow_, this->treeRoots_, this->members_, out);
     }
 

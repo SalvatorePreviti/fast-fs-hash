@@ -146,6 +146,7 @@ namespace {
     exports.Set("watchSetRef", Napi::Function::New(env, fast_fs_hash::bindWatchSetRef));
     exports.Set("watchSetHold", Napi::Function::New(env, fast_fs_hash::bindWatchSetHold));
     exports.Set("watchBackend", Napi::Function::New(env, fast_fs_hash::bindWatchBackend));
+    exports.Set("watchSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchSnapshot));
     exports.Set("watchFlush", Napi::Function::New(env, fast_fs_hash::bindWatchFlush));
     exports.Set("watchPending", Napi::Function::New(env, fast_fs_hash::bindWatchPending));
     exports.Set("watchWriteSnapshot", Napi::Function::New(env, fast_fs_hash::bindWatchWriteSnapshot));

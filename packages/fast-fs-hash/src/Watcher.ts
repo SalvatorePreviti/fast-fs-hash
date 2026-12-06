@@ -6,6 +6,7 @@
  * @module
  */
 
+import { writeFile } from "node:fs/promises";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
@@ -54,6 +55,7 @@ const {
   watchSetHold,
   watchBackend,
   watchFlush,
+  watchSnapshot,
   watchWriteSnapshot,
   watchEventsSince,
   ignoreCreate,
@@ -397,6 +399,7 @@ export class Watcher {
   #leading: boolean;
   #alwaysStat: boolean;
   #since: number | undefined;
+  #snapshot: string | Uint8Array | undefined;
   #waitForGit: boolean;
   #ref: boolean;
   #maxQueue: number;
@@ -444,6 +447,11 @@ export class Watcher {
     this.#leading = options.leading ?? false;
     this.#alwaysStat = options.alwaysStat ?? false;
     this.#since = options.since;
+    const snapshot = options.snapshot;
+    if (snapshot !== undefined && options.since !== undefined) {
+      throw new TypeError("Watcher: since and snapshot cannot be given together");
+    }
+    this.#snapshot = typeof snapshot === "string" ? resolve(snapshot) : snapshot;
     this.#waitForGit = options.waitForGit ?? false;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
@@ -495,8 +503,10 @@ export class Watcher {
       backend: this.#backend,
       waitForGit: this.#waitForGit,
       since: this.#since,
+      snapshot: this.#snapshot,
     };
     this.#handle = watchStart(config, this.#onNativeChange, this.#onNativeError);
+    this.#snapshot = undefined; // copied or read by the native start: not held for the watcher's life
     this.#started = true;
     if (this.#pauseDepth !== 0) {
       this.#pushHold(); // paused before start
@@ -825,6 +835,27 @@ export class Watcher {
   /** True while delivery is suspended by one or more {@link pause} calls. */
   public get paused(): boolean {
     return this.#pauseDepth > 0;
+  }
+
+  /**
+   * Write what the watcher knows of the files it watches, to restore from in a later watcher's
+   * {@link WatchOptions.snapshot} (on this machine: inodes are compared). Written from the watcher's state, no file
+   * system read, once every change made before the call has been delivered (as {@link flush}): a restore reports
+   * each change made after it, once (a change made while the call runs, at least once). With `path`, the snapshot is
+   * written there; without, its bytes are returned. Rejects before {@link start} and after {@link close}.
+   */
+  public writeSnapshot(): Promise<Buffer>;
+  public writeSnapshot(path: string): Promise<void>;
+  public async writeSnapshot(path?: string): Promise<Buffer | void> {
+    const started = this.#started;
+    if (!started || this.#closing !== null) {
+      throw new Error(started ? "Watcher is closed" : "Watcher is not started");
+    }
+    const bytes = await watchSnapshot(this.#handle);
+    if (path === undefined) {
+      return bytes;
+    }
+    await writeFile(path, bytes);
   }
 
   /**

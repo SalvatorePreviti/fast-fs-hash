@@ -8,6 +8,7 @@
 #include "watch/WatchGitIgnore.h"
 #include "watch/Watcher.h"
 #include "watch/WatchSnapshot.h"
+#include "watch/WatchSnapshotFormat.h"
 #include "watch/backends/PollBackend.h"
 #include "watch/backends/FSEventsBackend.h"
 #include "watch/backends/InotifyBackend.h"  // IWYU pragma: keep
@@ -265,7 +266,7 @@ namespace fast_fs_hash {
    *
    * config = { roots[], files[]|null, ignore: an ignoreCreate handle,
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            directories, leading, alwaysStat, ref, backend, waitForGit, since }
+   *            directories, leading, alwaysStat, ref, backend, waitForGit, since, snapshot: path | Uint8Array }
    * Paths are absolute, forward-slash normalized. `roots` are the trees to watch by
    * the rules; `files` (null: none) the files watched whatever the rules say.
    */
@@ -298,6 +299,7 @@ namespace fast_fs_hash {
     const Napi::Value ref = cfg.Get("ref");
     const Napi::Value backendName = cfg.Get("backend");
     const Napi::Value since = cfg.Get("since");
+    const Napi::Value snapshot = cfg.Get("snapshot");
     std::vector<std::string> rootPaths = watch_read_path_array_(roots);
     std::shared_ptr<const std::unordered_set<std::string>> members = watch_members_(files);
     if (env.IsExceptionPending()) [[unlikely]] {
@@ -330,6 +332,15 @@ namespace fast_fs_hash {
       if (std::isfinite(sinceMs)) {
         watcher->setSince(sinceMs);  // compared with each file's mtimeMs as Node computes it, on every platform
       }
+    }
+    if (snapshot.IsString()) {
+      watcher->setSnapshot(snapshot.As<Napi::String>().Utf8Value(), std::string());
+    } else if (snapshot.IsTypedArray()) {
+      const auto bytes = snapshot.As<Napi::Uint8Array>();
+      // Copied: the caller may change or transfer its buffer while the start task reads it.
+      watcher->setSnapshot(
+        std::string(), std::string(reinterpret_cast<const char *>(bytes.Data()), bytes.ByteLength())
+      );
     }
 
     // A name, never coerced: a coercion runs JS that may throw.
@@ -484,6 +495,24 @@ namespace fast_fs_hash {
       }
     }
     return env.Undefined();
+  }
+
+  /** `watchSnapshot(handle)` → Promise<Buffer>: the baseline as a snapshot once every change before the call is
+   *  delivered; rejected once closed. */
+  static Napi::Value bindWatchSnapshot(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
+    auto promise = deferred.Promise();
+    auto * addon = AddonData::get(env);
+    if (addon != nullptr) [[likely]] {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) {
+        it->second->snapshot(deferred);
+        return promise;
+      }
+    }
+    deferred.Reject(Napi::Error::New(env, "Watcher is closed").Value());
+    return promise;
   }
 
   /** `watchPending(handle)` → the paths the core holds undelivered now (internal: the tests' "reached and held"). */

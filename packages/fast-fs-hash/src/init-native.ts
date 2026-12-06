@@ -72,6 +72,8 @@ export interface WatchNativeConfig {
   waitForGit: boolean;
   /** Report at start the files modified at or after it (ms since 1970); undefined or not finite: none. */
   since: number | undefined;
+  /** A snapshot to restore at start: an absolute path, or its bytes. */
+  snapshot: string | Uint8Array | undefined;
 }
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
@@ -308,6 +310,8 @@ export interface BindingExportNative {
   /** The backend running now, or undefined for a closed handle. */
   watchBackend(this: void, handle: number): WatchBackendName | undefined;
   watchFlush(this: void, handle: number): Promise<void>;
+  /** The baseline as a snapshot once every change before the call is delivered; rejects once closed. */
+  watchSnapshot(this: void, handle: number): Promise<Buffer>;
   /** The paths the core holds undelivered now (internal: tests' "reached and held"); none for an unknown handle. */
   watchPending(this: void, handle: number): string[];
   watchWriteSnapshot(

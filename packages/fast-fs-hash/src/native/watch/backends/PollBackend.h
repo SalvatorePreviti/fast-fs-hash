@@ -16,9 +16,11 @@
  * GetFileInformationByHandleEx (Win32), no coupling to the cache's CacheEntry layout.
  */
 
+#include "../../io/FfshFile.h"
 #include "../../io/bulk-dir-scan.h"
 #include "../WatchGitIgnore.h"
 #include "../WatchGlob.h"
+#include "../WatchSnapshotFormat.h"
 #include "../WatchTypes.h"
 #include "../Watcher.h"
 
@@ -1536,9 +1538,10 @@ namespace fast_fs_hash {
   }
 
   /** `known` against `old`, another target set's baseline (a retarget's, a restored snapshot's), over the paths both
-   *  watch: create and update where old covered the path, delete where both cover it; the rest is silent. */
+   *  watch: create and update where old covered the path, delete where both cover it; the rest is silent. Consumes
+   *  old.known: each entry matched is erased, so what is left is what `known` lost, in one pass over each side. */
   inline void watch_diff_kept(
-    const WatchBaseline & old,
+    WatchBaseline & old,
     const std::unordered_map<std::string, FileMeta> & known,
     const IgnoreSet & ign,
     bool follow,
@@ -1547,27 +1550,30 @@ namespace fast_fs_hash {
     std::vector<RawEvent> & out
   ) {
     for (const auto & kv : known) {
-      if (!watch_targets_cover_entry(ign, follow, old.treeRoots, old.members, kv.first, kv.second)) {
+      const auto it = old.known.find(kv.first);
+      const bool covered = watch_targets_cover_entry(ign, follow, old.treeRoots, old.members, kv.first, kv.second);
+      if (it == old.known.end()) {
+        if (covered) {
+          out.push_back(
+            RawEvent{
+              .path = kv.first,
+              .type = WatchEventType::Create,
+              .isDir = kv.second.isDir,
+              .size = kv.second.size,
+              .mtime_ns = kv.second.mtime_ns,
+            }
+          );
+        }
         continue;
       }
-      const auto it = old.known.find(kv.first);
-      if (it == old.known.end()) {
-        out.push_back(
-          RawEvent{
-            .path = kv.first,
-            .type = WatchEventType::Create,
-            .isDir = kv.second.isDir,
-            .size = kv.second.size,
-            .mtime_ns = kv.second.mtime_ns,
-          }
-        );
-      } else {
+      if (covered) {
         watch_emit_present(kv.first, it->second, kv.second, out);
       }
+      old.known.erase(it);
     }
     for (const auto & kv : old.known) {
       if (
-        !known.contains(kv.first) && watch_targets_cover_entry(ign, follow, treeRoots, members, kv.first, kv.second) &&
+        watch_targets_cover_entry(ign, follow, treeRoots, members, kv.first, kv.second) &&
         watch_targets_cover_entry(ign, follow, old.treeRoots, old.members, kv.first, kv.second)
       ) {
         out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
@@ -1602,12 +1608,18 @@ namespace fast_fs_hash {
     void start() override {
       this->scan_();  // the baseline (no events: no root was scanned before)
       this->scanEvents_.clear();
-      this->w_->reportSince(this->snapshot_);
+      this->w_->reportStart(this->snapshot_);
     }
 
     void started() override {
       const uint32_t interval = this->w_->pollIntervalMs();
       uv_timer_start(&this->pollTimer_, poll_timer_cb_, interval, interval);
+    }
+
+    /** The snapshot is read under scanMu_: a scan on the pool may be writing it. */
+    void writeBaseline(const WatchSnapshotHead & head, std::string & out) override {
+      const std::scoped_lock lk(this->scanMu_);
+      watch_snapshot_serialize(head, this->scannedTreeRoots_, this->scannedMembers_, this->snapshot_, out);
     }
 
     /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
@@ -1741,7 +1753,7 @@ namespace fast_fs_hash {
                                 // never restarts the debounce of what is pending
       }
       if (covers != 0 && self->w_->barrierOutstanding() != 0) {
-        self->w_->barrierMet(covers);
+        self->w_->barrierMet(covers, self);
       }
       if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
         self->kickScan_();  // asked while this scan ran
@@ -1976,6 +1988,73 @@ namespace fast_fs_hash {
     }
     if (!moved.empty() && this->backend_) {
       this->backend_->onPresenceChanged(moved, false);  // the files the roots took or brought
+    }
+  }
+
+  inline void Watcher::takeSnapshots_(uint64_t seq, IWatchBackend * backend) {
+    {
+      const std::scoped_lock lk(this->inboxMu_);
+      if (std::ranges::none_of(this->snapshotAsks_, [seq](const SnapshotAsk & ask) {
+            return !ask.taken && ask.seq <= seq;
+          })) [[likely]] {
+        return;
+      }
+    }
+    const WatchSnapshotHead head{.followSymlinks = this->followSymlinks_, .directories = this->directories_};
+    std::string bytes;
+    if (backend != nullptr) {
+      backend->writeBaseline(head, bytes);
+    } else {
+      const WatchConfigSnapshot cfg = this->snapshotConfig();
+      watch_snapshot_serialize(head, cfg.treeRoots, cfg.members, {}, bytes);
+    }
+    const std::scoped_lock lk(this->inboxMu_);
+    for (auto & ask : this->snapshotAsks_) {
+      if (!ask.taken && ask.seq <= seq) {
+        ask.bytes = bytes;
+        ask.taken = true;
+      }
+    }
+  }
+
+  inline void Watcher::loadSnapshot_() {
+    if (!this->snapshotPath_.empty()) {
+      FfshFile file(this->snapshotPath_.c_str());
+      const int64_t size = file ? file.fsize() : -1;
+      if (size >= 0) {
+        this->snapshotBytes_.resize(static_cast<size_t>(size));
+        if (file.read_at_most(this->snapshotBytes_.data(), static_cast<size_t>(size)) != size) {
+          this->snapshotBytes_.clear();
+        }
+      }
+      if (this->snapshotBytes_.empty()) {
+        this->reportError("cannot read the watch snapshot " + this->snapshotPath_, "ESNAPSHOT");
+        return;
+      }
+    }
+    WatchSnapshotHead head;
+    auto restore = std::make_unique<WatchBaseline>();
+    const bool parsed = watch_snapshot_parse(this->snapshotBytes_.data(), this->snapshotBytes_.size(), head, *restore);
+    std::string().swap(this->snapshotBytes_);
+    if (!parsed) {
+      this->reportError("not a watch snapshot, or written by another version", "ESNAPSHOT");
+      return;
+    }
+    // Both options change what an entry is (a link's meta, the folders held): another's entries would all differ.
+    if (head.followSymlinks != this->followSymlinks_ || head.directories != this->directories_) {
+      this->reportError("the watch snapshot was taken with other followSymlinks or directories options", "ESNAPSHOT");
+      return;
+    }
+    this->restore_ = std::move(restore);
+  }
+
+  inline void Watcher::reportRestore_(const std::unordered_map<std::string, FileMeta> & baseline) {
+    const WatchConfigSnapshot cfg = this->snapshotConfig();
+    std::vector<RawEvent> evs;
+    watch_diff_kept(*this->restore_, baseline, *cfg.ignore, cfg.followSymlinks, cfg.treeRoots, cfg.members, evs);
+    this->restore_.reset();
+    if (!evs.empty()) {
+      this->pushEventsFromBackendThread(std::move(evs));
     }
   }
 

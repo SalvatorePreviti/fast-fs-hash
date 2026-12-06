@@ -58,7 +58,7 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       const bool opened = this->openRoots_();
       this->baselineFollowing_();
-      this->w_->reportSince(this->known_);  // before run_(): the watcher thread owns known_ from then
+      this->w_->reportStart(this->known_);  // before run_(): the watcher thread owns known_ from then
       if (opened) {
         this->run_();
       }
@@ -139,7 +139,7 @@ namespace fast_fs_hash {
      *  happens before the first pass. A change Windows has not notified (a file still open) is not waited for. */
     void requestBarrier(uint64_t seq) override {
       if (this->thread_ == 0) {
-        this->w_->barrierMet(seq);  // no watcher thread: nothing is watched
+        this->w_->barrierMet(seq, this);  // no watcher thread: nothing is watched
       } else if (!PostQueuedCompletionStatus(this->iocp_, 0, BARRIER_KEY, nullptr)) {
         this->stopInternal_();
         const bool opened = this->openRoots_();
@@ -149,7 +149,7 @@ namespace fast_fs_hash {
         if (opened) {
           this->run_();
         }
-        this->w_->barrierMet(seq);
+        this->w_->barrierMet(seq, this);
       }
     }
 
@@ -770,7 +770,7 @@ namespace fast_fs_hash {
         due->regrantAt = 1;
       }
       this->regrantDue_();
-      this->w_->barrierMet(asked);
+      this->w_->barrierMet(asked, this);
     }
 
     static unsigned __stdcall threadEntry_(void * arg) {

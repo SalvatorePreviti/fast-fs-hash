@@ -328,7 +328,7 @@ namespace fast_fs_hash {
       } else if (progress) {
         this->armStall_();
       }
-      this->w_->barrierMet(seq);
+      this->w_->barrierMet(seq, this);
     }
 
     void armStall_() {
@@ -995,7 +995,7 @@ namespace fast_fs_hash {
       bool unitsOnly = false;
       if (!started) {
         self->baselineKnown_(walkLinks);
-        self->w_->reportSince(self->known_);  // on the queue owning known_, before the stream's events are read
+        self->w_->reportStart(self->known_);  // on the queue owning known_, before the stream's events are read
       } else if (presenceRewalk || self->mixedChange_(old)) {
         old.known = std::move(self->known_);
         self->baselineKnown_(walkLinks);
