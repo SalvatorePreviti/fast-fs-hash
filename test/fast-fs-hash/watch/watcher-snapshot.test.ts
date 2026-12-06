@@ -236,31 +236,38 @@ describe("Watcher snapshot options", () => {
   });
 
   it("polling, a change a leading-edge listener makes while writeSnapshot() waits is reported live or at the restore", async () => {
-    const dir = freshDir();
-    let w: Watcher | undefined;
-    const delivered: string[] = [];
-    w = new Watcher({
-      gitignore: false,
-      backend: "poll",
-      paths: dir,
-      leading: true,
-      onChange: (b) => {
-        delivered.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
-        if (b.events.some((e) => e.path.endsWith("a.txt"))) {
-          files(dir, { "y.txt": "1" });
-          void w?.flush(); // a second scan, started from inside the first one's delivery
-        }
-      },
-    });
-    watchers.push(w);
-    await w.start().flush();
-    files(dir, { "a.txt": "1" });
-    const bytes = await w.writeSnapshot();
-    await w.close();
+    const missed: number[] = [];
+    for (let round = 0; round < 6; ++round) {
+      // the copy racing a second scan: rounds make the old order's loss show in one run
+      const dir = freshDir();
+      let w: Watcher | undefined;
+      const delivered: string[] = [];
+      w = new Watcher({
+        gitignore: false,
+        backend: "poll",
+        paths: dir,
+        leading: true,
+        onChange: (b) => {
+          delivered.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
+          if (b.events.some((e) => e.path.endsWith("a.txt"))) {
+            files(dir, { "y.txt": "1" });
+            void w?.flush(); // a second scan, started from inside the first one's delivery
+          }
+        },
+      });
+      watchers.push(w);
+      await w.start().flush();
+      files(dir, { "a.txt": "1" });
+      const bytes = await w.writeSnapshot();
+      await w.close();
 
-    const after = await started(dir, { backend: "poll", paths: dir, snapshot: bytes });
+      const after = await started(dir, { backend: "poll", paths: dir, snapshot: bytes });
+      if (![...delivered, ...after.events()].includes("create y.txt")) {
+        missed.push(round);
+      }
+    }
 
-    expect([...delivered.filter((e) => e.endsWith("y.txt")), ...after.events()]).toContain("create y.txt");
+    expect(missed).toEqual([]);
   });
 
   it.each(WATCH_BACKENDS)("reports no delete for a root added right after start, restored (%s)", async (backend) => {
