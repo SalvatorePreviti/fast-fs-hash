@@ -53,6 +53,7 @@ const {
   watchSetTargets,
   watchSetRef,
   watchSetHold,
+  watchIsListed,
   watchBackend,
   watchFlush,
   watchSnapshot,
@@ -406,6 +407,7 @@ export class Watcher {
   #snapshotKey: string; // every option shaping which entries the baseline holds: a snapshot must match it
   #waitForGit: boolean;
   #gitState: boolean;
+  #gitTracked: boolean;
   #ref: boolean;
   #maxQueue: number;
   #backend: WatchBackendName;
@@ -446,7 +448,8 @@ export class Watcher {
 
     this.#followSymlinks = options.followSymlinks ?? false;
     this.#directories = options.directories ?? false;
-    this.#snapshotKey = JSON.stringify([ignoreSpec, this.#followSymlinks, this.#directories]);
+    this.#gitTracked = options.gitTracked ?? false;
+    this.#snapshotKey = JSON.stringify([ignoreSpec, this.#followSymlinks, this.#directories, this.#gitTracked]);
     this.#normalizePaths = options.normalizePaths ?? true;
     this.#pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.#debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
@@ -511,6 +514,7 @@ export class Watcher {
       backend: this.#backend,
       waitForGit: this.#waitForGit,
       gitState: this.#gitState,
+      gitTracked: this.#gitTracked,
       since: this.#since,
       snapshot: this.#snapshot,
       snapshotKey: this.#snapshotKey,
@@ -962,7 +966,8 @@ export class Watcher {
    * Whether the watcher's ignore rules leave out `path` (relative: against the working directory): `ignore`,
    * `ignoreRules`, the defaults and git's files as the watcher read them (each as the watcher or a query first needs
    * it, and again once the watcher sees it change), judged under its roots as its events are.
-   * A root or a `files` member is left out only by an absolute `ignore` path, as is a path outside every root
+   * A root or a `files` member (with `gitTracked`, once `start()`'s read has ended, as `flush()` waits for, a tracked
+   * file the watcher watches too) is left out only by an absolute `ignore` path, as is a path outside every root
    * (no rule has a folder to start from there); `filter` is not consulted. Answers before `start()` and after
    * `close()` too.
    * @param isDir the path's kind; omitted, it is read from disk only when a folder-only rule decides (with
@@ -970,7 +975,9 @@ export class Watcher {
    */
   public isIgnored(path: string, isDir?: boolean): boolean {
     const abs = toAbsPosix(path);
-    const roots = this.#members.has(abs) ? NO_ROOTS : this.#roots; // a listed file: only absolute paths reach it
+    const listed =
+      this.#members.has(abs) || (this.#gitTracked && this.#handle >= 0 && watchIsListed(this.#handle, abs));
+    const roots = listed ? NO_ROOTS : this.#roots; // a listed file: only absolute paths reach it
     return ignoreTest(this.#ignore, abs, roots, isDir, this.#followSymlinks);
   }
 

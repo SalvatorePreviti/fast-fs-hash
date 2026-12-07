@@ -99,41 +99,50 @@ namespace fast_fs_hash {
       (static_cast<uint32_t>(bytes[2]) << 8) | bytes[3];
   }
 
-  /** git's index (gitformat-index(5), versions 2 to 4) hashed as `git ls-files -s` lists it, each entry's mode,
-   *  object name, stage and path, stat data left out, with a split index's link to its shared index: equal across a
-   *  refresh that rewrote only stat data. False when it cannot be read as one. */
-  inline bool git_index_digest_(const std::string & path, size_t oidSize, XXH128_hash_t & out) {
-    GitIndexReader reader(path);
-    if (reader.size() < 12 || !reader.need(12) || std::memcmp(reader.at(), "DIRC", 4) != 0) [[unlikely]] {
-      return false;
+  /** git's index entries (gitformat-index(5), versions 2 to 4) in its order, read through one fixed buffer. */
+  class GitIndexEntries : NonCopyable {
+   public:
+    GitIndexEntries(const std::string & path, size_t oidSize) : reader_(path), oidSize_(oidSize) {
+      if (this->reader_.size() < 12 || !this->reader_.need(12) || std::memcmp(this->reader_.at(), "DIRC", 4) != 0)
+        [[unlikely]] {
+        return;
+      }
+      this->version_ = git_be32_(this->reader_.at() + 4);
+      this->left_ = git_be32_(this->reader_.at() + 8);
+      if (this->version_ < 2 || this->version_ > 4) [[unlikely]] {
+        return;
+      }
+      this->reader_.advance(12);
+      this->valid_ = true;
     }
-    const uint32_t version = git_be32_(reader.at() + 4);
-    const uint32_t count = git_be32_(reader.at() + 8);
-    if (version < 2 || version > 4) [[unlikely]] {
-      return false;
-    }
-    reader.advance(12);
-    XXH3_state_t state;
-    XXH3_128bits_reset(&state);
-    const size_t fixed = 40 + oidSize + 2;  // stat data, the object name, the flags
-    std::string name;  // version 4: the previous entry's path, which the next one's prefix strips
-    for (uint32_t i = 0; i < count; ++i) {
-      if (!reader.need(fixed + 2)) [[unlikely]] {
+
+    /** Whether every entry so far read as one: false for a file that is no index, or once one is malformed. */
+    bool valid() const noexcept { return this->valid_; }
+
+    /** The next entry into mode(), oid(), stage() and name(): false after the last or a malformed one. */
+    bool next() {
+      if (!this->valid_ || this->left_ == 0) {
         return false;
+      }
+      --this->left_;
+      GitIndexReader & reader = this->reader_;
+      const size_t fixed = 40 + this->oidSize_ + 2;  // stat data, the object name, the flags
+      if (!reader.need(fixed + 2)) [[unlikely]] {
+        return this->valid_ = false;
       }
       const uint8_t * entry = reader.at();
       const uint32_t flags = (static_cast<uint32_t>(entry[fixed - 2]) << 8) | entry[fixed - 1];
-      const auto stage = static_cast<uint8_t>((flags >> 12) & 3);
-      XXH3_128bits_update(&state, entry + 24, 4);  // the mode
-      XXH3_128bits_update(&state, entry + 40, oidSize);
-      XXH3_128bits_update(&state, &stage, 1);
-      const size_t head = fixed + ((version >= 3 && (flags & 0x4000) != 0) ? 2 : 0);
+      this->stage_ = static_cast<uint8_t>((flags >> 12) & 3);
+      std::memcpy(this->mode_, entry + 24, 4);
+      std::memcpy(this->oid_, entry + 40, this->oidSize_);
+      const size_t head = fixed + ((this->version_ >= 3 && (flags & 0x4000) != 0) ? 2 : 0);
       reader.advance(head);
-      if (version == 4) {
-        uint64_t strip = 0;  // gitformat-index's offset varint
+      std::string & name = this->name_;
+      if (this->version_ == 4) {
+        uint64_t strip = 0;  // gitformat-index's offset varint: the previous path's bytes this one drops
         for (bool first = true;; first = false) {
           if (!reader.need(1)) [[unlikely]] {
-            return false;
+            return this->valid_ = false;
           }
           const uint8_t byte = *reader.at();
           reader.advance(1);
@@ -143,7 +152,7 @@ namespace fast_fs_hash {
           }
         }
         if (strip > name.size()) [[unlikely]] {
-          return false;
+          return this->valid_ = false;
         }
         name.resize(name.size() - static_cast<size_t>(strip));
       } else {
@@ -152,7 +161,7 @@ namespace fast_fs_hash {
       const size_t suffixStart = name.size();
       for (;;) {
         if (!reader.need(1)) [[unlikely]] {
-          return false;
+          return this->valid_ = false;
         }
         const auto * nul = static_cast<const uint8_t *>(std::memchr(reader.at(), 0, reader.available()));
         const size_t take = nul != nullptr ? static_cast<size_t>(nul - reader.at()) : reader.available();
@@ -163,17 +172,57 @@ namespace fast_fs_hash {
           break;
         }
       }
-      XXH3_128bits_update(&state, name.data(), name.size() + 1);  // its NUL ends it
-      if (version != 4) {
+      if (this->version_ != 4) {
         // NUL padding to a multiple of 8 bytes, the terminating NUL counted in it.
         const size_t length = head + (name.size() - suffixStart) + 1;
         const size_t pad = ((length + 7) & ~static_cast<size_t>(7)) - length;
         if (!reader.need(pad)) [[unlikely]] {
-          return false;
+          return this->valid_ = false;
         }
         reader.advance(pad);
       }
+      return true;
     }
+
+    const uint8_t * mode() const noexcept { return this->mode_; }
+    const uint8_t * oid() const noexcept { return this->oid_; }
+    uint8_t stage() const noexcept { return this->stage_; }
+    /** The entry's path from its work tree's top, `/`-separated. */
+    const std::string & name() const noexcept { return this->name_; }
+
+    /** Past the last entry: the extensions, then the trailing checksum. */
+    GitIndexReader & reader() noexcept { return this->reader_; }
+
+   private:
+    GitIndexReader reader_;
+    size_t oidSize_;
+    uint32_t version_ = 0;
+    uint32_t left_ = 0;
+    bool valid_ = false;
+    uint8_t stage_ = 0;
+    uint8_t mode_[4]{};
+    uint8_t oid_[32]{};
+    std::string name_;  // version 4: the previous entry's path, which the next one's prefix strips
+  };
+
+  /** git's index hashed as `git ls-files -s` lists it, each entry's mode, object name, stage and path, stat data left
+   *  out, with a split index's link to its shared index: equal across a refresh that rewrote only stat data. False
+   *  when it cannot be read as one. */
+  inline bool git_index_digest_(const std::string & path, size_t oidSize, XXH128_hash_t & out) {
+    GitIndexEntries entries(path, oidSize);
+    XXH3_state_t state;
+    XXH3_128bits_reset(&state);
+    while (entries.next()) {
+      const uint8_t stage = entries.stage();
+      XXH3_128bits_update(&state, entries.mode(), 4);
+      XXH3_128bits_update(&state, entries.oid(), oidSize);
+      XXH3_128bits_update(&state, &stage, 1);
+      XXH3_128bits_update(&state, entries.name().data(), entries.name().size() + 1);  // its NUL ends it
+    }
+    if (!entries.valid()) [[unlikely]] {
+      return false;
+    }
+    GitIndexReader & reader = entries.reader();
     const auto end = static_cast<uint64_t>(reader.size()) - oidSize;  // the trailing checksum
     while (reader.offset() + 8 <= end) {
       if (!reader.need(8)) [[unlikely]] {
@@ -197,6 +246,115 @@ namespace fast_fs_hash {
     out = XXH3_128bits_digest(&state);
     return true;
   }
+
+  /** A split index's `link` extension (gitformat-index(5)): its shared index's name and the bitmaps of the shared
+   *  entries it deletes and replaces, each a bit per shared entry in its order. */
+  struct GitIndexLink {
+    std::string shared;  // the shared index's object name, as hex: sharedindex.<it> beside the index
+    std::vector<uint64_t> deleted;
+    std::vector<uint64_t> replaced;
+
+    static bool has(const std::vector<uint64_t> & bits, size_t entry) noexcept {
+      return entry / 64 < bits.size() && ((bits[entry / 64] >> (entry % 64)) & 1U) != 0;
+    }
+  };
+
+  inline uint64_t git_be64_(const uint8_t * bytes) noexcept {
+    return (static_cast<uint64_t>(git_be32_(bytes)) << 32) | git_be32_(bytes + 4);
+  }
+
+  /** One EWAH bitmap as git serializes it (ewah/ewah_io.c): its bits, its words, each run-length word followed by
+   *  its literal words, then the last run-length word's position. False when malformed. */
+  inline bool git_read_ewah_(GitIndexReader & reader, uint64_t & left, std::vector<uint64_t> & bits) {
+    if (left < 8 || !reader.need(8)) [[unlikely]] {
+      return false;
+    }
+    const uint64_t cap = (static_cast<uint64_t>(git_be32_(reader.at())) + 63) / 64;  // the words its bits take
+    const uint32_t words = git_be32_(reader.at() + 4);
+    reader.advance(8);
+    left -= 8;
+    if (left < (static_cast<uint64_t>(words) * 8) + 4) [[unlikely]] {
+      return false;
+    }
+    bits.clear();
+    for (uint32_t word = 0; word < words;) {
+      if (!reader.need(8)) [[unlikely]] {
+        return false;
+      }
+      const uint64_t marker = git_be64_(reader.at());
+      reader.advance(8);
+      ++word;
+      const uint64_t run = (marker >> 1) & 0xFFFFFFFFU;
+      const uint64_t literals = marker >> 33;
+      if (literals > words - word || run + literals > cap - bits.size()) [[unlikely]] {
+        return false;  // past its own words or its bits: a corrupt bitmap must not size an allocation
+      }
+      bits.insert(bits.end(), run, (marker & 1U) != 0 ? ~uint64_t{0} : 0);
+      for (uint64_t k = 0; k < literals; ++k, ++word) {
+        if (!reader.need(8)) [[unlikely]] {
+          return false;
+        }
+        bits.push_back(git_be64_(reader.at()));
+        reader.advance(8);
+      }
+    }
+    if (!reader.need(4)) [[unlikely]] {
+      return false;
+    }
+    reader.advance(4);
+    left -= (static_cast<uint64_t>(words) * 8) + 4;
+    return true;
+  }
+
+  /** The extensions after the last entry of `entries` read for a `link` one into `link`: false when malformed;
+   *  `link.shared` empty when the index is not split. */
+  inline bool git_index_link_(GitIndexEntries & entries, size_t oidSize, GitIndexLink & link) {
+    link.shared.clear();
+    GitIndexReader & reader = entries.reader();
+    const auto end = static_cast<uint64_t>(reader.size()) - oidSize;  // the trailing checksum
+    while (reader.offset() + 8 <= end) {
+      if (!reader.need(8)) [[unlikely]] {
+        return false;
+      }
+      const bool isLink = std::memcmp(reader.at(), "link", 4) == 0;
+      uint64_t left = git_be32_(reader.at() + 4);
+      reader.advance(8);
+      if (isLink) [[unlikely]] {
+        if (left < oidSize || !reader.need(oidSize)) [[unlikely]] {
+          return false;
+        }
+        unsigned named = 0;
+        for (size_t i = 0; i < oidSize; ++i) {
+          const unsigned byte = reader.at()[i];
+          named |= byte;
+          for (const unsigned nibble : {byte >> 4U, byte & 15U}) {
+            link.shared += static_cast<char>(nibble < 10 ? '0' + nibble : 'a' + (nibble - 10));
+          }
+        }
+        if (named == 0) [[unlikely]] {
+          link.shared.clear();  // all zeros: the index needs no shared index
+        }
+        reader.advance(oidSize);
+        left -= oidSize;
+        if (left != 0 && !(git_read_ewah_(reader, left, link.deleted) && git_read_ewah_(reader, left, link.replaced)))
+          [[unlikely]] {
+          return false;
+        }
+      }
+      while (left != 0) {
+        if (!reader.need(1)) [[unlikely]] {
+          return false;
+        }
+        const size_t take = static_cast<size_t>(std::min<uint64_t>(left, reader.available()));
+        reader.advance(take);
+        left -= take;
+      }
+    }
+    return true;
+  }
+
+  inline constexpr uint8_t GIT_MOVED_HEAD = 1;  // HEAD, or the oid the ref it names holds
+  inline constexpr uint8_t GIT_MOVED_INDEX = 2;  // the index's entries
 
   /** A work tree's git state as `gitState` reports its moves: HEAD's text, the oid the ref it names holds (loose, else
    *  packed; a reftable repository's table lists), and the index, each re-read once its stamp moved and moved only when
@@ -224,23 +382,12 @@ namespace fast_fs_hash {
       this->indexLock = this->gitDir + "/index.lock";
     }
 
-    /** Read what moved since the last call (the first call takes the state); whether the state differs. */
-    bool refresh() {
-      if (this->oidSize == 0) [[unlikely]] {
-        this->oidSize = 20;
-        std::string config;
-        if (git_read_file_(this->commonDir + "/config", config, false)) {
-          for (char & letter : config) {
-            letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
-          }
-          const size_t key = config.find("objectformat");
-          const size_t value = key == std::string::npos ? key : config.find_first_not_of(" \t=", key + 12);
-          if (value != std::string::npos && config.compare(value, 6, "sha256") == 0) {
-            this->oidSize = 32;
-          }
-        }
-      }
-      bool moved = false;
+    /** Read what moved since the last call (the first call takes the state); which parts differ (GIT_MOVED_*). */
+    uint8_t refresh() { return this->refreshHead() | this->refreshIndex(); }
+
+    /** refresh() for HEAD and the ref it names alone. */
+    uint8_t refreshHead() {
+      uint8_t moved = 0;
       const GitFileStamp headStamp = git_stamp_(this->gitDir + "/HEAD", false);
       const bool headRead = headStamp != this->headStamp;
       if (headRead) {
@@ -249,7 +396,7 @@ namespace fast_fs_hash {
         git_read_file_(this->gitDir + "/HEAD", text, false);
         if (text != this->head) {
           this->head = std::move(text);
-          moved = true;
+          moved |= GIT_MOVED_HEAD;
         }
       }
       const std::string_view head = git_trim_line_(this->head);
@@ -295,9 +442,29 @@ namespace fast_fs_hash {
         }
         if (oid != this->oid) {
           this->oid = std::move(oid);
-          moved = true;
+          moved |= GIT_MOVED_HEAD;
         }
       }
+      return moved;
+    }
+
+    /** refresh() for the index's entries alone. */
+    uint8_t refreshIndex() {
+      if (this->oidSize == 0) [[unlikely]] {
+        this->oidSize = 20;
+        std::string config;
+        if (git_read_file_(this->commonDir + "/config", config, false)) {
+          for (char & letter : config) {
+            letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+          }
+          const size_t key = config.find("objectformat");
+          const size_t value = key == std::string::npos ? key : config.find_first_not_of(" \t=", key + 12);
+          if (value != std::string::npos && config.compare(value, 6, "sha256") == 0) {
+            this->oidSize = 32;
+          }
+        }
+      }
+      uint8_t moved = 0;
       const GitFileStamp indexStamp = git_stamp_(this->gitDir + "/index", false);
       if (indexStamp != this->indexStamp) [[unlikely]] {
         this->indexStamp = indexStamp;
@@ -307,7 +474,7 @@ namespace fast_fs_hash {
         }
         if (!XXH128_isEqual(index, this->index)) {
           this->index = index;
-          moved = true;
+          moved |= GIT_MOVED_INDEX;
         }
       }
       return moved;

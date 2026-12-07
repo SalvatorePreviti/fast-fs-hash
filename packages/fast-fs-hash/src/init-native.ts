@@ -71,6 +71,7 @@ export interface WatchNativeConfig {
   backend: WatchBackendName;
   waitForGit: boolean;
   gitState: boolean;
+  gitTracked: boolean;
   /** Report at start the files modified at or after it (ms since 1970); undefined or not finite: none. */
   since: number | undefined;
   /** A snapshot to restore at start: an absolute path, or its bytes. */
@@ -310,6 +311,8 @@ export interface BindingExportNative {
   watchSetRef(this: void, handle: number, keepAlive: boolean): void;
   /** Hold delivery: `paused` lets only a flush() deliver; `busy` (an async listener settling) holds all. */
   watchSetHold(this: void, handle: number, paused: boolean, busy: boolean): void;
+  /** Whether the watcher watches `path` (absolute, '/') as a listed file; false for a closed handle. */
+  watchIsListed(this: void, handle: number, path: string): boolean;
   /** The backend running now, or undefined for a closed handle. */
   watchBackend(this: void, handle: number): WatchBackendName | undefined;
   watchFlush(this: void, handle: number): Promise<void>;

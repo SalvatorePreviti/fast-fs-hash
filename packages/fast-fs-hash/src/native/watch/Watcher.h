@@ -231,7 +231,8 @@ namespace fast_fs_hash {
 
     /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say; `waitForGit` holds
      *  delivery while git holds the index of a work tree holding them; `gitState` reports a move of such a work
-     *  tree's git state (checkGitState_). */
+     *  tree's git state (checkGitState_); `gitTracked` watches as listed the files their indexes track that git's own
+     *  ignore files ignore (tracked_). */
     void configure(
       std::vector<std::string> treeRoots,
       std::shared_ptr<const std::unordered_set<std::string>> members,
@@ -239,7 +240,8 @@ namespace fast_fs_hash {
       bool followSymlinks,
       bool directories,
       bool waitForGit,
-      bool gitState
+      bool gitState,
+      bool gitTracked
     ) {
       if (!ignore) {
         ignore = std::make_shared<const IgnoreSet>();
@@ -250,6 +252,16 @@ namespace fast_fs_hash {
       auto roots = watch_subscribed_roots(tree, members.get());
       this->waitForGit_ = waitForGit;
       this->gitState_ = gitState;
+      this->gitTracked_ = gitTracked && ignore->git != nullptr;  // without git's rules, nothing tracked is ignored
+      if (this->gitTracked_) {
+        auto callerRules = std::make_shared<IgnoreSet>();  // the caller's rules alone: git's files and defaults dropped
+        callerRules->prefixes = ignore->prefixes;
+        callerRules->folder = ignore->folder;
+        callerRules->copyRulesFrom(*ignore);
+        callerRules->git = nullptr;  // judged with one frame: the defaults, outside every work tree, never apply
+        this->trackedRules_ = std::move(callerRules);
+      }
+      this->callerMembers_ = members;
       if (waitForGit) {
         this->resolveGitTrees_(
           roots, false, nullptr
@@ -345,6 +357,12 @@ namespace fast_fs_hash {
       this->backendName_ = std::move(name);
     }
 
+    /** Whether `path` is watched as a listed file: the caller's, or a tracked file git's rules ignore (gitTracked). */
+    bool isListed(const std::string & path) {
+      const std::scoped_lock lk(this->cfgMu_);
+      return this->members_ && this->members_->contains(path);
+    }
+
     /** The backend running now: the one attached, or "poll" once a limit swapped it. */
     const std::string & backendName() const noexcept { return this->backendName_; }
 
@@ -377,15 +395,38 @@ namespace fast_fs_hash {
       std::vector<std::string> treeRoots, std::shared_ptr<const std::unordered_set<std::string>> members
     ) {
       watch_sort_roots(treeRoots);
-      std::shared_ptr<const std::unordered_set<std::string>> keptBefore;
-      {
-        const std::scoped_lock lk(this->cfgMu_);
-        keptBefore = this->members_;
-      }
       watch_drop_ignored_targets(
-        *this->ignore_, treeRoots, members, keptBefore.get()
+        *this->ignore_, treeRoots, members, this->callerMembers_.get()
       );  // ignore_: set once, by configure
-      const auto tree = std::make_shared<const std::vector<std::string>>(std::move(treeRoots));
+      this->callerMembers_ = std::move(members);
+      this->setTargets_(std::make_shared<const std::vector<std::string>>(std::move(treeRoots)), true);
+    }
+
+    /** Swap the targets to `tree` and the listed files (the caller's, with tracked_ once started), then retarget the
+     *  backend; `byCaller`: a target change the caller made, which the git work trees follow. */
+    void setTargets_(const std::shared_ptr<const std::vector<std::string>> & tree, bool byCaller) {
+      const bool starting = this->starting_();
+      const bool gitRead = this->gitState_ || this->gitTracked_;
+      std::vector<RawEvent> gitEvents;
+      bool drained = false;
+      if (byCaller && (gitRead ? !starting : this->waitForGit_)) {  // while starting, the start task owns gitRoots_
+        auto gitRoots = this->gitRootsFor_(tree);
+        if (
+          !this->gitRoots_ || *gitRoots != *this->gitRoots_ ||
+          (this->gitTracked_ && *tree != *this->trackedRoots_)  // a folder both a listed file's and then a root's
+        ) {
+          if (gitRead) {
+            if (this->backend_) {
+              this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
+              drained = true;
+            }
+            this->retargetGit_(tree, std::move(gitRoots), gitEvents);
+          } else {
+            this->resolveGitTrees_(std::move(gitRoots), false, nullptr);
+          }
+        }
+      }
+      auto members = this->listedMembers_(!starting);
       auto roots = watch_subscribed_roots(tree, members.get());
       bool rootsChanged;  // a tree root, or a folder subscribed
       bool membersChanged;
@@ -395,18 +436,13 @@ namespace fast_fs_hash {
         membersChanged = members ? !this->members_ || *this->members_ != *members : this->members_ != nullptr;
       }
       if (!rootsChanged && !membersChanged) {
+        this->ingestSoon(gitEvents);
         return;
       }
-      const bool starting = this->starting_();
-      if (this->backend_ && !starting) {
+      if (this->backend_ && !starting && !drained) {
         this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
       }
-      if (this->gitState_ && rootsChanged && !starting) {
-        this->checkGitState_();  // a move before the call, under the old roots, is reported
-        this->resolveGitTrees_(roots, true, nullptr);  // an added root's work tree is its baseline, no move
-      } else if (this->waitForGit_ && !this->gitState_ && rootsChanged) {
-        this->resolveGitTrees_(roots, false, nullptr);
-      }
+      this->ingestSoon(gitEvents);  // before the prune: what the new targets do not cover goes
       {
         const std::scoped_lock lk(this->cfgMu_);
         this->treeRoots_ = tree;
@@ -770,11 +806,19 @@ namespace fast_fs_hash {
       if (this->targetsChangedWhileStarting_) {
         this->targetsChangedWhileStarting_ = false;
         this->backend_->drainForTargetChange();  // what the walk's watches queued, judged by the walk's targets
-        if (this->gitState_) {
-          this->checkGitState_();  // a move since the start task's baseline, under its roots, is reported
-          this->resolveGitTrees_(this->roots_, true, nullptr);  // the new targets' work trees, part of the baseline
+        std::vector<RawEvent> gitEvents;
+        if (this->gitState_ || this->gitTracked_) {
+          const auto tree = this->snapshotConfig().treeRoots;
+          this->retargetGit_(tree, this->gitRootsFor_(tree), gitEvents);
+        }
+        if (this->gitTracked_) {
+          auto members = this->listedMembers_(true);
+          const std::scoped_lock lk(this->cfgMu_);
+          this->roots_ = watch_subscribed_roots(this->treeRoots_, members.get());
+          this->members_ = std::move(members);
         }
         this->retargetBackend_(true, false);
+        this->ingestSoon(gitEvents);  // before the prune: what the new targets do not cover goes
         const WatchConfigSnapshot cfg = this->snapshotConfig();
         this->pruneUndelivered_(cfg.treeRoots, cfg.members);
       }
@@ -1056,44 +1100,229 @@ namespace fast_fs_hash {
 
     /** The work trees holding `roots`, a kept one's state kept; with `read`, each one's git state read again or taken.
      *  With `moved`, each top whose state moved, appeared or vanished goes there; without, the states are a baseline.
-     */
-    void resolveGitTrees_(
+     *  Whether a work tree appeared, vanished or (read) its index's entries moved. */
+    bool resolveGitTrees_(
       std::shared_ptr<const std::vector<std::string>> roots, bool read, std::vector<RawEvent> * moved
     ) {
       std::vector<std::string> tops = git_work_tree_tops(*roots);
       std::vector<GitWorkTreeState> next;
       next.reserve(tops.size());
+      bool changed = false;
       for (std::string & top : tops) {
         const auto kept = std::ranges::find(this->gitTrees_, top, &GitWorkTreeState::top);
         const bool known = kept != this->gitTrees_.end();
         GitWorkTreeState & state = known ? next.emplace_back(std::move(*kept)) : next.emplace_back(std::move(top));
-        if (read && (state.refresh() || !known) && moved != nullptr) [[unlikely]] {
+        const uint8_t parts = read ? this->refreshGit_(state) : 0;
+        if (read && (parts != 0 || !known) && moved != nullptr) [[unlikely]] {
           moved->push_back(RawEvent{.path = state.top, .type = WatchEventType::Git, .isDir = true});
         }
+        changed = changed || !known || (parts & GIT_MOVED_INDEX) != 0;
         if (known) {
           kept->top.clear();  // taken: what is left named vanished
         }
       }
-      if (moved != nullptr) {
-        for (const GitWorkTreeState & gone : this->gitTrees_) {
-          if (!gone.top.empty()) [[unlikely]] {
+      for (const GitWorkTreeState & gone : this->gitTrees_) {
+        if (!gone.top.empty()) [[unlikely]] {
+          changed = true;
+          if (moved != nullptr) {
             moved->push_back(RawEvent{.path = gone.top, .type = WatchEventType::Git, .isDir = true});
           }
         }
       }
       this->gitTrees_ = std::move(next);
       this->gitRoots_ = std::move(roots);
+      return changed;
     }
 
     /** At each presence check (every half second, and inside each barrier's ask: a flush delivers what moved before
-     *  it): the work trees holding the roots, a move of one's git state queued as a git event naming its top. */
-    void checkGitState_() {
-      if (!this->gitState_) [[likely]] {
-        return;
+     *  it): the work trees holding the roots, a move of one's git state queued as a git event naming its top
+     * (gitState). Whether a work tree appeared, vanished or its index's entries moved. */
+    bool checkGitState_() {
+      if (!this->gitState_ && !this->gitTracked_) [[likely]] {
+        return false;
       }
       std::vector<RawEvent> moved;
-      this->resolveGitTrees_(this->gitRoots_, true, &moved);
+      const bool changed = this->resolveGitTrees_(this->gitRoots_, true, this->gitState_ ? &moved : nullptr);
       this->ingestSoon(moved);
+      return changed;
+    }
+
+    /** What the options read of a work tree's state again: all of it under gitState, else its index alone. */
+    uint8_t refreshGit_(GitWorkTreeState & state) const {
+      return this->gitState_ ? state.refresh() : state.refreshIndex();
+    }
+
+    /** After checkGitState_ (`treesMoved` its answer): tracked_ follows the indexes and the rules, a file it gains
+     *  reported created and one it loses deleted. */
+    void checkTracked_(bool treesMoved) {
+      if (!this->gitTracked_) [[likely]] {
+        return;
+      }
+      const WatchConfigSnapshot cfg = this->snapshotConfig();
+      std::vector<RawEvent> events;
+      if (this->refreshTracked_(treesMoved, cfg.treeRoots, &events)) [[unlikely]] {
+        this->setTargets_(cfg.treeRoots, false);
+        this->ingestSoon(events);  // after the swap: a target change drops what its targets do not cover
+      }
+    }
+
+    /** The files tracked_ holds read again when an index's entries (`treesMoved`), the rules or the tree roots moved;
+     * whether it changed. With `events`, a file gained is reported created, and one lost deleted when it is gone from
+     * disk or the rules ignore it. */
+    bool refreshTracked_(
+      bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & treeRoots, std::vector<RawEvent> * events
+    );
+
+    /** The files the indexes of gitTrees_ track under the tree roots that git's own ignore files ignore and the
+     *  caller's rules keep, sorted. An index that cannot be read (a version or format this reader does not know: git
+     *  replaces it whole, by rename) tracks nothing. */
+    std::vector<std::string> trackedIgnored_(const std::vector<std::string> & treeRoots) const {
+      std::vector<std::string> out;
+      IgnoreBases bases;
+      IgnoreBases folderBases;
+      std::vector<GitFrame> frames;  // the frames judging the entries of `folder`, a kept folder's
+      std::vector<GitFrame> scratch;
+      std::string path;
+      for (const GitWorkTreeState & tree : this->gitTrees_) {
+        if (!tree.indexStamp.present || std::ranges::none_of(treeRoots, [&tree](const std::string & root) {
+              return watch_root_covers(tree.top, root);
+            })) {
+          continue;  // no index yet (a fresh `git init`), or a listed file's work tree alone
+        }
+        path = tree.top;
+        path += '/';
+        const size_t topLen = path.size();
+        const size_t treeStart = out.size();
+        std::string folder;  // the folder of the entries judged last, with its '/': judged once, as a walk does
+        bool folderIgnored = false;
+        bool fold = false;  // the work tree's core.ignoreCase, which the caller's rules follow too
+        const auto judge = [&](const std::string & name, uint8_t type) {
+          if (type == 0xE || type == 0x4) [[unlikely]] {
+            return;  // a submodule's commit (160000) or a sparse index's folder (040000): no file here
+          }
+          path.resize(topLen);
+          path += name;
+          if (std::ranges::none_of(treeRoots, [&path](const std::string & root) {
+                return watch_root_covers(root, path);
+              })) {
+            return;
+          }
+          watch_ignore_bases(treeRoots, path.c_str(), path.size(), bases);
+          if (bases.isRoot) [[unlikely]] {
+            return;  // a root is never ignored
+          }
+          const size_t slash = path.rfind('/');
+          bool ignored;
+          if (slash + 1 != folder.size() || path.compare(0, folder.size(), folder) != 0) {
+            folder.assign(path, 0, slash + 1);
+            ignored = watch_path_ignored(
+              *this->ignore_, path.c_str(), path.size(), bases.at.data(), bases.at.size(), false, false, frames
+            );
+            folderIgnored = false;
+            fold = !frames.empty() && frames.back().fold;  // its work tree's top frame at least, which judged it
+            if (ignored) {  // the file, or a folder above it, which hides every entry under it
+              const std::string above(path, 0, slash);  // judged as its own string: the git cache reads to its end
+              watch_ignore_bases(treeRoots, above.c_str(), above.size(), folderBases);
+              folderIgnored = watch_path_ignored(
+                *this->ignore_,
+                above.c_str(),
+                above.size(),
+                folderBases.at.data(),
+                folderBases.at.size(),
+                folderBases.isRoot,
+                true,
+                scratch
+              );
+            }
+          } else {
+            ignored = folderIgnored ||
+              this->ignore_->entryIgnored(
+                path.c_str(), path.size(), bases.at.data(), bases.at.size(), frames.data(), frames.size(), false
+              );
+          }
+          if (!ignored) [[likely]] {
+            return;
+          }
+          const GitFrame folding{
+            .rules = nullptr,
+            .base = static_cast<uint32_t>(topLen),
+            .top = static_cast<uint32_t>(topLen - 1),
+            .fold = fold,
+          };
+          if (
+            this->trackedRules_->pathIgnored(
+              path.c_str(), path.size(), bases.at.data(), bases.at.size(), &folding, 1, false, false
+            )
+          ) {
+            return;  // the caller's own rules leave it out
+          }
+          out.push_back(path);
+        };
+        GitIndexEntries entries(tree.gitDir + "/index", tree.oidSize);
+        std::vector<uint8_t> replacedTypes;  // a split index's entries replacing shared ones: no name of their own
+        while (entries.next()) {
+          if (entries.name().empty()) [[unlikely]] {
+            replacedTypes.push_back(entries.mode()[2] >> 4);
+          } else {
+            judge(entries.name(), entries.mode()[2] >> 4);
+          }
+        }
+        GitIndexLink link;
+        bool read = entries.valid() && git_index_link_(entries, tree.oidSize, link);
+        if (read && !link.shared.empty()) [[unlikely]] {
+          GitIndexEntries shared(tree.gitDir + "/sharedindex." + link.shared, tree.oidSize);
+          size_t replaced = 0;
+          for (size_t entry = 0; shared.next(); ++entry) {
+            if (GitIndexLink::has(link.deleted, entry)) {
+              continue;
+            }
+            const bool swapped = GitIndexLink::has(link.replaced, entry) && replaced < replacedTypes.size();
+            judge(shared.name(), swapped ? replacedTypes[replaced++] : shared.mode()[2] >> 4);
+          }
+          read = shared.valid();
+        }
+        if (!read) [[unlikely]] {
+          out.resize(treeStart);
+        }
+      }
+      std::ranges::sort(out);
+      out.erase(std::ranges::unique(out).begin(), out.end());  // a conflict's stages name one path
+      return out;
+    }
+
+    /** The caller's listed files, with tracked_ when `withTracked`. */
+    std::shared_ptr<const std::unordered_set<std::string>> listedMembers_(bool withTracked) const {
+      if (!withTracked || this->tracked_.empty()) [[likely]] {
+        return this->callerMembers_;
+      }
+      auto members = this->callerMembers_ ? std::make_shared<std::unordered_set<std::string>>(*this->callerMembers_)
+                                          : std::make_shared<std::unordered_set<std::string>>();
+      members->insert(this->tracked_.begin(), this->tracked_.end());
+      return members;
+    }
+
+    /** The roots whose work trees git is read in for `tree`: tracked_ lies under it, so the caller's files alone. */
+    std::shared_ptr<const std::vector<std::string>> gitRootsFor_(
+      const std::shared_ptr<const std::vector<std::string>> & tree
+    ) const {
+      return watch_subscribed_roots(tree, this->callerMembers_.get());
+    }
+
+    /** The git half of a target change to `tree` (`gitRoots` its roots): a move under the old targets reported
+     *  (to `events`, tracked_'s), then the new targets' work trees and tracked files taken as their baseline. */
+    void retargetGit_(
+      const std::shared_ptr<const std::vector<std::string>> & tree,
+      std::shared_ptr<const std::vector<std::string>> gitRoots,
+      std::vector<RawEvent> & events
+    ) {
+      const bool moved = this->checkGitState_();
+      if (this->gitTracked_) {
+        this->refreshTracked_(moved, this->trackedRoots_, &events);
+      }
+      const bool treesChanged = this->resolveGitTrees_(std::move(gitRoots), true, nullptr);
+      if (this->gitTracked_) {
+        this->refreshTracked_(treesChanged, tree, nullptr);
+      }
     }
 
     bool gitLocked_() const {
@@ -1196,9 +1425,19 @@ namespace fast_fs_hash {
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
     bool waitForGit_ = false;  // hold a due burst while a gitTrees_ index.lock exists
     bool gitState_ = false;  // report a move of gitTrees_' git state
-    /** The work trees holding gitRoots_, with waitForGit or gitState: resolved at configure (waitForGit) or in the
-     *  start task, at each target change, and under gitState at each presence check. Under gitState the start task
-     *  takes their state (the loop thread reads only indexLock); a target change then waits for finishStart_. */
+    bool gitTracked_ = false;  // watch tracked_ as listed files
+    /** The files the indexes of gitTrees_ track that git's own ignore files ignore (trackedIgnored_), sorted: the start
+     *  task's, then the loop thread's; in members_ once started. */
+    std::vector<std::string> tracked_;
+    uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
+    std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
+    std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
+    std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed
+    /** The work trees holding gitRoots_, with waitForGit, gitState or gitTracked: resolved at configure (waitForGit)
+     *  or in the start task, at each target change, and under gitState or gitTracked at each presence check, when the
+     *  start task takes their state (the loop thread reads only indexLock); a target change then waits for
+     * finishStart_.
+     */
     std::vector<GitWorkTreeState> gitTrees_;
     std::shared_ptr<const std::vector<std::string>> gitRoots_;  // the roots gitTrees_ was resolved for, as gitTrees_
     std::vector<std::pair<uint64_t, Napi::Promise::Deferred>> barriers_;  // loop thread, by seq
@@ -1231,17 +1470,35 @@ namespace fast_fs_hash {
         if (watcher->snapshotGiven_) [[unlikely]] {
           watcher->loadSnapshot_();
         }
-        if (watcher->gitState_) [[unlikely]] {
+        if (watcher->gitState_ || watcher->gitTracked_) [[unlikely]] {
+          std::shared_ptr<const std::vector<std::string>> roots;
+          std::shared_ptr<const std::vector<std::string>> tree;
+          {
+            const std::scoped_lock lk(watcher->cfgMu_);
+            roots = watcher->roots_;
+            tree = watcher->treeRoots_;
+          }
           if (!watcher->waitForGit_) {
-            std::shared_ptr<const std::vector<std::string>> roots;
-            {
-              const std::scoped_lock lk(watcher->cfgMu_);
-              roots = watcher->roots_;
-            }
             watcher->resolveGitTrees_(std::move(roots), false, nullptr);  // no delivery reads them meanwhile
           }
-          for (GitWorkTreeState & tree : watcher->gitTrees_) {
-            tree.refresh();  // the baseline
+          for (GitWorkTreeState & state : watcher->gitTrees_) {
+            watcher->refreshGit_(state);  // the baseline
+          }
+          if (watcher->gitTracked_) {
+            watcher->trackedRulesId_ = watcher->ignore_->git->id();  // taken first: a renewal meanwhile reads again
+            watcher->tracked_ = watcher->trackedIgnored_(*tree);
+            watcher->trackedRoots_ = tree;
+            const std::scoped_lock lk(watcher->cfgMu_);
+            if (!watcher->tracked_.empty()) {
+              // In the backend's baseline, so since and a snapshot cover them. members_ is the caller's alone while
+              // starting; targets changed meanwhile are rebuilt whole by finishStart_.
+              const auto & callers = watcher->members_;
+              auto listed = callers ? std::make_shared<std::unordered_set<std::string>>(*callers)
+                                    : std::make_shared<std::unordered_set<std::string>>();
+              listed->insert(watcher->tracked_.begin(), watcher->tracked_.end());
+              watcher->roots_ = watch_subscribed_roots(watcher->treeRoots_, listed.get());
+              watcher->members_ = std::move(listed);
+            }
           }
         }
         watcher->backend_->start();

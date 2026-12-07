@@ -1955,6 +1955,63 @@ namespace fast_fs_hash {
     return true;
   }
 
+  inline bool Watcher::refreshTracked_(
+    bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & tree, std::vector<RawEvent> * events
+  ) {
+    const uint64_t rulesId = this->ignore_->git->id();
+    const bool rootsMoved = !this->trackedRoots_ || *this->trackedRoots_ != *tree;
+    if (!treesMoved && !rootsMoved && rulesId == this->trackedRulesId_) [[likely]] {
+      return false;
+    }
+    this->trackedRulesId_ = rulesId;
+    this->trackedRoots_ = tree;
+    const std::vector<std::string> & treeRoots = *tree;
+    std::vector<std::string> next = this->trackedIgnored_(treeRoots);
+    if (next == this->tracked_) [[likely]] {
+      return false;
+    }
+    if (events != nullptr) {
+      FileMeta meta;
+      std::vector<std::string> gained;
+      std::ranges::set_difference(next, this->tracked_, std::back_inserter(gained));
+      const auto * listed = this->callerMembers_.get();  // watched all along: no news
+      for (std::string & path : gained) {
+        if ((listed == nullptr || !listed->contains(path)) && poll_stat_member(path, false, meta)) {
+          events->push_back(
+            RawEvent{
+              .path = std::move(path),
+              .type = WatchEventType::Create,
+              .isDir = false,
+              .size = meta.size,
+              .mtime_ns = meta.mtime_ns,
+            }
+          );
+        }
+      }
+      std::vector<std::string> lost;
+      std::ranges::set_difference(this->tracked_, next, std::back_inserter(lost));
+      IgnoreBases bases;
+      std::vector<GitFrame> frames;
+      for (std::string & path : lost) {
+        if (listed != nullptr && listed->contains(path)) {
+          continue;
+        }
+        bool gone = !poll_stat_member(path, false, meta);  // its backend, no longer watching it, may not tell
+        if (!gone) {
+          watch_ignore_bases(treeRoots, path.c_str(), path.size(), bases);
+          gone = watch_path_ignored(
+            *this->ignore_, path.c_str(), path.size(), bases.at.data(), bases.at.size(), bases.isRoot, false, frames
+          );
+        }
+        if (gone) {
+          events->push_back(RawEvent{.path = std::move(path), .type = WatchEventType::Delete, .isDir = false});
+        }
+      }
+    }
+    this->tracked_ = std::move(next);
+    return true;
+  }
+
   /** Re-key presence to the current roots: an added root recorded silently, a kept one re-stated as a check does.
    *  Returns the kept roots that moved. */
   inline std::vector<std::string> Watcher::refreshPresence_() {
@@ -1991,7 +2048,7 @@ namespace fast_fs_hash {
     if (!moved.empty() && this->backend_) {
       this->backend_->onPresenceChanged(moved, false);  // the files the roots took or brought
     }
-    this->checkGitState_();
+    this->checkTracked_(this->checkGitState_());
   }
 
   inline void Watcher::takeSnapshots_(uint64_t seq, IWatchBackend * backend) {

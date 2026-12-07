@@ -172,8 +172,8 @@ export interface WatchOptions {
    * and watched, and so is a `.git` made or removed in a watched folder; the files no event of the trees reaches (a
    * `.gitignore` a rule ignores, a root's parent folders, the git directory, `core.excludesFile`, git's config) are
    * checked every half second (with `"poll"`, at each scan) and at each `flush()`. `ignoreRules` outrank
-   * them; inside a work tree the `node_modules` default gives way to them. Git's index is not read: a tracked file
-   * under an ignored folder is not watched. A listed root or `files` member is watched whatever they say. Default true.
+   * them; inside a work tree the `node_modules` default gives way to them. A tracked file under an ignored folder is
+   * not watched unless {@link gitTracked}. A listed root or `files` member is watched whatever they say. Default true.
    */
   gitignore?: boolean | undefined;
 
@@ -227,8 +227,9 @@ export interface WatchOptions {
    * changed or deleted since the snapshot, once, as the net change (`await watcher.start().flush()` waits for it), so
    * a tool restarted catches up on what changed while it was not running. Only the paths both the snapshot's
    * watcher and this one watch are compared. A snapshot that cannot be read, is not one, or was taken with other
-   * ignore options (`ignore`, `ignoreRules`, `gitignore`, `depth`, `env`), `followSymlinks` or `directories` is
-   * reported through `onError` (`ESNAPSHOT`) and the watcher starts without it. Not with {@link since}.
+   * ignore options (`ignore`, `ignoreRules`, `gitignore`, `depth`, `env`), `followSymlinks`, `directories` or
+   * `gitTracked` is reported through `onError` (`ESNAPSHOT`) and the watcher starts without it. Not with
+   * {@link since}.
    * Default `undefined`.
    */
   snapshot?: string | Uint8Array | undefined;
@@ -237,10 +238,10 @@ export interface WatchOptions {
    * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch
    * once it is released, at most 50 ms after (or `debounceMs`, if longer), instead of one batch per `maxDebounceMs`.
    * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, found as the
-   * watcher starts and at each target change (with {@link gitState}, every half second as well, and a target change
-   * made before `start()` ends at its end); repositories nested inside a tree are not checked. `flush()` delivers
-   * through the hold. A lock left behind by a git process that crashed holds delivery until it is removed (git itself
-   * refuses to run until then).
+   * watcher starts and at each target change (with {@link gitState} or {@link gitTracked}, every half second as
+   * well, and a target change made before `start()` ends at its end); repositories nested inside a tree are not
+   * checked. `flush()` delivers through the hold. A lock left behind by a git process that crashed holds delivery
+   * until it is removed (git itself refuses to run until then).
    * Default false.
    */
   waitForGit?: boolean;
@@ -256,6 +257,15 @@ export interface WatchOptions {
    * Default false.
    */
   gitState?: boolean | undefined;
+  /**
+   * Watch the files git tracks under the tree roots that git's own ignore files (`.gitignore`, `info/exclude`,
+   * `core.excludesFile`) ignore, as {@link files} are watched, since git never ignores a tracked file; {@link ignore}
+   * and {@link ignoreRules} still apply to them. Each work tree's index is read at start and again when it or the
+   * rules change, checked every half second and at each `flush()`: a file it starts tracking there is reported
+   * created, one it stops tracking deleted.
+   * Default false.
+   */
+  gitTracked?: boolean | undefined;
 
   /** Poll interval in ms for the poll/brute-force backend. Default 50. */
   pollIntervalMs?: number;

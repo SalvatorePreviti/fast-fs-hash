@@ -1,0 +1,515 @@
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative } from "node:path";
+
+import type { WatchBatch, WatchOptions } from "fast-fs-hash";
+import { Watcher } from "fast-fs-hash";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { tmpRoot } from "../_tmp-root";
+import { WATCH_BACKENDS } from "./_backends";
+
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-tracked");
+
+let dirSeq = 0;
+const watchers: Watcher[] = [];
+
+beforeEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterEach(async () => {
+  await Promise.all(watchers.splice(0).map((w) => w.close()));
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+/** git with no user or system config, a fixed identity. */
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@t",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@t",
+};
+
+function git(cwd: string, ...args: (string | { input: string })[]): string {
+  const last = args.at(-1);
+  const input = typeof last === "object" ? last.input : undefined;
+  const argv = args.filter((arg) => typeof arg === "string");
+  return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
+}
+
+/** A work tree with one commit of a.txt on branch main. */
+function repo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "a.txt"), "1");
+  git(dir, "add", "a.txt");
+  git(dir, "commit", "-qm", "a");
+  return realpathSync(dir);
+}
+
+/** A started watcher and its events since the last read, each "<type> <path from dir>" ("." for dir itself),
+ *  delivered by flush() alone (a 10 s debounce). */
+async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher; events: () => Promise<string[]> }> {
+  const batches: WatchBatch[] = [];
+  const w = new Watcher({
+    debounceMs: 10_000,
+    maxDebounceMs: 10_000,
+    ...options,
+    onChange: (b) => void batches.push(b),
+  });
+  watchers.push(w);
+  await w.start().flush();
+  const events = async (): Promise<string[]> => {
+    await w.flush();
+    return batches
+      .splice(0)
+      .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/") || "."}`))
+      .sort();
+  };
+  return { w, events };
+}
+
+/** A work tree whose .gitignore ignores gen/ and *.log, tracking gen/t.ts and x.log (added with -f), and a.txt. */
+function ignoringRepo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
+  const real = repo(dir);
+  mkdirSync(join(real, "gen"));
+  writeFileSync(join(real, ".gitignore"), "gen/\n*.log\n");
+  writeFileSync(join(real, "gen", "t.ts"), "1");
+  writeFileSync(join(real, "x.log"), "1");
+  git(real, "add", ".gitignore");
+  git(real, "add", "-f", "gen/t.ts", "x.log");
+  git(real, "commit", "-qm", "ignored");
+  return real;
+}
+
+describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
+  it("reports writes to tracked files git's own rules ignore, a folder's and a file's, and nothing for untracked ones there", async () => {
+    const dir = ignoringRepo();
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+    const plain = await started(dir, { backend, paths: dir });
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    writeFileSync(join(dir, "x.log"), "2");
+    writeFileSync(join(dir, "gen", "u.ts"), "1");
+    writeFileSync(join(dir, "y.log"), "1");
+    expect({ tracked: await s.events(), plain: await plain.events() }).toEqual({
+      tracked: ["update gen/t.ts", "update x.log"],
+      plain: [],
+    });
+  });
+
+  it("reports a file git starts tracking as created and one it stops tracking as deleted, each once", async () => {
+    const dir = ignoringRepo();
+    writeFileSync(join(dir, "gen", "new.ts"), "1");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    git(dir, "add", "-f", "gen/new.ts");
+    const added = await s.events();
+    writeFileSync(join(dir, "gen", "new.ts"), "2");
+    const written = await s.events();
+    git(dir, "rm", "-q", "--cached", "gen/t.ts");
+    const untracked = await s.events();
+    writeFileSync(join(dir, "gen", "t.ts"), "3");
+    const writtenUntracked = await s.events();
+    rmSync(join(dir, "x.log"));
+    git(dir, "rm", "-q", "--cached", "x.log");
+    const removed = await s.events();
+    expect({ added, written, untracked, writtenUntracked, removed }).toEqual({
+      added: ["create gen/new.ts"],
+      written: ["update gen/new.ts"],
+      untracked: ["delete gen/t.ts"],
+      writtenUntracked: [],
+      removed: ["delete x.log"],
+    });
+  });
+
+  it("reports a tracked file a checkout brings into an ignored folder, then its writes", async () => {
+    const dir = ignoringRepo();
+    git(dir, "switch", "-q", "-c", "side");
+    writeFileSync(join(dir, "gen", "k.ts"), "1");
+    git(dir, "add", "-f", "gen/k.ts");
+    git(dir, "commit", "-qm", "k");
+    git(dir, "switch", "-q", "main");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    git(dir, "switch", "-q", "side");
+    const switched = await s.events();
+    writeFileSync(join(dir, "gen", "k.ts"), "2");
+    expect({ switched, written: await s.events() }).toEqual({
+      switched: ["create gen/k.ts"],
+      written: ["update gen/k.ts"],
+    });
+  });
+
+  it("keeps watching a tracked file when a rule starts or stops ignoring its folder", async () => {
+    const dir = ignoringRepo();
+    mkdirSync(join(dir, "f"));
+    writeFileSync(join(dir, "f", "t.ts"), "1");
+    git(dir, "add", "f/t.ts");
+    git(dir, "commit", "-qm", "f");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
+    const ruled = [...(await s.events()), ...(await s.events())].filter((e) => e !== "update .gitignore").sort();
+    writeFileSync(join(dir, "f", "t.ts"), "2");
+    const ignored = await s.events();
+    writeFileSync(join(dir, ".gitignore"), "*.log\nf/\n");
+    const unruled = [...(await s.events()), ...(await s.events())];
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect({
+      touched: [["create f/t.ts", "delete f/t.ts"], ["update f/t.ts"]].some((t) => t.join() === ruled.join()),
+      ignored,
+      unruled,
+      released: await s.events(),
+    }).toEqual({
+      touched: true, // a rule newly ignoring it: delete then create at the next check, or one update
+      ignored: ["update f/t.ts"],
+      unruled: ["update .gitignore"],
+      released: ["update gen/t.ts"],
+    });
+  });
+
+  it("leaves out a tracked file the caller's ignoreRules ignore, one outside the roots, and watches one below a root under the top", async () => {
+    const dir = ignoringRepo();
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, "sub", "gen"), { recursive: true });
+    writeFileSync(join(dir, "sub", "gen", "s.ts"), "1");
+    git(dir, "add", "-f", "sub/gen/s.ts");
+    git(dir, "commit", "-qm", "s");
+    const callerRules = await started(dir, { backend, paths: dir, gitTracked: true, ignoreRules: ["gen/"] });
+    const outside = await started(dir, { backend, paths: join(dir, "src"), gitTracked: true });
+    const below = await started(dir, { backend, paths: join(dir, "sub"), gitTracked: true });
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    writeFileSync(join(dir, "sub", "gen", "s.ts"), "2");
+    expect({
+      callerRules: await callerRules.events(),
+      outside: await outside.events(),
+      below: await below.events(),
+    }).toEqual({
+      callerRules: [],
+      outside: [],
+      below: ["update sub/gen/s.ts"],
+    });
+  });
+
+  it("reports at start a tracked file git's rules ignore that changed since `since` or since a snapshot", async () => {
+    const dir = ignoringRepo();
+    for (const name of ["a.txt", ".gitignore", "gen/t.ts", "x.log"]) {
+      utimesSync(join(dir, name), 1_000_000_000, 1_000_000_000);
+    }
+    utimesSync(join(dir, "gen", "t.ts"), 2_000_000_000, 2_000_000_000);
+    const since = await started(dir, { backend, paths: dir, gitTracked: true, since: 1_500_000_000_000 });
+    const sinceEvents = await since.events();
+
+    const before = await started(dir, { backend, paths: dir, gitTracked: true });
+    const snapshot = await before.w.writeSnapshot();
+    await before.w.close();
+    writeFileSync(join(dir, "x.log"), "2");
+    const resumed = await started(dir, { backend, paths: dir, gitTracked: true, snapshot });
+    expect({ since: sinceEvents, resumed: await resumed.events() }).toEqual({
+      since: ["update gen/t.ts"],
+      resumed: ["update x.log"],
+    });
+  });
+
+  it("keeps watching a file git started tracking just before the caller changes the targets", async () => {
+    const dir = ignoringRepo();
+    const other = repo();
+    writeFileSync(join(dir, "gen", "new.ts"), "1");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    git(dir, "add", "-f", "gen/new.ts");
+    s.w.add(other);
+    const added = await s.events();
+    writeFileSync(join(dir, "gen", "new.ts"), "2");
+    expect({ added, written: await s.events() }).toEqual({
+      added: ["create gen/new.ts"],
+      written: ["update gen/new.ts"],
+    });
+  });
+
+  it("watches one work tree's tracked files beside a work tree with no index yet", async () => {
+    const fresh = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(fresh);
+    git(fresh, "init", "-q", "-b", "main");
+    const dir = ignoringRepo();
+    const s = await started(dir, { backend, paths: [realpathSync(fresh), dir], gitTracked: true });
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    git(dir, "add", "-f", "gen/t.ts");
+    expect(await s.events()).toEqual(["update gen/t.ts"]);
+  });
+
+  it("reports tracked files git's rules ignore deleted, once each, when their work tree's .git is removed", async () => {
+    const dir = ignoringRepo();
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    rmSync(join(dir, ".git"), { recursive: true, force: true });
+    const removed = (await s.events()).filter((e) => !e.includes(".git"));
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect({ removed, written: await s.events() }).toEqual({
+      removed: ["delete gen/t.ts", "delete x.log"],
+      written: [],
+    });
+  });
+
+  it("follows the tree roots when a listed file's folder becomes a root and when a root becomes a listed file's folder", async () => {
+    const dir = ignoringRepo();
+    const toTree = await started(dir, { backend, files: [join(dir, "x.log")], gitTracked: true });
+    toTree.w.setPaths(dir);
+    toTree.w.setFiles([]);
+    await toTree.events();
+    const toFiles = await started(dir, { backend, paths: dir, gitTracked: true });
+    toFiles.w.setFiles([join(dir, "a.txt")]);
+    toFiles.w.setPaths([]);
+    await toFiles.events();
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    writeFileSync(join(dir, "x.log"), "2");
+    expect({ toTree: await toTree.events(), toFiles: await toFiles.events() }).toEqual({
+      toTree: ["update gen/t.ts", "update x.log"],
+      toFiles: [],
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "watches nothing tracked through an index it cannot read, then the files it tracks once git writes it",
+    async () => {
+      const dir = ignoringRepo();
+      const index = join(dir, ".git", "index");
+      chmodSync(index, 0o000);
+      const s = await started(dir, { backend, paths: dir, gitTracked: true });
+      writeFileSync(join(dir, "gen", "t.ts"), "2");
+      const unreadable = await s.events();
+      chmodSync(index, 0o644);
+      writeFileSync(join(dir, "gen", "new.ts"), "1");
+      git(dir, "add", "-f", "gen/new.ts");
+      const rewritten = await s.events();
+      writeFileSync(join(dir, "gen", "t.ts"), "3");
+      expect({ unreadable, rewritten, written: await s.events() }).toEqual({
+        unreadable: [],
+        rewritten: ["create gen/new.ts", "create gen/t.ts", "create x.log"],
+        written: ["update gen/t.ts"],
+      });
+    },
+  );
+
+  it("reports nothing new for a file the caller lists when git stops or starts tracking it", async () => {
+    const dir = ignoringRepo();
+    const s = await started(dir, { backend, paths: dir, files: [join(dir, "gen", "t.ts")], gitTracked: true });
+
+    git(dir, "rm", "-q", "--cached", "gen/t.ts");
+    const untracked = await s.events();
+    git(dir, "add", "-f", "gen/t.ts");
+    const tracked = await s.events();
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect({ untracked, tracked, written: await s.events() }).toEqual({
+      untracked: [],
+      tracked: [],
+      written: ["update gen/t.ts"],
+    });
+  });
+
+  it("answers isIgnored false for a tracked file it watches, and true for an untracked one beside it", async () => {
+    const dir = ignoringRepo();
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+    const plain = await started(dir, { backend, paths: dir });
+    expect({
+      tracked: [s.w.isIgnored(join(dir, "gen", "t.ts")), s.w.isIgnored(join(dir, "gen", "u.ts"))],
+      plain: plain.w.isIgnored(join(dir, "gen", "t.ts")),
+    }).toEqual({ tracked: [false, true], plain: true });
+  });
+
+  it("watches the tracked files of the targets a change made while starting leaves, and reports their writes", async () => {
+    const dir = ignoringRepo();
+    const other = ignoringRepo();
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 10_000,
+      maxDebounceMs: 10_000,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    const starting = w.start();
+    w.setPaths(other); // before the start task ends: finishStart_ takes the new targets
+    await starting.flush();
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    writeFileSync(join(other, "gen", "t.ts"), "2");
+    await w.flush();
+    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`))).toEqual([
+      `update ${join(other, "gen", "t.ts")}`,
+    ]);
+  });
+
+  it("leaves out a tracked file a caller's rule matches in another case where git folds case", async () => {
+    const dir = ignoringRepo();
+    git(dir, "config", "core.ignoreCase", "true");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true, ignoreRules: ["GEN/"] });
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    writeFileSync(join(dir, "x.log"), "2");
+    expect({ events: await s.events(), ignored: s.w.isIgnored(join(dir, "gen", "t.ts")) }).toEqual({
+      events: ["update x.log"],
+      ignored: true,
+    });
+  });
+
+  it("reads a split index's shared entries: watches them, then reports what git adds and removes there", async () => {
+    const dir = ignoringRepo();
+    git(dir, "update-index", "--split-index");
+    writeFileSync(join(dir, "gen", "new.ts"), "1");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    const written = await s.events();
+    git(dir, "add", "-f", "gen/new.ts");
+    const added = await s.events();
+    git(dir, "rm", "-q", "--cached", "x.log");
+    expect({ written, added, removed: await s.events() }).toEqual({
+      written: ["update gen/t.ts"],
+      added: ["create gen/new.ts"],
+      removed: ["delete x.log"],
+    });
+  });
+
+  it("takes an added root's tracked files as its baseline, then reports their writes", async () => {
+    const dir = ignoringRepo();
+    const other = ignoringRepo();
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    s.w.add(other);
+    const added = await s.events();
+    writeFileSync(join(other, "gen", "t.ts"), "2");
+    expect({
+      added,
+      written: (await s.events()).map((e) => e.replace(relative(dir, other).replaceAll("\\", "/"), "other")),
+    }).toEqual({
+      added: [],
+      written: ["update other/gen/t.ts"],
+    });
+  });
+
+  it("watches nothing tracked through an index that ends partway", async () => {
+    const dir = ignoringRepo();
+    const index = join(dir, ".git", "index");
+    // Version 2, SHA-1: the 12-byte header, then .gitignore, a.txt and gen/t.ts whole (80, 72 and 72 bytes), x.log cut.
+    writeFileSync(index, readFileSync(index).subarray(0, 12 + 80 + 72 + 72 + 8));
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect(await s.events()).toEqual([]);
+  });
+
+  it("reports a file git starts tracking while a start with a target change runs", async () => {
+    const dir = ignoringRepo();
+    const other = repo();
+    writeFileSync(join(dir, "gen", "new.ts"), "1");
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 10_000,
+      maxDebounceMs: 10_000,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    const starting = w.start();
+    w.add(other);
+    git(dir, "add", "-f", "gen/new.ts"); // after the start task's baseline: a git process outlasts its read
+    await starting.flush();
+    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
+      "create gen/new.ts",
+    ]);
+  });
+
+  it("reads a split index whose bitmaps delete past 128 shared entries and replace one, and one whose shared index ends partway", async () => {
+    const dir = ignoringRepo();
+    mkdirSync(join(dir, "src"));
+    for (let i = 0; i < 200; ++i) {
+      writeFileSync(join(dir, "src", `f${String(i).padStart(3, "0")}`), "1");
+    }
+    git(dir, "add", "src");
+    git(dir, "commit", "-qm", "src");
+    git(dir, "update-index", "--split-index");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+    git(dir, "rm", "-q", "--cached", "x.log"); // the 204th shared entry: a run of three zero words, then a literal
+    const removed = await s.events();
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    const written = await s.events();
+    // A split entry replacing a shared one keeps the shared name and brings its own mode: here a submodule's commit.
+    git(dir, "update-index", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD").trim()},gen/t.ts`);
+    const replaced = await s.events();
+
+    const cut = ignoringRepo();
+    git(cut, "update-index", "--split-index");
+    const shared = readdirSync(join(cut, ".git")).find((name) => name.startsWith("sharedindex."))!;
+    const sharedPath = join(cut, ".git", shared);
+    // Version 2, SHA-1: the header, then .gitignore, a.txt and gen/t.ts whole (80, 72 and 72 bytes), x.log cut.
+    writeFileSync(sharedPath, readFileSync(sharedPath).subarray(0, 12 + 80 + 72 + 72 + 8));
+    const c = await started(cut, { backend, paths: cut, gitTracked: true });
+    writeFileSync(join(cut, "gen", "t.ts"), "2");
+    expect({ removed, written, replaced, cut: await c.events() }).toEqual({
+      removed: ["delete x.log"],
+      written: ["update gen/t.ts"],
+      replaced: ["delete gen/t.ts"],
+      cut: [],
+    });
+  });
+
+  it("reads an index whose link extension names no shared index as itself, and nothing through a bitmap longer than its bits", async () => {
+    // The link extension, put before the trailing checksum (20 bytes: SHA-1), which the watcher does not check.
+    const withLink = (index: string, body: Buffer) => {
+      const bytes = readFileSync(index);
+      const at = bytes.lastIndexOf("link");
+      const end = at < 0 ? bytes.length - 20 : at + 8 + bytes.readUInt32BE(at + 4);
+      const head = Buffer.alloc(8);
+      head.write("link");
+      head.writeUInt32BE(body.length, 4);
+      writeFileSync(index, Buffer.concat([bytes.subarray(0, at < 0 ? end : at), head, body, bytes.subarray(end)]));
+    };
+    // An EWAH bitmap: its bit count, its words, then the last run-length word's position.
+    const ewah = (bitCount: number, words: bigint[]) => {
+      const out = Buffer.alloc(12 + words.length * 8);
+      out.writeUInt32BE(bitCount, 0);
+      out.writeUInt32BE(words.length, 4);
+      words.forEach((word, i) => out.writeBigUInt64BE(word, 8 + i * 8));
+      return out;
+    };
+
+    const plain = ignoringRepo();
+    withLink(join(plain, ".git", "index"), Buffer.alloc(20)); // an all-zero name: no shared index needed
+    const p = await started(plain, { backend, paths: plain, gitTracked: true });
+    writeFileSync(join(plain, "gen", "t.ts"), "2");
+    const unsplit = await p.events();
+
+    const long = ignoringRepo();
+    git(long, "update-index", "--split-index");
+    const index = join(long, ".git", "index");
+    const bytes = readFileSync(index);
+    const oid = bytes.subarray(bytes.lastIndexOf("link") + 8, bytes.lastIndexOf("link") + 28);
+    // Deleting none of 4 entries, but through a run of 1000 zero words: 64000 bits.
+    withLink(index, Buffer.concat([oid, ewah(4, [1000n << 1n]), ewah(0, [])]));
+    const l = await started(long, { backend, paths: long, gitTracked: true });
+    writeFileSync(join(long, "gen", "t.ts"), "2");
+    expect({ unsplit, long: await l.events() }).toEqual({ unsplit: ["update gen/t.ts"], long: [] });
+  });
+});

@@ -138,6 +138,7 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       backend: "poll" as const,
       waitForGit: false,
       gitState: false,
+      gitTracked: false,
       since: undefined,
       snapshot: undefined,
       snapshotKey: "",

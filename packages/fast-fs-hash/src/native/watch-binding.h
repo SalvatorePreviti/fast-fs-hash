@@ -266,8 +266,8 @@ namespace fast_fs_hash {
    *
    * config = { roots[], files[]|null, ignore: an ignoreCreate handle,
    *            followSymlinks, pollIntervalMs, debounceMs, maxDebounceMs,
-   *            directories, leading, alwaysStat, ref, backend, waitForGit, gitState, since, snapshot: path |
-   * Uint8Array, snapshotKey } Paths are absolute, forward-slash normalized. `roots` are the trees to watch by the
+   *            directories, leading, alwaysStat, ref, backend, waitForGit, gitState, gitTracked, since, snapshot: path
+   * | Uint8Array, snapshotKey } Paths are absolute, forward-slash normalized. `roots` are the trees to watch by the
    * rules; `files` (null: none) the files watched whatever the rules say.
    */
   static Napi::Value bindWatchStart(const Napi::CallbackInfo & info) {
@@ -292,6 +292,7 @@ namespace fast_fs_hash {
     const Napi::Value directories = cfg.Get("directories");
     const Napi::Value waitForGit = cfg.Get("waitForGit");
     const Napi::Value gitState = cfg.Get("gitState");
+    const Napi::Value gitTracked = cfg.Get("gitTracked");
     const Napi::Value pollIntervalMs = cfg.Get("pollIntervalMs");
     const Napi::Value debounceMs = cfg.Get("debounceMs");
     const Napi::Value maxDebounceMs = cfg.Get("maxDebounceMs");
@@ -320,7 +321,8 @@ namespace fast_fs_hash {
       followSymlinks.ToBoolean().Value(),
       directories.ToBoolean().Value(),
       waitForGit.ToBoolean().Value(),
-      gitState.ToBoolean().Value()
+      gitState.ToBoolean().Value(),
+      gitTracked.ToBoolean().Value()
     );
     watcher->setDelivery(
       watch_read_u32_(pollIntervalMs, WATCH_DEFAULT_POLL_INTERVAL_MS),
@@ -488,6 +490,19 @@ namespace fast_fs_hash {
       }
     }
     return env.Undefined();
+  }
+
+  /** `watchIsListed(handle, path)` → whether the watcher watches `path` (absolute, '/') as a listed file. */
+  static Napi::Value bindWatchIsListed(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    auto * addon = AddonData::get(env);
+    if (addon != nullptr) [[likely]] {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) {
+        return Napi::Boolean::New(env, it->second->isListed(info[1].As<Napi::String>().Utf8Value()));
+      }
+    }
+    return Napi::Boolean::New(env, false);
   }
 
   /** `watchBackend(handle)` → the backend running now ("poll" once a limit swapped it), or undefined once closed. */

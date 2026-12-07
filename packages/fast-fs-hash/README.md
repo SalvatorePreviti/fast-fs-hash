@@ -571,7 +571,8 @@ so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:r
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
 was given; another condition never holds). An included file is checked as the other config files are, and so is
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
-repository's rules. Git's index is not read: a tracked file under an ignored folder is not watched. `HOME`,
+repository's rules. A file git tracks is not ignored by git, though its rules match it: with `gitTracked: true`
+each work tree's index is read and such a file is watched as `files` are (see below); without, it is not watched. `HOME`,
 `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` are read from the `env` option when the watcher is made or the snapshot
 function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
 git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
@@ -599,7 +600,8 @@ file and folder event, and the paths it drops are still walked and watched: pref
 `watcher.isIgnored(path, isDir?)` says whether the watcher's rules leave a path out (`filter` aside), judged under its
 roots as its events are, with git's files as the watcher read them (each as its walk or a query first needs it, and
 again once the watcher sees it change); it answers before `start()` and after `close()` too. A root or a `files` member
-is left out only by an absolute `ignore` path, as is a path outside every root (no rule has a folder to start from
+(with `gitTracked`, once `start()`'s read has ended, as `await watcher.flush()` waits for, a tracked file it
+watches too) is left out only by an absolute `ignore` path, as is a path outside every root (no rule has a folder to start from
 there). Without `isDir`, the path's kind is read from disk only when a folder-only
 rule decides (with `followSymlinks`, a link's target's kind); a missing path is taken as a file.
 
@@ -615,7 +617,8 @@ rules.isIgnored("/repo/out", true); // judged as a folder, no stat
 rules.clear(); // after a .gitignore, info/exclude, core.excludesFile or git's config changes: all read again
 ```
 
-A symlink is judged as itself, as git does. Git's index is not read: a tracked file under an ignored folder is ignored.
+A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
+(a watcher with `gitTracked` watches it).
 
 ### Dispose
 
@@ -650,8 +653,8 @@ await next.start().flush(); // the first batch: what changed while nothing ran
 `writeSnapshot()` reads no file system: it serializes the watcher's state once every change made before the call has
 been delivered, so a restore reports each change made after it once (one made during the call, at least once). The
 restore is folded into the walk `start()` makes anyway, and compares only the paths both watchers watch (other roots or
-files are fine). A snapshot that cannot be read, is not one, or was taken with other ignore rules, `followSymlinks` or `directories`
-options goes to `onError` as `ESNAPSHOT`, and the watcher starts without it. It holds inodes: restore it on the machine
+files are fine). A snapshot that cannot be read, is not one, or was taken with other ignore rules, `followSymlinks`, `directories` or
+`gitTracked` options goes to `onError` as `ESNAPSHOT`, and the watcher starts without it. It holds inodes: restore it on the machine
 that wrote it. `await w.getWatched()` lists every path the watcher watches, read the same way.
 
 Without a running watcher, detect what changed under one root:
@@ -739,6 +742,7 @@ cache.closeWatcher(); // when done
 | `leading`        | `boolean`                             | `false`       | Deliver the first change of a burst immediately, then debounce.                                                                               |
 | `waitForGit`     | `boolean`                             | `false`       | Hold delivery while git holds the roots' work tree index: a checkout arrives as one batch. See below.                                         |
 | `gitState`       | `boolean`                             | `false`       | Report a `"git"` event when the roots' work tree's HEAD, its branch or the index moves. See below.                                            |
+| `gitTracked`     | `boolean`                             | `false`       | Watch the files git tracks that git's own ignore files ignore, as `files` are. See below.                                                     |
 | `alwaysStat`     | `boolean`                             | `false`       | Give each file `create`/`update` event its `size` and `mtimeMs`. See below.                                                                   |
 | `since`          | `number`                              | —             | Report at start each file modified at or after it (ms since 1970) as an `update`. See below.                                                  |
 | `snapshot`       | `string \| Uint8Array`                | —             | Resume from `writeSnapshot()`'s path or bytes: report at start what changed since. See [Snapshot](#snapshot--since-offline-change-detection). |
@@ -798,7 +802,7 @@ With `waitForGit: true`, nothing is delivered while git holds the index of the w
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
 branch. The work tree is the innermost folder holding `.git` at or above each root, found at `start()` and at each
-change of the roots (with `gitState`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
+change of the roots (with `gitState` or `gitTracked`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
 left behind by a crashed git process holds delivery until it is removed, as it stops git itself.
 
 With `gitState: true`, a batch also carries a `"git"` event, its `path` the work tree's top folder (`isDir` true), when
@@ -811,6 +815,13 @@ refs, or of the work tree's own, written or compacted is one (`git pack-refs` to
 removed later (`git init`, `.git` deleted) is reported too. A root added before `start()` ends has its work tree's
 state taken when the start ends. `filter` is not asked about it; `changesSince` merges a work tree's moves into
 one `"git"` event.
+
+With `gitTracked: true`, a file the index of a root's work tree tracks under the roots that git's own ignore files
+ignore (`git ls-files -ci`, as `gen/` holding a file added with `git add -f`) is watched as a `files` entry is;
+`ignore`, `ignoreRules` and `depth` still apply to it, and a submodule's files are not read. The index is read at
+`start()` and again when it or the rules change, checked as for `gitState`: a file it starts tracking there (`git add
+-f`, a checkout) is reported `create`, and one it stops tracking (`git rm --cached`, `git rm`) `delete`. A rule
+newly ignoring a tracked file may report it `delete`, then `create` at the next check: a `flush()` can fall between.
 
 A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed
 with its parent folder) as a `delete` of each file under it, one missing at start or created again later as a `create`
@@ -901,7 +912,7 @@ On a network volume (NFS, SMB) the event backends may miss the changes made from
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EBACKEND`  | Any other backend failure: a folder the process may not read (the message names it); a subscription that failed, after which the watcher polls the whole tree, as at `ELIMIT`.                                                |
 | `ELIMIT`    | The OS watch or descriptor limit was hit (inotify's `fs.inotify.max_user_watches`, kqueue's descriptors): the watcher gives back every watch it held and polls the whole tree from then on; `watcher.backend` reads `"poll"`. |
-| `ESNAPSHOT` | The `snapshot` option cannot be used (unreadable, not a snapshot, or taken with other ignore, `followSymlinks` or `directories` options): the watcher starts without it.                                                      |
+| `ESNAPSHOT` | The `snapshot` option cannot be used (unreadable, not a snapshot, or taken with other ignore, `followSymlinks`, `directories` or `gitTracked` options): the watcher starts without it.                                        |
 
 Each code is reported once per backend. A file or folder removed while it is being watched, or a root that does not
 exist, is no error. Codes are forward-compatible: treat an unknown code as `EBACKEND`.
