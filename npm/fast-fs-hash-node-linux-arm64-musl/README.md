@@ -67,6 +67,7 @@ Every export, grouped by the job it does. Each links to its section.
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | **Cache a build on a file set**               | [`FileHashCache`](#filehashcache--binary-cache-invalidation)                                                           |
 | **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
+| **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -87,7 +88,7 @@ Every export, grouped by the job it does. Each links to its section.
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
-`pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`).
+`pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`).
 
 ---
 
@@ -631,6 +632,34 @@ rules.clear(); // after a .gitignore, info/exclude, core.excludesFile or git's c
 
 A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
 (a watcher with `gitTracked` watches it).
+
+### Git status of named files
+
+`gitStatus(paths, options?)` tells each path's state against its work tree's git index, as `git diff` (the work tree
+against the index) and `git ls-files --others` do, without running git: it reads the index, git's config and each
+file's stat, and hashes a file only when its stat cannot tell. It reads them all again at each call.
+
+```ts
+import { gitStatus, gitStatusSync } from "fast-fs-hash";
+
+const states = await gitStatus(["/repo/src/a.ts", "/repo/src/b.ts", "/repo/notes.txt"], { root: "/repo" });
+// e.g. ["clean", "modified", "untracked"], in the order asked
+const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
+```
+
+| Answer        | Meaning                                                                                                                                                                                                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | the index's content and mode (an assume-unchanged or skip-worktree entry too)                                                                                                                                                                                                                                                                                 |
+| `"modified"`  | other content, another type, or (with `core.fileMode`) another executable bit                                                                                                                                                                                                                                                                                 |
+| `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                                                       |
+| `"deleted"`   | in the index, gone from disk                                                                                                                                                                                                                                                                                                                                  |
+| `"untracked"` | not in the index, ignored or not (`GitIgnore` tells which)                                                                                                                                                                                                                                                                                                    |
+| `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                                                    |
+| `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, a folder, in a `.git` folder or behind a symlinked folder, on neither disk nor index, an unreadable index or file, a FIFO, a non-ASCII name not in the index under `core.precomposeUnicode`, or content git would convert (a filter, an encoding, a CR under a line-ending rule) |
+
+`options.root` names the work tree (the innermost folder holding a `.git` at or above it; default the working
+directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows a tracked file whose
+stat must be compared answers `"unknown"` for now.
 
 ### Dispose
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "git-env-binding.h"
 #include "napi-helpers.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/Watcher.h"
@@ -120,20 +121,7 @@ namespace fast_fs_hash {
     }
     const Napi::Value git = obj.Get("gitignore");
     if (git.IsObject()) {
-      const auto gitEnv = git.As<Napi::Object>();
-      // Anything but a string is unset, as the JS spells an unset variable "".
-      const auto str = [](const Napi::Value & v) {
-        return v.IsString() ? v.As<Napi::String>().Utf8Value() : std::string();
-      };
-      const Napi::Value global = gitEnv.Get("configGlobal");
-      ignore->git = std::make_shared<GitIgnoreCache>(GitEnv{
-        .home = str(gitEnv.Get("home")),
-        .xdgConfigHome = str(gitEnv.Get("xdgConfigHome")),
-        .configGlobal = str(global),
-        .hasConfigGlobal = global.IsString(),
-        .configSystem =
-          git_config_bool_(str(gitEnv.Get("noSystem")), false) ? std::string() : str(gitEnv.Get("configSystem")),
-      });
+      ignore->git = std::make_shared<GitIgnoreCache>(git_env_from_js(git.As<Napi::Object>()));
     }
     return external;
   }

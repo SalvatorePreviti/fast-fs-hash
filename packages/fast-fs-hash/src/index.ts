@@ -91,9 +91,20 @@ export type {
   WriteFileAtomicResult,
 } from "./public-types";
 export type { WatchSnapshotOptions } from "./Watcher";
-export { GitIgnore, getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./Watcher";
+export {
+  GitIgnore,
+  getWatchEventsSince,
+  gitStatus,
+  gitStatusSync,
+  WatchError,
+  Watcher,
+  watch,
+  writeWatchSnapshot,
+} from "./Watcher";
 export type {
+  GitFileStatus,
   GitIgnoreOptions,
+  GitStatusOptions,
   WatchBackend,
   WatchBackendName,
   WatchBatch,

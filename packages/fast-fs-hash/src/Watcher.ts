@@ -19,7 +19,9 @@ import type {
 import { binding } from "./init-native";
 import { toComparablePath } from "./utils";
 import type {
+  GitFileStatus,
   GitIgnoreOptions,
+  GitStatusOptions,
   WatchBackend,
   WatchBackendName,
   WatchBatch,
@@ -62,6 +64,8 @@ const {
   ignoreCreate,
   ignoreTest,
   ignoreClear,
+  gitStatus: nativeGitStatus,
+  gitStatusSync: nativeGitStatusSync,
 } = binding;
 
 /** This build's backends on this OS, the platform's default first; read at the first watcher, never at import. */
@@ -1241,4 +1245,55 @@ export class GitIgnore {
   public clear(): void {
     ignoreClear(this.#ignore);
   }
+}
+
+/** GitFileStatus by the native status code. */
+const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
+  "clean",
+  "modified",
+  "added",
+  "deleted",
+  "untracked",
+  "unmerged",
+  "unknown",
+];
+
+function gitStatusNames(codes: Uint8Array): GitFileStatus[] {
+  const out = new Array<GitFileStatus>(codes.length);
+  for (let i = 0; i < codes.length; ++i) {
+    out[i] = GIT_STATUS_NAMES[codes[i]!]!;
+  }
+  return out;
+}
+
+/**
+ * Each of `paths`' state against the git index of the work tree holding `options.root`, in the order given, read
+ * without a git process: the index, git's config and the file's stat, its content hashed only when the stat
+ * cannot tell (the same size, another mtime). Reads them again at each call. Runs on the native thread pool.
+ *
+ * @example
+ * ```ts
+ * const [a, b] = await gitStatus(["/repo/src/a.ts", "/repo/src/b.ts"], { root: "/repo" });
+ * if (a === "unknown") {
+ *   // ask git: `git diff --name-only -- src/a.ts`
+ * }
+ * ```
+ * @param paths Files to ask about (relative: against the working directory).
+ * @returns One {@link GitFileStatus} per path.
+ */
+export async function gitStatus(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
+  return gitStatusNames(
+    await nativeGitStatus(toAbsPosix(options?.root ?? "."), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
+  );
+}
+
+/**
+ * Synchronous variant of {@link gitStatus}: blocks the JS thread for the reads.
+ * @param paths Files to ask about (relative: against the working directory).
+ * @returns One {@link GitFileStatus} per path.
+ */
+export function gitStatusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
+  return gitStatusNames(
+    nativeGitStatusSync(toAbsPosix(options?.root ?? "."), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
+  );
 }

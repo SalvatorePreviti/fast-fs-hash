@@ -1,0 +1,588 @@
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { gitStatus, gitStatusSync } from "fast-fs-hash";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { tmpRoot } from "./_tmp-root";
+
+const TMP_DIR = tmpRoot(__dirname, "git-status");
+const isWindows = process.platform === "win32";
+
+let dirSeq = 0;
+
+beforeEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+/** git with no user or system config, a fixed identity; the status calls read config by the same environment. */
+const GIT_ENV = {
+  ...process.env,
+  HOME: TMP_DIR,
+  XDG_CONFIG_HOME: join(TMP_DIR, "xdg"),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@t",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@t",
+};
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+}
+
+const PAST = new Date(Date.now() - 60_000);
+const FUTURE = new Date(Date.now() + 60_000);
+
+/** A work tree committing each of `files` (written with an mtime a minute ago, so the index is written after them). */
+function repo(files: Record<string, string>, init: string[] = []): string {
+  const dir = join(TMP_DIR, `r${dirSeq++}`);
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main", ...init);
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), text);
+    utimesSync(join(dir, name), PAST, PAST);
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "c");
+  return realpathSync(dir);
+}
+
+/** Each path's status (sync), the names given relative to `dir`. */
+function statuses(dir: string, names: string[]): Record<string, string> {
+  const answers = gitStatusSync(
+    names.map((name) => join(dir, name)),
+    { root: dir, env: GIT_ENV },
+  );
+  return Object.fromEntries(names.map((name, i) => [name, answers[i]!]));
+}
+
+describe("gitStatus", () => {
+  it("tells each named file's state against the index, as git diff and ls-files do, in the order asked", async () => {
+    const dir = repo({
+      "clean.txt": "one\n",
+      "touched.txt": "one\n",
+      "ctime.txt": "one\n",
+      "same-size.txt": "one\n",
+      "other-size.txt": "one\n",
+      "deleted.txt": "one\n",
+      "now-folder.txt": "one\n",
+      "now-link.txt": "one\n",
+      "exec.txt": "one\n",
+      "assumed.txt": "one\n",
+      "skipped.txt": "one\n",
+      "staged.txt": "one\n",
+      "deep/er/f.txt": "one\n",
+      ".gitignore": "*.log\n",
+    });
+    symlinkSync("clean.txt", join(dir, "link"));
+    git(dir, "add", "link");
+    git(dir, "commit", "-qm", "link");
+    git(dir, "update-index", "--assume-unchanged", "assumed.txt");
+    git(dir, "update-index", "--skip-worktree", "skipped.txt");
+    git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD")},sub`);
+    writeFileSync(join(dir, "ita.txt"), "x");
+    git(dir, "add", "-N", "ita.txt");
+    writeFileSync(join(dir, "staged.txt"), "ONE\n"); // its mtime moved, so git add reads the new bytes
+    git(dir, "add", "staged.txt");
+
+    utimesSync(join(dir, "touched.txt"), new Date(), new Date());
+    chmodSync(join(dir, "ctime.txt"), 0o600);
+    chmodSync(join(dir, "ctime.txt"), 0o644);
+    writeFileSync(join(dir, "same-size.txt"), "ONE\n");
+    writeFileSync(join(dir, "other-size.txt"), "one more\n");
+    unlinkSync(join(dir, "deleted.txt"));
+    unlinkSync(join(dir, "now-folder.txt"));
+    mkdirSync(join(dir, "now-folder.txt"));
+    unlinkSync(join(dir, "now-link.txt"));
+    symlinkSync("clean.txt", join(dir, "now-link.txt"));
+    unlinkSync(join(dir, "link"));
+    symlinkSync("touched.txt", join(dir, "link"));
+    chmodSync(join(dir, "exec.txt"), 0o755);
+    writeFileSync(join(dir, "assumed.txt"), "ONE\n");
+    writeFileSync(join(dir, "skipped.txt"), "ONE\n");
+    writeFileSync(join(dir, "new.txt"), "x");
+    writeFileSync(join(dir, "x.log"), "x");
+    const outside = mkdtempSync(join(tmpdir(), "ffh-git-status-"));
+
+    const names = [
+      "clean.txt",
+      "touched.txt",
+      "ctime.txt",
+      "same-size.txt",
+      "other-size.txt",
+      "deleted.txt",
+      "now-folder.txt",
+      "now-link.txt",
+      "link",
+      "exec.txt",
+      "assumed.txt",
+      "skipped.txt",
+      "new.txt",
+      "x.log",
+      "ita.txt",
+      "staged.txt",
+      "deep/er/f.txt",
+      "sub",
+      "sub/inside.txt",
+      "clean.txt",
+    ];
+    try {
+      const sync = statuses(dir, names);
+      const asked = [...names.map((name) => join(dir, name)), join(outside, "f.txt")];
+      expect({
+        sync,
+        async: await gitStatus(asked, { root: dir, env: GIT_ENV }),
+      }).toEqual({
+        sync: {
+          "clean.txt": "clean",
+          "touched.txt": "clean",
+          "ctime.txt": "clean",
+          "same-size.txt": "modified",
+          "other-size.txt": "modified",
+          "deleted.txt": "deleted",
+          "now-folder.txt": "deleted",
+          "now-link.txt": "modified",
+          link: "modified",
+          "exec.txt": isWindows ? "clean" : "modified",
+          "assumed.txt": "clean",
+          "skipped.txt": "clean",
+          "new.txt": "untracked",
+          "x.log": "untracked",
+          "ita.txt": "added",
+          "staged.txt": "clean",
+          "deep/er/f.txt": "clean",
+          sub: "unknown",
+          "sub/inside.txt": "unknown",
+        },
+        async: [
+          "clean",
+          "clean",
+          "clean",
+          "modified",
+          "modified",
+          "deleted",
+          "deleted",
+          "modified",
+          "modified",
+          isWindows ? "clean" : "modified",
+          "clean",
+          "clean",
+          "untracked",
+          "untracked",
+          "added",
+          "clean",
+          "clean",
+          "unknown",
+          "unknown",
+          "clean",
+          "unknown", // outside the work tree
+        ],
+      });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("follows git's config: core.fileMode, an index entry whose stat git trusts or cannot, and a conversion it would make", () => {
+    const modes = repo({ "exec.txt": "one\n" });
+    git(modes, "config", "core.fileMode", "false");
+    chmodSync(join(modes, "exec.txt"), 0o755);
+
+    // core.trustctime off: a rewrite with its mtime put back leaves the stat git compares equal.
+    const racy = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(racy);
+    git(racy, "init", "-q");
+    git(racy, "config", "core.trustctime", "false");
+    for (const [name, at] of [
+      ["racy.txt", FUTURE],
+      ["trusted.txt", PAST],
+      ["smudged.txt", FUTURE],
+    ] as const) {
+      writeFileSync(join(racy, name), "one\n");
+      utimesSync(join(racy, name), at, at);
+    }
+    git(racy, "add", "-A"); // racy.txt and smudged.txt are newer than the index: git writes their size as 0
+    for (const [name, at] of [
+      ["racy.txt", FUTURE],
+      ["trusted.txt", PAST],
+    ] as const) {
+      writeFileSync(join(racy, name), "TWO\n");
+      utimesSync(join(racy, name), at, at);
+    }
+
+    const crlf = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
+    git(crlf, "config", "core.autocrlf", "true");
+    writeFileSync(join(crlf, "a.txt"), "one\r\n");
+    writeFileSync(join(crlf, "c.txt"), "one more\n");
+    const attributed = repo({
+      "a.txt": "one\n",
+      "b.txt": "one\n",
+      ".gitattributes": "* text=auto eol=lf\n",
+      "f/c.txt": "one\n",
+      "f/.gitattributes": "*.txt filter=x\n",
+    });
+    writeFileSync(join(attributed, "a.txt"), "ONE\n"); // line endings only: bytes with no CR hash as they are
+    writeFileSync(join(attributed, "b.txt"), "on\r\n");
+    writeFileSync(join(attributed, "f/c.txt"), "ONE\n");
+
+    expect({
+      modes: statuses(modes, ["exec.txt"]),
+      racy: statuses(racy, ["racy.txt", "trusted.txt", "smudged.txt"]),
+      crlf: statuses(crlf, ["a.txt", "b.txt", "c.txt"]),
+      attributed: statuses(attributed, ["a.txt", "b.txt", "f/c.txt"]),
+    }).toEqual({
+      modes: { "exec.txt": "clean" },
+      racy: { "racy.txt": "modified", "trusted.txt": "clean", "smudged.txt": "clean" },
+      crlf: { "a.txt": "unknown", "b.txt": "clean", "c.txt": "modified" },
+      attributed: { "a.txt": "modified", "b.txt": "unknown", "f/c.txt": "unknown" },
+    });
+  });
+
+  it("reads a conflict, a split index, a sparse index, a SHA-256 repository and a case-folding one", () => {
+    const conflict = repo({ "a.txt": "one\n" });
+    git(conflict, "checkout", "-qb", "x");
+    writeFileSync(join(conflict, "a.txt"), "x\n");
+    git(conflict, "commit", "-qam", "x");
+    git(conflict, "checkout", "-q", "main");
+    writeFileSync(join(conflict, "a.txt"), "y\n");
+    git(conflict, "commit", "-qam", "y");
+    try {
+      git(conflict, "merge", "-q", "x");
+    } catch {
+      // the conflict this row wants
+    }
+
+    const split = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n", "d.txt": "one\n" });
+    git(split, "update-index", "--split-index");
+    writeFileSync(join(split, "b.txt"), "ONE\n");
+    writeFileSync(join(split, "c.txt"), "TWO\n");
+    writeFileSync(join(split, "d.txt"), "TWO\n");
+    git(split, "add", "c.txt", "d.txt"); // the split part replaces their shared entries
+    writeFileSync(join(split, "d.txt"), "one\n");
+
+    const sparse = repo({ "in/a.txt": "one\n", "out/b.txt": "one\n" });
+    git(sparse, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+
+    const sha256 = repo({ "a.txt": "one\n", "b.txt": "one\n" }, ["--object-format=sha256"]);
+    utimesSync(join(sha256, "a.txt"), new Date(), new Date());
+    writeFileSync(join(sha256, "b.txt"), "ONE\n");
+
+    // B.txt and C.txt sort before a.txt bytewise, after it folded
+    const folding = repo({ "Name.txt": "one\n", "B.txt": "one\n", "C.txt": "one\n", "a.txt": "one\n" });
+    git(folding, "config", "core.ignoreCase", "true");
+
+    expect({
+      conflict: statuses(conflict, ["a.txt"]),
+      split: statuses(split, ["a.txt", "b.txt", "c.txt", "d.txt"]),
+      sparse: statuses(sparse, ["in/a.txt", "out/b.txt"]),
+      sparseFolderFirst: statuses(sparse, ["out", "out/b.txt"]),
+      sha256: statuses(sha256, ["a.txt", "b.txt"]),
+      folding: statuses(folding, ["NAME.TXT", "A.txt", "b.txt"]),
+    }).toEqual({
+      conflict: { "a.txt": "unmerged" },
+      split: { "a.txt": "clean", "b.txt": "modified", "c.txt": "clean", "d.txt": "modified" },
+      sparse: { "in/a.txt": "clean", "out/b.txt": "clean" },
+      sparseFolderFirst: { out: "unknown", "out/b.txt": "clean" }, // its folder asked too: the same answer
+      sha256: { "a.txt": "clean", "b.txt": "modified" },
+      folding: { "NAME.TXT": "clean", "A.txt": "clean", "b.txt": "clean" },
+    });
+  });
+
+  it("answers untracked with no index yet, and unknown with no work tree or an index it cannot read", () => {
+    const fresh = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(fresh);
+    git(fresh, "init", "-q");
+    git(fresh, "config", "core.precomposeUnicode", "true");
+    writeFileSync(join(fresh, "a.txt"), "1");
+    const accented = `${String.fromCharCode(0xe9)}.txt`; // no index: no other spelling of it to miss
+    writeFileSync(join(fresh, accented), "1");
+    const broken = repo({ "a.txt": "one\n" });
+    const index = join(broken, ".git", "index");
+    writeFileSync(index, readFileSync(index).subarray(0, 40));
+    const bare = mkdtempSync(join(tmpdir(), "ffh-git-status-"));
+    writeFileSync(join(bare, "a.txt"), "1");
+    try {
+      expect({
+        fresh: statuses(realpathSync(fresh), ["a.txt", accented]),
+        broken: statuses(broken, ["a.txt"]),
+        bare: statuses(realpathSync(bare), ["a.txt"]),
+        none: gitStatusSync([], { root: broken }),
+      }).toEqual({
+        fresh: { "a.txt": "untracked", [accented]: "untracked" },
+        broken: { "a.txt": "unknown" },
+        bare: { "a.txt": "unknown" },
+        none: [],
+      });
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+    }
+  });
+
+  it("hashes content past many blocks in both object formats, reads a symlink git keeps as a file, and asks git for a folder or another normalization", () => {
+    const big = "x".repeat(200_000);
+    const sha1 = repo({ "big.txt": big, "edited.txt": big });
+    const sha256 = repo({ "big.txt": big, "edited.txt": big }, ["--object-format=sha256"]);
+    for (const dir of [sha1, sha256]) {
+      utimesSync(join(dir, "big.txt"), new Date(), new Date());
+      writeFileSync(join(dir, "edited.txt"), `${big.slice(0, -1)}y`);
+    }
+
+    const links = repo({ "a.txt": "one\n" });
+    symlinkSync("a.txt", join(links, "l"));
+    symlinkSync("a.txt", join(links, "m"));
+    git(links, "add", "l", "m");
+    git(links, "commit", "-qm", "links");
+    git(links, "config", "core.symlinks", "false");
+    for (const [name, text] of [
+      ["l", "a.txt"],
+      ["m", "b.txt"],
+    ]) {
+      unlinkSync(join(links, name));
+      writeFileSync(join(links, name), text); // git writes a link's target as a plain file under core.symlinks false
+    }
+
+    const nfc = `${String.fromCharCode(0xe9)}.txt`;
+    const nfd = nfc.normalize("NFD");
+    const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
+    git(unicode, "config", "core.precomposeUnicode", "true");
+
+    expect({
+      sha1: statuses(sha1, ["big.txt", "edited.txt"]),
+      sha256: statuses(sha256, ["big.txt", "edited.txt"]),
+      links: statuses(links, ["l", "m"]),
+      unicode: statuses(unicode, [nfc, nfd, "f"]),
+    }).toEqual({
+      sha1: { "big.txt": "clean", "edited.txt": "modified" },
+      sha256: { "big.txt": "clean", "edited.txt": "modified" },
+      links: { l: "clean", m: "modified" },
+      unicode: { [nfc]: "clean", [nfd]: "unknown", f: "unknown" },
+    });
+  });
+
+  it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index, a file or a kind it cannot read", () => {
+    const caseful = repo({ "a.txt": "one\n" });
+    git(caseful, "config", "core.ignoreCase", "false");
+    const blob = git(caseful, "rev-parse", ":a.txt");
+    git(caseful, "rm", "-q", "--cached", "a.txt");
+    git(caseful, "update-index", "--add", "--cacheinfo", `100644,${blob},A.txt`);
+
+    const links = repo({ "a.txt": "one\n", "b.txt": "two\n", "t.txt": "a.txt" });
+    unlinkSync(join(links, "t.txt"));
+    symlinkSync("a.txt", join(links, "t.txt")); // a file now a link whose target is the file's content: another type
+    git(links, "config", "core.fileMode", "false"); // a link's exec bit tells nothing then
+    symlinkSync("a.txt", join(links, "l"));
+    symlinkSync("a.txt", join(links, "m"));
+    git(links, "add", "l", "m");
+    git(links, "commit", "-qm", "links");
+    for (const [name, target] of [
+      ["l", "a.txt"],
+      ["m", "b.txt"],
+    ]) {
+      unlinkSync(join(links, name));
+      symlinkSync(target, join(links, name)); // a new link: its stat no longer the index's, its target the same length
+    }
+
+    const attributes = join(TMP_DIR, "attributes");
+    writeFileSync(attributes, "*.txt filter=x\n");
+    const attributed = repo({ "a.txt": "one\n" });
+    writeFileSync(join(attributed, "a.txt"), "two more\n");
+    const attributedAs = (value: string, env: Record<string, string | undefined>) => {
+      git(attributed, "config", "core.attributesFile", value);
+      return gitStatusSync([join(attributed, "a.txt")], { root: attributed, env })[0];
+    };
+
+    const special = repo({ "fifo.txt": "one\n", "locked.txt": "one\n" });
+    unlinkSync(join(special, "fifo.txt"));
+    execFileSync("mkfifo", [join(special, "fifo.txt")]);
+    writeFileSync(join(special, "locked.txt"), "two\n");
+    chmodSync(join(special, "locked.txt"), 0o000);
+
+    const broken = join(TMP_DIR, "broken");
+    mkdirSync(broken);
+    git(broken, "init", "-q");
+    mkdirSync(join(broken, ".git", "index"));
+    writeFileSync(join(broken, "a.txt"), "one\n");
+
+    try {
+      expect({
+        caseful: statuses(caseful, ["a.txt", "A.txt"]),
+        links: statuses(links, ["l", "m", "t.txt"]),
+        attributed: {
+          home: attributedAs("~/attributes", GIT_ENV),
+          noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
+          absolute: attributedAs(attributes, GIT_ENV),
+        },
+        special: statuses(special, ["fifo.txt", "locked.txt"]),
+        broken: statuses(realpathSync(broken), ["a.txt"]),
+      }).toEqual({
+        caseful: { "a.txt": "untracked", "A.txt": "clean" },
+        links: { l: "clean", m: "modified", "t.txt": "modified" },
+        attributed: { home: "unknown", noHome: "modified", absolute: "unknown" },
+        special: { "fifo.txt": "unknown", "locked.txt": "unknown" },
+        broken: { "a.txt": "unknown" },
+      });
+    } finally {
+      chmodSync(join(special, "locked.txt"), 0o644);
+    }
+  });
+
+  it("reads attributes from each file git reads them from, the stat core.checkStat names, and a repository's own object format", () => {
+    const FILTER = "*.txt filter=x\n";
+    const changed = (files: Record<string, string> = {}) => {
+      const dir = repo({ "a.txt": "one\n", ...files });
+      writeFileSync(join(dir, "a.txt"), "two more\n");
+      return dir;
+    };
+    const relative = changed();
+    writeFileSync(join(relative, "attrs"), FILTER);
+    git(relative, "config", "core.attributesFile", "attrs"); // against the work tree's top, as core.excludesFile
+
+    const info = changed();
+    writeFileSync(join(info, ".git", "info", "attributes"), FILTER);
+
+    const xdg = changed();
+    const xdgEnv = { ...GIT_ENV, XDG_CONFIG_HOME: join(TMP_DIR, "xdg-attributes") };
+    mkdirSync(join(xdgEnv.XDG_CONFIG_HOME, "git"), { recursive: true });
+    writeFileSync(join(xdgEnv.XDG_CONFIG_HOME, "git", "attributes"), FILTER);
+
+    const indexOnly = changed({ ".gitattributes": FILTER });
+    git(indexOnly, "update-index", "--skip-worktree", ".gitattributes");
+    unlinkSync(join(indexOnly, ".gitattributes"));
+    const indexOnlySub = repo({ "sub/a.txt": "one\n", "sub/.gitattributes": FILTER });
+    git(indexOnlySub, "update-index", "--skip-worktree", "sub/.gitattributes");
+    unlinkSync(join(indexOnlySub, "sub", ".gitattributes"));
+    writeFileSync(join(indexOnlySub, "sub", "a.txt"), "two more\n");
+
+    const minimal = repo({ "a.txt": "one\n", "b.txt": "one\n" });
+    git(minimal, "config", "core.checkStat", "minimal");
+    for (const dir of [minimal]) {
+      for (const name of ["a.txt", "b.txt"]) {
+        unlinkSync(join(dir, name)); // a new inode and ctime, the size and mtime the index holds
+        writeFileSync(join(dir, name), "two\n");
+        utimesSync(join(dir, name), PAST, PAST);
+      }
+    }
+    git(minimal, "config", "--unset", "core.checkStat");
+    const fullStat = statuses(minimal, ["b.txt"]);
+    git(minimal, "config", "core.checkStat", "minimal");
+
+    const minimalCrlf = repo({ "a.txt": "one\n" });
+    git(minimalCrlf, "config", "core.autocrlf", "true");
+    git(minimalCrlf, "config", "core.checkStat", "minimal");
+    writeFileSync(join(minimalCrlf, "a.txt"), "two more\n"); // another size, the mtime the index holds
+    utimesSync(join(minimalCrlf, "a.txt"), PAST, PAST);
+
+    const globalConfig = join(TMP_DIR, "global-sha256");
+    writeFileSync(globalConfig, "[extensions]\n\tobjectFormat = sha256\n");
+    const sha1 = repo({ "a.txt": "one\n" });
+
+    expect({
+      relative: statuses(relative, ["a.txt"]),
+      info: statuses(info, ["a.txt"]),
+      xdg: gitStatusSync([join(xdg, "a.txt")], { root: xdg, env: xdgEnv }),
+      indexOnly: statuses(indexOnly, ["a.txt"]),
+      indexOnlySub: statuses(indexOnlySub, ["sub/a.txt"]),
+      indexOnlySubFolderFirst: statuses(indexOnlySub, ["sub", "sub/a.txt"]),
+      none: statuses(changed(), ["a.txt"]),
+      minimal: statuses(minimal, ["a.txt"]),
+      fullStat,
+      minimalCrlf: statuses(minimalCrlf, ["a.txt"]),
+      globalSha256: gitStatusSync([join(sha1, "a.txt")], {
+        root: sha1,
+        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig },
+      }),
+    }).toEqual({
+      relative: { "a.txt": "unknown" },
+      info: { "a.txt": "unknown" },
+      xdg: ["unknown"],
+      indexOnly: { "a.txt": "unknown" },
+      indexOnlySub: { "sub/a.txt": "unknown" },
+      indexOnlySubFolderFirst: { sub: "unknown", "sub/a.txt": "unknown" }, // its folder asked too: the same answer
+      none: { "a.txt": "modified" },
+      minimal: { "a.txt": "clean" }, // git trusts the stat it compares, as git diff does
+      fullStat: { "b.txt": "modified" },
+      minimalCrlf: { "a.txt": "modified" },
+      globalSha256: ["clean"],
+    });
+  });
+
+  it("answers unknown for what git ls-files --others does not list, a pruned worktree, and a file it cannot stat", () => {
+    const dir = repo({ "a.txt": "one\n", "locked/b.txt": "one\n" });
+    mkdirSync(join(dir, "n"));
+    git(join(dir, "n"), "init", "-q");
+    writeFileSync(join(dir, "n", "x.txt"), "one\n");
+    writeFileSync(join(dir, "new.txt"), "one\n");
+    mkdirSync(join(dir, "real"));
+    writeFileSync(join(dir, "real", "x.txt"), "one\n");
+    symlinkSync("real", join(dir, "link"));
+    chmodSync(join(dir, "locked"), 0o000);
+
+    // a submodule not checked out (no .git in its folder), a file written there
+    git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD")},mod`);
+    mkdirSync(join(dir, "mod"));
+    writeFileSync(join(dir, "mod", "x.txt"), "one\n");
+
+    const worktree = join(TMP_DIR, "worktree");
+    git(dir, "worktree", "add", "-q", worktree);
+
+    const pruned = join(TMP_DIR, "pruned");
+    mkdirSync(pruned);
+    writeFileSync(join(pruned, ".git"), "gitdir: /nonexistent/worktree\n");
+    writeFileSync(join(pruned, "a.txt"), "one\n");
+
+    try {
+      expect({
+        dir: statuses(dir, [
+          "new.txt",
+          "gone.txt",
+          "n",
+          "n/x.txt",
+          "locked/b.txt",
+          ".git/config",
+          "link/x.txt",
+          "link",
+          "mod/x.txt",
+        ]),
+        pruned: statuses(realpathSync(pruned), ["a.txt"]),
+        worktree: statuses(realpathSync(worktree), [".git", "a.txt"]),
+      }).toEqual({
+        dir: {
+          "new.txt": "untracked",
+          "gone.txt": "unknown",
+          n: "unknown",
+          "n/x.txt": "unknown",
+          "locked/b.txt": "unknown",
+          ".git/config": "unknown",
+          "link/x.txt": "unknown",
+          link: "untracked",
+          "mod/x.txt": "unknown",
+        },
+        pruned: { "a.txt": "unknown" },
+        worktree: { ".git": "unknown", "a.txt": "clean" }, // its .git a file: git lists none
+      });
+    } finally {
+      chmodSync(join(dir, "locked"), 0o755);
+    }
+  });
+});

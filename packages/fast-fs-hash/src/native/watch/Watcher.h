@@ -1258,29 +1258,10 @@ namespace fast_fs_hash {
           }
           out.push_back(path);
         };
-        GitIndexEntries entries(tree.gitDir + "/index", tree.oidSize);
-        std::vector<uint8_t> replacedTypes;  // a split index's entries replacing shared ones: no name of their own
-        while (entries.next()) {
-          if (entries.name().empty()) [[unlikely]] {
-            replacedTypes.push_back(entries.mode()[2] >> 4);
-          } else {
-            judge(entries.name(), entries.mode()[2] >> 4);
-          }
-        }
-        GitIndexLink link;
-        bool read = entries.valid() && git_index_link_(entries, tree.oidSize, link);
-        if (read && !link.shared.empty()) [[unlikely]] {
-          GitIndexEntries shared(tree.gitDir + "/sharedindex." + link.shared, tree.oidSize);
-          size_t replaced = 0;
-          for (size_t entry = 0; shared.next(); ++entry) {
-            if (GitIndexLink::has(link.deleted, entry)) {
-              continue;
-            }
-            const bool swapped = GitIndexLink::has(link.replaced, entry) && replaced < replacedTypes.size();
-            judge(shared.name(), swapped ? replacedTypes[replaced++] : shared.mode()[2] >> 4);
-          }
-          read = shared.valid();
-        }
+        const bool read =
+          git_index_each_(tree.gitDir, tree.oidSize, [&](const std::string & name, const GitIndexEntry & entry) {
+            judge(name, static_cast<uint8_t>(entry.mode() >> 12));
+          });
         if (!read) [[unlikely]] {
           out.resize(treeStart);
         }

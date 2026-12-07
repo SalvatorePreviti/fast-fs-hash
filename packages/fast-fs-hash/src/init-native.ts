@@ -350,6 +350,9 @@ export interface BindingExportNative {
   ): boolean;
   /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
   ignoreClear(this: void, handle: WatchNativeIgnoreHandle): void;
+  /** Each path's status code (an index into GIT_STATUS_NAMES); `root` and the paths absolute, `/`-separated. */
+  gitStatus(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Promise<Uint8Array>;
+  gitStatusSync(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Uint8Array;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

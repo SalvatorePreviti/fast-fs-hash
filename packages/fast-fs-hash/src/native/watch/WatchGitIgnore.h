@@ -230,12 +230,22 @@ namespace fast_fs_hash {
   /** git's include depth limit (git stops with an error past it; the watcher follows no deeper include). */
   inline constexpr int GIT_CONFIG_MAX_INCLUDE_DEPTH = 10;
 
-  /** The git config values a watcher reads; a file read later overrides what an earlier one set. */
+  /** The git config values a watcher or a status query reads; a file read later overrides what an earlier one set.
+   */
   struct GitConfig {
     int8_t ignoreCase = -1;  // core.ignoreCase; -1 unset
     bool worktreeConfig = false;  // extensions.worktreeConfig: config.worktree is read too
     bool hasExcludesFile = false;
     std::string excludesFile;  // core.excludesFile as written
+    bool fileMode = true;  // core.fileMode: the executable bit is compared
+    bool trustCtime = true;  // core.trustctime
+    bool checkStatMinimal = false;  // core.checkStat minimal: mtime seconds, size and mode only
+    bool symlinks = true;  // core.symlinks
+    int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
+    bool precomposeUnicode = false;  // core.precomposeUnicode
+    bool sha256 = false;  // extensions.objectFormat sha256
+    bool hasAttributesFile = false;
+    std::string attributesFile;  // core.attributesFile as written
   };
 
   /** A git config boolean (git-config(1)): a bare key and true/yes/on/a non-zero number are true. */
@@ -416,9 +426,9 @@ namespace fast_fs_hash {
     return false;
   }
 
-  /** Reads core.excludesFile, core.ignoreCase and extensions.worktreeConfig from a config file into `config` in
-   *  git-config(1)'s syntax, each included file read where its include stands, as git does; an absent or unreadable
-   *  file sets nothing. Each file read, with its stamp, goes to `files`. */
+  /** Reads the GitConfig fields from a config file into `config` in git-config(1)'s syntax, each included file read
+   * where its include stands, as git does; an absent or unreadable file sets nothing. Each file read, with its stamp,
+   * goes to `files`. */
   inline void git_config_read_(
     const std::string & path, GitConfig & config, GitStampedFiles & files, GitConfigScope & scope, int depth = 0
   ) {
@@ -542,6 +552,23 @@ namespace fast_fs_hash {
           config.excludesFile = std::move(value);
         } else if (section == Section::CORE && key == "ignorecase") {
           config.ignoreCase = git_config_bool_(value, bare) ? 1 : 0;
+        } else if (section == Section::CORE && key == "filemode") {
+          config.fileMode = git_config_bool_(value, bare);
+        } else if (section == Section::CORE && key == "trustctime") {
+          config.trustCtime = git_config_bool_(value, bare);
+        } else if (section == Section::CORE && key == "checkstat" && !bare) {
+          config.checkStatMinimal = value == "minimal";
+        } else if (section == Section::CORE && key == "symlinks") {
+          config.symlinks = git_config_bool_(value, bare);
+        } else if (section == Section::CORE && key == "autocrlf") {
+          config.autocrlf = static_cast<int8_t>(value == "input" || git_config_bool_(value, bare) ? 1 : 0);
+        } else if (section == Section::CORE && key == "precomposeunicode") {
+          config.precomposeUnicode = git_config_bool_(value, bare);
+        } else if (section == Section::CORE && key == "attributesfile" && !bare) {
+          config.hasAttributesFile = true;
+          config.attributesFile = std::move(value);
+        } else if (section == Section::EXTENSIONS && key == "objectformat" && !bare) {
+          config.sha256 = value == "sha256";
         } else if (section == Section::EXTENSIONS && key == "worktreeconfig") {
           config.worktreeConfig = git_config_bool_(value, bare);
         } else if (section == Section::REMOTE && key == "url" && !bare && scope.collectUrls != nullptr) {
@@ -597,6 +624,76 @@ namespace fast_fs_hash {
     }
   }
 
+  /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */
+  inline std::string git_xdg_dir_(const GitEnv & env) {
+    if (!env.xdgConfigHome.empty()) {
+      return env.xdgConfigHome + "/git";
+    }
+    return env.home.empty() ? std::string() : env.home + "/.config/git";
+  }
+
+  /** A top's config files in git's order into `config`: the system config, the global one (GIT_CONFIG_GLOBAL, else
+   *  XDG git/config then HOME's .gitconfig), the common directory's config, then config.worktree under its
+   *  extensions.worktreeConfig; the files read go to `files`. */
+  inline void git_read_configs_once_(
+    const GitEnv & env,
+    const std::string & xdgGit,
+    GitConfig & config,
+    GitStampedFiles & files,
+    GitConfigScope & scope,
+    const std::string & gitDir,
+    const std::string & commonDir
+  ) {
+    if (!env.configSystem.empty()) {
+      git_config_read_(env.configSystem, config, files, scope);
+    }
+    if (env.hasConfigGlobal) {
+      if (!env.configGlobal.empty()) {
+        git_config_read_(env.configGlobal, config, files, scope);
+      }
+    } else {
+      if (!xdgGit.empty()) {
+        git_config_read_(xdgGit + "/config", config, files, scope);
+      }
+      if (!env.home.empty()) {
+        git_config_read_(env.home + "/.gitconfig", config, files, scope);
+      }
+    }
+    config.worktreeConfig = false;  // extensions are honoured only in the repository's own config
+    config.sha256 = false;
+    git_config_read_(commonDir + "/config", config, files, scope);
+    if (config.worktreeConfig) {
+      git_config_read_(gitDir + "/config.worktree", config, files, scope);
+    }
+  }
+
+  /** A top's config as git reads it (git_read_configs_once_), a hasconfig:remote.*.url condition met by every remote
+   *  URL of the config first; the files read go to `files`. */
+  inline void git_read_configs_(
+    const GitEnv & env,
+    const std::string & xdgGit,
+    GitConfig & config,
+    GitStampedFiles & files,
+    const std::string & gitDir,
+    const std::string & commonDir
+  ) {
+    GitConfigScope scope{.home = env.home, .gitDir = gitDir};
+    const size_t mark = files.size();
+    git_read_configs_once_(env, xdgGit, config, files, scope, gitDir, commonDir);
+    if (scope.wantsUrls) [[unlikely]] {
+      // As git, every remote URL of the config first, then the config again.
+      std::vector<std::string> urls;
+      GitConfig unused;
+      GitStampedFiles collected;  // a file holding a URL is one the second read stamps: git refuses one elsewhere
+      GitConfigScope collect{.home = env.home, .gitDir = gitDir, .collectUrls = &urls};
+      git_read_configs_once_(env, xdgGit, unused, collected, collect, gitDir, commonDir);
+      files.resize(mark);
+      config = GitConfig();
+      scope.remoteUrls = &urls;
+      git_read_configs_once_(env, xdgGit, config, files, scope, gitDir, commonDir);
+    }
+  }
+
   /** The work trees holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself included,
    *  `/` never), one per work tree. */
   inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots) {
@@ -638,18 +735,10 @@ namespace fast_fs_hash {
    *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase.
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
-    /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */
-    static std::string xdg_git_(const GitEnv & env) {
-      if (!env.xdgConfigHome.empty()) {
-        return env.xdgConfigHome + "/git";
-      }
-      return env.home.empty() ? std::string() : env.home + "/.config/git";
-    }
-
    public:
     explicit GitIgnoreCache(GitEnv env) :
       env_(std::move(env)),
-      xdgGit_(xdg_git_(this->env_)),
+      xdgGit_(git_xdg_dir_(this->env_)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
@@ -1056,22 +1145,8 @@ namespace fast_fs_hash {
     TopConfig topConfig_(
       const std::string & top, const std::string & gitDir, const std::string & commonDir, GitStampedFiles & files
     ) {
-      GitConfigScope scope{.home = this->env_.home, .gitDir = gitDir};
       GitConfig config;
-      const size_t mark = files.size();
-      this->readConfigs_(config, files, scope, gitDir, commonDir);
-      std::vector<std::string> urls;
-      if (scope.wantsUrls) [[unlikely]] {
-        // A hasconfig:remote.*.url condition: as git, every remote URL of the config first, then the config again.
-        GitConfig unused;
-        GitStampedFiles collected;  // a file holding a URL is one the second read stamps: git refuses one elsewhere
-        GitConfigScope collect{.home = this->env_.home, .gitDir = gitDir, .collectUrls = &urls};
-        this->readConfigs_(unused, collected, collect, gitDir, commonDir);
-        files.resize(mark);
-        config = GitConfig();
-        scope.remoteUrls = &urls;
-        this->readConfigs_(config, files, scope, gitDir, commonDir);
-      }
+      git_read_configs_(this->env_, this->xdgGit_, config, files, gitDir, commonDir);
       TopConfig topConfig;
       topConfig.ignoreCase = config.ignoreCase == 1;
       topConfig.worktreeConfig = config.worktreeConfig;
@@ -1085,39 +1160,6 @@ namespace fast_fs_hash {
           git_absolute_(config.excludesFile) ? config.excludesFile : top + "/" + config.excludesFile;
       }
       return topConfig;
-    }
-
-    /** A top's config files in git's order into `config`: the system config, the global one (GIT_CONFIG_GLOBAL, else
-     *  XDG git/config then HOME's .gitconfig), the common directory's config, then config.worktree under its
-     *  extensions.worktreeConfig; the files read go to `files`. */
-    void readConfigs_(
-      GitConfig & config,
-      GitStampedFiles & files,
-      GitConfigScope & scope,
-      const std::string & gitDir,
-      const std::string & commonDir
-    ) const {
-      const GitEnv & env = this->env_;
-      if (!env.configSystem.empty()) {
-        git_config_read_(env.configSystem, config, files, scope);
-      }
-      if (env.hasConfigGlobal) {
-        if (!env.configGlobal.empty()) {
-          git_config_read_(env.configGlobal, config, files, scope);
-        }
-      } else {
-        if (!this->xdgGit_.empty()) {
-          git_config_read_(this->xdgGit_ + "/config", config, files, scope);
-        }
-        if (!env.home.empty()) {
-          git_config_read_(env.home + "/.gitconfig", config, files, scope);
-        }
-      }
-      config.worktreeConfig = false;  // honoured only in the repository's own config
-      git_config_read_(commonDir + "/config", config, files, scope);
-      if (config.worktreeConfig) {
-        git_config_read_(gitDir + "/config.worktree", config, files, scope);
-      }
     }
 
     /** A top's git directory read: info/exclude, its config, the excludes file it names. */

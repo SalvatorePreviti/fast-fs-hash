@@ -1,0 +1,446 @@
+/**
+ * git-status-core.h — each named path's status against its work tree's git index, as git diff (the work tree against
+ * the index) and git ls-files --others answer it, without a git process. Reads the index, git's config and the
+ * attributes files, each call; keeps nothing.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_STATUS_CORE_H
+#define _FAST_FS_HASH_GIT_STATUS_CORE_H
+
+#include "core/Sha.h"
+#include "io/FfshFile.h"
+#include "watch/WatchGitIgnore.h"
+#include "watch/WatchGitState.h"
+
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#ifndef _WIN32
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+
+namespace fast_fs_hash {
+
+  // A path's status: each value's index in the JS side's GIT_STATUS_NAMES.
+  inline constexpr uint8_t GIT_STATUS_CLEAN = 0;
+  inline constexpr uint8_t GIT_STATUS_MODIFIED = 1;
+  inline constexpr uint8_t GIT_STATUS_ADDED = 2;
+  inline constexpr uint8_t GIT_STATUS_DELETED = 3;
+  inline constexpr uint8_t GIT_STATUS_UNTRACKED = 4;
+  inline constexpr uint8_t GIT_STATUS_UNMERGED = 5;
+  inline constexpr uint8_t GIT_STATUS_UNKNOWN = 6;
+
+  // What git's add may do to a file's bytes: nothing, only CRLF into LF, or more (a filter, an encoding, ident).
+  inline constexpr uint8_t GIT_CONVERTS_NONE = 0;
+  inline constexpr uint8_t GIT_CONVERTS_EOL = 1;
+  inline constexpr uint8_t GIT_CONVERTS_MORE = 2;
+
+  // git_status_blob_id_'s outcomes.
+  inline constexpr uint8_t GIT_BLOB_READ = 0;
+  inline constexpr uint8_t GIT_BLOB_FAILED = 1;
+  inline constexpr uint8_t GIT_BLOB_CR = 2;
+
+  inline constexpr uint32_t GIT_MODE_TYPE_FILE = 0x8;
+  inline constexpr uint32_t GIT_MODE_TYPE_LINK = 0xA;
+  inline constexpr uint32_t GIT_MODE_TYPE_GITLINK = 0xE;
+  inline constexpr uint32_t GIT_MODE_TYPE_FOLDER = 0x4;  // a sparse index's folder entry
+
+  struct GitStatusEntry {
+    std::string name;
+    GitIndexEntry entry;
+  };
+
+  /** ASCII case fold, as git compares paths under core.ignoreCase. */
+  inline bool git_status_less_(std::string_view left, std::string_view right, bool fold) noexcept {
+    if (!fold) {
+      return left < right;
+    }
+    const size_t common = std::min(left.size(), right.size());
+    for (size_t i = 0; i < common; ++i) {
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      const auto one = static_cast<unsigned char>(left[i] >= 'A' && left[i] <= 'Z' ? left[i] | 0x20 : left[i]);
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      const auto two = static_cast<unsigned char>(right[i] >= 'A' && right[i] <= 'Z' ? right[i] | 0x20 : right[i]);
+      if (one != two) {
+        return one < two;
+      }
+    }
+    return left.size() < right.size();
+  }
+
+  /** Hash and equality of index names, ASCII-folded under core.ignoreCase. */
+  struct GitStatusNameHash {
+    using is_transparent = void;
+    bool fold;
+    size_t operator()(std::string_view name) const noexcept {
+      uint64_t hash = 14695981039346656037ULL;
+      for (const char byte : name) {
+        // NOLINTNEXTLINE(bugprone-signed-bitwise)
+        hash = (hash ^ static_cast<unsigned char>(this->fold && byte >= 'A' && byte <= 'Z' ? byte | 0x20 : byte)) *
+          1099511628211ULL;
+      }
+      return static_cast<size_t>(hash);
+    }
+  };
+  struct GitStatusNameEqual {
+    using is_transparent = void;
+    bool fold;
+    bool operator()(std::string_view one, std::string_view two) const noexcept {
+      return !git_status_less_(one, two, this->fold) && !git_status_less_(two, one, this->fold);
+    }
+  };
+
+  /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
+   *  (absent, a folder, in a `.git` folder, behind a symlinked folder, or under a nested repository below `top`). */
+  inline uint8_t git_status_untracked_(const std::string & top, const std::string & path, bool fold) {
+#ifdef _WIN32
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return GIT_STATUS_UNKNOWN;
+    }
+    const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return GIT_STATUS_UNKNOWN;
+    }
+#else
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0 || S_ISDIR(st.st_mode)) {
+      return GIT_STATUS_UNKNOWN;
+    }
+#endif
+    for (size_t start = top.size() + 1;;) {
+      const size_t slash = path.find('/', start);
+      const size_t end = slash == std::string::npos ? path.size() : slash;
+      if (GitStatusNameEqual{fold}(std::string_view(path).substr(start, end - start), ".git")) {
+        return GIT_STATUS_UNKNOWN;  // git's own files, a worktree's gitfile too: git lists none
+      }
+      if (slash == std::string::npos) {
+        break;
+      }
+      const std::string folder = path.substr(0, slash);
+#ifdef _WIN32
+      if (!git_wide_(folder, wide) || (::GetFileAttributesW(wide.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link
+      }
+#else
+      if (::lstat(folder.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) {
+        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link
+      }
+#endif
+      if (git_exists_(folder + "/.git")) {
+        return GIT_STATUS_UNKNOWN;  // a nested repository's file: git lists only its folder
+      }
+      start = slash + 1;
+    }
+    return GIT_STATUS_UNTRACKED;
+  }
+
+#ifndef _WIN32
+  /** The blob id git gives `path`'s content of `size` bytes (a symlink: its target) into `out`: GIT_BLOB_READ, else
+   *  GIT_BLOB_FAILED when it cannot be read as that many bytes (gone, or changed meanwhile) or GIT_BLOB_CR when
+   *  `stopAtCR` and a byte is a CR. */
+  inline uint8_t git_status_blob_id_(
+    const std::string & path, bool link, uint64_t size, bool sha256, bool stopAtCR, uint8_t * out
+  ) {
+    Sha sha(sha256);
+    const std::string header = "blob " + std::to_string(size);
+    sha.update(header.data(), header.size() + 1);  // its NUL ends it
+    if (link) {
+      std::string target(static_cast<size_t>(size) + 1, '\0');
+      const ssize_t got = ::readlink(path.c_str(), target.data(), target.size());
+      if (got < 0 || static_cast<uint64_t>(got) != size) {
+        return GIT_BLOB_FAILED;
+      }
+      sha.update(target.data(), static_cast<size_t>(got));
+    } else {
+      FfshFile file(path.c_str());
+      if (!file) {
+        return GIT_BLOB_FAILED;
+      }
+      uint8_t buf[65536];
+      uint64_t left = size;
+      for (;;) {
+        const int64_t got = file.read_at_most(buf, sizeof(buf));
+        if (got < 0 || static_cast<uint64_t>(got) > left) {
+          return GIT_BLOB_FAILED;
+        }
+        if (got == 0) {
+          break;
+        }
+        if (stopAtCR && std::memchr(buf, '\r', static_cast<size_t>(got)) != nullptr) {
+          return GIT_BLOB_CR;
+        }
+        sha.update(buf, static_cast<size_t>(got));
+        left -= static_cast<uint64_t>(got);
+      }
+      if (left != 0) {
+        return GIT_BLOB_FAILED;
+      }
+    }
+    sha.final(out);
+    return GIT_BLOB_READ;
+  }
+
+#endif
+
+  /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of the work tree
+   *  holding `root`. */
+  inline void git_status_run(
+    const std::string & root, const std::vector<std::string> & paths, const GitEnv & env, std::vector<uint8_t> & out
+  ) {
+    out.assign(paths.size(), GIT_STATUS_UNKNOWN);
+    const std::vector<std::string> tops = git_work_tree_tops({root});
+    if (tops.empty() || paths.empty()) {
+      return;
+    }
+    const std::string & top = tops.front();
+    GitStampedFiles files;
+    std::string gitDir;
+    std::string commonDir;
+    git_top_dirs_(top, files, gitDir, commonDir);
+    GitConfig config;
+    const std::string xdgGit = git_xdg_dir_(env);
+    git_read_configs_(env, xdgGit, config, files, gitDir, commonDir);
+    const size_t oidSize = config.sha256 ? 32 : 20;
+    const bool fold = config.ignoreCase == 1;
+
+    // Each path's name under top (empty: outside), and every index name its answer reads: itself, each folder above
+    // (a submodule's, a sparse folder's) and each folder's .gitattributes, so the entries kept are the query's.
+    std::vector<std::string> rels(paths.size());
+    std::unordered_set<std::string, GitStatusNameHash, GitStatusNameEqual> wanted(
+      paths.size() * 4, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
+    );
+    // The folders whose names are in `wanted`, viewed in `rels`, which no longer grows.
+    std::unordered_set<std::string_view, GitStatusNameHash, GitStatusNameEqual> expanded(
+      paths.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
+    );
+    wanted.emplace(".gitattributes");
+    for (size_t i = 0; i < paths.size(); ++i) {
+      const std::string & path = paths[i];
+      if (path.size() <= top.size() + 1 || path[top.size()] != '/' || path.compare(0, top.size(), top) != 0) {
+        continue;
+      }
+      std::string & rel = rels[i];
+      rel.assign(path, top.size() + 1);
+      wanted.emplace(rel);
+      // From the deepest folder up: a folder already expanded has every folder above it expanded too.
+      for (size_t slash = rel.rfind('/'); slash != std::string::npos && slash != 0; slash = rel.rfind('/', slash - 1)) {
+        const std::string_view folder(rel.data(), slash);
+        if (!expanded.emplace(folder).second) {
+          break;
+        }
+        wanted.emplace(folder);
+        wanted.emplace(rel, 0, slash + 1);
+        wanted.emplace(rel.substr(0, slash + 1) + ".gitattributes");
+      }
+    }
+
+    const std::string indexPath = gitDir + "/index";
+    const GitFileStamp indexStamp = git_stamp_(indexPath, false);
+    std::vector<GitStatusEntry> entries;
+    bool indexAbsent = false;
+    if (!indexStamp.present) {
+      if (git_exists_(indexPath) || !git_exists_(gitDir)) {
+        return;  // an index it cannot read, or no git directory (a worktree's pruned): unknown
+      }
+      indexAbsent = true;
+    } else if (!git_index_each_(gitDir, oidSize, [&](const std::string & name, const GitIndexEntry & entry) {
+                 if (wanted.contains(name)) {
+                   entries.push_back(GitStatusEntry{.name = name, .entry = entry});
+                 }
+               })) {
+      return;
+    }
+    std::ranges::stable_sort(entries, [fold](const GitStatusEntry & left, const GitStatusEntry & right) {
+      return git_status_less_(left.name, right.name, fold);
+    });
+    const uint64_t indexSec = indexStamp.mtime / 1000000000ULL;
+    const auto range = [&](const std::string & name) {
+      return std::ranges::equal_range(
+        entries,
+        name,
+        [fold](const std::string & left, const std::string & right) {
+          return git_status_less_(left, right, fold);
+        },
+        &GitStatusEntry::name
+      );
+    };
+
+    // What git's add may do to the bytes (convert_to_git): nothing; CRLF to LF only, a no-op on bytes with no CR; or
+    // more (filter, working-tree-encoding, ident, a macro), which only git can tell.
+    std::unordered_map<std::string, uint8_t> attributeFiles;  // a file read: its level, GIT_CONVERTS_*
+    const auto fileLevel = [&](const std::string & file) {
+      auto [it, added] = attributeFiles.try_emplace(file, GIT_CONVERTS_NONE);
+      if (added) {
+        std::string text;
+        if (git_read_file_(file, text, false, nullptr)) {
+          const bool more = text.find("filter") != std::string::npos || text.find("ident") != std::string::npos ||
+            text.find("working-tree-encoding") != std::string::npos || text.find("[attr]") != std::string::npos;
+          it->second = more ? GIT_CONVERTS_MORE : GIT_CONVERTS_EOL;
+        } else if (file.starts_with(top) && !range(file.substr(top.size() + 1)).empty()) {
+          it->second = GIT_CONVERTS_MORE;  // in the index, not on disk: git reads the index's copy
+        }
+      }
+      return it->second;
+    };
+    uint8_t baseLevel = config.autocrlf == 1 ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
+#ifdef _WIN32
+    if (config.autocrlf == -1) {
+      baseLevel = GIT_CONVERTS_EOL;  // Git for Windows' system config sets core.autocrlf
+    }
+#endif
+    {
+      std::string global;
+      if (!config.hasAttributesFile) {
+        global = xdgGit.empty() ? std::string() : xdgGit + "/attributes";
+      } else if (config.attributesFile.starts_with("~/")) {
+        global = env.home.empty() ? std::string() : env.home + config.attributesFile.substr(1);
+      } else {
+        global = git_absolute_(config.attributesFile) ? config.attributesFile : top + "/" + config.attributesFile;
+      }
+      if (!global.empty()) {
+        baseLevel = std::max(baseLevel, fileLevel(global));
+      }
+      baseLevel = std::max(baseLevel, fileLevel(commonDir + "/info/attributes"));
+    }
+    const auto converts = [&](const std::string & path) {
+      uint8_t level = baseLevel;
+      for (size_t slash = top.size(); level != GIT_CONVERTS_MORE && slash != std::string::npos;
+           slash = path.find('/', slash + 1)) {
+        level = std::max(level, fileLevel(path.substr(0, slash) + "/.gitattributes"));
+      }
+      return level;
+    };
+
+    for (size_t i = 0; i < paths.size(); ++i) {
+      const std::string & path = paths[i];
+      const std::string & rel = rels[i];
+      if (rel.empty()) {
+        continue;  // outside the work tree: unknown
+      }
+      const auto found = range(rel);
+      if (found.empty()) {
+        uint8_t code = GIT_STATUS_UNTRACKED;
+        for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {
+          const auto above = range(rel.substr(0, slash));
+          if (!above.empty() && (above.front().entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK) {
+            code = GIT_STATUS_UNKNOWN;  // a submodule's file: its own index's
+            break;
+          }
+          const auto folder = range(rel.substr(0, slash + 1));
+          if (!folder.empty() && (folder.front().entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
+            code = GIT_STATUS_CLEAN;  // under a sparse index's folder, outside the sparse checkout
+            break;
+          }
+        }
+        if (code == GIT_STATUS_UNTRACKED) {
+          if (!indexAbsent && config.precomposeUnicode && std::ranges::any_of(rel, [](char byte) {
+                return (byte & 0x80) != 0;
+              })) {
+            code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of an entry's name
+          } else {
+            code = git_status_untracked_(top, path, fold);
+          }
+        }
+        out[i] = code;
+        continue;
+      }
+      if (std::ranges::any_of(found, [](const GitStatusEntry & named) {
+            return named.entry.stage != 0;
+          })) {
+        out[i] = GIT_STATUS_UNMERGED;
+        continue;
+      }
+      const GitIndexEntry & entry = found.front().entry;
+      const uint32_t type = entry.mode() >> 12;
+      if (type == GIT_MODE_TYPE_GITLINK) {
+        continue;  // a submodule: its commit, git's to compare
+      }
+      if ((entry.flags & 0x8000) != 0 || (entry.extended & 0x4000) != 0) {
+        out[i] = GIT_STATUS_CLEAN;  // assume-unchanged, skip-worktree: git does not look
+        continue;
+      }
+      if ((entry.extended & 0x2000) != 0) {
+        out[i] = GIT_STATUS_ADDED;  // intent-to-add
+        continue;
+      }
+#ifndef _WIN32
+      struct stat st{};
+      if (::lstat(path.c_str(), &st) != 0) {
+        out[i] = errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+        continue;
+      }
+      if (S_ISDIR(st.st_mode)) {
+        out[i] = GIT_STATUS_DELETED;  // its files are untracked
+        continue;
+      }
+      const bool isLink = S_ISLNK(st.st_mode);
+      if (!isLink && !S_ISREG(st.st_mode)) {
+        continue;  // a FIFO, a socket: unknown
+      }
+      // A symlink git keeps as a plain file under core.symlinks false: its content is the link's target.
+      const bool linkAsFile = type == GIT_MODE_TYPE_LINK && !config.symlinks && !isLink;
+      if (!linkAsFile && (isLink ? type != GIT_MODE_TYPE_LINK : type != GIT_MODE_TYPE_FILE)) {
+        out[i] = GIT_STATUS_MODIFIED;  // a type change
+        continue;
+      }
+      if (
+        type == GIT_MODE_TYPE_FILE && config.fileMode && ((entry.mode() & 0100) != 0) != ((st.st_mode & S_IXUSR) != 0)
+      ) {
+        out[i] = GIT_STATUS_MODIFIED;
+        continue;
+      }
+#  ifdef __APPLE__
+      const struct timespec & mtime = st.st_mtimespec;
+      const struct timespec & ctime = st.st_ctimespec;
+#  else
+      const struct timespec & mtime = st.st_mtim;
+      const struct timespec & ctime = st.st_ctim;
+#  endif
+      // Nanoseconds too: where a git built without USE_NSEC trusts a same-second rewrite, the content decides.
+      bool changed =
+        entry.field(2) != static_cast<uint32_t>(mtime.tv_sec) || entry.field(3) != static_cast<uint32_t>(mtime.tv_nsec);
+      if (!config.checkStatMinimal) {
+        changed = changed ||
+          (config.trustCtime &&
+           (entry.field(0) != static_cast<uint32_t>(ctime.tv_sec) ||
+            entry.field(1) != static_cast<uint32_t>(ctime.tv_nsec))) ||
+          entry.field(5) != static_cast<uint32_t>(st.st_ino) || entry.field(7) != static_cast<uint32_t>(st.st_uid) ||
+          entry.field(8) != static_cast<uint32_t>(st.st_gid);
+      }
+      // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
+      const uint8_t level = isLink ? GIT_CONVERTS_NONE : converts(path);
+      if (level == GIT_CONVERTS_MORE) {
+        continue;  // the content git compares is what a filter or an encoding makes of it: unknown
+      }
+      const uint32_t indexedSize = entry.field(9);
+      if (indexedSize != static_cast<uint32_t>(st.st_size)) {
+        if (indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
+          out[i] = GIT_STATUS_MODIFIED;
+          continue;
+        }
+        changed = true;
+      }
+      if (!changed && indexSec > entry.field(2)) {
+        out[i] = GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
+        continue;
+      }
+      uint8_t oid[32];
+      const uint8_t read = git_status_blob_id_(
+        path, isLink, static_cast<uint64_t>(st.st_size), config.sha256, level == GIT_CONVERTS_EOL, oid
+      );
+      if (read == GIT_BLOB_READ) {
+        out[i] = std::memcmp(oid, entry.oid, oidSize) == 0 ? GIT_STATUS_CLEAN : GIT_STATUS_MODIFIED;
+      }  // else unknown: gone or changed while read, or a CR a line-ending conversion would change
+#endif
+    }
+  }
+
+}  // namespace fast_fs_hash
+
+#endif

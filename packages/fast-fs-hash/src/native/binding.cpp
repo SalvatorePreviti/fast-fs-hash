@@ -11,6 +11,7 @@
 #include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
+#include "git-status-binding.h"
 #include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
 #include "InstanceHashWorker_impl.h"  // IWYU pragma: keep
@@ -133,6 +134,10 @@ namespace {
     // Directory stats: count + summed size (bigint)
     exports.Set("dirStats", Napi::Function::New(env, fast_fs_hash::bindDirStats));
     exports.Set("dirStatsSync", Napi::Function::New(env, fast_fs_hash::bindDirStatsSync));
+
+    // Each named file's git status against its work tree's index, no git process
+    exports.Set("gitStatus", Napi::Function::New(env, fast_fs_hash::bindGitStatus));
+    exports.Set("gitStatusSync", Napi::Function::New(env, fast_fs_hash::bindGitStatusSync));
 
     // Directory pruning: delete surplus files by count/age/size/free-space policy
     exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
