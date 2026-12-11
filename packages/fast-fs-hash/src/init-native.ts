@@ -322,6 +322,9 @@ export interface BindingExportNative {
   watchSnapshot(this: void, handle: number, list: true): Promise<string[]>;
   /** The paths the core holds undelivered now (internal: tests' "reached and held"); none for an unknown handle. */
   watchPending(this: void, handle: number, inboxed: boolean): string[];
+  /** Whether the start task has ended, its end not yet taken in by the loop thread (internal: tests); false for an
+   *  unknown handle. */
+  watchStartTaskDone(this: void, handle: number): boolean;
   watchWriteSnapshot(
     this: void,
     root: string,

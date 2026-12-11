@@ -366,6 +366,7 @@ export function setWatcherHistoryCap(maxEvents: number): () => void {
 
 /** Set by Watcher's static block, which alone reads its handle. */
 let pendingOf: (w: Watcher, inboxed: boolean) => string[];
+let startDoneOf: (w: Watcher) => boolean;
 
 /**
  * The paths `w` holds undelivered now: a paused, debouncing or busy-listener watcher's, in the native spelling
@@ -386,6 +387,15 @@ export function watcherInboxedPaths(w: Watcher): string[] {
 }
 
 /**
+ * Whether `w`'s start task has ended on its pool thread, its end not yet taken in by the loop thread: tests make a
+ * target change "while starting" after the task read its targets.
+ * @internal Not exported from the package.
+ */
+export function watcherStartTaskDone(w: Watcher): boolean {
+  return startDoneOf(w);
+}
+
+/**
  * A live filesystem watcher. Create via `new Watcher(options)`, then `start()`.
  * Release with `close()` (or the `Symbol.dispose`/`Symbol.asyncDispose` methods,
  * usable via `using`/`await using` when transpiled or on a Node that supports the
@@ -394,6 +404,7 @@ export function watcherInboxedPaths(w: Watcher): string[] {
 export class Watcher {
   static {
     pendingOf = (w, inboxed) => binding.watchPending(w.#handle, inboxed);
+    startDoneOf = (w) => binding.watchStartTaskDone(w.#handle);
   }
 
   #handle = -1;

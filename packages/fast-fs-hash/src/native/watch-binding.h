@@ -544,6 +544,20 @@ namespace fast_fs_hash {
     return Napi::Array::New(env, 0);
   }
 
+  /** `watchStartTaskDone(handle)` → whether the start task has ended, the loop thread not yet having taken its end
+   *  in (internal: tests). */
+  static Napi::Value bindWatchStartTaskDone(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    auto * addon = AddonData::get(env);
+    if (addon != nullptr) [[likely]] {
+      const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != addon->heldWatchers.end()) {
+        return Napi::Boolean::New(env, it->second->startTaskDone());
+      }
+    }
+    return Napi::Boolean::New(env, false);
+  }
+
 }  // namespace fast_fs_hash
 
 #endif

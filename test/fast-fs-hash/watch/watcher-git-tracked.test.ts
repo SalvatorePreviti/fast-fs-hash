@@ -15,6 +15,7 @@ import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 
@@ -349,7 +350,14 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     });
     watchers.push(w);
     const starting = w.start();
-    w.setPaths(other); // before the start task ends: finishStart_ takes the new targets
+    // Synchronous: the loop thread takes the task's end in only once this returns, so the change below is made while
+    // starting, after the task judged dir's tracked files: finishStart_ alone takes the new targets.
+    const until = Date.now() + 5000;
+    while (!watcherStartTaskDone(w) && Date.now() < until) {
+      // until the start task has ended on its pool thread
+    }
+    expect(watcherStartTaskDone(w)).toBe(true);
+    w.setPaths(other);
     await starting.flush();
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     writeFileSync(join(other, "gen", "t.ts"), "2");

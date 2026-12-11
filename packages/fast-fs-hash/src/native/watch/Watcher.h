@@ -387,6 +387,9 @@ namespace fast_fs_hash {
       return paths;
     }
 
+    /** Whether the start task has ended, finishStart_ not having run yet (tests only). */
+    bool startTaskDone() const noexcept { return this->startState_.load(std::memory_order_acquire) == START_DONE; }
+
     /** A backend at an OS limit, or one that can watch nothing more (a failed subscription, an
      *  unreadable fd), asks to be replaced by polling (any thread). The core swaps at the next
      *  loop turn, outside the backend's own frames; a barrier it meets until then is not kept. */
