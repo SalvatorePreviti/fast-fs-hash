@@ -204,6 +204,20 @@ describe("findProjectRoot [native]", () => {
       ]);
     });
 
+    it("skips a dangling marker or lockfile link as missing", () => {
+      // root/ package.json, package-lock.json (old), pnpm-lock.yaml -> gone; root/sub/ package.json -> gone
+      const root = buildFixture("dangling-link", { gitDirs: [""], packageJsons: [""], dirs: ["sub"] });
+      writeFileSync(path.join(root, "package-lock.json"), "{}\n");
+      utimesSync(path.join(root, "package-lock.json"), new Date(2000, 0, 1), new Date(2000, 0, 1));
+      symlinkSync(path.join(root, "gone.yaml"), path.join(root, "pnpm-lock.yaml"));
+      symlinkSync(path.join(root, "gone.json"), path.join(root, "sub", "package.json"));
+      const result = findProjectRootSync(path.join(root, "sub"));
+      expect({ nearestPackageJson: result.nearestPackageJson, rootLockfile: result.rootLockfile }).toEqual({
+        nearestPackageJson: path.join(root, "package.json"),
+        rootLockfile: path.join(root, "package-lock.json"),
+      });
+    });
+
     it("returns an all-null object (no throw) for an entirely nonsense path", () => {
       const result = findProjectRootSync("/definitely/not/a/real/path/anywhere/xyz123");
       // Should not throw. Fields may all be null or whatever was found walking

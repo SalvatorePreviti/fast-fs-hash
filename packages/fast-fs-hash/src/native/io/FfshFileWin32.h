@@ -37,15 +37,18 @@ namespace fast_fs_hash {
   static constexpr DWORD LOCK_OFFSET_HIGH = 0x7FFFFFFFu;
 
   /**
-   * WPath — Windows-only RAII UTF-8 → UTF-16 path converter.
-   *
-   * Converts once, then the resulting wchar_t pointer can be passed to
-   * both FfshFile and stat functions without repeating the conversion.
-   * Uses a caller-provided scratch buffer when large enough; otherwise
-   * heap-allocates (freed on destruction).
+   * UTF-8 → UTF-16, FfshFile's one path converter: into the caller's scratch when it fits, else the heap.
+   * A path of LONG_FROM units or more once resolved is made absolute and `\\?\`-prefixed, as Node's fs does,
+   * since the plain form fails past MAX_PATH; a shorter one is passed as given.
    */
   struct WPath : NonCopyable {
+    /** MAX_PATH - 12: CreateDirectoryW's limit, the lowest of the calls FfshFile makes (CreateFileW's is MAX_PATH). */
+    static constexpr int LONG_FROM = MAX_PATH - 12;
+
     const wchar_t * data = nullptr;
+
+    /** Length in units, without the NUL. */
+    int len = 0;
 
     /**
      * @param utf8_path   NUL-terminated UTF-8 path.
@@ -53,20 +56,25 @@ namespace fast_fs_hash {
      * @param scratch_cap Capacity of scratch in wchar_t units.
      */
     explicit WPath(const char * utf8_path, wchar_t * scratch = nullptr, int scratch_cap = 0) noexcept {
-      int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, nullptr, 0);
-      if (wlen <= 0) [[unlikely]] {
-        return;
-      }
-      if (scratch && scratch_cap >= wlen) {
-        MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, scratch, wlen);
+      // cchWideChar 0 asks for the size and writes nothing: a scratch of no capacity is no scratch
+      int wlen = scratch && scratch_cap > 0 ? MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, scratch, scratch_cap) : 0;
+      if (wlen > 0) [[likely]] {
         this->data = scratch;
       } else {
+        wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, nullptr, 0);
+        if (wlen <= 0) [[unlikely]] {
+          return;
+        }
         this->heap_ = static_cast<wchar_t *>(malloc(static_cast<size_t>(wlen) * sizeof(wchar_t)));
         if (!this->heap_) [[unlikely]] {
           return;
         }
         MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, this->heap_, wlen);
         this->data = this->heap_;
+      }
+      this->len = wlen - 1;
+      if (this->len >= LONG_FROM || !is_absolute_(this->data)) [[unlikely]] {
+        this->namespace_();  // a relative path's length is the resolved one's, the one Win32 limits
       }
     }
 
@@ -76,6 +84,55 @@ namespace fast_fs_hash {
 
    private:
     wchar_t * heap_ = nullptr;
+
+    /** `data` as `\\?\` + its full path; left as is when already a `\\?\` or `\\.\` path, when its full path is under
+     *  LONG_FROM, or when it cannot resolve. */
+    FSH_COLD void namespace_() noexcept {
+      const wchar_t * w = this->data;
+      if (is_namespaced_(w)) {
+        return;
+      }
+      const DWORD need = GetFullPathNameW(w, 0, nullptr, nullptr);  // with its NUL
+      if (need == 0 || need - 1 < static_cast<DWORD>(LONG_FROM)) {
+        return;  // short once resolved: passed as given
+      }
+      // 6 units before the full path: "\\?\UNC" (7) takes the place of a share's first backslash
+      auto * buf = static_cast<wchar_t *>(malloc((static_cast<size_t>(need) + 6) * sizeof(wchar_t)));
+      if (!buf) [[unlikely]] {
+        return;
+      }
+      wchar_t * full = buf + 6;
+      const DWORD n = GetFullPathNameW(w, need, full, nullptr);  // without its NUL
+      if (n == 0 || n >= need) [[unlikely]] {
+        free(buf);
+        return;
+      }
+      wchar_t * start = full;  // a device path (`\\.\nul`) stays as resolved
+      if (!is_namespaced_(full)) {
+        const bool share = full[0] == L'\\' && full[1] == L'\\';  // \\server\share → \\?\UNC\server\share
+        start = full - (share ? 6 : 4);
+        wmemcpy(start, share ? L"\\\\?\\UNC" : L"\\\\?\\", share ? 7 : 4);
+      }
+      free(this->heap_);
+      this->heap_ = buf;
+      this->data = start;
+      this->len = static_cast<int>((full + n) - start);
+    }
+
+    /** `X:\` or `X:/`, a share or a namespaced path: one the working directory does not change. */
+    static bool is_absolute_(const wchar_t * w) noexcept {
+      const auto sep = [](wchar_t c) noexcept {
+        return c == L'\\' || c == L'/';
+      };
+      if (sep(w[0])) {
+        return sep(w[1]);
+      }
+      return ((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) && w[1] == L':' && sep(w[2]);
+    }
+
+    static bool is_namespaced_(const wchar_t * w) noexcept {
+      return w[0] == L'\\' && w[1] == L'\\' && (w[2] == L'?' || w[2] == L'.') && w[3] == L'\\';
+    }
   };
 
   /**
@@ -269,14 +326,14 @@ namespace fast_fs_hash {
       if (!path || path[0] == '\0') [[unlikely]] {
         return f;
       }
-      wchar_t wpath[FSH_MAX_PATH];
-      const int wlen = path_to_wide_(path, wpath);
-      if (wlen == 0) [[unlikely]] {
+      wchar_t scratch[FSH_MAX_PATH];
+      const WPath wpath(path, scratch, FSH_MAX_PATH);
+      if (!wpath) [[unlikely]] {
         return f;
       }
 
       // Step 1: Open with FILE_FLAG_OVERLAPPED for async lock acquisition
-      HANDLE hLock = open_with_mkdir_(wpath, wlen, open_overlapped_handle_);
+      HANDLE hLock = open_with_mkdir_(wpath, open_overlapped_handle_);
       if (hLock == INVALID_HANDLE_VALUE) [[unlikely]] {
         return f;
       }
@@ -288,7 +345,7 @@ namespace fast_fs_hash {
       }
 
       // Step 3: Open a non-overlapped handle for synchronous I/O
-      HANDLE hIO = open_with_mkdir_(wpath, wlen, open_rw_handle_);
+      HANDLE hIO = open_with_mkdir_(wpath, open_rw_handle_);
       if (hIO == INVALID_HANDLE_VALUE) [[unlikely]] {
         CloseHandle(hLock);
         return f;
@@ -320,12 +377,12 @@ namespace fast_fs_hash {
       if (!path || path[0] == '\0') [[unlikely]] {
         return f;
       }
-      wchar_t wpath[FSH_MAX_PATH];
-      const int wlen = path_to_wide_(path, wpath);
-      if (wlen == 0) [[unlikely]] {
+      wchar_t scratch[FSH_MAX_PATH];
+      const WPath wpath(path, scratch, FSH_MAX_PATH);
+      if (!wpath) [[unlikely]] {
         return f;
       }
-      HANDLE h = open_with_mkdir_(wpath, wlen, opener);
+      HANDLE h = open_with_mkdir_(wpath, opener);
       if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
         return f;
       }
@@ -343,13 +400,14 @@ namespace fast_fs_hash {
       if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
         return false;
       }
-      wchar_t wpath[FSH_MAX_PATH];
-      if (path_to_wide_(cachePath, wpath) == 0) [[unlikely]] {
+      wchar_t scratch[FSH_MAX_PATH];
+      const WPath wpath(cachePath, scratch, FSH_MAX_PATH);
+      if (!wpath) [[unlikely]] {
         return false;
       }
 
       HANDLE hFile = CreateFileW(
-        wpath,
+        wpath.data,
         GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
@@ -390,13 +448,14 @@ namespace fast_fs_hash {
       if (!cachePath || cachePath[0] == '\0') [[unlikely]] {
         return true;
       }
-      wchar_t wpath[FSH_MAX_PATH];
-      if (path_to_wide_(cachePath, wpath) == 0) [[unlikely]] {
+      wchar_t scratch[FSH_MAX_PATH];
+      const WPath wpath(cachePath, scratch, FSH_MAX_PATH);
+      if (!wpath) [[unlikely]] {
         return true;
       }
 
       HANDLE hFile = CreateFileW(
-        wpath,
+        wpath.data,
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
@@ -604,19 +663,22 @@ namespace fast_fs_hash {
 
     /** Atomic replace, as POSIX `rename`: without REPLACE_EXISTING this fails when the target exists. */
     static inline bool rename_file(const char * from, const char * to) noexcept {
-      wchar_t wfrom[FSH_MAX_PATH];
-      wchar_t wto[FSH_MAX_PATH];
-      if (path_to_wide_(from, wfrom) <= 0 || path_to_wide_(to, wto) <= 0) [[unlikely]] {
+      wchar_t fromScratch[FSH_MAX_PATH];
+      wchar_t toScratch[FSH_MAX_PATH];
+      const WPath wfrom(from, fromScratch, FSH_MAX_PATH);
+      const WPath wto(to, toScratch, FSH_MAX_PATH);
+      if (!wfrom || !wto) [[unlikely]] {
         return false;
       }
-      return MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING) != 0;
+      return MoveFileExW(wfrom.data, wto.data, MOVEFILE_REPLACE_EXISTING) != 0;
     }
 
     /** Best-effort delete; a file that is already gone is the wanted state. */
     static inline void unlink_file(const char * path) noexcept {
-      wchar_t wpath[FSH_MAX_PATH];
-      if (path_to_wide_(path, wpath) > 0) {
-        DeleteFileW(wpath);
+      wchar_t scratch[FSH_MAX_PATH];
+      const WPath wpath(path, scratch, FSH_MAX_PATH);
+      if (wpath) {
+        DeleteFileW(wpath.data);
       }
     }
 
@@ -637,16 +699,9 @@ namespace fast_fs_hash {
 
     /** stat from UTF-8 path, writing raw fields into CacheEntry. */
     static FSH_FORCE_INLINE bool stat_into(const char * path, CacheEntry & entry) noexcept {
-      wchar_t wbuf[512];
-      wchar_t * heap = nullptr;
-      const int wlen = utf8_to_wide(path, wbuf, 512, &heap);
-      if (wlen <= 0) [[unlikely]] {
-        entry.clearStat();
-        return false;
-      }
-      const bool ok = stat_into(heap ? heap : wbuf, entry);
-      free(heap);
-      return ok;
+      wchar_t scratch[512];
+      const WPath wpath(path, scratch, 512);
+      return stat_into(wpath.data, entry);  // a null data clears the entry
     }
 
     /** fstat: stat an already-open file descriptor, writing raw fields into CacheEntry. */
@@ -674,15 +729,9 @@ namespace fast_fs_hash {
 
     /** Open a file for reading only (no lock). Returns raw fd, -1 on error. */
     static inline int open_rd(const char * path) noexcept {
-      wchar_t wbuf[512];
-      wchar_t * heap = nullptr;
-      const int wlen = utf8_to_wide(path, wbuf, 512, &heap);
-      if (wlen <= 0) {
-        return -1;
-      }
-      const int f = open_rd_w(heap ? heap : wbuf);
-      free(heap);
-      return f;
+      wchar_t scratch[512];
+      const WPath wpath(path, scratch, 512);
+      return open_rd_w(wpath.data);  // -1 for a null data
     }
 
    private:
@@ -714,25 +763,6 @@ namespace fast_fs_hash {
       return reinterpret_cast<HANDLE>(_get_osfhandle(this->fd));
     }
 
-    static inline int utf8_to_wide(const char * utf8, wchar_t * buf, int cap, wchar_t ** heap_out) noexcept {
-      *heap_out = nullptr;
-      int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, buf, cap);
-      if (wlen > 0) {
-        return wlen;
-      }
-      wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-      if (wlen <= 0) {
-        return 0;
-      }
-      auto * h = static_cast<wchar_t *>(malloc(static_cast<size_t>(wlen) * sizeof(wchar_t)));
-      if (!h) {
-        return 0;
-      }
-      MultiByteToWideChar(CP_UTF8, 0, utf8, -1, h, wlen);
-      *heap_out = h;
-      return wlen;
-    }
-
     static inline int open_rd_w(const wchar_t * wpath) noexcept {
       if (!wpath) [[unlikely]] {
         return -1;
@@ -740,7 +770,7 @@ namespace fast_fs_hash {
       HANDLE h = CreateFileW(
         wpath,
         GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,  // as POSIX: a file open for writing elsewhere reads
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
@@ -813,34 +843,24 @@ namespace fast_fs_hash {
       return CreateDirectoryW(buf, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
     }
 
-    /** Convert UTF-8 path to UTF-16, returning the wchar_t buffer and length. */
-    static inline int path_to_wide_(const char * path, wchar_t * wpath) noexcept {
-      const int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-      if (wlen <= 0 || wlen > static_cast<int>(FSH_MAX_PATH)) [[unlikely]] {
-        return 0;
-      }
-      MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wlen);
-      return wlen;
-    }
-
     /** Open with mkdir retry — calls Opener(wpath), retries after creating parent dirs. */
     template <typename Opener>
-    static inline HANDLE open_with_mkdir_(const wchar_t * wpath, int wlen, Opener opener) noexcept {
-      HANDLE h = opener(wpath);
+    static inline HANDLE open_with_mkdir_(const WPath & wpath, Opener opener) noexcept {
+      HANDLE h = opener(wpath.data);
       if (h != INVALID_HANDLE_VALUE) [[likely]] {
         return h;
       }
       if (GetLastError() != ERROR_PATH_NOT_FOUND) [[unlikely]] {
         return INVALID_HANDLE_VALUE;
       }
-      int sep = wlen - 1;
-      while (sep > 0 && wpath[sep] != L'\\' && wpath[sep] != L'/') {
+      int sep = wpath.len - 1;
+      while (sep > 0 && wpath.data[sep] != L'\\' && wpath.data[sep] != L'/') {
         --sep;
       }
       if (sep > 0) {
-        mkdirW_(wpath, sep);
+        mkdirW_(wpath.data, sep);
       }
-      return opener(wpath);
+      return opener(wpath.data);
     }
 
     /**
@@ -981,7 +1001,7 @@ namespace fast_fs_hash {
    * Concatenates a root prefix with relative packed paths into a fixed
    * path_buf: [rootPath\\][relativePath\0], converting '/' to '\\'.
    * A pre-allocated wpath_scratch avoids per-file heap allocation when
-   * converting UTF-8 → UTF-16 via WPath.
+   * converting UTF-8 → UTF-16 via WPath, for paths under WPath::LONG_FROM.
    *
    * Lifecycle: init() once with root path, then resolve()+stat/hash per file.
    */

@@ -46,12 +46,13 @@ namespace fast_fs_hash {
 #ifdef _WIN32
     wchar_t scratch[FSH_MAX_PATH];
 
-    FSH_FORCE_INLINE FfshFile open(const char * path) const noexcept {
-      WPath wp(path, const_cast<wchar_t *>(this->scratch), FSH_MAX_PATH);
+    FSH_FORCE_INLINE FfshFile open(const char * path) noexcept {
+      const WPath wp(path, this->scratch, FSH_MAX_PATH);
       return FfshFile(wp.data);
     }
 #else
-    static FSH_FORCE_INLINE FfshFile open(const char * path) noexcept { return FfshFile(path); }
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static): one call shape with the Win32 member above
+    FSH_FORCE_INLINE FfshFile open(const char * path) const noexcept { return FfshFile(path); }
 #endif
   };
 
@@ -137,7 +138,8 @@ namespace fast_fs_hash {
       const bool toe = this->throwOnError;
       const ThreadPool * pool = this->pool_;
 
-      const FileOpener opener;
+      // NOLINTNEXTLINE(misc-const-correctness): Win32's open writes the opener's scratch
+      FileOpener opener;  // Win32: its conversion scratch, one per thread
 
       for (;;) {
         if (pool->is_shutdown()) [[unlikely]] {
@@ -165,7 +167,7 @@ namespace fast_fs_hash {
             continue;
           }
 
-          FfshFile file = fast_fs_hash::FileOpener::open(path);
+          FfshFile file = opener.open(path);
           if (!file) [[unlikely]] {
             memset(dest, 0, 16);
             if (toe) {

@@ -100,6 +100,47 @@ namespace fast_fs_hash {
       return ::MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, static_cast<int>(FSH_MAX_PATH)) > 0;
     }
 
+    /**
+     * `w`'s attributes as POSIX stat reads them, through a link to its target: GetFileAttributesExW reads a reparse
+     * point itself, so only one is opened (following it) and read by handle. False with GetLastError set when `w`
+     * or its target is missing (a dangling link: ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND).
+     */
+    inline bool win_stat_followed(const wchar_t * w, WIN32_FILE_ATTRIBUTE_DATA & d) noexcept {
+      if (!::GetFileAttributesExW(w, GetFileExInfoStandard, &d)) {
+        return false;
+      }
+      if ((d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
+        return true;
+      }
+      const HANDLE h = ::CreateFileW(
+        w,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,  // a folder too
+        nullptr
+      );
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      BY_HANDLE_FILE_INFORMATION info;
+      const bool ok = ::GetFileInformationByHandle(h, &info) != 0;
+      const DWORD err = ok ? 0 : ::GetLastError();
+      ::CloseHandle(h);
+      if (!ok) {
+        ::SetLastError(err);
+        return false;
+      }
+      d.dwFileAttributes = info.dwFileAttributes;
+      d.ftCreationTime = info.ftCreationTime;
+      d.ftLastAccessTime = info.ftLastAccessTime;
+      d.ftLastWriteTime = info.ftLastWriteTime;
+      d.nFileSizeHigh = info.nFileSizeHigh;
+      d.nFileSizeLow = info.nFileSizeLow;
+      return true;
+    }
+
     /** `w[0, wlen)` as UTF-8 in `out` (FSH_MAX_PATH bytes), NUL-ended: its length, 0 when it does not fit. */
     inline size_t win_narrow(const wchar_t * w, DWORD wlen, char * out) noexcept {
       const int n = ::WideCharToMultiByte(
@@ -633,15 +674,15 @@ namespace fast_fs_hash {
       if (!win_wide(path, w)) {
         return -1;
       }
-      const DWORD attrs = ::GetFileAttributesW(w);
-      if (attrs == INVALID_FILE_ATTRIBUTES) {
+      WIN32_FILE_ATTRIBUTE_DATA d;
+      if (!win_stat_followed(w, d)) {
         const DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
           return 0;
         }
         return -1;
       }
-      return (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+      return (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
 #else
       struct stat st;
       if (::stat(path, &st) != 0) {
@@ -716,7 +757,7 @@ namespace fast_fs_hash {
 #ifdef _WIN32
       wchar_t w[FSH_MAX_PATH];
       WIN32_FILE_ATTRIBUTE_DATA fad;
-      if (!win_wide(path, w) || !::GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) {
+      if (!win_wide(path, w) || !win_stat_followed(w, fad)) {
         return false;
       }
       if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {

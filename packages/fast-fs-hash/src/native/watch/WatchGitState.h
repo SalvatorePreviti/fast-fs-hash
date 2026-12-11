@@ -501,18 +501,13 @@ namespace fast_fs_hash {
     /** refresh() for the index's entries alone. */
     uint8_t refreshIndex() {
       if (this->oidSize == 0) [[unlikely]] {
-        this->oidSize = 20;
-        std::string config;
-        if (git_read_file_(this->commonDir + "/config", config, false)) {
-          for (char & letter : config) {
-            letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
-          }
-          const size_t key = config.find("objectformat");
-          const size_t value = key == std::string::npos ? key : config.find_first_not_of(" \t=", key + 12);
-          if (value != std::string::npos && config.compare(value, 6, "sha256") == 0) {
-            this->oidSize = 32;
-          }
-        }
+        // extensions.objectFormat, which git reads from the repository's own config alone
+        GitConfig config;
+        GitStampedFiles files;
+        const std::string noHome;
+        GitConfigScope scope{.home = noHome, .gitDir = this->gitDir};
+        git_config_read_(this->commonDir + "/config", config, files, scope, true);
+        this->oidSize = config.sha256 ? 32 : 20;
       }
       uint8_t moved = 0;
       const GitFileStamp indexStamp = git_stamp_(this->gitDir + "/index", false);
