@@ -138,6 +138,7 @@ namespace fast_fs_hash {
       const bool toe = this->throwOnError;
       const ThreadPool * pool = this->pool_;
 
+      // NOLINTNEXTLINE(misc-const-correctness): Win32's open writes the opener's scratch
       FileOpener opener;  // Win32: its conversion scratch, one per thread
 
       for (;;) {

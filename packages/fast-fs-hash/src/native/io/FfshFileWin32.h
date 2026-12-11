@@ -85,7 +85,8 @@ namespace fast_fs_hash {
    private:
     wchar_t * heap_ = nullptr;
 
-    /** `data` as `\\?\` + its full path; left as is when already a `\\?\` or `\\.\` path, or when it cannot resolve. */
+    /** `data` as `\\?\` + its full path; left as is when already a `\\?\` or `\\.\` path, when its full path is under
+     *  LONG_FROM, or when it cannot resolve. */
     FSH_COLD void namespace_() noexcept {
       const wchar_t * w = this->data;
       if (is_namespaced_(w)) {

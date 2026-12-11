@@ -53,12 +53,19 @@ describe("file access", () => {
     });
   });
 
-  it("hashes a short relative name whose resolved path passes 260 characters", async () => {
-    writeFileSync(join(LONG_DIR, "rel.txt"), "relative");
+  it("hashes a relative name whose resolved path passes 260 characters", async () => {
+    // A working folder Windows can enter without long paths (under 248), and a name taking the path past 260.
+    const cwdDir = join(TMP_DIR, "m".repeat(Math.max(1, 200 - TMP_DIR.length - 1)));
+    const name = `${"r".repeat(80)}.txt`;
+    mkdirSync(cwdDir, { recursive: true });
+    writeFileSync(join(cwdDir, name), "relative");
     const cwd = process.cwd();
-    process.chdir(LONG_DIR); // forks pool: this file's process alone
+    process.chdir(cwdDir); // forks pool: this file's process alone
     try {
-      expect(await digestFile("rel.txt", true)).toEqual(digestBuffer(Buffer.from("relative")));
+      expect({
+        lengths: cwdDir.length < 248 && join(cwdDir, name).length > 260,
+        digest: await digestFile(name, true),
+      }).toEqual({ lengths: true, digest: digestBuffer(Buffer.from("relative")) });
     } finally {
       process.chdir(cwd);
     }
