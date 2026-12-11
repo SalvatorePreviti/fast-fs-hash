@@ -427,10 +427,15 @@ namespace fast_fs_hash {
   }
 
   /** Reads the GitConfig fields from a config file into `config` in git-config(1)'s syntax, each included file read
-   * where its include stands, as git does; an absent or unreadable file sets nothing. Each file read, with its stamp,
-   * goes to `files`. */
+   * where its include stands, as git does; an absent or unreadable file sets nothing. extensions.* are read from
+   * `formatFile` alone, as git reads the repository format. Each file read, with its stamp, goes to `files`. */
   inline void git_config_read_(
-    const std::string & path, GitConfig & config, GitStampedFiles & files, GitConfigScope & scope, int depth = 0
+    const std::string & path,
+    GitConfig & config,
+    GitStampedFiles & files,
+    GitConfigScope & scope,
+    bool formatFile = false,  // the common dir's config, the one file git reads extensions.* from
+    int depth = 0
   ) {
     std::string text;
     if (!git_read_file_(path, text, false, &files.emplace_back(path, GitFileStamp()).second)) {
@@ -485,7 +490,7 @@ namespace fast_fs_hash {
         }
         if (!sub && name == "core") {
           section = Section::CORE;
-        } else if (!sub && name == "extensions" && depth == 0) {  // as git: never from an included file
+        } else if (!sub && name == "extensions" && formatFile) {
           section = Section::EXTENSIONS;
         } else if (!sub && name == "include") {
           section = Section::INCLUDE;
@@ -587,7 +592,7 @@ namespace fast_fs_hash {
             included = path.substr(0, path.find_last_of("/\\") + 1) + value;
           }
           if (!included.empty()) {
-            git_config_read_(included, config, files, scope, depth + 1);
+            git_config_read_(included, config, files, scope, false, depth + 1);
           }
         }
       }
@@ -659,9 +664,7 @@ namespace fast_fs_hash {
         git_config_read_(env.home + "/.gitconfig", config, files, scope);
       }
     }
-    config.worktreeConfig = false;  // extensions are honoured only in the repository's own config
-    config.sha256 = false;
-    git_config_read_(commonDir + "/config", config, files, scope);
+    git_config_read_(commonDir + "/config", config, files, scope, true);
     if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, files, scope);
     }

@@ -499,6 +499,9 @@ describe("gitStatus", () => {
     const includedSha256 = repo({ "a.txt": "one\n" });
     writeFileSync(join(includedSha256, ".git", "format.inc"), "[extensions]\n\tobjectFormat = sha256\n");
     git(includedSha256, "config", "include.path", "format.inc"); // git reads extensions from the repository's own file
+    const worktreeSha256 = repo({ "a.txt": "one\n" });
+    git(worktreeSha256, "config", "extensions.worktreeConfig", "true");
+    writeFileSync(join(worktreeSha256, ".git", "config.worktree"), "[extensions]\n\tobjectFormat = sha256\n");
 
     expect({
       relative: statuses(relative, ["a.txt"]),
@@ -516,6 +519,7 @@ describe("gitStatus", () => {
         env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig },
       }),
       includedSha256: statuses(includedSha256, ["a.txt"]),
+      worktreeSha256: statuses(worktreeSha256, ["a.txt"]),
     }).toEqual({
       relative: { "a.txt": "unknown" },
       info: { "a.txt": "unknown" },
@@ -529,6 +533,7 @@ describe("gitStatus", () => {
       minimalCrlf: { "a.txt": "modified" },
       globalSha256: ["clean"],
       includedSha256: { "a.txt": "clean" },
+      worktreeSha256: { "a.txt": "clean" },
     });
   });
 
