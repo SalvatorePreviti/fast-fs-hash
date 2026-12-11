@@ -321,7 +321,7 @@ export interface BindingExportNative {
   /** The baseline's paths (folders with `directories`), as the snapshot would hold them. */
   watchSnapshot(this: void, handle: number, list: true): Promise<string[]>;
   /** The paths the core holds undelivered now (internal: tests' "reached and held"); none for an unknown handle. */
-  watchPending(this: void, handle: number): string[];
+  watchPending(this: void, handle: number, inboxed: boolean): string[];
   watchWriteSnapshot(
     this: void,
     root: string,

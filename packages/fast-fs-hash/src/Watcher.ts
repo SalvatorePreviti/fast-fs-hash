@@ -365,7 +365,7 @@ export function setWatcherHistoryCap(maxEvents: number): () => void {
 }
 
 /** Set by Watcher's static block, which alone reads its handle. */
-let pendingOf: (w: Watcher) => string[];
+let pendingOf: (w: Watcher, inboxed: boolean) => string[];
 
 /**
  * The paths `w` holds undelivered now: a paused, debouncing or busy-listener watcher's, in the native spelling
@@ -373,7 +373,16 @@ let pendingOf: (w: Watcher) => string[];
  * @internal Not exported from the package.
  */
 export function watcherPendingPaths(w: Watcher): string[] {
-  return pendingOf(w);
+  return pendingOf(w, false);
+}
+
+/**
+ * The paths of the events an off-loop backend (poll, FSEvents, Windows) handed `w` that the loop thread has not taken
+ * in yet: they stay there while JavaScript runs. Tests hold an event there across a target change with it.
+ * @internal Not exported from the package.
+ */
+export function watcherInboxedPaths(w: Watcher): string[] {
+  return pendingOf(w, true);
 }
 
 /**
@@ -384,7 +393,7 @@ export function watcherPendingPaths(w: Watcher): string[] {
  */
 export class Watcher {
   static {
-    pendingOf = (w) => binding.watchPending(w.#handle);
+    pendingOf = (w, inboxed) => binding.watchPending(w.#handle, inboxed);
   }
 
   #handle = -1;

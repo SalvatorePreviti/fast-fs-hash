@@ -376,6 +376,17 @@ namespace fast_fs_hash {
       return paths;
     }
 
+    /** The paths of the events an off-loop backend pushed that the loop thread has not taken in yet (tests only). */
+    std::vector<std::string> inboxedPaths() {
+      std::vector<std::string> paths;
+      const std::scoped_lock lk(this->inboxMu_);
+      paths.reserve(this->inbox_.size());
+      for (const auto & event : this->inbox_) {
+        paths.push_back(event.path);
+      }
+      return paths;
+    }
+
     /** A backend at an OS limit, or one that can watch nothing more (a failed subscription, an
      *  unreadable fd), asks to be replaced by polling (any thread). The core swaps at the next
      *  loop turn, outside the backend's own frames; a barrier it meets until then is not kept. */

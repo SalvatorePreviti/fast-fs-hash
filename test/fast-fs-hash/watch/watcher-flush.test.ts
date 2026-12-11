@@ -20,7 +20,7 @@ import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
+import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 
@@ -503,6 +503,32 @@ for (const backend of WATCH_BACKENDS) {
 
       expect(names(batches)).toEqual(["create y.txt"]);
     });
+
+    // FSEvents and Windows hand events over from their own threads through the inbox; poll's scan ends on the loop
+    // thread, and kqueue and inotify run there: their events never wait in the inbox while JavaScript runs.
+    const offLoop = backend === "default" && ["darwin", "win32"].includes(process.platform);
+    it.runIf(offLoop)(
+      "drops a write still inboxed under a root setPaths() drops, keeping the kept root's",
+      async () => {
+        const kept = freshDir();
+        const dropped = freshDir();
+        const { w, batches } = await started(opts({ paths: [kept, dropped] }));
+        const both = [join(dropped, "x.txt"), join(kept, "y.txt")].map((p) => p.replaceAll("\\", "/")).sort();
+
+        writeFileSync(join(dropped, "x.txt"), "1");
+        writeFileSync(join(kept, "y.txt"), "1");
+        // Synchronous: the loop thread takes nothing in from the inbox until this returns.
+        const until = Date.now() + 3000;
+        while (watcherInboxedPaths(w).length < 2 && Date.now() < until) {
+          // until the backend's thread has handed over both writes
+        }
+        const inboxed = watcherInboxedPaths(w).sort();
+        w.setPaths([kept]);
+        await w.flush();
+
+        expect({ inboxed, events: names(batches) }).toEqual({ inboxed: both, events: ["create y.txt"] });
+      },
+    );
 
     it("keeps watching a nested root when setPaths() drops the root above it", async () => {
       const dir = freshDir();

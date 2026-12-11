@@ -524,14 +524,16 @@ namespace fast_fs_hash {
     return promise;
   }
 
-  /** `watchPending(handle)` → the paths the core holds undelivered now (internal: the tests' "reached and held"). */
+  /** `watchPending(handle, inboxed)` → the paths the core holds undelivered now (internal: the tests' "reached and
+   *  held"); with `inboxed`, those still in the inbox, which the loop thread has not taken in. */
   static Napi::Value bindWatchPending(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     auto * addon = AddonData::get(env);
     if (addon != nullptr) [[likely]] {
       const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
-        const std::vector<std::string> paths = it->second->pendingPaths();
+        const std::vector<std::string> paths =
+          info[1].ToBoolean().Value() ? it->second->inboxedPaths() : it->second->pendingPaths();
         auto arr = Napi::Array::New(env, paths.size());
         for (size_t i = 0; i < paths.size(); ++i) {
           arr.Set(static_cast<uint32_t>(i), watch_js_path(env, paths[i]));
