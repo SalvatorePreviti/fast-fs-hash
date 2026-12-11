@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -161,6 +161,27 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
       git(real, "status", "--porcelain");
       expect(await s.events()).toEqual(["update a.txt"]);
       git(real, "add", "a.txt");
+      expect(await s.events()).toEqual(["git ."]);
+    },
+  );
+
+  // format.inc sets SHA-256, which git reads from the repository's own config alone.
+  it.each([
+    { name: "a commented objectFormat line", config: "# objectformat = sha256\n" },
+    { name: "objectFormat set in an included file", config: "[include]\n\tpath = format.inc\n" },
+  ])(
+    "reads a SHA-1 index as git does with $name: no git move for the index rewritten with the same entries",
+    async (row) => {
+      const dir = repo();
+      writeFileSync(join(dir, ".git", "format.inc"), "[extensions]\n\tobjectFormat = sha256\n");
+      appendFileSync(join(dir, ".git", "config"), row.config);
+      writeFileSync(join(dir, "a.txt"), "1");
+      git(dir, "add", "a.txt");
+      const s = await started(dir, { backend, paths: dir, gitState: true });
+
+      git(dir, "update-index", "--index-version", "4");
+      expect(await s.events()).toEqual([]);
+      git(dir, "rm", "-q", "--cached", "a.txt");
       expect(await s.events()).toEqual(["git ."]);
     },
   );

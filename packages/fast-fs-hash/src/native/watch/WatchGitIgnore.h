@@ -485,7 +485,7 @@ namespace fast_fs_hash {
         }
         if (!sub && name == "core") {
           section = Section::CORE;
-        } else if (!sub && name == "extensions") {
+        } else if (!sub && name == "extensions" && depth == 0) {  // as git: never from an included file
           section = Section::EXTENSIONS;
         } else if (!sub && name == "include") {
           section = Section::INCLUDE;
