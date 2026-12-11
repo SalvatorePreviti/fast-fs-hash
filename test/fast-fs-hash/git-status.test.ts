@@ -499,6 +499,17 @@ describe("gitStatus", () => {
     const includedSha256 = repo({ "a.txt": "one\n" });
     writeFileSync(join(includedSha256, ".git", "format.inc"), "[extensions]\n\tobjectFormat = sha256\n");
     git(includedSha256, "config", "include.path", "format.inc"); // git reads extensions from the repository's own file
+    const globalWorktreeConfig = join(TMP_DIR, "global-worktree-config");
+    // A global extensions.worktreeConfig: git reads no config.worktree
+    writeFileSync(globalWorktreeConfig, "[extensions]\n\tworktreeConfig = true\n");
+    const worktreeMode = repo({ "a.txt": "one\n" });
+    writeFileSync(join(worktreeMode, ".git", "config.worktree"), "[core]\n\tfileMode = false\n");
+    chmodSync(join(worktreeMode, "a.txt"), 0o755);
+    const otherSectionSha256 = repo({ "a.txt": "one\n" }); // objectFormat outside [extensions]: git reads SHA-1
+    writeFileSync(
+      join(otherSectionSha256, ".git", "config"),
+      `${readFileSync(join(otherSectionSha256, ".git", "config"), "utf8")}[extensions "sub"]\n\tobjectFormat = sha256\n[other]\n\tobjectFormat = sha256\n`,
+    );
     const worktreeSha256 = repo({ "a.txt": "one\n" });
     git(worktreeSha256, "config", "extensions.worktreeConfig", "true");
     writeFileSync(join(worktreeSha256, ".git", "config.worktree"), "[extensions]\n\tobjectFormat = sha256\n");
@@ -520,6 +531,11 @@ describe("gitStatus", () => {
       }),
       includedSha256: statuses(includedSha256, ["a.txt"]),
       worktreeSha256: statuses(worktreeSha256, ["a.txt"]),
+      otherSectionSha256: statuses(otherSectionSha256, ["a.txt"]),
+      globalWorktreeConfig: gitStatusSync([join(worktreeMode, "a.txt")], {
+        root: worktreeMode,
+        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalWorktreeConfig },
+      }),
     }).toEqual({
       relative: { "a.txt": "unknown" },
       info: { "a.txt": "unknown" },
@@ -534,6 +550,8 @@ describe("gitStatus", () => {
       globalSha256: ["clean"],
       includedSha256: { "a.txt": "clean" },
       worktreeSha256: { "a.txt": "clean" },
+      otherSectionSha256: { "a.txt": "clean" },
+      globalWorktreeConfig: ["modified"],
     });
   });
 

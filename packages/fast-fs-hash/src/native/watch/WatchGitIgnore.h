@@ -427,14 +427,14 @@ namespace fast_fs_hash {
   }
 
   /** Reads the GitConfig fields from a config file into `config` in git-config(1)'s syntax, each included file read
-   * where its include stands, as git does; an absent or unreadable file sets nothing. extensions.* are read from
-   * `formatFile` alone, as git reads the repository format. Each file read, with its stamp, goes to `files`. */
+   * where its include stands, as git does; an absent or unreadable file sets nothing. extensions.* only when
+   * `formatFile` (the common dir's config), as git reads the repository format. Each file read goes to `files`. */
   inline void git_config_read_(
     const std::string & path,
     GitConfig & config,
     GitStampedFiles & files,
     GitConfigScope & scope,
-    bool formatFile = false,  // the common dir's config, the one file git reads extensions.* from
+    bool formatFile = false,
     int depth = 0
   ) {
     std::string text;
