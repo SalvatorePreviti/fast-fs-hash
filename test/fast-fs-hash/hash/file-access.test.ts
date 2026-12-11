@@ -53,6 +53,17 @@ describe("file access", () => {
     });
   });
 
+  it("hashes a short relative name whose resolved path passes 260 characters", async () => {
+    writeFileSync(join(LONG_DIR, "rel.txt"), "relative");
+    const cwd = process.cwd();
+    process.chdir(LONG_DIR); // forks pool: this file's process alone
+    try {
+      expect(await digestFile("rel.txt", true)).toEqual(digestBuffer(Buffer.from("relative")));
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it("writes, reads back and sees changes through a cache whose file and files sit past 260 characters", async () => {
     const file = join(LONG_DIR, "cached.txt");
     writeFileSync(file, "v1");

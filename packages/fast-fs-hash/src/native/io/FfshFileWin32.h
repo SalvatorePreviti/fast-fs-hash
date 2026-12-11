@@ -38,8 +38,8 @@ namespace fast_fs_hash {
 
   /**
    * UTF-8 → UTF-16, FfshFile's one path converter: into the caller's scratch when it fits, else the heap.
-   * A path of LONG_FROM units or more is made absolute and `\\?\`-prefixed, as Node's fs does, since the
-   * plain form fails past MAX_PATH; a shorter one is passed as given.
+   * A path of LONG_FROM units or more once resolved is made absolute and `\\?\`-prefixed, as Node's fs does,
+   * since the plain form fails past MAX_PATH; a shorter one is passed as given.
    */
   struct WPath : NonCopyable {
     /** MAX_PATH - 12: CreateDirectoryW's limit, the lowest of the calls FfshFile makes (CreateFileW's is MAX_PATH). */
@@ -73,8 +73,8 @@ namespace fast_fs_hash {
         this->data = this->heap_;
       }
       this->len = wlen - 1;
-      if (this->len >= LONG_FROM) [[unlikely]] {
-        this->namespace_();
+      if (this->len >= LONG_FROM || !is_absolute_(this->data)) [[unlikely]] {
+        this->namespace_();  // a relative path's length is the resolved one's, the one Win32 limits
       }
     }
 
@@ -92,8 +92,8 @@ namespace fast_fs_hash {
         return;
       }
       const DWORD need = GetFullPathNameW(w, 0, nullptr, nullptr);  // with its NUL
-      if (need == 0) [[unlikely]] {
-        return;
+      if (need == 0 || need - 1 < static_cast<DWORD>(LONG_FROM)) {
+        return;  // short once resolved: passed as given
       }
       // 6 units before the full path: "\\?\UNC" (7) takes the place of a share's first backslash
       auto * buf = static_cast<wchar_t *>(malloc((static_cast<size_t>(need) + 6) * sizeof(wchar_t)));
@@ -116,6 +116,17 @@ namespace fast_fs_hash {
       this->heap_ = buf;
       this->data = start;
       this->len = static_cast<int>((full + n) - start);
+    }
+
+    /** `X:\` or `X:/`, a share or a namespaced path: one the working directory does not change. */
+    static bool is_absolute_(const wchar_t * w) noexcept {
+      const auto sep = [](wchar_t c) noexcept {
+        return c == L'\\' || c == L'/';
+      };
+      if (sep(w[0])) {
+        return sep(w[1]);
+      }
+      return ((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) && w[1] == L':' && sep(w[2]);
     }
 
     static bool is_namespaced_(const wchar_t * w) noexcept {
@@ -989,7 +1000,7 @@ namespace fast_fs_hash {
    * Concatenates a root prefix with relative packed paths into a fixed
    * path_buf: [rootPath\\][relativePath\0], converting '/' to '\\'.
    * A pre-allocated wpath_scratch avoids per-file heap allocation when
-   * converting UTF-8 → UTF-16 via WPath.
+   * converting UTF-8 → UTF-16 via WPath, for paths under WPath::LONG_FROM.
    *
    * Lifecycle: init() once with root path, then resolve()+stat/hash per file.
    */
