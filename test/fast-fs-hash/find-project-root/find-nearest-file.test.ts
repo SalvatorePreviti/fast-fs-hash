@@ -182,6 +182,17 @@ describe("findNearestFile", () => {
     expect(r.content?.toString("utf8")).toBe('{"name":"a"}');
   });
 
+  it("skips a dangling link with the requested name, as a missing file", async () => {
+    const dir = join(ROOT, "dangling-case");
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(join(dir, "gone.json"), join(dir, "package.json"));
+    const r = await find(dir, "package.json", { read: true });
+    expect({ path: r.path, content: r.content?.toString("utf8") }).toEqual({
+      path: join(ROOT, "package.json"),
+      content: '{"name":"root"}',
+    });
+  });
+
   it("finds and reads a file under a folder with a non-ASCII name", async () => {
     const dir = join(ROOT, "José", "sub");
     mkdirSync(dir, { recursive: true });
