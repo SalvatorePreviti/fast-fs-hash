@@ -507,9 +507,6 @@ namespace fast_fs_hash {
           it = this->pending_.erase(it);
         }
       }
-      if (!inboxed.empty()) {
-        uv_async_send(&this->deliverAsync_);  // what was inboxed is armed at the next turn, as drainInbox_ would
-      }
     }
 
     /** Returns at once: the backend's baseline runs on the pool, and finishStart_ arms the rest once it is taken. */
