@@ -97,8 +97,8 @@ namespace fast_fs_hash {
   };
 
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
-   *  (absent, a folder, in a `.git` folder, behind a symlinked folder, or under a nested repository below `top`).
-   *  `holder`: absent, a folder or a symlink, so index entries may lie below it (GIT_STATUS_TRACKED). */
+   *  (absent, a folder, a FIFO or socket, in a `.git` folder, behind a symlinked folder, or under a nested repository
+   *  below `top`). `holder`: anything but a regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
   inline uint8_t git_status_untracked_(const std::string & top, const std::string & path, bool fold, bool & holder) {
 #ifdef _WIN32
     std::wstring wide;
@@ -114,9 +114,9 @@ namespace fast_fs_hash {
 #else
     struct stat st{};
     const bool absent = ::lstat(path.c_str(), &st) != 0;
-    holder = absent || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode);
-    if (absent || S_ISDIR(st.st_mode)) {
-      return GIT_STATUS_UNKNOWN;
+    holder = absent || !S_ISREG(st.st_mode);  // a file answers as itself; any other kind may stand where entries lie
+    if (absent || (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))) {
+      return GIT_STATUS_UNKNOWN;  // a folder, or a FIFO or socket: git lists neither as untracked
     }
 #endif
     for (size_t start = top.size() + 1;;) {
@@ -323,7 +323,7 @@ namespace fast_fs_hash {
       return level;
     };
 
-    std::vector<size_t> holders;  // untracked candidates that are folders, symlinks or absent
+    std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
       const std::string & rel = rels[i];
@@ -452,8 +452,8 @@ namespace fast_fs_hash {
     }
 
     if (!holders.empty()) [[unlikely]] {
-      // Index entries below a folder, a symlink or an absent path answer it tracked, as git ls-files lists them (names
-      // fold under core.ignoreCase, as the file answers do): one more pass, which only such a query pays.
+      // Index entries below anything but a regular file, or an absent path, answer it tracked, as git ls-files lists
+      // them (names fold under core.ignoreCase, as the file answers do): one more pass, which only such a query pays.
       std::unordered_map<std::string_view, bool, GitStatusNameHash, GitStatusNameEqual> below(
         holders.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
       );

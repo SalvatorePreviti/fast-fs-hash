@@ -7,9 +7,9 @@
  * - `"deleted"`: in the index, gone from disk (or a folder now).
  * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
  * - `"unmerged"`: a conflict.
- * - `"tracked"`: a folder, a symlink or a path gone, entries below it (`git ls-files` lists them).
+ * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository, a `.git` folder or behind a
- *   symlinked folder, or a folder, with no entry below; the submodule itself; on neither disk nor the index.
+ *   symlinked folder, or a folder, FIFO or socket, with no entry below; the submodule itself; on no disk or index.
  *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
  *   symlink (a FIFO), or holds bytes git would convert first (any byte under a filter, `ident` or
  *   `working-tree-encoding` attribute; a CR under `core.autocrlf` or a line-ending attribute). Or the path, with

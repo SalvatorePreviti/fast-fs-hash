@@ -411,7 +411,7 @@ describe("gitStatus", () => {
     },
   );
 
-  it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index, a file or a kind it cannot read", () => {
+  it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index, a file or a kind it cannot read, an untracked FIFO git does not list, and tracked for a FIFO or socket where git tracks a folder", () => {
     const caseful = repo({ "a.txt": "one\n" });
     git(caseful, "config", "core.ignoreCase", "false");
     const blob = git(caseful, "rev-parse", ":a.txt");
@@ -446,6 +446,22 @@ describe("gitStatus", () => {
     const special = repo({ "fifo.txt": "one\n", "locked.txt": "one\n" });
     unlinkSync(join(special, "fifo.txt"));
     execFileSync("mkfifo", [join(special, "fifo.txt")]);
+    execFileSync("mkfifo", [join(special, "pipe")]); // untracked: git lists no FIFO
+    mkdirSync(join(special, "gone"));
+    writeFileSync(join(special, "gone", "a.txt"), "one\n");
+    git(special, "add", "gone/a.txt");
+    git(special, "commit", "-qm", "gone");
+    rmSync(join(special, "gone"), { recursive: true });
+    execFileSync("mkfifo", [join(special, "gone")]); // a FIFO where git tracks a folder: as a path gone
+    mkdirSync(join(special, "sock"));
+    writeFileSync(join(special, "sock", "a.txt"), "one\n");
+    git(special, "add", "sock/a.txt");
+    git(special, "commit", "-qm", "sock");
+    rmSync(join(special, "sock"), { recursive: true });
+    // Unix sockets, bound by relative name (a socket path is capped near 104 bytes) and left by the exiting process.
+    const bind =
+      "for (const p of process.argv.slice(1)) require('net').createServer().listen(p); setTimeout(() => process.exit(0), 50)";
+    execFileSync(process.execPath, ["-e", bind, "sock", "socket"], { cwd: special });
     writeFileSync(join(special, "locked.txt"), "two\n");
     chmodSync(join(special, "locked.txt"), 0o000);
 
@@ -464,13 +480,20 @@ describe("gitStatus", () => {
           noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
           absolute: attributedAs(attributes, GIT_ENV),
         },
-        special: statuses(special, ["fifo.txt", "locked.txt"]),
+        special: statuses(special, ["fifo.txt", "pipe", "gone", "sock", "socket", "locked.txt"]),
         broken: statuses(realpathSync(broken), ["a.txt"]),
       }).toEqual({
         caseful: { "a.txt": "untracked", "A.txt": "clean" },
         links: { l: "clean", m: "modified", "t.txt": "modified" },
         attributed: { home: "unknown", noHome: "modified", absolute: "unknown" },
-        special: { "fifo.txt": "unknown", "locked.txt": "unknown" },
+        special: {
+          "fifo.txt": "unknown",
+          pipe: "unknown",
+          gone: "tracked",
+          sock: "tracked",
+          socket: "unknown",
+          "locked.txt": "unknown",
+        },
         broken: { "a.txt": "unknown" },
       });
     } finally {
