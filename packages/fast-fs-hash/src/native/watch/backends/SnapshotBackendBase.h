@@ -1017,14 +1017,14 @@ namespace fast_fs_hash {
 
     /** Each folder whose `.gitignore` the events in `out` report changed, or whose rules changed otherwise
      *  (ruleDirs_), is judged again under its new rules (refilter_), whose own events go round again. Every batch a
-     *  backend hands the core passes here, on the thread that owns known_. Whether any was. */
-    bool refilterRuleChanges_(std::vector<RawEvent> & out) {
+     *  backend hands the core passes here, on the thread that owns known_. */
+    void refilterRuleChanges_(std::vector<RawEvent> & out) {
       GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if ((git == nullptr) || !this->treeRoots_) [[likely]] {
-        return false;
+        return;
       }
       std::vector<std::string> dirs;  // allocates only when some folder's rules changed
-      for (size_t from = 0, cut = 0, round = 0;; from = cut, ++round) {
+      for (size_t from = 0, cut = 0;; from = cut) {
         cut = out.size();
         git_forget_changed(*git, out, from, *this->treeRoots_, &dirs);
         for (std::string & dir : this->ruleDirs_) {
@@ -1032,7 +1032,7 @@ namespace fast_fs_hash {
         }
         this->ruleDirs_.clear();
         if (dirs.empty()) [[likely]] {
-          return round != 0;
+          return;
         }
         std::vector<std::string> outer = outermost_(dirs);
         dirs.clear();
@@ -1114,11 +1114,11 @@ namespace fast_fs_hash {
     }
 
     /** The core's routes for a batch (Watcher.h), each after refilterRuleChanges_, which may fill an empty one: a
-     *  backend hands every batch here, and one still empty goes no further unless it moved the rules, which the core
-     *  reads at its arrival (Watcher::takeBatch_). */
+     *  backend hands every batch here, and one still empty goes no further. */
     void pushEvents_(std::vector<RawEvent> & out) {
       this->presentRoots_.clear();
-      if (this->refilterRuleChanges_(out) || !out.empty()) {
+      this->refilterRuleChanges_(out);
+      if (!out.empty()) {
         this->w_->pushEventsFromBackendThread(std::move(out));
       }
     }
@@ -1131,11 +1131,9 @@ namespace fast_fs_hash {
 
     void ingest_(std::vector<RawEvent> & out) {
       this->presentRoots_.clear();
-      const bool ruled = this->refilterRuleChanges_(out);
+      this->refilterRuleChanges_(out);
       if (!out.empty()) {
         this->w_->ingest(out);
-      } else if (ruled) {
-        this->w_->ingestSoon(out);  // the rule move alone: no debounce restarted
       }
     }
 

@@ -1756,8 +1756,6 @@ namespace fast_fs_hash {
       if (!evs.empty()) {
         self->w_->ingest(evs);  // a leading-edge onChange may close us, or ask another barrier, here; an empty scan
                                 // never restarts the debounce of what is pending
-      } else {
-        self->w_->ingestSoon(evs);  // a rule move the scan judged by, with nothing to merge
       }
       if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
         self->kickScan_();  // asked while this scan ran
@@ -1972,7 +1970,6 @@ namespace fast_fs_hash {
       return false;
     }
     this->trackedRulesId_ = rulesId;
-    this->rulesDeferred_ = false;
     const std::shared_ptr<const std::vector<std::string>> oldRoots = this->trackedRoots_;  // `tree` may be this field
     this->trackedRoots_ = tree;
     const std::vector<std::string> & treeRoots = *tree;

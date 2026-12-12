@@ -681,7 +681,7 @@ namespace fast_fs_hash {
       if (this->closing_) {
         return;
       }
-      this->takeBatch_(evs, this->gitTracked_ ? this->ignore_->git->id() : 0);
+      this->takeBatch_(evs);
       this->armDebounce_();
     }
 
@@ -692,7 +692,7 @@ namespace fast_fs_hash {
       if (this->closing_) {
         return;
       }
-      if (this->takeBatch_(evs, this->gitTracked_ ? this->ignore_->git->id() : 0)) {
+      if (this->takeBatch_(evs)) {
         uv_async_send(&this->deliverAsync_);  // drainInbox_ ingests nothing more, then arms the debounce
       }
     }
@@ -708,12 +708,12 @@ namespace fast_fs_hash {
       uv_async_send(&this->deliverAsync_);
     }
 
-    /** A backend's batch, merged in order: one judged under rules (`rulesId`, 0 unknown) other than tracked_'s first
-     *  moves tracked_ to the new rules, no later than the tree's delete of a file tracked_ takes over, which is dropped
-     *  (handedOver_); the targets follow once the batch has merged. Whether anything merged. */
-    bool takeBatch_(const std::vector<RawEvent> & evs, uint64_t rulesId) {
+    /** A backend's batch, merged in order. The rules moved since tracked_ was judged move it first: a backend moves
+     *  them before judging a batch by them, so tracked_ takes a file over no later than the tree's delete, which is
+     *  dropped (handedOver_); the targets follow once the batch has merged. Whether anything merged. */
+    bool takeBatch_(const std::vector<RawEvent> & evs) {
       std::vector<RawEvent> tracked;
-      const bool moved = rulesId != 0 && rulesId != this->trackedRulesId_ && !this->starting_() &&
+      const bool moved = this->gitTracked_ && this->ignore_->git->id() != this->trackedRulesId_ && !this->starting_() &&
         this->refreshTracked_(false, this->snapshotConfig().treeRoots, &tracked);
       size_t merged = 0;
       for (const RawEvent & event : evs) {
@@ -730,22 +730,14 @@ namespace fast_fs_hash {
       return merged != 0 || !tracked.empty();
     }
 
-    /** Under inboxMu_: the inboxed batches into `evs`, and the rules they were judged under (0: none since the last).
-     */
-    uint64_t swapInbox_(std::vector<RawEvent> & evs) {
-      evs.swap(this->inbox_);
-      return std::exchange(this->inboxRulesId_, 0);
-    }
-
     /** The inbox taken through takeBatch_ now: a target change reads tracked_ and prunes after it. */
     void takeInbox_() {
       std::vector<RawEvent> evs;
-      uint64_t rulesId;
       {
         const std::scoped_lock lk(this->inboxMu_);
-        rulesId = this->swapInbox_(evs);
+        evs.swap(this->inbox_);
       }
-      this->takeBatch_(evs, rulesId);
+      this->takeBatch_(evs);
     }
 
     /** A file's delete the tree reports as it stops watching it while tracked_ watches it, still on disk: no news. */
@@ -756,9 +748,6 @@ namespace fast_fs_hash {
     void pushEventsFromBackendThread(std::vector<RawEvent> evs) {
       {
         const std::scoped_lock lk(this->inboxMu_);
-        if (this->gitTracked_) {
-          this->inboxRulesId_ = this->ignore_->git->id();  // the rules this thread judged them under, its moves done
-        }
         if (this->inbox_.empty()) {
           this->inbox_ = std::move(evs);
         } else {
@@ -835,18 +824,17 @@ namespace fast_fs_hash {
       std::vector<RawEvent> evs;
       std::vector<std::pair<std::string, std::string>> errs;
       uint64_t met;
-      uint64_t rulesId;  // the rules the inboxed batches were judged under (0: none since the last take)
       {
         const std::scoped_lock lk(this->inboxMu_);
+        evs.swap(this->inbox_);
         errs.swap(this->errorInbox_);
         met = this->inboxBarrierMet_;
-        rulesId = this->swapInbox_(evs);
       }
       for (const auto & error : errs) {
         this->deliverError_(error.first, error.second);
       }
       if (!this->closing_) {
-        this->takeBatch_(evs, rulesId);
+        this->takeBatch_(evs);
         this->armDebounce_();
       }
       if (this->closing_) {
@@ -1219,13 +1207,9 @@ namespace fast_fs_hash {
     }
 
     /** After checkGitState_ (`treesMoved` its answer): tracked_ follows the indexes and the rules, a file it gains
-     *  reported created and one it loses deleted. A rule move waits one check for the backend batch judged by it
-     *  (takeBatch_), which every backend hands over, empty too, before it meets a barrier. */
+     *  reported created and one it loses deleted. */
     void checkTracked_(bool treesMoved) {
       if (!this->gitTracked_) [[likely]] {
-        return;
-      }
-      if (this->ignore_->git->id() != this->trackedRulesId_ && !std::exchange(this->rulesDeferred_, true)) {
         return;
       }
       const WatchConfigSnapshot cfg = this->snapshotConfig();
@@ -1480,8 +1464,6 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
-    bool rulesDeferred_ = false;  // a check saw the rules move and left them to their batch (checkTracked_)
-    uint64_t inboxRulesId_ = 0;  // under inboxMu_: the rules the inboxed batches were judged under (gitTracked)
     bool retargeting_ = false;  // inside setTargets_
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
