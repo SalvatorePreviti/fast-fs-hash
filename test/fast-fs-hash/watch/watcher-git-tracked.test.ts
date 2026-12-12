@@ -456,18 +456,19 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     },
   );
 
-  it("reports nothing new for a file the caller lists when git stops or starts tracking it", async () => {
+  it("reports nothing new for a file the caller lists when git stops or starts tracking it, beside a forced add it creates", async () => {
     const dir = ignoringRepo();
     const s = await started(dir, { backend, paths: dir, files: [join(dir, "gen", "t.ts")], gitTracked: true });
 
     git(dir, "rm", "-q", "--cached", "gen/t.ts");
     const untracked = await s.events();
-    git(dir, "add", "-f", "gen/t.ts");
+    writeFileSync(join(dir, "gen", "new.ts"), "n");
+    git(dir, "add", "-f", "gen/t.ts", "gen/new.ts"); // one gain the caller held, one its tree's delete decides
     const tracked = await s.events();
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({ untracked, tracked, written: await s.events() }).toEqual({
       untracked: [],
-      tracked: [],
+      tracked: ["create gen/new.ts"],
       written: ["update gen/t.ts"],
     });
   });
