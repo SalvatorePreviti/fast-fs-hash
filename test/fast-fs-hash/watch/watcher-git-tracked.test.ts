@@ -11,7 +11,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
-import { setTimeout as setTimeoutPromise } from "node:timers/promises";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
@@ -20,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-tracked");
 
@@ -52,17 +52,6 @@ function git(cwd: string, ...args: (string | { input: string })[]): string {
   const input = typeof last === "object" ? last.input : undefined;
   const argv = args.filter((arg) => typeof arg === "string");
   return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
-}
-
-/** Resolves once `predicate` holds, checked every few ms; rejects past `timeoutMs`. */
-async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
-      throw new Error("timeout waiting for condition");
-    }
-    await setTimeoutPromise(2);
-  }
 }
 
 /** A work tree with one commit of a.txt on branch main. */
@@ -251,6 +240,32 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       held: ["create b.txt", "update .gitignore"],
       forced: ["create gen/new.ts", "update .gitignore"],
     });
+  });
+
+  it("delivers a forced add its rule move made unsure only when a paused watcher is flushed", async () => {
+    const dir = ignoringRepo();
+    writeFileSync(join(dir, "gen", "new.ts"), "1"); // ignored, untracked: watched by neither
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 0,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+    w.pause();
+
+    git(dir, "add", "-f", "gen/new.ts");
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n");
+    // The core's own barrier decides the gain, and must not deliver through the pause: nothing comes unasked.
+    await expect(waitFor(() => batches.length !== 0, 1000)).rejects.toThrow("timeout");
+    await w.flush();
+    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)).sort()).toEqual([
+      "create gen/new.ts",
+      "update .gitignore",
+    ]);
   });
 
   it("reports a tracked file deleted when it is removed as a rule starts ignoring its folder", async () => {

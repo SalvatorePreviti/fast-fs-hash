@@ -730,8 +730,8 @@ namespace fast_fs_hash {
     /** The tree's one delete of a file tracked_ took over from it (handing_), still on disk: no news. */
     bool handedOver_(const RawEvent & event);
 
-    /** Once the barrier asked for them is met: each file of unsure_ the tree's delete did not claim was watched by
-     *  neither (a forced add), so created. */
+    /** Once the barrier asked for them is met: each unsure gain of handing_ the tree's delete did not claim was
+     *  watched by neither (a forced add), so created. */
     void settleUnsure_();
 
     /** Enqueue raw events from an off-loop backend's thread; wakes the loop, which ingests
@@ -811,6 +811,10 @@ namespace fast_fs_hash {
       // While the walk runs the backend is its: a swap asked meanwhile waits for finishStart_.
       if (this->fallbackWanted_.load(std::memory_order_acquire) && !this->closing_ && !this->starting_()) {
         this->swapToPoll_();
+      }
+      if (this->unsureAsk_ && !this->closing_) [[unlikely]] {
+        this->unsureAsk_ = false;  // asked here, outside any refresh or batch (refreshTracked_)
+        this->backend_->requestBarrier(this->unsureSeq_);
       }
       std::vector<RawEvent> evs;
       std::vector<std::pair<std::string, std::string>> errs;
@@ -1458,9 +1462,15 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
-    std::vector<std::string> handing_;  // gains the tree or the caller held until then: their delete is no news
-    std::vector<std::string> unsure_;  // gains of handing_ the old targets covered, the tree's delete not yet seen
-    uint64_t unsureSeq_ = 0;  // the barrier deciding unsure_ (settleUnsure_)
+    /** A gain the tree or the caller held until then: its one delete is no news (handedOver_). `unsure`: the old
+     *  targets covered it, and a create unless the tree's delete comes by unsureSeq_ (settleUnsure_). */
+    struct Handing {
+      std::string path;
+      bool unsure;
+    };
+    std::vector<Handing> handing_;  // by path
+    uint64_t unsureSeq_ = 0;  // the barrier deciding the unsure gains, 0 with none
+    bool unsureAsk_ = false;  // unsureSeq_ not yet asked of the backend (drainInbox_)
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
     std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed

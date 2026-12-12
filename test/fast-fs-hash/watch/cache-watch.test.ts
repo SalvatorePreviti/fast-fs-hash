@@ -6,6 +6,7 @@ import { FileHashCache, toComparablePath, watch } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
+import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "cache-watch");
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100 } as const;
@@ -41,16 +42,6 @@ function freshDir(): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
-      throw new Error("timeout waiting for condition");
-    }
-    await sleep(10);
-  }
 }
 
 /** Open the cache, write to establish/refresh the baseline, releasing the lock. */

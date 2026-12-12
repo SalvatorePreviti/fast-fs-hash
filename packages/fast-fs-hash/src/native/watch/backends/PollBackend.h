@@ -2079,17 +2079,11 @@ namespace fast_fs_hash {
   }
 
   inline bool Watcher::handedOver_(const RawEvent & event) {
-    const auto it = std::ranges::lower_bound(this->handing_, event.path);
-    if (event.isDir || it == this->handing_.end() || *it != event.path) [[likely]] {
+    const auto it = std::ranges::lower_bound(this->handing_, event.path, {}, &Handing::path);
+    if (event.isDir || it == this->handing_.end() || it->path != event.path) [[likely]] {
       return false;
     }
-    this->handing_.erase(it);  // its one delete
-    if (
-      const auto unsure = std::ranges::lower_bound(this->unsure_, event.path);
-      unsure != this->unsure_.end() && *unsure == event.path
-    ) {
-      this->unsure_.erase(unsure);  // the tree held it
-    }
+    this->handing_.erase(it);  // its one delete: an unsure gain the tree held, so no create
     FileMeta meta;
     return poll_stat_member(event.path, false, meta);
   }
@@ -2110,12 +2104,10 @@ namespace fast_fs_hash {
     if (next == this->tracked_) [[likely]] {
       return false;
     }
-    const auto untracked = [&](const std::string & path) {
-      return !std::ranges::binary_search(next, path);
-    };
-    std::erase_if(this->handing_, untracked);
-    std::erase_if(this->unsure_, untracked);
-    const size_t unsureKept = this->unsure_.size();
+    std::erase_if(this->handing_, [&](const Handing & handing) {
+      return !std::ranges::binary_search(next, handing.path);
+    });
+    bool unsure = false;
     const auto kept =
       static_cast<std::ptrdiff_t>(this->handing_.size());  // still tracked: their delete may be on its way
     FileMeta meta;
@@ -2126,15 +2118,13 @@ namespace fast_fs_hash {
       const bool listedHere = listed != nullptr && listed->contains(path);
       const bool held = listedHere || (oldRoots && watch_targets_cover(oldRoots, nullptr, path));
       if (held) {
-        // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete.
-        this->handing_.push_back(path);  // ascending, as `gained`; none was tracked, so none is kept
+        // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete. Watched
+        // by the tree until the rules moved, or by neither (a forced add): only that delete tells (settleUnsure_).
+        const bool decides = events != nullptr && !listedHere;
+        this->handing_.push_back(Handing{.path = path, .unsure = decides});  // ascending; none was tracked, so kept
+        unsure = unsure || decides;
       }
-      if (events == nullptr || listedHere) {
-        continue;
-      }
-      if (held) {
-        // Watched by the tree until the rules moved, or by neither (a forced add): only the tree's delete tells.
-        this->unsure_.push_back(path);
+      if (events == nullptr || listedHere || held) {
         continue;
       }
       if (poll_stat_member(path, false, meta)) {
@@ -2149,14 +2139,12 @@ namespace fast_fs_hash {
         );
       }
     }
-    std::ranges::inplace_merge(this->handing_, this->handing_.begin() + kept);
-    if (this->unsure_.size() != unsureKept) [[unlikely]] {
-      std::ranges::inplace_merge(this->unsure_, this->unsure_.begin() + static_cast<std::ptrdiff_t>(unsureKept));
+    std::ranges::inplace_merge(this->handing_, this->handing_.begin() + kept, {}, &Handing::path);
+    if (unsure) [[unlikely]] {
       this->unsureSeq_ = this->barrierAsked_.load(std::memory_order_relaxed) + 1;  // every OS event before it
       this->barrierAsked_.store(this->unsureSeq_, std::memory_order_release);
-      if (!this->starting_()) {
-        this->backend_->requestBarrier(this->unsureSeq_);  // else finishStart_ asks it
-      }
+      this->unsureAsk_ = true;  // asked by drainInbox_: a loop-fd backend's barrier drains into takeBatch_
+      uv_async_send(&this->deliverAsync_);
     }
     if (events != nullptr) {
       std::vector<std::string> lost;
@@ -2184,19 +2172,20 @@ namespace fast_fs_hash {
   }
 
   inline void Watcher::settleUnsure_() {
-    if (this->unsure_.empty() || this->barrierMet_ < this->unsureSeq_) [[likely]] {
+    if (this->unsureSeq_ == 0 || this->barrierMet_ < this->unsureSeq_) [[likely]] {
       return;
     }
+    this->unsureSeq_ = 0;
     FileMeta meta;
     std::vector<RawEvent> created;
-    for (std::string & path : this->unsure_) {
-      if (const auto it = std::ranges::lower_bound(this->handing_, path); it != this->handing_.end() && *it == path) {
-        this->handing_.erase(it);  // no delete of the tree's comes
+    std::erase_if(this->handing_, [&](Handing & handing) {
+      if (!handing.unsure) {
+        return false;
       }
-      if (poll_stat_member(path, false, meta)) {
+      if (poll_stat_member(handing.path, false, meta)) {  // no delete of the tree's came: watched by neither
         created.push_back(
           RawEvent{
-            .path = std::move(path),
+            .path = std::move(handing.path),
             .type = WatchEventType::Create,
             .isDir = false,
             .size = meta.size,
@@ -2204,8 +2193,8 @@ namespace fast_fs_hash {
           }
         );
       }
-    }
-    this->unsure_.clear();
+      return true;
+    });
     this->mergeSoon_(created);
   }
 
