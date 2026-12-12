@@ -47,6 +47,22 @@ function git(cwd: string, ...args: (string | { input: string })[]): string {
   return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
 }
 
+/** Whether this git makes reftable repositories (2.45 and later). */
+const GIT_REFTABLE = (() => {
+  const probe = mkdtempSync(join(tmpdir(), "ffh-reftable-"));
+  try {
+    execFileSync("git", ["init", "-q", "--ref-format=reftable", probe], {
+      stdio: "ignore",
+      env: { ...process.env, ...GIT_ENV },
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+
 /** A work tree with one commit of a.txt on branch main. */
 function repo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
   mkdirSync(dir, { recursive: true });
@@ -277,7 +293,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`))).toEqual(["git ."]);
   });
 
-  it("reports a commit in a reftable repository, and any ref written there", async () => {
+  it.skipIf(!GIT_REFTABLE)("reports a commit in a reftable repository, and any ref written there", async () => {
     const dir = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(dir, { recursive: true });
     git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
@@ -291,20 +307,23 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["git ."]);
   });
 
-  it("watching a reftable repository's linked worktree, reports its HEAD switched to a branch at the same commit", async () => {
-    const dir = join(TMP_DIR, `r${dirSeq++}`);
-    mkdirSync(dir, { recursive: true });
-    git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
-    git(dir, "commit", "-q", "--allow-empty", "-m", "a");
-    git(dir, "branch", "side2");
-    const linked = join(TMP_DIR, `l${dirSeq++}`);
-    git(dir, "worktree", "add", "-q", "-b", "side", linked);
-    const real = realpathSync(linked);
-    const s = await started(real, { backend, paths: real, gitState: true });
+  it.skipIf(!GIT_REFTABLE)(
+    "watching a reftable repository's linked worktree, reports its HEAD switched to a branch at the same commit",
+    async () => {
+      const dir = join(TMP_DIR, `r${dirSeq++}`);
+      mkdirSync(dir, { recursive: true });
+      git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "a");
+      git(dir, "branch", "side2");
+      const linked = join(TMP_DIR, `l${dirSeq++}`);
+      git(dir, "worktree", "add", "-q", "-b", "side", linked);
+      const real = realpathSync(linked);
+      const s = await started(real, { backend, paths: real, gitState: true });
 
-    git(real, "switch", "-q", "side2"); // HEAD's ref lives in the worktree's own table list
-    expect(await s.events()).toEqual(["git ."]);
-  });
+      git(real, "switch", "-q", "side2"); // HEAD's ref lives in the worktree's own table list
+      expect(await s.events()).toEqual(["git ."]);
+    },
+  );
 
   it("with a split index, reports an entry its shared index holds being unstaged", async () => {
     const dir = repo();
