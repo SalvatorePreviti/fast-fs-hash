@@ -788,7 +788,7 @@ namespace fast_fs_hash {
       std::vector<std::string> deeper;  // the tops under it, each with a trailing `/`
     };
 
-    /** A backend's baseline runs (`on`) or has returned: the tops it first sees meanwhile are none of its moves. */
+    /** A backend's baseline runs (`on`) or has returned: the tops a walk first sees meanwhile are none of its moves. */
     void baselining(bool on) {
       const std::scoped_lock lk(this->mu_);
       this->baselining_ = on;
@@ -1172,12 +1172,8 @@ namespace fast_fs_hash {
       this->topsMoved_.store(true, std::memory_order_release);
     }
 
-    /** `folder`'s `.git` came or went: the files under it moved work tree (takeMovedTops), unless a baseline saw it
-     *  (baselining: a change made while no backend watched it). */
+    /** `folder`'s `.git` came or went: the files under it moved work tree (takeMovedTops), whichever thread saw it. */
     void noteMoved_(const std::string & folder) {
-      if (this->baselining_) {
-        return;
-      }
       if (std::ranges::find(this->movedTops_, folder) == this->movedTops_.end()) {
         this->movedTops_.push_back(folder);
       }
@@ -1351,7 +1347,7 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, Folder> folders_;
     std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
     std::vector<std::string> movedTops_;  // the folders whose isTop flipped since takeMovedTops, once each
-    std::vector<std::string> foundTops_;  // the tops a walk or lookup first saw since takeMovedTops, once each
+    std::vector<std::string> foundTops_;  // the tops a walk first saw since takeMovedTops, once each
     bool baselining_ = false;  // a backend's baseline runs: noteFound_ records nothing
     std::atomic<bool> topsMoved_{false};  // movedTops_ or foundTops_ is not empty
     std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored

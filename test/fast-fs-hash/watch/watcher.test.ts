@@ -2264,9 +2264,15 @@ for (const backend of WATCH_BACKENDS) {
       ]);
     });
 
-    it("reports nothing for the files of a repository inside a root setPaths() adds, or whose .git went while its root was not watched", async () => {
+    it("reports nothing for the files of a repository inside a root setPaths() adds; re-added after its .git went, them moved, the outer rules judging", async () => {
       const dir = freshDir();
-      files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });
+      files(dir, {
+        ".git/": "",
+        ".gitignore": "*.log\n",
+        "a/x.txt": "x",
+        "b/inner/.git/HEAD": "h",
+        "b/inner/y.txt": "y",
+      });
       const batches = await startCollect(opts({ paths: join(dir, "a"), gitignore: true }));
 
       watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
@@ -2278,11 +2284,11 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(join(dir, "b", "inner", ".git"), { recursive: true });
       watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
       await watchers[0].flush();
-      await written(dir, { "a/x.txt": "x3" });
+      await written(dir, { "a/x.txt": "x3", "b/inner/z.log": "z" }); // z.log: the outer rules judge b/inner now
 
       expect({ added, readded: relEvents(batches, dir) }).toEqual({
         added: ["update a/x.txt"],
-        readded: ["update a/x.txt"],
+        readded: ["update a/x.txt", "update b/inner/y.txt"], // the flip the cache knew, as any walk's
       });
     });
 
