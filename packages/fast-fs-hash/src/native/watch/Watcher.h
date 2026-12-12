@@ -1462,8 +1462,9 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
-    /** A gain the tree or the caller held until then: its one delete is no news (handedOver_). `unsure`: the old
-     *  targets covered it, and a create unless the tree's delete comes by unsureSeq_ (settleUnsure_). */
+    /** A gain the tree or the caller held until then: a delete of it is no news (handedOver_); a listed file's never
+     *  comes, so it stays until git stops tracking it. `unsure`: a check or batch saw it (not a baseline) under the
+     *  old targets, unlisted: a create unless the tree's delete comes by unsureSeq_ (settleUnsure_). */
     struct Handing {
       std::string path;
       bool unsure;
