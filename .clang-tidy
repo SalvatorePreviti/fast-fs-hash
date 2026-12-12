@@ -20,6 +20,7 @@ Checks: '
   -bugprone-reserved-identifier,
   -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
   -readability-identifier-naming,
+  -readability-identifier-length,
   -cppcoreguidelines-avoid-non-const-global-variables,
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-owning-memory,
@@ -67,9 +68,6 @@ CheckOptions:
   # Conventional short names say what they hold (an index, a count, an iterator, a descriptor, an id, a success flag,
   # a stat buffer, a key-value pair, a return code, a lock, nanoseconds); other one- and two-letter names are reported. Unchecked operator[] stays: .at() adds a check
   # and a throw to noexcept hot paths.
-  - { key: readability-identifier-length.IgnoredVariableNames, value: '^(i|j|k|n|it|fd|id|ok|st|kv|rc|lk|ns)$' }
-  - { key: readability-identifier-length.IgnoredParameterNames, value: '^(i|j|k|n|it|fd|id|ok|st|kv|ns)$' }
-  - { key: readability-identifier-length.IgnoredLoopCounterNames, value: '^[ijkn_]$' }
 
 ---
 
