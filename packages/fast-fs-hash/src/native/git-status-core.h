@@ -34,6 +34,7 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_UNTRACKED = 4;
   inline constexpr uint8_t GIT_STATUS_UNMERGED = 5;
   inline constexpr uint8_t GIT_STATUS_UNKNOWN = 6;
+  inline constexpr uint8_t GIT_STATUS_TRACKED = 7;  // no entry of its own, entries below it: git ls-files lists them
 
   // What git's add may do to a file's bytes: nothing, only CRLF into LF, or more (a filter, an encoding, ident).
   inline constexpr uint8_t GIT_CONVERTS_NONE = 0;
@@ -96,20 +97,25 @@ namespace fast_fs_hash {
   };
 
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
-   *  (absent, a folder, in a `.git` folder, behind a symlinked folder, or under a nested repository below `top`). */
-  inline uint8_t git_status_untracked_(const std::string & top, const std::string & path, bool fold) {
+   *  (absent, a folder, in a `.git` folder, behind a symlinked folder, or under a nested repository below `top`).
+   *  `holder`: absent, a folder or a symlink, so index entries may lie below it (GIT_STATUS_TRACKED). */
+  inline uint8_t git_status_untracked_(const std::string & top, const std::string & path, bool fold, bool & holder) {
 #ifdef _WIN32
     std::wstring wide;
     if (!git_wide_(path, wide)) {
       return GIT_STATUS_UNKNOWN;
     }
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+    holder = attributes == INVALID_FILE_ATTRIBUTES ||
+      (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
       return GIT_STATUS_UNKNOWN;
     }
 #else
     struct stat st{};
-    if (::lstat(path.c_str(), &st) != 0 || S_ISDIR(st.st_mode)) {
+    const bool absent = ::lstat(path.c_str(), &st) != 0;
+    holder = absent || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode);
+    if (absent || S_ISDIR(st.st_mode)) {
       return GIT_STATUS_UNKNOWN;
     }
 #endif
@@ -317,6 +323,7 @@ namespace fast_fs_hash {
       return level;
     };
 
+    std::vector<size_t> holders;  // untracked candidates that are folders, symlinks or absent
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
       const std::string & rel = rels[i];
@@ -344,7 +351,11 @@ namespace fast_fs_hash {
               })) {
             code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of an entry's name
           } else {
-            code = git_status_untracked_(top, path, fold);
+            bool holder = false;
+            code = git_status_untracked_(top, path, fold, holder);
+            if (holder && !indexAbsent) [[unlikely]] {
+              holders.push_back(i);
+            }
           }
         }
         out[i] = code;
@@ -438,6 +449,30 @@ namespace fast_fs_hash {
         out[i] = std::memcmp(oid, entry.oid, oidSize) == 0 ? GIT_STATUS_CLEAN : GIT_STATUS_MODIFIED;
       }  // else unknown: gone or changed while read, or a CR a line-ending conversion would change
 #endif
+    }
+
+    if (!holders.empty()) [[unlikely]] {
+      // Index entries below a folder, a symlink or an absent path answer it tracked, as git ls-files lists them (names
+      // fold under core.ignoreCase, as the file answers do): one more pass, which only such a query pays.
+      std::unordered_map<std::string_view, bool, GitStatusNameHash, GitStatusNameEqual> below(
+        holders.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
+      );
+      for (const size_t i : holders) {
+        below.emplace(rels[i], false);
+      }
+      if (git_index_each_(gitDir, oidSize, [&](const std::string & name, const GitIndexEntry & /*entry*/) {
+            for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
+              if (const auto it = below.find(std::string_view(name.data(), slash)); it != below.end()) {
+                it->second = true;
+              }
+            }
+          })) {
+        for (const size_t i : holders) {
+          if (below.find(rels[i])->second) {
+            out[i] = GIT_STATUS_TRACKED;
+          }
+        }
+      }
     }
   }
 
