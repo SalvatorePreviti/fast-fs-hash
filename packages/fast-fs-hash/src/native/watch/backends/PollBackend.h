@@ -1429,16 +1429,6 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Each racy file record of `known` still within its tick, handed over with no hash, marked unknown: its next
-     *  compare reports, as a write just before it cannot be told from none. */
-    void unknown(const std::unordered_map<std::string, FileMeta> & known) {
-      for (const auto & [path, meta] : known) {
-        if (meta.racy && !meta.isDir && watch_racy(meta.mtime_ns)) [[unlikely]] {
-          this->hashes_.try_emplace(path);  // zero: no read hashes to it (hash_open_file's failure)
-        }
-      }
-    }
-
     /** A deleted path's hash. */
     void forget(const std::string & path) {
       if (!this->hashes_.empty()) [[unlikely]] {
@@ -1748,7 +1738,6 @@ namespace fast_fs_hash {
      *  pool, diffs against it, so a change since that baseline is delivered. */
     void startFrom(WatchBaseline from) {
       this->snapshot_ = std::move(from.known);  // gen 0, older than every scan's: the first sweep sees each entry
-      this->racy_.unknown(this->snapshot_);  // the old backend's unread events may hold a write it hid
       this->scannedTreeRoots_ =
         std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
       this->scannedMembers_ = std::move(from.members);

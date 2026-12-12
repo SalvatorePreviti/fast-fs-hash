@@ -120,7 +120,7 @@ if (args.mode === "watch-close-then-start") {
 }
 
 if (args.mode === "watch-limit") {
-  const { closeSync, openSync, renameSync, utimesSync, writeFileSync, writeSync } = await import("node:fs");
+  const { closeSync, openSync, renameSync, writeFileSync, writeSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
   const freeFds = () => {
     if (!args.countFds) {
@@ -140,25 +140,6 @@ if (args.mode === "watch-limit") {
     return fds.length;
   };
   const before = freeFds();
-  /** Resolves once the clock reaches `ms` (a timer may fire early). */
-  const until = async (ms) => {
-    while (Date.now() < ms) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(2 ** 31 - 1, Math.max(1, Math.ceil(ms - Date.now())))),
-      );
-    }
-  };
-  let racyAt = 0;
-  if (args.racy) {
-    // A whole millisecond a double holds exactly (1/8 s steps), so APFS's mtime takes the 50 ms tick, set fresh: the
-    // walk reads it within that tick.
-    racyAt = Math.floor(Date.now() / 125) * 125;
-    if (Date.now() - racyAt > 10) {
-      racyAt += 125;
-      await until(racyAt);
-    }
-    utimesSync(join(args.dir, args.racy), racyAt / 1000, racyAt / 1000);
-  }
   const codes = [];
   const events = [];
   const w = watch({
@@ -174,14 +155,13 @@ if (args.mode === "watch-limit") {
     },
   });
   await w.flush(); // the baseline taken: the limit met by its walk
-  await until(racyAt + (args.pastMs ?? 0)); // the racy file's mtime that far behind the clock
   // Each file moved in whole: one truncated or made empty, then written, may be classified in between (two events).
   for (const name of args.first) {
     writeFileSync(`${args.dir}.first.tmp`, "22");
     renameSync(`${args.dir}.first.tmp`, join(args.dir, name));
   }
   await w.flush();
-  const first = events.splice(0).sort();
+  const first = events.splice(0);
   writeFileSync(`${args.dir}.second.tmp`, "333");
   renameSync(`${args.dir}.second.tmp`, join(args.dir, args.second));
   await w.flush();

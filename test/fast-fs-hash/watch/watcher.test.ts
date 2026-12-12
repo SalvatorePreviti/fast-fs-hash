@@ -6086,53 +6086,6 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
     },
   );
 
-  it("reports each file within its mtime tick at the switch to polling, a write just before it untold", () => {
-    const dir = freshDir();
-    for (let i = 0; i < 200; ++i) {
-      writeFileSync(join(dir, `f${i}.txt`), "1"); // APFS mtimes, never within a tick
-    }
-    const at = Math.floor(Date.now() / 1000) + 1; // a whole second, as HFS+ stamps: within the tick
-    writeFileSync(join(dir, "r.txt"), "1");
-    utimesSync(join(dir, "r.txt"), at, at);
-    const args = JSON.stringify({ mode: "watch-limit", dir, backend: "kqueue", first: [], second: "new.txt" });
-    const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
-      encoding: "utf8",
-      timeout: 20_000,
-    });
-
-    expect(JSON.parse(r.stdout)).toMatchObject({
-      codes: ["ELIMIT"],
-      backend: "poll",
-      events: [["update r.txt"], ["create new.txt"]],
-    });
-  });
-
-  it("reports no file read within its tick but past it at the switch to polling", () => {
-    const dir = freshDir();
-    writeFileSync(join(dir, "r.txt"), "1");
-    const names = Array.from({ length: 200 }, (_, i) => `f${i}.txt`);
-    // r.txt read within its 50 ms tick at start; 100 ms later 200 files moved in pass the limit: kqueue gives way.
-    const args = JSON.stringify({
-      mode: "watch-limit",
-      dir,
-      backend: "kqueue",
-      racy: "r.txt",
-      pastMs: 100,
-      first: names,
-      second: "new.txt",
-    });
-    const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
-      encoding: "utf8",
-      timeout: 20_000,
-    });
-
-    expect(JSON.parse(r.stdout)).toMatchObject({
-      codes: ["ELIMIT"],
-      backend: "poll",
-      events: [names.map((n) => `create ${n}`).sort(), ["create new.txt"]],
-    });
-  });
-
   it("polls the whole tree once it needs more open files than the process may hold, giving them back", () => {
     const dir = freshDir();
     const names = Array.from({ length: 200 }, (_, i) => `f${i}.txt`);
