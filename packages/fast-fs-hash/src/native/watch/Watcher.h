@@ -482,8 +482,8 @@ namespace fast_fs_hash {
       this->baselining_(false);
     }
 
-    /** A backend's baseline runs (`on`: its start, a target change, a swap to polling) or has returned: the
-     *  work-tree tops its walks first see meanwhile are no moves (GitIgnoreCache::baselining). */
+    /** A backend's baseline runs (`on`: its start, a target change) or has returned: what its walks see of work-tree
+     *  tops meanwhile is no move (GitIgnoreCache::baselining). */
     void baselining_(bool on) const {
       if (this->ignore_ && this->ignore_->git) [[unlikely]] {
         this->ignore_->git->baselining(on);

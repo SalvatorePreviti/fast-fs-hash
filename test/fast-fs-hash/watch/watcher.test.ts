@@ -2264,24 +2264,7 @@ for (const backend of WATCH_BACKENDS) {
       ]);
     });
 
-    it("reports the files of a folder as moved when its new .git was first found by a lookup: isIgnored, or a write judged there", async () => {
-      const dir = freshDir();
-      files(dir, { ".git/": "", "asked/q.txt": "q", "asked/r.txt": "r", "edited/q.txt": "q", "edited/r.txt": "r" });
-      const batches = await startCollect(opts({ paths: dir, gitignore: true }));
-
-      files(dir, { "edited/q.txt": "q2", "edited/.git/HEAD": "h", "asked/.git/HEAD": "h" });
-      watchers[0].isIgnored(join(dir, "asked", "q.txt")); // before the backend sees the .git
-      await watchers[0].flush();
-
-      expect(relEvents(batches, dir)).toEqual([
-        "update asked/q.txt",
-        "update asked/r.txt",
-        "update edited/q.txt",
-        "update edited/r.txt",
-      ]);
-    });
-
-    it("reports nothing for the files of a repository inside a root setPaths() adds, at its next scans either", async () => {
+    it("reports nothing for the files of a repository inside a root setPaths() adds, or whose .git went while its root was not watched", async () => {
       const dir = freshDir();
       files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });
       const batches = await startCollect(opts({ paths: join(dir, "a"), gitignore: true }));
@@ -2289,8 +2272,18 @@ for (const backend of WATCH_BACKENDS) {
       watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
       await watchers[0].flush();
       await written(dir, { "a/x.txt": "x2" }); // a scan of the same targets after the baseline
+      const added = relEvents(batches.splice(0), dir);
+      watchers[0].setPaths(join(dir, "a"));
+      await watchers[0].flush();
+      rmSync(join(dir, "b", "inner", ".git"), { recursive: true });
+      watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
+      await watchers[0].flush();
+      await written(dir, { "a/x.txt": "x3" });
 
-      expect(relEvents(batches, dir)).toEqual(["update a/x.txt"]);
+      expect({ added, readded: relEvents(batches, dir) }).toEqual({
+        added: ["update a/x.txt"],
+        readded: ["update a/x.txt"],
+      });
     });
 
     it("reports nothing for a repository made inside an ignored folder", async () => {

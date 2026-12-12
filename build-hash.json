@@ -1,9 +1,9 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-12-12T18:11:34.546Z",
+  "generatedAt": "2026-12-12T18:25:32.097Z",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "207c3053224ebff34c2c2accc3d341d6c3e25f423604bb49c37e24f74cabc98a",
+      "sha256": "f750264689ed52321f59cec7abf8854808114e74e11b39d275efbee584429bac",
       "bytes": 88646,
       "lines": 2571
     },

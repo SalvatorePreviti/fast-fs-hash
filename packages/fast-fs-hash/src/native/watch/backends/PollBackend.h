@@ -2333,9 +2333,7 @@ namespace fast_fs_hash {
       old->closeHandles();  // onHandleClosed(old) frees it once they close
       this->retired_.emplace_back(std::move(old), handles);
     }
-    this->baselining_(true);
     backend->startFrom(std::move(baseline));
-    this->baselining_(false);
   }
 
 }  // namespace fast_fs_hash
