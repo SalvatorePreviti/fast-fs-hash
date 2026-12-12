@@ -700,8 +700,12 @@ namespace fast_fs_hash {
       bool isDir = event.isDir;
       if (event.linkFile && (overrides || this->isRoot_(path))) [[unlikely]] {
         // A link followed as a root or a listed member: a root's is presence's but in files mode, where it and a
-        // member's are structural (their targets read again), as followed links are.
-        if (!overrides || !event.structural) {
+        // member's are structural (targets read again), a tree's file too when only the link itself changed.
+        if (
+          !overrides ||
+          !(event.structural ||
+            (!this->members_->contains(path) && this->treeFile_(path) && !this->ignored_(path, false)))
+        ) {
           return;
         }
         isDir = true;

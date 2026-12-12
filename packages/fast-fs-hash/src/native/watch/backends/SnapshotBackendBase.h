@@ -185,15 +185,17 @@ namespace fast_fs_hash {
       return this->isRoot_(path) && (std::ranges::binary_search(*this->treeRoots_, path) || !this->treeLists_(path));
     }
 
+    /** Whether a tree walks `path`'s folder (a nested tree root too). */
+    bool treeFile_(const std::string & path) const {
+      const size_t parentLen = watch_parent_folder_len(path);
+      return parentLen != 0 && this->treeWalks_(path.substr(0, parentLen));
+    }
+
     /** Whether a tree's walk lists the entry `path`: a tree root, or in a folder treeWalks_ holds for (the entry's own
      *  rules are the caller's). What every event filter asks of an unlisted path on a watcher holding both kinds. */
     bool treeLists_(const std::string & path) const {
       const std::vector<std::string> & tree = *this->treeRoots_;
-      if (std::ranges::binary_search(tree, path)) {
-        return true;
-      }
-      const size_t parentLen = watch_parent_folder_len(path);
-      return parentLen != 0 && this->treeWalks_(path.substr(0, parentLen));
+      return std::ranges::binary_search(tree, path) || this->treeFile_(path);
     }
 
     /** Whether a target change from `old` mixes the kinds: trees and listed files on either side, or files listed on
