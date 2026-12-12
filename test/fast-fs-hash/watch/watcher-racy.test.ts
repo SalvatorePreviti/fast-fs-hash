@@ -57,13 +57,18 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
   /** Poll sees no write, and FSEvents' write flag may be of an earlier write: both judge a file within a tick of its
    *  mtime by its content. */
   const BY_CONTENT = resolved === "poll" || resolved === "fsevents";
+  /** FSEvents and Windows read off the loop thread, so a read may land between a write and its mtime set back: a
+   *  change the watcher reports. kqueue and inotify read on the loop, and poll here only at the scans flush asks, so a
+   *  synchronous write-then-set is one change to them. */
+  const READS_BETWEEN = resolved === "fsevents" || resolved === "windows";
 
-  async function watch(dir: string): Promise<{ w: Watcher; batches: WatchBatch[] }> {
+  async function watch(dir: string, alwaysStat = false): Promise<{ w: Watcher; batches: WatchBatch[] }> {
     const batches: WatchBatch[] = [];
     const w = new Watcher({
       backend,
       paths: dir,
-      pollIntervalMs: 15,
+      pollIntervalMs: 60_000, // poll scans only when flush asks
+      alwaysStat,
       debounceMs: 10,
       gitignore: false,
       onChange: (b) => void batches.push(b),
@@ -79,22 +84,24 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     return d;
   }
 
-  it.each([
-    {
-      step: "a same-size write that keeps the file's mtime, read within a tick of it",
-      at: "next",
-      now: "bbbb",
-      seen: ["update f.txt"],
-    },
-    { step: "a same-size write whose mtime is set back to one long before", at: "old", now: "bbbb", seen: [] },
-    { step: "a same-size write whose mtime is set back to one an hour ahead", at: "ahead", now: "bbbb", seen: [] },
-    {
-      step: "the same bytes written again within the tick",
-      at: "next",
-      now: "aaaa",
-      seen: BY_CONTENT ? [] : ["update f.txt"],
-    },
-  ])("reports $step as $seen", async ({ at, now, seen }) => {
+  it.each(
+    [
+      {
+        step: "a same-size write that keeps the file's mtime, read within a tick of it",
+        at: "next",
+        now: "bbbb",
+        seen: ["update f.txt"],
+      },
+      { step: "a same-size write whose mtime is set back to one long before", at: "old", now: "bbbb", seen: [] },
+      { step: "a same-size write whose mtime is set back to one an hour ahead", at: "ahead", now: "bbbb", seen: [] },
+      {
+        step: "the same bytes written again within the tick",
+        at: "next",
+        now: "aaaa",
+        seen: BY_CONTENT ? [] : ["update f.txt"],
+      },
+    ].filter((row) => row.seen.length > 0 || !READS_BETWEEN),
+  )("reports $step as $seen", async ({ at, now, seen }) => {
     const dir = fresh();
     // A write sets the mtime near the clock: one far from it cannot hide a write.
     const seconds = at === "next" ? nextSecond() : at === "ahead" ? nextSecond() + 3600 : OLD_S;
@@ -172,8 +179,12 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     writeAt(join(dir, "f.txt"), "aaaa", at);
     process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "1"; // FSEvents answers each flush by a rescan
     try {
-      const { w, batches } = await watch(dir);
-      const raw = () => batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
+      const { w, batches } = await watch(dir, true);
+      // The events carrying the write's final stat: off the loop thread the stat before the mtime set may be read too.
+      const raw = () =>
+        batches.flatMap((b) =>
+          b.events.filter((e) => e.mtimeMs === at * 1000).map((e) => `${e.type} ${relative(dir, e.path)}`),
+        );
       batches.length = 0;
 
       writeAt(join(dir, "f.txt"), "bbbb", at);
