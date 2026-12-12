@@ -366,9 +366,6 @@ namespace fast_fs_hash {
           before.insert(this->known_.extract(it++));
         } else {
           out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
-          if (this->racy_) [[unlikely]] {
-            this->racy_->forget(knownPath);
-          }
           it = this->known_.erase(it);
         }
       }
@@ -579,7 +576,8 @@ namespace fast_fs_hash {
 
     /** The one per-path rule: create/update/delete of `path` against `known_` from a read already made (`present`
      *  with `meta`, its listedOnly set), gated by meta and `written` (watch_emit_present), a folder's only with
-     *  `directories`. A gone path whose root does not resolve is kept for the root check. True when gone and not kept. */
+     *  `directories`. A gone path whose root does not resolve is kept for the root check. True when gone and not kept.
+     */
     bool classifyRead_(
       const std::string & path, bool present, const FileMeta & meta, std::vector<RawEvent> & out, bool written = false
     ) {
@@ -605,10 +603,15 @@ namespace fast_fs_hash {
           this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
         }
         watch_classify_meta(this->known_, path, true, meta, out, written);
-      } else if (this->directories_) {
-        watch_classify_dir_meta(this->known_, path, true, meta, out);
       } else {
-        watch_classify_meta(this->known_, path, false, meta, out);  // a file became a folder: only its delete
+        if (this->racy_) [[unlikely]] {
+          this->racy_->forget(path);  // a file it replaced keeps no hash
+        }
+        if (this->directories_) {
+          watch_classify_dir_meta(this->known_, path, true, meta, out);
+        } else {
+          watch_classify_meta(this->known_, path, false, meta, out);  // a file became a folder: only its delete
+        }
       }
       return false;
     }

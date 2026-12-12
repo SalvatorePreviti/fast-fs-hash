@@ -1387,11 +1387,12 @@ namespace fast_fs_hash {
 
   /** git's racy-clean answer for a backend that cannot tell a write after its read from one before it: poll sees no
    *  write, FSEvents flags a write in an event that may come after the read it preceded, or for a mode change. A racy
-   *  file record (FileMeta::racy) keeps its content's hash, and a read with an equal stat over it is judged by content. */
+   *  file record (FileMeta::racy) keeps its content's hash, and a read with an equal stat over it is judged by content.
+   */
   class RacyContent final {
    public:
     /** `now`, just read for `abs` over the record `old` (null: none): an update into `out` when the stat is equal
-     *  and the content moved; the hash kept while `now` is racy. */
+     *  and the content moved or cannot be read to tell; the hash kept while `now` is racy. */
     void judge(const std::string & abs, const FileMeta * old, const FileMeta & now, std::vector<RawEvent> & out) {
       const bool compare = old != nullptr && old->racy && !old->isDir && !now.isDir && !old->differs(now);
       if ((compare || now.racy) && this->moved_(abs, compare, now.racy)) [[unlikely]] {
@@ -1419,6 +1420,16 @@ namespace fast_fs_hash {
         }
         const auto old = before.find(path);
         this->judge(path, old == before.end() ? nullptr : &old->second, meta, out);
+      }
+    }
+
+    /** Each racy file record of `known`, handed over with no hash, marked unknown: its next compare reports, as a
+     *  write before it cannot be told from none. */
+    void unknown(const std::unordered_map<std::string, FileMeta> & known) {
+      for (const auto & [path, meta] : known) {
+        if (meta.racy && !meta.isDir) [[unlikely]] {
+          this->hashes_.try_emplace(path);  // zero: no read hashes to it (hash_open_file's failure)
+        }
       }
     }
 
@@ -1731,6 +1742,7 @@ namespace fast_fs_hash {
      *  pool, diffs against it, so a change since that baseline is delivered. */
     void startFrom(WatchBaseline from) {
       this->snapshot_ = std::move(from.known);  // gen 0, older than every scan's: the first sweep sees each entry
+      this->racy_.unknown(this->snapshot_);  // the old backend's unread events may hold a write it hid
       this->scannedTreeRoots_ =
         std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
       this->scannedMembers_ = std::move(from.members);

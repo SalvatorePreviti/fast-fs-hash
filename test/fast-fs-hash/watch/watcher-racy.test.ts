@@ -173,30 +173,34 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual(["update f.txt"]);
   });
 
-  it("reports such a write once, inside the flush, when a rescan answers the flush", async () => {
-    const dir = fresh();
-    const at = nextSecond();
-    writeAt(join(dir, "f.txt"), "aaaa", at);
-    process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "1"; // FSEvents answers each flush by a rescan
-    try {
-      const { w, batches } = await watch(dir, true);
-      // The events carrying the write's final stat: off the loop thread the stat before the mtime set may be read too.
-      const raw = () =>
-        batches.flatMap((b) =>
-          b.events.filter((e) => e.mtimeMs === at * 1000).map((e) => `${e.type} ${relative(dir, e.path)}`),
-        );
-      batches.length = 0;
+  // FSEvents answers a flush by a rescan only under the stall knob; poll's flush is always a scan.
+  it.runIf(resolved === "fsevents" || resolved === "poll")(
+    "reports such a write once, inside the flush, when a rescan answers the flush",
+    async () => {
+      const dir = fresh();
+      const at = nextSecond();
+      writeAt(join(dir, "f.txt"), "aaaa", at);
+      process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "1"; // FSEvents answers each flush by a rescan
+      try {
+        const { w, batches } = await watch(dir, true);
+        // The events carrying the write's final stat: off the loop thread the stat before the mtime set may be read too.
+        const raw = () =>
+          batches.flatMap((b) =>
+            b.events.filter((e) => e.mtimeMs === at * 1000).map((e) => `${e.type} ${relative(dir, e.path)}`),
+          );
+        batches.length = 0;
 
-      writeAt(join(dir, "f.txt"), "bbbb", at);
-      await w.flush();
-      const inFlush = raw();
-      await new Promise((resolve) => setTimeout(resolve, 300)); // the write's own event, after the rescan
+        writeAt(join(dir, "f.txt"), "bbbb", at);
+        await w.flush();
+        const inFlush = raw();
+        await new Promise((resolve) => setTimeout(resolve, 300)); // the write's own event, after the rescan
 
-      expect([inFlush, raw()]).toEqual([["update f.txt"], ["update f.txt"]]);
-    } finally {
-      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
-    }
-  });
+        expect([inFlush, raw()]).toEqual([["update f.txt"], ["update f.txt"]]);
+      } finally {
+        delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+      }
+    },
+  );
 
   it("reports nothing after start for writes made before it, each within the tick", async () => {
     const dir = fresh();
@@ -212,7 +216,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "reports such a write once the file, unreadable at a scan within the tick, is readable again",
+    "reports such a write at the read that cannot open the file, and not again once it is readable",
     async () => {
       const dir = fresh();
       const at = nextSecond();
@@ -222,22 +226,61 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       writeAt(join(dir, "f.txt"), "bbbb", at);
       chmodSync(join(dir, "f.txt"), 0o000);
       await w.flush();
+      const unreadable = netIn(dir, batches.splice(0));
       chmodSync(join(dir, "f.txt"), 0o644);
       await w.flush();
 
-      expect(netIn(dir, batches)).toEqual(["update f.txt"]);
+      expect([unreadable, netIn(dir, batches)]).toEqual([["update f.txt"], []]);
+    },
+  );
+
+  it.skipIf(READS_BETWEEN || process.platform === "win32" || process.getuid?.() === 0)(
+    "reports nothing more once a file, unreadable when its write was seen, is readable again unchanged",
+    async () => {
+      const dir = fresh();
+      const at = nextSecond();
+      writeAt(join(dir, "f.txt"), "aaaa", at);
+      const { w, batches } = await watch(dir);
+
+      writeAt(join(dir, "f.txt"), "bbbbb", at); // its size tells the write
+      chmodSync(join(dir, "f.txt"), 0o000);
+      await w.flush();
+      chmodSync(join(dir, "f.txt"), 0o644);
+      await w.flush();
+
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
+        "update f.txt",
+      ]);
     },
   );
 
   // Windows reports a mode change as a write.
-  it.runIf(resolved !== "windows")("reports nothing for a mode change alone within the tick", async () => {
-    const dir = fresh();
-    writeAt(join(dir, "f.txt"), "aaaa", nextSecond());
-    const { w, batches } = await watch(dir);
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports a mode change alone within the tick that leaves the file unreadable where content is compared",
+    async () => {
+      const dir = fresh();
+      writeAt(join(dir, "f.txt"), "aaaa", nextSecond());
+      const { w, batches } = await watch(dir);
 
-    chmodSync(join(dir, "f.txt"), 0o600);
-    await w.flush();
+      chmodSync(join(dir, "f.txt"), 0o000);
+      await w.flush();
+      chmodSync(join(dir, "f.txt"), 0o644);
 
-    expect(netIn(dir, batches)).toEqual([]);
-  });
+      expect(netIn(dir, batches)).toEqual(BY_CONTENT ? ["update f.txt"] : []);
+    },
+  );
+
+  it.runIf(resolved !== "windows")(
+    "reports nothing for a mode change alone within the tick, the file readable",
+    async () => {
+      const dir = fresh();
+      writeAt(join(dir, "f.txt"), "aaaa", nextSecond());
+      const { w, batches } = await watch(dir);
+
+      chmodSync(join(dir, "f.txt"), 0o600);
+      await w.flush();
+
+      expect(netIn(dir, batches)).toEqual([]);
+    },
+  );
 });

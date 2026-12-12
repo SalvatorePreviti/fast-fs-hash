@@ -113,7 +113,7 @@ namespace fast_fs_hash {
     bool isDir = false;  // runtime only (not serialized); directory entries never emit "update"
     bool listedOnly = false;  // runtime only: read by a listed file's stat, not a tree walk (which may not reach it)
     bool link = false;  // runtime only: a symlink's own lstat, not followed (a listed member's stat replaces a walk's)
-    bool racy = false;  // runtime only: read within one mtime tick of its mtime (watch_racy), so a later write may keep it
+    bool racy = false;  // runtime only: read within a tick of its mtime (watch_racy), so a later write may keep it
     uint32_t gen = 0;  // runtime only; poll backend's mark-and-sweep generation marker
 
     FSH_FORCE_INLINE bool differs(const FileMeta & other) const noexcept {
@@ -141,10 +141,11 @@ namespace fast_fs_hash {
   static constexpr uint64_t WATCH_RACY_FINE_NS = 50000000ULL;
 
   /** Whether a file read now with `mtimeNs` is racy (git's racy-clean): a write in the same volume tick keeps that
-   *  mtime. Not when further from the clock than a tick, where a write lands. The clock is read only near its last read. */
+   *  mtime. Not when further from the clock than a tick, where a write lands. The clock is read only near its
+   *  last read. */
   inline bool watch_racy(uint64_t mtimeNs) noexcept {
-    // The latest clock read, by any thread. A clock stepped back leaves it ahead: until the clock catches up, a write in
-    // the step is not racy, as before racy records.
+    // The latest clock read, by any thread. A clock stepped back leaves it ahead: until the clock catches up, a write
+    // in the step is not racy, as before racy records.
     static std::atomic<uint64_t> lastClock{0};
     if (mtimeNs + WATCH_RACY_COARSE_NS <= lastClock.load(std::memory_order_relaxed)) [[likely]] {
       return false;
