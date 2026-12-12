@@ -2118,11 +2118,11 @@ namespace fast_fs_hash {
   }
 
   inline bool Watcher::handedOver_(const RawEvent & event) {
-    const auto it = std::ranges::lower_bound(this->handing_, event.path);
-    if (event.isDir || it == this->handing_.end() || *it != event.path) [[likely]] {
+    const auto it = std::ranges::lower_bound(this->handing_, event.path, {}, &Handing::path);
+    if (event.isDir || it == this->handing_.end() || it->path != event.path) [[likely]] {
       return false;
     }
-    this->handing_.erase(it);  // its one delete
+    this->handing_.erase(it);  // its one delete: no news
     FileMeta meta;
     return poll_stat_member(event.path, false, meta);
   }
@@ -2143,9 +2143,10 @@ namespace fast_fs_hash {
     if (next == this->tracked_) [[likely]] {
       return false;
     }
-    std::erase_if(this->handing_, [&](const std::string & path) {
-      return !std::ranges::binary_search(next, path);
+    std::erase_if(this->handing_, [&](const Handing & handing) {
+      return !std::ranges::binary_search(next, handing.path);
     });
+    bool unsure = false;
     const auto kept =
       static_cast<std::ptrdiff_t>(this->handing_.size());  // still tracked: their delete may be on its way
     FileMeta meta;
@@ -2156,11 +2157,13 @@ namespace fast_fs_hash {
       const bool listedHere = listed != nullptr && listed->contains(path);
       const bool held = listedHere || (oldRoots && watch_targets_cover(oldRoots, nullptr, path));
       if (held) {
-        // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete.
-        this->handing_.push_back(path);  // ascending, as `gained`; none was tracked, so none is kept
+        // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete. Watched
+        // by the tree until the rules moved, or by neither (a forced add): only that delete tells (settleUnsure_).
+        const bool decides = events != nullptr && !listedHere;
+        this->handing_.push_back(Handing{.path = path, .unsure = decides});  // ascending; none was tracked, so kept
+        unsure = unsure || decides;
       }
-      // A file the tree held until the rules moved is no news; with the index moved too, a forced add may be.
-      if (events == nullptr || listedHere || (held && !treesMoved)) {
+      if (events == nullptr || listedHere || held) {
         continue;
       }
       if (poll_stat_member(path, false, meta)) {
@@ -2175,7 +2178,13 @@ namespace fast_fs_hash {
         );
       }
     }
-    std::ranges::inplace_merge(this->handing_, this->handing_.begin() + kept);
+    std::ranges::inplace_merge(this->handing_, this->handing_.begin() + kept, {}, &Handing::path);
+    if (unsure) [[unlikely]] {
+      this->unsureSeq_ = this->barrierAsked_.load(std::memory_order_relaxed) + 1;  // every OS event before it
+      this->barrierAsked_.store(this->unsureSeq_, std::memory_order_release);
+      this->unsureAsk_ = true;  // asked by drainInbox_: a loop-fd backend's barrier drains into takeBatch_
+      uv_async_send(&this->deliverAsync_);
+    }
     if (events != nullptr) {
       std::vector<std::string> lost;
       std::ranges::set_difference(this->tracked_, next, std::back_inserter(lost));
@@ -2199,6 +2208,33 @@ namespace fast_fs_hash {
     }
     this->tracked_ = std::move(next);
     return true;
+  }
+
+  inline void Watcher::settleUnsure_() {
+    if (this->unsureSeq_ == 0 || this->barrierMet_ < this->unsureSeq_) [[likely]] {
+      return;
+    }
+    this->unsureSeq_ = 0;
+    FileMeta meta;
+    std::vector<RawEvent> created;
+    std::erase_if(this->handing_, [&](Handing & handing) {
+      if (!handing.unsure) {
+        return false;
+      }
+      if (poll_stat_member(handing.path, false, meta)) {  // no delete of the tree's came: watched by neither
+        created.push_back(
+          RawEvent{
+            .path = std::move(handing.path),
+            .type = WatchEventType::Create,
+            .isDir = false,
+            .size = meta.size,
+            .mtime_ns = meta.mtime_ns,
+          }
+        );
+      }
+      return true;
+    });
+    this->mergeSoon_(created);
   }
 
   /** Re-key presence to the current roots: an added root recorded silently, a kept one re-stated as a check does.

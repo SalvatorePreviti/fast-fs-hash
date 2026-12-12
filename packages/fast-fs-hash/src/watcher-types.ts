@@ -1,22 +1,30 @@
 /**
  * A file's state against its work tree's git index, as `git diff` (the work tree against the index) and
  * `git ls-files --others` tell it:
- * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too, as git does
- *   not look).
+ * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too).
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
  * - `"deleted"`: in the index, gone from disk (or a folder now).
  * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
  * - `"unmerged"`: a conflict.
- * - `"unknown"`: ask git. The path lies outside the work tree, in a submodule, a nested repository, a `.git`
- *   folder or behind a symlinked folder, or is a folder, the submodule itself, or on neither disk nor the index.
+ * - `"tracked"`: a folder, a symlink or a path gone, entries below it (`git ls-files` lists them).
+ * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository, a `.git` folder or behind a
+ *   symlinked folder, or a folder, with no entry below; the submodule itself; on neither disk nor the index.
  *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
  *   symlink (a FIFO), or holds bytes git would convert first (any byte under a filter, `ident` or
  *   `working-tree-encoding` attribute; a CR under `core.autocrlf` or a line-ending attribute). Or the path, with
  *   non-ASCII bytes, is not in the index under `core.precomposeUnicode`. On Windows, a tracked file whose stat
  *   must be compared.
  */
-export type GitFileStatus = "clean" | "modified" | "added" | "deleted" | "untracked" | "unmerged" | "unknown";
+export type GitFileStatus =
+  | "clean"
+  | "modified"
+  | "added"
+  | "deleted"
+  | "untracked"
+  | "unmerged"
+  | "tracked"
+  | "unknown";
 
 /** Options for {@link gitStatus} / {@link gitStatusSync}. */
 export interface GitStatusOptions {

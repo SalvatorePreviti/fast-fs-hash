@@ -1276,6 +1276,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "untracked",
   "unmerged",
   "unknown",
+  "tracked",
 ];
 
 function gitStatusNames(codes: Uint8Array): GitFileStatus[] {

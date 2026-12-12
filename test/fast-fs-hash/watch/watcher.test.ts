@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch");
 
@@ -90,16 +91,6 @@ async function startCollect(options: WatchOptions): Promise<WatchBatch[]> {
   watchers.push(w);
   await w.start().flush();
   return batches;
-}
-
-async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
-      throw new Error("timeout waiting for condition");
-    }
-    await sleep(10);
-  }
 }
 
 function has(batches: WatchBatch[], path: string, type?: string): boolean {

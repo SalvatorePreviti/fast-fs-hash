@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-tracked");
 
@@ -199,6 +200,71 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       unruled: ["update .gitignore"],
       released: ["update gen/t.ts"],
     });
+  });
+
+  it("judges a gain by the tree's delete when the index and the rules move at once: a file the tree held is no news, a forced add is created", async () => {
+    const dir = ignoringRepo();
+    mkdirSync(join(dir, "f"));
+    writeFileSync(join(dir, "f", "t.ts"), "1");
+    git(dir, "add", "f/t.ts");
+    git(dir, "commit", "-qm", "f");
+    writeFileSync(join(dir, "gen", "new.ts"), "1"); // ignored, untracked: watched by neither
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 0,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+    const events = (): string[] =>
+      batches
+        .splice(0)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))
+        .sort();
+    const delivered = (name: string) => () => batches.some((b) => b.events.some((e) => e.path.endsWith(name)));
+
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n"); // f/t.ts: from the tree to the tracked files
+    writeFileSync(join(dir, "b.txt"), "1");
+    git(dir, "add", "b.txt"); // the index moves in the same check
+    await waitFor(delivered(".gitignore")); // the backend's batch first, before a presence check reads the index
+    await w.flush();
+    const held = events();
+    git(dir, "add", "-f", "gen/new.ts");
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n*.tmp\n");
+    await waitFor(delivered("new.ts")); // unasked: no flush() decides it
+    await waitFor(delivered(".gitignore"));
+    expect({ held, forced: events() }).toEqual({
+      held: ["create b.txt", "update .gitignore"],
+      forced: ["create gen/new.ts", "update .gitignore"],
+    });
+  });
+
+  it("delivers a forced add its rule move made unsure only when a paused watcher is flushed", async () => {
+    const dir = ignoringRepo();
+    writeFileSync(join(dir, "gen", "new.ts"), "1"); // ignored, untracked: watched by neither
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 0,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+    w.pause();
+
+    git(dir, "add", "-f", "gen/new.ts");
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n");
+    // The core's own barrier decides the gain, and must not deliver through the pause: nothing comes unasked.
+    await expect(waitFor(() => batches.length !== 0, 1000)).rejects.toThrow("timeout");
+    await w.flush();
+    expect(
+      batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`)).sort(),
+    ).toEqual(["create gen/new.ts", "update .gitignore"]);
   });
 
   it("reports a tracked file deleted when it is removed as a rule starts ignoring its folder", async () => {
@@ -390,18 +456,19 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     },
   );
 
-  it("reports nothing new for a file the caller lists when git stops or starts tracking it", async () => {
+  it("reports nothing new for a file the caller lists when git stops or starts tracking it, beside a forced add it creates", async () => {
     const dir = ignoringRepo();
     const s = await started(dir, { backend, paths: dir, files: [join(dir, "gen", "t.ts")], gitTracked: true });
 
     git(dir, "rm", "-q", "--cached", "gen/t.ts");
     const untracked = await s.events();
-    git(dir, "add", "-f", "gen/t.ts");
+    writeFileSync(join(dir, "gen", "new.ts"), "n");
+    git(dir, "add", "-f", "gen/t.ts", "gen/new.ts"); // one gain the caller held, one its tree's delete decides
     const tracked = await s.events();
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({ untracked, tracked, written: await s.events() }).toEqual({
       untracked: [],
-      tracked: [],
+      tracked: ["create gen/new.ts"],
       written: ["update gen/t.ts"],
     });
   });
@@ -524,9 +591,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     w.add(other);
     git(dir, "add", "-f", "gen/new.ts"); // after the start task's baseline: a git process outlasts its read
     await starting.flush();
-    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
-      "create gen/new.ts",
-    ]);
+    expect(
+      batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`)),
+    ).toEqual(["create gen/new.ts"]);
   });
 
   it("reads a split index whose bitmaps delete past 128 shared entries and replace one, and one whose shared index ends partway", async () => {
