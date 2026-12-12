@@ -329,7 +329,8 @@ namespace fast_fs_hash {
       const std::shared_ptr<const std::vector<std::string>> & treeRoots,
       const std::shared_ptr<const std::unordered_set<std::string>> & members
     ) {
-      this->baselining_(false);  // on the thread owning the baseline, before its first batch
+      this->baselining_(nullptr);  // on the thread owning the baseline, before its first batch
+      this->startTree_ = treeRoots;  // finishStart_'s retarget starts from these
       if (this->restore_) {
         this->reportRestore_(baseline, treeRoots, members);
         return;
@@ -443,8 +444,10 @@ namespace fast_fs_hash {
       auto roots = watch_subscribed_roots(tree, members.get());
       bool rootsChanged;  // a tree root, or a folder subscribed
       bool membersChanged;
+      std::shared_ptr<const std::vector<std::string>> before;
       {
         const std::scoped_lock lk(this->cfgMu_);
+        before = this->treeRoots_;
         rootsChanged = *this->treeRoots_ != *tree || *this->roots_ != *roots;
         membersChanged = members ? !this->members_ || *this->members_ != *members : this->members_ != nullptr;
       }
@@ -464,13 +467,15 @@ namespace fast_fs_hash {
         this->pruneUndelivered_(tree, members);
         return;
       }
-      this->retargetBackend_(rootsChanged, membersChanged);
+      this->retargetBackend_(rootsChanged, membersChanged, before);
       this->pruneUndelivered_(tree, members);
     }
 
     /** The backend half of a target change, the config already swapped. */
-    void retargetBackend_(bool rootsChanged, bool membersChanged) {
-      this->baselining_(true);
+    void retargetBackend_(
+      bool rootsChanged, bool membersChanged, const std::shared_ptr<const std::vector<std::string>> & before
+    ) {
+      this->baselining_(before ? before : std::make_shared<const std::vector<std::string>>());
       const std::vector<std::string> moved = this->refreshPresence_();
       if (!moved.empty()) {
         this->backend_->onPresenceChanged(moved, true);
@@ -479,14 +484,15 @@ namespace fast_fs_hash {
       } else if (membersChanged) {
         this->backend_->onMembersChanged();
       }
-      this->baselining_(false);
+      this->baselining_(nullptr);
     }
 
-    /** A backend's baseline runs (`on`: its start, a target change) or has returned: the work-tree tops its walks
-     *  first see meanwhile are no move (GitIgnoreCache::baselining). */
-    void baselining_(bool on) const {
+    /** A backend's baseline runs (its start, a target change), `before` the tree roots it watched until then, or has
+     *  returned (null): a work tree coming or going where none of those reached is no move
+     * (GitIgnoreCache::baselining). */
+    void baselining_(std::shared_ptr<const std::vector<std::string>> before) const {
       if (this->ignore_ && this->ignore_->git) [[unlikely]] {
-        this->ignore_->git->baselining(on);
+        this->ignore_->git->baselining(std::move(before));
       }
     }
 
@@ -878,7 +884,7 @@ namespace fast_fs_hash {
           this->roots_ = watch_subscribed_roots(this->treeRoots_, members.get());
           this->members_ = std::move(members);
         }
-        this->retargetBackend_(true, false);
+        this->retargetBackend_(true, false, this->startTree_);
         this->mergeSoon_(gitEvents);  // before the prune: what the new targets do not cover goes
         const WatchConfigSnapshot cfg = this->snapshotConfig();
         this->pruneUndelivered_(cfg.treeRoots, cfg.members);
@@ -1515,12 +1521,14 @@ namespace fast_fs_hash {
     static constexpr uint8_t START_DONE = 2;
     std::atomic<uint8_t> startState_{START_IDLE};
     bool targetsChangedWhileStarting_ = false;  // loop thread: the backend retargets in finishStart_
+    std::shared_ptr<const std::vector<std::string>> startTree_;  // the tree roots the start's baseline read
 
     struct StartTask : AddonTask {
       Watcher * w = nullptr;
       void run() noexcept override {
         Watcher * watcher = this->w;
-        watcher->baselining_(true);  // until reportStart, which the backend calls once its baseline is read
+        // Until reportStart, which the backend calls once its baseline is read: no root was watched before.
+        watcher->baselining_(std::make_shared<const std::vector<std::string>>());
         if (watcher->snapshotGiven_) [[unlikely]] {
           watcher->loadSnapshot_();
         }
