@@ -930,6 +930,7 @@ namespace fast_fs_hash {
       m.link = reparse;
       m.mtime_ns = poll_filetime_ns_(fd.ftLastWriteTime);
       m.size = m.isDir ? 0 : (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+      m.racy = !m.isDir && watch_racy(m.mtime_ns);
       meta = m;
       return true;
     }
@@ -1002,7 +1003,7 @@ namespace fast_fs_hash {
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
         fm.listedOnly = listed;  // as statWatchedFile_
-        this->classifyRead_(path, present, fm, out);
+        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED);
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {

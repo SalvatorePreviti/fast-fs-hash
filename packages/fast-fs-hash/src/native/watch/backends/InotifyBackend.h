@@ -210,7 +210,7 @@ namespace fast_fs_hash {
           this->watchLink_(path);
         }
       }
-      this->classifyFile_(path, out);  // file event: re-stat + create/update/delete
+      this->classifyFile_(path, out, (event->mask & IN_MODIFY) != 0U);  // file event: re-stat + create/update/delete
     }
 
     /** Whether `path` still names the inode `watchDesc` watches, by the kernel's identity: adding a watch for an inode

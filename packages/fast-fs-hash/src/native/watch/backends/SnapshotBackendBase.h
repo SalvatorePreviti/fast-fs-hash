@@ -545,13 +545,13 @@ namespace fast_fs_hash {
     }
 
     /** Re-stat file `path` and classify it (classifyRead_); true when it is gone and not kept. */
-    bool classifyFile_(const std::string & path, std::vector<RawEvent> & out) {
+    bool classifyFile_(const std::string & path, std::vector<RawEvent> & out, bool written = false) {
       if (!this->classifiable_(path)) {
         return false;
       }
       FileMeta meta;
       const bool exists = this->statWatchedFile_(path, meta);
-      return this->classifyRead_(path, exists, meta, out);
+      return this->classifyRead_(path, exists, meta, out, written);
     }
 
     /** classifyFile_ for a path that may be a folder: one reported only with `directories`. */
@@ -568,9 +568,11 @@ namespace fast_fs_hash {
     }
 
     /** The one per-path rule: create/update/delete of `path` against `known_` from a read already made (`present`
-     *  with `meta`, its listedOnly set), meta-gated, a folder's only with `directories`. A gone path whose root does
-     *  not resolve is kept for the root check. True when it is gone and not kept. */
-    bool classifyRead_(const std::string & path, bool present, const FileMeta & meta, std::vector<RawEvent> & out) {
+     *  with `meta`, its listedOnly set), gated by meta and `written` (watch_emit_present), a folder's only with
+     *  `directories`. A gone path whose root does not resolve is kept for the root check. True when gone and not kept. */
+    bool classifyRead_(
+      const std::string & path, bool present, const FileMeta & meta, std::vector<RawEvent> & out, bool written = false
+    ) {
       if (!present) [[unlikely]] {
         const auto known = this->known_.find(path);
         const bool isKnown = known != this->known_.end();
@@ -585,7 +587,7 @@ namespace fast_fs_hash {
         return true;
       }
       if (!meta.isDir) {
-        watch_classify_meta(this->known_, path, true, meta, out);
+        watch_classify_meta(this->known_, path, true, meta, out, written);
       } else if (this->directories_) {
         watch_classify_dir_meta(this->known_, path, true, meta, out);
       } else {

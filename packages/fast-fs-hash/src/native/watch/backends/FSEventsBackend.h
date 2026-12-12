@@ -618,6 +618,7 @@ namespace fast_fs_hash {
       bool linkFile;  // a link no walk follows: a file by its own lstat, unless a root's or a listed member's
       bool structural;  // created, removed or renamed
       bool renamed;
+      bool written;  // ItemModified: a write, or one earlier its flags coalesced (watch_emit_present needs a racy record)
     };
 
     /**
@@ -656,7 +657,8 @@ namespace fast_fs_hash {
         .isDir = isDir,
         .linkFile = linkFile,
         .structural = structural,
-        .renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0
+        .renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0,
+        .written = (flags & kFSEventStreamEventFlagItemModified) != 0
       };
       // Then a root spelling must name a watched path: the target may lie outside every root.
       const bool followed = this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path) {
@@ -725,7 +727,9 @@ namespace fast_fs_hash {
         if (!this->forgetSpelling_(path, out)) {
           this->handleLogical_(
             listed,
-            LogicalEvent{.isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false},
+            LogicalEvent{
+              .isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false, .written = event.written
+            },
             retiring,
             out,
             reconcileDirs
@@ -741,7 +745,7 @@ namespace fast_fs_hash {
       if (isDir) {
         reconcileDirs.push_back(path);  // a copy: the caller's buffer is reused by the next event
       } else {
-        this->classifyFile_(path, out);
+        this->classifyFile_(path, out, event.written);
       }
     }
 

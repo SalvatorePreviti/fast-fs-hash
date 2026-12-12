@@ -216,6 +216,7 @@ namespace fast_fs_hash {
     meta.size = static_cast<uint64_t>(st.st_size);
     meta.ino = static_cast<uint64_t>(st.st_ino);
     meta.link = S_ISLNK(st.st_mode);
+    meta.racy = !S_ISDIR(st.st_mode) && watch_racy(meta.mtime_ns);
     return meta;
   }
 
@@ -312,6 +313,7 @@ namespace fast_fs_hash {
     m.mtime_ns = poll_filetime_ns_(bi.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(bi.nFileSizeHigh) << 32) | bi.nFileSizeLow;
     m.ino = (static_cast<uint64_t>(bi.nFileIndexHigh) << 32) | bi.nFileIndexLow;
+    m.racy = !m.isDir && watch_racy(m.mtime_ns);
     meta = m;
     if (dev) {
       *dev = bi.dwVolumeSerialNumber;
@@ -344,6 +346,7 @@ namespace fast_fs_hash {
     m.link = reparse;
     m.mtime_ns = poll_filetime_ns_(fad.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    m.racy = !m.isDir && watch_racy(m.mtime_ns);
     meta = m;
     if (dev) {
       *dev = 0;
@@ -532,6 +535,7 @@ namespace fast_fs_hash {
         meta.size = bulk.kind == 2 ? bulk.size : 0;
         meta.ino = bulk.ino;
         meta.isDir = bulk.kind == 1;
+        meta.racy = bulk.kind == 2 && watch_racy(bulk.mtimeNs);
       }
       std::string childRel =
         rel.empty() ? std::string(bulk.name, bulk.nameLen) : rel + "/" + std::string(bulk.name, bulk.nameLen);
@@ -848,6 +852,7 @@ namespace fast_fs_hash {
     en.meta.isDir = isDir;
     en.meta.mtime_ns = e.mtime_ns;
     en.meta.size = isDir ? 0 : e.size;
+    en.meta.racy = !isDir && watch_racy(e.mtime_ns);
   }
 
 #endif  // _WIN32
@@ -1381,13 +1386,15 @@ namespace fast_fs_hash {
   }
 
   /** Classify a file `path` against `known` from an already-fetched stat result (`exists`/`meta`), meta-gating
-   *  no-op modifies: create/update/delete into `out`, `known` kept in sync. */
+   *  no-op modifies (`written`: the backend saw a write, watch_emit_present): create/update/delete into `out`, `known`
+   *  kept in sync. */
   inline void watch_classify_meta(
     std::unordered_map<std::string, FileMeta> & known,
     const std::string & path,
     bool exists,
     const FileMeta & meta,
-    std::vector<RawEvent> & out
+    std::vector<RawEvent> & out,
+    bool written = false
   ) {
     const auto it = known.find(path);
     if (!exists) {
@@ -1409,7 +1416,7 @@ namespace fast_fs_hash {
         }
       );
     } else {
-      watch_emit_present(path, it->second, meta, out);
+      watch_emit_present(path, it->second, meta, out, written);
       it->second = meta;
     }
   }
@@ -1656,7 +1663,10 @@ namespace fast_fs_hash {
         if (!covers_(cfg, oldTree, oldMembers, abs, meta)) {
           FileMeta fresh = meta;
           fresh.gen = this->scanGen_;
-          this->snapshot_.emplace(abs, fresh);  // absent only: a path the old targets watched keeps its meta
+          // absent only: a path the old targets watched keeps its meta
+          if (this->snapshot_.emplace(abs, fresh).second && fresh.racy) [[unlikely]] {
+            this->racyContentMoved_(abs, false, true);
+          }
         }
       };
       const std::vector<std::string> & roots = *cfg.treeRoots;
@@ -1806,6 +1816,10 @@ namespace fast_fs_hash {
         from = this->scanEvents_.size();
         sameTargets = true;
       }
+      for (auto it = this->racyHashes_.begin(); it != this->racyHashes_.end();) {
+        const auto entry = this->snapshot_.find(it->first);  // a hash outlives no racy record
+        it = entry == this->snapshot_.end() || !entry->second.racy ? this->racyHashes_.erase(it) : std::next(it);
+      }
     }
 
     /** Stamp `abs` live with `gen`, emitting create/update against the snapshot: a path new to
@@ -1818,6 +1832,9 @@ namespace fast_fs_hash {
         FileMeta fresh = meta;
         fresh.gen = gen;
         this->snapshot_.emplace(abs, fresh);
+        if (meta.racy) [[unlikely]] {
+          this->racyContentMoved_(abs, false, true);
+        }
         if (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, meta)) {
           this->scanEvents_.push_back(
             RawEvent{
@@ -1831,9 +1848,47 @@ namespace fast_fs_hash {
         }
         return;
       }
-      watch_emit_present(abs, it->second, meta, this->scanEvents_);
+      const bool compare = it->second.racy && !meta.isDir && !it->second.isDir && !it->second.differs(meta);
+      if (compare || meta.racy) [[unlikely]] {
+        if (this->racyContentMoved_(abs, compare, meta.racy)) {
+          this->scanEvents_.push_back(
+            RawEvent{
+              .path = abs,
+              .type = WatchEventType::Update,
+              .isDir = false,
+              .size = meta.size,
+              .mtime_ns = meta.mtime_ns,
+            }
+          );
+        }
+      }
+      if (!compare) [[likely]] {
+        watch_emit_present(abs, it->second, meta, this->scanEvents_);
+      }
       it->second = meta;
       it->second.gen = gen;
+    }
+
+    /** Poll sees no write, so a racy record (FileMeta::racy) keeps its content's hash, and an equal stat over it
+     *  (`compare`) is judged by content: true when it moved. The new hash is kept while `racy`. */
+    bool racyContentMoved_(const std::string & abs, bool compare, bool racy) {
+      Hash128 hash;
+      FfshFile file(abs.c_str());
+      if (file) [[likely]] {
+        if (!this->hashBuf_) {
+          this->hashBuf_ = std::make_unique<unsigned char[]>(HASH_BUF_SIZE);
+        }
+        hash_open_file(file, hash, this->hashBuf_.get(), HASH_BUF_SIZE);
+      }
+      const bool read = file && !hash.is_zero();
+      const auto kept = this->racyHashes_.find(abs);
+      const bool moved = compare && read && kept != this->racyHashes_.end() && kept->second != hash;
+      if (racy && read) {
+        this->racyHashes_.insert_or_assign(abs, hash);
+      } else if (kept != this->racyHashes_.end()) {
+        this->racyHashes_.erase(kept);
+      }
+      return moved;
     }
 
     /** Stat only the members: a missing one is deleted here, so an unchanged set needs no sweep. `afterWalk`: one the
@@ -1906,6 +1961,9 @@ namespace fast_fs_hash {
     ScanTask scanTask_;
 
     std::unordered_map<std::string, FileMeta> snapshot_;
+    std::unordered_map<std::string, Hash128> racyHashes_;  // under scanMu_: each racy file record's content
+    std::unique_ptr<unsigned char[]> hashBuf_;  // under scanMu_: racyContentMoved_'s reads, made at the first
+    static constexpr size_t HASH_BUF_SIZE = 64 * 1024;
     uint32_t scanGen_ = 0;  // bumped each tree scan; stamps live entries for mark-and-sweep
     std::mutex scanMu_;  // held by scan_ (pool or loop) and onTargetsChanged: one writer of the snapshot at a time
     // The targets the snapshot was last taken for: config snapshots are immutable, so identity means unchanged.

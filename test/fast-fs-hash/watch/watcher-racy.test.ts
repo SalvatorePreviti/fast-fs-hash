@@ -1,0 +1,135 @@
+import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+
+import type { WatchBatch } from "fast-fs-hash";
+import { Watcher } from "fast-fs-hash";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { tmpRoot } from "../_tmp-root";
+import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+
+const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-racy");
+const OLD_S = 1_000_000_000; // 2001: far from the clock, so a write would have moved it
+
+let dirSeq = 0;
+const watchers: Watcher[] = [];
+
+beforeEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterEach(() => {
+  for (const w of watchers.splice(0)) {
+    void w.close();
+  }
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+/** The next whole second: an mtime a coarse volume (HFS+, FAT) could give a file written now, within its tick. */
+function nextSecond(): number {
+  return Math.floor(Date.now() / 1000) + 1;
+}
+
+/** `content` written to `path`, its mtime then set to `seconds`: a write the stat shows only by its size. */
+function writeAt(path: string, content: string, seconds: number): void {
+  writeFileSync(path, content);
+  utimesSync(path, seconds, seconds);
+}
+
+/** Each event in `batches` as "<type> <path from dir>", an update after a create or an update of the same path folded
+ *  (a write and its mtime set may land in two batches). */
+function netIn(dir: string, batches: WatchBatch[]): string[] {
+  const out: string[] = [];
+  for (const e of batches.flatMap((b) => b.events)) {
+    const line = `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`;
+    const path = line.slice(line.indexOf(" "));
+    if (e.type === "update" && out.some((x) => x.endsWith(path) && !x.startsWith("delete"))) {
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (backend) => {
+  const resolved = backend === "default" ? DEFAULT_BACKEND : backend;
+  /** Poll sees no write, only stats and, for a file within a tick of its mtime, its content. */
+  const POLL = resolved === "poll";
+
+  async function watch(dir: string): Promise<{ w: Watcher; batches: WatchBatch[] }> {
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      pollIntervalMs: 15,
+      debounceMs: 10,
+      gitignore: false,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+    return { w, batches };
+  }
+
+  function fresh(): string {
+    const d = join(TMP_DIR, `d${dirSeq++}`);
+    mkdirSync(d, { recursive: true });
+    return d;
+  }
+
+  it.each([
+    {
+      step: "a same-size write that keeps the file's mtime, read within a tick of it",
+      at: "next",
+      now: "bbbb",
+      seen: ["update f.txt"],
+    },
+    { step: "a same-size write whose mtime is set back to one long before", at: "old", now: "bbbb", seen: [] },
+    {
+      step: "the same bytes written again within the tick",
+      at: "next",
+      now: "aaaa",
+      seen: POLL ? [] : ["update f.txt"],
+    },
+  ])("reports $step as $seen", async ({ at, now, seen }) => {
+    const dir = fresh();
+    const seconds = at === "next" ? nextSecond() : OLD_S;
+    writeAt(join(dir, "f.txt"), "aaaa", seconds);
+    const { w, batches } = await watch(dir);
+
+    writeAt(join(dir, "f.txt"), now, seconds); // poll compares content; the others see the write
+    await w.flush();
+
+    expect(netIn(dir, batches)).toEqual(seen);
+  });
+
+  it("reports such a write to a file made after start", async () => {
+    const dir = fresh();
+    const { w, batches } = await watch(dir);
+    const at = nextSecond();
+    writeAt(join(dir, "f.txt"), "aaaa", at);
+    await w.flush();
+    const made = netIn(dir, batches.splice(0));
+
+    writeAt(join(dir, "f.txt"), "bbbb", at);
+    await w.flush();
+
+    expect([made, netIn(dir, batches)]).toEqual([["create f.txt"], ["update f.txt"]]);
+  });
+
+  // FSEvents carries a write's flag into a later event of the same file, and Windows reports a mode change as modified.
+  it.runIf(["kqueue", "inotify", "poll"].includes(resolved))(
+    "reports nothing for a mode change alone within the tick",
+    async () => {
+      const dir = fresh();
+      writeAt(join(dir, "f.txt"), "aaaa", nextSecond());
+      const { w, batches } = await watch(dir);
+
+      chmodSync(join(dir, "f.txt"), 0o600);
+      await w.flush();
+
+      expect(netIn(dir, batches)).toEqual([]);
+    },
+  );
+});

@@ -484,6 +484,12 @@ it, not an event. `await w.flush()` after `start()` resolves once the baseline i
 is reported: await it before making a change you must see, or before trusting that nothing changed
 (`await w.start().flush()` does both in one line). Changes after the baseline flow without it.
 
+A file is updated when its size, mtime or inode changes. A write keeping its size within one tick of the volume's
+timestamps (HFS+ and FAT keep whole seconds, exFAT 10 ms, NTFS and ext4 their kernel clock's) changes none of them: the
+event backends report it from the write they see, when the file was last read within that tick of its mtime; `"poll"`,
+which sees no write, compares such a file's content at each scan while it is within the tick. On `"fsevents"` and
+`"windows"` a metadata change alone (a mode, an attribute) in that window may report an update too.
+
 ### Watched-set signal mode (the headline for build tools)
 
 Pass the exact files you care about; get one debounced signal only when a member really changes:

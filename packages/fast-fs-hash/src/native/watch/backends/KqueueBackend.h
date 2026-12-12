@@ -203,13 +203,16 @@ namespace fast_fs_hash {
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
       } else if ((fflags & (NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB)) != 0U) {
-        this->classifyFileNode_(node, out);
+        // the OS or library flags are int macros
+        // NOLINTNEXTLINE(bugprone-signed-bitwise)
+        this->classifyFileNode_(node, out, (fflags & (NOTE_WRITE | NOTE_EXTEND)) != 0U);
       }
     }
 
-    /** Re-stat a watched file node (classifyFile_); its node closed once the file is gone and not kept. */
-    void classifyFileNode_(KNode * node, std::vector<RawEvent> & out) {
-      if (this->classifyFile_(node->path, out)) {
+    /** Re-stat a watched file node (classifyFile_, `written` by its NOTE_WRITE); its node closed once the file is
+     *  gone and not kept. */
+    void classifyFileNode_(KNode * node, std::vector<RawEvent> & out, bool written) {
+      if (this->classifyFile_(node->path, out, written)) {
         std::vector<RawEvent> none;  // nothing to report: classifyFile_ sent any delete
         this->remove_(node, none, false);
       }

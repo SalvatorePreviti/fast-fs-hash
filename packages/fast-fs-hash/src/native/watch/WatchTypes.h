@@ -3,6 +3,7 @@
 
 #include "../includes.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -112,12 +113,50 @@ namespace fast_fs_hash {
     bool isDir = false;  // runtime only (not serialized); directory entries never emit "update"
     bool listedOnly = false;  // runtime only: read by a listed file's stat, not a tree walk (which may not reach it)
     bool link = false;  // runtime only: a symlink's own lstat, not followed (a listed member's stat replaces a walk's)
+    bool racy = false;  // runtime only: read within one mtime tick of its mtime (watch_racy), so a later write may keep it
     uint32_t gen = 0;  // runtime only; poll backend's mark-and-sweep generation marker
 
     FSH_FORCE_INLINE bool differs(const FileMeta & other) const noexcept {
       return this->size != other.size || this->mtime_ns != other.mtime_ns || this->ino != other.ino;
     }
   };
+
+  /** The wall clock in mtime_ns's epoch: nanoseconds since 1970, on Windows since 1601 (poll_filetime_ns_). */
+  inline uint64_t watch_clock_ns() noexcept {
+#ifdef _WIN32
+    FILETIME ft;
+    ::GetSystemTimePreciseAsFileTime(&ft);
+    return ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) * 100ULL;
+#else
+    struct timespec spec;
+    ::clock_gettime(CLOCK_REALTIME, &spec);
+    return (static_cast<uint64_t>(spec.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(spec.tv_nsec);
+#endif
+  }
+
+  /** How close to the clock an mtime makes a read racy: a whole-second mtime's volume (FAT 2 s, HFS+ 1 s) ... */
+  static constexpr uint64_t WATCH_RACY_COARSE_NS = 3000000000ULL;
+  /** ... and any other's (NTFS's 15.6 ms timer, ext4's jiffies, exFAT's 10 ms), each with room for the moment between
+   *  the stat and the clock read. */
+  static constexpr uint64_t WATCH_RACY_FINE_NS = 50000000ULL;
+
+  /** Whether a file read now with `mtimeNs` is racy (git's racy-clean): a write in the same volume tick keeps that
+   *  mtime. Not when further from the clock than a tick, where a write lands. The clock is read only near its last read. */
+  inline bool watch_racy(uint64_t mtimeNs) noexcept {
+    static std::atomic<uint64_t> lastClock{0};  // the latest clock read, by any thread: never ahead of the clock
+    if (mtimeNs + WATCH_RACY_COARSE_NS <= lastClock.load(std::memory_order_relaxed)) [[likely]] {
+      return false;
+    }
+#ifdef __APPLE__
+    if (mtimeNs % 1000000ULL != 0) {
+      return false;  // APFS stamps from a nanosecond clock: no two writes share it (probes/mtime-grain.mjs)
+    }
+#endif
+    const uint64_t now = watch_clock_ns();
+    lastClock.store(now, std::memory_order_relaxed);
+    const uint64_t tick = mtimeNs % 1000000000ULL == 0 ? WATCH_RACY_COARSE_NS : WATCH_RACY_FINE_NS;
+    return mtimeNs + tick > now && mtimeNs < now + tick;
+  }
 
   /** A raw (pre-coalescing) event emitted by a backend scan. */
   struct RawEvent {
@@ -129,9 +168,14 @@ namespace fast_fs_hash {
   };
 
   /** `path` known as `old` and found as `now`: a change of kind is the old kind's delete and the new kind's create,
-   *  a file that differs an update; a folder never updates. */
+   *  a file that differs an update, or one `written` (its backend saw a write) over a racy `old`; a folder never
+   *  updates. */
   FSH_FORCE_INLINE void watch_emit_present(
-    const std::string & path, const FileMeta & old, const FileMeta & now, std::vector<RawEvent> & out
+    const std::string & path,
+    const FileMeta & old,
+    const FileMeta & now,
+    std::vector<RawEvent> & out,
+    bool written = false
   ) {
     if (old.isDir != now.isDir) [[unlikely]] {
       out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = old.isDir});
@@ -144,7 +188,7 @@ namespace fast_fs_hash {
           .mtime_ns = now.mtime_ns,
         }
       );
-    } else if (!now.isDir && old.differs(now)) {
+    } else if (!now.isDir && (old.differs(now) || (written && old.racy))) {
       out.push_back(
         RawEvent{
           .path = path,
