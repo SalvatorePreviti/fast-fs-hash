@@ -163,6 +163,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     git(dir, "add", "f/t.ts");
     git(dir, "commit", "-qm", "f");
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
+    s.w.setPaths(dir); // the same targets, set again: rule changes after a target change are judged alike
 
     writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
     const ruled = [...(await s.events()), ...(await s.events())].filter((e) => e !== "update .gitignore").sort();
