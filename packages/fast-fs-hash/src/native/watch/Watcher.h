@@ -419,14 +419,6 @@ namespace fast_fs_hash {
     /** Swap the targets to `tree` and the listed files (the caller's, with tracked_ once started), then retarget the
      *  backend; `byCaller`: a target change the caller made, which the git work trees follow. */
     void setTargets_(const std::shared_ptr<const std::vector<std::string>> & tree, bool byCaller) {
-      const bool outer = !std::exchange(this->retargeting_, true);  // a drain's batch it hands back is taken as is
-      this->swapTargets_(tree, byCaller);
-      if (outer) {
-        this->retargeting_ = false;
-      }
-    }
-
-    void swapTargets_(const std::shared_ptr<const std::vector<std::string>> & tree, bool byCaller) {
       const bool starting = this->starting_();
       const bool gitRead = this->gitState_ || this->gitTracked_;
       std::vector<RawEvent> gitEvents;
@@ -723,9 +715,9 @@ namespace fast_fs_hash {
         this->merge_(event);
         ++merged;
       }
-      if (moved && !this->retargeting_) [[unlikely]] {
-        this->setTargets_(this->snapshotConfig().treeRoots, false);  // a target change in flight swaps them itself
-      }
+      if (moved) [[unlikely]] {
+        this->setTargets_(this->snapshotConfig().treeRoots, false);  // inside a target change too: the targets it
+      }  // read are stale, this swap is the later one
       this->mergeSoon_(tracked);  // after the swap: a target change drops what its targets do not cover
       return merged != 0 || !tracked.empty();
     }
@@ -1464,7 +1456,6 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
-    bool retargeting_ = false;  // inside setTargets_
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
     std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed

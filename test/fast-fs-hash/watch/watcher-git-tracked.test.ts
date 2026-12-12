@@ -191,11 +191,16 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     writeFileSync(join(dir, "f", "t.ts"), "1");
     git(dir, "add", "f/t.ts");
     git(dir, "commit", "-qm", "f");
+    writeFileSync(join(dir, "f", "u.ts"), "1"); // untracked: the tree's alone
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
     rmSync(join(dir, "f", "t.ts"));
     writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
-    expect([...(await s.events()), ...(await s.events())].sort()).toEqual(["delete f/t.ts", "update .gitignore"]);
+    expect([...(await s.events()), ...(await s.events())].sort()).toEqual([
+      "delete f/t.ts",
+      "delete f/u.ts",
+      "update .gitignore",
+    ]);
   });
 
   it("reports nothing for a tracked file whose folder a rule starts ignoring as the targets change", async () => {
@@ -210,7 +215,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
 
     writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
     s.w.setPaths([dir, other]); // before the backend's batch for the rule reaches the core
-    expect([...(await s.events()), ...(await s.events())]).toEqual(["update .gitignore"]);
+    const ruled = [...(await s.events()), ...(await s.events())];
+    writeFileSync(join(dir, "f", "t.ts"), "2");
+    expect({ ruled, written: await s.events() }).toEqual({ ruled: ["update .gitignore"], written: ["update f/t.ts"] });
   });
 
   it("leaves out a tracked file the caller's ignoreRules ignore, one outside the roots, and watches one below a root under the top", async () => {
