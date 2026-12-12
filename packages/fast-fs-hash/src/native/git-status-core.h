@@ -453,7 +453,7 @@ namespace fast_fs_hash {
 
     if (!holders.empty()) [[unlikely]] {
       // Index entries below a folder, a symlink or an absent path answer it tracked, as git ls-files lists them (names
-      // folded under core.ignoreCase): one more pass, which only such a query pays.
+      // fold under core.ignoreCase, as the file answers do): one more pass, which only such a query pays.
       std::unordered_map<std::string_view, bool, GitStatusNameHash, GitStatusNameEqual> below(
         holders.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
       );

@@ -381,7 +381,7 @@ describe("gitStatus", () => {
   });
 
   it.skipIf(isWindows)(
-    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone, folding case; unknown for a folder with none",
+    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone; names fold as for files; unknown for a folder with none",
     () => {
       const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1", "file/k.txt": "1" });
       mkdirSync(join(dir, "d"));
