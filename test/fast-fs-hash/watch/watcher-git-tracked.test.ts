@@ -344,7 +344,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const removed = (await s.events()).filter((e) => !e.includes(".git"));
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({ removed, written: await s.events() }).toEqual({
-      removed: ["delete gen/t.ts", "delete x.log"],
+      removed: ["delete gen/t.ts", "delete x.log", "update a.txt"], // a.txt: its work tree ended
       written: [],
     });
   });

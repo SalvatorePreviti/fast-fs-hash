@@ -771,8 +771,45 @@ namespace fast_fs_hash {
       if (hasGit) {
         // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
         this->setTop_(this->folders_[folder], folder, true);
+        this->noteMoved_(folder);
       }
       return hasGit;
+    }
+
+    /** Whether a work tree's top came or went, or a walk first saw one, since takeMovedTops: one load on every batch a
+     *  backend hands. */
+    bool topsMoved() const noexcept { return this->topsMoved_.load(std::memory_order_acquire); }
+
+    /** A folder whose `.git` came or went (setTop_), with the tops below it now: the files between moved work tree. */
+    struct MovedTop {
+      std::string below;  // the folder's path with a trailing `/`
+      std::vector<std::string> deeper;  // the tops under it, each with a trailing `/`
+    };
+
+    /** The folders whose `.git` came or went since the last call; with `found`, those a walk first saw holding one
+     *  too, for a backend whose walk lists every folder it watches again (poll): it listed them before without. */
+    std::vector<MovedTop> takeMovedTops(bool found) {
+      std::vector<MovedTop> moved;
+      const std::scoped_lock lk(this->mu_);
+      this->topsMoved_.store(false, std::memory_order_relaxed);
+      if (found) {
+        for (std::string & folder : this->foundTops_) {
+          if (std::ranges::find(this->movedTops_, folder) == this->movedTops_.end()) {
+            this->movedTops_.push_back(std::move(folder));
+          }
+        }
+      }
+      this->foundTops_.clear();
+      for (const std::string & folder : this->movedTops_) {
+        MovedTop & top = moved.emplace_back();
+        top.below = watch_below_prefix(folder);
+        for (auto it = this->tops_.upper_bound(top.below); it != this->tops_.end() && it->starts_with(top.below);
+             ++it) {
+          top.deeper.push_back(watch_below_prefix(*it));
+        }
+      }
+      this->movedTops_.clear();
+      return moved;
     }
 
     /** Each known top at or below `start` checked on disk, before a walk from there: a `.git` removed shows in no
@@ -806,6 +843,13 @@ namespace fast_fs_hash {
     bool listed(const std::string & folder, bool hasGit, bool hasGitignore, std::vector<GitFrame> & frames) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[folder];
+      if (state.isTop < 0 && hasGit && folder != "/") [[unlikely]] {
+        // A walk notes no folder outside git's reach: one listed before without `.git` is first seen here too.
+        if (std::ranges::find(this->foundTops_, folder) == this->foundTops_.end()) {
+          this->foundTops_.push_back(folder);
+        }
+        this->topsMoved_.store(true, std::memory_order_release);
+      }
       this->setTop_(state, folder, hasGit);
       if (!state.gitignoreRead) {
         state.gitignoreRead = true;
@@ -1110,7 +1154,16 @@ namespace fast_fs_hash {
       }
       resetTop_(state);
       this->id_.store(nextId_(), std::memory_order_release);
+      this->noteMoved_(folder);
       return true;
+    }
+
+    /** `folder`'s `.git` came or went: the files under it moved work tree (takeMovedTops). */
+    void noteMoved_(const std::string & folder) {
+      if (std::ranges::find(this->movedTops_, folder) == this->movedTops_.end()) {
+        this->movedTops_.push_back(folder);
+      }
+      this->topsMoved_.store(true, std::memory_order_release);
     }
 
     /** What a top's git directory gave, read again when next needed. */
@@ -1279,6 +1332,9 @@ namespace fast_fs_hash {
     std::mutex mu_;
     std::unordered_map<std::string, Folder> folders_;
     std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
+    std::vector<std::string> movedTops_;  // the folders whose isTop flipped since takeMovedTops, once each
+    std::vector<std::string> foundTops_;  // the tops a walk first saw (listed) since takeMovedTops, once each
+    std::atomic<bool> topsMoved_{false};  // movedTops_ is not empty
     std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored
     std::unordered_map<std::string, ExcludesFile> excludesFiles_;  // by resolved path
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_

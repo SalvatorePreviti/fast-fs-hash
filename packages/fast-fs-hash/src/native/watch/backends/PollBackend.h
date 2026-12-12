@@ -103,6 +103,42 @@ namespace fast_fs_hash {
     }
   }
 
+  /** An `update` for each file of `files` in the trees whose work tree came or went (GitIgnoreCache::takeMovedTops,
+   *  `found` passed on): one under a moved top and under no top below it. Its git answer moved, though the file did
+   *  not; one created in the same batch stays a create. */
+  inline void watch_report_moved_tops(
+    GitIgnoreCache & git,
+    const std::unordered_map<std::string, FileMeta> & files,
+    const std::vector<std::string> & treeRoots,
+    bool found,
+    std::vector<RawEvent> & out
+  ) {
+    if (!git.topsMoved()) [[likely]] {
+      return;
+    }
+    for (const GitIgnoreCache::MovedTop & moved : git.takeMovedTops(found)) {
+      for (const auto & [path, meta] : files) {
+        if (
+          meta.isDir || !path.starts_with(moved.below) ||
+          std::ranges::any_of(
+            moved.deeper,
+            [&](const std::string & top) {
+              return path.starts_with(top);
+            }
+          ) ||
+          std::ranges::none_of(treeRoots, [&](const std::string & root) {
+            return watch_root_covers(root, path);
+          })
+        ) {
+          continue;  // a listed file outside the trees: no event of theirs sees its folder's `.git`
+        }
+        out.push_back(
+          RawEvent{.path = path, .type = WatchEventType::Update, .size = meta.size, .mtime_ns = meta.mtime_ns}
+        );
+      }
+    }
+  }
+
   /** What judges the entries of each folder a walk lists, by index: the root bases (the start's, one more under each
    *  root it enters) and the git frames of the folder's work tree (one more under each `.gitignore` it lists, anew
    *  under each `.git`); and the roots the walk enters, noted in the scope's `reached`. */
@@ -1798,6 +1834,10 @@ namespace fast_fs_hash {
         }
         this->scannedTreeRoots_ = cfg.treeRoots;
         this->scannedMembers_ = cfg.members;
+        if (cfg.ignore && cfg.ignore->git) {
+          // The tops the baseline first listed are no moves: the next scan, of the same targets, must not take them.
+          watch_report_moved_tops(*cfg.ignore->git, this->snapshot_, *cfg.treeRoots, false, handed);
+        }
       }
       // They join pending_ before the core prunes it, outside scanMu_: the batch may move tracked_, whose re-target
       // comes back here.
@@ -1886,6 +1926,7 @@ namespace fast_fs_hash {
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       this->scanEvents_.clear();
       bool sameTargets = cfg.members == this->scannedMembers_ && cfg.treeRoots == this->scannedTreeRoots_;
+      const bool kept = sameTargets;
       const bool trees = !cfg.treeRoots->empty();
       GitIgnoreCache * git = trees && cfg.ignore ? cfg.ignore->git.get() : nullptr;
       if (git != nullptr) {
@@ -1924,6 +1965,10 @@ namespace fast_fs_hash {
         }
         from = this->scanEvents_.size();
         sameTargets = true;
+      }
+      if (git != nullptr) {
+        // A top first listed in a scan of the same targets was listed by the last one without `.git`, or is new
+        watch_report_moved_tops(*git, this->snapshot_, *cfg.treeRoots, kept, this->scanEvents_);
       }
       this->racy_.prune(this->snapshot_);
     }

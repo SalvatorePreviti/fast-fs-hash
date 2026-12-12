@@ -2235,7 +2235,7 @@ for (const backend of WATCH_BACKENDS) {
           relEvents(batches, plain),
           w.isIgnored(join(plain, "w.log")),
           w.isIgnored(join(plain, "node_modules", "m.js")),
-        ]).toEqual([["create node_modules/m.js", "delete w.log"], [], true, false]);
+        ]).toEqual([["create node_modules/m.js", "delete w.log", "update .gitignore"], [], true, false]);
       } finally {
         rmSync(plain, { recursive: true, force: true });
       }
@@ -2243,16 +2243,37 @@ for (const backend of WATCH_BACKENDS) {
 
     it("starts a nested work tree where .git is made in a folder of one, the outer rules ending there", async () => {
       const dir = freshDir();
-      files(dir, { ".git/": "", ".gitignore": "*.tmp\n", "sub/.gitignore": "*.log\n", "sub/x.tmp": "x" });
+      files(dir, {
+        ".git/": "",
+        ".gitignore": "*.tmp\n",
+        "sub/.gitignore": "*.log\n",
+        "sub/x.tmp": "x",
+        "bare/q.txt": "q",
+      });
       const batches = await startCollect(opts({ paths: dir, gitignore: true }));
       await written(dir, { "sub/a.txt": "a" }); // sub's rules read while it is no work tree
       batches.length = 0;
 
-      await written(dir, { "sub/.git/HEAD": "h" });
+      await written(dir, { "sub/.git/HEAD": "h", "bare/.git/HEAD": "h" }); // bare: no rules of its own, no .git known
       const started = relEvents(batches.splice(0), dir);
       await written(dir, { "sub/x.tmp": "x2", "sub/y.log": "y" });
 
-      expect([started, relEvents(batches, dir)]).toEqual([["create sub/x.tmp"], ["update sub/x.tmp"]]);
+      expect([started, relEvents(batches, dir)]).toEqual([
+        ["create sub/x.tmp", "update bare/q.txt", "update sub/.gitignore", "update sub/a.txt"],
+        ["update sub/x.tmp"],
+      ]);
+    });
+
+    it("reports nothing for the files of a repository inside a root setPaths() adds, at its next scans either", async () => {
+      const dir = freshDir();
+      files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });
+      const batches = await startCollect(opts({ paths: join(dir, "a"), gitignore: true }));
+
+      watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
+      await watchers[0].flush();
+      await written(dir, { "a/x.txt": "x2" }); // a scan of the same targets after the baseline
+
+      expect(relEvents(batches, dir)).toEqual(["update a/x.txt"]);
     });
 
     it("reports nothing for a repository made inside an ignored folder", async () => {
@@ -2278,20 +2299,36 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["update m/a.txt"]);
     });
 
-    it("ends a nested work tree where its .git is removed, the outer rules judging it again", async () => {
+    it("ends and starts again a nested work tree as its .git is removed and made: the outer rules judge it between, and each file it keeps watching is reported moved once, not its folders or a deeper repository's", async () => {
       const dir = freshDir();
-      files(dir, { ".git/": "", ".gitignore": "*.tmp\n", "sub/.git/HEAD": "h", "sub/x.tmp": "x" });
-      const batches = await startCollect(opts({ paths: dir, gitignore: true }));
+      files(dir, {
+        ".git/": "",
+        ".gitignore": "*.tmp\n",
+        "inner/.git/HEAD": "h",
+        "inner/.gitignore": "*.log\n",
+        "inner/a.ts": "a",
+        "inner/sub/b.ts": "b",
+        "inner/x.tmp": "x",
+        "inner/x.log": "x",
+        "inner/deep/.git/HEAD": "h",
+        "inner/deep/c.ts": "c",
+      });
+      const batches = await startCollect(opts({ paths: dir, gitignore: true, directories: true }));
 
-      rmSync(join(dir, "sub", ".git"), { recursive: true });
-      await watchers[0].flush();
+      rmSync(join(dir, "inner", ".git"), { recursive: true });
+      await written(dir, { "inner/a.ts": "a2" }); // written in the same batch: one update
       const ended = relEvents(batches.splice(0), dir);
-      await written(dir, { "sub/x.tmp": "x2" });
+      await written(dir, { "inner/x.tmp": "x2" });
+      const between = relEvents(batches.splice(0), dir);
+      const ignored = watchers[0].isIgnored(join(dir, "inner", "x.tmp"));
+      await written(dir, { "inner/.git/HEAD": "h" });
 
-      expect([ended, relEvents(batches, dir), watchers[0].isIgnored(join(dir, "sub", "x.tmp"))]).toEqual([
-        ["delete sub/x.tmp"],
+      const moved = ["update inner/.gitignore", "update inner/a.ts", "update inner/sub/b.ts"];
+      expect([ended, between, ignored, relEvents(batches, dir)]).toEqual([
+        ["delete inner/x.tmp", ...moved],
         [],
         true,
+        ["create inner/x.tmp", ...moved],
       ]);
     });
 
@@ -2307,7 +2344,7 @@ for (const backend of WATCH_BACKENDS) {
         await written(plain, { "node_modules/m.js": "22", "w.log": "22" }); // another length: one NTFS tick's mtime
 
         expect([ended, relEvents(batches, plain)]).toEqual([
-          ["create w.log", "delete node_modules/m.js"],
+          ["create w.log", "delete node_modules/m.js", "update .gitignore"],
           ["update w.log"],
         ]);
       } finally {
@@ -2645,7 +2682,11 @@ for (const backend of WATCH_BACKENDS) {
 
         await written(plain, { ".git/HEAD": "h" });
 
-        expect(relEvents(batches, join(plain, "r"))).toEqual(["create node_modules/m.js", "delete w.log"]);
+        expect(relEvents(batches, join(plain, "r"))).toEqual([
+          "create node_modules/m.js",
+          "delete w.log",
+          "update .gitignore",
+        ]);
       } finally {
         rmSync(plain, { recursive: true, force: true });
       }
@@ -2660,7 +2701,11 @@ for (const backend of WATCH_BACKENDS) {
         rmSync(join(plain, ".git"), { recursive: true });
         await watchers[0].flush();
 
-        expect(relEvents(batches, join(plain, "r"))).toEqual(["create w.log", "delete node_modules/m.js"]);
+        expect(relEvents(batches, join(plain, "r"))).toEqual([
+          "create w.log",
+          "delete node_modules/m.js",
+          "update .gitignore",
+        ]);
       } finally {
         rmSync(plain, { recursive: true, force: true });
       }

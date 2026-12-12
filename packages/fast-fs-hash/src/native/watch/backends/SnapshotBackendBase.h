@@ -1060,12 +1060,13 @@ namespace fast_fs_hash {
         }
         this->ruleDirs_.clear();
         if (dirs.empty()) [[likely]] {
-          return;
+          break;
         }
         std::vector<std::string> outer = outermost_(dirs);
         dirs.clear();
         this->refilter_(outer, out);
       }
+      watch_report_moved_tops(*git, this->known_, *this->treeRoots_, false, out);  // events tell its moves
     }
 
     /** An event at `path` named `.git` (the rules hide it from every backend): its folder, when no rule ignores it,
