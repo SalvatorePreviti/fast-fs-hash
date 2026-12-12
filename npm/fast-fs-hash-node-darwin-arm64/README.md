@@ -942,6 +942,11 @@ On macOS, a watcher over the home folder (or `~/Library`) should list the home's
 another app's container, or a folder a file provider (OneDrive, Dropbox) manages, makes macOS 14 and later ask the user
 for access to that app's data, again at each start of the process.
 
+A root at `/` with `"fsevents"` receives every file event of the machine. Under load macOS drops some (every fraction
+of a second to a few seconds), and the watcher answers each drop by scanning every root again: give such a root
+`ignoreRules` or `ignore` that leave only the folders wanted, or each drop walks the whole disk and a `flush()` waits
+for it.
+
 On a network volume (NFS, SMB) the event backends may miss the changes made from other machines; `"poll"` sees them.
 
 | `backend`    | Where                              | Notes                                                                              |
