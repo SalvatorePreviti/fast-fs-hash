@@ -434,7 +434,8 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     });
   });
 
-  it.skipIf(process.platform === "win32")(
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    // root reads a mode-000 index
     "watches nothing tracked through an index it cannot read, then the files it tracks once git writes it",
     async () => {
       const dir = ignoringRepo();
