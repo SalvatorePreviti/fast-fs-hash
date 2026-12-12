@@ -484,7 +484,7 @@ it, not an event. `await w.flush()` after `start()` resolves once the baseline i
 is reported: await it before making a change you must see, or before trusting that nothing changed
 (`await w.start().flush()` does both in one line). Changes after the baseline flow without it.
 
-A file is updated when its size, mtime or inode (not read on Windows) changes. A write keeping its size within one tick
+A file is updated when its size, mtime or inode (on Windows, only through a followed link) changes. A write keeping its size within one tick
 of the volume's timestamps (HFS+ and FAT keep whole seconds, exFAT 10 ms, NTFS and ext4 their kernel clock's) changes
 none of them. `"kqueue"`, `"inotify"` and `"windows"` report it from the write they see, when the file was last read
 within that tick of its mtime; `"poll"`, which sees no write, and `"fsevents"`, whose write flag may be of an earlier

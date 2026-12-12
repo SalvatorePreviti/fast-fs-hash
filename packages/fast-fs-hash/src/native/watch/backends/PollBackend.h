@@ -1407,6 +1407,28 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Each entry of `fresh` judged against its record in `before`: a rescan's diff. */
+    void judgeAll(
+      const std::unordered_map<std::string, FileMeta> & before,
+      const std::unordered_map<std::string, FileMeta> & fresh,
+      std::vector<RawEvent> & out
+    ) {
+      for (const auto & [path, meta] : fresh) {
+        if (!meta.racy && this->hashes_.empty()) [[likely]] {
+          continue;  // a compare needs a kept hash
+        }
+        const auto old = before.find(path);
+        this->judge(path, old == before.end() ? nullptr : &old->second, meta, out);
+      }
+    }
+
+    /** A deleted path's hash. */
+    void forget(const std::string & path) {
+      if (!this->hashes_.empty()) [[unlikely]] {
+        this->hashes_.erase(path);
+      }
+    }
+
     /** After a walk filled `known` silently: each racy file record without a hash hashed, then pruned. */
     void sweep(const std::unordered_map<std::string, FileMeta> & known) {
       for (const auto & [path, meta] : known) {
@@ -1428,8 +1450,8 @@ namespace fast_fs_hash {
    private:
     std::unordered_map<std::string, Hash128> hashes_;  // each racy file record's content
 
-    /** True when `compare` and the content moved from the kept hash. The new hash is kept while `racy`; one that
-     *  cannot be read keeps the old for the next compare. */
+    /** True when `compare` and the content moved from the kept hash, or cannot be read to tell. The new hash is kept
+     *  while `racy`. */
     bool moved_(const std::string & abs, bool compare, bool racy) {
       static constexpr size_t BUF_SIZE = 16 * 1024;  // a racy file is rare: no buffer outlives the read
       unsigned char buf[BUF_SIZE];
@@ -1451,10 +1473,10 @@ namespace fast_fs_hash {
         read = !hash.is_zero();
       }
       const auto kept = this->hashes_.find(abs);
-      const bool moved = compare && read && kept != this->hashes_.end() && kept->second != hash;
+      const bool moved = compare && kept != this->hashes_.end() && (!read || kept->second != hash);
       if (racy && read) {
         this->hashes_.insert_or_assign(abs, hash);
-      } else if (kept != this->hashes_.end() && (!racy || !compare)) {
+      } else if (kept != this->hashes_.end()) {
         this->hashes_.erase(kept);
       }
       return moved;

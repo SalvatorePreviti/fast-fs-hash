@@ -166,6 +166,27 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual(["update f.txt"]);
   });
 
+  it("reports such a write once, inside the flush, when a rescan answers the flush", async () => {
+    const dir = fresh();
+    const at = nextSecond();
+    writeAt(join(dir, "f.txt"), "aaaa", at);
+    process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "1"; // FSEvents answers each flush by a rescan
+    try {
+      const { w, batches } = await watch(dir);
+      const raw = () => batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
+      batches.length = 0;
+
+      writeAt(join(dir, "f.txt"), "bbbb", at);
+      await w.flush();
+      const inFlush = raw();
+      await new Promise((resolve) => setTimeout(resolve, 300)); // the write's own event, after the rescan
+
+      expect([inFlush, raw()]).toEqual([["update f.txt"], ["update f.txt"]]);
+    } finally {
+      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+    }
+  });
+
   it("reports nothing after start for writes made before it, each within the tick", async () => {
     const dir = fresh();
     const at = nextSecond();

@@ -224,7 +224,10 @@ namespace fast_fs_hash {
 
     /** Diff the new baseline against `old` over the paths both watch: a change whose
      *  event was unread at the rebuild is delivered, not absorbed; the rest is silent. */
-    void diffKept_(WatchBaseline & old, std::vector<RawEvent> & out) const {
+    void diffKept_(WatchBaseline & old, std::vector<RawEvent> & out) {
+      if (this->racy_) [[unlikely]] {
+        this->racy_->judgeAll(old.known, this->known_, out);
+      }
       watch_diff_kept(old, this->known_, this->ignoreOrEmpty(), this->follow_, this->treeRoots_, this->members_, out);
     }
 
@@ -363,6 +366,9 @@ namespace fast_fs_hash {
           before.insert(this->known_.extract(it++));
         } else {
           out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
+          if (this->racy_) [[unlikely]] {
+            this->racy_->forget(knownPath);
+          }
           it = this->known_.erase(it);
         }
       }
@@ -512,6 +518,9 @@ namespace fast_fs_hash {
           scan(roots[j]);
         }
       }
+      if (this->racy_) [[unlikely]] {
+        this->racy_->judgeAll(before, fresh, out);
+      }
       for (const auto & kv : fresh) {
         const auto it = before.find(kv.first);
         if (it == before.end()) {
@@ -585,6 +594,9 @@ namespace fast_fs_hash {
         }
         out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = known->second.isDir});
         this->known_.erase(known);
+        if (this->racy_) [[unlikely]] {
+          this->racy_->forget(path);
+        }
         return true;
       }
       if (!meta.isDir) {
@@ -827,6 +839,9 @@ namespace fast_fs_hash {
       std::vector<RawEvent> & out,
       RootsSeen & seen
     ) {
+      if (this->racy_) [[unlikely]] {
+        this->racy_->judgeAll(before, fresh, out);
+      }
       std::vector<std::pair<std::string, FileMeta>> kept;
       watch_diff_keeping(before, fresh, out, [&](const std::string & path, const FileMeta & meta) {
         if (!this->rootGone_(path, meta.isDir, &seen)) {
@@ -993,11 +1008,11 @@ namespace fast_fs_hash {
           }
         }
       }
+      if (this->racy_) [[unlikely]] {
+        this->racy_->judgeAll(this->known_, fresh, out);
+      }
       for (const auto & kv : fresh) {
         const auto it = this->known_.find(kv.first);
-        if (this->racy_) [[unlikely]] {
-          this->racy_->judge(kv.first, it == this->known_.end() ? nullptr : &it->second, kv.second, out);
-        }
         if (it == this->known_.end()) {
           out.push_back(
             RawEvent{
@@ -1020,6 +1035,9 @@ namespace fast_fs_hash {
           (below.empty() || !under_any_(below, knownPath)) && !this->rootGone_(knownPath, it->second.isDir, &seen)
         ) {
           out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
+          if (this->racy_) [[unlikely]] {
+            this->racy_->forget(knownPath);
+          }
           it = this->known_.erase(it);
         } else {
           ++it;
@@ -1574,6 +1592,9 @@ namespace fast_fs_hash {
         // NOLINTNEXTLINE(readability-suspicious-call-argument)
         if (watch_root_covers(path, knownPath)) {
           out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
+          if (this->racy_) [[unlikely]] {
+            this->racy_->forget(knownPath);
+          }
           it = this->known_.erase(it);
         } else {
           ++it;
