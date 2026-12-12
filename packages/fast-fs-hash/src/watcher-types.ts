@@ -1,8 +1,7 @@
 /**
  * A file's state against its work tree's git index, as `git diff` (the work tree against the index) and
  * `git ls-files --others` tell it:
- * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too, as git does
- *   not look).
+ * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too).
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
  * - `"deleted"`: in the index, gone from disk (or a folder now).
