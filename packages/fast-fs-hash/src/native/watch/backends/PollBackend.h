@@ -1957,12 +1957,14 @@ namespace fast_fs_hash {
     return true;
   }
 
+  inline bool Watcher::handedOver_(const RawEvent & event) const {
+    FileMeta meta;
+    return this->gitTracked_ && !event.isDir && std::ranges::binary_search(this->tracked_, event.path) &&
+      poll_stat_member(event.path, false, meta);
+  }
+
   inline bool Watcher::refreshTracked_(
-    bool treesMoved,
-    const std::shared_ptr<const std::vector<std::string>> & tree,
-    std::vector<RawEvent> * events,
-    const std::vector<RawEvent> * batch,
-    std::vector<size_t> * handed
+    bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & tree, std::vector<RawEvent> * events
   ) {
     const uint64_t rulesId = this->ignore_->git->id();
     const bool rootsMoved = !this->trackedRoots_ || *this->trackedRoots_ != *tree;
@@ -1971,6 +1973,7 @@ namespace fast_fs_hash {
     }
     this->trackedRulesId_ = rulesId;
     this->rulesDeferred_ = false;
+    const std::shared_ptr<const std::vector<std::string>> oldRoots = this->trackedRoots_;  // `tree` may be this field
     this->trackedRoots_ = tree;
     const std::vector<std::string> & treeRoots = *tree;
     std::vector<std::string> next = this->trackedIgnored_(treeRoots);
@@ -1982,21 +1985,11 @@ namespace fast_fs_hash {
       std::vector<std::string> gained;
       std::ranges::set_difference(next, this->tracked_, std::back_inserter(gained));
       const auto * listed = this->callerMembers_.get();  // watched all along: no news
-      std::unordered_map<std::string_view, size_t> last;  // each file's last event in batch
-      if (batch != nullptr && !gained.empty()) {
-        for (size_t i = 0; i < batch->size(); ++i) {
-          if (!(*batch)[i].isDir) {
-            last.insert_or_assign((*batch)[i].path, i);
-          }
-        }
-      }
       for (std::string & path : gained) {
-        if (listed != nullptr && listed->contains(path)) {
-          continue;
-        }
-        const auto it = last.find(path);
-        if (it != last.end() && (*batch)[it->second].type == WatchEventType::Delete) {
-          handed->push_back(it->second);  // the tree's until the rules moved: watched all along
+        if (
+          (listed != nullptr && listed->contains(path)) ||
+          (!treesMoved && oldRoots && watch_targets_cover(oldRoots, nullptr, path))  // the tree's until the rules moved
+        ) {
           continue;
         }
         if (poll_stat_member(path, false, meta)) {
@@ -2030,9 +2023,6 @@ namespace fast_fs_hash {
           events->push_back(RawEvent{.path = std::move(path), .type = WatchEventType::Delete, .isDir = false});
         }
       }
-    }
-    if (handed != nullptr) {
-      std::ranges::sort(*handed);
     }
     this->tracked_ = std::move(next);
     return true;
