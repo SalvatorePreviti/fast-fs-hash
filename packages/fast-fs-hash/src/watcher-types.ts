@@ -8,15 +8,24 @@
  * - `"deleted"`: in the index, gone from disk (or a folder now).
  * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
  * - `"unmerged"`: a conflict.
+ * - `"tracked"`: entries below it, as `git ls-files` lists them (a folder, a symlink over one, one gone).
  * - `"unknown"`: ask git. The path lies outside the work tree, in a submodule, a nested repository, a `.git`
- *   folder or behind a symlinked folder, or is a folder, the submodule itself, or on neither disk nor the index.
+ *   folder or behind a symlinked folder, or is a folder no entry lies below, the submodule itself, or on neither.
  *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
  *   symlink (a FIFO), or holds bytes git would convert first (any byte under a filter, `ident` or
  *   `working-tree-encoding` attribute; a CR under `core.autocrlf` or a line-ending attribute). Or the path, with
  *   non-ASCII bytes, is not in the index under `core.precomposeUnicode`. On Windows, a tracked file whose stat
  *   must be compared.
  */
-export type GitFileStatus = "clean" | "modified" | "added" | "deleted" | "untracked" | "unmerged" | "unknown";
+export type GitFileStatus =
+  | "clean"
+  | "modified"
+  | "added"
+  | "deleted"
+  | "untracked"
+  | "unmerged"
+  | "tracked"
+  | "unknown";
 
 /** Options for {@link gitStatus} / {@link gitStatusSync}. */
 export interface GitStatusOptions {

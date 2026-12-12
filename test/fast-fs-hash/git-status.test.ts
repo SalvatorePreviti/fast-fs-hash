@@ -303,7 +303,7 @@ describe("gitStatus", () => {
       conflict: { "a.txt": "unmerged" },
       split: { "a.txt": "clean", "b.txt": "modified", "c.txt": "clean", "d.txt": "modified" },
       sparse: { "in/a.txt": "clean", "out/b.txt": "clean" },
-      sparseFolderFirst: { out: "unknown", "out/b.txt": "clean" }, // its folder asked too: the same answer
+      sparseFolderFirst: { out: "tracked", "out/b.txt": "clean" }, // its folder asked too: the same answer
       sha256: { "a.txt": "clean", "b.txt": "modified" },
       folding: { "NAME.TXT": "clean", "A.txt": "clean", "b.txt": "clean" },
     });
@@ -339,7 +339,7 @@ describe("gitStatus", () => {
     }
   });
 
-  it("hashes content past many blocks in both object formats, reads a symlink git keeps as a file, and asks git for a folder or another normalization", () => {
+  it("hashes content past many blocks in both object formats, reads a symlink git keeps as a file, and asks git for another normalization", () => {
     const big = "x".repeat(200_000);
     const sha1 = repo({ "big.txt": big, "edited.txt": big });
     const sha256 = repo({ "big.txt": big, "edited.txt": big }, ["--object-format=sha256"]);
@@ -376,9 +376,34 @@ describe("gitStatus", () => {
       sha1: { "big.txt": "clean", "edited.txt": "modified" },
       sha256: { "big.txt": "clean", "edited.txt": "modified" },
       links: { l: "clean", m: "modified" },
-      unicode: { [nfc]: "clean", [nfd]: "unknown", f: "unknown" },
+      unicode: { [nfc]: "clean", [nfd]: "unknown", f: "tracked" },
     });
   });
+
+  it.skipIf(isWindows)(
+    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone; unknown for a folder with none",
+    () => {
+      const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1" });
+      mkdirSync(join(dir, "d"));
+      writeFileSync(join(dir, "d", "u.txt"), "1"); // untracked
+      writeFileSync(join(dir, "u.txt"), "1");
+      execFileSync("mv", [join(dir, "a"), join(dir, "a-real")]);
+      symlinkSync("a-real", join(dir, "a")); // a link where git tracks a folder
+      rmSync(join(dir, "gone"), { recursive: true });
+
+      expect(statuses(dir, ["a", "c", "c/z.txt", "d", "e", "e/f", "gone", "u.txt", "a-real"])).toEqual({
+        a: "tracked",
+        c: "tracked",
+        "c/z.txt": "clean",
+        d: "unknown",
+        e: "tracked",
+        "e/f": "tracked",
+        gone: "tracked",
+        "u.txt": "untracked",
+        "a-real": "unknown",
+      });
+    },
+  );
 
   it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index, a file or a kind it cannot read", () => {
     const caseful = repo({ "a.txt": "one\n" });
@@ -542,7 +567,7 @@ describe("gitStatus", () => {
       xdg: ["unknown"],
       indexOnly: { "a.txt": "unknown" },
       indexOnlySub: { "sub/a.txt": "unknown" },
-      indexOnlySubFolderFirst: { sub: "unknown", "sub/a.txt": "unknown" }, // its folder asked too: the same answer
+      indexOnlySubFolderFirst: { sub: "tracked", "sub/a.txt": "unknown" }, // its folder asked too: the same answer
       none: { "a.txt": "modified" },
       minimal: { "a.txt": "clean" }, // git trusts the stat it compares, as git diff does
       fullStat: { "b.txt": "modified" },

@@ -1,21 +1,21 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-12-12T16:06:34.294Z",
+  "generatedAt": "2026-12-12T18:41:01.258Z",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "047f6b58b7a3f5f00819fd6880e45c5df4cdde87c48cc051080ab25ff00a7fb0",
-      "bytes": 88646,
-      "lines": 2571
+      "sha256": "dfe044f0b7447ca02341eb1d0927035c69bbb96bcf1ff7b71e11586a712f6ada",
+      "bytes": 88658,
+      "lines": 2572
     },
     "index.d.cts": {
-      "sha256": "c624cb8da36868a54d1c696459417aba1b37dfd7dd701523acb0767bc6f1dfe8",
-      "bytes": 142421,
-      "lines": 2543
+      "sha256": "410e7a85e0112fe537e43d79b9770850aaf951015908be6cb58955585bf30a33",
+      "bytes": 142541,
+      "lines": 2544
     },
     "index.d.ts": {
-      "sha256": "c624cb8da36868a54d1c696459417aba1b37dfd7dd701523acb0767bc6f1dfe8",
-      "bytes": 142421,
-      "lines": 2543
+      "sha256": "410e7a85e0112fe537e43d79b9770850aaf951015908be6cb58955585bf30a33",
+      "bytes": 142541,
+      "lines": 2544
     },
     "index.mjs": {
       "sha256": "dbad811456efca0a6b22a0e097aa4e3ab65420cd370148f86ffa563d455678d1",
@@ -48,9 +48,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "fb4a4cdeadba70a024871827f4431310591c66d86cb693ac71e0485204bb4b86",
-        "bytes": 50655,
-        "lines": 1320
+        "sha256": "ca4be6bb5393715e1541b8520c711c9ae03e246c0d7ec691a23974e3751b2198",
+        "bytes": 50668,
+        "lines": 1321
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
@@ -108,9 +108,9 @@
         "lines": 443
       },
       "watcher-types.ts": {
-        "sha256": "4177127d54c2d31c6804b524008656e79f420f6c31dac4f8c03065fe7fdd803d",
-        "bytes": 24376,
-        "lines": 366
+        "sha256": "4317855cba61d58001db596f050a8144c53501c6c42851ecd56ab38eb664f6fe",
+        "bytes": 24514,
+        "lines": 375
       }
     },
     "native": {
@@ -190,9 +190,9 @@
         "lines": 65
       },
       "git-status-core.h": {
-        "sha256": "d520756ab5b987cf7cd478ac71b0e11739e10d271cc58623f3ac8ca1ad803a3c",
-        "bytes": 18534,
-        "lines": 447
+        "sha256": "bfeb0b544a07ca27ac0557d7c209421bb616649f9fc8a6e372d5c13ef495f828",
+        "bytes": 20454,
+        "lines": 485
       },
       "includes.h": {
         "sha256": "c65712f2b9ccad0c7a38f198183f5a770f067e9e0d1ef169923c4324ccd8d404",
