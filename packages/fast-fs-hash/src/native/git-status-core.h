@@ -452,28 +452,25 @@ namespace fast_fs_hash {
     }
 
     if (!holders.empty()) [[unlikely]] {
-      // Index entries below a folder, a symlink or an absent path answer it tracked, as git ls-files lists them: one
-      // more pass, which only such a query pays.
-      std::unordered_set<std::string_view, GitStatusNameHash, GitStatusNameEqual> names(
+      // Index entries below a folder, a symlink or an absent path answer it tracked, as git ls-files lists them (names
+      // folded under core.ignoreCase): one more pass, which only such a query pays.
+      std::unordered_map<std::string_view, bool, GitStatusNameHash, GitStatusNameEqual> below(
         holders.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
       );
       for (const size_t i : holders) {
-        names.emplace(rels[i]);
+        below.emplace(rels[i], false);
       }
-      std::unordered_set<std::string_view, GitStatusNameHash, GitStatusNameEqual> below(
-        holders.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
-      );
-      const bool read =
-        git_index_each_(gitDir, oidSize, [&](const std::string & name, const GitIndexEntry & /*entry*/) {
-          for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
-            if (const auto it = names.find(std::string_view(name.data(), slash)); it != names.end()) {
-              below.insert(*it);
+      if (git_index_each_(gitDir, oidSize, [&](const std::string & name, const GitIndexEntry & /*entry*/) {
+            for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
+              if (const auto it = below.find(std::string_view(name.data(), slash)); it != below.end()) {
+                it->second = true;
+              }
             }
+          })) {
+        for (const size_t i : holders) {
+          if (below.find(rels[i])->second) {
+            out[i] = GIT_STATUS_TRACKED;
           }
-        });
-      for (const size_t i : holders) {
-        if (read && below.contains(rels[i])) {
-          out[i] = GIT_STATUS_TRACKED;
         }
       }
     }

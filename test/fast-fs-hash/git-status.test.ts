@@ -381,17 +381,22 @@ describe("gitStatus", () => {
   });
 
   it.skipIf(isWindows)(
-    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone; unknown for a folder with none",
+    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone, folding case; unknown for a folder with none",
     () => {
-      const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1" });
+      const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1", "file/k.txt": "1" });
       mkdirSync(join(dir, "d"));
       writeFileSync(join(dir, "d", "u.txt"), "1"); // untracked
       writeFileSync(join(dir, "u.txt"), "1");
       execFileSync("mv", [join(dir, "a"), join(dir, "a-real")]);
       symlinkSync("a-real", join(dir, "a")); // a link where git tracks a folder
       rmSync(join(dir, "gone"), { recursive: true });
+      rmSync(join(dir, "file"), { recursive: true });
+      writeFileSync(join(dir, "file"), "1"); // a file where git tracks a folder: answered as a file
+      const folding = repo({ "c/z.txt": "1" });
+      git(folding, "config", "core.ignoreCase", "true");
 
-      expect(statuses(dir, ["a", "c", "c/z.txt", "d", "e", "e/f", "gone", "u.txt", "a-real"])).toEqual({
+      expect(statuses(folding, ["C"])).toEqual({ C: "tracked" }); // names fold, as the file answers do
+      expect(statuses(dir, ["a", "c", "c/z.txt", "d", "e", "e/f", "gone", "file", "u.txt", "a-real"])).toEqual({
         a: "tracked",
         c: "tracked",
         "c/z.txt": "clean",
@@ -399,6 +404,7 @@ describe("gitStatus", () => {
         e: "tracked",
         "e/f": "tracked",
         gone: "tracked",
+        file: "untracked",
         "u.txt": "untracked",
         "a-real": "unknown",
       });
