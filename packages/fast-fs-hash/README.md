@@ -589,7 +589,8 @@ each work tree's index is read and such a file is watched as `files` are (see be
 function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
 git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
 first needs it. A `.gitignore` in a watched tree is read again when it changes: what it now ignores is reported
-deleted, what it no longer ignores created and watched. A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way, and each file of the trees under it that stays watched is reported `update`: its work tree changed, though it did not (a nested repository's `.git` removed hands its files to the outer work tree, which `gitStatus` then answers for; a repository deeper inside keeps its own). The files no
+deleted, what it no longer ignores created and watched. A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way, and each file of the trees under it that stays watched is reported `update`: its work tree changed, though it did not (a nested repository's `.git` removed hands its files to the outer work tree, which `gitStatus` then answers for; a repository deeper inside keeps its own). One made or removed while no root reached the folder (before `start()`, or
+before `setPaths()` adds its root) reports nothing, as a root added reports none of its files. The files no
 event of the trees reaches (a `.gitignore` a rule ignores, which git still reads; a `.gitignore` or `.git` in a root's
 parent folders; `info/exclude`, `core.excludesFile`, git's config) are checked with the roots, every half second
 (with `"poll"`, at each scan) and at each `flush()`, and a change applies the same way; a rewrite of the same size
