@@ -1387,8 +1387,8 @@ namespace fast_fs_hash {
 
   /** git's racy-clean answer for a backend that cannot tell a write after its read from one before it: poll sees no
    *  write, FSEvents flags a write in an event that may come after the read it preceded, or for a mode change. A racy
-   *  file record (FileMeta::racy) keeps its content's hash, and a read with an equal stat over it is judged by content.
-   */
+   *  file record (FileMeta::racy) keeps its content's hash, and a read with an equal stat over it is judged by content;
+   *  one handed over at a swap to poll has none until poll's first scan reads it (fh:T203). */
   class RacyContent final {
    public:
     /** `now`, just read for `abs` over the record `old` (null: none): an update into `out` when the stat is equal
@@ -1735,7 +1735,8 @@ namespace fast_fs_hash {
     }
 
     /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
-     *  pool, diffs against it, so a change since that baseline is delivered. */
+     *  pool, diffs against it, so a change since that baseline is delivered, but for a same-size write within the
+     *  tick, whose racy record comes with no hash (fh:T203). */
     void startFrom(WatchBaseline from) {
       this->snapshot_ = std::move(from.known);  // gen 0, older than every scan's: the first sweep sees each entry
       this->scannedTreeRoots_ =
