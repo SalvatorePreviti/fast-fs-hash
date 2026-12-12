@@ -930,7 +930,7 @@ namespace fast_fs_hash {
       m.link = reparse;
       m.mtime_ns = poll_filetime_ns_(fd.ftLastWriteTime);
       m.size = m.isDir ? 0 : (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-      m.racy = !m.isDir && watch_racy(m.mtime_ns);
+      m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a link's content is its target's, not its own
       meta = m;
       return true;
     }

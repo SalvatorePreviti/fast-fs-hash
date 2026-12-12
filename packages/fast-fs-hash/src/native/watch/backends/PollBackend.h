@@ -216,7 +216,7 @@ namespace fast_fs_hash {
     meta.size = static_cast<uint64_t>(st.st_size);
     meta.ino = static_cast<uint64_t>(st.st_ino);
     meta.link = S_ISLNK(st.st_mode);
-    meta.racy = !S_ISDIR(st.st_mode) && watch_racy(meta.mtime_ns);
+    meta.racy = S_ISREG(st.st_mode) && watch_racy(meta.mtime_ns);  // a link's content is its target's, not its own
     return meta;
   }
 
@@ -346,7 +346,7 @@ namespace fast_fs_hash {
     m.link = reparse;
     m.mtime_ns = poll_filetime_ns_(fad.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
-    m.racy = !m.isDir && watch_racy(m.mtime_ns);
+    m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a link's content is its target's, not its own
     meta = m;
     if (dev) {
       *dev = 0;
@@ -852,7 +852,7 @@ namespace fast_fs_hash {
     en.meta.isDir = isDir;
     en.meta.mtime_ns = e.mtime_ns;
     en.meta.size = isDir ? 0 : e.size;
-    en.meta.racy = !isDir && watch_racy(e.mtime_ns);
+    en.meta.racy = !isDir && !reparse && watch_racy(e.mtime_ns);  // a link's content is its target's, not its own
   }
 
 #endif  // _WIN32

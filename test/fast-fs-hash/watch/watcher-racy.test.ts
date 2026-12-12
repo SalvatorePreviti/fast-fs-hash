@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -134,6 +134,24 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
 
     expect(netIn(added, batches)).toEqual(["update f.txt"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reports nothing for a link in the tree, its own mtime within the tick, when the file outside it is rewritten",
+    async () => {
+      const dir = fresh();
+      const outside = fresh();
+      writeFileSync(join(outside, "t.txt"), "aaaa");
+      symlinkSync(join(outside, "t.txt"), join(dir, "l"));
+      const at = nextSecond();
+      lutimesSync(join(dir, "l"), at, at); // the link itself racy: its content is its target path, not the file's
+      const { w, batches } = await watch(dir);
+
+      writeFileSync(join(outside, "t.txt"), "bbbb");
+      await w.flush();
+
+      expect(netIn(dir, batches)).toEqual([]);
+    },
+  );
 
   // FSEvents carries a write's flag into a later event of the same file, and Windows reports a mode change as modified.
   it.runIf(["kqueue", "inotify", "poll"].includes(resolved))(
