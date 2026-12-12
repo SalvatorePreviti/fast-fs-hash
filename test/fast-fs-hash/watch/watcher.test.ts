@@ -4894,16 +4894,18 @@ for (const backend of WATCH_BACKENDS) {
       };
       await step(); // FSEvents may report the setup's link late
 
+      lutimesSync(ln, new Date(2001, 0, 1), new Date(2001, 0, 1));
+      await step(); // FSEvents may carry the link's create in this touch's event
+      lutimesSync(ln, new Date(2002, 0, 1), new Date(2002, 0, 1)); // this one never
+      const touched = await step();
       rmSync(ln);
       symlinkSync(join(dir, "q2"), ln);
       const repointed = await step();
-      lutimesSync(ln, new Date(2001, 0, 1), new Date(2001, 0, 1));
-      const touched = await step();
       rmSync(ln);
 
-      expect({ repointed, touched, removed: await step() }).toEqual({
-        repointed: ["update t/ln", "update t/ln/m.txt"],
+      expect({ touched, repointed, removed: await step() }).toEqual({
         touched: w.backend === "kqueue" ? [] : ["update t/ln"], // kqueue's one node at the path follows the link
+        repointed: ["update t/ln", "update t/ln/m.txt"],
         removed: ["delete t/ln", "delete t/ln/m.txt"],
       });
     });
