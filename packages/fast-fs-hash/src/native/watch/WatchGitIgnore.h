@@ -1160,8 +1160,8 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** `folder` was first seen holding `.git` by a walk or a lookup: a move, unless during a backend's baseline
-     *  (baselining) or the folder is new. */
+    /** `folder` was first seen holding `.git` by a walk: a move, unless during a backend's baseline (baselining); a
+     *  new folder's update folds into its files' creates. */
     void noteFound_(const std::string & folder) {
       if (this->baselining_) {
         return;
