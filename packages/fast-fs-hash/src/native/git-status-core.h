@@ -97,8 +97,8 @@ namespace fast_fs_hash {
   };
 
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
-   *  (absent, a folder, in a `.git` folder, behind a symlinked folder, or under a nested repository below `top`).
-   *  `holder`: absent, a folder or a symlink, so index entries may lie below it (GIT_STATUS_TRACKED). */
+   *  (absent, a folder, a FIFO or socket, in a `.git` folder, behind a symlinked folder, or under a nested repository
+   *  below `top`). `holder`: anything but a regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
   inline uint8_t git_status_untracked_(const std::string & top, const std::string & path, bool fold, bool & holder) {
 #ifdef _WIN32
     std::wstring wide;
@@ -114,7 +114,7 @@ namespace fast_fs_hash {
 #else
     struct stat st{};
     const bool absent = ::lstat(path.c_str(), &st) != 0;
-    holder = absent || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode);
+    holder = absent || !S_ISREG(st.st_mode);  // git lists a regular file itself, nothing else here
     if (absent || (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))) {
       return GIT_STATUS_UNKNOWN;  // a folder, or a FIFO or socket: git lists neither as untracked
     }
