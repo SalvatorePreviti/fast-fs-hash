@@ -1997,7 +1997,7 @@ namespace fast_fs_hash {
       const bool listedHere = listed != nullptr && listed->contains(path);
       const bool held = listedHere || (oldRoots && watch_targets_cover(oldRoots, nullptr, path));
       if (held) {
-        // Whichever refresh sees the rules move: FSEvents moves them on its queue before it pushes the tree's delete.
+        // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete.
         this->handing_.push_back(path);  // ascending, as `gained`; none was tracked, so none is kept
       }
       // A file the tree held until the rules moved is no news; with the index moved too, a forced add may be.

@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -110,6 +111,21 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     expect({ tracked: await s.events(), plain: await plain.events() }).toEqual({
       tracked: ["update gen/t.ts", "update x.log"],
       plain: [],
+    });
+  });
+
+  it("reports a tracked file the rules ignore as updated when it is saved by a rename or removed and written again", async () => {
+    const dir = ignoringRepo();
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    writeFileSync(join(dir, "gen", "t.ts.tmp"), "2"); // ignored, untracked: no news
+    renameSync(join(dir, "gen", "t.ts.tmp"), join(dir, "gen", "t.ts"));
+    const replaced = await s.events();
+    rmSync(join(dir, "x.log"));
+    writeFileSync(join(dir, "x.log"), "3");
+    expect({ replaced, rewritten: await s.events() }).toEqual({
+      replaced: ["update gen/t.ts"],
+      rewritten: ["update x.log"],
     });
   });
 
