@@ -1756,6 +1756,8 @@ namespace fast_fs_hash {
       if (!evs.empty()) {
         self->w_->ingest(evs);  // a leading-edge onChange may close us, or ask another barrier, here; an empty scan
                                 // never restarts the debounce of what is pending
+      } else {
+        self->w_->ingestSoon(evs);  // a rule move the scan judged by, with nothing to merge
       }
       if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
         self->kickScan_();  // asked while this scan ran
@@ -1956,7 +1958,11 @@ namespace fast_fs_hash {
   }
 
   inline bool Watcher::refreshTracked_(
-    bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & tree, std::vector<RawEvent> * events
+    bool treesMoved,
+    const std::shared_ptr<const std::vector<std::string>> & tree,
+    std::vector<RawEvent> * events,
+    const std::vector<RawEvent> * batch,
+    std::vector<size_t> * handed
   ) {
     const uint64_t rulesId = this->ignore_->git->id();
     const bool rootsMoved = !this->trackedRoots_ || *this->trackedRoots_ != *tree;
@@ -1964,6 +1970,7 @@ namespace fast_fs_hash {
       return false;
     }
     this->trackedRulesId_ = rulesId;
+    this->rulesDeferred_ = false;
     this->trackedRoots_ = tree;
     const std::vector<std::string> & treeRoots = *tree;
     std::vector<std::string> next = this->trackedIgnored_(treeRoots);
@@ -1975,8 +1982,24 @@ namespace fast_fs_hash {
       std::vector<std::string> gained;
       std::ranges::set_difference(next, this->tracked_, std::back_inserter(gained));
       const auto * listed = this->callerMembers_.get();  // watched all along: no news
+      std::unordered_map<std::string_view, size_t> last;  // each file's last event in batch
+      if (batch != nullptr && !gained.empty()) {
+        for (size_t i = 0; i < batch->size(); ++i) {
+          if (!(*batch)[i].isDir) {
+            last.insert_or_assign((*batch)[i].path, i);
+          }
+        }
+      }
       for (std::string & path : gained) {
-        if ((listed == nullptr || !listed->contains(path)) && poll_stat_member(path, false, meta)) {
+        if (listed != nullptr && listed->contains(path)) {
+          continue;
+        }
+        const auto it = last.find(path);
+        if (it != last.end() && (*batch)[it->second].type == WatchEventType::Delete) {
+          handed->push_back(it->second);  // the tree's until the rules moved: watched all along
+          continue;
+        }
+        if (poll_stat_member(path, false, meta)) {
           events->push_back(
             RawEvent{
               .path = std::move(path),
@@ -2007,6 +2030,9 @@ namespace fast_fs_hash {
           events->push_back(RawEvent{.path = std::move(path), .type = WatchEventType::Delete, .isDir = false});
         }
       }
+    }
+    if (handed != nullptr) {
+      std::ranges::sort(*handed);
     }
     this->tracked_ = std::move(next);
     return true;

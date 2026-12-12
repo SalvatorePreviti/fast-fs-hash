@@ -291,7 +291,8 @@ export interface WatchOptions {
    * `core.excludesFile`) ignore, as {@link files} are watched, since git never ignores a tracked file; {@link ignore}
    * and {@link ignoreRules} still apply to them. Each work tree's index is read at start and again when it or the
    * rules change, checked every half second and at each `flush()`: a file it starts tracking there is reported
-   * created, one it stops tracking deleted.
+   * created, one it stops tracking deleted. A rule change alone reports none of them: a tracked file a new rule
+   * ignores is watched before and after.
    * Default false.
    */
   gitTracked?: boolean | undefined;

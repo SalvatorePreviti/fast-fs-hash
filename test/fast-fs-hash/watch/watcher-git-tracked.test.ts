@@ -172,12 +172,12 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const unruled = [...(await s.events()), ...(await s.events())];
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({
-      touched: [["create f/t.ts", "delete f/t.ts"], ["update f/t.ts"]].some((t) => t.join() === ruled.join()),
+      ruled,
       ignored,
       unruled,
       released: await s.events(),
     }).toEqual({
-      touched: true, // a rule newly ignoring it: delete then create at the next check, or one update
+      ruled: [], // flushed at once (poll hands the tree's half first), then again: nothing, watched all along
       ignored: ["update f/t.ts"],
       unruled: ["update .gitignore"],
       released: ["update gen/t.ts"],

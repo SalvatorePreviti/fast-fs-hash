@@ -419,6 +419,14 @@ namespace fast_fs_hash {
     /** Swap the targets to `tree` and the listed files (the caller's, with tracked_ once started), then retarget the
      *  backend; `byCaller`: a target change the caller made, which the git work trees follow. */
     void setTargets_(const std::shared_ptr<const std::vector<std::string>> & tree, bool byCaller) {
+      const bool outer = !std::exchange(this->retargeting_, true);  // a drain's batch it hands back is taken as is
+      this->swapTargets_(tree, byCaller);
+      if (outer) {
+        this->retargeting_ = false;
+      }
+    }
+
+    void swapTargets_(const std::shared_ptr<const std::vector<std::string>> & tree, bool byCaller) {
       const bool starting = this->starting_();
       const bool gitRead = this->gitState_ || this->gitTracked_;
       std::vector<RawEvent> gitEvents;
@@ -450,13 +458,13 @@ namespace fast_fs_hash {
         membersChanged = members ? !this->members_ || *this->members_ != *members : this->members_ != nullptr;
       }
       if (!rootsChanged && !membersChanged) {
-        this->ingestSoon(gitEvents);
+        this->mergeSoon_(gitEvents);
         return;
       }
       if (this->backend_ && !starting && !drained) {
         this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets
       }
-      this->ingestSoon(gitEvents);  // before the prune: what the new targets do not cover goes
+      this->mergeSoon_(gitEvents);  // before the prune: what the new targets do not cover goes
       {
         const std::scoped_lock lk(this->cfgMu_);
         this->treeRoots_ = tree;
@@ -679,14 +687,12 @@ namespace fast_fs_hash {
       };
     }
 
-    /** Ingest raw events on the loop thread (loop-thread backends call directly). */
+    /** Ingest a backend's raw events on the loop thread (loop-thread backends call directly). */
     void ingest(const std::vector<RawEvent> & evs) {
       if (this->closing_) {
         return;
       }
-      for (const auto & event : evs) {
-        this->merge_(event);
-      }
+      this->takeBatch_(evs, this->gitTracked_ ? this->ignore_->git->id() : 0);
       this->armDebounce_();
     }
 
@@ -694,13 +700,45 @@ namespace fast_fs_hash {
      *  drain) in the order read, as `ingest` does, but arm their delivery at the next loop turn:
      *  no onChange runs inside the JS call that asked. */
     void ingestSoon(const std::vector<RawEvent> & evs) {
+      if (this->closing_) {
+        return;
+      }
+      if (this->takeBatch_(evs, this->gitTracked_ ? this->ignore_->git->id() : 0)) {
+        uv_async_send(&this->deliverAsync_);  // drainInbox_ ingests nothing more, then arms the debounce
+      }
+    }
+
+    /** The core's own events (git's, tracked_'s), merged as `ingestSoon` merges a backend's. */
+    void mergeSoon_(const std::vector<RawEvent> & evs) {
       if (this->closing_ || evs.empty()) {
         return;
       }
       for (const auto & event : evs) {
         this->merge_(event);
       }
-      uv_async_send(&this->deliverAsync_);  // drainInbox_ ingests nothing more, then arms the debounce
+      uv_async_send(&this->deliverAsync_);
+    }
+
+    /** A backend's batch, merged in order: one judged under rules (`rulesId`, 0 unknown) other than tracked_'s first
+     *  moves tracked_ to the new rules, so a tracked file the tree stops watching as tracked_ takes it over is neither
+     *  deleted nor created; the targets follow once the batch has merged. Whether anything merged. */
+    bool takeBatch_(const std::vector<RawEvent> & evs, uint64_t rulesId) {
+      std::vector<RawEvent> tracked;
+      std::vector<size_t> handed;  // indexes in evs of the tree's deletes of files tracked_ took over, ascending
+      const bool moved = rulesId != 0 && rulesId != this->trackedRulesId_ && !this->retargeting_ &&
+        !this->starting_() && this->refreshTracked_(false, this->snapshotConfig().treeRoots, &tracked, &evs, &handed);
+      for (size_t i = 0, next = 0; i < evs.size(); ++i) {
+        if (next < handed.size() && handed[next] == i) [[unlikely]] {
+          ++next;
+        } else {
+          this->merge_(evs[i]);
+        }
+      }
+      if (moved) [[unlikely]] {
+        this->setTargets_(this->snapshotConfig().treeRoots, false);
+        this->mergeSoon_(tracked);  // after the swap: a target change drops what its targets do not cover
+      }
+      return evs.size() > handed.size() || !tracked.empty();
     }
 
     /** Enqueue raw events from an off-loop backend's thread; wakes the loop, which ingests
@@ -708,6 +746,9 @@ namespace fast_fs_hash {
     void pushEventsFromBackendThread(std::vector<RawEvent> evs) {
       {
         const std::scoped_lock lk(this->inboxMu_);
+        if (this->gitTracked_) {
+          this->inboxRulesId_ = this->ignore_->git->id();  // the rules this thread judged them under, its moves done
+        }
         if (this->inbox_.empty()) {
           this->inbox_ = std::move(evs);
         } else {
@@ -784,16 +825,21 @@ namespace fast_fs_hash {
       std::vector<RawEvent> evs;
       std::vector<std::pair<std::string, std::string>> errs;
       uint64_t met;
+      uint64_t rulesId;  // the rules the inboxed batches were judged under (0: none since the last take)
       {
         const std::scoped_lock lk(this->inboxMu_);
         evs.swap(this->inbox_);
         errs.swap(this->errorInbox_);
         met = this->inboxBarrierMet_;
+        rulesId = std::exchange(this->inboxRulesId_, 0);
       }
       for (const auto & error : errs) {
         this->deliverError_(error.first, error.second);
       }
-      this->ingest(evs);
+      if (!this->closing_) {
+        this->takeBatch_(evs, rulesId);
+        this->armDebounce_();
+      }
       if (this->closing_) {
         return;  // closing resolved every barrier already
       }
@@ -829,7 +875,7 @@ namespace fast_fs_hash {
           this->members_ = std::move(members);
         }
         this->retargetBackend_(true, false);
-        this->ingestSoon(gitEvents);  // before the prune: what the new targets do not cover goes
+        this->mergeSoon_(gitEvents);  // before the prune: what the new targets do not cover goes
         const WatchConfigSnapshot cfg = this->snapshotConfig();
         this->pruneUndelivered_(cfg.treeRoots, cfg.members);
       }
@@ -1154,7 +1200,7 @@ namespace fast_fs_hash {
       }
       std::vector<RawEvent> moved;
       const bool changed = this->resolveGitTrees_(this->gitRoots_, true, this->gitState_ ? &moved : nullptr);
-      this->ingestSoon(moved);
+      this->mergeSoon_(moved);
       return changed;
     }
 
@@ -1164,24 +1210,32 @@ namespace fast_fs_hash {
     }
 
     /** After checkGitState_ (`treesMoved` its answer): tracked_ follows the indexes and the rules, a file it gains
-     *  reported created and one it loses deleted. */
+     *  reported created and one it loses deleted. A rule move waits one check for the backend batch judged by it
+     *  (takeBatch_), which every backend hands over, empty too, before it meets a barrier. */
     void checkTracked_(bool treesMoved) {
       if (!this->gitTracked_) [[likely]] {
+        return;
+      }
+      if (this->ignore_->git->id() != this->trackedRulesId_ && !std::exchange(this->rulesDeferred_, true)) {
         return;
       }
       const WatchConfigSnapshot cfg = this->snapshotConfig();
       std::vector<RawEvent> events;
       if (this->refreshTracked_(treesMoved, cfg.treeRoots, &events)) [[unlikely]] {
         this->setTargets_(cfg.treeRoots, false);
-        this->ingestSoon(events);  // after the swap: a target change drops what its targets do not cover
+        this->mergeSoon_(events);  // after the swap: a target change drops what its targets do not cover
       }
     }
 
-    /** The files tracked_ holds read again when an index's entries (`treesMoved`), the rules or the tree roots moved;
-     * whether it changed. With `events`, a file gained is reported created, and one lost deleted when it is gone from
-     * disk or the rules ignore it. */
+    /** tracked_ read again when an index (`treesMoved`), the rules or the roots moved; whether it changed. `events`: a
+     * gain created, a loss deleted when gone or ignored; a gain whose last event in `batch` is a delete was the tree's
+     * until the rules moved: that index goes to `handed` (ascending), the file reported nothing. */
     bool refreshTracked_(
-      bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & treeRoots, std::vector<RawEvent> * events
+      bool treesMoved,
+      const std::shared_ptr<const std::vector<std::string>> & treeRoots,
+      std::vector<RawEvent> * events,
+      const std::vector<RawEvent> * batch = nullptr,
+      std::vector<size_t> * handed = nullptr
     );
 
     /** The files the indexes of gitTrees_ track under the tree roots that git's own ignore files ignore and the
@@ -1422,6 +1476,9 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
+    bool rulesDeferred_ = false;  // a check saw the rules move and left them to their batch (checkTracked_)
+    uint64_t inboxRulesId_ = 0;  // under inboxMu_: the rules the inboxed batches were judged under (gitTracked)
+    bool retargeting_ = false;  // inside setTargets_
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
     std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed
