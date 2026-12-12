@@ -394,6 +394,11 @@ namespace fast_fs_hash {
       // root as no folder and would drop it.
       const bool rootIsTarget = this->isRoot_(root);
       const bool shallow = this->members_ && !this->treeWalks_(root);  // a member's folder: lists its members only
+      if (this->ignore_ && this->ignore_->git) {
+        this->ignore_->git->checkTopsFrom(
+          root
+        );  // a .git removed while unwatched: no lookup here sees it (PollWalkBases)
+      }
       std::vector<Entry> stack;
       stack.push_back(
         Entry{
