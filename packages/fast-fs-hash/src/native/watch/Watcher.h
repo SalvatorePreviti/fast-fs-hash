@@ -726,8 +726,8 @@ namespace fast_fs_hash {
       return merged != 0 || !tracked.empty();
     }
 
-    /** A file's delete the tree reports as it stops watching it while tracked_ watches it, still on disk: no news. */
-    bool handedOver_(const RawEvent & event) const;
+    /** The tree's one delete of a file tracked_ took over from it (handing_), still on disk: no news. */
+    bool handedOver_(const RawEvent & event);
 
     /** Enqueue raw events from an off-loop backend's thread; wakes the loop, which ingests
      *  them at its next turn, after what the inbox already holds. */
@@ -1450,6 +1450,7 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
+    std::vector<std::string> handing_;  // gains of the last refresh the tree watched until then: its delete is no news
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
     std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed

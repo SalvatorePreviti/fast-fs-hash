@@ -1644,11 +1644,17 @@ namespace fast_fs_hash {
     /** Baseline what the new targets add before the call returns, as every backend does,
      *  so a change made right after is diffed by the next scan; forget what they drop. */
     void onTargetsChanged() override {
-      const std::scoped_lock lk(this->scanMu_);  // waits out a scan in flight on the pool
-      // A finished scan's results, which may be judged by the old targets, join pending_ before the core prunes it.
-      std::vector<RawEvent> handed;
-      handed.swap(this->scanEvents_);
+      std::vector<RawEvent> handed;  // a finished scan's results, judged by the old targets
+      this->rebaseline_(handed);
+      // They join pending_ before the core prunes it, outside scanMu_: the batch may move tracked_, whose re-target
+      // comes back here.
       this->w_->ingestSoon(handed);
+    }
+
+    /** onTargetsChanged under scanMu_, which waits out a scan in flight on the pool: its results into `handed`. */
+    void rebaseline_(std::vector<RawEvent> & handed) {
+      const std::scoped_lock lk(this->scanMu_);
+      handed.swap(this->scanEvents_);
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       const auto oldTree = this->scannedTreeRoots_;
       const auto oldMembers = this->scannedMembers_;
@@ -1955,10 +1961,14 @@ namespace fast_fs_hash {
     return true;
   }
 
-  inline bool Watcher::handedOver_(const RawEvent & event) const {
+  inline bool Watcher::handedOver_(const RawEvent & event) {
+    const auto it = std::ranges::lower_bound(this->handing_, event.path);
+    if (event.isDir || it == this->handing_.end() || *it != event.path) [[likely]] {
+      return false;
+    }
+    this->handing_.erase(it);  // its one delete
     FileMeta meta;
-    return this->gitTracked_ && !event.isDir && std::ranges::binary_search(this->tracked_, event.path) &&
-      poll_stat_member(event.path, false, meta);
+    return poll_stat_member(event.path, false, meta);
   }
 
   inline bool Watcher::refreshTracked_(
@@ -1977,6 +1987,7 @@ namespace fast_fs_hash {
     if (next == this->tracked_) [[likely]] {
       return false;
     }
+    this->handing_.clear();
     if (events != nullptr) {
       FileMeta meta;
       std::vector<std::string> gained;
@@ -1987,6 +1998,7 @@ namespace fast_fs_hash {
           (listed != nullptr && listed->contains(path)) ||
           (!treesMoved && oldRoots && watch_targets_cover(oldRoots, nullptr, path))  // the tree's until the rules moved
         ) {
+          this->handing_.push_back(path);  // ascending, as `gained`
           continue;
         }
         if (poll_stat_member(path, false, meta)) {

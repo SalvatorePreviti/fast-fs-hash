@@ -220,6 +220,25 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     expect({ ruled, written: await s.events() }).toEqual({ ruled: ["update .gitignore"], written: ["update f/t.ts"] });
   });
 
+  it("returns from a target change made while a scan that saw a rule start ignoring a tracked file's folder is done", async () => {
+    const dir = ignoringRepo();
+    mkdirSync(join(dir, "f"));
+    writeFileSync(join(dir, "f", "t.ts"), "1");
+    writeFileSync(join(dir, "a.txt"), "1");
+    git(dir, "add", "f/t.ts");
+    git(dir, "commit", "-qm", "f");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
+    const flushed = s.w.flush(); // poll: a scan on the pool, its result handed over at the next loop turn
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); // the scan ends, its turn not yet run
+    s.w.addFiles(join(dir, "a.txt")); // the members alone change: the git work trees are not read again
+    await flushed;
+    const ruled = [...(await s.events()), ...(await s.events())];
+    writeFileSync(join(dir, "f", "t.ts"), "2");
+    expect({ ruled, written: await s.events() }).toEqual({ ruled: ["update .gitignore"], written: ["update f/t.ts"] });
+  });
+
   it("leaves out a tracked file the caller's ignoreRules ignore, one outside the roots, and watches one below a root under the top", async () => {
     const dir = ignoringRepo();
     mkdirSync(join(dir, "src"));
