@@ -4896,7 +4896,7 @@ for (const backend of WATCH_BACKENDS) {
 
       lutimesSync(ln, new Date(2001, 0, 1), new Date(2001, 0, 1));
       await step(); // FSEvents may carry the link's create in this touch's event
-      lutimesSync(ln, new Date(2002, 0, 1), new Date(2002, 0, 1)); // this one never
+      lutimesSync(ln, new Date(2002, 0, 1), new Date(2002, 0, 1)); // may carry it too: both must report alike
       const touched = await step();
       rmSync(ln);
       symlinkSync(join(dir, "q2"), ln);
