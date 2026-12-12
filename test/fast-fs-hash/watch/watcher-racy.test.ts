@@ -86,6 +86,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       seen: ["update f.txt"],
     },
     { step: "a same-size write whose mtime is set back to one long before", at: "old", now: "bbbb", seen: [] },
+    { step: "a same-size write whose mtime is set back to one an hour ahead", at: "ahead", now: "bbbb", seen: [] },
     {
       step: "the same bytes written again within the tick",
       at: "next",
@@ -94,7 +95,8 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   ])("reports $step as $seen", async ({ at, now, seen }) => {
     const dir = fresh();
-    const seconds = at === "next" ? nextSecond() : OLD_S;
+    // A write sets the mtime near the clock: one far from it cannot hide a write.
+    const seconds = at === "next" ? nextSecond() : at === "ahead" ? nextSecond() + 3600 : OLD_S;
     writeAt(join(dir, "f.txt"), "aaaa", seconds);
     const { w, batches } = await watch(dir);
 
@@ -116,6 +118,21 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     await w.flush();
 
     expect([made, netIn(dir, batches)]).toEqual([["create f.txt"], ["update f.txt"]]);
+  });
+
+  it("reports such a write to a file in a root added after start", async () => {
+    const dir = fresh();
+    const added = fresh();
+    const at = nextSecond();
+    writeAt(join(added, "f.txt"), "aaaa", at);
+    const { w, batches } = await watch(dir);
+    w.add(added);
+    await w.flush();
+
+    writeAt(join(added, "f.txt"), "bbbb", at);
+    await w.flush();
+
+    expect(netIn(added, batches)).toEqual(["update f.txt"]);
   });
 
   // FSEvents carries a write's flag into a later event of the same file, and Windows reports a mode change as modified.
