@@ -724,10 +724,7 @@ for (const backend of WATCH_BACKENDS) {
       const w = watchers[watchers.length - 1];
       const step = async () => {
         await w.flush();
-        return batches
-          .splice(0)
-          .flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`))
-          .sort();
+        return netIn(root, batches.splice(0));
       };
       await step(); // FSEvents may report the setup's link late
 
@@ -880,9 +877,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(target, "b.log"), "22");
       await w.flush();
 
-      expect(
-        batches.flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`)).sort(),
-      ).toEqual(["update L/b.log", "update M/a.log"]);
+      expect(netIn(root, batches)).toEqual(["update L/b.log", "update M/a.log"]);
     });
 
     it("reports files under a followed symlink to the root's parent by the paths the symlink root's new target leaves", async () => {
@@ -1679,7 +1674,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "build", "out.js"), "22");
       await w.flush();
 
-      expect(relEvents(batches, dir)).toEqual(["update a.txt", "update build/out.js"]);
+      expect(netIn(dir, batches)).toEqual(["update a.txt", "update build/out.js"]);
     });
 
     it.skipIf(WINDOWS)("reports a link that is a root inside a watched folder re-pointed as an update", async () => {
@@ -1757,7 +1752,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(target, "22");
       await watchers[watchers.length - 1].flush();
 
-      expect(relEvents(batches, dir)).toEqual(["update build"]);
+      expect(netIn(dir, batches)).toEqual(["update build"]);
     });
 
     it("anchors a pattern holding a slash at its start or middle to the root", async () => {
@@ -3231,12 +3226,11 @@ for (const backend of WATCH_BACKENDS) {
         expect(
           SCANS_BESIDE_JS
             ? [
-                ["update a.txt", "create new.txt"],
-                ["delete a.txt", "create a.txt", "create new.txt"],
-                ["delete a.txt", "create a.txt", "update a.txt", "create new.txt"],
+                ["create new.txt", "update a.txt"],
+                ["create a.txt", "create new.txt", "delete a.txt"],
               ]
-            : [["update a.txt", "create new.txt"]],
-        ).toContainEqual(seenIn(root, batches));
+            : [["create new.txt", "update a.txt"]],
+        ).toContainEqual(netIn(root, batches));
       },
     );
 
@@ -3876,7 +3870,7 @@ for (const backend of WATCH_BACKENDS) {
         const w = watchers[watchers.length - 1];
         const step = async () => {
           await w.flush();
-          return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`));
+          return netIn(dir, batches.splice(0));
         };
         await step(); // FSEvents may report the setup's link late
 
@@ -4577,7 +4571,7 @@ for (const backend of WATCH_BACKENDS) {
       const step = async (act: () => void): Promise<string[]> => {
         act();
         await w.flush();
-        return seenIn(dir, batches.splice(0));
+        return netIn(dir, batches.splice(0));
       };
 
       expect({
@@ -5691,7 +5685,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "m", "b.txt"), "1");
       await w.flush();
 
-      expect(seenIn(dir, batches).sort()).toEqual(["create m/b.txt", "delete m/a.txt"]);
+      expect(netIn(dir, batches)).toEqual(["create m/b.txt", "delete m/a.txt"]);
     });
   });
 
