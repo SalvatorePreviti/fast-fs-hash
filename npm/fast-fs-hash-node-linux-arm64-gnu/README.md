@@ -873,7 +873,7 @@ ignore (`git ls-files -ci`, as `gen/` holding a file added with `git add -f`) is
 `ignore`, `ignoreRules` and `depth` still apply to it, and a submodule's files are not read. The index is read at
 `start()` and again when it or the rules change, checked as for `gitState`: a file it starts tracking there (`git add
 -f`, a checkout) is reported `create`, and one it stops tracking (`git rm --cached`, `git rm`) `delete`. A rule
-newly ignoring a tracked file may report it `delete`, then `create` at the next check: a `flush()` can fall between.
+change alone reports neither: a tracked file a new rule ignores, or one a rule stops ignoring, is watched before and after.
 
 A root may come and go, and its own path is reported as any path in it is: one removed (deleted, moved away, or removed
 with its parent folder) as a `delete` of each file under it, one missing at start or created again later as a `create`
