@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
+import { setTimeout as setTimeoutPromise } from "node:timers/promises";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
@@ -51,6 +52,17 @@ function git(cwd: string, ...args: (string | { input: string })[]): string {
   const input = typeof last === "object" ? last.input : undefined;
   const argv = args.filter((arg) => typeof arg === "string");
   return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
+}
+
+/** Resolves once `predicate` holds, checked every few ms; rejects past `timeoutMs`. */
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("timeout waiting for condition");
+    }
+    await setTimeoutPromise(2);
+  }
 }
 
 /** A work tree with one commit of a.txt on branch main. */
@@ -198,6 +210,46 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       ignored: ["update f/t.ts"],
       unruled: ["update .gitignore"],
       released: ["update gen/t.ts"],
+    });
+  });
+
+  it("judges a gain by the tree's delete when the index and the rules move at once: a file the tree held is no news, a forced add is created", async () => {
+    const dir = ignoringRepo();
+    mkdirSync(join(dir, "f"));
+    writeFileSync(join(dir, "f", "t.ts"), "1");
+    git(dir, "add", "f/t.ts");
+    git(dir, "commit", "-qm", "f");
+    writeFileSync(join(dir, "gen", "new.ts"), "1"); // ignored, untracked: watched by neither
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 0,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+    const events = (): string[] =>
+      batches
+        .splice(0)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))
+        .sort();
+    const delivered = (name: string) => () => batches.some((b) => b.events.some((e) => e.path.endsWith(name)));
+
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n"); // f/t.ts: from the tree to the tracked files
+    writeFileSync(join(dir, "b.txt"), "1");
+    git(dir, "add", "b.txt"); // the index moves in the same check
+    await waitFor(delivered(".gitignore")); // the backend's batch first, before a presence check reads the index
+    await w.flush();
+    const held = events();
+    git(dir, "add", "-f", "gen/new.ts");
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n*.tmp\n");
+    await waitFor(delivered("new.ts")); // unasked: no flush() decides it
+    await waitFor(delivered(".gitignore"));
+    expect({ held, forced: events() }).toEqual({
+      held: ["create b.txt", "update .gitignore"],
+      forced: ["create gen/new.ts", "update .gitignore"],
     });
   });
 

@@ -2084,6 +2084,12 @@ namespace fast_fs_hash {
       return false;
     }
     this->handing_.erase(it);  // its one delete
+    if (
+      const auto unsure = std::ranges::lower_bound(this->unsure_, event.path);
+      unsure != this->unsure_.end() && *unsure == event.path
+    ) {
+      this->unsure_.erase(unsure);  // the tree held it
+    }
     FileMeta meta;
     return poll_stat_member(event.path, false, meta);
   }
@@ -2104,9 +2110,12 @@ namespace fast_fs_hash {
     if (next == this->tracked_) [[likely]] {
       return false;
     }
-    std::erase_if(this->handing_, [&](const std::string & path) {
+    const auto untracked = [&](const std::string & path) {
       return !std::ranges::binary_search(next, path);
-    });
+    };
+    std::erase_if(this->handing_, untracked);
+    std::erase_if(this->unsure_, untracked);
+    const size_t unsureKept = this->unsure_.size();
     const auto kept =
       static_cast<std::ptrdiff_t>(this->handing_.size());  // still tracked: their delete may be on its way
     FileMeta meta;
@@ -2120,8 +2129,12 @@ namespace fast_fs_hash {
         // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete.
         this->handing_.push_back(path);  // ascending, as `gained`; none was tracked, so none is kept
       }
-      // A file the tree held until the rules moved is no news; with the index moved too, a forced add may be.
-      if (events == nullptr || listedHere || (held && !treesMoved)) {
+      if (events == nullptr || listedHere) {
+        continue;
+      }
+      if (held) {
+        // Watched by the tree until the rules moved, or by neither (a forced add): only the tree's delete tells.
+        this->unsure_.push_back(path);
         continue;
       }
       if (poll_stat_member(path, false, meta)) {
@@ -2137,6 +2150,14 @@ namespace fast_fs_hash {
       }
     }
     std::ranges::inplace_merge(this->handing_, this->handing_.begin() + kept);
+    if (this->unsure_.size() != unsureKept) [[unlikely]] {
+      std::ranges::inplace_merge(this->unsure_, this->unsure_.begin() + static_cast<std::ptrdiff_t>(unsureKept));
+      this->unsureSeq_ = this->barrierAsked_.load(std::memory_order_relaxed) + 1;  // every OS event before it
+      this->barrierAsked_.store(this->unsureSeq_, std::memory_order_release);
+      if (!this->starting_()) {
+        this->backend_->requestBarrier(this->unsureSeq_);  // else finishStart_ asks it
+      }
+    }
     if (events != nullptr) {
       std::vector<std::string> lost;
       std::ranges::set_difference(this->tracked_, next, std::back_inserter(lost));
@@ -2160,6 +2181,32 @@ namespace fast_fs_hash {
     }
     this->tracked_ = std::move(next);
     return true;
+  }
+
+  inline void Watcher::settleUnsure_() {
+    if (this->unsure_.empty() || this->barrierMet_ < this->unsureSeq_) [[likely]] {
+      return;
+    }
+    FileMeta meta;
+    std::vector<RawEvent> created;
+    for (std::string & path : this->unsure_) {
+      if (const auto it = std::ranges::lower_bound(this->handing_, path); it != this->handing_.end() && *it == path) {
+        this->handing_.erase(it);  // no delete of the tree's comes
+      }
+      if (poll_stat_member(path, false, meta)) {
+        created.push_back(
+          RawEvent{
+            .path = std::move(path),
+            .type = WatchEventType::Create,
+            .isDir = false,
+            .size = meta.size,
+            .mtime_ns = meta.mtime_ns,
+          }
+        );
+      }
+    }
+    this->unsure_.clear();
+    this->mergeSoon_(created);
   }
 
   /** Re-key presence to the current roots: an added root recorded silently, a kept one re-stated as a check does.

@@ -557,6 +557,7 @@ namespace fast_fs_hash {
       }
       const uint64_t seq = this->barrierAsked_.load(std::memory_order_relaxed) + 1;
       this->barrierAsked_.store(seq, std::memory_order_release);
+      this->barrierCalled_ = seq;
       if (ask != nullptr) {  // before the backend is asked: a loop-thread backend meets it inside the call
         ask->seq = seq;
         const std::scoped_lock lk(this->inboxMu_);
@@ -729,6 +730,10 @@ namespace fast_fs_hash {
     /** The tree's one delete of a file tracked_ took over from it (handing_), still on disk: no news. */
     bool handedOver_(const RawEvent & event);
 
+    /** Once the barrier asked for them is met: each file of unsure_ the tree's delete did not claim was watched by
+     *  neither (a forced add), so created. */
+    void settleUnsure_();
+
     /** Enqueue raw events from an off-loop backend's thread; wakes the loop, which ingests
      *  them at its next turn, after what the inbox already holds. */
     void pushEventsFromBackendThread(std::vector<RawEvent> evs) {
@@ -827,6 +832,7 @@ namespace fast_fs_hash {
         return;  // closing resolved every barrier already
       }
       this->barrierMet_ = std::max(met, this->barrierMet_);
+      this->settleUnsure_();
       this->deliverDue_();  // a JS onChange may close() us here
       if (!this->closing_ && this->barrierDelivered_ > this->barrierResolved_) {
         this->barrierResolved_ = this->barrierDelivered_;
@@ -1089,7 +1095,7 @@ namespace fast_fs_hash {
       if (this->closing_) {
         return;
       }
-      const uint64_t met = this->barrierMet_;
+      const uint64_t met = std::min(this->barrierMet_, this->barrierCalled_);  // the core's own keep the debounce
       const bool barrierDue = met > this->barrierDelivered_;
       if (this->busy_ || (!barrierDue && (!this->debounceExpired_ || this->paused_))) {
         return;  // held: the settle (setHold), the barrier or the timer comes back
@@ -1207,7 +1213,8 @@ namespace fast_fs_hash {
     }
 
     /** tracked_ read again when an index (`treesMoved`), the rules or the roots moved; whether it changed. `events`: a
-     * gain created unless the tree watched it until the rules moved, a loss deleted when gone or ignored. */
+     * gain created unless the tree watched it until now (its delete, by a barrier: settleUnsure_), a loss deleted when
+     * gone or ignored. */
     bool refreshTracked_(
       bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & treeRoots, std::vector<RawEvent> * events
     );
@@ -1440,6 +1447,7 @@ namespace fast_fs_hash {
     uint64_t barrierMet_ = 0;  // loop thread
     uint64_t barrierDelivered_ = 0;  // highest met barrier whose batch went (deliverDue_)
     uint64_t barrierResolved_ = 0;  // loop thread: the highest met barrier delivered and resolved
+    uint64_t barrierCalled_ = 0;  // loop thread: the highest barrier a caller asked (flush, a snapshot), not the core
     bool paused_ = false;  // JS pause(): only a flush() delivers
     bool busy_ = false;  // an async onChange is settling: nothing is delivered
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
@@ -1451,6 +1459,8 @@ namespace fast_fs_hash {
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
     std::vector<std::string> handing_;  // gains the tree or the caller held until then: their delete is no news
+    std::vector<std::string> unsure_;  // gains of handing_ the old targets covered, the tree's delete not yet seen
+    uint64_t unsureSeq_ = 0;  // the barrier deciding unsure_ (settleUnsure_)
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
     std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed
