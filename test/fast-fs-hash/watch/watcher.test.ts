@@ -2264,6 +2264,28 @@ for (const backend of WATCH_BACKENDS) {
       ]);
     });
 
+    it("reports each move's own files once: a repository made in a new folder, then a .git made in one folder, then in another", async () => {
+      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
+      try {
+        files(plain, { "r.txt": "r", "p/a.txt": "a", "q/b.txt": "b" }); // r.txt: in no work tree, no move reaches it
+        const batches = await startCollect(opts({ paths: plain, gitignore: true }));
+
+        await written(plain, { "n/.git/HEAD": "h", "n/c.txt": "c" }); // first seen holding .git: its files' creates
+        const found = relEvents(batches.splice(0), plain);
+        await written(plain, { "p/.git/HEAD": "h" });
+        const first = relEvents(batches.splice(0), plain);
+        await written(plain, { "q/.git/HEAD": "h" });
+
+        expect({ found, first, second: relEvents(batches, plain) }).toEqual({
+          found: ["create n/c.txt"],
+          first: ["update p/a.txt"],
+          second: ["update q/b.txt"],
+        });
+      } finally {
+        rmSync(plain, { recursive: true, force: true });
+      }
+    });
+
     it("reports nothing for a nested repository's files when setPaths() adds its root", async () => {
       const dir = freshDir();
       files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });
