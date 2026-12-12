@@ -115,8 +115,8 @@ namespace fast_fs_hash {
     struct stat st{};
     const bool absent = ::lstat(path.c_str(), &st) != 0;
     holder = absent || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode);
-    if (absent || S_ISDIR(st.st_mode)) {
-      return GIT_STATUS_UNKNOWN;
+    if (absent || (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))) {
+      return GIT_STATUS_UNKNOWN;  // a folder, or a FIFO or socket: git lists neither as untracked
     }
 #endif
     for (size_t start = top.size() + 1;;) {

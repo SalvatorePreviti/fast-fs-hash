@@ -446,6 +446,7 @@ describe("gitStatus", () => {
     const special = repo({ "fifo.txt": "one\n", "locked.txt": "one\n" });
     unlinkSync(join(special, "fifo.txt"));
     execFileSync("mkfifo", [join(special, "fifo.txt")]);
+    execFileSync("mkfifo", [join(special, "pipe")]); // untracked: git lists no FIFO
     writeFileSync(join(special, "locked.txt"), "two\n");
     chmodSync(join(special, "locked.txt"), 0o000);
 
@@ -464,13 +465,13 @@ describe("gitStatus", () => {
           noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
           absolute: attributedAs(attributes, GIT_ENV),
         },
-        special: statuses(special, ["fifo.txt", "locked.txt"]),
+        special: statuses(special, ["fifo.txt", "pipe", "locked.txt"]),
         broken: statuses(realpathSync(broken), ["a.txt"]),
       }).toEqual({
         caseful: { "a.txt": "untracked", "A.txt": "clean" },
         links: { l: "clean", m: "modified", "t.txt": "modified" },
         attributed: { home: "unknown", noHome: "modified", absolute: "unknown" },
-        special: { "fifo.txt": "unknown", "locked.txt": "unknown" },
+        special: { "fifo.txt": "unknown", pipe: "unknown", "locked.txt": "unknown" },
         broken: { "a.txt": "unknown" },
       });
     } finally {
