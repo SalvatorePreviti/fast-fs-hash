@@ -1450,7 +1450,8 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
-    std::vector<std::string> handing_;  // gains of the last refresh the tree watched until then: its delete is no news
+    std::vector<std::string>
+      handing_;  // tracked files the tree watched until a refresh gained them: its delete is no news
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
     std::shared_ptr<const std::unordered_set<std::string>> callerMembers_;  // the files the caller listed

@@ -1645,50 +1645,47 @@ namespace fast_fs_hash {
      *  so a change made right after is diffed by the next scan; forget what they drop. */
     void onTargetsChanged() override {
       std::vector<RawEvent> handed;  // a finished scan's results, judged by the old targets
-      this->rebaseline_(handed);
+      {
+        const std::scoped_lock lk(this->scanMu_);  // waits out a scan in flight on the pool
+        handed.swap(this->scanEvents_);
+        const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
+        const auto oldTree = this->scannedTreeRoots_;
+        const auto oldMembers = this->scannedMembers_;
+        auto baseline = [&](const std::string & abs, const FileMeta & meta) {
+          if (!covers_(cfg, oldTree, oldMembers, abs, meta)) {
+            FileMeta fresh = meta;
+            fresh.gen = this->scanGen_;
+            this->snapshot_.emplace(abs, fresh);  // absent only: a path the old targets watched keeps its meta
+          }
+        };
+        const std::vector<std::string> & roots = *cfg.treeRoots;
+        std::vector<WatchWalkScope> scopes;
+        std::vector<char> reached;
+        watch_walk_scopes(roots, &this->walksStopped_, scopes, reached);
+        for (size_t i = 0; i < roots.size(); ++i) {
+          // An old root's subtree has its baseline; an entered root's entries came with its top's walk.
+          if (!watch_targets_cover(oldTree, nullptr, roots[i]) && (reached[i] == 0)) {
+            watch_scan_root_each(roots[i], ignoreOf_(cfg), cfg.followSymlinks, baseline, cfg.directories, scopes[i]);
+          }
+        }
+        if (cfg.members) {
+          for (const auto & member : *cfg.members) {
+            FileMeta meta;
+            if ((!oldMembers || !oldMembers->contains(member)) && poll_stat_member(member, cfg.directories, meta)) {
+              baseline(member, meta);
+            }
+          }
+        }
+        for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
+          it =
+            covers_(cfg, cfg.treeRoots, cfg.members, it->first, it->second) ? std::next(it) : this->snapshot_.erase(it);
+        }
+        this->scannedTreeRoots_ = cfg.treeRoots;
+        this->scannedMembers_ = cfg.members;
+      }
       // They join pending_ before the core prunes it, outside scanMu_: the batch may move tracked_, whose re-target
       // comes back here.
       this->w_->ingestSoon(handed);
-    }
-
-    /** onTargetsChanged under scanMu_, which waits out a scan in flight on the pool: its results into `handed`. */
-    void rebaseline_(std::vector<RawEvent> & handed) {
-      const std::scoped_lock lk(this->scanMu_);
-      handed.swap(this->scanEvents_);
-      const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
-      const auto oldTree = this->scannedTreeRoots_;
-      const auto oldMembers = this->scannedMembers_;
-      auto baseline = [&](const std::string & abs, const FileMeta & meta) {
-        if (!covers_(cfg, oldTree, oldMembers, abs, meta)) {
-          FileMeta fresh = meta;
-          fresh.gen = this->scanGen_;
-          this->snapshot_.emplace(abs, fresh);  // absent only: a path the old targets watched keeps its meta
-        }
-      };
-      const std::vector<std::string> & roots = *cfg.treeRoots;
-      std::vector<WatchWalkScope> scopes;
-      std::vector<char> reached;
-      watch_walk_scopes(roots, &this->walksStopped_, scopes, reached);
-      for (size_t i = 0; i < roots.size(); ++i) {
-        // An old root's subtree has its baseline; an entered root's entries came with its top's walk.
-        if (!watch_targets_cover(oldTree, nullptr, roots[i]) && (reached[i] == 0)) {
-          watch_scan_root_each(roots[i], ignoreOf_(cfg), cfg.followSymlinks, baseline, cfg.directories, scopes[i]);
-        }
-      }
-      if (cfg.members) {
-        for (const auto & member : *cfg.members) {
-          FileMeta meta;
-          if ((!oldMembers || !oldMembers->contains(member)) && poll_stat_member(member, cfg.directories, meta)) {
-            baseline(member, meta);
-          }
-        }
-      }
-      for (auto it = this->snapshot_.begin(); it != this->snapshot_.end();) {
-        it =
-          covers_(cfg, cfg.treeRoots, cfg.members, it->first, it->second) ? std::next(it) : this->snapshot_.erase(it);
-      }
-      this->scannedTreeRoots_ = cfg.treeRoots;
-      this->scannedMembers_ = cfg.members;
     }
 
     /** A scan started after the request covers every change before it. */
@@ -1987,32 +1984,40 @@ namespace fast_fs_hash {
     if (next == this->tracked_) [[likely]] {
       return false;
     }
-    this->handing_.clear();
-    if (events != nullptr) {
-      FileMeta meta;
-      std::vector<std::string> gained;
-      std::ranges::set_difference(next, this->tracked_, std::back_inserter(gained));
-      const auto * listed = this->callerMembers_.get();  // watched all along: no news
-      for (std::string & path : gained) {
-        if (
-          (listed != nullptr && listed->contains(path)) ||
-          (!treesMoved && oldRoots && watch_targets_cover(oldRoots, nullptr, path))  // the tree's until the rules moved
-        ) {
-          this->handing_.push_back(path);  // ascending, as `gained`
-          continue;
-        }
-        if (poll_stat_member(path, false, meta)) {
-          events->push_back(
-            RawEvent{
-              .path = std::move(path),
-              .type = WatchEventType::Create,
-              .isDir = false,
-              .size = meta.size,
-              .mtime_ns = meta.mtime_ns,
-            }
-          );
-        }
+    std::erase_if(this->handing_, [&](const std::string & path) {
+      return !std::ranges::binary_search(next, path);
+    });
+    const auto kept =
+      static_cast<std::ptrdiff_t>(this->handing_.size());  // still tracked: their delete may be on its way
+    FileMeta meta;
+    std::vector<std::string> gained;
+    std::ranges::set_difference(next, this->tracked_, std::back_inserter(gained));
+    const auto * listed = this->callerMembers_.get();  // watched all along: no news
+    for (std::string & path : gained) {
+      const bool listedHere = listed != nullptr && listed->contains(path);
+      const bool held = listedHere || (oldRoots && watch_targets_cover(oldRoots, nullptr, path));
+      if (held) {
+        // Whichever refresh sees the rules move: FSEvents moves them on its queue before it pushes the tree's delete.
+        this->handing_.push_back(path);  // ascending, as `gained`; none was tracked, so none is kept
       }
+      // A file the tree held until the rules moved is no news; with the index moved too, a forced add may be.
+      if (events == nullptr || listedHere || (held && !treesMoved)) {
+        continue;
+      }
+      if (poll_stat_member(path, false, meta)) {
+        events->push_back(
+          RawEvent{
+            .path = std::move(path),
+            .type = WatchEventType::Create,
+            .isDir = false,
+            .size = meta.size,
+            .mtime_ns = meta.mtime_ns,
+          }
+        );
+      }
+    }
+    std::ranges::inplace_merge(this->handing_, this->handing_.begin() + kept);
+    if (events != nullptr) {
       std::vector<std::string> lost;
       std::ranges::set_difference(this->tracked_, next, std::back_inserter(lost));
       IgnoreBases bases;
