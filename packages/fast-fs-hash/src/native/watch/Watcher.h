@@ -423,9 +423,8 @@ namespace fast_fs_hash {
       const bool gitRead = this->gitState_ || this->gitTracked_;
       std::vector<RawEvent> gitEvents;
       if (this->backend_ && !starting) {
-        this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets, and an
-        this->takeInbox_();  // off-loop backend's, before tracked_ and the members are read
-      }
+        this->backend_->drainForTargetChange();  // the old watches' events, judged by the old targets, before the
+      }  // members are read: a batch moving tracked_ re-targets first
       if (byCaller && (gitRead ? !starting : this->waitForGit_)) {  // while starting, the start task owns gitRoots_
         auto gitRoots = this->gitRootsFor_(tree);
         if (
@@ -487,7 +486,12 @@ namespace fast_fs_hash {
       const std::shared_ptr<const std::vector<std::string>> & treeRoots,
       const std::shared_ptr<const std::unordered_set<std::string>> & members
     ) {
-      this->takeInbox_();
+      std::vector<RawEvent> inboxed;
+      {
+        const std::scoped_lock lk(this->inboxMu_);
+        inboxed.swap(this->inbox_);
+      }
+      this->takeBatch_(inboxed);  // as drainInbox_ takes it: a batch moving tracked_ re-targets, later than this swap
       for (auto it = this->pending_.begin(); it != this->pending_.end();) {
         if (watch_targets_cover(treeRoots, members, it->first)) [[likely]] {
           ++it;
@@ -720,16 +724,6 @@ namespace fast_fs_hash {
       }  // read are stale, this swap is the later one
       this->mergeSoon_(tracked);  // after the swap: a target change drops what its targets do not cover
       return merged != 0 || !tracked.empty();
-    }
-
-    /** The inbox taken through takeBatch_ now: a target change reads tracked_ and prunes after it. */
-    void takeInbox_() {
-      std::vector<RawEvent> evs;
-      {
-        const std::scoped_lock lk(this->inboxMu_);
-        evs.swap(this->inbox_);
-      }
-      this->takeBatch_(evs);
     }
 
     /** A file's delete the tree reports as it stops watching it while tracked_ watches it, still on disk: no news. */
