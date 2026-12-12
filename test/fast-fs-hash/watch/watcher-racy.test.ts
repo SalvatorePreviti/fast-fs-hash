@@ -254,7 +254,6 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
-  // Windows reports a mode change as a write.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "reports a mode change alone within the tick that leaves the file unreadable where content is compared",
     async () => {
@@ -270,6 +269,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
+  // Windows reports a mode change as a write.
   it.runIf(resolved !== "windows")(
     "reports nothing for a mode change alone within the tick, the file readable",
     async () => {

@@ -492,7 +492,7 @@ write, compare such a file's content while it is within the tick. On macOS an mt
 APFS's, where no two writes share one: a network volume whose server stamps from a coarser clock is not covered. On
 `"windows"` a metadata change alone (an attribute) in that window may report an update too, and on `"poll"` and
 `"fsevents"` one leaving the file unreadable, whose content they cannot compare. A fallback to `"poll"` (an OS
-limit) reports each file then within its tick: a write just before the switch cannot be told from none.
+limit, or a volume or stream that cannot be watched) reports each file then within its tick: a write just before the switch cannot be told from none.
 
 ### Watched-set signal mode (the headline for build tools)
 

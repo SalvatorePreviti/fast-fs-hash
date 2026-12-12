@@ -1395,7 +1395,13 @@ namespace fast_fs_hash {
      *  and the content moved or cannot be read to tell; the hash kept while `now` is racy. */
     void judge(const std::string & abs, const FileMeta * old, const FileMeta & now, std::vector<RawEvent> & out) {
       const bool compare = old != nullptr && old->racy && !old->isDir && !now.isDir && !old->differs(now);
-      if ((compare || now.racy) && this->moved_(abs, compare, now.racy)) [[unlikely]] {
+      if (!compare && !now.racy) {
+        if (old != nullptr && old->racy) [[unlikely]] {
+          this->hashes_.erase(abs);  // a hash outlives no racy file record
+        }
+        return;
+      }
+      if (this->moved_(abs, compare, now.racy)) [[unlikely]] {
         out.push_back(
           RawEvent{
             .path = abs,
@@ -1423,11 +1429,11 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Each racy file record of `known`, handed over with no hash, marked unknown: its next compare reports, as a
-     *  write before it cannot be told from none. */
+    /** Each racy file record of `known` still within its tick, handed over with no hash, marked unknown: its next
+     *  compare reports, as a write just before it cannot be told from none. */
     void unknown(const std::unordered_map<std::string, FileMeta> & known) {
       for (const auto & [path, meta] : known) {
-        if (meta.racy && !meta.isDir) [[unlikely]] {
+        if (meta.racy && !meta.isDir && watch_racy(meta.mtime_ns)) [[unlikely]] {
           this->hashes_.try_emplace(path);  // zero: no read hashes to it (hash_open_file's failure)
         }
       }

@@ -6107,6 +6107,32 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
     });
   });
 
+  it("reports no file read within its tick but past it at the switch to polling", () => {
+    const dir = freshDir();
+    writeFileSync(join(dir, "r.txt"), "1");
+    const names = Array.from({ length: 200 }, (_, i) => `f${i}.txt`);
+    // r.txt read within its 50 ms tick at start; 100 ms later 200 files moved in pass the limit: kqueue gives way.
+    const args = JSON.stringify({
+      mode: "watch-limit",
+      dir,
+      backend: "kqueue",
+      racy: "r.txt",
+      pastMs: 100,
+      first: names,
+      second: "new.txt",
+    });
+    const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+
+    expect(JSON.parse(r.stdout)).toMatchObject({
+      codes: ["ELIMIT"],
+      backend: "poll",
+      events: [names.map((n) => `create ${n}`).sort(), ["create new.txt"]],
+    });
+  });
+
   it("polls the whole tree once it needs more open files than the process may hold, giving them back", () => {
     const dir = freshDir();
     const names = Array.from({ length: 200 }, (_, i) => `f${i}.txt`);

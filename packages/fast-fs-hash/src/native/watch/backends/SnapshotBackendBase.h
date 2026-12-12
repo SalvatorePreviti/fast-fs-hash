@@ -597,21 +597,16 @@ namespace fast_fs_hash {
         }
         return true;
       }
+      if (this->racy_) [[unlikely]] {
+        const auto known = this->known_.find(path);
+        this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
+      }
       if (!meta.isDir) {
-        if (this->racy_) [[unlikely]] {
-          const auto known = this->known_.find(path);
-          this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
-        }
         watch_classify_meta(this->known_, path, true, meta, out, written);
+      } else if (this->directories_) {
+        watch_classify_dir_meta(this->known_, path, true, meta, out);
       } else {
-        if (this->racy_) [[unlikely]] {
-          this->racy_->forget(path);  // a file it replaced keeps no hash
-        }
-        if (this->directories_) {
-          watch_classify_dir_meta(this->known_, path, true, meta, out);
-        } else {
-          watch_classify_meta(this->known_, path, false, meta, out);  // a file became a folder: only its delete
-        }
+        watch_classify_meta(this->known_, path, false, meta, out);  // a file became a folder: only its delete
       }
       return false;
     }
