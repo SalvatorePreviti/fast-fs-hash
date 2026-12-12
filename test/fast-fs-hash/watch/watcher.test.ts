@@ -2298,7 +2298,8 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["update a/x.txt"]);
     });
 
-    // Not kqueue: its start and target-change walks re-check no known top below a root, so the old rules stay.
+    // Not kqueue: a re-add's walk re-checks no known top below a root, so the moved files come only with the next event
+    // there.
     it.skipIf((backend === "default" ? DEFAULT_BACKEND : backend) === "kqueue")(
       "reports a nested repository's files updated and judges them by the outer rules when its root is re-added after its .git went",
       async () => {
@@ -2317,12 +2318,13 @@ for (const backend of WATCH_BACKENDS) {
         rmSync(join(dir, "b", "inner", ".git"), { recursive: true });
         watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
         await watchers[0].flush();
-        const readded = relEvents(batches.splice(0), dir); // the flip the cache knew, as on base
-        await written(dir, { "a/x.txt": "x2", "b/inner/z.log": "z" }); // z.log: the outer rules judge b/inner now
+        // b/inner's .git went while b was unwatched: a flip the cache knew, a move even during the re-add's walk.
+        const readded = relEvents(batches.splice(0), dir);
+        await written(dir, { "a/x.txt": "x2", "b/inner/w.txt": "w", "b/inner/z.log": "z" }); // z.log: the outer rules
 
         expect({ readded, after: relEvents(batches, dir) }).toEqual({
           readded: ["update b/inner/y.txt"],
-          after: ["update a/x.txt"],
+          after: ["create b/inner/w.txt", "update a/x.txt"],
         });
       },
     );
