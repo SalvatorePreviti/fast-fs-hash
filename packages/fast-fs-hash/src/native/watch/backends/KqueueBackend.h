@@ -576,7 +576,11 @@ namespace fast_fs_hash {
           if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
             continue;
           }
-          if (git != nullptr && std::strcmp(name, ".git") == 0 && git->topSeen(path, true)) [[unlikely]] {
+          bool flipped = false;
+          if (git != nullptr && std::strcmp(name, ".git") == 0) [[unlikely]] {
+            git->topSeen(path, true, &flipped);
+          }
+          if (flipped) [[unlikely]] {
             // The entries read before it were judged as the cache knew this folder: judged again under its new rules
             // (nothing is recorded before they are popped).
             stack.resize(pushedFrom);

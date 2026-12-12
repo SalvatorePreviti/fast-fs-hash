@@ -475,7 +475,7 @@ namespace fast_fs_hash {
     void retargetBackend_(
       bool rootsChanged, bool membersChanged, const std::shared_ptr<const std::vector<std::string>> & before
     ) {
-      this->baselining_(before ? before : std::make_shared<const std::vector<std::string>>());
+      this->baselining_(before);
       const std::vector<std::string> moved = this->refreshPresence_();
       if (!moved.empty()) {
         this->backend_->onPresenceChanged(moved, true);

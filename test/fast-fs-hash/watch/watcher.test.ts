@@ -2310,13 +2310,43 @@ for (const backend of WATCH_BACKENDS) {
       await watchers[0].flush();
       // Changed while b was unwatched: a re-added root reports none of its files, as for a write there.
       const readded = relEvents(batches.splice(0), dir);
-      const logs = { "b/gone/z.log": "z", "b/made/z.log": "z" }; // gone's: the outer rules; made's: its own
+      // gone's: the outer rules judge them; made's: its own (q.log watched once its .git is read)
+      const logs = { "b/gone/z.log": "z", "b/made/q.log": "q2", "b/made/z.log": "z" };
       await written(dir, { "a/x.txt": "x2", "b/gone/w.txt": "w", "b/made/w.txt": "w", ...logs });
 
       expect({ readded, after: relEvents(batches, dir) }).toEqual({
         readded: [],
-        after: ["create b/gone/w.txt", "create b/made/w.txt", "create b/made/z.log", "update a/x.txt"],
+        after: [
+          "create b/gone/w.txt",
+          "create b/made/w.txt",
+          "create b/made/z.log",
+          "update a/x.txt",
+          "update b/made/q.log",
+        ],
       });
+    });
+
+    it("reports a kept root's files updated when setPaths() adds its parent folder whose .git went or was made meanwhile", async () => {
+      const dir = freshDir();
+      files(dir, {
+        ".git/": "",
+        "gone/.git/HEAD": "h",
+        "gone/src/x.txt": "x",
+        "gone/other.txt": "o",
+        "made/src/x.txt": "x",
+        "made/other.txt": "o",
+      });
+      const batches = await startCollect(
+        opts({ paths: [join(dir, "gone", "src"), join(dir, "made", "src")], gitignore: true }),
+      );
+
+      rmSync(join(dir, "gone", ".git"), { recursive: true });
+      files(dir, { "made/.git/HEAD": "h" });
+      watchers[0].setPaths([join(dir, "gone"), join(dir, "made")]); // before the roots' check reads either
+      await watchers[0].flush();
+
+      // other.txt: new to the baseline the added parents take.
+      expect(relEvents(batches, dir)).toEqual(["update gone/src/x.txt", "update made/src/x.txt"]);
     });
 
     it("reports the files of a folder as moved when its new .git was first found by a lookup: isIgnored, or a write judged there", async () => {
