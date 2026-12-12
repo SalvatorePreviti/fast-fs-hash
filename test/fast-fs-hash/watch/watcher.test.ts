@@ -2264,6 +2264,23 @@ for (const backend of WATCH_BACKENDS) {
       ]);
     });
 
+    it("reports the files of a folder as moved when its new .git was first found by a lookup: isIgnored, or a write judged there", async () => {
+      const dir = freshDir();
+      files(dir, { ".git/": "", "asked/q.txt": "q", "asked/r.txt": "r", "edited/q.txt": "q", "edited/r.txt": "r" });
+      const batches = await startCollect(opts({ paths: dir, gitignore: true }));
+
+      files(dir, { "edited/q.txt": "q2", "edited/.git/HEAD": "h", "asked/.git/HEAD": "h" });
+      watchers[0].isIgnored(join(dir, "asked", "q.txt")); // before the backend sees the .git
+      await watchers[0].flush();
+
+      expect(relEvents(batches, dir)).toEqual([
+        "update asked/q.txt",
+        "update asked/r.txt",
+        "update edited/q.txt",
+        "update edited/r.txt",
+      ]);
+    });
+
     it("reports nothing for the files of a repository inside a root setPaths() adds, at its next scans either", async () => {
       const dir = freshDir();
       files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });

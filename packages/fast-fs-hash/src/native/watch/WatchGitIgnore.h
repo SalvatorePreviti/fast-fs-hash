@@ -766,12 +766,19 @@ namespace fast_fs_hash {
       const std::scoped_lock lk(this->mu_);
       const auto it = this->folders_.find(folder);
       if (it != this->folders_.end()) {
-        return this->setTop_(it->second, folder, hasGit);
+        Folder & state = it->second;
+        const bool changed = this->setTop_(state, folder, hasGit);  // a flip it notes
+        if (std::exchange(state.lookupFound, false) && hasGit) [[unlikely]] {
+          this->noteMoved_(folder);  // a top a lookup found first, seen by a backend now
+        }
+        return changed;
       }
       if (hasGit) {
         // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
         this->setTop_(this->folders_[folder], folder, true);
-        this->noteMoved_(folder);
+        if (folder != "/") {
+          this->noteMoved_(folder);
+        }
       }
       return hasGit;
     }
@@ -786,17 +793,21 @@ namespace fast_fs_hash {
       std::vector<std::string> deeper;  // the tops under it, each with a trailing `/`
     };
 
-    /** The folders whose `.git` came or went since the last call; with `found`, those a walk first saw holding one
-     *  too, for a backend whose walk lists every folder it watches again (poll): it listed them before without. */
-    std::vector<MovedTop> takeMovedTops(bool found) {
+    /** A backend's baseline runs (`on`) or has returned: the tops it first sees meanwhile are none of its moves. */
+    void baselining(bool on) {
+      const std::scoped_lock lk(this->mu_);
+      this->baselining_ = on;
+    }
+
+    /** The folders whose `.git` came or went since the last call, and those first seen holding one since the baseline
+     *  (noteFound_), each walked before without it or new: an update folds into a new file's create. */
+    std::vector<MovedTop> takeMovedTops() {
       std::vector<MovedTop> moved;
       const std::scoped_lock lk(this->mu_);
       this->topsMoved_.store(false, std::memory_order_relaxed);
-      if (found) {
-        for (std::string & folder : this->foundTops_) {
-          if (std::ranges::find(this->movedTops_, folder) == this->movedTops_.end()) {
-            this->movedTops_.push_back(std::move(folder));
-          }
+      for (std::string & folder : this->foundTops_) {
+        if (std::ranges::find(this->movedTops_, folder) == this->movedTops_.end()) {
+          this->movedTops_.push_back(std::move(folder));
         }
       }
       this->foundTops_.clear();
@@ -843,13 +854,11 @@ namespace fast_fs_hash {
     bool listed(const std::string & folder, bool hasGit, bool hasGitignore, std::vector<GitFrame> & frames) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[folder];
-      if (state.isTop < 0 && hasGit && folder != "/") [[unlikely]] {
+      if ((state.isTop < 0 || state.lookupFound) && hasGit && folder != "/") [[unlikely]] {
         // A walk notes no folder outside git's reach: one listed before without `.git` is first seen here too.
-        if (std::ranges::find(this->foundTops_, folder) == this->foundTops_.end()) {
-          this->foundTops_.push_back(folder);
-        }
-        this->topsMoved_.store(true, std::memory_order_release);
+        this->noteFound_(folder);
       }
+      state.lookupFound = false;
       this->setTop_(state, folder, hasGit);
       if (!state.gitignoreRead) {
         state.gitignoreRead = true;
@@ -1118,6 +1127,7 @@ namespace fast_fs_hash {
     struct Folder {
       int8_t isTop = -1;  // -1 not known yet
       bool topUnseen = false;  // a top only a lookup's stat found: the backends' walks judged it no top
+      bool lookupFound = false;  // a top a lookup first found past the baseline: a move once a backend sees it
       bool gitignoreRead = false;
       bool topRead = false;
       GitFileStamp gitignoreStamp;  // the `.gitignore` as read
@@ -1150,12 +1160,26 @@ namespace fast_fs_hash {
         this->tops_.erase(folder);
       }
       if (was < 0) {
+        // A lookup in a folder no walk lists finds a top as old as the tree: only a backend's sighting tells.
+        state.lookupFound = lazy && top && !this->baselining_;
         return false;
       }
       resetTop_(state);
       this->id_.store(nextId_(), std::memory_order_release);
       this->noteMoved_(folder);
       return true;
+    }
+
+    /** `folder` was first seen holding `.git` by a walk or a lookup: a move, unless during a backend's baseline
+     *  (baselining) or the folder is new. */
+    void noteFound_(const std::string & folder) {
+      if (this->baselining_) {
+        return;
+      }
+      if (std::ranges::find(this->foundTops_, folder) == this->foundTops_.end()) {
+        this->foundTops_.push_back(folder);
+      }
+      this->topsMoved_.store(true, std::memory_order_release);
     }
 
     /** `folder`'s `.git` came or went: the files under it moved work tree (takeMovedTops). */
@@ -1333,8 +1357,9 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, Folder> folders_;
     std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
     std::vector<std::string> movedTops_;  // the folders whose isTop flipped since takeMovedTops, once each
-    std::vector<std::string> foundTops_;  // the tops a walk first saw (listed) since takeMovedTops, once each
-    std::atomic<bool> topsMoved_{false};  // movedTops_ is not empty
+    std::vector<std::string> foundTops_;  // the tops a walk or lookup first saw since takeMovedTops, once each
+    bool baselining_ = false;  // a backend's baseline runs: noteFound_ records nothing
+    std::atomic<bool> topsMoved_{false};  // movedTops_ or foundTops_ is not empty
     std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored
     std::unordered_map<std::string, ExcludesFile> excludesFiles_;  // by resolved path
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_

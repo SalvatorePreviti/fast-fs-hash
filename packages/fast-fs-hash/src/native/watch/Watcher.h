@@ -329,6 +329,7 @@ namespace fast_fs_hash {
       const std::shared_ptr<const std::vector<std::string>> & treeRoots,
       const std::shared_ptr<const std::unordered_set<std::string>> & members
     ) {
+      this->baselining_(false);  // on the thread owning the baseline, before its first batch
       if (this->restore_) {
         this->reportRestore_(baseline, treeRoots, members);
         return;
@@ -469,6 +470,7 @@ namespace fast_fs_hash {
 
     /** The backend half of a target change, the config already swapped. */
     void retargetBackend_(bool rootsChanged, bool membersChanged) {
+      this->baselining_(true);
       const std::vector<std::string> moved = this->refreshPresence_();
       if (!moved.empty()) {
         this->backend_->onPresenceChanged(moved, true);
@@ -476,6 +478,15 @@ namespace fast_fs_hash {
         this->backend_->onTargetsChanged();  // subsumes the membership change
       } else if (membersChanged) {
         this->backend_->onMembersChanged();
+      }
+      this->baselining_(false);
+    }
+
+    /** A backend's baseline runs (`on`: its start, a target change, a swap to polling) or has returned: the
+     *  work-tree tops its walks first see meanwhile are no moves (GitIgnoreCache::baselining). */
+    void baselining_(bool on) const {
+      if (this->ignore_ && this->ignore_->git) [[unlikely]] {
+        this->ignore_->git->baselining(on);
       }
     }
 
@@ -1488,6 +1499,7 @@ namespace fast_fs_hash {
       Watcher * w = nullptr;
       void run() noexcept override {
         Watcher * watcher = this->w;
+        watcher->baselining_(true);  // until reportStart, which the backend calls once its baseline is read
         if (watcher->snapshotGiven_) [[unlikely]] {
           watcher->loadSnapshot_();
         }

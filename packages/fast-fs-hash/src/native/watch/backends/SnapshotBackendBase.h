@@ -1066,7 +1066,7 @@ namespace fast_fs_hash {
         dirs.clear();
         this->refilter_(outer, out);
       }
-      watch_report_moved_tops(*git, this->known_, *this->treeRoots_, false, out);  // events tell its moves
+      watch_report_moved_tops(*git, this->known_, *this->treeRoots_, out);
     }
 
     /** An event at `path` named `.git` (the rules hide it from every backend): its folder, when no rule ignores it,
