@@ -2083,7 +2083,7 @@ namespace fast_fs_hash {
     if (event.isDir || it == this->handing_.end() || it->path != event.path) [[likely]] {
       return false;
     }
-    this->handing_.erase(it);  // its one delete: an unsure gain the tree held, so no create
+    this->handing_.erase(it);  // its one delete: no news
     FileMeta meta;
     return poll_stat_member(event.path, false, meta);
   }

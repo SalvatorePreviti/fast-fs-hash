@@ -262,10 +262,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     // The core's own barrier decides the gain, and must not deliver through the pause: nothing comes unasked.
     await expect(waitFor(() => batches.length !== 0, 1000)).rejects.toThrow("timeout");
     await w.flush();
-    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)).sort()).toEqual([
-      "create gen/new.ts",
-      "update .gitignore",
-    ]);
+    expect(
+      batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`)).sort(),
+    ).toEqual(["create gen/new.ts", "update .gitignore"]);
   });
 
   it("reports a tracked file deleted when it is removed as a rule starts ignoring its folder", async () => {
@@ -591,9 +590,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     w.add(other);
     git(dir, "add", "-f", "gen/new.ts"); // after the start task's baseline: a git process outlasts its read
     await starting.flush();
-    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
-      "create gen/new.ts",
-    ]);
+    expect(
+      batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`)),
+    ).toEqual(["create gen/new.ts"]);
   });
 
   it("reads a split index whose bitmaps delete past 128 shared entries and replace one, and one whose shared index ends partway", async () => {

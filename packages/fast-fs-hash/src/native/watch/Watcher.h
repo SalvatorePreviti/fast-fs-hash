@@ -1469,7 +1469,7 @@ namespace fast_fs_hash {
       bool unsure;
     };
     std::vector<Handing> handing_;  // by path
-    uint64_t unsureSeq_ = 0;  // the barrier deciding the unsure gains, 0 with none
+    uint64_t unsureSeq_ = 0;  // the barrier asked last for the unsure gains, 0 once settled
     bool unsureAsk_ = false;  // unsureSeq_ not yet asked of the backend (drainInbox_)
     std::shared_ptr<const std::vector<std::string>> trackedRoots_;  // the tree roots tracked_ was judged under
     std::shared_ptr<const IgnoreSet> trackedRules_;  // the caller's rules alone, which a tracked file still obeys
