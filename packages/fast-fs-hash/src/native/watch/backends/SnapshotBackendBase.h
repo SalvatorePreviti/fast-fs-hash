@@ -29,6 +29,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -587,6 +588,10 @@ namespace fast_fs_hash {
         return true;
       }
       if (!meta.isDir) {
+        if (this->racy_) [[unlikely]] {
+          const auto known = this->known_.find(path);
+          this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
+        }
         watch_classify_meta(this->known_, path, true, meta, out, written);
       } else if (this->directories_) {
         watch_classify_dir_meta(this->known_, path, true, meta, out);
@@ -990,6 +995,9 @@ namespace fast_fs_hash {
       }
       for (const auto & kv : fresh) {
         const auto it = this->known_.find(kv.first);
+        if (this->racy_) [[unlikely]] {
+          this->racy_->judge(kv.first, it == this->known_.end() ? nullptr : &it->second, kv.second, out);
+        }
         if (it == this->known_.end()) {
           out.push_back(
             RawEvent{
@@ -1588,6 +1596,8 @@ namespace fast_fs_hash {
     }
 
     std::unordered_map<std::string, FileMeta> known_;
+    // A backend whose write flag may name a write before its read (FSEvents) judges a racy record by content instead.
+    std::optional<RacyContent> racy_;
     std::vector<std::string> keptRoots_;  // keepRoot_'s, for rewalkKeptRoots_
     std::vector<size_t> presentRoots_;  // eventRootGone_'s roots found resolving, by index in roots_, until a hand-off
     std::vector<std::string> rootReal_;  // each root's realpath as `roots_` lists them, empty when missing

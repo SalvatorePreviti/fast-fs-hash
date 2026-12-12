@@ -57,6 +57,7 @@ namespace fast_fs_hash {
    public:
     explicit FSEventsBackend(Watcher * watcher) noexcept :
       SnapshotBackendBase(watcher), queue_(dispatch_queue_create("fast_fs_hash.fsevents", DISPATCH_QUEUE_SERIAL)) {
+      this->racy_.emplace();  // ItemModified may be of a write the walk read, coalesced, or a mode change
       if (const char * envMs = ::getenv("FAST_FS_HASH_FSEVENTS_STALL_MS")) {
         const uint64_t parsed = std::strtoull(envMs, nullptr, 10);
         this->stallMs_ = parsed != 0 && parsed <= 3600000 ? parsed : this->stallMs_;  // a typo or 0 keeps the default
@@ -275,6 +276,7 @@ namespace fast_fs_hash {
           this->followTargets_(added, out);
         restreamed = moved || restreamed;
       }
+      this->racy_->sweep(this->known_);
       this->pushEvents_(out);
       if (asked != 0) {
         this->meet_(asked);
@@ -618,7 +620,6 @@ namespace fast_fs_hash {
       bool linkFile;  // a link no walk follows: a file by its own lstat, unless a root's or a listed member's
       bool structural;  // created, removed or renamed
       bool renamed;
-      bool written;  // ItemModified: a write, or one earlier its flags coalesced (watch_emit_present needs a racy record)
     };
 
     /**
@@ -657,8 +658,7 @@ namespace fast_fs_hash {
         .isDir = isDir,
         .linkFile = linkFile,
         .structural = structural,
-        .renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0,
-        .written = (flags & kFSEventStreamEventFlagItemModified) != 0
+        .renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0
       };
       // Then a root spelling must name a watched path: the target may lie outside every root.
       const bool followed = this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path) {
@@ -727,9 +727,7 @@ namespace fast_fs_hash {
         if (!this->forgetSpelling_(path, out)) {
           this->handleLogical_(
             listed,
-            LogicalEvent{
-              .isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false, .written = event.written
-            },
+            LogicalEvent{.isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false},
             retiring,
             out,
             reconcileDirs
@@ -745,7 +743,7 @@ namespace fast_fs_hash {
       if (isDir) {
         reconcileDirs.push_back(path);  // a copy: the caller's buffer is reused by the next event
       } else {
-        this->classifyFile_(path, out, event.written);
+        this->classifyFile_(path, out);
       }
     }
 
@@ -1026,6 +1024,7 @@ namespace fast_fs_hash {
         ((rewalked || unitsOnly) && (walkLinks != nullptr) &&
          self->refollow_(unitsOnly ? &unitsWalked : nullptr, links, added) && self->followTargets_(added, out)) ||
         (memberLinksMoved && !newStream && self->followTargets_(memberAdded, out));
+      self->racy_->sweep(self->known_);
       self->pushEvents_(out);
       call->newStream = newStream || restreamed;  // switch_ asks the cookie retiring the stream replaced
       call->retiring = !self->retiring_.empty();

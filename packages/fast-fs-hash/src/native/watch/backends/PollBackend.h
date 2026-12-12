@@ -1385,6 +1385,82 @@ namespace fast_fs_hash {
     }
   }
 
+  /** git's racy-clean answer for a backend that cannot tell a write after its read from one before it: poll sees no
+   *  write, FSEvents flags a write in an event that may come after the read it preceded, or for a mode change. A racy
+   *  file record (FileMeta::racy) keeps its content's hash, and a read with an equal stat over it is judged by content. */
+  class RacyContent final {
+   public:
+    /** `now`, just read for `abs` over the record `old` (null: none): an update into `out` when the stat is equal
+     *  and the content moved; the hash kept while `now` is racy. */
+    void judge(const std::string & abs, const FileMeta * old, const FileMeta & now, std::vector<RawEvent> & out) {
+      const bool compare = old != nullptr && old->racy && !old->isDir && !now.isDir && !old->differs(now);
+      if ((compare || now.racy) && this->moved_(abs, compare, now.racy)) [[unlikely]] {
+        out.push_back(
+          RawEvent{
+            .path = abs,
+            .type = WatchEventType::Update,
+            .isDir = false,
+            .size = now.size,
+            .mtime_ns = now.mtime_ns,
+          }
+        );
+      }
+    }
+
+    /** After a walk filled `known` silently: each racy file record without a hash hashed, then pruned. */
+    void sweep(const std::unordered_map<std::string, FileMeta> & known) {
+      for (const auto & [path, meta] : known) {
+        if (meta.racy && !meta.isDir && !this->hashes_.contains(path)) [[unlikely]] {
+          this->moved_(path, false, true);
+        }
+      }
+      this->prune(known);
+    }
+
+    /** A hash outlives no racy record of `known`. */
+    void prune(const std::unordered_map<std::string, FileMeta> & known) {
+      for (auto it = this->hashes_.begin(); it != this->hashes_.end();) {
+        const auto entry = known.find(it->first);
+        it = entry == known.end() || !entry->second.racy ? this->hashes_.erase(it) : std::next(it);
+      }
+    }
+
+   private:
+    std::unordered_map<std::string, Hash128> hashes_;  // each racy file record's content
+
+    /** True when `compare` and the content moved from the kept hash. The new hash is kept while `racy`; one that
+     *  cannot be read keeps the old for the next compare. */
+    bool moved_(const std::string & abs, bool compare, bool racy) {
+      static constexpr size_t BUF_SIZE = 16 * 1024;  // a racy file is rare: no buffer outlives the read
+      unsigned char buf[BUF_SIZE];
+      Hash128 hash;
+      bool read = false;
+#ifdef _WIN32
+      FfshFile file(abs.c_str());
+#else
+      // Never blocks: the path may have become a FIFO or a device since its stat.
+      FfshFile file;
+      file.fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      struct stat st;
+      if (file && (::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode))) [[unlikely]] {
+        file = FfshFile();
+      }
+#endif
+      if (file) [[likely]] {
+        hash_open_file(file, hash, buf, BUF_SIZE);
+        read = !hash.is_zero();
+      }
+      const auto kept = this->hashes_.find(abs);
+      const bool moved = compare && read && kept != this->hashes_.end() && kept->second != hash;
+      if (racy && read) {
+        this->hashes_.insert_or_assign(abs, hash);
+      } else if (kept != this->hashes_.end() && (!racy || !compare)) {
+        this->hashes_.erase(kept);
+      }
+      return moved;
+    }
+  };
+
   /** Classify a file `path` against `known` from an already-fetched stat result (`exists`/`meta`), meta-gating
    *  no-op modifies (`written`: the backend saw a write, watch_emit_present): create/update/delete into `out`, `known`
    *  kept in sync. */
@@ -1664,8 +1740,8 @@ namespace fast_fs_hash {
           FileMeta fresh = meta;
           fresh.gen = this->scanGen_;
           // absent only: a path the old targets watched keeps its meta
-          if (this->snapshot_.emplace(abs, fresh).second && fresh.racy) [[unlikely]] {
-            this->racyContentMoved_(abs, false, true);
+          if (this->snapshot_.emplace(abs, fresh).second) {
+            this->racy_.judge(abs, nullptr, fresh, this->scanEvents_);
           }
         }
       };
@@ -1816,10 +1892,7 @@ namespace fast_fs_hash {
         from = this->scanEvents_.size();
         sameTargets = true;
       }
-      for (auto it = this->racyHashes_.begin(); it != this->racyHashes_.end();) {
-        const auto entry = this->snapshot_.find(it->first);  // a hash outlives no racy record
-        it = entry == this->snapshot_.end() || !entry->second.racy ? this->racyHashes_.erase(it) : std::next(it);
-      }
+      this->racy_.prune(this->snapshot_);
     }
 
     /** Stamp `abs` live with `gen`, emitting create/update against the snapshot: a path new to
@@ -1832,9 +1905,7 @@ namespace fast_fs_hash {
         FileMeta fresh = meta;
         fresh.gen = gen;
         this->snapshot_.emplace(abs, fresh);
-        if (meta.racy) [[unlikely]] {
-          this->racyContentMoved_(abs, false, true);
-        }
+        this->racy_.judge(abs, nullptr, meta, this->scanEvents_);
         if (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, meta)) {
           this->scanEvents_.push_back(
             RawEvent{
@@ -1848,47 +1919,10 @@ namespace fast_fs_hash {
         }
         return;
       }
-      const bool compare = it->second.racy && !meta.isDir && !it->second.isDir && !it->second.differs(meta);
-      if (compare || meta.racy) [[unlikely]] {
-        if (this->racyContentMoved_(abs, compare, meta.racy)) {
-          this->scanEvents_.push_back(
-            RawEvent{
-              .path = abs,
-              .type = WatchEventType::Update,
-              .isDir = false,
-              .size = meta.size,
-              .mtime_ns = meta.mtime_ns,
-            }
-          );
-        }
-      }
-      if (!compare) [[likely]] {
-        watch_emit_present(abs, it->second, meta, this->scanEvents_);
-      }
+      this->racy_.judge(abs, &it->second, meta, this->scanEvents_);
+      watch_emit_present(abs, it->second, meta, this->scanEvents_);  // nothing for an equal stat
       it->second = meta;
       it->second.gen = gen;
-    }
-
-    /** Poll sees no write, so a racy record (FileMeta::racy) keeps its content's hash, and an equal stat over it
-     *  (`compare`) is judged by content: true when it moved. The new hash is kept while `racy`. */
-    bool racyContentMoved_(const std::string & abs, bool compare, bool racy) {
-      Hash128 hash;
-      FfshFile file(abs.c_str());
-      if (file) [[likely]] {
-        if (!this->hashBuf_) {
-          this->hashBuf_ = std::make_unique<unsigned char[]>(HASH_BUF_SIZE);
-        }
-        hash_open_file(file, hash, this->hashBuf_.get(), HASH_BUF_SIZE);
-      }
-      const bool read = file && !hash.is_zero();
-      const auto kept = this->racyHashes_.find(abs);
-      const bool moved = compare && read && kept != this->racyHashes_.end() && kept->second != hash;
-      if (racy && read) {
-        this->racyHashes_.insert_or_assign(abs, hash);
-      } else if (kept != this->racyHashes_.end()) {
-        this->racyHashes_.erase(kept);
-      }
-      return moved;
     }
 
     /** Stat only the members: a missing one is deleted here, so an unchanged set needs no sweep. `afterWalk`: one the
@@ -1961,9 +1995,7 @@ namespace fast_fs_hash {
     ScanTask scanTask_;
 
     std::unordered_map<std::string, FileMeta> snapshot_;
-    std::unordered_map<std::string, Hash128> racyHashes_;  // under scanMu_: each racy file record's content
-    std::unique_ptr<unsigned char[]> hashBuf_;  // under scanMu_: racyContentMoved_'s reads, made at the first
-    static constexpr size_t HASH_BUF_SIZE = 64 * 1024;
+    RacyContent racy_;  // under scanMu_
     uint32_t scanGen_ = 0;  // bumped each tree scan; stamps live entries for mark-and-sweep
     std::mutex scanMu_;  // held by scan_ (pool or loop) and onTargetsChanged: one writer of the snapshot at a time
     // The targets the snapshot was last taken for: config snapshots are immutable, so identity means unchanged.
