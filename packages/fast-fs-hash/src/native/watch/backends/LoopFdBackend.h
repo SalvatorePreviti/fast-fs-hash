@@ -30,7 +30,8 @@ namespace fast_fs_hash {
     }
 
     void start() override {
-      this->heardAtMs_ = uv_now(this->w_->loop());  // a write before the walk reads a file is in its stat
+      this->heardAtMs_ = uv_hrtime() / 1000000;  // on a pool thread: the loop's clock, not its time. A write before the
+                                                 // walk reads a file is in its stat
       this->fd_ = this->openFd_();
       if (this->fd_ < 0) {  // nothing to watch with: polling takes over
         this->refreshConfig_();
@@ -202,7 +203,8 @@ namespace fast_fs_hash {
       this->drain_(out);
     }
 
-    /** heardAtMs_ on the wall clock: the loop's time is taken at or before the read, as this is (0: none). */
+    /** heardAtMs_ on the wall clock. Loop time lags uv_hrtime, so it is at or before the read: the unsure set errs
+     *  larger, never missing a racy file. */
     uint64_t heardTo_() const {
       const uint64_t mono = uv_hrtime();
       const uint64_t elapsed = mono - std::min(mono, this->heardAtMs_ * 1000000ULL);

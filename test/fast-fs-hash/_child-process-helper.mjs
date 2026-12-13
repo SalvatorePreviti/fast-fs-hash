@@ -227,7 +227,8 @@ if (args.mode === "watch-limit-racy") {
   console.log(JSON.stringify({ codes, backend: w.backend, updated: [...updated].sort() }));
 }
 
-// A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file written.
+// A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file and an untracked one it names
+// written.
 if (args.mode === "watch-limit-tracked") {
   const childProcess = await import("node:child_process");
   const fs = await import("node:fs");
@@ -259,13 +260,14 @@ if (args.mode === "watch-limit-tracked") {
     writeFileSync(join(args.dir, `n${i}.txt`), "1");
   }
   const flushed = w.flush(); // its read of the events meets the limit
-  writeFileSync(join(args.dir, ".gitignore"), "x.txt\n"); // queued, unread at the swap: the tracked set's rules move
+  writeFileSync(join(args.dir, ".gitignore"), "x.txt\ny.txt\n"); // queued, unread at the swap: the rules move
   await flushed;
   await w.flush();
   writeFileSync(join(args.dir, "x.txt"), "22");
+  writeFileSync(join(args.dir, "y.txt"), "1"); // untracked, ignored by the new rules
   await w.flush();
   await w.close();
-  console.log(JSON.stringify({ codes, backend: w.backend, x: events.filter((e) => e.endsWith(" x.txt")) }));
+  console.log(JSON.stringify({ codes, backend: w.backend, xy: events.filter((e) => / [xy]\.txt$/.test(e)) }));
 }
 
 if (args.mode === "watch-drop") {

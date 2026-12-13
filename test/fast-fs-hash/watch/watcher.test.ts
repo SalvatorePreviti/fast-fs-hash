@@ -6288,7 +6288,7 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
     });
   });
 
-  it("swaps to polling with a rule change of a gitTracked watcher unread, still reporting a tracked file it ignores", () => {
+  it("swaps to polling with a rule change of a gitTracked watcher unread, then applies it, still reporting a tracked file it ignores", () => {
     const dir = freshDir();
     const args = JSON.stringify({ mode: "watch-limit-tracked", dir, past: 100 });
     const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
@@ -6300,7 +6300,7 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
       status: 0, // no crash: the handover makes no core call while the core holds no backend
       codes: ["ELIMIT"],
       backend: "poll",
-      x: ["update x.txt"],
+      xy: ["update x.txt"], // y.txt: untracked, ignored by the rule changed before the swap
     });
   });
 
