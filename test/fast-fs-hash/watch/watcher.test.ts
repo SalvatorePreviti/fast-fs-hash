@@ -2305,13 +2305,13 @@ for (const backend of WATCH_BACKENDS) {
       watchers[0].setPaths(join(dir, "a"));
       await watchers[0].flush();
       rmSync(join(dir, "b", "gone", ".git"), { recursive: true });
-      files(dir, { "b/made/.git/HEAD": "h" });
+      files(dir, { "b/made/.git/HEAD": "h", "b/made/.git/info/exclude": "y.txt\n" }); // listed after y.txt
       watchers[0].setPaths([join(dir, "a"), join(dir, "b")]);
       await watchers[0].flush();
       // Changed while b was unwatched: a re-added root reports none of its files, as for a write there.
       const readded = relEvents(batches.splice(0), dir);
       // gone's: the outer rules judge them; made's: its own (q.log watched once its .git is read)
-      const logs = { "b/gone/z.log": "z", "b/made/q.log": "q2", "b/made/z.log": "z" };
+      const logs = { "b/gone/z.log": "z", "b/made/q.log": "q2", "b/made/y.txt": "y2", "b/made/z.log": "z" };
       await written(dir, { "a/x.txt": "x2", "b/gone/w.txt": "w", "b/made/w.txt": "w", ...logs });
 
       expect({ readded, after: relEvents(batches, dir) }).toEqual({
@@ -2347,6 +2347,44 @@ for (const backend of WATCH_BACKENDS) {
 
       // other.txt: new to the baseline the added parents take.
       expect(relEvents(batches, dir)).toEqual(["update gone/src/x.txt", "update made/src/x.txt"]);
+    });
+
+    it("reports nothing for a nested repository's files when setPaths() adds its root while the watcher starts", async () => {
+      const dir = freshDir();
+      files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });
+      const batches: WatchBatch[] = [];
+      const w = new Watcher({ ...opts({ paths: join(dir, "a"), gitignore: true }), onChange: (b) => batches.push(b) });
+      watchers.push(w);
+      w.start();
+      w.setPaths([join(dir, "a"), join(dir, "b")]); // while its start walks a
+      await w.flush();
+      await written(dir, { "b/inner/w.txt": "w" });
+
+      expect(relEvents(batches, dir)).toEqual(["create b/inner/w.txt"]);
+    });
+
+    it("judges each followed path to a folder by the rules there, a nested repository's by its own", async () => {
+      const dir = freshDir();
+      files(dir, {
+        ".git/": "",
+        ".gitignore": "*.log\n",
+        "w/keep.txt": "k",
+        "t/sub/.git/HEAD": "h",
+        "t/sub/a.txt": "a",
+        "t/other/a.txt": "a",
+      });
+      symlinkSync(join(dir, "t"), join(dir, "w", "l1"));
+      symlinkSync(join(dir, "t"), join(dir, "w", "l2")); // its walk replays l1's listing of t
+      const batches = await startCollect(opts({ paths: join(dir, "w"), gitignore: true, followSymlinks: true }));
+
+      await written(dir, { "t/sub/new.txt": "n", "t/other/b.log": "b", "t/other/c.txt": "c" });
+
+      expect(relEvents(batches, dir)).toEqual([
+        "create w/l1/other/c.txt",
+        "create w/l1/sub/new.txt",
+        "create w/l2/other/c.txt",
+        "create w/l2/sub/new.txt",
+      ]);
     });
 
     it("reports the files of a folder as moved when its new .git was first found by a lookup: isIgnored, or a write judged there", async () => {
