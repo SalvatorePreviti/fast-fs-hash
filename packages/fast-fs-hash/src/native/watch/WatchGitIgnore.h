@@ -764,12 +764,12 @@ namespace fast_fs_hash {
      *  there, as this cache knew it; `flipped`, whether the cache held the other state. */
     bool topSeen(const std::string & folder, bool hasGit, bool * flipped = nullptr) {
       const std::scoped_lock lk(this->mu_);
+      if (flipped != nullptr) {
+        *flipped = false;
+      }
       const auto it = this->folders_.find(folder);
       if (it != this->folders_.end()) {
-        if (flipped != nullptr) {
-          *flipped = it->second.isTop >= 0 && (it->second.isTop == 1) != (hasGit && folder != "/");
-        }
-        return this->setTop_(it->second, folder, hasGit);  // a flip it notes
+        return this->setTop_(it->second, folder, hasGit, false, flipped);  // a flip it notes
       }
       if (hasGit) {
         // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
@@ -792,7 +792,7 @@ namespace fast_fs_hash {
     };
 
     /** A backend's baseline runs, `before` the tree roots it watched until then (empty at its start), or has returned
-     *  (null): a top coming or going meanwhile where none of them reached is no move, as no file there was watched. */
+     *  (null): a top coming or going meanwhile moves only the files of those roots (noteMoved_), none newly watched. */
     void baselining(std::shared_ptr<const std::vector<std::string>> before) {
       const std::scoped_lock lk(this->mu_);
       this->baselineBefore_ = std::move(before);
@@ -1141,9 +1141,12 @@ namespace fast_fs_hash {
 
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
-    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
+    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false, bool * flipped = nullptr) {
       top = top && folder != "/";  // `/` is never a work tree's top, as for git_work_tree_tops
       const int8_t was = state.isTop;
+      if (flipped != nullptr) {
+        *flipped = was >= 0 && was != (top ? 1 : 0);  // `flipped`: a known state changed
+      }
       const bool unseen = state.topUnseen;
       state.topUnseen = lazy && top;
       if (was == (top ? 1 : 0)) [[likely]] {
@@ -1182,28 +1185,25 @@ namespace fast_fs_hash {
     /** `folder`'s `.git` came or went: the files under it moved work tree (takeMovedTops), whichever thread saw it.
      *  During a baseline only those under a root watched before (baselineHides_): of a top above such roots, theirs. */
     void noteMoved_(const std::string & folder) {
-      if (this->baselineHides_(folder)) {
-        for (const std::string & watched : *this->baselineBefore_) {
-          if (
-            watched.size() > folder.size() && watch_root_covers(folder, watched) && !this->topBetween_(folder, watched)
-          ) {
-            this->pushMoved_(watched);
-          }
-        }
+      if (!this->baselineHides_(folder)) [[likely]] {
+        this->pushMoved_(folder);
         return;
       }
-      this->pushMoved_(folder);
-    }
-
-    /** Whether a top lies strictly between `folder` and `root` below it: `root`'s files are that top's. */
-    bool topBetween_(const std::string & folder, std::string root) const {
-      for (root.resize(watch_parent_folder_len(root)); root.size() > folder.size();
-           root.resize(watch_parent_folder_len(root))) {
-        if (this->tops_.contains(root)) {
-          return true;
+      std::string at;
+      for (const std::string & watched : *this->baselineBefore_) {
+        if (watched.size() <= folder.size() || !watch_root_covers(folder, watched)) {
+          continue;
+        }
+        // Its files are `folder`'s unless a top at or below the folder below `folder` holds them (the root itself
+        // included).
+        bool own = false;
+        for (at = watched; !own && at.size() > folder.size(); at.resize(watch_parent_folder_len(at))) {
+          own = this->tops_.contains(at);
+        }
+        if (!own) {
+          this->pushMoved_(watched);
         }
       }
-      return false;
     }
 
     void pushMoved_(const std::string & folder) {

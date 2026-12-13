@@ -2335,10 +2335,11 @@ for (const backend of WATCH_BACKENDS) {
         "gone/other.txt": "o",
         "made/src/x.txt": "x",
         "made/other.txt": "o",
+        "made/inner/.git/HEAD": "h", // a kept root that is its own work tree: no move reaches it
+        "made/inner/y.txt": "y",
       });
-      const batches = await startCollect(
-        opts({ paths: [join(dir, "gone", "src"), join(dir, "made", "src")], gitignore: true }),
-      );
+      const kept = [join(dir, "gone", "src"), join(dir, "made", "src"), join(dir, "made", "inner")];
+      const batches = await startCollect(opts({ paths: kept, gitignore: true }));
 
       rmSync(join(dir, "gone", ".git"), { recursive: true });
       files(dir, { "made/.git/HEAD": "h" });
@@ -2377,12 +2378,14 @@ for (const backend of WATCH_BACKENDS) {
       symlinkSync(join(dir, "t"), join(dir, "w", "l2")); // its walk replays l1's listing of t
       const batches = await startCollect(opts({ paths: join(dir, "w"), gitignore: true, followSymlinks: true }));
 
-      await written(dir, { "t/sub/new.txt": "n", "t/other/b.log": "b", "t/other/c.txt": "c" });
+      await written(dir, { "t/sub/new.txt": "n", "t/sub/n.log": "n", "t/other/b.log": "b", "t/other/c.txt": "c" });
 
       expect(relEvents(batches, dir)).toEqual([
         "create w/l1/other/c.txt",
+        "create w/l1/sub/n.log", // the outer *.log does not reach the nested repository
         "create w/l1/sub/new.txt",
         "create w/l2/other/c.txt",
+        "create w/l2/sub/n.log",
         "create w/l2/sub/new.txt",
       ]);
     });
