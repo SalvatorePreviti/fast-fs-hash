@@ -2593,6 +2593,72 @@ for (const backend of WATCH_BACKENDS) {
       }
     });
 
+    it.skipIf(WINDOWS)(
+      "reads the system config of the git on PATH (its prefix's etc, Homebrew's for its Cellar), GIT_CONFIG_SYSTEM in its place, none under GIT_CONFIG_NOSYSTEM",
+      () => {
+        const dir = freshDir();
+        const excludes = (name: string) => `[core]\n\texcludesFile = ${toPosix(join(dir, name))}\n`;
+        files(dir, {
+          "pre/etc/gitconfig": excludes("log.ign"),
+          "brew/etc/gitconfig": excludes("tmp.ign"),
+          "X.app/Contents/Developer/usr/share/git-core/gitconfig": excludes("tmp.ign"),
+          "X.app/Contents/Developer/usr/etc/gitconfig": excludes("bak.ign"), // Apple's git is built for /usr: /etc
+          "etc/gitconfig": excludes("log.ign"), // no prefix for wrap/git, outside a bin folder
+          "log.ign": "*.log\n",
+          "tmp.ign": "*.tmp\n",
+          "other.cfg": excludes("bak.ign"),
+          "empty.cfg": "",
+          "bak.ign": "*.bak\n",
+          "repo/.git/": "",
+        });
+        for (const git of [
+          "pre/bin/git",
+          "brew/Cellar/git/9.9/bin/git",
+          "X.app/Contents/Developer/usr/bin/git",
+          "wrap/git",
+        ]) {
+          mkdirSync(join(dir, git, ".."), { recursive: true });
+          writeFileSync(join(dir, git), "");
+          chmodSync(join(dir, git), 0o755);
+        }
+        mkdirSync(join(dir, "brew", "bin"));
+        symlinkSync(join(dir, "brew", "Cellar", "git", "9.9", "bin", "git"), join(dir, "brew", "bin", "git"));
+        const ignored = (env: Record<string, string>) => {
+          const options = opts({ paths: join(dir, "repo"), gitignore: true, env: { GIT_CONFIG_GLOBAL: "", ...env } });
+          const w = new Watcher({ ...options, onChange: () => {} });
+          watchers.push(w);
+          return ["a.bak", "a.log", "a.tmp"].filter((name) => w.isIgnored(join(dir, "repo", name)));
+        };
+        const pre = join(dir, "pre", "bin");
+        const xcode = join(dir, "X.app", "Contents", "Developer", "usr", "bin");
+
+        expect({
+          prefix: ignored({ PATH: `${join(dir, "none")}:${pre}` }),
+          cellar: ignored({ PATH: join(dir, "brew", "bin") }),
+          replaced: ignored({ PATH: pre, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }),
+          off: ignored({ PATH: pre, GIT_CONFIG_NOSYSTEM: "1" }),
+          noGit: ignored({ PATH: join(dir, "none") }),
+          relative: ignored({ PATH: relative(process.cwd(), pre) }), // a service's folder is no shell's
+          wrapper: ignored({ PATH: join(dir, "wrap") }),
+          // Apple's file, then /etc/gitconfig (Apple builds its git for /usr): a cell only on a host with none.
+          ...(existsSync("/etc/gitconfig") ? {} : { developer: ignored({ PATH: xcode }) }),
+          developerEmpty: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "empty.cfg") }), // Apple's still read
+          developerReplaced: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }), // read after Apple's
+        }).toEqual({
+          prefix: ["a.log"],
+          cellar: ["a.tmp"],
+          replaced: ["a.bak"],
+          off: [],
+          noGit: [],
+          relative: [],
+          wrapper: [],
+          ...(existsSync("/etc/gitconfig") ? {} : { developer: process.platform === "darwin" ? ["a.tmp"] : ["a.bak"] }),
+          developerEmpty: process.platform === "darwin" ? ["a.tmp"] : [],
+          developerReplaced: ["a.bak"],
+        });
+      },
+    );
+
     it("reads the XDG default ignore file, which a repository's relative core.excludesFile replaces", async () => {
       const dir = freshDir();
       const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree

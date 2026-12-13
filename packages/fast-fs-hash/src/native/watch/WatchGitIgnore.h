@@ -221,8 +221,121 @@ namespace fast_fs_hash {
     std::string xdgConfigHome;
     std::string configGlobal;
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
-    std::string configSystem;  // GIT_CONFIG_SYSTEM unless GIT_CONFIG_NOSYSTEM; empty: no system config
+    std::string path;  // PATH: the git whose system files are read (git_system_files_)
+    std::string developerDir;  // DEVELOPER_DIR
+    std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
+    bool hasConfigSystemFile = false;
+    bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
+    bool attrNoSystem = false;  // GIT_ATTR_NOSYSTEM
   };
+
+  /** git's system files for a GitEnv (git_system_files_), each in git's order. */
+  struct GitSystemFiles {
+    std::vector<std::string> config;
+    std::vector<std::string> attributes;
+  };
+
+  /** Where the first `git` on `pathVar` reads its system files: `etc`, its sysconfdir (git's Makefile: `/etc` for
+   *  the `/usr` prefix, else the prefix's; Homebrew's for its Cellar); on macOS `share`, read first, Apple's developer
+   *  folder's `usr/share/git-core` (`/usr/bin/git` runs DEVELOPER_DIR's, else xcode-select's). None on Windows. */
+  struct GitSystemDirs {
+    std::string etc;
+    std::string share;
+  };
+
+  inline GitSystemDirs git_system_dirs_(const std::string & pathVar, const std::string & developerDir) {
+    GitSystemDirs dirs;
+#ifndef _WIN32
+    std::string found;
+    for (size_t start = 0; found.empty() && start <= pathVar.size();) {
+      const size_t colon = std::min(pathVar.find(':', start), pathVar.size());
+      const std::string dir = pathVar.substr(start, colon - start);
+      start = colon + 1;
+      if (dir.empty() || dir[0] != '/') {
+        continue;  // the current folder: a watcher's or a service's is no shell's
+      }
+      const std::string candidate = dir + "/git";
+      struct stat st{};
+      if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
+        found = candidate;
+      }
+    }
+    char buf[PATH_MAX];
+    static constexpr std::string_view BIN = "/bin/git";
+    if (found.empty() || ::realpath(found.c_str(), buf) == nullptr) {
+      return dirs;
+    }
+    std::string prefix = buf;
+    if (!prefix.ends_with(BIN)) {
+      return dirs;
+    }
+    prefix.resize(prefix.size() - BIN.size());
+#  ifdef __APPLE__
+    std::string dev;
+    if (prefix == "/usr") {
+      dev = developerDir;
+      if (dev.empty()) {
+        const ssize_t n = ::readlink("/var/db/xcode_select_link", buf, sizeof(buf) - 1);
+        dev = n > 0 ? std::string(buf, static_cast<size_t>(n)) : std::string("/Library/Developer/CommandLineTools");
+      }
+    } else if (
+      prefix.ends_with("/usr") &&
+      (prefix.starts_with("/Library/Developer/CommandLineTools/") || prefix.ends_with("/Contents/Developer/usr"))
+    ) {
+      dev = prefix.substr(0, prefix.size() - 4);
+      prefix = "/usr";  // Apple builds its git for /usr
+    }
+    while (dev.size() > 1 && dev.ends_with('/')) {
+      dev.pop_back();
+    }
+    if (dev.ends_with(".app")) {
+      dev += "/Contents/Developer";  // xcrun takes the bundle for its developer folder
+    }
+    if (!dev.empty()) {
+      dirs.share = dev + "/usr/share/git-core";
+    }
+#  else
+    (void)developerDir;
+#  endif
+    const size_t cellar = prefix.find("/Cellar/git/");
+    if (cellar != std::string::npos) {
+      prefix.resize(cellar);
+    }
+    dirs.etc = prefix == "/usr" ? std::string("/etc") : prefix + "/etc";
+#else
+    (void)pathVar;
+    (void)developerDir;
+#endif
+    return dirs;
+  }
+
+  /** `env`'s system files, as git reads them (a PATH walk: called off the JS thread): Apple's developer folder's
+   *  first, then GIT_CONFIG_SYSTEM in place of the sysconfdir's; none under the NOSYSTEM variables. */
+  inline GitSystemFiles git_system_files_(const GitEnv & env) {
+    GitSystemFiles files;
+    const GitSystemDirs dirs =
+      env.noSystem && env.attrNoSystem ? GitSystemDirs() : git_system_dirs_(env.path, env.developerDir);
+    if (!env.noSystem) {
+      if (!dirs.share.empty()) {
+        files.config.push_back(dirs.share + "/gitconfig");
+      }
+      if (env.hasConfigSystemFile) {
+        if (!env.configSystemFile.empty()) {
+          files.config.push_back(env.configSystemFile);
+        }
+      } else if (!dirs.etc.empty()) {
+        files.config.push_back(dirs.etc + "/gitconfig");
+      }
+    }
+    if (!env.attrNoSystem) {
+      for (const std::string * dir : {&dirs.share, &dirs.etc}) {
+        if (!dir->empty()) {
+          files.attributes.push_back(*dir + "/gitattributes");
+        }
+      }
+    }
+    return files;
+  }
 
   /** Files read, each with its stamp as read, in reading order. */
   using GitStampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
@@ -642,6 +755,7 @@ namespace fast_fs_hash {
    *  extensions.worktreeConfig; the files read go to `files`. */
   inline void git_read_configs_once_(
     const GitEnv & env,
+    const GitSystemFiles & system,
     const std::string & xdgGit,
     GitConfig & config,
     GitStampedFiles & files,
@@ -649,8 +763,8 @@ namespace fast_fs_hash {
     const std::string & gitDir,
     const std::string & commonDir
   ) {
-    if (!env.configSystem.empty()) {
-      git_config_read_(env.configSystem, config, files, scope);
+    for (const std::string & file : system.config) {
+      git_config_read_(file, config, files, scope);
     }
     if (env.hasConfigGlobal) {
       if (!env.configGlobal.empty()) {
@@ -674,6 +788,7 @@ namespace fast_fs_hash {
    *  URL of the config first; the files read go to `files`. */
   inline void git_read_configs_(
     const GitEnv & env,
+    const GitSystemFiles & system,
     const std::string & xdgGit,
     GitConfig & config,
     GitStampedFiles & files,
@@ -682,18 +797,18 @@ namespace fast_fs_hash {
   ) {
     GitConfigScope scope{.home = env.home, .gitDir = gitDir};
     const size_t mark = files.size();
-    git_read_configs_once_(env, xdgGit, config, files, scope, gitDir, commonDir);
+    git_read_configs_once_(env, system, xdgGit, config, files, scope, gitDir, commonDir);
     if (scope.wantsUrls) [[unlikely]] {
       // As git, every remote URL of the config first, then the config again.
       std::vector<std::string> urls;
       GitConfig unused;
       GitStampedFiles collected;  // a file holding a URL is one the second read stamps: git refuses one elsewhere
       GitConfigScope collect{.home = env.home, .gitDir = gitDir, .collectUrls = &urls};
-      git_read_configs_once_(env, xdgGit, unused, collected, collect, gitDir, commonDir);
+      git_read_configs_once_(env, system, xdgGit, unused, collected, collect, gitDir, commonDir);
       files.resize(mark);
       config = GitConfig();
       scope.remoteUrls = &urls;
-      git_read_configs_once_(env, xdgGit, config, files, scope, gitDir, commonDir);
+      git_read_configs_once_(env, system, xdgGit, config, files, scope, gitDir, commonDir);
     }
   }
 
@@ -1258,7 +1373,10 @@ namespace fast_fs_hash {
       const std::string & top, const std::string & gitDir, const std::string & commonDir, GitStampedFiles & files
     ) {
       GitConfig config;
-      git_read_configs_(this->env_, this->xdgGit_, config, files, gitDir, commonDir);
+      if (!this->system_) [[unlikely]] {
+        this->system_ = git_system_files_(this->env_);  // at the first top read: not the JS thread making the watcher
+      }
+      git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, files, gitDir, commonDir);
       TopConfig topConfig;
       topConfig.ignoreCase = config.ignoreCase == 1;
       topConfig.worktreeConfig = config.worktreeConfig;
@@ -1385,6 +1503,7 @@ namespace fast_fs_hash {
 
     std::atomic<uint64_t> id_{nextId_()};
     const GitEnv env_;
+    std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
     std::unordered_map<std::string, Folder> folders_;
     std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it

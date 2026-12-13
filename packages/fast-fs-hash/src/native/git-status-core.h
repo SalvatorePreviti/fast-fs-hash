@@ -211,7 +211,8 @@ namespace fast_fs_hash {
     git_top_dirs_(top, files, gitDir, commonDir);
     GitConfig config;
     const std::string xdgGit = git_xdg_dir_(env);
-    git_read_configs_(env, xdgGit, config, files, gitDir, commonDir);
+    const GitSystemFiles system = git_system_files_(env);  // on the thread running the query: a worker's for gitStatus
+    git_read_configs_(env, system, xdgGit, config, files, gitDir, commonDir);
     const size_t oidSize = config.sha256 ? 32 : 20;
     const bool fold = config.ignoreCase == 1;
 
@@ -285,9 +286,18 @@ namespace fast_fs_hash {
       if (added) {
         std::string text;
         if (git_read_file_(file, text, false, nullptr)) {
-          const bool more = text.find("filter") != std::string::npos || text.find("ident") != std::string::npos ||
-            text.find("working-tree-encoding") != std::string::npos || text.find("[attr]") != std::string::npos;
-          it->second = more ? GIT_CONVERTS_MORE : GIT_CONVERTS_EOL;
+          const auto names = [&](std::string_view word) {
+            return text.find(word) != std::string::npos;
+          };
+          const bool more = names("filter") || names("ident") || names("working-tree-encoding") || names("[attr]");
+          // A line-ending rule converts CRLF; a file naming none (diff=, merge=, export-ignore, binary) converts
+          // nothing.
+          const bool eol = names("text") || names("eol") || names("crlf");  // -text: no conversion, erring safe
+          if (more) {
+            it->second = GIT_CONVERTS_MORE;
+          } else if (eol) {
+            it->second = GIT_CONVERTS_EOL;
+          }
         } else if (file.starts_with(top) && !range(file.substr(top.size() + 1)).empty()) {
           it->second = GIT_CONVERTS_MORE;  // in the index, not on disk: git reads the index's copy
         }
@@ -308,6 +318,9 @@ namespace fast_fs_hash {
         global = env.home.empty() ? std::string() : env.home + config.attributesFile.substr(1);
       } else {
         global = git_absolute_(config.attributesFile) ? config.attributesFile : top + "/" + config.attributesFile;
+      }
+      for (const std::string & file : system.attributes) {
+        baseLevel = std::max(baseLevel, fileLevel(file));
       }
       if (!global.empty()) {
         baseLevel = std::max(baseLevel, fileLevel(global));

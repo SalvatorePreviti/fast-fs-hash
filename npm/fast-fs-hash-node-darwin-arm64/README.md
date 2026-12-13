@@ -587,8 +587,10 @@ from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HO
 reads its own files only; a `.gitignore` that is not a regular file (a symlink, a FIFO) is not read. Under
 `core.ignoreCase` (git sets it in a repository it makes on a case-insensitive file system, as on macOS and Windows by
 default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from the
-system config `GIT_CONFIG_SYSTEM` names (git compiles its own default in, so pass what `git var GIT_CONFIG_SYSTEM`
-prints; none under `GIT_CONFIG_NOSYSTEM`), then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
+system config of the first `git` on `PATH`: Apple's `/usr/bin/git` first reads its developer folder's
+`usr/share/git-core/gitconfig`, then each git its prefix's `etc/gitconfig` (`/etc` for `/usr`, Homebrew's prefix for its
+Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM` (a git
+built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
 `extensions.worktreeConfig`), later files winning. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
@@ -598,7 +600,7 @@ was given; another condition never holds). An included file is checked as the ot
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
 repository's rules. A file git tracks is not ignored by git, though its rules match it: with `gitTracked: true`
 each work tree's index is read and such a file is watched as `files` are (see below); without, it is not watched. `HOME`,
-`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` are read from the `env` option when the watcher is made or the snapshot
+`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` are read from the `env` option when the watcher is made or the snapshot
 function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
 git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
 first needs it. A `.gitignore` in a watched tree is read again when it changes: what it now ignores is reported
@@ -790,7 +792,7 @@ cache.closeWatcher(); // when done
 | `ignore`         | `string[]`                            | —             | Paths and globs not to watch, like @parcel/watcher.                                                                                           |
 | `ignoreRules`    | `string[]`                            | —             | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                                                 |
 | `gitignore`      | `boolean`                             | `true`        | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                                                  |
-| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`).        |
+| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `PATH`...: see below).                              |
 | `depth`          | `number`                              | —             | Levels of folders below each root to watch (`0`: the root's own entries).                                                                     |
 | `filter`         | `(path, isDir) => boolean`            | —             | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`.                         |
 | `debounceMs`     | `number`                              | `30`          | Debounce window before a batch is delivered.                                                                                                  |

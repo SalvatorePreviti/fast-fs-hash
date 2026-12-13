@@ -43,10 +43,16 @@ export interface WatchNativeGitEnv {
   xdgConfigHome: string;
   /** GIT_CONFIG_GLOBAL; null when unset. */
   configGlobal: string | null;
-  /** GIT_CONFIG_SYSTEM; empty when unset (no system config). */
-  configSystem: string;
+  /** GIT_CONFIG_SYSTEM; null when unset (the system config of the git on `path`). */
+  configSystem: string | null;
   /** GIT_CONFIG_NOSYSTEM, a git boolean; empty when unset. */
   noSystem: string;
+  /** GIT_ATTR_NOSYSTEM, a git boolean; empty when unset. */
+  attrNoSystem: string;
+  /** PATH: the git whose system files are read. */
+  path: string;
+  /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */
+  developerDir: string;
 }
 
 /** Opaque: the native ignore set built by `ignoreCreate`, shared by the watcher or snapshot it is passed to. */
