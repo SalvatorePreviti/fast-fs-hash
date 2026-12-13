@@ -53,6 +53,10 @@ namespace fast_fs_hash {
 
     bool watchesFolder_(const std::string & dir) const override { return this->dirToWd_.contains(dir); }
 
+    bool hearsWrites_(const std::string & file) const override {
+      return this->dirToWd_.contains(file.substr(0, watch_parent_folder_len(file)));  // its folder's watch
+    }
+
     void watchResolved_(const std::string & path, std::vector<RawEvent> & out) override {
       this->addSubtree_(path, out);
     }

@@ -17,6 +17,7 @@
  *                { codes, backend, events: [by the first flush, by the second], freeFds: [before, after] } as JSON
  *                (freeFds counted with `countFds`);
  *                with `small`, then a second watcher on it: { again: { codes, backend } }.
+ *   watch-limit-racy, watch-limit-tracked: kqueue swapping to polling at its limit (each described at its code).
  *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
@@ -175,6 +176,98 @@ if (args.mode === "watch-limit") {
     void w2.close();
   }
   writeSync(1, `${JSON.stringify(result)}\n`);
+}
+
+// Its baseline holding files within their whole-second mtime's tick: `rewrite` written again keeping size and mtime as
+// the swap is reported, `open` left as it is, `closed` read in its tick but swapped after it.
+if (args.mode === "watch-limit-racy") {
+  const { utimesSync, writeFileSync } = await import("node:fs");
+  const { join, relative } = await import("node:path");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); // to a tick's edge: the clock is the condition
+  const closedS = Math.ceil((Date.now() - 2500) / 1000); // whole seconds: a 3 s tick (HFS+, FAT)
+  await sleep(closedS * 1000 + 2500 - Date.now()); // closed.txt read 0.5 s before its tick ends, before the swap
+  const openS = Math.ceil(Date.now() / 1000) + 1; // within the tick still at the swap (no later than now + tick)
+  const stamp = (name, content, s) => {
+    writeFileSync(join(args.dir, name), content);
+    utimesSync(join(args.dir, name), s, s);
+  };
+  for (const name of args.rewrite) {
+    stamp(name, "aa", openS);
+  }
+  stamp("open.txt", "aa", openS);
+  stamp("closed.txt", "aa", closedS);
+  const codes = [];
+  const updated = new Set();
+  const w = watch({
+    paths: args.dir,
+    backend: "kqueue",
+    debounceMs: 0,
+    onError: (e) => {
+      codes.push(e.code);
+      for (const name of args.rewrite) {
+        stamp(name, "bb", openS); // as the poll taking over may be reading it
+      }
+    },
+    onChange: (b) => {
+      for (const e of b.events) {
+        if (e.type === "update") {
+          updated.add(relative(args.dir, e.path));
+        }
+      }
+    },
+  });
+  await w.flush();
+  await sleep(closedS * 1000 + 3100 - Date.now());
+  for (let i = 0; i < args.past; ++i) {
+    writeFileSync(join(args.dir, `n${i}.txt`), "1"); // past the limit: the swap
+  }
+  await w.flush(); // the poll's first scan, reading the rewrites after them or before
+  await w.flush(); // a scan after them
+  await w.close();
+  console.log(JSON.stringify({ codes, backend: w.backend, updated: [...updated].sort() }));
+}
+
+// A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file and an untracked one it names
+// written.
+if (args.mode === "watch-limit-tracked") {
+  const childProcess = await import("node:child_process");
+  const fs = await import("node:fs");
+  const { join, relative } = await import("node:path");
+  const writeFileSync = fs.writeFileSync;
+  const git = (...a) =>
+    childProcess.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: args.dir });
+  git("init", "-q");
+  writeFileSync(join(args.dir, "x.txt"), "1");
+  writeFileSync(join(args.dir, ".gitignore"), "");
+  git("add", ".");
+  git("commit", "-qm", "c");
+  const codes = [];
+  const events = [];
+  const w = watch({
+    paths: args.dir,
+    backend: "kqueue",
+    gitTracked: true,
+    debounceMs: 0,
+    onError: (e) => codes.push(e.code),
+    onChange: (b) => {
+      for (const e of b.events) {
+        events.push(`${e.type} ${relative(args.dir, e.path)}`);
+      }
+    },
+  });
+  await w.flush();
+  for (let i = 0; i < args.past; ++i) {
+    writeFileSync(join(args.dir, `n${i}.txt`), "1");
+  }
+  const flushed = w.flush(); // its read of the events meets the limit
+  writeFileSync(join(args.dir, ".gitignore"), "x.txt\ny.txt\n"); // queued, unread at the swap: the rules move
+  await flushed;
+  await w.flush();
+  writeFileSync(join(args.dir, "x.txt"), "22");
+  writeFileSync(join(args.dir, "y.txt"), "1"); // untracked, ignored by the new rules
+  await w.flush();
+  await w.close();
+  console.log(JSON.stringify({ codes, backend: w.backend, xy: events.filter((e) => / [xy]\.txt$/.test(e)) }));
 }
 
 if (args.mode === "watch-drop") {
