@@ -216,10 +216,9 @@ export interface WatchOptions {
 
   /**
    * The environment git's config is found by for {@link WatchOptions.gitignore}, read as the watcher is made: `HOME`
-   * (on Windows, unset, `USERPROFILE`), `XDG_CONFIG_HOME`, `GIT_CONFIG_*`, `GIT_ATTR_NOSYSTEM`, and `PATH` and
-   * `DEVELOPER_DIR`, whose `git`'s system files are read (its prefix's `etc`; Apple's `usr/share/git-core` first;
-   * none on Windows). It replaces `process.env` whole: a variable it lacks is unset; its names are matched exactly, on
-   * Windows too. Default the calling thread's `process.env` (a worker's own).
+   * (on Windows, unset, `USERPROFILE`), `XDG_CONFIG_HOME`, `GIT_CONFIG_*`, `GIT_ATTR_NOSYSTEM`, `PATH` and
+   * `DEVELOPER_DIR` (whose `git`'s system files are read). It replaces `process.env` whole, names matched exactly,
+   * on Windows too. Default the calling thread's `process.env` (a worker's own).
    */
   env?: Readonly<Record<string, string | undefined>> | undefined;
 
