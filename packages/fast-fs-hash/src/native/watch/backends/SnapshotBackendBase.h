@@ -213,7 +213,7 @@ namespace fast_fs_hash {
       watch_snapshot_serialize(key, this->treeRoots_, this->members_, this->known_, out);
     }
 
-    WatchBaseline takeBaseline() override {
+    WatchBaseline takeBaseline() {
       return {
         .known = std::move(this->known_),
         .roots = this->roots_,

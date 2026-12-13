@@ -30,6 +30,7 @@ namespace fast_fs_hash {
     }
 
     void start() override {
+      this->heardAtMs_ = uv_now(this->w_->loop());  // a write before the walk reads a file is in its stat
       this->fd_ = this->openFd_();
       if (this->fd_ < 0) {  // nothing to watch with: polling takes over
         this->refreshConfig_();
@@ -57,7 +58,7 @@ namespace fast_fs_hash {
     void drainForTargetChange() override {
       if (this->polling_) {
         std::vector<RawEvent> out;
-        this->drain_(out);
+        this->read_(out);
         this->ingestSoon_(out);
       }
     }
@@ -80,16 +81,12 @@ namespace fast_fs_hash {
       return true;  // synchronous; fd_ closed in the destructor, once the poll handle has closed
     }
 
-    /** Its queued events read and delivered first: a write before the swap is an event, so only a racy file whose
-     *  tick is still open, or that no event reaches, may hold an unread one. */
+    /** The events still queued are dropped: a write since the last read of them shows in its stat to the poll's first
+     *  scan, but for a racy file whose tick is open past that read, or that no event reaches (unsure_). No core call:
+     *  the core holds no backend meanwhile. */
     WatchBaseline handOver() override {
-      const uint64_t heardTo = this->fd_ >= 0 ? watch_clock_ns() : 0;
-      if (heardTo != 0) {
-        std::vector<RawEvent> out;
-        this->drain_(out);
-        this->ingestSoon_(out);
-      }
-      std::vector<std::string> unsure = this->unsure_(heardTo);  // before beginStop, which may drop the watches
+      // Before beginStop, which may drop the watches.
+      std::vector<std::string> unsure = this->unsure_(this->heardTo_());
       this->beginStop();
       WatchBaseline baseline = this->takeBaseline();
       baseline.unsure = std::move(unsure);
@@ -109,7 +106,7 @@ namespace fast_fs_hash {
     void requestBarrier(uint64_t seq) override {
       if (this->polling_) {
         std::vector<RawEvent> out;
-        this->drain_(out);
+        this->read_(out);
         this->ingestSoon_(out);
       }
       this->w_->barrierMet(seq, this);
@@ -195,8 +192,22 @@ namespace fast_fs_hash {
         return;
       }
       std::vector<RawEvent> out;
-      self->drain_(out);
+      self->read_(out);
       self->ingest_(out);
+    }
+
+    /** fd_'s queued events into `out`, the loop's time noted (heardAtMs_). */
+    void read_(std::vector<RawEvent> & out) {
+      this->heardAtMs_ = uv_now(this->w_->loop());
+      this->drain_(out);
+    }
+
+    /** heardAtMs_ on the wall clock: the loop's time is taken at or before the read, as this is (0: none). */
+    uint64_t heardTo_() const {
+      const uint64_t mono = uv_hrtime();
+      const uint64_t elapsed = mono - std::min(mono, this->heardAtMs_ * 1000000ULL);
+      const uint64_t now = watch_clock_ns();
+      return this->heardAtMs_ == 0 || elapsed >= now ? 0 : now - elapsed;
     }
 
     /** Close cb for `poll_` (`.data` == this backend); recovers the Watcher. */
@@ -207,6 +218,7 @@ namespace fast_fs_hash {
 
     uv_poll_t poll_{};
     bool polling_ = false;
+    uint64_t heardAtMs_ = 0;  // uv_now at the last read of fd_'s events (or the start): every write before is known
   };
 
 }  // namespace fast_fs_hash

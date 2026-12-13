@@ -140,14 +140,14 @@ namespace fast_fs_hash {
    *  the stat and the clock read. */
   static constexpr uint64_t WATCH_RACY_FINE_NS = 50000000ULL;
 
-  /** Whether a file read now with `mtimeNs` is racy (git's racy-clean): a write in the same volume tick keeps that
-   *  mtime. Not when further from the clock than a tick, where a write lands. The clock is read only near its
-   *  last read. */
   /** The tick a write keeping `mtimeNs` lands within (watch_racy). */
   inline uint64_t watch_racy_tick(uint64_t mtimeNs) noexcept {
     return mtimeNs % 1000000000ULL == 0 ? WATCH_RACY_COARSE_NS : WATCH_RACY_FINE_NS;
   }
 
+  /** Whether a file read now with `mtimeNs` is racy (git's racy-clean): a write in the same volume tick keeps that
+   *  mtime. Not when further from the clock than a tick, where a write lands. The clock is read only near its
+   *  last read. */
   inline bool watch_racy(uint64_t mtimeNs) noexcept {
     // The latest clock read, by any thread. A clock stepped back leaves it ahead: until the clock catches up, a write
     // in the step is not racy, as before racy records.

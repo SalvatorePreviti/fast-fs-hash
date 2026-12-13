@@ -20,6 +20,8 @@
  *   watch-limit-racy: kqueue past its limit, its baseline holding files within their whole-second mtime's tick: the
  *                `rewrite` files written again keeping size and mtime as the swap to polling is reported, `open`
  *                left as it is, `closed` read in its tick but swapped after it; prints { codes, backend, updated }.
+ *   watch-limit-tracked: a gitTracked kqueue watcher past its limit with a .gitignore rewrite unread at the swap, then
+ *                a tracked file written; prints { codes, backend, x: its events }.
  *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
@@ -184,8 +186,8 @@ if (args.mode === "watch-limit-racy") {
   const { utimesSync, writeFileSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); // to a tick's edge: the clock is the condition
-  const closedS = Math.floor(Date.now() / 1000) - 2; // whole seconds: a 3 s tick (HFS+, FAT)
-  await sleep(closedS * 1000 + 2500 - Date.now()); // closed.txt read in its tick, which ends before the swap
+  const closedS = Math.ceil((Date.now() - 2500) / 1000); // whole seconds: a 3 s tick (HFS+, FAT)
+  await sleep(closedS * 1000 + 2500 - Date.now()); // closed.txt read 0.5 s before its tick ends, before the swap
   const openS = Math.ceil(Date.now() / 1000) + 1; // within the tick still at the swap (no later than now + tick)
   const stamp = (name, content, s) => {
     writeFileSync(join(args.dir, name), content);
@@ -225,6 +227,46 @@ if (args.mode === "watch-limit-racy") {
   await w.flush(); // a scan after them
   await w.close();
   console.log(JSON.stringify({ codes, backend: w.backend, updated: [...updated].sort() }));
+}
+
+if (args.mode === "watch-limit-tracked") {
+  const childProcess = await import("node:child_process");
+  const fs = await import("node:fs");
+  const { join, relative } = await import("node:path");
+  const writeFileSync = fs.writeFileSync;
+  const git = (...a) =>
+    childProcess.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: args.dir });
+  git("init", "-q");
+  writeFileSync(join(args.dir, "x.txt"), "1");
+  writeFileSync(join(args.dir, ".gitignore"), "");
+  git("add", ".");
+  git("commit", "-qm", "c");
+  const codes = [];
+  const events = [];
+  const w = watch({
+    paths: args.dir,
+    backend: "kqueue",
+    gitTracked: true,
+    debounceMs: 0,
+    onError: (e) => codes.push(e.code),
+    onChange: (b) => {
+      for (const e of b.events) {
+        events.push(`${e.type} ${relative(args.dir, e.path)}`);
+      }
+    },
+  });
+  await w.flush();
+  for (let i = 0; i < args.past; ++i) {
+    writeFileSync(join(args.dir, `n${i}.txt`), "1");
+  }
+  const flushed = w.flush(); // its read of the events meets the limit
+  writeFileSync(join(args.dir, ".gitignore"), "x.txt\n"); // queued, unread at the swap: the tracked set's rules move
+  await flushed;
+  await w.flush();
+  writeFileSync(join(args.dir, "x.txt"), "22");
+  await w.flush();
+  await w.close();
+  console.log(JSON.stringify({ codes, backend: w.backend, x: events.filter((e) => e.endsWith(" x.txt")) }));
 }
 
 if (args.mode === "watch-drop") {
