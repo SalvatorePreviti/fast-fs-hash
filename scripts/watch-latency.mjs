@@ -1,8 +1,7 @@
 /**
- * macOS: the watcher's delivery latency with debounceMs 0 per backend, against fs.watch
- * (`node scripts/watch-latency.mjs [runs]`). Files are created at random spacing, so no backend's timer (poll's
- * interval, libuv's FSEvents window) lines up with them; bursts come from a child process, as a checkout's do, stamped
- * before their last file: an upper bound.
+ * macOS: the watcher's delivery latency with debounceMs 0 per backend, against fs.watch (argument: runs). Files are
+ * created at random spacing, so no backend's timer (poll's interval, libuv's FSEvents window) lines up with them;
+ * bursts come from a child process, as a checkout's do, stamped before their last file: an upper bound.
  */
 
 import { spawn } from "node:child_process";
