@@ -962,8 +962,10 @@ for (const backend of WATCH_BACKENDS) {
       symlinkSync(target, join(root, "L"));
       const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
       const w = watchers[watchers.length - 1];
+      const raw: WatchBatch[][] = []; // each step's batches, printed on failure
       const step = async () => {
         await w.flush();
+        raw.push(batches.slice());
         return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
       };
       await step(); // FSEvents may report the setup's link late
@@ -977,7 +979,7 @@ for (const backend of WATCH_BACKENDS) {
       const recreated = await step();
       writeFileSync(target, "4444");
 
-      expect({ saved, removed, recreated, written: await step() }).toEqual({
+      expect({ saved, removed, recreated, written: await step() }, JSON.stringify(raw)).toEqual({
         saved: ["update L"],
         removed: ["delete L"],
         recreated: ["create L"],
