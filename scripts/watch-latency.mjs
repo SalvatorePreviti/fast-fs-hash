@@ -1,5 +1,6 @@
 /**
- * The watcher's delivery latency with debounceMs 0 per backend, against fs.watch: `node scripts/watch-latency.mjs [runs]`.
+ * The watcher's delivery latency with debounceMs 0 per backend, against fs.watch:
+ * `node scripts/watch-latency.mjs [runs]`.
  * Single writes are spaced at random, so no backend's timer (poll's interval, libuv's FSEvents window) lines up with
  * them; bursts of new files come from a child process, as a checkout's do, timed from its last write to the last event.
  */
