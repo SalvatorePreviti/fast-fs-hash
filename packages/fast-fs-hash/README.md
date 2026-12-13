@@ -956,11 +956,12 @@ On a network volume (NFS, SMB) the event backends may miss the changes made from
 > polled from then on. Use `"default"` (FSEvents) unless you have a specific reason.
 
 With `debounceMs: 0` a change reaches `onChange` as soon as the backend reads it; a larger `debounceMs` delivers the
-batch that long after its last event (`maxDebounceMs` at most after its first). Measured on an Apple Silicon Mac
-(macOS 26, APFS, a busy machine), the median from a write to its event is 0.5 ms with `"kqueue"`, 2-3 ms with
-`"fsevents"` and about half of `pollIntervalMs` with `"poll"` (20 ms at the default 50), against 19 ms for Node's
-`fs.watch`. A burst of 300 new files has its last event 2-4 ms after its last write with `"fsevents"` and `"poll"`,
-7-12 ms with `"kqueue"` (26-44 ms with `fs.watch`).
+batch that long after its last event (`maxDebounceMs` at most after its first). Measured by
+[`scripts/watch-latency.mjs`](../../scripts/watch-latency.mjs) on an Apple Silicon Mac (macOS 26, APFS, a busy machine),
+the median from a write to its event is under 1 ms with `"kqueue"`, 2-10 ms with `"fsevents"` and about half of
+`pollIntervalMs` with `"poll"`, against about 3 ms for Node's `fs.watch`. A burst of 300 new files written by
+another process has its last event within 2 ms of its last write with `"kqueue"`, within 6 ms with `"fsevents"` and
+within `pollIntervalMs` with `"poll"` (33-44 ms with `fs.watch`).
 
 ### Watcher errors
 
