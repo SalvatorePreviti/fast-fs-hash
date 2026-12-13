@@ -87,13 +87,23 @@ function sleep(ms: number): Promise<void> {
 /** The backends that read their events on the loop thread, between JS's calls, so see no write half done. */
 const LOOP_BACKENDS: readonly string[] = ["kqueue", "inotify"];
 
+/** Each collected array's batches as the watcher delivered them, unfolded and never spliced: a failure's evidence. */
+const rawBatches = new WeakMap<WatchBatch[], WatchBatch[]>();
+
+/** The batches `collect` received for `batches`, as delivered. */
+function rawOf(batches: WatchBatch[]): WatchBatch[] {
+  return rawBatches.get(batches) ?? [];
+}
+
 /** A watcher (tracked for teardown), not started, and its batches, those not yet spliced off as one step's: folded
  *  (foldLoadSplits) unless its backend is a loop one. A row reading several steps splices each off at its end. */
 function collect(options: WatchOptions): { w: Watcher; batches: WatchBatch[] } {
   const batches: WatchBatch[] = [];
+  const raw: WatchBatch[] = [];
   const w = new Watcher({
     ...options,
     onChange: (b) => {
+      raw.push(b);
       batches.push(b);
       if (!LOOP_BACKENDS.includes(w.backend)) {
         batches.splice(0, batches.length, ...foldLoadSplits(batches));
@@ -101,6 +111,7 @@ function collect(options: WatchOptions): { w: Watcher; batches: WatchBatch[] } {
     },
   });
   watchers.push(w);
+  rawBatches.set(batches, raw);
   return { w, batches };
 }
 
@@ -989,10 +1000,8 @@ for (const backend of WATCH_BACKENDS) {
       symlinkSync(target, join(root, "L"));
       const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
       const w = watchers[watchers.length - 1];
-      const raw: WatchBatch[][] = []; // each step's batches as collected, printed on failure
       const step = async () => {
         await w.flush();
-        raw.push(batches.slice());
         return batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${toPosix(relative(root, e.path))}`));
       };
       await step(); // FSEvents may report the setup's link late
@@ -1006,7 +1015,8 @@ for (const backend of WATCH_BACKENDS) {
       const recreated = await step();
       writeFileSync(target, "4444");
 
-      expect({ saved, removed, recreated, written: await step() }, JSON.stringify(raw)).toEqual({
+      // The batches as delivered name the cause at a load failure: under load the last write was once unreported.
+      expect({ saved, removed, recreated, written: await step() }, JSON.stringify(rawOf(batches))).toEqual({
         saved: ["update L"],
         removed: ["delete L"],
         recreated: ["create L"],
@@ -3094,8 +3104,8 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "b.txt"), "22");
         await w.flush();
 
-        // The batches as collected name the cause at a load failure: under load the last write was once unreported.
-        expect({ removed, recreated, written: step() }, JSON.stringify(batches)).toEqual({
+        // The batches as delivered name the cause at a load failure: under load the last write was once unreported.
+        expect({ removed, recreated, written: step() }, JSON.stringify(rawOf(batches))).toEqual({
           removed: [...c.folder, "delete p/root/a.txt"],
           recreated: [...c.back, "create p/root/b.txt"],
           written: ["update p/root/b.txt"],
@@ -3357,20 +3367,19 @@ for (const backend of WATCH_BACKENDS) {
         await aMomentLater(); // the touch's event handled while the root dangles
         symlinkSync(target, root);
         await w.flush();
-        const relinkedBatches = batches.splice(0);
-        const relinked = netIn(root, relinkedBatches);
+        const relinked = netIn(root, batches.splice(0));
         writeFileSync(join(root, "a.txt"), "22");
         await w.flush();
 
         // A scan on its own thread sees the dangling root: a.txt gone, then back. Both steps and the batches as
-        // collected print at a failure: under load FSEvents once reported a.txt deleted without the relink's create.
+        // delivered print at a failure: under load the collected batches once held a.txt's delete, not its create.
         const outcome = { relinked, written: seenIn(root, batches) };
         expect(
           (SCANS_BESIDE_JS ? [[], ["create a.txt", "delete a.txt"], ["update a.txt"]] : [[]]).map((r) => ({
             relinked: r,
             written: ["update a.txt"],
           })),
-          JSON.stringify({ relinkedBatches, batches }),
+          JSON.stringify(rawOf(batches)),
         ).toContainEqual(outcome);
       },
     );
@@ -4325,12 +4334,7 @@ for (const backend of WATCH_BACKENDS) {
         }),
       );
       const w = watchers[watchers.length - 1];
-      const seen: WatchBatch[] = [];
-      const step = () =>
-        batches.splice(0).flatMap((b) => {
-          seen.push(b);
-          return b.events.map((e) => `${e.type} ${e.path}`);
-        });
+      const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
 
       renameSync(join(dir, "x"), join(dir, "away"));
       renameSync(join(dir, "away"), join(dir, "x"));
@@ -4339,8 +4343,8 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(join(r, "b"));
       await w.flush();
 
-      // The batches as collected name the cause at a load failure: under load an update of m.txt was once reported.
-      expect({ moved, removed: step() }, JSON.stringify(seen)).toEqual({
+      // The batches as delivered name the cause at a load failure: under load an update of m.txt was once reported.
+      expect({ moved, removed: step() }, JSON.stringify(rawOf(batches))).toEqual({
         moved: [],
         removed: [`delete ${toPosix(join(r, "b"))}`],
       });
