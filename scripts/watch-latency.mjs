@@ -1,14 +1,14 @@
 /**
- * The watcher's delivery latency with debounceMs 0 per backend, against fs.watch:
- * `node scripts/watch-latency.mjs [runs]`.
- * Single writes are spaced at random, so no backend's timer (poll's interval, libuv's FSEvents window) lines up with
- * them; bursts of new files come from a child process, as a checkout's do, timed from its last write to the last event.
+ * macOS: the watcher's delivery latency with debounceMs 0 per backend, against fs.watch
+ * (`node scripts/watch-latency.mjs [runs]`). Files are created at random spacing, so no backend's timer (poll's
+ * interval, libuv's FSEvents window) lines up with them; bursts come from a child process, as a checkout's do, stamped
+ * before their last file: an upper bound.
  */
 
 import { spawn } from "node:child_process";
 import { watch as fsWatch, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { watch } from "../packages/fast-fs-hash/dist/index.mjs";
 
@@ -17,19 +17,22 @@ const SINGLES = 60;
 const BURSTS = 5;
 const BURST_FILES = 300;
 
-const now = () => performance.timeOrigin + performance.now(); // comparable across processes
+const now = () => Number(process.hrtime.bigint()) / 1e6; // the monotonic clock every process shares
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)];
+/** The median of the values measured, and how many events never came (NaN). */
+const summary = (values) => {
+  const sorted = values.filter((v) => !Number.isNaN(v)).sort((a, b) => a - b);
+  return { median: sorted[Math.floor(sorted.length / 2)] ?? Number.NaN, lost: values.length - sorted.length };
 };
 
-/** The child's time of its last write, its files written into `dir` named `prefix` 0..BURST_FILES-1. */
+/** The child's time just before its last file, its files written into `dir` named `prefix` 0..BURST_FILES-1. */
 function childBurst(dir, prefix) {
   const code = `const fs = require("node:fs");
 const base = require("node:path").join(${JSON.stringify(dir)}, ${JSON.stringify(prefix)});
-for (let i = 0; i < ${BURST_FILES}; ++i) fs.writeFileSync(base + i, "y");
-process.stdout.write(String(performance.timeOrigin + performance.now()));`;
+for (let i = 0; i < ${BURST_FILES - 1}; ++i) fs.writeFileSync(base + i, "y");
+const stamp = Number(process.hrtime.bigint()) / 1e6;
+fs.writeFileSync(base + ${BURST_FILES - 1}, "y");
+process.stdout.write(String(stamp));`;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["-e", code], { stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
@@ -37,15 +40,15 @@ process.stdout.write(String(performance.timeOrigin + performance.now()));`;
       out += chunk;
     });
     child.once("error", reject);
-    child.once("exit", () => resolve(Number(out)));
+    child.once("close", () => resolve(Number(out)));
   });
 }
 
 async function measure(start) {
   const dir = mkdtempSync(join(tmpdir(), "ffh-latency-"));
   const seen = new Map(); // file name → first event time
-  const stop = await start(dir, (path) => {
-    const name = path.slice(path.lastIndexOf("/") + 1);
+  const { stop, backend } = await start(dir, (path) => {
+    const name = basename(path);
     if (!seen.has(name)) {
       seen.set(name, now());
     }
@@ -75,7 +78,7 @@ async function measure(start) {
   }
   await stop();
   rmSync(dir, { recursive: true, force: true });
-  return { single: median(singles), burst: median(bursts) };
+  return { backend, single: summary(singles), burst: summary(bursts) };
 }
 
 const ours = (backend) => async (dir, on) => {
@@ -90,7 +93,7 @@ const ours = (backend) => async (dir, on) => {
     },
   });
   await w.flush();
-  return () => w.close();
+  return { stop: () => w.close(), backend: w.backend };
 };
 const subjects = {
   fsevents: ours("fsevents"),
@@ -98,15 +101,16 @@ const subjects = {
   poll: ours("poll"),
   "fs.watch": async (dir, on) => {
     const w = fsWatch(dir, { recursive: true }, (_type, name) => name && on(join(dir, name)));
-    return () => w.close();
+    return { stop: () => w.close(), backend: "fs.watch" };
   },
 };
 
 for (let run = 1; run <= RUNS; ++run) {
   const row = [];
-  for (const [name, start] of Object.entries(subjects)) {
+  for (const start of Object.values(subjects)) {
     const r = await measure(start);
-    row.push(`${name} single ${r.single.toFixed(1)} ms, burst ${r.burst.toFixed(1)} ms`);
+    const lost = r.single.lost + r.burst.lost === 0 ? "" : ` (lost: ${r.single.lost} single, ${r.burst.lost} burst)`;
+    row.push(`${r.backend} single ${r.single.median.toFixed(1)} ms, burst ${r.burst.median.toFixed(1)} ms${lost}`);
   }
   console.log(`run ${run}: ${row.join(" | ")}`);
 }

@@ -967,6 +967,15 @@ On a network volume (NFS, SMB) the event backends may miss the changes made from
 > watchers together hold at most half the process's descriptor limit; a tree needing more reports `ELIMIT` and is
 > polled from then on. Use `"default"` (FSEvents) unless you have a specific reason.
 
+With `debounceMs: 0` a change reaches `onChange` as soon as the backend reads it; a larger `debounceMs` delivers the
+batch that long after its last event (`maxDebounceMs` at most after its first). Measured by
+[`scripts/watch-latency.mjs`](../../scripts/watch-latency.mjs) on an Apple Silicon Mac (macOS 26, APFS, load 25-35),
+the median from creating a file to its event is 0.4-2 ms with `"kqueue"`, 1.5-9 ms with `"fsevents"` and about half
+of `pollIntervalMs` with `"poll"`, against 1.5-9 ms for Node's `fs.watch`. A burst of 300 new files written by
+another process has its last event within 5 ms of its last file with `"kqueue"`, within 14 ms with `"fsevents"` and
+within `pollIntervalMs` with `"poll"`; `fs.watch` takes up to about 47 ms, by where the burst falls in libuv's 50 ms
+window.
+
 ### Watcher errors
 
 `onError` receives a `WatchError` for backend problems — an `Error` subclass with a `code`:
