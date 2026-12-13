@@ -587,7 +587,8 @@ reads its own files only; a `.gitignore` that is not a regular file (a symlink, 
 `core.ignoreCase` (git sets it in a repository it makes on a case-insensitive file system, as on macOS and Windows by
 default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from the
 system config of the first `git` on `PATH` (its prefix's `etc/gitconfig`, `/etc` for `/usr`, Homebrew's prefix for its
-Cellar; Apple's `/usr/bin/git` also its developer folder's `usr/share/git-core/gitconfig` first; none on Windows),
+Cellar; Apple's `/usr/bin/git` also its developer folder's `usr/share/git-core/gitconfig` first; none on Windows; a
+git built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`),
 or the file `GIT_CONFIG_SYSTEM` names in its place (none under `GIT_CONFIG_NOSYSTEM`), then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
 `extensions.worktreeConfig`), later files winning. Each `include.path` is read where it stands, a relative path from
@@ -788,7 +789,7 @@ cache.closeWatcher(); // when done
 | `ignore`         | `string[]`                            | —             | Paths and globs not to watch, like @parcel/watcher.                                                                                           |
 | `ignoreRules`    | `string[]`                            | —             | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                                                 |
 | `gitignore`      | `boolean`                             | `true`        | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                                                  |
-| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_*`, `PATH`: see below).                                      |
+| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `PATH`...: see below).                              |
 | `depth`          | `number`                              | —             | Levels of folders below each root to watch (`0`: the root's own entries).                                                                     |
 | `filter`         | `(path, isDir) => boolean`            | —             | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`.                         |
 | `debounceMs`     | `number`                              | `30`          | Debounce window before a batch is delivered.                                                                                                  |

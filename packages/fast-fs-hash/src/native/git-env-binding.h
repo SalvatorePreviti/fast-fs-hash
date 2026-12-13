@@ -19,37 +19,18 @@ namespace fast_fs_hash {
     };
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
-    GitEnv env{
+    return GitEnv{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
       .configGlobal = str(global),
       .hasConfigGlobal = global.IsString(),
+      .path = str(value.Get("path")),
+      .developerDir = str(value.Get("developerDir")),
+      .configSystemFile = str(system),
+      .hasConfigSystemFile = system.IsString(),
+      .noSystem = git_config_bool_(str(value.Get("noSystem")), false),
+      .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
     };
-    const bool noSystem = git_config_bool_(str(value.Get("noSystem")), false);
-    const bool attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false);
-    const GitSystemDirs dirs = noSystem && attrNoSystem
-      ? GitSystemDirs()
-      : git_system_dirs_(str(value.Get("path")), str(value.Get("developerDir")));
-    if (!noSystem) {
-      if (!dirs.share.empty()) {
-        env.configSystem.push_back(dirs.share + "/gitconfig");
-      }
-      if (system.IsString()) {
-        if (!str(system).empty()) {
-          env.configSystem.push_back(str(system));
-        }
-      } else if (!dirs.etc.empty()) {
-        env.configSystem.push_back(dirs.etc + "/gitconfig");
-      }
-    }
-    if (!attrNoSystem) {
-      for (const std::string * dir : {&dirs.share, &dirs.etc}) {
-        if (!dir->empty()) {
-          env.attributesSystem.push_back(*dir + "/gitattributes");
-        }
-      }
-    }
-    return env;
   }
 
 }  // namespace fast_fs_hash

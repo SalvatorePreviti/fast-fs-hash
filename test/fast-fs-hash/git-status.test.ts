@@ -90,7 +90,7 @@ describe("gitStatus", () => {
     "reads the system attributes of the git on PATH, its prefix's etc (on macOS Apple's developer folder's too), unless GIT_ATTR_NOSYSTEM",
     () => {
       const dir = repo({ "a.txt": "one\n" });
-      writeFileSync(join(dir, "a.txt"), "two\n"); // modified, unless a filter converts it
+      writeFileSync(join(dir, "a.txt"), "two\r\n"); // modified, unless a filter or a line-ending rule converts it
       const sys = join(TMP_DIR, "sys");
       fakeGit(join(sys, "pre", "bin", "git"));
       mkdirSync(join(sys, "pre", "etc"));
@@ -99,10 +99,14 @@ describe("gitStatus", () => {
       fakeGit(join(xcode, "usr", "bin", "git"));
       mkdirSync(join(xcode, "usr", "share", "git-core"), { recursive: true });
       writeFileSync(join(xcode, "usr", "share", "git-core", "gitattributes"), "*.txt filter=x\n");
+      fakeGit(join(sys, "inert", "bin", "git"));
+      mkdirSync(join(sys, "inert", "etc"));
+      // Converts nothing, as Apple's own: no filter, no line-ending rule.
+      writeFileSync(join(sys, "inert", "etc", "gitattributes"), "*.m diff=objc\n*.txt export-ignore\n");
       const status = (env: Record<string, string | undefined>) =>
         gitStatusSync([join(dir, "a.txt")], {
           root: dir,
-          env: { ...GIT_ENV, GIT_ATTR_NOSYSTEM: undefined, ...env },
+          env: { ...GIT_ENV, GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: undefined, ...env },
         })[0];
       const pre = join(sys, "pre", "bin");
 
@@ -113,6 +117,8 @@ describe("gitStatus", () => {
         noGit: status({ PATH: join(sys, "none") }),
         developer: status({ PATH: join(xcode, "usr", "bin") }),
         shim: status({ PATH: "/usr/bin", DEVELOPER_DIR: xcode }),
+        shimBundle: status({ PATH: "/usr/bin", DEVELOPER_DIR: join(sys, "X.app") }), // xcrun adds Contents/Developer
+        inert: status({ PATH: join(sys, "inert", "bin") }),
       }).toEqual({
         prefix: "unknown",
         configOff: "unknown",
@@ -120,6 +126,8 @@ describe("gitStatus", () => {
         noGit: "modified",
         developer: process.platform === "darwin" ? "unknown" : "modified",
         shim: process.platform === "darwin" ? "unknown" : "modified",
+        shimBundle: process.platform === "darwin" ? "unknown" : "modified",
+        inert: "modified",
       });
     },
   );

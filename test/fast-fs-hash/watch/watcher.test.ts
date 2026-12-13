@@ -2498,7 +2498,8 @@ for (const backend of WATCH_BACKENDS) {
           "X.app/Contents/Developer/usr/share/git-core/gitconfig": excludes("tmp.ign"),
           "log.ign": "*.log\n",
           "tmp.ign": "*.tmp\n",
-          "other.cfg": "",
+          "other.cfg": excludes("bak.ign"),
+          "bak.ign": "*.bak\n",
           "repo/.git/": "",
         });
         for (const git of ["pre/bin/git", "brew/Cellar/git/9.9/bin/git", "X.app/Contents/Developer/usr/bin/git"]) {
@@ -2512,7 +2513,7 @@ for (const backend of WATCH_BACKENDS) {
           const options = opts({ paths: join(dir, "repo"), gitignore: true, env: { GIT_CONFIG_GLOBAL: "", ...env } });
           const w = new Watcher({ ...options, onChange: () => {} });
           watchers.push(w);
-          return ["a.log", "a.tmp"].filter((name) => w.isIgnored(join(dir, "repo", name)));
+          return ["a.bak", "a.log", "a.tmp"].filter((name) => w.isIgnored(join(dir, "repo", name)));
         };
         const pre = join(dir, "pre", "bin");
         const xcode = join(dir, "X.app", "Contents", "Developer", "usr", "bin");
@@ -2523,14 +2524,16 @@ for (const backend of WATCH_BACKENDS) {
           replaced: ignored({ PATH: pre, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }),
           off: ignored({ PATH: pre, GIT_CONFIG_NOSYSTEM: "1" }),
           noGit: ignored({ PATH: join(dir, "none") }),
-          developer: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }), // Apple's file stays
+          developer: ignored({ PATH: xcode }), // Apple's file, then the sysconfdir's (none)
+          developerReplaced: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }), // read after Apple's
         }).toEqual({
           prefix: ["a.log"],
           cellar: ["a.tmp"],
-          replaced: [],
+          replaced: ["a.bak"],
           off: [],
           noGit: [],
           developer: process.platform === "darwin" ? ["a.tmp"] : [],
+          developerReplaced: ["a.bak"],
         });
       },
     );

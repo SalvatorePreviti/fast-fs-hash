@@ -197,9 +197,10 @@ namespace fast_fs_hash {
   /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of the work tree
    *  holding `root`. */
   inline void git_status_run(
-    const std::string & root, const std::vector<std::string> & paths, const GitEnv & env, std::vector<uint8_t> & out
+    const std::string & root, const std::vector<std::string> & paths, GitEnv env, std::vector<uint8_t> & out
   ) {
     out.assign(paths.size(), GIT_STATUS_UNKNOWN);
+    git_env_resolve_(env);  // on the thread running the query: a worker's for gitStatus
     const std::vector<std::string> tops = git_work_tree_tops({root});
     if (tops.empty() || paths.empty()) {
       return;
@@ -285,9 +286,17 @@ namespace fast_fs_hash {
       if (added) {
         std::string text;
         if (git_read_file_(file, text, false, nullptr)) {
-          const bool more = text.find("filter") != std::string::npos || text.find("ident") != std::string::npos ||
-            text.find("working-tree-encoding") != std::string::npos || text.find("[attr]") != std::string::npos;
-          it->second = more ? GIT_CONVERTS_MORE : GIT_CONVERTS_EOL;
+          const auto names = [&](std::string_view word) {
+            return text.find(word) != std::string::npos;
+          };
+          const bool more = names("filter") || names("ident") || names("working-tree-encoding") || names("[attr]");
+          // A line-ending rule converts CRLF; a file naming none (diff=, merge=, export-ignore) converts nothing.
+          const bool eol = names("text") || names("eol") || names("crlf") || names("binary");
+          if (more) {
+            it->second = GIT_CONVERTS_MORE;
+          } else if (eol) {
+            it->second = GIT_CONVERTS_EOL;
+          }
         } else if (file.starts_with(top) && !range(file.substr(top.size() + 1)).empty()) {
           it->second = GIT_CONVERTS_MORE;  // in the index, not on disk: git reads the index's copy
         }
