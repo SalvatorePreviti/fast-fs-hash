@@ -394,10 +394,11 @@ namespace fast_fs_hash {
       // root as no folder and would drop it.
       const bool rootIsTarget = this->isRoot_(root);
       const bool shallow = this->members_ && !this->treeWalks_(root);  // a member's folder: lists its members only
-      if (this->ignore_ && this->ignore_->git) {
-        this->ignore_->git->checkTopsFrom(
-          root
-        );  // a .git removed while unwatched: no lookup here sees it (PollWalkBases)
+      // A backend's sightings, as PollWalkBases': a known top's .git removed meanwhile, which no lookup here re-reads,
+      // and each listed folder holding .git, which this walk's lookups found before any backend saw it.
+      GitIgnoreCache * const git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      if (git != nullptr) {
+        git->checkTopsFrom(root);
       }
       std::vector<Entry> stack;
       stack.push_back(
@@ -544,6 +545,11 @@ namespace fast_fs_hash {
           if (this->follow_) {
             onPath.push_back(dirId);
           }
+          if (git != nullptr && std::ranges::any_of(kept->second, [](const PollListed & e) {
+                return e.name == ".git";
+              })) [[unlikely]] {
+            git->topSeen(path, true);  // before its entries are judged
+          }
           for (const PollListed & keptEntry : kept->second) {
             std::string child = watch_child_path(path, keptEntry.name);
             if (skipped(child, static_cast<int>(keptEntry.kind == PollListed::Kind::DIRECTORY)) == 0) {
@@ -563,10 +569,25 @@ namespace fast_fs_hash {
         }
         const int dfd = ::dirfd(dirStream);
         std::vector<PollListed> * listing = keep ? &listings[dirId] : nullptr;
+        const size_t pushedFrom = stack.size();
         struct dirent * entry;
         while ((entry = ::readdir(dirStream)) != nullptr) {
           const char * name = entry->d_name;
           if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
+            continue;
+          }
+          bool flipped = false;
+          if (git != nullptr && std::strcmp(name, ".git") == 0) [[unlikely]] {
+            git->topSeen(path, true, &flipped);
+          }
+          if (flipped) [[unlikely]] {
+            // The entries read before it were judged as the cache knew this folder: judged again under its new rules
+            // (nothing is recorded before they are popped).
+            stack.resize(pushedFrom);
+            if (listing != nullptr) {
+              listing->clear();
+            }
+            ::rewinddir(dirStream);
             continue;
           }
           std::string child = watch_child_path(path, name);
