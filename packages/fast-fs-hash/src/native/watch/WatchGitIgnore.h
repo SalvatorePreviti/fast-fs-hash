@@ -769,7 +769,12 @@ namespace fast_fs_hash {
       }
       const auto it = this->folders_.find(folder);
       if (it != this->folders_.end()) {
-        return this->setTop_(it->second, folder, hasGit, false, flipped);  // a flip it notes
+        const int8_t was = it->second.isTop;
+        const bool moved = this->setTop_(it->second, folder, hasGit);  // a flip it notes
+        if (flipped != nullptr) {
+          *flipped = was >= 0 && it->second.isTop != was;
+        }
+        return moved;
       }
       if (hasGit) {
         // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
@@ -1141,12 +1146,9 @@ namespace fast_fs_hash {
 
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
-    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false, bool * flipped = nullptr) {
+    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
       top = top && folder != "/";  // `/` is never a work tree's top, as for git_work_tree_tops
       const int8_t was = state.isTop;
-      if (flipped != nullptr) {
-        *flipped = was >= 0 && was != (top ? 1 : 0);  // `flipped`: a known state changed
-      }
       const bool unseen = state.topUnseen;
       state.topUnseen = lazy && top;
       if (was == (top ? 1 : 0)) [[likely]] {

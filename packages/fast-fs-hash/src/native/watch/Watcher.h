@@ -488,8 +488,8 @@ namespace fast_fs_hash {
     }
 
     /** A backend's baseline runs (its start, a target change), `before` the tree roots it watched until then, or has
-     *  returned (null): a work tree coming or going where none of those reached is no move
-     * (GitIgnoreCache::baselining). */
+     *  returned (null): a work tree coming or going meanwhile moves only the files of those roots
+     *  (GitIgnoreCache::baselining). */
     void baselining_(std::shared_ptr<const std::vector<std::string>> before) const {
       if (this->ignore_ && this->ignore_->git) [[unlikely]] {
         this->ignore_->git->baselining(std::move(before));
