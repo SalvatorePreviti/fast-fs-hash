@@ -2496,13 +2496,20 @@ for (const backend of WATCH_BACKENDS) {
           "pre/etc/gitconfig": excludes("log.ign"),
           "brew/etc/gitconfig": excludes("tmp.ign"),
           "X.app/Contents/Developer/usr/share/git-core/gitconfig": excludes("tmp.ign"),
+          "X.app/Contents/Developer/usr/etc/gitconfig": excludes("bak.ign"), // Apple's git is built for /usr: /etc
+          "etc/gitconfig": excludes("log.ign"), // no prefix for wrap/git, outside a bin folder
           "log.ign": "*.log\n",
           "tmp.ign": "*.tmp\n",
           "other.cfg": excludes("bak.ign"),
           "bak.ign": "*.bak\n",
           "repo/.git/": "",
         });
-        for (const git of ["pre/bin/git", "brew/Cellar/git/9.9/bin/git", "X.app/Contents/Developer/usr/bin/git"]) {
+        for (const git of [
+          "pre/bin/git",
+          "brew/Cellar/git/9.9/bin/git",
+          "X.app/Contents/Developer/usr/bin/git",
+          "wrap/git",
+        ]) {
           mkdirSync(join(dir, git, ".."), { recursive: true });
           writeFileSync(join(dir, git), "");
           chmodSync(join(dir, git), 0o755);
@@ -2524,6 +2531,8 @@ for (const backend of WATCH_BACKENDS) {
           replaced: ignored({ PATH: pre, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }),
           off: ignored({ PATH: pre, GIT_CONFIG_NOSYSTEM: "1" }),
           noGit: ignored({ PATH: join(dir, "none") }),
+          relative: ignored({ PATH: relative(process.cwd(), pre) }), // a service's folder is no shell's
+          wrapper: ignored({ PATH: join(dir, "wrap") }),
           developer: ignored({ PATH: xcode }), // Apple's file, then the sysconfdir's (none)
           developerReplaced: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }), // read after Apple's
         }).toEqual({
@@ -2532,7 +2541,9 @@ for (const backend of WATCH_BACKENDS) {
           replaced: ["a.bak"],
           off: [],
           noGit: [],
-          developer: process.platform === "darwin" ? ["a.tmp"] : [],
+          relative: [],
+          wrapper: [],
+          developer: process.platform === "darwin" ? ["a.tmp"] : ["a.bak"],
           developerReplaced: ["a.bak"],
         });
       },
