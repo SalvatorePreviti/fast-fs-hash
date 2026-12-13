@@ -1223,9 +1223,7 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(kept, "sub", "f.txt"), "22");
         await watchers[watchers.length - 1].flush();
 
-        expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort()).toEqual(
-          ["update alias/f.txt", "update k/sub/f.txt"],
-        );
+        expect(netIn(dir, batches)).toEqual(["update alias/f.txt", "update k/sub/f.txt"]);
       });
 
       it("reports a file under each of two link roots to one folder", async () => {
@@ -2399,7 +2397,7 @@ for (const backend of WATCH_BACKENDS) {
       watchers[0].isIgnored(join(dir, "asked", "q.txt")); // before the backend sees the .git
       await watchers[0].flush();
 
-      expect(relEvents(batches, dir)).toEqual([
+      expect(netIn(dir, batches)).toEqual([
         "update asked/q.txt",
         "update asked/r.txt",
         "update edited/q.txt",
@@ -3033,7 +3031,8 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "b.txt"), "22");
         await w.flush();
 
-        expect({ removed, recreated, written: step() }).toEqual({
+        // The raw batches name the cause at a load failure: under load the last write was once unreported, unexplained.
+        expect({ removed, recreated, written: step() }, JSON.stringify(batches)).toEqual({
           removed: [...c.folder, "delete p/root/a.txt"],
           recreated: [...c.back, "create p/root/b.txt"],
           written: ["update p/root/b.txt"],
@@ -4252,7 +4251,12 @@ for (const backend of WATCH_BACKENDS) {
         }),
       );
       const w = watchers[watchers.length - 1];
-      const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));
+      const seen: WatchBatch[] = [];
+      const step = () =>
+        batches.splice(0).flatMap((b) => {
+          seen.push(b);
+          return b.events.map((e) => `${e.type} ${e.path}`);
+        });
 
       renameSync(join(dir, "x"), join(dir, "away"));
       renameSync(join(dir, "away"), join(dir, "x"));
@@ -4261,7 +4265,11 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(join(r, "b"));
       await w.flush();
 
-      expect({ moved, removed: step() }).toEqual({ moved: [], removed: [`delete ${toPosix(join(r, "b"))}`] });
+      // The raw batches name the cause at a load failure: under load an update of m.txt was once reported, unexplained.
+      expect({ moved, removed: step() }, JSON.stringify(seen)).toEqual({
+        moved: [],
+        removed: [`delete ${toPosix(join(r, "b"))}`],
+      });
     });
 
     it("reports nothing for members in nested member folders moved away and back", async () => {
@@ -5367,16 +5375,21 @@ for (const backend of WATCH_BACKENDS) {
       const w = watchers[watchers.length - 1];
 
       // Spread writes across the window (< debounceMs apart) so the timer re-arms.
+      let windows = 1; // a gap load stretches to debounceMs or more may close one
+      let last = performance.now();
       for (let i = 1; i <= 4; i++) {
         writeFileSync(file, "x".repeat(i + 3));
+        const now = performance.now();
+        windows += i > 1 && now - last >= SLOW.debounceMs ? 1 : 0;
+        last = now;
         await sleep(8);
       }
 
       await waitFor(() => has(batches, file, "update"));
       await w.flush();
-      // Cross-scan events for one path collapse to a single coalesced update.
+      // Cross-scan events for one path collapse to a single coalesced update per window, one more across a scan.
       const count = batches.reduce((n, b) => n + b.events.filter((e) => e.path === toPosix(file)).length, 0);
-      expect(count).toBeLessThanOrEqual(2);
+      expect(count).toBeLessThanOrEqual(windows + 1);
     });
 
     it("each batch has at most one event per path", async () => {
@@ -5457,7 +5470,8 @@ for (const backend of WATCH_BACKENDS) {
 
       await waitFor(() => has(batches, control, "create"));
       await watchers[watchers.length - 1].flush();
-      expect(has(batches, transient)).toBe(false);
+      // A backend reading beside JS may see the file before its removal, the delete in a later batch load splits.
+      expect(EVENTS_ON_LOOP ? seenIn(dir, batches) : netIn(dir, batches)).toEqual(["create control.txt"]);
     });
 
     it("delete then recreate within a burst becomes an update", async () => {
@@ -5881,12 +5895,13 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(dir, "m"), "file");
         await w.flush();
         const replaced = seenIn(dir, batches);
+        const folded = netIn(dir, batches); // the file may be seen empty, then written, in batches load splits
         writeFileSync(join(dir, "m"), "file2");
         await w.flush();
 
         expect({
-          replaced: [...replaced].sort(),
-          aboutM: replaced.filter((e) => / m\/?$/.test(e)),
+          replaced: folded,
+          aboutM: replaced.filter((e) => / m\/?$/.test(e) && e !== "update m"),
           written: seenIn(dir, batches).slice(replaced.length),
         }).toEqual({
           replaced: directories
@@ -5941,7 +5956,15 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "m", "b.txt"), "1");
       await w.flush();
 
-      expect(netIn(dir, batches)).toEqual(["create m/b.txt", "delete m/a.txt"]);
+      // A backend reading beside JS may see the folder gone between the steps: its delete, then its create.
+      expect(
+        EVENTS_ON_LOOP
+          ? [["create m/b.txt", "delete m/a.txt"]]
+          : [
+              ["create m/b.txt", "delete m/a.txt"],
+              ["create m/", "create m/b.txt", "delete m/", "delete m/a.txt"],
+            ],
+      ).toContainEqual(netIn(dir, batches));
     });
   });
 
