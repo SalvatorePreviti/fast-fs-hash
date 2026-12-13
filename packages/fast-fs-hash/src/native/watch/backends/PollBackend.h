@@ -1424,7 +1424,7 @@ namespace fast_fs_hash {
   /** git's racy-clean answer where a write after a read cannot be told from one before it (poll sees none; FSEvents'
    *  write flag may be of an earlier write or a mode change): a racy file record (FileMeta::racy) keeps its content's
    *  hash, and an equal stat over it is judged by content. One handed over at a swap to poll has none until poll's
-   *  first scan reads it. */
+   *  first scan reads it, or an unknown one (unknown). */
   class RacyContent final {
    public:
     /** `now`, just read for `abs` over the record `old` (null: none): an update into `out` when the stat is equal
@@ -1449,6 +1449,10 @@ namespace fast_fs_hash {
         );
       }
     }
+
+    /** `path`'s racy record may hold a write no event of which was read (WatchBaseline::unsure): its next equal stat
+     *  reports an update, as a zero hash matches no content. */
+    void unknown(const std::string & path) { this->hashes_.insert_or_assign(path, Hash128{}); }
 
     /** Each entry of `fresh` judged against its record in `before`: a rescan's diff. */
     void judgeAll(
@@ -1771,9 +1775,12 @@ namespace fast_fs_hash {
     }
 
     /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
-     *  pool, diffs against it, so a change since that baseline is delivered, but for a same-size write within the
-     *  tick: its racy record comes with no hash. */
+     *  pool, diffs against it, so a change since that baseline is delivered; a racy record that may hold a write no
+     *  event of which was read (WatchBaseline::unsure) reports an update at its first equal stat. */
     void startFrom(WatchBaseline from) {
+      for (const std::string & path : from.unsure) {
+        this->racy_.unknown(path);
+      }
       this->snapshot_ = std::move(from.known);  // gen 0, older than every scan's: the first sweep sees each entry
       this->scannedTreeRoots_ =
         std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
@@ -2357,8 +2364,9 @@ namespace fast_fs_hash {
 
   inline void Watcher::swapToPoll_() {
     std::unique_ptr<IWatchBackend> old = std::move(this->backend_);
-    old->beginStop();  // synchronous on every native backend: nothing writes its baseline after this
-    WatchBaseline baseline = old->takeBaseline();  // what its unread events changed, the first scan's diff reports
+    // Stopped (synchronous on every native backend: nothing writes its baseline after), what its unread events changed
+    // the first scan's diff reports.
+    WatchBaseline baseline = old->handOver();
     this->fallbackWanted_.store(false, std::memory_order_release);
     auto poll = std::make_unique<PollBackend>(this);
     PollBackend * backend = poll.get();

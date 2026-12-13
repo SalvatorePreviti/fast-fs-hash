@@ -491,9 +491,10 @@ within that tick of its mtime; `"poll"`, which sees no write, and `"fsevents"`, 
 write, compare such a file's content while it is within the tick. On macOS an mtime finer than a millisecond is taken as
 APFS's, where no two writes share one: a network volume whose server stamps from a coarser clock is not covered. On
 `"windows"` a metadata change alone (an attribute) in that window may report an update too, and on `"poll"` and
-`"fsevents"` one leaving the file unreadable, whose content they cannot compare. Such a write sitting in the events a
-backend had not read when it fell back to `"poll"` (an OS limit, or a volume or stream that cannot be watched) is not
-reported.
+`"fsevents"` one leaving the file unreadable, whose content they cannot compare. When a backend falls back to `"poll"`
+(an OS limit, or a volume or stream that cannot be watched), a file it read within that tick whose tick is still open,
+or that it had no watch on, may hold such a write: poll's first scan reports it updated, written or not (after
+`"windows"` and `"fsevents"`, every file read within its tick).
 
 ### Watched-set signal mode (the headline for build tools)
 

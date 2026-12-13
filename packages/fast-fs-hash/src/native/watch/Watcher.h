@@ -129,6 +129,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const std::vector<std::string>> roots;
     std::shared_ptr<const std::unordered_set<std::string>> members;
     std::shared_ptr<const std::vector<std::string>> treeRoots;  // with members, what `known` covers
+    std::vector<std::string> unsure;  // racy file records that may hold a write no event of which was read (handOver)
   };
 
   /**
@@ -195,6 +196,12 @@ namespace fast_fs_hash {
 
     /** The baseline, handed over when the core swaps this backend for polling (it is retired after). */
     virtual WatchBaseline takeBaseline() { return {}; }
+
+    /** At a swap to polling: beginStop, then takeBaseline with its `unsure` named. */
+    virtual WatchBaseline handOver() {
+      this->beginStop();
+      return this->takeBaseline();
+    }
 
     /** Make every OS event before this call reach the core, then report `seq` met through `Watcher::barrierMet`
      *  with them: after the events it pushed, or beside those it ingests in the same callback (the met is delivered on

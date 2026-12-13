@@ -108,6 +108,8 @@ namespace fast_fs_hash {
 
     bool watchesFolder_(const std::string & dir) const override { return this->byPath_.contains(dir); }
 
+    bool hearsWrites_(const std::string & file) const override { return this->byPath_.contains(file); }  // its vnode
+
     void watchResolved_(const std::string & path, std::vector<RawEvent> & out) override {
       this->add_(path, &out, this->known_);
     }

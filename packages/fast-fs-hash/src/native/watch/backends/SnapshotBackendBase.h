@@ -222,6 +222,34 @@ namespace fast_fs_hash {
       };
     }
 
+    WatchBaseline handOver() override {
+      this->beginStop();
+      std::vector<std::string> unsure = this->unsure_(0);
+      WatchBaseline baseline = this->takeBaseline();
+      baseline.unsure = std::move(unsure);
+      return baseline;
+    }
+
+   protected:
+    /** Each racy file record no event reaches (hearsWrites_) or whose tick is open past `heardTo`, the clock before the
+     *  backend last read its events (0: none read): a write in it may be unread. */
+    std::vector<std::string> unsure_(uint64_t heardTo) const {
+      std::vector<std::string> unsure;
+      for (const auto & [path, meta] : this->known_) {
+        if (
+          meta.racy && !meta.isDir &&
+          (meta.mtime_ns + watch_racy_tick(meta.mtime_ns) > heardTo || !this->hearsWrites_(path))
+        ) [[unlikely]] {
+          unsure.push_back(path);
+        }
+      }
+      return unsure;
+    }
+
+    /** Whether a write to `file` from now on is an event the backend reads: none known by default. */
+    virtual bool hearsWrites_(const std::string & /*file*/) const { return false; }
+
+   public:
     /** Diff the new baseline against `old` over the paths both watch: a change whose
      *  event was unread at the rebuild is delivered, not absorbed; the rest is silent. */
     void diffKept_(WatchBaseline & old, std::vector<RawEvent> & out) {

@@ -80,6 +80,22 @@ namespace fast_fs_hash {
       return true;  // synchronous; fd_ closed in the destructor, once the poll handle has closed
     }
 
+    /** Its queued events read and delivered first: a write before the swap is an event, so only a racy file whose
+     *  tick is still open, or that no event reaches, may hold an unread one. */
+    WatchBaseline handOver() override {
+      const uint64_t heardTo = this->fd_ >= 0 ? watch_clock_ns() : 0;
+      if (heardTo != 0) {
+        std::vector<RawEvent> out;
+        this->drain_(out);
+        this->ingestSoon_(out);
+      }
+      std::vector<std::string> unsure = this->unsure_(heardTo);  // before beginStop, which may drop the watches
+      this->beginStop();
+      WatchBaseline baseline = this->takeBaseline();
+      baseline.unsure = std::move(unsure);
+      return baseline;
+    }
+
     int handleCount() const override { return this->fd_ >= 0 ? 1 : 0; }
 
     void closeHandles() override {
