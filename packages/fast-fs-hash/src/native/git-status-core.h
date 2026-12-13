@@ -197,10 +197,9 @@ namespace fast_fs_hash {
   /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of the work tree
    *  holding `root`. */
   inline void git_status_run(
-    const std::string & root, const std::vector<std::string> & paths, GitEnv env, std::vector<uint8_t> & out
+    const std::string & root, const std::vector<std::string> & paths, const GitEnv & env, std::vector<uint8_t> & out
   ) {
     out.assign(paths.size(), GIT_STATUS_UNKNOWN);
-    git_env_resolve_(env);  // on the thread running the query: a worker's for gitStatus
     const std::vector<std::string> tops = git_work_tree_tops({root});
     if (tops.empty() || paths.empty()) {
       return;
@@ -212,7 +211,8 @@ namespace fast_fs_hash {
     git_top_dirs_(top, files, gitDir, commonDir);
     GitConfig config;
     const std::string xdgGit = git_xdg_dir_(env);
-    git_read_configs_(env, xdgGit, config, files, gitDir, commonDir);
+    const GitSystemFiles system = git_system_files_(env);  // on the thread running the query: a worker's for gitStatus
+    git_read_configs_(env, system, xdgGit, config, files, gitDir, commonDir);
     const size_t oidSize = config.sha256 ? 32 : 20;
     const bool fold = config.ignoreCase == 1;
 
@@ -290,8 +290,9 @@ namespace fast_fs_hash {
             return text.find(word) != std::string::npos;
           };
           const bool more = names("filter") || names("ident") || names("working-tree-encoding") || names("[attr]");
-          // A line-ending rule converts CRLF; a file naming none (diff=, merge=, export-ignore) converts nothing.
-          const bool eol = names("text") || names("eol") || names("crlf") || names("binary");
+          // A line-ending rule converts CRLF; a file naming none (diff=, merge=, export-ignore, binary) converts
+          // nothing.
+          const bool eol = names("text") || names("eol") || names("crlf");  // -text: no conversion, erring safe
           if (more) {
             it->second = GIT_CONVERTS_MORE;
           } else if (eol) {
@@ -318,8 +319,8 @@ namespace fast_fs_hash {
       } else {
         global = git_absolute_(config.attributesFile) ? config.attributesFile : top + "/" + config.attributesFile;
       }
-      for (const std::string & system : env.attributesSystem) {
-        baseLevel = std::max(baseLevel, fileLevel(system));
+      for (const std::string & file : system.attributes) {
+        baseLevel = std::max(baseLevel, fileLevel(file));
       }
       if (!global.empty()) {
         baseLevel = std::max(baseLevel, fileLevel(global));

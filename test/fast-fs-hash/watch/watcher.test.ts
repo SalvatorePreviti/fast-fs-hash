@@ -2501,6 +2501,7 @@ for (const backend of WATCH_BACKENDS) {
           "log.ign": "*.log\n",
           "tmp.ign": "*.tmp\n",
           "other.cfg": excludes("bak.ign"),
+          "empty.cfg": "",
           "bak.ign": "*.bak\n",
           "repo/.git/": "",
         });
@@ -2533,7 +2534,9 @@ for (const backend of WATCH_BACKENDS) {
           noGit: ignored({ PATH: join(dir, "none") }),
           relative: ignored({ PATH: relative(process.cwd(), pre) }), // a service's folder is no shell's
           wrapper: ignored({ PATH: join(dir, "wrap") }),
-          developer: ignored({ PATH: xcode }), // Apple's file, then the sysconfdir's (none)
+          // Apple's file, then /etc/gitconfig (Apple builds its git for /usr): a cell only on a host with none.
+          ...(existsSync("/etc/gitconfig") ? {} : { developer: ignored({ PATH: xcode }) }),
+          developerEmpty: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "empty.cfg") }), // Apple's still read
           developerReplaced: ignored({ PATH: xcode, GIT_CONFIG_SYSTEM: join(dir, "other.cfg") }), // read after Apple's
         }).toEqual({
           prefix: ["a.log"],
@@ -2543,7 +2546,8 @@ for (const backend of WATCH_BACKENDS) {
           noGit: [],
           relative: [],
           wrapper: [],
-          developer: process.platform === "darwin" ? ["a.tmp"] : ["a.bak"],
+          ...(existsSync("/etc/gitconfig") ? {} : { developer: process.platform === "darwin" ? ["a.tmp"] : ["a.bak"] }),
+          developerEmpty: process.platform === "darwin" ? ["a.tmp"] : [],
           developerReplaced: ["a.bak"],
         });
       },

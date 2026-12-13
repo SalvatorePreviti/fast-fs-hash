@@ -87,7 +87,7 @@ function fakeGit(path: string): void {
 
 describe("gitStatus", () => {
   it.skipIf(isWindows)(
-    "reads the system attributes of the git on PATH, its prefix's etc (on macOS Apple's developer folder's too), unless GIT_ATTR_NOSYSTEM",
+    "reads the system attributes of the git on PATH, its prefix's etc (on macOS Apple's developer folder's too), unless GIT_ATTR_NOSYSTEM; a file naming no conversion converts nothing",
     () => {
       const dir = repo({ "a.txt": "one\n" });
       writeFileSync(join(dir, "a.txt"), "two\r\n"); // modified, unless a filter or a line-ending rule converts it
@@ -102,13 +102,20 @@ describe("gitStatus", () => {
       fakeGit(join(sys, "inert", "bin", "git"));
       mkdirSync(join(sys, "inert", "etc"));
       // Converts nothing, as Apple's own: no filter, no line-ending rule.
-      writeFileSync(join(sys, "inert", "etc", "gitattributes"), "*.m diff=objc\n*.txt export-ignore\n");
+      writeFileSync(join(sys, "inert", "etc", "gitattributes"), "*.m diff=objc\n*.txt export-ignore\n*.txt binary\n");
+      for (const rule of ["text", "eol=lf", "crlf"]) {
+        fakeGit(join(sys, rule, "bin", "git")); // a line-ending rule alone: a CR may be converted away
+        mkdirSync(join(sys, rule, "etc"));
+        writeFileSync(join(sys, rule, "etc", "gitattributes"), `*.txt ${rule}\n`);
+      }
       const status = (env: Record<string, string | undefined>) =>
         gitStatusSync([join(dir, "a.txt")], {
           root: dir,
           env: { ...GIT_ENV, GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: undefined, ...env },
         })[0];
       const pre = join(sys, "pre", "bin");
+      // Off macOS, /usr/bin/git is the host's: its /etc files left out, as no Apple developer folder is read there.
+      const host = process.platform === "darwin" ? {} : { GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1" };
 
       expect({
         prefix: status({ PATH: `${join(sys, "none")}:${pre}` }),
@@ -116,9 +123,13 @@ describe("gitStatus", () => {
         off: status({ PATH: pre, GIT_ATTR_NOSYSTEM: "1" }),
         noGit: status({ PATH: join(sys, "none") }),
         developer: status({ PATH: join(xcode, "usr", "bin") }),
-        shim: status({ PATH: "/usr/bin", DEVELOPER_DIR: xcode }),
-        shimBundle: status({ PATH: "/usr/bin", DEVELOPER_DIR: join(sys, "X.app") }), // xcrun adds Contents/Developer
+        shim: status({ PATH: "/usr/bin", DEVELOPER_DIR: xcode, ...host }),
+        // The bundle, as xcrun takes it (Contents/Developer added), a trailing slash too.
+        shimBundle: status({ PATH: "/usr/bin", DEVELOPER_DIR: `${join(sys, "X.app")}/`, ...host }),
         inert: status({ PATH: join(sys, "inert", "bin") }),
+        text: status({ PATH: join(sys, "text", "bin") }),
+        eol: status({ PATH: join(sys, "eol=lf", "bin") }),
+        crlf: status({ PATH: join(sys, "crlf", "bin") }),
       }).toEqual({
         prefix: "unknown",
         configOff: "unknown",
@@ -128,6 +139,9 @@ describe("gitStatus", () => {
         shim: process.platform === "darwin" ? "unknown" : "modified",
         shimBundle: process.platform === "darwin" ? "unknown" : "modified",
         inert: "modified",
+        text: "unknown",
+        eol: "unknown",
+        crlf: "unknown",
       });
     },
   );
