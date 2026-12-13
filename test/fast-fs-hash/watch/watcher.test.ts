@@ -3357,15 +3357,21 @@ for (const backend of WATCH_BACKENDS) {
         await aMomentLater(); // the touch's event handled while the root dangles
         symlinkSync(target, root);
         await w.flush();
-        const relinked = netIn(root, batches.splice(0));
+        const relinkedBatches = batches.splice(0);
+        const relinked = netIn(root, relinkedBatches);
         writeFileSync(join(root, "a.txt"), "22");
         await w.flush();
 
-        // A scan on its own thread sees the dangling root: a.txt gone, then back.
-        expect(SCANS_BESIDE_JS ? [[], ["create a.txt", "delete a.txt"], ["update a.txt"]] : [[]]).toContainEqual(
-          relinked,
-        );
-        expect(seenIn(root, batches)).toEqual(["update a.txt"]);
+        // A scan on its own thread sees the dangling root: a.txt gone, then back. Both steps and the batches as
+        // collected print at a failure: under load FSEvents once reported a.txt deleted without the relink's create.
+        const outcome = { relinked, written: seenIn(root, batches) };
+        expect(
+          (SCANS_BESIDE_JS ? [[], ["create a.txt", "delete a.txt"], ["update a.txt"]] : [[]]).map((r) => ({
+            relinked: r,
+            written: ["update a.txt"],
+          })),
+          JSON.stringify({ relinkedBatches, batches }),
+        ).toContainEqual(outcome);
       },
     );
 
