@@ -18,7 +18,7 @@ const BURST_FILES = 300;
 
 const now = () => Number(process.hrtime.bigint()) / 1e6; // the monotonic clock every process shares
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-/** The median of the values measured, and how many events never came (NaN). */
+/** The median of the values measured, and how many never came (NaN): a missed event, or a burst left incomplete. */
 const summary = (values) => {
   const sorted = values.filter((v) => !Number.isNaN(v)).sort((a, b) => a - b);
   return { median: sorted[Math.floor(sorted.length / 2)] ?? Number.NaN, lost: values.length - sorted.length };
@@ -39,7 +39,7 @@ process.stdout.write(String(stamp));`;
       out += chunk;
     });
     child.once("error", reject);
-    child.once("close", () => resolve(Number(out)));
+    child.once("close", (code) => resolve(code === 0 && out !== "" ? Number(out) : Number.NaN));
   });
 }
 
@@ -94,21 +94,22 @@ const ours = (backend) => async (dir, on) => {
   await w.flush();
   return { stop: () => w.close(), backend: w.backend };
 };
-const subjects = {
-  fsevents: ours("fsevents"),
-  kqueue: ours("kqueue"),
-  poll: ours("poll"),
-  "fs.watch": async (dir, on) => {
+const subjects = [
+  ours("fsevents"),
+  ours("kqueue"),
+  ours("poll"),
+  async (dir, on) => {
     const w = fsWatch(dir, { recursive: true }, (_type, name) => name && on(join(dir, name)));
     return { stop: () => w.close(), backend: "fs.watch" };
   },
-};
+];
 
 for (let run = 1; run <= RUNS; ++run) {
   const row = [];
-  for (const start of Object.values(subjects)) {
+  for (const start of subjects) {
     const r = await measure(start);
-    const lost = r.single.lost + r.burst.lost === 0 ? "" : ` (lost: ${r.single.lost} single, ${r.burst.lost} burst)`;
+    const lost =
+      r.single.lost + r.burst.lost === 0 ? "" : ` (missed: ${r.single.lost} single, ${r.burst.lost} bursts incomplete)`;
     row.push(`${r.backend} single ${r.single.median.toFixed(1)} ms, burst ${r.burst.median.toFixed(1)} ms${lost}`);
   }
   console.log(`run ${run}: ${row.join(" | ")}`);
