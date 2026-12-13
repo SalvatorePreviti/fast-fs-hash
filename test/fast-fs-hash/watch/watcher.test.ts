@@ -3522,11 +3522,16 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
         await w.flush();
 
-        expect({ touched, repointed, relinked: netIn(base, batches) }).toEqual({
+        // A backend reading beside JS may see the link gone between rmSync and symlinkSync: its delete, then its
+        // create.
+        const relinked = ["create outer/L/t1.txt", "delete outer/L/t2.txt"];
+        expect({ touched, repointed }).toEqual({
           touched: [],
           repointed: ["create outer/L/t2.txt", "delete outer/L/t1.txt"],
-          relinked: ["create outer/L/t1.txt", "delete outer/L/t2.txt"],
         });
+        expect(
+          EVENTS_ON_LOOP ? [relinked] : [relinked, ["create outer/L/", ...relinked, "delete outer/L/"].sort()],
+        ).toContainEqual(netIn(base, batches));
       },
     );
 
