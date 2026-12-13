@@ -98,8 +98,25 @@ function has(batches: WatchBatch[], path: string, type?: string): boolean {
   return batches.some((b) => b.events.some((e) => e.path === want && (type === undefined || e.type === type)));
 }
 
+/** `batches` without the second report of one write that load split across them: an update after the path's create or
+ *  update in an earlier batch (a backend reading beside JS may see a file empty, then written). */
+function foldSplitWrites(batches: WatchBatch[]): WatchBatch[] {
+  const written = new Set<string>(); // paths created or updated in an earlier batch
+  return batches.map((b) => {
+    const events = b.events.filter((e) => e.type !== "update" || !written.has(e.path));
+    for (const e of b.events) {
+      if (e.type === "delete") {
+        written.delete(e.path);
+      } else {
+        written.add(e.path);
+      }
+    }
+    return { ...b, events, paths: events.map((e) => e.path) };
+  });
+}
+
 /** Every event delivered, in arrival order, as `type path` relative to `dir`, a folder's path ending in `/`. */
-function seenIn(dir: string, batches: WatchBatch[]): string[] {
+function eventsIn(dir: string, batches: WatchBatch[]): string[] {
   return batches.flatMap((b) =>
     b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`),
   );
@@ -183,6 +200,10 @@ for (const backend of WATCH_BACKENDS) {
   const SCANS_BESIDE_JS = ["poll", "windows"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
   /** Whether the backend reads its events on the loop thread, between JS's own calls. */
   const EVENTS_ON_LOOP = ["kqueue", "inotify"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
+  /** A row's batches as one step's: a write load split across batches folded where the backend reads beside JS. */
+  const stepOf = (batches: WatchBatch[]): WatchBatch[] => (EVENTS_ON_LOOP ? batches : foldSplitWrites(batches));
+  /** Every event of one step, in arrival order, as eventsIn spells it. */
+  const seenIn = (dir: string, batches: WatchBatch[]): string[] => eventsIn(dir, stepOf(batches));
 
   /** As another program's slower step: the backend handles the events so far before JS's next call, and no root
    *  check runs meanwhile (a loop-thread backend gets two loop turns, the others a held JS thread). */
@@ -350,10 +371,11 @@ for (const backend of WATCH_BACKENDS) {
       renameSync(join(dir, c.from), join(dir, c.to));
       writeFileSync(join(dir, c.file), "22");
       await waitFor(() => seenIn(dir, batches).includes(c.seen));
+      const first = seenIn(dir, batches.splice(0));
       writeFileSync(join(dir, c.file), "333");
-      await waitFor(() => seenIn(dir, batches).length === 2);
+      await waitFor(() => seenIn(dir, batches).length > 0);
 
-      expect(seenIn(dir, batches)).toEqual([c.seen, c.seen]);
+      expect([...first, ...seenIn(dir, batches)]).toEqual([c.seen, c.seen]);
     });
 
     it.skipIf(!CASE_INSENSITIVE)(
@@ -368,10 +390,11 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(dir, "tmp"), "22");
         renameSync(join(dir, "tmp"), join(dir, "foo.txt"));
         await w.flush();
+        const first = seenIn(dir, batches.splice(0));
         writeFileSync(join(dir, "foo.txt"), "333");
         await w.flush();
 
-        expect(seenIn(dir, batches)).toEqual(["update Foo.txt", "update Foo.txt"]);
+        expect([...first, ...seenIn(dir, batches)]).toEqual(["update Foo.txt", "update Foo.txt"]);
       },
     );
 
@@ -1338,7 +1361,9 @@ for (const backend of WATCH_BACKENDS) {
   describe(`Watcher [${label}] — ignore rules`, () => {
     /** Every event so far, `type path` relative to `dir`, sorted. */
     const relEvents = (batches: WatchBatch[], dir: string) =>
-      batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort();
+      stepOf(batches)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))
+        .sort();
 
     it("ignores glob-matched paths", async () => {
       const dir = freshDir();
@@ -2066,7 +2091,9 @@ for (const backend of WATCH_BACKENDS) {
 
   describe(`Watcher [${label}] — gitignore`, () => {
     const relEvents = (batches: WatchBatch[], dir: string) =>
-      batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`)).sort();
+      stepOf(batches)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${e.path.slice(dir.length + 1)}`))
+        .sort();
     /** Write each `relative path: content`, folders made as needed (a trailing `/` makes a folder). */
     const files = (dir: string, entries: Record<string, string>) => {
       for (const [rel, text] of Object.entries(entries)) {
@@ -5928,15 +5955,14 @@ for (const backend of WATCH_BACKENDS) {
         rmSync(join(dir, "m"), { recursive: true });
         writeFileSync(join(dir, "m"), "file");
         await w.flush();
-        const replaced = seenIn(dir, batches);
-        const folded = netIn(dir, batches); // the file may be seen empty, then written, in batches load splits
+        const replaced = seenIn(dir, batches.splice(0));
         writeFileSync(join(dir, "m"), "file2");
         await w.flush();
 
         expect({
-          replaced: folded,
-          aboutM: replaced.filter((e) => / m\/?$/.test(e) && e !== "update m"),
-          written: seenIn(dir, batches).slice(replaced.length),
+          replaced: [...replaced].sort(),
+          aboutM: replaced.filter((e) => / m\/?$/.test(e)),
+          written: seenIn(dir, batches),
         }).toEqual({
           replaced: directories
             ? ["create m", "create s.txt", "delete m/", "delete m/a.txt"]
@@ -5960,14 +5986,14 @@ for (const backend of WATCH_BACKENDS) {
         mkdirSync(join(dir, "m"));
         writeFileSync(join(dir, "m", "a.txt"), "1");
         await w.flush();
-        const replaced = seenIn(dir, batches);
+        const replaced = seenIn(dir, batches.splice(0));
         writeFileSync(join(dir, "m", "a.txt"), "22");
         await w.flush();
 
         expect({
           replaced: [...replaced].sort(),
           aboutM: replaced.filter((e) => / m\/?$/.test(e)),
-          written: seenIn(dir, batches).slice(replaced.length),
+          written: seenIn(dir, batches),
         }).toEqual({
           replaced: directories
             ? ["create m/", "create m/a.txt", "create s.txt", "delete m"]
@@ -6554,7 +6580,7 @@ describe("watcher API surface", () => {
       // A poll every minute: the platform's backend delivers within the wait, polling would not.
       await waitFor(() => has(batches, join(dir, "a.txt"), "create"));
 
-      expect({ events: seenIn(dir, batches), backend: watchers[watchers.length - 1].backend }).toEqual({
+      expect({ events: eventsIn(dir, batches), backend: watchers[watchers.length - 1].backend }).toEqual({
         events: ["create a.txt"],
         backend: DEFAULT_BACKEND,
       });
