@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 
-import type { WatchBackend, WatchBatch, WatchOptions } from "fast-fs-hash";
+import type { WatchBackend, WatchBatch, WatchEvent, WatchOptions } from "fast-fs-hash";
 import { toComparablePath, WatchError, Watcher, watch } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -110,7 +110,8 @@ function seenIn(dir: string, batches: WatchBatch[]): string[] {
  *  the same path, and a create undone by a delete. A repeated create or delete, or a delete then a create, stays. */
 function netIn(dir: string, batches: WatchBatch[]): string[] {
   const out: string[] = [];
-  const last = new Map<string, number>(); // a path's latest create or update in `out`
+  const last = new Map<string, number>(); // a path's latest create or update in `out`, from a batch before this one
+  const added: [string, number][] = []; // this batch's, moved to `last` at its end
   for (const b of batches) {
     for (const e of b.events) {
       const key = `${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`;
@@ -125,9 +126,12 @@ function netIn(dir: string, batches: WatchBatch[]): string[] {
       }
       last.delete(key);
       if (e.type !== "delete") {
-        last.set(key, out.length);
+        added.push([key, out.length]);
       }
       out.push(`${e.type} ${key}`);
+    }
+    for (const [key, at] of added.splice(0)) {
+      last.set(key, at);
     }
   }
   return out.filter((x) => x !== "").sort();
@@ -148,6 +152,29 @@ function errorCode(e: Error): string {
 }
 
 const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
+
+describe("netIn", () => {
+  it("folds only what batches split: a create then its delete or update in one batch both stay", () => {
+    const at = (type: WatchEvent["type"], name: string): WatchEvent => ({ type, path: `/d/${name}`, isDir: false });
+    const batch = (...events: WatchEvent[]): WatchBatch => ({
+      events,
+      paths: events.map((e) => e.path),
+      overflow: false,
+    });
+
+    expect({
+      split: netIn("/d", [
+        batch(at("create", "a")),
+        batch(at("delete", "a"), at("create", "b")),
+        batch(at("update", "b")),
+      ]),
+      within: netIn("/d", [batch(at("create", "a"), at("delete", "a"), at("create", "b"), at("update", "b"))]),
+    }).toEqual({
+      split: ["create b"],
+      within: ["create a", "create b", "delete a", "update b"],
+    });
+  });
+});
 
 for (const backend of WATCH_BACKENDS) {
   const label = backend;
@@ -5392,9 +5419,11 @@ for (const backend of WATCH_BACKENDS) {
 
       await waitFor(() => has(batches, file, "update"));
       await w.flush();
-      // Cross-scan events for one path collapse to a single coalesced update per window, one more across a scan.
-      const count = batches.reduce((n, b) => n + b.events.filter((e) => e.path === toPosix(file)).length, 0);
-      expect(count).toBeLessThanOrEqual(windows + 1);
+      // One event per batch. A loop backend's windows are those JS measured: one update per window, one more across a
+      // scan; a backend reading beside JS may deliver past a window what JS wrote within it.
+      const counts = batches.map((b) => b.events.filter((e) => e.path === toPosix(file)).length);
+      expect(Math.max(...counts)).toBe(1);
+      expect(EVENTS_ON_LOOP ? counts.reduce((n, c) => n + c, 0) : 0).toBeLessThanOrEqual(windows + 1);
     });
 
     it("each batch has at most one event per path", async () => {
