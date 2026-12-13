@@ -17,11 +17,7 @@
  *                { codes, backend, events: [by the first flush, by the second], freeFds: [before, after] } as JSON
  *                (freeFds counted with `countFds`);
  *                with `small`, then a second watcher on it: { again: { codes, backend } }.
- *   watch-limit-racy: kqueue past its limit, its baseline holding files within their whole-second mtime's tick: the
- *                `rewrite` files written again keeping size and mtime as the swap to polling is reported, `open`
- *                left as it is, `closed` read in its tick but swapped after it; prints { codes, backend, updated }.
- *   watch-limit-tracked: a gitTracked kqueue watcher past its limit with a .gitignore rewrite unread at the swap, then
- *                a tracked file written; prints { codes, backend, x: its events }.
+ *   watch-limit-racy, watch-limit-tracked: kqueue swapping to polling at its limit (each described at its code).
  *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
@@ -182,6 +178,8 @@ if (args.mode === "watch-limit") {
   writeSync(1, `${JSON.stringify(result)}\n`);
 }
 
+// Its baseline holding files within their whole-second mtime's tick: `rewrite` written again keeping size and mtime as
+// the swap is reported, `open` left as it is, `closed` read in its tick but swapped after it.
 if (args.mode === "watch-limit-racy") {
   const { utimesSync, writeFileSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
@@ -229,6 +227,7 @@ if (args.mode === "watch-limit-racy") {
   console.log(JSON.stringify({ codes, backend: w.backend, updated: [...updated].sort() }));
 }
 
+// A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file written.
 if (args.mode === "watch-limit-tracked") {
   const childProcess = await import("node:child_process");
   const fs = await import("node:fs");
