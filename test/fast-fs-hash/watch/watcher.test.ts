@@ -84,21 +84,29 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** Start a watcher (tracked for teardown) and collect its batches, those not yet spliced off as one step's: folded
- *  (foldLoadSplits) unless the backend reads its events on the loop thread, between JS's calls, so sees no write half
- *  done. A row reading several steps splices each off at its end. */
-async function startCollect(options: WatchOptions): Promise<WatchBatch[]> {
+/** The backends that read their events on the loop thread, between JS's calls, so see no write half done. */
+const LOOP_BACKENDS: readonly string[] = ["kqueue", "inotify"];
+
+/** A watcher (tracked for teardown), not started, and its batches, those not yet spliced off as one step's: folded
+ *  (foldLoadSplits) unless its backend is a loop one. A row reading several steps splices each off at its end. */
+function collect(options: WatchOptions): { w: Watcher; batches: WatchBatch[] } {
   const batches: WatchBatch[] = [];
   const w = new Watcher({
     ...options,
     onChange: (b) => {
       batches.push(b);
-      if (w.backend !== "kqueue" && w.backend !== "inotify") {
+      if (!LOOP_BACKENDS.includes(w.backend)) {
         batches.splice(0, batches.length, ...foldLoadSplits(batches));
       }
     },
   });
   watchers.push(w);
+  return { w, batches };
+}
+
+/** Start a watcher as `collect` makes it, and collect its batches. */
+async function startCollect(options: WatchOptions): Promise<WatchBatch[]> {
+  const { w, batches } = collect(options);
   await w.start().flush();
   return batches;
 }
@@ -116,10 +124,12 @@ function foldLoadSplits(batches: WatchBatch[]): WatchBatch[] {
   const last = new Map<string, [number, number]>(); // a path's latest create or update, from a batch before this one
   const added: [string, [number, number]][] = []; // this batch's, moved to `last` at its end
   batches.forEach((b, bi) => {
+    const folded = new Set<string>(); // paths this batch already folded: a second event of one path stays
     b.events.forEach((e, ei) => {
       const key = `${e.path}${e.isDir ? "/" : ""}`;
-      const at = last.get(key);
+      const at = folded.has(key) ? undefined : last.get(key);
       const earlier = at && kept[at[0]]![at[1]]!;
+      folded.add(key);
       if (at && earlier && e.type === "update") {
         kept[at[0]]![at[1]] = { ...e, type: earlier.type };
         kept[bi]![ei] = null;
@@ -142,13 +152,12 @@ function foldLoadSplits(batches: WatchBatch[]): WatchBatch[] {
   });
   return batches.map((b, bi) => {
     const events = kept[bi]!.filter((e) => e !== null);
-    return events.length === b.events.length && events.every((e, i) => e === b.events[i])
-      ? b
-      : { ...b, events, paths: events.map((e) => e.path) };
+    return { ...b, events, paths: events.map((e) => e.path) };
   });
 }
 
-/** Every event delivered, in arrival order, as `type path` relative to `dir`, a folder's path ending in `/`. */
+/** Every event collected (as `collect` folds them), in arrival order, `type path` relative to `dir`, a folder's
+ *  ending in `/`. */
 function seenIn(dir: string, batches: WatchBatch[]): string[] {
   return batches.flatMap((b) =>
     b.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}${e.isDir ? "/" : ""}`),
@@ -201,7 +210,9 @@ describe("foldLoadSplits", () => {
         batch(at("update", "b", 2)),
       ]),
       within: netIn([batch(at("create", "a"), at("delete", "a"), at("create", "b"), at("update", "b"))]),
+      twiceLater: netIn([batch(at("update", "f", 1)), batch(at("update", "f", 2), at("update", "f", 3))]),
     }).toEqual({
+      twiceLater: ["update f 2", "update f 3"],
       split: ["create b 2"],
       within: ["create a 0", "create b 0", "delete a 0", "update b 0"],
     });
@@ -214,7 +225,7 @@ for (const backend of WATCH_BACKENDS) {
   /** Whether the backend scans on a thread of its own, beside JS's own file system calls. */
   const SCANS_BESIDE_JS = ["poll", "windows"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
   /** Whether the backend reads its events on the loop thread, between JS's own calls. */
-  const EVENTS_ON_LOOP = ["kqueue", "inotify"].includes(backend === "default" ? DEFAULT_BACKEND : backend);
+  const EVENTS_ON_LOOP = LOOP_BACKENDS.includes(backend === "default" ? DEFAULT_BACKEND : backend);
 
   /** As another program's slower step: the backend handles the events so far before JS's next call, and no root
    *  check runs meanwhile (a loop-thread backend gets two loop turns, the others a held JS thread). */
@@ -978,7 +989,7 @@ for (const backend of WATCH_BACKENDS) {
       symlinkSync(target, join(root, "L"));
       const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
       const w = watchers[watchers.length - 1];
-      const raw: WatchBatch[][] = []; // each step's batches, printed on failure
+      const raw: WatchBatch[][] = []; // each step's batches as collected, printed on failure
       const step = async () => {
         await w.flush();
         raw.push(batches.slice());
@@ -1414,9 +1425,7 @@ for (const backend of WATCH_BACKENDS) {
         [sub, dir],
         [dir, sub],
       ]) {
-        const batches: WatchBatch[] = [];
-        const w = new Watcher({ ...opts({ paths, ignore: ["sub/gen/**"] }), onChange: (b) => batches.push(b) });
-        watchers.push(w);
+        const { w, batches } = collect(opts({ paths, ignore: ["sub/gen/**"] }));
         await w.start().flush();
         const tag = basename(paths[0]);
         writeFileSync(join(sub, "gen", `out-${tag}.js`), "x");
@@ -2242,9 +2251,7 @@ for (const backend of WATCH_BACKENDS) {
       try {
         files(repo, { ".git/": "", ".gitignore": "*.log\n" });
         const batches = await startCollect(opts({ paths: [repo, plain], gitignore: true }));
-        const off: WatchBatch[] = [];
-        const w = new Watcher({ ...opts({ paths: repo }), onChange: (b) => off.push(b) });
-        watchers.push(w);
+        const { w, batches: off } = collect(opts({ paths: repo }));
         await w.start().flush();
 
         files(plain, { "node_modules/b.js": "x" });
@@ -2417,9 +2424,7 @@ for (const backend of WATCH_BACKENDS) {
     it("reports nothing for a nested repository's files when setPaths() adds its root while the watcher starts", async () => {
       const dir = freshDir();
       files(dir, { ".git/": "", "a/x.txt": "x", "b/inner/.git/HEAD": "h", "b/inner/y.txt": "y" });
-      const batches: WatchBatch[] = [];
-      const w = new Watcher({ ...opts({ paths: join(dir, "a"), gitignore: true }), onChange: (b) => batches.push(b) });
-      watchers.push(w);
+      const { w, batches } = collect(opts({ paths: join(dir, "a"), gitignore: true }));
       w.start();
       w.setPaths([join(dir, "a"), join(dir, "b")]); // while its start walks a
       await w.flush();
@@ -2474,9 +2479,7 @@ for (const backend of WATCH_BACKENDS) {
     it("reports nothing at start for a repository whose .git went after a lookup before start()", async () => {
       const dir = freshDir();
       files(dir, { ".git/": "", "inner/.git/HEAD": "h", "inner/a.txt": "a" });
-      const batches: WatchBatch[] = [];
-      const w = new Watcher({ ...opts({ paths: dir, gitignore: true }), onChange: (b) => batches.push(b) });
-      watchers.push(w);
+      const { w, batches } = collect(opts({ paths: dir, gitignore: true }));
       w.isIgnored(join(dir, "inner", "a.txt")); // the cache learns inner's top before any baseline
       rmSync(join(dir, "inner", ".git"), { recursive: true });
       await w.start().flush();
@@ -3091,7 +3094,7 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(root, "b.txt"), "22");
         await w.flush();
 
-        // The raw batches name the cause at a load failure: under load the last write was once unreported, unexplained.
+        // The batches as collected name the cause at a load failure: under load the last write was once unreported.
         expect({ removed, recreated, written: step() }, JSON.stringify(batches)).toEqual({
           removed: [...c.folder, "delete p/root/a.txt"],
           recreated: [...c.back, "create p/root/b.txt"],
@@ -4330,7 +4333,7 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(join(r, "b"));
       await w.flush();
 
-      // The raw batches name the cause at a load failure: under load an update of m.txt was once reported, unexplained.
+      // The batches as collected name the cause at a load failure: under load an update of m.txt was once reported.
       expect({ moved, removed: step() }, JSON.stringify(seen)).toEqual({
         moved: [],
         removed: [`delete ${toPosix(join(r, "b"))}`],
