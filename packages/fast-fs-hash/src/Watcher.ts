@@ -245,14 +245,17 @@ function nativeIgnore(options: GitIgnoreOptions | undefined): WatchNativeIgnore 
 }
 
 /** What git finds its config by in env: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL,
- *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM. */
+ *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM, and PATH and DEVELOPER_DIR for the git it runs. */
 function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
   return {
     home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
     xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
     configGlobal: env.GIT_CONFIG_GLOBAL ?? null,
-    configSystem: env.GIT_CONFIG_SYSTEM ?? "",
+    configSystem: env.GIT_CONFIG_SYSTEM ?? null,
     noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
+    attrNoSystem: env.GIT_ATTR_NOSYSTEM ?? "",
+    path: env.PATH ?? "",
+    developerDir: env.DEVELOPER_DIR ?? "",
   };
 }
 

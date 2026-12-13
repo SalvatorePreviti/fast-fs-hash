@@ -309,6 +309,9 @@ namespace fast_fs_hash {
       } else {
         global = git_absolute_(config.attributesFile) ? config.attributesFile : top + "/" + config.attributesFile;
       }
+      for (const std::string & system : env.attributesSystem) {
+        baseLevel = std::max(baseLevel, fileLevel(system));
+      }
       if (!global.empty()) {
         baseLevel = std::max(baseLevel, fileLevel(global));
       }

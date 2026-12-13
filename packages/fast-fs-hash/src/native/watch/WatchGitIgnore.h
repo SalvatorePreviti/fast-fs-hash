@@ -221,8 +221,77 @@ namespace fast_fs_hash {
     std::string xdgConfigHome;
     std::string configGlobal;
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
-    std::string configSystem;  // GIT_CONFIG_SYSTEM unless GIT_CONFIG_NOSYSTEM; empty: no system config
+    std::vector<std::string> configSystem;  // the system config files, in git's order (git_system_files_)
+    std::vector<std::string> attributesSystem;  // the system attributes files, in git's order
   };
+
+  /** Where the first `git` on `pathVar` reads its system files: `etc`, its sysconfdir (git's Makefile: `/etc` for
+   *  the `/usr` prefix, else the prefix's; Homebrew's for its Cellar); on macOS `share`, read first, Apple's developer
+   *  folder's `usr/share/git-core` (`/usr/bin/git` runs DEVELOPER_DIR's, else xcode-select's). None on Windows. */
+  struct GitSystemDirs {
+    std::string etc;
+    std::string share;
+  };
+
+  inline GitSystemDirs git_system_dirs_(const std::string & pathVar, const std::string & developerDir) {
+    GitSystemDirs dirs;
+#ifndef _WIN32
+    std::string found;
+    for (size_t start = 0; found.empty() && start <= pathVar.size();) {
+      const size_t colon = std::min(pathVar.find(':', start), pathVar.size());
+      const std::string dir = pathVar.substr(start, colon - start);
+      start = colon + 1;
+      if (dir.empty() || dir[0] != '/') {
+        continue;  // the current folder: a watcher's or a service's is no shell's
+      }
+      const std::string candidate = dir + "/git";
+      struct stat st{};
+      if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
+        found = candidate;
+      }
+    }
+    char buf[PATH_MAX];
+    static constexpr std::string_view BIN = "/bin/git";
+    if (found.empty() || ::realpath(found.c_str(), buf) == nullptr) {
+      return dirs;
+    }
+    std::string prefix = buf;
+    if (!prefix.ends_with(BIN)) {
+      return dirs;
+    }
+    prefix.resize(prefix.size() - BIN.size());
+#  ifdef __APPLE__
+    std::string dev;
+    if (prefix == "/usr") {
+      dev = developerDir;
+      if (dev.empty()) {
+        const ssize_t n = ::readlink("/var/db/xcode_select_link", buf, sizeof(buf) - 1);
+        dev = n > 0 ? std::string(buf, static_cast<size_t>(n)) : std::string("/Library/Developer/CommandLineTools");
+      }
+    } else if (
+      prefix.ends_with("/usr") &&
+      (prefix.starts_with("/Library/Developer/CommandLineTools/") || prefix.ends_with("/Contents/Developer/usr"))
+    ) {
+      dev = prefix.substr(0, prefix.size() - 4);
+      prefix = "/usr";  // Apple builds its git for /usr
+    }
+    if (!dev.empty()) {
+      dirs.share = dev + "/usr/share/git-core";
+    }
+#  else
+    (void)developerDir;
+#  endif
+    const size_t cellar = prefix.find("/Cellar/git/");
+    if (cellar != std::string::npos) {
+      prefix.resize(cellar);
+    }
+    dirs.etc = prefix == "/usr" ? std::string("/etc") : prefix + "/etc";
+#else
+    (void)pathVar;
+    (void)developerDir;
+#endif
+    return dirs;
+  }
 
   /** Files read, each with its stamp as read, in reading order. */
   using GitStampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
@@ -649,8 +718,8 @@ namespace fast_fs_hash {
     const std::string & gitDir,
     const std::string & commonDir
   ) {
-    if (!env.configSystem.empty()) {
-      git_config_read_(env.configSystem, config, files, scope);
+    for (const std::string & system : env.configSystem) {
+      git_config_read_(system, config, files, scope);
     }
     if (env.hasConfigGlobal) {
       if (!env.configGlobal.empty()) {

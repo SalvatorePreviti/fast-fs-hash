@@ -40,6 +40,7 @@ const GIT_ENV = {
   XDG_CONFIG_HOME: join(TMP_DIR, "xdg"),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@t",
   GIT_COMMITTER_NAME: "t",
@@ -77,7 +78,52 @@ function statuses(dir: string, names: string[]): Record<string, string> {
   return Object.fromEntries(names.map((name, i) => [name, answers[i]!]));
 }
 
+/** An executable `git` at `path` (its content never runs): the git on PATH whose system files are read. */
+function fakeGit(path: string): void {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, "");
+  chmodSync(path, 0o755);
+}
+
 describe("gitStatus", () => {
+  it.skipIf(isWindows)(
+    "reads the system attributes of the git on PATH, its prefix's etc (on macOS Apple's developer folder's too), unless GIT_ATTR_NOSYSTEM",
+    () => {
+      const dir = repo({ "a.txt": "one\n" });
+      writeFileSync(join(dir, "a.txt"), "two\n"); // modified, unless a filter converts it
+      const sys = join(TMP_DIR, "sys");
+      fakeGit(join(sys, "pre", "bin", "git"));
+      mkdirSync(join(sys, "pre", "etc"));
+      writeFileSync(join(sys, "pre", "etc", "gitattributes"), "*.txt filter=x\n");
+      const xcode = join(sys, "X.app", "Contents", "Developer");
+      fakeGit(join(xcode, "usr", "bin", "git"));
+      mkdirSync(join(xcode, "usr", "share", "git-core"), { recursive: true });
+      writeFileSync(join(xcode, "usr", "share", "git-core", "gitattributes"), "*.txt filter=x\n");
+      const status = (env: Record<string, string | undefined>) =>
+        gitStatusSync([join(dir, "a.txt")], {
+          root: dir,
+          env: { ...GIT_ENV, GIT_ATTR_NOSYSTEM: undefined, ...env },
+        })[0];
+      const pre = join(sys, "pre", "bin");
+
+      expect({
+        prefix: status({ PATH: `${join(sys, "none")}:${pre}` }),
+        configOff: status({ PATH: pre, GIT_CONFIG_NOSYSTEM: "1" }),
+        off: status({ PATH: pre, GIT_ATTR_NOSYSTEM: "1" }),
+        noGit: status({ PATH: join(sys, "none") }),
+        developer: status({ PATH: join(xcode, "usr", "bin") }),
+        shim: status({ PATH: "/usr/bin", DEVELOPER_DIR: xcode }),
+      }).toEqual({
+        prefix: "unknown",
+        configOff: "unknown",
+        off: "modified",
+        noGit: "modified",
+        developer: process.platform === "darwin" ? "unknown" : "modified",
+        shim: process.platform === "darwin" ? "unknown" : "modified",
+      });
+    },
+  );
+
   it("tells each named file's state against the index, as git diff and ls-files do, in the order asked", async () => {
     const dir = repo({
       "clean.txt": "one\n",
