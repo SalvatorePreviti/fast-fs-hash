@@ -446,6 +446,24 @@ describe("pruneFiles", () => {
     );
   });
 
+  it("removes a link to a folder inside an evicted tree as itself, its target's files untouched", async () => {
+    const dir = freshDir();
+    const outside = freshDir();
+    file(outside, "keep.txt", 10, 1_000_000);
+    mkdirSync(join(dir, "unit"));
+    file(join(dir, "unit"), "own.txt", 10, 1_000_000);
+    symlinkSync(outside, join(dir, "unit", "j"), "junction"); // a junction on Windows, a symlink elsewhere
+
+    const r = await removeFiles(dir, { unit: "dir", match: "unit" });
+
+    expect({ deleted: r.deleted, errors: r.errors, left: readdirSync(dir), outside: readdirSync(outside) }).toEqual({
+      deleted: 1,
+      errors: 0,
+      left: [],
+      outside: ["keep.txt"],
+    });
+  });
+
   it("counts files it could not unlink as errors, not deleted", async () => {
     const dir = freshDir();
     for (let i = 0; i < 3; i++) {

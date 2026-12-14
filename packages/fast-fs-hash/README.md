@@ -1893,8 +1893,9 @@ await pruneFiles(cacheRoot, { unit: "dir", maxCount: 3 });
 Everything else is unchanged — the same filters, the same retention policy, the same never-delete-live
 rules — and the counts in `PruneResult` read as directories (`deletedBytes` is still the bytes of the
 files removed). Symlinks are never candidates and are never followed, in either mode: one inside an
-evicted tree is unlinked, its target untouched; on Linux, macOS and FreeBSD even one that replaces a
-directory while the tree is being removed. A tree of any depth is removed (as deep as the process may
+evicted tree is unlinked, its target untouched, even one that replaces a directory while the tree is
+being removed (on Windows a junction is treated as a symlink). A read-only file or directory is removed
+too, on Windows as well, where the walk deletes each entry through a handle. A tree of any depth is removed (as deep as the process may
 hold open directories, one per level), but never across into
 another file system: a mount inside it is left in place with the directories around it, and the
 candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
