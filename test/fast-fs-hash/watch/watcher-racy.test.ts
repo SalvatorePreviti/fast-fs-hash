@@ -7,6 +7,7 @@ import {
   mkdirSync,
   openSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -82,10 +83,9 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
   /** Poll sees no write, and an FSEvents write flag or a Windows MODIFIED record may be of a write already read: each
    *  judges a file within a tick of its mtime by its content. */
   const BY_CONTENT = resolved === "poll" || resolved === "fsevents" || resolved === "windows";
-  /** FSEvents reads off the loop thread, so a read may land between a write and its mtime set back: a change the
-   *  watcher reports. Windows reads off it too, but rewriteAt's write comes as one record at its close; kqueue and
-   *  inotify read on the loop, and poll here only at the scans flush asks, so a synchronous write-then-set is one change
-   *  to them. */
+  /** FSEvents reads off the loop thread, so a read may land between a write and its mtime set back, a change it
+   *  reports. Windows does too, but rewriteAt's write is one record at its close, and the other backends read on the
+   *  loop (poll at the scans flush asks): a synchronous write-then-set is one change to them. */
   const READS_BETWEEN = resolved === "fsevents";
 
   async function watch(dir: string, extra: Partial<WatchOptions> = {}): Promise<{ w: Watcher; batches: WatchBatch[] }> {
@@ -395,8 +395,12 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         'Add-Type -Namespace W -Name K -MemberDefinition \'[DllImport("kernel32.dll")] public static extern bool ' +
         "SetFileTime(Microsoft.Win32.SafeHandles.SafeFileHandle h, IntPtr c, IntPtr a, ref long w);'";
       const ps = (lines: string[]) => spawnSync("powershell.exe", ["-NoProfile", "-Command", lines.join("; ")]);
+      const stat = () => {
+        const s = statSync(file, { bigint: true });
+        return `${s.size} ${s.mtimeNs}`;
+      };
       // Its record comes while the writer holds it, so its read is refused; no record follows the close.
-      ps([
+      const held = ps([
         `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'None')`,
         "$s.Write([Text.Encoding]::ASCII.GetBytes('bbbb'), 0, 4)",
         "$s.Flush($true)",
@@ -405,19 +409,27 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       ]);
       await w.flush();
       const whileHeld = netIn(dir, batches.splice(0));
+      const heldStat = stat();
 
-      // The same size and the very mtime that read saw, as a second write within its tick leaves them.
-      ps([
+      // The content before the hold back, at the same size and the very mtime that read saw, as a second write within
+      // its tick leaves them.
+      const again = ps([
         setFileTime,
         `$t = [IO.File]::GetLastWriteTimeUtc('${file}').ToFileTimeUtc()`,
         `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'ReadWrite')`,
-        "$s.Write([Text.Encoding]::ASCII.GetBytes('cccc'), 0, 4)",
-        "[void][W.K]::SetFileTime($s.SafeFileHandle, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$t)",
+        "$s.Write([Text.Encoding]::ASCII.GetBytes('aaaa'), 0, 4)",
+        "[W.K]::SetFileTime($s.SafeFileHandle, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$t)",
         "$s.Close()",
       ]);
+      const statKept = stat() === heldStat;
       await w.flush();
 
-      expect([whileHeld, netIn(dir, batches)]).toEqual([["update f.txt"], ["update f.txt"]]);
+      expect({
+        held: held.status,
+        whileHeld,
+        again: [again.status, String(again.stdout).trim(), statKept],
+        after: netIn(dir, batches),
+      }).toEqual({ held: 0, whileHeld: ["update f.txt"], again: [0, "True", true], after: ["update f.txt"] });
     },
   );
 
@@ -429,7 +441,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       writeAt(join(dir, "f.txt"), "a".repeat((1 << 20) + 1), at);
       const { w, batches } = await watch(dir);
 
-      utimesSync(join(dir, "f.txt"), at, at); // its record: content too large to read per record, the record decides
+      utimesSync(join(dir, "f.txt"), at, at); // its record: too large to read, an equal racy stat reports
       await w.flush();
 
       expect(netIn(dir, batches)).toEqual(["update f.txt"]);

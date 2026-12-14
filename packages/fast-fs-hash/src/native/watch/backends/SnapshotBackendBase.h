@@ -257,6 +257,9 @@ namespace fast_fs_hash {
         this->racy_->judgeAll(old.known, this->known_, out);
       }
       watch_diff_kept(old, this->known_, this->ignoreOrEmpty(), this->follow_, this->treeRoots_, this->members_, out);
+      if (this->racy_) [[unlikely]] {
+        this->racy_->prune(this->known_);  // a path the rebuild dropped keeps no hash
+      }
     }
 
     /** Each root's realpath into rootReal_, for the roots in place (empty when missing). */
@@ -567,6 +570,9 @@ namespace fast_fs_hash {
       for (const auto & kv : before) {
         if (!fresh.contains(kv.first) && watch_targets_cover(this->roots_, nullptr, kv.first)) {
           out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
+          if (this->racy_) [[unlikely]] {
+            this->racy_->forget(kv.first);
+          }
         }
       }
       this->known_.merge(fresh);
@@ -627,8 +633,7 @@ namespace fast_fs_hash {
       }
       if (this->racy_) [[unlikely]] {
         const auto known = this->known_.find(path);
-        this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out, written);
-        written = false;  // content decides a racy record, the hint only past what it reads
+        this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
       }
       if (!meta.isDir) {
         watch_classify_meta(this->known_, path, true, meta, out, written);
