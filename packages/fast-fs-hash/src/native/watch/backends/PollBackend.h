@@ -1431,12 +1431,15 @@ namespace fast_fs_hash {
 
   /** git's racy-clean answer where a write after a read cannot be told from one before it (poll sees none; FSEvents'
    *  write flag may be of an earlier write or a mode change): a racy file record (FileMeta::racy) keeps its content's
-   *  hash, and an equal stat over it is judged by content. One handed over at a swap to poll has none until poll's
+   *  hash, and an equal stat over it is judged by content; past readUpTo none is kept and an equal stat reports. One handed over at a swap to poll has none until poll's
    *  first scan reads it, or an unknown one (unknown). */
   class RacyContent final {
    public:
+    /** `readUpTo`: the largest file read to compare; a larger one's equal racy stat reports, a write or not. */
+    explicit RacyContent(uint64_t readUpTo = UINT64_MAX) noexcept : readUpTo_(readUpTo) {}
+
     /** `now`, just read for `abs` over the record `old` (null: none): an update into `out` when the stat is equal
-     *  and the content moved or cannot be read to tell; the hash kept while `now` is racy. */
+     *  and the content moved, cannot be read to tell, or is past readUpTo; the hash kept while `now` is racy. */
     void judge(const std::string & abs, const FileMeta * old, const FileMeta & now, std::vector<RawEvent> & out) {
       const bool compare = old != nullptr && old->racy && !old->isDir && !now.isDir && !old->differs(now);
       if (!compare && !now.racy) {
@@ -1445,7 +1448,13 @@ namespace fast_fs_hash {
         }
         return;
       }
-      if (this->moved_(abs, compare, now.racy)) [[unlikely]] {
+      bool moved = compare;
+      if (now.size <= this->readUpTo_) [[likely]] {
+        moved = this->moved_(abs, compare, now.racy);
+      } else {
+        this->forget(abs);  // too large to read per record or scan: unread, as cannot be read to tell
+      }
+      if (moved) [[unlikely]] {
         out.push_back(
           RawEvent{
             .path = abs,
@@ -1484,10 +1493,10 @@ namespace fast_fs_hash {
       }
     }
 
-    /** After a walk filled `known` silently: each racy file record without a hash hashed, then pruned. */
+    /** After a walk filled `known` silently: each racy file record up to readUpTo without a hash hashed, then pruned. */
     void sweep(const std::unordered_map<std::string, FileMeta> & known) {
       for (const auto & [path, meta] : known) {
-        if (meta.racy && !meta.isDir && !this->hashes_.contains(path)) [[unlikely]] {
+        if (meta.racy && !meta.isDir && meta.size <= this->readUpTo_ && !this->hashes_.contains(path)) [[unlikely]] {
           this->moved_(path, false, true);
         }
       }
@@ -1504,6 +1513,7 @@ namespace fast_fs_hash {
 
    private:
     std::unordered_map<std::string, Hash128> hashes_;  // each racy file record's content
+    uint64_t readUpTo_;
 
     /** True when `compare` and the content moved from the kept hash, or cannot be read to tell. The new hash is kept
      *  while `racy`. */
@@ -1514,7 +1524,10 @@ namespace fast_fs_hash {
       bool read = false;
 #ifdef _WIN32
       FfshFile file(abs.c_str());
+      // A writer holding it without read sharing: unread now, readable later, so its next equal stat reports.
+      const bool held = !file && GetLastError() == ERROR_SHARING_VIOLATION;
 #else
+      constexpr bool held = false;
       // Never blocks: the path may have become a FIFO or a device since its stat.
       FfshFile file;
       file.fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -1529,8 +1542,8 @@ namespace fast_fs_hash {
       }
       const auto kept = this->hashes_.find(abs);
       const bool moved = compare && kept != this->hashes_.end() && (!read || kept->second != hash);
-      if (racy && read) {
-        this->hashes_.insert_or_assign(abs, hash);
+      if (racy && (read || held)) {
+        this->hashes_.insert_or_assign(abs, held ? Hash128{} : hash);
       } else if (kept != this->hashes_.end()) {
         this->hashes_.erase(kept);
       }
