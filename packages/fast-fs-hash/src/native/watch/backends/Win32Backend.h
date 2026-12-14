@@ -891,7 +891,7 @@ namespace fast_fs_hash {
       if (a == b) {
         return true;  // fast path: exact byte match
       }
-      // widened only, whatever the length: a comparison, no file call
+      // never the long form, whatever the length: a comparison, no file call (both sides fold / and X: alike)
       const std::wstring wa = fsh_win_file_path(a, MAXDWORD);
       const std::wstring wb = fsh_win_file_path(b, MAXDWORD);
       return CompareStringOrdinal(

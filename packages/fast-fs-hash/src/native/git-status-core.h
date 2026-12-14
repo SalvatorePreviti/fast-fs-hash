@@ -97,24 +97,13 @@ namespace fast_fs_hash {
   };
 
 #ifdef _WIN32
-  /** The reparse tag of `w`, a reparse point: 0 when it cannot be read. */
-  inline DWORD git_win_reparse_tag_(const std::wstring & w) noexcept {
-    WIN32_FIND_DATAW fd;
-    const HANDLE h = ::FindFirstFileW(w.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
-      return 0;
-    }
-    ::FindClose(h);
-    return fd.dwReserved0;
-  }
-
   /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
    *  folder, any other reparse point the file or folder its attributes say): 0 no, 1 yes, 2 its tag unreadable. */
   inline uint8_t git_win_link_(const std::wstring & w, DWORD attributes) noexcept {
     if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
       return 0;
     }
-    const DWORD tag = git_win_reparse_tag_(w);
+    const DWORD tag = fsh_win_reparse_tag(w.c_str());
     return tag == 0 ? 2 : (tag == IO_REPARSE_TAG_SYMLINK ? 1 : 0);
   }
 #endif
@@ -154,8 +143,10 @@ namespace fast_fs_hash {
       }
       const std::string folder = path.substr(0, slash);
 #ifdef _WIN32
-      if (!git_wide_(folder, wide) || (::GetFileAttributesW(wide.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link
+      const DWORD folderAttributes =
+        git_wide_(folder, wide) ? ::GetFileAttributesW(wide.c_str()) : INVALID_FILE_ATTRIBUTES;
+      if (folderAttributes == INVALID_FILE_ATTRIBUTES || git_win_link_(wide, folderAttributes) != 0) {
+        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link (a junction is a folder)
       }
 #else
       if (::lstat(folder.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) {
@@ -204,11 +195,12 @@ namespace fast_fs_hash {
     }
     st.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
     // 100 ns ticks since 1601; git records the creation time as ctime, and no inode, owner, group or exec bit.
+    // Signed, as git's filetime_to_timespec: a time before 1970 truncates toward zero.
     const auto unix = [](const FILETIME & ft, uint32_t & sec, uint32_t & nsec) {
-      const uint64_t ticks =
-        ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) - 116444736000000000ULL;
-      sec = static_cast<uint32_t>(ticks / 10000000ULL);
-      nsec = static_cast<uint32_t>((ticks % 10000000ULL) * 100ULL);
+      const int64_t ticks = static_cast<int64_t>((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) -
+        116444736000000000LL;
+      sec = static_cast<uint32_t>(ticks / 10000000LL);
+      nsec = static_cast<uint32_t>((ticks % 10000000LL) * 100LL);
     };
     unix(d.ftLastWriteTime, st.mtimeSec, st.mtimeNsec);
     unix(d.ftCreationTime, st.ctimeSec, st.ctimeNsec);

@@ -696,8 +696,9 @@ describe("gitStatus", () => {
     symlinkSync("real", join(dir, "was-file2"), "dir");
 
     // git ls-files --others lists j/x.txt and s; git diff-files: D was-file, T was-file2
-    expect(statuses(dir, ["j", "s", "was-file", "was-file2"])).toEqual({
+    expect(statuses(dir, ["j", "j/x.txt", "s", "was-file", "was-file2"])).toEqual({
       j: "unknown",
+      "j/x.txt": "untracked",
       s: "untracked",
       "was-file": "deleted",
       "was-file2": "modified",
