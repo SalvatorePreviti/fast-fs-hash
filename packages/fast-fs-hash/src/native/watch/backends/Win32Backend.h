@@ -944,8 +944,8 @@ namespace fast_fs_hash {
 
     /** One record in a tree, decided by one read: a folder or followed link added, removed or renamed queued in
      *  `structural` (its subtree rescanned; a listed link in `memberLinks`, read again), a file classified; `gone`:
-     *  paths this buffer added already gone; `forTarget`: `path` is a followed link standing for the record's entry, its
-     *  target. An old name the disk spells in another case is gone (NTFS ignores case). */
+     *  paths this buffer added already gone; `forTarget`: `path` is a followed link standing for the record's entry,
+     *  its target. An old name the disk spells in another case is gone (NTFS ignores case). */
     void handleRecord_(
       const std::string & path,
       DWORD action,
