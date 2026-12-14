@@ -294,21 +294,26 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
-  it.runIf(resolved === "poll")("reports a write once when its handle closes after a flush", async () => {
+  it.runIf(resolved === "poll").each([
+    { how: "truncated, then written at the same size", flags: "w" },
+    { how: "written in place at the same size, its racy record equal to the stale listing", flags: "r+" },
+  ])("reports a write once when its handle closes after a flush: $how", async (row) => {
     const dir = fresh();
-    writeFileSync(join(dir, "f.txt"), "aaaa");
+    const at = nextSecond();
+    writeAt(join(dir, "f.txt"), "aaaa", at);
     const { w, batches } = await watch(dir);
 
-    const fd = openSync(join(dir, "f.txt"), "w"); // truncated, then written at the same size, held across a scan
+    const fd = openSync(join(dir, "f.txt"), row.flags); // held across a scan
     const seen = (b: WatchBatch[]) => b.flatMap((x) => x.events).map((e) => `${e.type} ${relative(dir, e.path)}`);
     let held: string[];
     try {
-      writeSync(fd, "bbbb");
+      writeSync(fd, "bbbb", 0);
       await w.flush();
       held = seen(batches.splice(0));
     } finally {
       closeSync(fd);
     }
+    await new Promise((resolve) => setTimeout(resolve, 300)); // past the listing's catch-up after the close
     await w.flush();
 
     expect({ held, closed: seen(batches) }).toEqual({ held: ["update f.txt"], closed: [] });

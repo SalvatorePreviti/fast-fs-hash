@@ -1431,8 +1431,8 @@ namespace fast_fs_hash {
 
   /** git's racy-clean answer where a write after a read cannot be told from one before it (poll sees none; FSEvents'
    *  write flag may be of an earlier write or a mode change): a racy file record (FileMeta::racy) keeps its content's
-   *  hash, and an equal stat over it is judged by content; past readUpTo none is kept and an equal stat reports. One handed over at a swap to poll has none until poll's
-   *  first scan reads it, or an unknown one (unknown). */
+   *  hash, and an equal stat over it is judged by content; past readUpTo none is kept and an equal stat reports. One
+   *  handed over at a swap to poll has none until poll's first scan reads it, or an unknown one (unknown). */
   class RacyContent final {
    public:
     /** `readUpTo`: the largest file read to compare; a larger one's equal racy stat reports, a write or not. */
@@ -1493,7 +1493,8 @@ namespace fast_fs_hash {
       }
     }
 
-    /** After a walk filled `known` silently: each racy file record up to readUpTo without a hash hashed, then pruned. */
+    /** After a walk filled `known` silently: each racy file record up to readUpTo without a hash hashed, then
+     *  pruned. */
     void sweep(const std::unordered_map<std::string, FileMeta> & known) {
       for (const auto & [path, meta] : known) {
         if (meta.racy && !meta.isDir && meta.size <= this->readUpTo_ && !this->hashes_.contains(path)) [[unlikely]] {
@@ -1997,7 +1998,7 @@ namespace fast_fs_hash {
 
     /** Stamp `abs` live with `gen`, emitting create/update against the snapshot: a path new to
      *  it is a create only where the last scan's targets watched it, else a silent baseline. `listed`: `read` came from
-     *  its folder's listing. */
+     *  the tree walk, a folder's listing for most entries. */
     void visit_(
       const WatchConfigSnapshot & cfg,
       const std::string & abs,
@@ -2007,24 +2008,28 @@ namespace fast_fs_hash {
       [[maybe_unused]] bool listed = false
     ) {
       const auto it = this->snapshot_.find(abs);
+      const bool known = it != this->snapshot_.end();
+      const bool creates =
+        !known && (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, read));
 #ifdef _WIN32
       // A listing keeps a file's size and mtime from before a write whose handle is open (NTFS catches up within about
-      // 30 ms, FAT at the close): a listed file that would report is read by its own stat.
+      // 30 ms, FAT at the close): a listed file that would report (a create, a differing or racy record) is read by its
+      // own stat, as the walk reads it; a silent baseline keeps the listing's, as onTargetsChanged's does. A followed
+      // link or a root file was read by its own stat already, which the re-stat repeats.
       FileMeta stated;
-      // A followed link's meta is its target's stat already, an unfollowed one's no writer moves: neither is listed.
       const bool restat = listed && !read.isDir && !read.link &&
-        (it == this->snapshot_.end() || it->second.differs(read)) && poll_stat_(abs.c_str(), true, stated) &&
-        !stated.isDir;
+        (creates || (known && (it->second.racy || it->second.differs(read)))) &&
+        poll_stat_(abs.c_str(), cfg.followSymlinks, stated) && !stated.isDir && !stated.link;
       const FileMeta & meta = restat ? stated : read;
 #else
       const FileMeta & meta = read;
 #endif
-      if (it == this->snapshot_.end()) {
+      if (!known) {
         FileMeta fresh = meta;
         fresh.gen = gen;
         this->snapshot_.emplace(abs, fresh);
         this->racy_.judge(abs, nullptr, meta, this->scanEvents_);
-        if (sameTargets || covers_(cfg, this->scannedTreeRoots_, this->scannedMembers_, abs, meta)) {
+        if (creates) {
           this->scanEvents_.push_back(
             RawEvent{
               .path = abs,

@@ -51,8 +51,8 @@ namespace fast_fs_hash {
   class Win32Backend final : public SnapshotBackendBase {
    public:
     explicit Win32Backend(Watcher * w) noexcept : SnapshotBackendBase(w) {
-      // One write is 2-3 MODIFIED records, a later one maybe of the write a read already saw: content decides up to 1 MiB
-      // (a read of about 0.25 ms); past it an equal racy stat reports.
+      // One write is 2-3 MODIFIED records, a later one maybe of the write a read already saw: content decides up to
+      // 1 MiB (a read of about 0.25 ms); past it an equal racy stat reports.
       this->racy_.emplace(uint64_t{1} << 20);
     }
 
@@ -932,7 +932,8 @@ namespace fast_fs_hash {
 
     /** One record in a tree, decided by one read: a folder or followed link added, removed or renamed queued in
      *  `structural` (its subtree rescanned; a listed link in `memberLinks`, read again), a file classified; `gone`:
-     *  paths this buffer added already gone. An old name the disk spells in another case is gone (NTFS ignores case). */
+     *  paths this buffer added already gone. An old name the disk spells in another case is gone (NTFS ignores
+     *  case). */
     void handleRecord_(
       const std::string & path,
       DWORD action,
