@@ -345,7 +345,7 @@ namespace fast_fs_hash {
   inline bool poll_stat_(
     const char * absPath, bool follow, FileMeta & meta, uint64_t * dev = nullptr, bool * link = nullptr
   ) noexcept {
-    const std::wstring w = fsh_win_file_path(std::string(absPath));
+    const std::wstring w = fsh_win_file_path(absPath);
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (w.empty() || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
       return false;

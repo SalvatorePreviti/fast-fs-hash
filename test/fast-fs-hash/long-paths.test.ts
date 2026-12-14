@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
-import { countFiles, findNearestFile, findProjectRoot, pruneFiles, removeFiles, Watcher } from "fast-fs-hash";
+import { countFiles, dirStats, findNearestFile, findProjectRoot, pruneFiles, removeFiles, Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -44,25 +44,44 @@ function longTree(): { root: string; deep: string; file: string } {
 describe("paths past 260 units", () => {
   it("counts, finds from and prunes a file past them", async () => {
     const t = longTree();
-    const counted = await countFiles(t.root);
+    const counted = await countFiles(t.root, { recursive: true, onlyFiles: true });
+    const stats = await dirStats(t.root, { recursive: true, onlyFiles: true });
     const nearest = await findNearestFile(t.deep, "marker");
     const project = await findProjectRoot(t.deep);
     const hourAgo = Date.now() / 1000 - 3600;
     utimesSync(t.file, hourAgo, hourAgo);
-    const pruned = await pruneFiles(t.deep, { maxAgeMs: 60_000, keepNewest: false, dryRun: true });
+    const pruned = await pruneFiles(t.deep, { maxAgeMs: 60_000, keepNewest: false, dryRun: true }); // enumeration only
 
     expect({
       counted,
+      stats: [stats.files, stats.bytes],
       nearest: nearest.path,
       project: project.nearestPackageJson,
       pruned: pruned.deleted,
       deepLength: t.file.length > 300,
     }).toEqual({
       counted: 3,
+      stats: [3, 3n],
       nearest: join(t.root, "marker"),
       project: join(t.root, "package.json"),
       pruned: 1,
       deepLength: true,
+    });
+  });
+
+  it("deletes a file past them, its interval marker beside it", async () => {
+    const t = longTree();
+    const hourAgo = Date.now() / 1000 - 3600;
+    utimesSync(t.file, hourAgo, hourAgo);
+    const policy = { maxAgeMs: 60_000, keepNewest: false, minIntervalMs: 60_000 };
+
+    const first = await pruneFiles(t.deep, policy);
+    const again = await pruneFiles(t.deep, policy);
+
+    expect({ deleted: first.deleted, gone: !existsSync(t.file), again: again.skipped }).toEqual({
+      deleted: 1,
+      gone: true,
+      again: true,
     });
   });
 
