@@ -188,9 +188,19 @@ namespace fast_fs_hash {
     return w[0] == L'\\' && w[1] == L'\\' && (w[2] == L'?' || w[2] == L'.') && w[3] == L'\\';
   }
 
+  /** The units fsh_win_long_path needs for `w` (NUL-ended), its NUL and prefix included: 0 when `w` goes as given
+   *  (namespaced, resolving to under `from` units, or not resolving). */
+  FSH_COLD inline DWORD fsh_win_long_cap(const wchar_t * w, DWORD from) noexcept {
+    if (fsh_win_namespaced(w)) {
+      return 0;
+    }
+    const DWORD need = ::GetFullPathNameW(w, 0, nullptr, nullptr);  // with its NUL
+    return need == 0 || need - 1 < from ? 0 : need + 8;
+  }
+
   /** `w` (NUL-ended) as a Win32 file call takes it past MAX_PATH whatever the system's long-path setting, as Node's
-   *  fs does: `\\?\` + its full path (`\\?\UNC\` for a share) into `out` (`cap` units), its length returned; 0 when
-   *  `w` is namespaced, resolves to under `from` units, or does not resolve (`w` then goes as given). */
+   *  fs does: `\\?\` + its full path (`\\?\UNC\` for a share) into `out` (`cap` units: fsh_win_long_cap's, or
+   *  any), its length returned; 0 when `w` is namespaced, resolves to under `from` units, or does not resolve. */
   FSH_COLD inline DWORD fsh_win_long_path(const wchar_t * w, wchar_t * out, DWORD cap, DWORD from) noexcept {
     if (cap <= 8 || fsh_win_namespaced(w)) {
       return 0;
@@ -233,10 +243,9 @@ namespace fast_fs_hash {
       w += L'\\';  // a bare X: is drive X's current folder
     }
     if (w.size() >= from) [[unlikely]] {
-      const DWORD need = ::GetFullPathNameW(w.c_str(), 0, nullptr, nullptr);  // with its NUL
-      if (need != 0) {
-        std::wstring out(need + 8, L'\0');
-        const DWORD len = fsh_win_long_path(w.c_str(), out.data(), static_cast<DWORD>(out.size()), from);
+      if (const DWORD cap = fsh_win_long_cap(w.c_str(), from)) {
+        std::wstring out(cap, L'\0');
+        const DWORD len = fsh_win_long_path(w.c_str(), out.data(), cap, from);
         if (len != 0) {
           out.resize(len);
           return out;

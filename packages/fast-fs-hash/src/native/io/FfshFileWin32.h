@@ -84,18 +84,15 @@ namespace fast_fs_hash {
 
     /** `data` as fsh_win_long_path makes it, when its full path is FSH_WIN_LONG_FROM units or more. */
     FSH_COLD void namespace_() noexcept {
-      if (fsh_win_namespaced(this->data)) {
-        return;  // already the long form, or a device
+      const DWORD cap = fsh_win_long_cap(this->data, FSH_WIN_LONG_FROM);
+      if (cap == 0) {
+        return;  // passed as given
       }
-      const DWORD need = GetFullPathNameW(this->data, 0, nullptr, nullptr);  // with its NUL
-      if (need == 0 || need - 1 < FSH_WIN_LONG_FROM) {
-        return;  // short once resolved: passed as given
-      }
-      auto * buf = static_cast<wchar_t *>(malloc((static_cast<size_t>(need) + 8) * sizeof(wchar_t)));
+      auto * buf = static_cast<wchar_t *>(malloc(static_cast<size_t>(cap) * sizeof(wchar_t)));
       if (!buf) [[unlikely]] {
         return;
       }
-      const DWORD n = fsh_win_long_path(this->data, buf, need + 8, FSH_WIN_LONG_FROM);
+      const DWORD n = fsh_win_long_path(this->data, buf, cap, FSH_WIN_LONG_FROM);
       if (n == 0) [[unlikely]] {
         free(buf);
         return;

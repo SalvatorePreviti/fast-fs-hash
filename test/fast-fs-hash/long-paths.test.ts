@@ -26,8 +26,14 @@ afterEach(async () => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
+interface LongTree {
+  root: string;
+  deep: string;
+  file: string;
+}
+
 /** A root holding package.json and marker, and a folder below it whose file f.txt lies past 300 units. */
-function longTree(): { root: string; deep: string; file: string } {
+function longTree(): LongTree {
   const root = join(TMP_DIR, `r${dirSeq++}`);
   let deep = root;
   while (deep.length < 300) {
@@ -78,11 +84,12 @@ describe("paths past 260 units", () => {
     const first = await pruneFiles(t.deep, policy);
     const again = await pruneFiles(t.deep, policy);
 
-    expect({ deleted: first.deleted, gone: !existsSync(t.file), again: again.skipped }).toEqual({
-      deleted: 1,
-      gone: true,
-      again: true,
-    });
+    expect({
+      deleted: first.deleted,
+      gone: !existsSync(t.file),
+      marker: existsSync(join(t.deep, ".fast-fs-hash-prune")),
+      again: again.skipped,
+    }).toEqual({ deleted: 1, gone: true, marker: true, again: true });
   });
 
   it("removes a folder whose files lie past them", async () => {
@@ -97,10 +104,15 @@ describe("paths past 260 units", () => {
     }).toEqual({ deleted: 1, folder: false, kept: true });
   });
 
-  it.each(WATCH_BACKENDS)("reports a write and a create past them (%s)", async (backend) => {
+  it.each(
+    WATCH_BACKENDS.flatMap((backend) => [
+      { backend, root: "a tree", paths: (t: LongTree) => t.root, seen: ["create g.txt", "update f.txt"] },
+      { backend, root: "a file", paths: (t: LongTree) => t.file, seen: ["update f.txt"] },
+    ]),
+  )("reports a write and a create past them under $root root ($backend)", async ({ backend, paths, seen }) => {
     const t = longTree();
     const batches: WatchBatch[] = [];
-    const w = new Watcher({ backend, paths: t.root, onChange: (b) => void batches.push(b) });
+    const w = new Watcher({ backend, paths: paths(t), onChange: (b) => void batches.push(b) });
     watchers.push(w);
     await w.start().flush();
 
@@ -108,7 +120,7 @@ describe("paths past 260 units", () => {
     writeFileSync(join(t.deep, "g.txt"), "1");
     await w.flush();
 
-    const seen = new Set(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(t.deep, e.path)}`)));
-    expect([...seen].sort()).toEqual(["create g.txt", "update f.txt"]);
+    const events = new Set(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(t.deep, e.path)}`)));
+    expect([...events].sort()).toEqual(seen);
   });
 });
