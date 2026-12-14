@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
@@ -144,7 +145,8 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       snapshotKey: "",
     };
     const handle = b.watchStart(config, (batch) => {
-      batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path}`));
+      // The binding joins a root and what is under it with '/', as Watcher.ts turns back into the platform's separator.
+      batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path.replaceAll("/", sep)}`));
     });
     const throwingAt0 = (list: string[]) => {
       Object.defineProperty(list, 0, {
@@ -185,7 +187,7 @@ describe("the build id the build scripts compare", () => {
     const addon = join(PKG_DIR, "build", "Release", "fast_fs_hash.node");
     const lib = join(PKG_DIR, "..", "..", "scripts", "lib", "native-build-id.js");
     const script = `
-      import { holdsOtherBuildId } from ${JSON.stringify(lib)};
+      import { holdsOtherBuildId } from ${JSON.stringify(pathToFileURL(lib).href)};
       const addon = ${JSON.stringify(addon)};
       const { buildId } = (await import("node:module")).createRequire(import.meta.url)(addon);
       console.log(JSON.stringify({
