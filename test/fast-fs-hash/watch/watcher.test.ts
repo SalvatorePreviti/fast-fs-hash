@@ -668,6 +668,8 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "t1.ts"), "one");
       writeFileSync(join(dir, "t2.ts"), "two");
       symlinkSync("t1.ts", join(dir, "ln"));
+      const at = new Date(2001, 0, 1); // a whole second lutimes sets exactly, the old link's and the new one's
+      lutimesSync(join(dir, "ln"), at, at);
       const batches = await startCollect(opts({ paths: dir, followSymlinks: false }));
       const w = watchers[watchers.length - 1];
       await w.flush(); // FSEvents may report the setup's link late
@@ -677,7 +679,8 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
       const written = seenIn(dir, batches.splice(0)).sort();
       rmSync(join(dir, "ln"));
-      symlinkSync("t2.ts", join(dir, "ln")); // as ln -sf does
+      symlinkSync("t2.ts", join(dir, "ln")); // as ln -sf does, the target's name as long
+      lutimesSync(join(dir, "ln"), at, at); // as a re-point within one tick of the clock leaves it
 
       await w.flush();
       expect({ written, repointed: seenIn(dir, batches) }).toEqual({

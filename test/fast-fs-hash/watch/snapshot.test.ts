@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lutimesSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 
@@ -84,12 +84,15 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     writeFileSync(join(dir, "bb.txt"), "bb");
     symlinkSync("a.txt", join(dir, "kept"));
     symlinkSync("a.txt", join(dir, "moved"));
+    const at = new Date(2001, 0, 1); // a whole second lutimes sets exactly, the old link's and the new one's
+    lutimesSync(join(dir, "moved"), at, at);
     symlinkSync("a.txt", join(dir, "gone"));
     const snap = join(TMP_DIR, "s-unfollowed.snap");
     await writeWatchSnapshot(dir, snap);
 
     rmSync(join(dir, "moved"));
     symlinkSync("bb.txt", join(dir, "moved")); // a longer target: Linux reuses the inode within one mtime tick
+    lutimesSync(join(dir, "moved"), at, at); // as a re-point within one tick of the clock leaves it
     rmSync(join(dir, "gone"));
     symlinkSync("missing", join(dir, "made"));
     const batch = await getWatchEventsSince(dir, snap);

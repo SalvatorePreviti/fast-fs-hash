@@ -305,6 +305,27 @@ namespace fast_fs_hash {
     return t * 100ULL;
   }
 
+  /** An unfollowed link's own file index, its ino: a re-point makes a new link, its size (0) and, within the clock's
+   *  tick, its mtime kept. 0 when it cannot be opened. */
+  inline uint64_t poll_link_id_(const std::wstring & w) noexcept {
+    const HANDLE h = ::CreateFileW(
+      w.c_str(),
+      FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr
+    );
+    if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
+      return 0;
+    }
+    BY_HANDLE_FILE_INFORMATION bi;
+    const bool ok = ::GetFileInformationByHandle(h, &bi) != 0;
+    ::CloseHandle(h);
+    return ok ? (static_cast<uint64_t>(bi.nFileIndexHigh) << 32) | bi.nFileIndexLow : 0;
+  }
+
   /** What a reparse point resolves to, as stat follows a link: the final target's kind and meta, ino its file index,
    *  `dev` its volume serial. False when the link dangles or its target is not of the link's kind. */
   inline bool poll_stat_target_(const std::wstring & w, FileMeta & meta, uint64_t * dev) noexcept {
@@ -340,8 +361,8 @@ namespace fast_fs_hash {
   }
 
   /** Stat one path as stat (`follow`) or lstat do: a link (watch_win_is_link: `*link` set) is read through
-   *  poll_stat_target_ when followed, else a file by its own attributes (meta.link), as lstat reads a symlink. Any
-   *  other path is read without opening it: ino and `dev` 0. */
+   *  poll_stat_target_ when followed, else a file by its own attributes (meta.link), as lstat reads a symlink, its ino
+   *  its own file index (poll_link_id_). Any other path is read without opening it: ino and `dev` 0. */
   inline bool poll_stat_(
     const char * absPath, bool follow, FileMeta & meta, uint64_t * dev = nullptr, bool * link = nullptr
   ) noexcept {
@@ -364,6 +385,7 @@ namespace fast_fs_hash {
     m.link = reparse;
     m.mtime_ns = poll_filetime_ns_(fad.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    m.ino = reparse ? poll_link_id_(w) : 0;
     m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a link's content is its target's, not its own
     meta = m;
     if (dev) {
@@ -862,6 +884,7 @@ namespace fast_fs_hash {
         return;
       }
       en.meta.link = true;  // not followed: the link itself, a file, as poll_stat_ reads it
+      en.meta.ino = poll_link_id_(fsh_win_file_path(childAbs));
     }
     const bool isDir = !reparse && (e.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
     en.kind = isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
