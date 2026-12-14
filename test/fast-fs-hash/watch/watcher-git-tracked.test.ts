@@ -510,9 +510,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     writeFileSync(join(other, "gen", "t.ts"), "2");
     await w.flush();
-    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`))).toEqual([
-      `update ${join(other, "gen", "t.ts")}`,
-    ]);
+    expect(
+      batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(other, e.path).replaceAll("\\", "/")}`)),
+    ).toEqual(["update gen/t.ts"]);
   });
 
   it("leaves out a tracked file a caller's rule matches in another case where git folds case", async () => {

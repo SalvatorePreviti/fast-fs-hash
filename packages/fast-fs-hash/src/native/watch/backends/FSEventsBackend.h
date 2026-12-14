@@ -661,9 +661,10 @@ namespace fast_fs_hash {
         .renamed = (flags & kFSEventStreamEventFlagItemRenamed) != 0
       };
       // Then a root spelling must name a watched path: the target may lie outside every root.
-      const bool followed = this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path) {
-        this->handleLogical_(path, event, retiring, out, reconcileDirs);
-      });
+      const bool followed =
+        this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path, bool /*whole*/) {
+          this->handleLogical_(path, event, retiring, out, reconcileDirs);
+        });
       size_t spellings = 0;
       for (const auto & remap : this->pathRemap_) {
         spellings += watch_path_under(cpath, remap.first) ? 1 : 0;

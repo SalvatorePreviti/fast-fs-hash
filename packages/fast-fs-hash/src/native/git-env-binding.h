@@ -6,6 +6,11 @@
 #define _FAST_FS_HASH_GIT_ENV_BINDING_H
 
 #include <napi.h>
+
+#ifdef _WIN32
+#  include <algorithm>
+#endif
+
 #include "watch/WatchGitIgnore.h"
 
 namespace fast_fs_hash {
@@ -19,7 +24,7 @@ namespace fast_fs_hash {
     };
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
-    return GitEnv{
+    GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
       .configGlobal = str(global),
@@ -31,6 +36,12 @@ namespace fast_fs_hash {
       .noSystem = git_config_bool_(str(value.Get("noSystem")), false),
       .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
     };
+#ifdef _WIN32
+    // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for
+    // Windows matches a home spelled with either separator.
+    std::ranges::replace(env.home, '\\', '/');
+#endif
+    return env;
   }
 
 }  // namespace fast_fs_hash
