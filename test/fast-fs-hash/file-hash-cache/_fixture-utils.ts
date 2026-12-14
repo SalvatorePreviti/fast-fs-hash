@@ -1,9 +1,22 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterAll, beforeAll } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
+
+let epoch = 1_700_000_000;
+
+/**
+ * Writes `content` to `filePath` and stamps it with a whole second of its own, never reused, so the stat tells every
+ * edit apart: the suite turns the racily-clean rule off (vite.config.ts), and Windows' clock ticks every 15.6 ms, so an
+ * edit at the same size right after another can keep its size, mtime and ctime.
+ */
+export function writeWithMtime(filePath: string, content: string): void {
+  writeFileSync(filePath, content);
+  const t = new Date(++epoch * 1000);
+  utimesSync(filePath, t, t);
+}
 
 export interface CacheTestDirs {
   TEST_DIR: string;

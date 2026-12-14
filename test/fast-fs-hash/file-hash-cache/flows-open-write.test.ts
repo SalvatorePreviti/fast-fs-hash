@@ -1,10 +1,11 @@
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { FileHashCache } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
+import { writeWithMtime } from "./_fixture-utils";
 
 const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-flows-ow");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
@@ -17,14 +18,6 @@ function cp(label = "test"): string {
 
 function fx(name: string): string {
   return path.join(FIXTURE_DIR, name);
-}
-
-/** Write file with an explicit mtime so stat changes are guaranteed on Windows (timer resolution ~15.6ms). */
-let epochCounter = 1700100000;
-function writeWithMtime(filePath: string, content: string): void {
-  writeFileSync(filePath, content);
-  const t = new Date(++epochCounter * 1000);
-  utimesSync(filePath, t, t);
 }
 
 beforeAll(() => {
