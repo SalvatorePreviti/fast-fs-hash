@@ -109,7 +109,7 @@ describe("paths past 260 units", () => {
       { backend, root: "a tree", paths: (t: LongTree) => t.root, seen: ["create g.txt", "update f.txt"] },
       { backend, root: "a file", paths: (t: LongTree) => t.file, seen: ["update f.txt"] },
     ]),
-  )("reports a write and a create past them under $root root ($backend)", async ({ backend, paths, seen }) => {
+  )("reports what changes past them as $root root sees it ($backend)", async ({ backend, paths, seen }) => {
     const t = longTree();
     const batches: WatchBatch[] = [];
     const w = new Watcher({ backend, paths: paths(t), onChange: (b) => void batches.push(b) });
