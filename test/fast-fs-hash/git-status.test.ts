@@ -53,6 +53,8 @@ function git(cwd: string, ...args: string[]): string {
 
 const PAST = new Date(Date.now() - 60_000);
 const FUTURE = new Date(Date.now() + 60_000);
+/** Before 1901-12-13: git keeps the low 32 bits of a negative second, below the index's, so it trusts the stat. */
+const ANCIENT = new Date("1850-01-01T00:00:00Z");
 
 /** A work tree committing each of `files` (written with an mtime a minute ago, so the index is written after them). */
 function repo(files: Record<string, string>, init: string[] = []): string {
@@ -285,6 +287,7 @@ describe("gitStatus", () => {
     for (const [name, at] of [
       ["racy.txt", FUTURE],
       ["trusted.txt", PAST],
+      ["ancient.txt", ANCIENT],
       ["smudged.txt", FUTURE],
     ] as const) {
       writeFileSync(join(racy, name), "one\n");
@@ -294,6 +297,7 @@ describe("gitStatus", () => {
     for (const [name, at] of [
       ["racy.txt", FUTURE],
       ["trusted.txt", PAST],
+      ["ancient.txt", ANCIENT],
     ] as const) {
       writeFileSync(join(racy, name), "TWO\n");
       utimesSync(join(racy, name), at, at);
@@ -316,12 +320,12 @@ describe("gitStatus", () => {
 
     expect({
       modes: statuses(modes, ["exec.txt"]),
-      racy: statuses(racy, ["racy.txt", "trusted.txt", "smudged.txt"]),
+      racy: statuses(racy, ["racy.txt", "trusted.txt", "ancient.txt", "smudged.txt"]),
       crlf: statuses(crlf, ["a.txt", "b.txt", "c.txt"]),
       attributed: statuses(attributed, ["a.txt", "b.txt", "f/c.txt"]),
     }).toEqual({
       modes: { "exec.txt": "clean" },
-      racy: { "racy.txt": "modified", "trusted.txt": "clean", "smudged.txt": "clean" },
+      racy: { "racy.txt": "modified", "trusted.txt": "clean", "ancient.txt": "clean", "smudged.txt": "clean" },
       crlf: { "a.txt": "unknown", "b.txt": "clean", "c.txt": "modified" },
       attributed: { "a.txt": "modified", "b.txt": "unknown", "f/c.txt": "unknown" },
     });
