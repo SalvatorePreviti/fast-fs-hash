@@ -517,12 +517,14 @@ for (const backend of WATCH_BACKENDS) {
 
         writeFileSync(join(dropped, "x.txt"), "1");
         writeFileSync(join(kept, "y.txt"), "1");
-        // Synchronous: the loop thread takes nothing in from the inbox until this returns.
+        // Synchronous: the loop thread takes nothing in from the inbox until this returns. Windows hands a write over
+        // as several records, so the paths are counted once each.
+        const inboxedOnce = () => [...new Set(watcherInboxedPaths(w))].sort();
         const until = Date.now() + 3000;
-        while (watcherInboxedPaths(w).length < 2 && Date.now() < until) {
+        while (inboxedOnce().length < 2 && Date.now() < until) {
           // until the backend's thread has handed over both writes
         }
-        const inboxed = watcherInboxedPaths(w).sort();
+        const inboxed = inboxedOnce();
         w.setPaths([kept]);
         await w.flush();
 

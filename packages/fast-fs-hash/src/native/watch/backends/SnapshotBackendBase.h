@@ -1517,7 +1517,8 @@ namespace fast_fs_hash {
     }
 
     /** Each spelling of the real path `cpath` under a followed link whose target is it or a folder above it (a walk
-     *  reached it through that link), built in `scratch` for `visit`: whether any. A lookup per '/' in cpath. */
+     *  reached it through that link), built in `scratch` for `visit(spelling, whole)`, `whole` when the target is
+     *  `cpath` itself (the spelling is the link): whether any. A lookup per '/' in cpath. */
     template <typename Fn>
     // called once per entry: forwarding would move it on the first call
     // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
@@ -1545,7 +1546,7 @@ namespace fast_fs_hash {
             any = true;
             scratch.assign(followed.first);
             scratch.append(cpath + end);
-            visit(scratch);
+            visit(scratch, end == len);
           }
         }
       }

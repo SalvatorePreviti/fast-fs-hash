@@ -96,6 +96,18 @@ namespace fast_fs_hash {
     }
   };
 
+#ifdef _WIN32
+  /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
+   *  folder, any other reparse point the file or folder its attributes say): 0 no, 1 yes, 2 its tag unreadable. */
+  inline uint8_t git_win_link_(const std::wstring & w, DWORD attributes) noexcept {
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
+      return 0;
+    }
+    const DWORD tag = fsh_win_reparse_tag(w.c_str());
+    return tag == 0 ? 2 : (tag == IO_REPARSE_TAG_SYMLINK ? 1 : 0);
+  }
+#endif
+
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
    *  (absent, a folder, a FIFO or socket, in a `.git` folder, behind a symlinked folder, or under a nested repository
    *  below `top`). `holder`: anything but a regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
@@ -108,8 +120,9 @@ namespace fast_fs_hash {
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
     holder = attributes == INVALID_FILE_ATTRIBUTES ||
       (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-      return GIT_STATUS_UNKNOWN;
+    const uint8_t link = attributes == INVALID_FILE_ATTRIBUTES ? 2 : git_win_link_(wide, attributes);
+    if (link == 2 || (link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)) {
+      return GIT_STATUS_UNKNOWN;  // a folder, a junction too (a link to one is a link: git lists it), or unreadable
     }
 #else
     struct stat st{};
@@ -130,8 +143,10 @@ namespace fast_fs_hash {
       }
       const std::string folder = path.substr(0, slash);
 #ifdef _WIN32
-      if (!git_wide_(folder, wide) || (::GetFileAttributesW(wide.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link
+      const DWORD folderAttributes =
+        git_wide_(folder, wide) ? ::GetFileAttributesW(wide.c_str()) : INVALID_FILE_ATTRIBUTES;
+      if (folderAttributes == INVALID_FILE_ATTRIBUTES || git_win_link_(wide, folderAttributes) != 0) {
+        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link (a junction is a folder)
       }
 #else
       if (::lstat(folder.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) {
@@ -146,7 +161,81 @@ namespace fast_fs_hash {
     return GIT_STATUS_UNTRACKED;
   }
 
-#ifndef _WIN32
+  /** A work tree entry's stat in the fields git's index records, as git reads them (git for Windows' lstat there). */
+  struct GitWorkStat {
+    uint64_t size = 0;
+    uint32_t mtimeSec = 0;
+    uint32_t mtimeNsec = 0;
+    uint32_t ctimeSec = 0;
+    uint32_t ctimeNsec = 0;
+    uint32_t ino = 0;
+    uint32_t uid = 0;
+    uint32_t gid = 0;
+    bool link = false;
+    bool exec = false;
+  };
+
+  /** `path`'s stat into `st`: GIT_STATUS_CLEAN for a file or a symlink, else its answer: deleted when absent or a
+   *  folder (its files are untracked), unknown when it cannot be read or is another kind (a FIFO, a socket). */
+  inline uint8_t git_status_lstat_(const std::string & path, GitWorkStat & st) {
+#ifdef _WIN32
+    std::wstring w;
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!git_wide_(path, w) || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d)) {
+      const DWORD error = ::GetLastError();
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+    }
+    const uint8_t link = git_win_link_(w, d.dwFileAttributes);
+    if (link == 2) {
+      return GIT_STATUS_UNKNOWN;
+    }
+    st.link = link == 1;
+    if (!st.link && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      return GIT_STATUS_DELETED;  // a junction too: git reads it as a folder
+    }
+    st.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+    // 100 ns ticks since 1601; git records the creation time as ctime, and no inode, owner, group or exec bit.
+    // Signed, as git's filetime_to_timespec: a time before 1970 truncates toward zero.
+    const auto unix = [](const FILETIME & ft, uint32_t & sec, uint32_t & nsec) {
+      const int64_t ticks = static_cast<int64_t>((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) -
+        116444736000000000LL;
+      sec = static_cast<uint32_t>(ticks / 10000000LL);
+      nsec = static_cast<uint32_t>((ticks % 10000000LL) * 100LL);
+    };
+    unix(d.ftLastWriteTime, st.mtimeSec, st.mtimeNsec);
+    unix(d.ftCreationTime, st.ctimeSec, st.ctimeNsec);
+#else
+    struct stat s{};
+    if (::lstat(path.c_str(), &s) != 0) {
+      return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+    }
+    if (S_ISDIR(s.st_mode)) {
+      return GIT_STATUS_DELETED;
+    }
+    st.link = S_ISLNK(s.st_mode);
+    if (!st.link && !S_ISREG(s.st_mode)) {
+      return GIT_STATUS_UNKNOWN;
+    }
+#  ifdef __APPLE__
+    const struct timespec & mtime = s.st_mtimespec;
+    const struct timespec & ctime = s.st_ctimespec;
+#  else
+    const struct timespec & mtime = s.st_mtim;
+    const struct timespec & ctime = s.st_ctim;
+#  endif
+    st.size = static_cast<uint64_t>(s.st_size);
+    st.mtimeSec = static_cast<uint32_t>(mtime.tv_sec);
+    st.mtimeNsec = static_cast<uint32_t>(mtime.tv_nsec);
+    st.ctimeSec = static_cast<uint32_t>(ctime.tv_sec);
+    st.ctimeNsec = static_cast<uint32_t>(ctime.tv_nsec);
+    st.ino = static_cast<uint32_t>(s.st_ino);
+    st.uid = static_cast<uint32_t>(s.st_uid);
+    st.gid = static_cast<uint32_t>(s.st_gid);
+    st.exec = (s.st_mode & S_IXUSR) != 0;
+#endif
+    return GIT_STATUS_CLEAN;
+  }
+
   /** The blob id git gives `path`'s content of `size` bytes (a symlink: its target) into `out`: GIT_BLOB_READ, else
    *  GIT_BLOB_FAILED when it cannot be read as that many bytes (gone, or changed meanwhile) or GIT_BLOB_CR when
    *  `stopAtCR` and a byte is a CR. */
@@ -157,12 +246,16 @@ namespace fast_fs_hash {
     const std::string header = "blob " + std::to_string(size);
     sha.update(header.data(), header.size() + 1);  // its NUL ends it
     if (link) {
+#ifdef _WIN32
+      return GIT_BLOB_FAILED;  // never asked: a link's answer is unknown there
+#else
       std::string target(static_cast<size_t>(size) + 1, '\0');
       const ssize_t got = ::readlink(path.c_str(), target.data(), target.size());
       if (got < 0 || static_cast<uint64_t>(got) != size) {
         return GIT_BLOB_FAILED;
       }
       sha.update(target.data(), static_cast<size_t>(got));
+#endif
     } else {
       FfshFile file(path.c_str());
       if (!file) {
@@ -191,8 +284,6 @@ namespace fast_fs_hash {
     sha.final(out);
     return GIT_BLOB_READ;
   }
-
-#endif
 
   /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of the work tree
    *  holding `root`. */
@@ -266,7 +357,11 @@ namespace fast_fs_hash {
     std::ranges::stable_sort(entries, [fold](const GitStatusEntry & left, const GitStatusEntry & right) {
       return git_status_less_(left.name, right.name, fold);
     });
+#ifdef _WIN32
+    const uint64_t indexSec = indexStamp.mtime / 10000000ULL - 11644473600ULL;  // git_stamp_'s FILETIME ticks
+#else
     const uint64_t indexSec = indexStamp.mtime / 1000000000ULL;
+#endif
     const auto range = [&](const std::string & name) {
       return std::ranges::equal_range(
         entries,
@@ -393,57 +488,39 @@ namespace fast_fs_hash {
         out[i] = GIT_STATUS_ADDED;  // intent-to-add
         continue;
       }
-#ifndef _WIN32
-      struct stat st{};
-      if (::lstat(path.c_str(), &st) != 0) {
-        out[i] = errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      GitWorkStat st;
+      if (const uint8_t read = git_status_lstat_(path, st); read != GIT_STATUS_CLEAN) {
+        out[i] = read;
         continue;
-      }
-      if (S_ISDIR(st.st_mode)) {
-        out[i] = GIT_STATUS_DELETED;  // its files are untracked
-        continue;
-      }
-      const bool isLink = S_ISLNK(st.st_mode);
-      if (!isLink && !S_ISREG(st.st_mode)) {
-        continue;  // a FIFO, a socket: unknown
       }
       // A symlink git keeps as a plain file under core.symlinks false: its content is the link's target.
-      const bool linkAsFile = type == GIT_MODE_TYPE_LINK && !config.symlinks && !isLink;
-      if (!linkAsFile && (isLink ? type != GIT_MODE_TYPE_LINK : type != GIT_MODE_TYPE_FILE)) {
+      const bool linkAsFile = type == GIT_MODE_TYPE_LINK && !config.symlinks && !st.link;
+      if (!linkAsFile && (st.link ? type != GIT_MODE_TYPE_LINK : type != GIT_MODE_TYPE_FILE)) {
         out[i] = GIT_STATUS_MODIFIED;  // a type change
         continue;
       }
-      if (
-        type == GIT_MODE_TYPE_FILE && config.fileMode && ((entry.mode() & 0100) != 0) != ((st.st_mode & S_IXUSR) != 0)
-      ) {
+      if (type == GIT_MODE_TYPE_FILE && config.fileMode && ((entry.mode() & 0100) != 0) != st.exec) {
         out[i] = GIT_STATUS_MODIFIED;
         continue;
       }
-#  ifdef __APPLE__
-      const struct timespec & mtime = st.st_mtimespec;
-      const struct timespec & ctime = st.st_ctimespec;
-#  else
-      const struct timespec & mtime = st.st_mtim;
-      const struct timespec & ctime = st.st_ctim;
-#  endif
+#ifdef _WIN32
+      if (st.link) {
+        continue;  // the size git records is the target's length, read by git's readlink: unknown
+      }
+#endif
       // Nanoseconds too: where a git built without USE_NSEC trusts a same-second rewrite, the content decides.
-      bool changed =
-        entry.field(2) != static_cast<uint32_t>(mtime.tv_sec) || entry.field(3) != static_cast<uint32_t>(mtime.tv_nsec);
+      bool changed = entry.field(2) != st.mtimeSec || entry.field(3) != st.mtimeNsec;
       if (!config.checkStatMinimal) {
-        changed = changed ||
-          (config.trustCtime &&
-           (entry.field(0) != static_cast<uint32_t>(ctime.tv_sec) ||
-            entry.field(1) != static_cast<uint32_t>(ctime.tv_nsec))) ||
-          entry.field(5) != static_cast<uint32_t>(st.st_ino) || entry.field(7) != static_cast<uint32_t>(st.st_uid) ||
-          entry.field(8) != static_cast<uint32_t>(st.st_gid);
+        changed = changed || (config.trustCtime && (entry.field(0) != st.ctimeSec || entry.field(1) != st.ctimeNsec)) ||
+          entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
-      const uint8_t level = isLink ? GIT_CONVERTS_NONE : converts(path);
+      const uint8_t level = st.link ? GIT_CONVERTS_NONE : converts(path);
       if (level == GIT_CONVERTS_MORE) {
         continue;  // the content git compares is what a filter or an encoding makes of it: unknown
       }
       const uint32_t indexedSize = entry.field(9);
-      if (indexedSize != static_cast<uint32_t>(st.st_size)) {
+      if (indexedSize != static_cast<uint32_t>(st.size)) {
         if (indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
           out[i] = GIT_STATUS_MODIFIED;
           continue;
@@ -455,13 +532,10 @@ namespace fast_fs_hash {
         continue;
       }
       uint8_t oid[32];
-      const uint8_t read = git_status_blob_id_(
-        path, isLink, static_cast<uint64_t>(st.st_size), config.sha256, level == GIT_CONVERTS_EOL, oid
-      );
+      const uint8_t read = git_status_blob_id_(path, st.link, st.size, config.sha256, level == GIT_CONVERTS_EOL, oid);
       if (read == GIT_BLOB_READ) {
         out[i] = std::memcmp(oid, entry.oid, oidSize) == 0 ? GIT_STATUS_CLEAN : GIT_STATUS_MODIFIED;
       }  // else unknown: gone or changed while read, or a CR a line-ending conversion would change
-#endif
     }
 
     if (!holders.empty()) [[unlikely]] {

@@ -171,6 +171,17 @@ namespace fast_fs_hash {
 #    define IO_REPARSE_TAG_LX_SYMLINK (0xA000001DL)
 #  endif
 
+  /** The reparse tag of `w` (NUL-ended), a reparse point: 0 when it cannot be read. */
+  inline DWORD fsh_win_reparse_tag(const wchar_t * w) noexcept {
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = ::FindFirstFileW(w, &fd);
+    if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
+      return 0;
+    }
+    ::FindClose(h);
+    return fd.dwReserved0;
+  }
+
   /** Whether a reparse point with `tag` is a link: the tags Node's lstat can read as one (a symlink, a WSL symlink, a
    *  junction or mount point, an app execution alias), by the tag alone, so a folder a volume is mounted in is a link
    *  here. Any other (a cloud-file placeholder, a deduplicated file) is the file or folder its attributes say. */

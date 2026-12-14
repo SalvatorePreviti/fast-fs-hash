@@ -22,13 +22,8 @@ namespace fast_fs_hash {
     if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
       return false;
     }
-    WIN32_FIND_DATAW fd;
-    const HANDLE h = ::FindFirstFileW(path.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
-      return true;
-    }
-    ::FindClose(h);
-    return fsh_win_link_tag(fd.dwReserved0);
+    const DWORD tag = fsh_win_reparse_tag(path.c_str());
+    return tag == 0 || fsh_win_link_tag(tag);
   }
 #endif
 
