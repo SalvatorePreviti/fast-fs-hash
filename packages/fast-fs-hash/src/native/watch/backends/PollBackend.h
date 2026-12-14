@@ -285,24 +285,6 @@ namespace fast_fs_hash {
 
 #else  // _WIN32
 
-  /** UTF-8 → UTF-16, a drive root spelled `X:` (watch_native_path) opened as `X:\` (a bare `X:` is drive X's current
-   *  directory). Returns empty on failure. */
-  inline std::wstring poll_widen_(const std::string & s) noexcept {
-    if (s.empty()) {
-      return std::wstring();
-    }
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) {
-      return std::wstring();
-    }
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    if (n == 2 && w[1] == L':') [[unlikely]] {
-      w += L'\\';
-    }
-    return w;
-  }
-
   /** UTF-16 → UTF-8. */
   inline std::string poll_narrow_(const wchar_t * w, int wlen) noexcept {
     if (wlen <= 0) {
@@ -363,7 +345,7 @@ namespace fast_fs_hash {
   inline bool poll_stat_(
     const char * absPath, bool follow, FileMeta & meta, uint64_t * dev = nullptr, bool * link = nullptr
   ) noexcept {
-    const std::wstring w = poll_widen_(std::string(absPath));
+    const std::wstring w = fsh_win_file_path(absPath);
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (w.empty() || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
       return false;
@@ -428,7 +410,7 @@ namespace fast_fs_hash {
 #else
     FileMeta m;
     uint64_t dev = 0;
-    if (!poll_stat_target_(poll_widen_(path), m, &dev)) {
+    if (!poll_stat_target_(fsh_win_file_path(path), m, &dev)) {
       return false;
     }
     id = {dev, m.ino};
@@ -781,7 +763,7 @@ namespace fast_fs_hash {
     out.clear();
     hasGit = false;
     hasGitignore = false;
-    const std::wstring w = poll_widen_(dirAbs);
+    const std::wstring w = fsh_win_file_path(dirAbs);
     if (w.empty()) {
       return false;
     }
@@ -873,7 +855,7 @@ namespace fast_fs_hash {
     if (reparse) [[unlikely]] {
       en.isLink = true;
       if (follow) {
-        if (poll_stat_target_(poll_widen_(childAbs), en.meta, &en.dev)) {
+        if (poll_stat_target_(fsh_win_file_path(childAbs), en.meta, &en.dev)) {
           en.kind = en.meta.isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
           en.ino = en.meta.ino;
         }
@@ -1660,7 +1642,7 @@ namespace fast_fs_hash {
             return false;
           }
 #else
-          const std::wstring wpart = poll_widen_(part);
+          const std::wstring wpart = fsh_win_file_path(part);
           const DWORD attrs = ::GetFileAttributesW(wpart.c_str());
           if (attrs == INVALID_FILE_ATTRIBUTES || watch_win_is_link(wpart, attrs)) {
             return false;

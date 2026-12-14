@@ -33,11 +33,10 @@
 namespace fast_fs_hash {
 
 #ifdef _WIN32
-  /** `path` (UTF-8) as a wide string; false when it is not valid UTF-8. */
+  /** `path` (UTF-8) as fsh_win_file_path makes it; false when `path` is empty. */
   inline bool git_wide_(const std::string & path, std::wstring & w) {
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
-    w.assign(static_cast<size_t>(n > 0 ? n : 0), L'\0');
-    return n > 0 && ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), &w[0], n) > 0;
+    w = fsh_win_file_path(path);
+    return !w.empty();
   }
 #endif
 

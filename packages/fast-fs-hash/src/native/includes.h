@@ -11,6 +11,10 @@
 #include <cstring>
 #include <atomic>
 #include <memory>
+#ifdef _WIN32
+#  include <string>
+#  include <string_view>
+#endif
 
 #ifdef _MSC_VER
 #  include <malloc.h>
@@ -173,6 +177,82 @@ namespace fast_fs_hash {
   FSH_FORCE_INLINE bool fsh_win_link_tag(DWORD tag) noexcept {
     return tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_APPEXECLINK ||
       tag == IO_REPARSE_TAG_LX_SYMLINK;
+  }
+
+  /** MAX_PATH - 12: CreateDirectoryW's limit, the lowest of the Win32 file calls'. A path this long or longer fails
+   *  in the plain form unless the system enables long paths. */
+  static constexpr DWORD FSH_WIN_LONG_FROM = MAX_PATH - 12;
+
+  /** `\\?\…` or `\\.\…`: a path Win32 passes on as given. */
+  FSH_FORCE_INLINE bool fsh_win_namespaced(const wchar_t * w) noexcept {
+    return w[0] == L'\\' && w[1] == L'\\' && (w[2] == L'?' || w[2] == L'.') && w[3] == L'\\';
+  }
+
+  /** The units fsh_win_long_path needs for `w` (NUL-ended), its NUL and prefix included: 0 when `w` goes as given
+   *  (namespaced, resolving to under `from` units, or not resolving). */
+  FSH_COLD inline DWORD fsh_win_long_cap(const wchar_t * w, DWORD from) noexcept {
+    if (fsh_win_namespaced(w)) {
+      return 0;
+    }
+    const DWORD need = ::GetFullPathNameW(w, 0, nullptr, nullptr);  // with its NUL
+    return need == 0 || need - 1 < from ? 0 : need + 8;
+  }
+
+  /** `w` (NUL-ended) as a Win32 file call takes it past MAX_PATH whatever the system's long-path setting, as Node's
+   *  fs does: `\\?\` + its full path (`\\?\UNC\` for a share) into `out` (`cap` units: fsh_win_long_cap's, or
+   *  any), its length returned; 0 when `w` is namespaced, resolves to under `from` units, or does not resolve. */
+  FSH_COLD inline DWORD fsh_win_long_path(const wchar_t * w, wchar_t * out, DWORD cap, DWORD from) noexcept {
+    if (cap <= 8 || fsh_win_namespaced(w)) {
+      return 0;
+    }
+    wchar_t * full = out + 8;  // room for the longest prefix, \\?\UNC\, written over the share's leading \\ below
+    const DWORD n = ::GetFullPathNameW(w, cap - 8, full, nullptr);
+    if (n == 0 || n >= cap - 8 || n < from) {
+      return 0;
+    }
+    if (fsh_win_namespaced(full)) {
+      wmemmove(out, full, n + 1);  // a device name (`nul`) resolves to `\\.\nul`
+      return n;
+    }
+    const bool share = full[0] == L'\\' && full[1] == L'\\';
+    const DWORD skip = share ? 2 : 0;
+    const DWORD prefix = share ? 8 : 4;
+    wmemmove(out + prefix, full + skip, n - skip + 1);
+    wmemcpy(out, share ? L"\\\\?\\UNC\\" : L"\\\\?\\", prefix);
+    return prefix + n - skip;
+  }
+
+  /** UTF-8 `s` as the UTF-16 a Win32 file call takes: fsh_win_long_path's form from `from` units on, else with its
+   *  `/` turned `\\` and a drive spelled `X:` as its root `X:\\`; empty on failure. */
+  inline std::wstring fsh_win_file_path(std::string_view s, DWORD from = FSH_WIN_LONG_FROM) noexcept {
+    if (s.empty()) {
+      return std::wstring();
+    }
+    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) {
+      return std::wstring();
+    }
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    for (wchar_t & c : w) {
+      if (c == L'/') {
+        c = L'\\';
+      }
+    }
+    if (n == 2 && w[1] == L':') [[unlikely]] {
+      w += L'\\';  // a bare X: is drive X's current folder
+    }
+    if (w.size() >= from) [[unlikely]] {
+      if (const DWORD cap = fsh_win_long_cap(w.c_str(), from)) {
+        std::wstring out(cap, L'\0');
+        const DWORD len = fsh_win_long_path(w.c_str(), out.data(), cap, from);
+        if (len != 0) {
+          out.resize(len);
+          return out;
+        }
+      }
+    }
+    return w;
   }
 #endif
 }  // namespace fast_fs_hash

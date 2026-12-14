@@ -67,7 +67,7 @@ namespace fast_fs_hash {
     /** Read the whole regular file at `path` into `out`. False on any failure. */
     inline bool read_whole_file(const char * path, std::string & out) noexcept {
       wchar_t w[FSH_MAX_PATH];
-      if (!find_project_root_detail::win_wide(path, w)) {
+      if (!find_project_root_detail::win_file_wide(path, w)) {
         return false;
       }
       HANDLE h = ::CreateFileW(

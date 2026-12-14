@@ -100,6 +100,22 @@ namespace fast_fs_hash {
       return ::MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, static_cast<int>(FSH_MAX_PATH)) > 0;
     }
 
+    /** win_wide for a file call: from FSH_WIN_LONG_FROM units on, fsh_win_long_path's form, in place. */
+    inline bool win_file_wide(const char * utf8, wchar_t * w) noexcept {
+      const int n = ::MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, static_cast<int>(FSH_MAX_PATH));
+      if (n <= 0) {
+        return false;
+      }
+      if (static_cast<DWORD>(n - 1) >= FSH_WIN_LONG_FROM) [[unlikely]] {
+        wchar_t full[FSH_MAX_PATH];
+        const DWORD len = fsh_win_long_path(w, full, static_cast<DWORD>(FSH_MAX_PATH), FSH_WIN_LONG_FROM);
+        if (len != 0) {
+          wmemcpy(w, full, len + 1);
+        }
+      }
+      return true;
+    }
+
     /**
      * `w`'s attributes as POSIX stat reads them, through a link to its target: GetFileAttributesExW reads a reparse
      * point itself, so only one is opened (following it) and read by handle. False with GetLastError set when `w`
@@ -324,7 +340,7 @@ namespace fast_fs_hash {
       // The final path of what the path opens, links and junctions followed, as libuv's realpath (Node's
       // fs.realpathSync.native): on-disk case, short names expanded.
       wchar_t w[FSH_MAX_PATH];
-      if (!win_wide(input, w)) {
+      if (!win_file_wide(input, w)) {
         return 0;
       }
       const HANDLE h = ::CreateFileW(
@@ -671,7 +687,7 @@ namespace fast_fs_hash {
     inline int stat_kind(const char * path) noexcept {
 #ifdef _WIN32
       wchar_t w[FSH_MAX_PATH];
-      if (!win_wide(path, w)) {
+      if (!win_file_wide(path, w)) {
         return -1;
       }
       WIN32_FILE_ATTRIBUTE_DATA d;
@@ -757,7 +773,7 @@ namespace fast_fs_hash {
 #ifdef _WIN32
       wchar_t w[FSH_MAX_PATH];
       WIN32_FILE_ATTRIBUTE_DATA fad;
-      if (!win_wide(path, w) || !win_stat_followed(w, fad)) {
+      if (!win_file_wide(path, w) || !win_stat_followed(w, fad)) {
         return false;
       }
       if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
