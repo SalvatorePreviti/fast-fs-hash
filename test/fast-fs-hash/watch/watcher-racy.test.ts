@@ -294,6 +294,26 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
+  it.runIf(resolved === "poll")("reports a write once when its handle closes after a flush", async () => {
+    const dir = fresh();
+    writeFileSync(join(dir, "f.txt"), "aaaa");
+    const { w, batches } = await watch(dir);
+
+    const fd = openSync(join(dir, "f.txt"), "w"); // truncated, then written at the same size, held across a scan
+    const seen = (b: WatchBatch[]) => b.flatMap((x) => x.events).map((e) => `${e.type} ${relative(dir, e.path)}`);
+    let held: string[];
+    try {
+      writeSync(fd, "bbbb");
+      await w.flush();
+      held = seen(batches.splice(0));
+    } finally {
+      closeSync(fd);
+    }
+    await w.flush();
+
+    expect({ held, closed: seen(batches) }).toEqual({ held: ["update f.txt"], closed: [] });
+  });
+
   it("reports nothing after start for writes made before it, each within the tick", async () => {
     const dir = fresh();
     const at = nextSecond();

@@ -1996,11 +1996,29 @@ namespace fast_fs_hash {
     }
 
     /** Stamp `abs` live with `gen`, emitting create/update against the snapshot: a path new to
-     *  it is a create only where the last scan's targets watched it, else a silent baseline. */
+     *  it is a create only where the last scan's targets watched it, else a silent baseline. `listed`: `read` came from
+     *  its folder's listing. */
     void visit_(
-      const WatchConfigSnapshot & cfg, const std::string & abs, const FileMeta & meta, bool sameTargets, uint32_t gen
+      const WatchConfigSnapshot & cfg,
+      const std::string & abs,
+      const FileMeta & read,
+      bool sameTargets,
+      uint32_t gen,
+      [[maybe_unused]] bool listed = false
     ) {
       const auto it = this->snapshot_.find(abs);
+#ifdef _WIN32
+      // A listing keeps a file's size and mtime from before a write whose handle is open (NTFS catches up within about
+      // 30 ms, FAT at the close): a listed file that would report is read by its own stat.
+      FileMeta stated;
+      // A followed link's meta is its target's stat already, an unfollowed one's no writer moves: neither is listed.
+      const bool restat = listed && !read.isDir && !read.link &&
+        (it == this->snapshot_.end() || it->second.differs(read)) && poll_stat_(abs.c_str(), true, stated) &&
+        !stated.isDir;
+      const FileMeta & meta = restat ? stated : read;
+#else
+      const FileMeta & meta = read;
+#endif
       if (it == this->snapshot_.end()) {
         FileMeta fresh = meta;
         fresh.gen = gen;
@@ -2064,7 +2082,7 @@ namespace fast_fs_hash {
         if (meta.link && cfg.members && cfg.members->contains(abs)) [[unlikely]] {
           return;  // a listed link is followed: scanFiles_ reads it
         }
-        this->visit_(cfg, abs, meta, sameTargets, gen);
+        this->visit_(cfg, abs, meta, sameTargets, gen, true);
       };
       const IgnoreSet & ignore = ignoreOf_(cfg);
       for (size_t i = 0; i < roots.size(); ++i) {
