@@ -50,7 +50,11 @@ namespace fast_fs_hash {
 
   class Win32Backend final : public SnapshotBackendBase {
    public:
-    explicit Win32Backend(Watcher * w) noexcept : SnapshotBackendBase(w) {}
+    explicit Win32Backend(Watcher * w) noexcept : SnapshotBackendBase(w) {
+      // One write is 2-3 MODIFIED records, a later one maybe of the write a read already saw: content decides up to 1 MiB
+      // (a read of about 0.25 ms); past it an equal racy stat reports.
+      this->racy_.emplace(uint64_t{1} << 20);
+    }
 
     ~Win32Backend() override { this->stopInternal_(); }
 
@@ -58,6 +62,7 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       const bool opened = this->openRoots_();
       this->baselineFollowing_();
+      this->racy_->sweep(this->known_);
       this->w_->reportStart(
         this->known_, this->treeRoots_, this->members_
       );  // before run_(): the watcher thread owns known_ from then
@@ -313,6 +318,7 @@ namespace fast_fs_hash {
         added.push_back(f.first);  // a kept link whose target a dropped folder covered: read once its handle opens
       }
       this->followTargets_(added, out);
+      this->racy_->sweep(this->known_);  // rediffMembers_ baselines added members silently
     }
 
     /** Each root without a working handle opened again (armed), then rescanned with the listed links under it: what
@@ -945,12 +951,10 @@ namespace fast_fs_hash {
 
     /** One record in a tree, decided by one read: a folder or followed link added, removed or renamed queued in
      *  `structural` (its subtree rescanned; a listed link in `memberLinks`, read again), a file classified; `gone`:
-     *  paths this buffer added already gone; `forTarget`: `path` is a followed link standing for the record's entry,
-     *  its target. An old name the disk spells in another case is gone (NTFS ignores case). */
+     *  paths this buffer added already gone. An old name the disk spells in another case is gone (NTFS ignores case). */
     void handleRecord_(
       const std::string & path,
       DWORD action,
-      bool forTarget,
       std::vector<RawEvent> & out,
       std::vector<std::string> & structural,
       std::vector<std::string> & gone,
@@ -1005,8 +1009,7 @@ namespace fast_fs_hash {
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
         fm.listedOnly = listed;  // as statWatchedFile_
-        // A MODIFIED record is a write of the entry it names, unless that entry is a link (its times, its attributes).
-        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED && (forTarget || !link));
+        this->classifyRead_(path, present, fm, out);
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {
@@ -1020,7 +1023,6 @@ namespace fast_fs_hash {
     void handlePath_(
       const std::string & path,
       DWORD action,
-      bool forTarget,
       std::vector<RawEvent> & out,
       std::vector<std::string> & structural,
       std::vector<std::string> & gone,
@@ -1037,7 +1039,7 @@ namespace fast_fs_hash {
         );
       }
       if (!skip) {
-        this->handleRecord_(path, action, forTarget, out, structural, gone, memberLinks);
+        this->handleRecord_(path, action, out, structural, gone, memberLinks);
       }
     }
 
@@ -1076,10 +1078,10 @@ namespace fast_fs_hash {
           matched = pathEquals_(child, wd->file);
           if (matched && wd->target.empty()) {
             // single-file root: only its file, the real one (a link root's target)
-            this->classifyFile_(wd->report.empty() ? wd->file : wd->report, out, fni->Action == FILE_ACTION_MODIFIED);
+            this->classifyFile_(wd->report.empty() ? wd->file : wd->report, out);
           }
         } else if (named && wd->target.empty()) {
-          this->handlePath_(child, fni->Action, false, out, structural, gone, memberLinks);
+          this->handlePath_(child, fni->Action, out, structural, gone, memberLinks);
         }
         if (spells && matched) {
           if (!wd->file.empty()) {
@@ -1089,8 +1091,8 @@ namespace fast_fs_hash {
             real += '/';
             real += name;
           }
-          this->forEachFollowedSpelling_(real.c_str(), scratch, [&](const std::string & spelling, bool whole) {
-            this->handlePath_(spelling, fni->Action, whole, out, structural, gone, memberLinks);
+          this->forEachFollowedSpelling_(real.c_str(), scratch, [&](const std::string & spelling, bool /*whole*/) {
+            this->handlePath_(spelling, fni->Action, out, structural, gone, memberLinks);
           });
         }
         if (fni->NextEntryOffset == 0) {
