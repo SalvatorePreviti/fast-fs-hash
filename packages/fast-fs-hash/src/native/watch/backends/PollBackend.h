@@ -362,7 +362,7 @@ namespace fast_fs_hash {
 
   /** Stat one path as stat (`follow`) or lstat do: a link (watch_win_is_link: `*link` set) is read through
    *  poll_stat_target_ when followed, else a file by its own attributes (meta.link), as lstat reads a symlink, its ino
-   *  its own file index (poll_link_id_). Any other path is read without opening it: ino and `dev` 0. */
+   *  its own file index (poll_link_id_; none: gone). Any other path is read without opening it: ino and `dev` 0. */
   inline bool poll_stat_(
     const char * absPath, bool follow, FileMeta & meta, uint64_t * dev = nullptr, bool * link = nullptr
   ) noexcept {
@@ -386,6 +386,9 @@ namespace fast_fs_hash {
     m.mtime_ns = poll_filetime_ns_(fad.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
     m.ino = reparse ? poll_link_id_(w) : 0;
+    if (reparse && m.ino == 0) [[unlikely]] {
+      return false;  // removed since its attributes were read
+    }
     m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a link's content is its target's, not its own
     meta = m;
     if (dev) {
@@ -884,7 +887,7 @@ namespace fast_fs_hash {
         return;
       }
       en.meta.link = true;  // not followed: the link itself, a file, as poll_stat_ reads it
-      en.meta.ino = poll_link_id_(fsh_win_file_path(childAbs));
+      en.meta.ino = e.fileId;  // the listing's id of the link, poll_link_id_'s
     }
     const bool isDir = !reparse && (e.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
     en.kind = isDir ? PollListed::Kind::DIRECTORY : PollListed::Kind::REGULAR;
