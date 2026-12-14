@@ -1645,7 +1645,7 @@ namespace fast_fs_hash {
     }
 
     std::unordered_map<std::string, FileMeta> known_;
-    // A backend whose write flag may name a write before its read (FSEvents) judges a racy record by content instead.
+    // A backend whose write flag may name a write before its read (FSEvents, Windows) judges a racy record by content.
     std::optional<RacyContent> racy_;
     std::vector<std::string> keptRoots_;  // keepRoot_'s, for rewalkKeptRoots_
     std::vector<size_t> presentRoots_;  // eventRootGone_'s roots found resolving, by index in roots_, until a hand-off

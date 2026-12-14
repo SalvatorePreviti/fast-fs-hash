@@ -1,4 +1,16 @@
-import { chmodSync, lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  futimesSync,
+  lutimesSync,
+  mkdirSync,
+  openSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
@@ -37,6 +49,18 @@ function writeAt(path: string, content: string, seconds: number): void {
   utimesSync(path, seconds, seconds);
 }
 
+/** `content` written over `path` in place, its mtime set to `seconds` through the same handle before it closes: Windows
+ *  holds an in-place write's record until the close, so no read sees the write's own mtime. */
+function rewriteAt(path: string, content: string, seconds: number): void {
+  const fd = openSync(path, "r+");
+  try {
+    writeSync(fd, content, 0);
+    futimesSync(fd, seconds, seconds);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Each event in `batches` as "<type> <path from dir>", an update after a create or an update of the same path folded
  *  (a write and its mtime set may land in two batches). */
 function netIn(dir: string, batches: WatchBatch[]): string[] {
@@ -54,9 +78,9 @@ function netIn(dir: string, batches: WatchBatch[]): string[] {
 
 describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (backend) => {
   const resolved = backend === "default" ? DEFAULT_BACKEND : backend;
-  /** Poll sees no write, and FSEvents' write flag may be of an earlier write: both judge a file within a tick of its
-   *  mtime by its content. */
-  const BY_CONTENT = resolved === "poll" || resolved === "fsevents";
+  /** Poll sees no write, and an FSEvents write flag or a Windows MODIFIED record may be of a write already read: each
+   *  judges a file within a tick of its mtime by its content. */
+  const BY_CONTENT = resolved === "poll" || resolved === "fsevents" || resolved === "windows";
   /** FSEvents and Windows read off the loop thread, so a read may land between a write and its mtime set back: a
    *  change the watcher reports. kqueue and inotify read on the loop, and poll here only at the scans flush asks, so a
    *  synchronous write-then-set is one change to them. */
@@ -109,7 +133,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const { w, batches } = await watch(dir);
     const before = netIn(dir, batches.splice(0)); // the write before start, seen by the walk: no event of it
 
-    writeAt(join(dir, "f.txt"), now, seconds); // poll compares content; the others see the write
+    rewriteAt(join(dir, "f.txt"), now, seconds); // poll compares content; the others see the write
     await w.flush();
 
     expect([before, netIn(dir, batches)]).toEqual([[], seen]);
@@ -141,6 +165,20 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     await w.flush();
 
     expect(netIn(added, batches)).toEqual(["update f.txt"]);
+  });
+
+  it("reports such a write to a file listed after start", async () => {
+    const dir = fresh();
+    const at = nextSecond();
+    writeAt(join(dir, "f.txt"), "aaaa", at);
+    writeAt(join(dir, "g.txt"), "gggg", OLD_S);
+    const { w, batches } = await watch(dir, { paths: undefined, files: [join(dir, "g.txt")] });
+    w.addFiles(join(dir, "f.txt")); // baselines the file before it returns
+
+    rewriteAt(join(dir, "f.txt"), "bbbb", at);
+    await w.flush();
+
+    expect(netIn(dir, batches)).toEqual(["update f.txt"]);
   });
 
   it.each([
@@ -321,18 +359,18 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
-  // Windows reports a mode change as a write.
-  it.runIf(resolved !== "windows")(
-    "reports nothing for a mode change alone within the tick, the file readable",
-    async () => {
-      const dir = fresh();
-      writeAt(join(dir, "f.txt"), "aaaa", nextSecond());
-      const { w, batches } = await watch(dir);
+  it.each([
+    { step: "a mode change alone", change: (file: string) => chmodSync(file, 0o444) }, // Windows: its read-only flag
+    { step: "its times set again to their own values", change: (file: string, at: number) => utimesSync(file, at, at) },
+  ])("reports nothing for $step within the tick, the file readable", async (row) => {
+    const dir = fresh();
+    const at = nextSecond();
+    writeAt(join(dir, "f.txt"), "aaaa", at);
+    const { w, batches } = await watch(dir);
 
-      chmodSync(join(dir, "f.txt"), 0o600);
-      await w.flush();
+    row.change(join(dir, "f.txt"), at); // Windows sends a write's record for either
+    await w.flush();
 
-      expect(netIn(dir, batches)).toEqual([]);
-    },
-  );
+    expect(netIn(dir, batches)).toEqual([]);
+  });
 });

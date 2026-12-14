@@ -50,7 +50,9 @@ namespace fast_fs_hash {
 
   class Win32Backend final : public SnapshotBackendBase {
    public:
-    explicit Win32Backend(Watcher * w) noexcept : SnapshotBackendBase(w) {}
+    explicit Win32Backend(Watcher * w) noexcept : SnapshotBackendBase(w) {
+      this->racy_.emplace();  // one write is 2-3 MODIFIED records: a later one may be of the write a read already saw
+    }
 
     ~Win32Backend() override { this->stopInternal_(); }
 
@@ -58,6 +60,7 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       const bool opened = this->openRoots_();
       this->baselineFollowing_();
+      this->racy_->sweep(this->known_);
       this->w_->reportStart(
         this->known_, this->treeRoots_, this->members_
       );  // before run_(): the watcher thread owns known_ from then
@@ -817,6 +820,7 @@ namespace fast_fs_hash {
           } else {
             this->rebaselineMembersFollowing_(out);
           }
+          this->racy_->sweep(this->known_);  // rediffMembers_ baselines added members silently
           this->pushEvents_(out);
           SetEvent(reinterpret_cast<HANDLE>(ov));
           continue;
@@ -1005,8 +1009,7 @@ namespace fast_fs_hash {
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
         fm.listedOnly = listed;  // as statWatchedFile_
-        // A MODIFIED record is a write of the entry it names, unless that entry is a link (its times, its attributes).
-        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED && (forTarget || !link));
+        this->classifyRead_(path, present, fm, out);
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {
