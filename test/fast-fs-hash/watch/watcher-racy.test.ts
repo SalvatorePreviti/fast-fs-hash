@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { foldLoadSplits } from "./_load-splits";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-racy");
 const OLD_S = 1_000_000_000; // 2001: far from the clock, so a write would have moved it
@@ -70,19 +71,12 @@ function rewriteAt(path: string, content: string, seconds: number): void {
   }
 }
 
-/** Each event in `batches` as "<type> <path from dir>", an update after a create or an update of the same path folded
- *  (a write and its mtime set may land in two batches). */
+/** Each event in `batches` as "<type> <path from dir>", folded (foldLoadSplits): a write and its mtime set may land
+ *  in two batches. */
 function netIn(dir: string, batches: WatchBatch[]): string[] {
-  const out: string[] = [];
-  for (const e of batches.flatMap((b) => b.events)) {
-    const line = `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`;
-    const path = line.slice(line.indexOf(" "));
-    if (e.type === "update" && out.some((x) => x.endsWith(path) && !x.startsWith("delete"))) {
-      continue;
-    }
-    out.push(line);
-  }
-  return out;
+  return foldLoadSplits(batches).flatMap((b) =>
+    b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`),
+  );
 }
 
 describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (backend) => {

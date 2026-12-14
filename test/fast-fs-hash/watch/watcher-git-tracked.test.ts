@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-tracked");
@@ -65,33 +66,28 @@ function repo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
 }
 
 /** A started watcher and its events since the last read, each "<type> <path from dir>" ("." for dir itself),
- *  delivered by flush() alone (a 10 s debounce), an update after a create or an update of the same path folded: a
- *  writeFileSync truncates, then writes, and a record read between them reports the size-0 state too. */
+ *  delivered by flush() alone (a 10 s debounce), folded (foldLoadSplits) unless its backend is a loop one. */
 async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher; events: () => Promise<string[]> }> {
   const batches: WatchBatch[] = [];
   const w = new Watcher({
     debounceMs: 10_000,
     maxDebounceMs: 10_000,
     ...options,
-    onChange: (b) => void batches.push(b),
+    onChange: (b) => {
+      batches.push(b);
+      if (!LOOP_BACKENDS.includes(w.backend)) {
+        batches.splice(0, batches.length, ...foldLoadSplits(batches));
+      }
+    },
   });
   watchers.push(w);
   await w.start().flush();
   const events = async (): Promise<string[]> => {
     await w.flush();
-    const lines = batches
+    return batches
       .splice(0)
       .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/") || "."}`))
       .sort();
-    const written = new Set<string>();
-    return lines.filter((line) => {
-      const path = line.slice(line.indexOf(" ") + 1);
-      const folded = line.startsWith("update ") && written.has(path);
-      if (!line.startsWith("delete ")) {
-        written.add(path);
-      }
-      return !folded;
-    });
   };
   return { w, events };
 }

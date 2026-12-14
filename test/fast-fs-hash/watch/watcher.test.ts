@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch");
@@ -84,9 +85,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** The backends that read their events on the loop thread, between JS's calls, so see no write half done. */
-const LOOP_BACKENDS: readonly string[] = ["kqueue", "inotify"];
-
 /** Each collected array's batches as the watcher delivered them, unfolded and never spliced: a failure's evidence. */
 const rawBatches = new WeakMap<WatchBatch[], WatchBatch[]>();
 
@@ -125,46 +123,6 @@ async function startCollect(options: WatchOptions): Promise<WatchBatch[]> {
 function has(batches: WatchBatch[], path: string, type?: string): boolean {
   const want = toPosix(path);
   return batches.some((b) => b.events.some((e) => e.path === want && (type === undefined || e.type === type)));
-}
-
-/** `batches` with what load splits across them folded: an update after the path's create or update in an earlier batch
- *  merges into that event (a file seen empty, then written); a create and a later batch's delete undoing it both go.
- *  Anything else stays, two events of one path in one batch included when no earlier batch holds that path. */
-function foldLoadSplits(batches: WatchBatch[]): WatchBatch[] {
-  const kept: (WatchEvent | null)[][] = batches.map((b) => [...b.events]);
-  const last = new Map<string, [number, number]>(); // a path's latest create or update, from a batch before this one
-  const added: [string, [number, number]][] = []; // this batch's, moved to `last` at its end
-  batches.forEach((b, bi) => {
-    const folded = new Set<string>(); // paths this batch already folded: a second event of one path stays
-    b.events.forEach((e, ei) => {
-      const key = `${e.path}${e.isDir ? "/" : ""}`;
-      const at = folded.has(key) ? undefined : last.get(key);
-      const earlier = at && kept[at[0]]![at[1]]!;
-      folded.add(key);
-      if (at && earlier && e.type === "update") {
-        kept[at[0]]![at[1]] = { ...e, type: earlier.type };
-        kept[bi]![ei] = null;
-        return;
-      }
-      if (at && earlier && e.type === "delete" && earlier.type === "create") {
-        kept[at[0]]![at[1]] = null;
-        kept[bi]![ei] = null;
-        last.delete(key);
-        return;
-      }
-      last.delete(key);
-      if (e.type !== "delete") {
-        added.push([key, [bi, ei]]);
-      }
-    });
-    for (const [key, at] of added.splice(0)) {
-      last.set(key, at);
-    }
-  });
-  return batches.map((b, bi) => {
-    const events = kept[bi]!.filter((e) => e !== null);
-    return { ...b, events, paths: events.map((e) => e.path) };
-  });
 }
 
 /** Every event collected (as `collect` folds them), in arrival order, `type path` relative to `dir`, a folder's
