@@ -1493,15 +1493,12 @@ namespace fast_fs_hash {
       }
     }
 
-    /** After a walk filled `known` silently: each racy file record up to readUpTo without a hash hashed, then
-     *  pruned. */
-    void sweep(const std::unordered_map<std::string, FileMeta> & known) {
-      for (const auto & [path, meta] : known) {
-        if (meta.racy && !meta.isDir && meta.size <= this->readUpTo_ && !this->hashes_.contains(path)) [[unlikely]] {
-          this->moved_(path, false, true);
-        }
+    /** `meta`, recorded for `path` silently (a baseline, no judge): hashed when it is a racy file record up to
+     *  readUpTo without a hash, so every racy record has one. */
+    void keep(const std::string & path, const FileMeta & meta) {
+      if (meta.racy && !meta.isDir && meta.size <= this->readUpTo_ && !this->hashes_.contains(path)) [[unlikely]] {
+        this->moved_(path, false, true);
       }
-      this->prune(known);
     }
 
     /** A hash outlives no racy record of `known`. */

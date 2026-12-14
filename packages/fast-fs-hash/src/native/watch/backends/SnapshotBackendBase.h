@@ -696,11 +696,17 @@ namespace fast_fs_hash {
         FileMeta meta;
         if (!oldMembers.contains(member) && poll_stat_member(member, this->directories_, meta)) {
           this->known_[member] = meta;
+          if (this->racy_) [[unlikely]] {
+            this->racy_->keep(member, meta);
+          }
         }
       }
       for (const auto & member : oldMembers) {
         if (!this->members_->contains(member)) {
           this->known_.erase(member);
+          if (this->racy_) [[unlikely]] {
+            this->racy_->forget(member);
+          }
         }
       }
     }
@@ -722,6 +728,11 @@ namespace fast_fs_hash {
       }
       if (this->members_) {
         this->scanMembers_(this->known_);
+      }
+      if (this->racy_) [[unlikely]] {
+        for (const auto & [path, meta] : this->known_) {
+          this->racy_->keep(path, meta);  // no prune: diffKept_ still compares against the old records' hashes
+        }
       }
     }
 
@@ -889,6 +900,9 @@ namespace fast_fs_hash {
         this->known_ = std::move(fresh);
       } else {
         this->known_.merge(fresh);
+      }
+      if (this->racy_) [[unlikely]] {
+        this->racy_->prune(this->known_);  // the paths the pass deleted keep no hash
       }
     }
 
