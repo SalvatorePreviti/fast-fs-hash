@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
@@ -81,10 +82,11 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
   /** Poll sees no write, and an FSEvents write flag or a Windows MODIFIED record may be of a write already read: each
    *  judges a file within a tick of its mtime by its content. */
   const BY_CONTENT = resolved === "poll" || resolved === "fsevents" || resolved === "windows";
-  /** FSEvents and Windows read off the loop thread, so a read may land between a write and its mtime set back: a
-   *  change the watcher reports. kqueue and inotify read on the loop, and poll here only at the scans flush asks, so a
-   *  synchronous write-then-set is one change to them. */
-  const READS_BETWEEN = resolved === "fsevents" || resolved === "windows";
+  /** FSEvents reads off the loop thread, so a read may land between a write and its mtime set back: a change the
+   *  watcher reports. Windows reads off it too, but rewriteAt's write comes as one record at its close; kqueue and
+   *  inotify read on the loop, and poll here only at the scans flush asks, so a synchronous write-then-set is one change
+   *  to them. */
+  const READS_BETWEEN = resolved === "fsevents";
 
   async function watch(dir: string, extra: Partial<WatchOptions> = {}): Promise<{ w: Watcher; batches: WatchBatch[] }> {
     const batches: WatchBatch[] = [];
@@ -133,7 +135,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const { w, batches } = await watch(dir);
     const before = netIn(dir, batches.splice(0)); // the write before start, seen by the walk: no event of it
 
-    rewriteAt(join(dir, "f.txt"), now, seconds); // poll compares content; the others see the write
+    rewriteAt(join(dir, "f.txt"), now, seconds); // by content where BY_CONTENT; kqueue and inotify see the write
     await w.flush();
 
     expect([before, netIn(dir, batches)]).toEqual([[], seen]);
@@ -359,18 +361,78 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
-  it.each([
-    { step: "a mode change alone", change: (file: string) => chmodSync(file, 0o444) }, // Windows: its read-only flag
-    { step: "its times set again to their own values", change: (file: string, at: number) => utimesSync(file, at, at) },
-  ])("reports nothing for $step within the tick, the file readable", async (row) => {
+  it.each(
+    [
+      { step: "a mode change alone", change: (file: string) => chmodSync(file, 0o444) }, // Windows: its read-only flag
+      {
+        step: "its times set again to their own values",
+        change: (file: string, at: number) => utimesSync(file, at, at),
+      },
+    ].flatMap((row) => [
+      { ...row, root: "its folder" },
+      { ...row, root: "the file itself" },
+    ]),
+  )("reports nothing for $step within the tick, the file readable, watched as $root", async (row) => {
     const dir = fresh();
     const at = nextSecond();
     writeAt(join(dir, "f.txt"), "aaaa", at);
-    const { w, batches } = await watch(dir);
+    const { w, batches } = await watch(dir, row.root === "its folder" ? {} : { paths: join(dir, "f.txt") });
 
     row.change(join(dir, "f.txt"), at); // Windows sends a write's record for either
     await w.flush();
 
     expect(netIn(dir, batches)).toEqual([]);
   });
+
+  it.runIf(resolved === "windows")(
+    "reports a same-size write within the tick after one read while a writer held the file without read sharing",
+    async () => {
+      const dir = fresh();
+      const file = join(dir, "f.txt");
+      writeAt(file, "aaaa", nextSecond());
+      const { w, batches } = await watch(dir);
+      const setFileTime =
+        'Add-Type -Namespace W -Name K -MemberDefinition \'[DllImport("kernel32.dll")] public static extern bool ' +
+        "SetFileTime(Microsoft.Win32.SafeHandles.SafeFileHandle h, IntPtr c, IntPtr a, ref long w);'";
+      const ps = (lines: string[]) => spawnSync("powershell.exe", ["-NoProfile", "-Command", lines.join("; ")]);
+      // Its record comes while the writer holds it, so its read is refused; no record follows the close.
+      ps([
+        `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'None')`,
+        "$s.Write([Text.Encoding]::ASCII.GetBytes('bbbb'), 0, 4)",
+        "$s.Flush($true)",
+        "Start-Sleep -Milliseconds 300",
+        "$s.Close()",
+      ]);
+      await w.flush();
+      const whileHeld = netIn(dir, batches.splice(0));
+
+      // The same size and the very mtime that read saw, as a second write within its tick leaves them.
+      ps([
+        setFileTime,
+        `$t = [IO.File]::GetLastWriteTimeUtc('${file}').ToFileTimeUtc()`,
+        `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'ReadWrite')`,
+        "$s.Write([Text.Encoding]::ASCII.GetBytes('cccc'), 0, 4)",
+        "[void][W.K]::SetFileTime($s.SafeFileHandle, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$t)",
+        "$s.Close()",
+      ]);
+      await w.flush();
+
+      expect([whileHeld, netIn(dir, batches)]).toEqual([["update f.txt"], ["update f.txt"]]);
+    },
+  );
+
+  it.runIf(resolved === "windows")(
+    "reports a record within the tick of a file past 1 MiB, a write or not",
+    async () => {
+      const dir = fresh();
+      const at = nextSecond();
+      writeAt(join(dir, "f.txt"), "a".repeat((1 << 20) + 1), at);
+      const { w, batches } = await watch(dir);
+
+      utimesSync(join(dir, "f.txt"), at, at); // its record: content too large to read per record, the record decides
+      await w.flush();
+
+      expect(netIn(dir, batches)).toEqual(["update f.txt"]);
+    },
+  );
 });

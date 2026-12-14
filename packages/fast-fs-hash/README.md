@@ -490,8 +490,9 @@ none of them. `"kqueue"` and `"inotify"` report it from the write they see, when
 tick of its mtime; `"poll"`, which sees no write, and `"fsevents"` and `"windows"`, whose write flag or record may be of
 a write already read, compare such a file's content while it is within the tick. On macOS an mtime finer than a millisecond is taken as
 APFS's, where no two writes share one: a network volume whose server stamps from a coarser clock is not covered. On
-`"poll"`, `"fsevents"` and `"windows"` a metadata change alone in that window reports an update when it leaves the file
-unreadable, whose content they cannot compare. When a backend falls back to `"poll"`
+`"poll"` and `"fsevents"` a metadata change alone in that window reports an update when it leaves the file unreadable,
+whose content they cannot compare, as on `"windows"` a record read while a writer holds the file without read sharing.
+`"windows"` compares files up to 1 MiB; a larger one's record within the tick reports an update, a write or not. When a backend falls back to `"poll"`
 (an OS limit, or a volume or stream that cannot be watched), a file it read within that tick whose tick is still open,
 or that it had no watch on, may hold such a write: poll's first scan reports it updated, written or not (after
 `"windows"` and `"fsevents"`, every file read within its tick).

@@ -51,7 +51,9 @@ namespace fast_fs_hash {
   class Win32Backend final : public SnapshotBackendBase {
    public:
     explicit Win32Backend(Watcher * w) noexcept : SnapshotBackendBase(w) {
-      this->racy_.emplace();  // one write is 2-3 MODIFIED records: a later one may be of the write a read already saw
+      // One write is 2-3 MODIFIED records, a later one maybe of the write a read already saw: content decides up to 1 MiB
+      // (a read of about 0.25 ms), the record above.
+      this->racy_.emplace(uint64_t{1} << 20);
     }
 
     ~Win32Backend() override { this->stopInternal_(); }
@@ -92,6 +94,7 @@ namespace fast_fs_hash {
       this->baselineFollowing_();
       std::vector<RawEvent> out;
       this->diffKept_(old, out);
+      this->racy_->prune(this->known_);  // a path dropped and listed again in one tick keeps no hash of its old content
       this->pushEvents_(out);  // before the new handles' events
       if (opened) {
         this->run_();
@@ -316,6 +319,7 @@ namespace fast_fs_hash {
         added.push_back(f.first);  // a kept link whose target a dropped folder covered: read once its handle opens
       }
       this->followTargets_(added, out);
+      this->racy_->sweep(this->known_);  // rediffMembers_ baselines added members silently
     }
 
     /** Each root without a working handle opened again (armed), then rescanned with the listed links under it: what
@@ -820,7 +824,6 @@ namespace fast_fs_hash {
           } else {
             this->rebaselineMembersFollowing_(out);
           }
-          this->racy_->sweep(this->known_);  // rediffMembers_ baselines added members silently
           this->pushEvents_(out);
           SetEvent(reinterpret_cast<HANDLE>(ov));
           continue;
@@ -1009,7 +1012,7 @@ namespace fast_fs_hash {
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
         fm.listedOnly = listed;  // as statWatchedFile_
-        this->classifyRead_(path, present, fm, out);
+        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED && (forTarget || !link));
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {

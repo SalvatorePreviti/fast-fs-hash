@@ -627,7 +627,8 @@ namespace fast_fs_hash {
       }
       if (this->racy_) [[unlikely]] {
         const auto known = this->known_.find(path);
-        this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
+        this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out, written);
+        written = false;  // content decides a racy record, the hint only past what it reads
       }
       if (!meta.isDir) {
         watch_classify_meta(this->known_, path, true, meta, out, written);
