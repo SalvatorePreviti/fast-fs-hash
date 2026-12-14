@@ -207,7 +207,7 @@ namespace fast_fs_hash {
      *  larger, never missing a racy file. */
     uint64_t heardTo_() const {
       const uint64_t mono = uv_hrtime();
-      const uint64_t elapsed = mono - std::min(mono, this->heardAtMs_ * 1000000ULL);
+      const uint64_t elapsed = mono - std::min<uint64_t>(mono, this->heardAtMs_ * 1000000ULL);
       const uint64_t now = watch_clock_ns();
       return this->heardAtMs_ == 0 || elapsed >= now ? 0 : now - elapsed;
     }
