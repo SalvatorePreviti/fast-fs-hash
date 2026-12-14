@@ -664,8 +664,8 @@ const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 
 `options.root` names the work tree (the innermost folder holding a `.git` at or above it; default the working
 directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
-for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink there answers
-`"unknown"`.
+for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink still a symlink there
+answers `"unknown"`.
 
 ### Dispose
 

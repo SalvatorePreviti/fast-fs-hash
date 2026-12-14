@@ -96,6 +96,29 @@ namespace fast_fs_hash {
     }
   };
 
+#ifdef _WIN32
+  /** The reparse tag of `w`, a reparse point: 0 when it cannot be read. */
+  inline DWORD git_win_reparse_tag_(const std::wstring & w) noexcept {
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = ::FindFirstFileW(w.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) [[unlikely]] {
+      return 0;
+    }
+    ::FindClose(h);
+    return fd.dwReserved0;
+  }
+
+  /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
+   *  folder, any other reparse point the file or folder its attributes say): 0 no, 1 yes, 2 its tag unreadable. */
+  inline uint8_t git_win_link_(const std::wstring & w, DWORD attributes) noexcept {
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
+      return 0;
+    }
+    const DWORD tag = git_win_reparse_tag_(w);
+    return tag == 0 ? 2 : (tag == IO_REPARSE_TAG_SYMLINK ? 1 : 0);
+  }
+#endif
+
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
    *  (absent, a folder, a FIFO or socket, in a `.git` folder, behind a symlinked folder, or under a nested repository
    *  below `top`). `holder`: anything but a regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
@@ -108,12 +131,9 @@ namespace fast_fs_hash {
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
     holder = attributes == INVALID_FILE_ATTRIBUTES ||
       (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
-    // A link to a folder is a link, as git for Windows' lstat reads it.
-    if (
-      attributes == INVALID_FILE_ATTRIBUTES ||
-      ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && !watch_win_is_link(wide, attributes))
-    ) {
-      return GIT_STATUS_UNKNOWN;
+    const uint8_t link = attributes == INVALID_FILE_ATTRIBUTES ? 2 : git_win_link_(wide, attributes);
+    if (link == 2 || (link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)) {
+      return GIT_STATUS_UNKNOWN;  // a folder, a junction too (a link to one is a link: git lists it), or unreadable
     }
 #else
     struct stat st{};
@@ -174,9 +194,13 @@ namespace fast_fs_hash {
       const DWORD error = ::GetLastError();
       return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
     }
-    st.link = watch_win_is_link(w, d.dwFileAttributes);  // a symlink or a junction, as git for Windows' lstat
+    const uint8_t link = git_win_link_(w, d.dwFileAttributes);
+    if (link == 2) {
+      return GIT_STATUS_UNKNOWN;
+    }
+    st.link = link == 1;
     if (!st.link && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-      return GIT_STATUS_DELETED;
+      return GIT_STATUS_DELETED;  // a junction too: git reads it as a folder
     }
     st.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
     // 100 ns ticks since 1601; git records the creation time as ctime, and no inode, owner, group or exec bit.

@@ -685,6 +685,25 @@ describe("gitStatus", () => {
     });
   });
 
+  it.runIf(isWindows)("reads a junction as git for Windows does, a folder, and a symlink to a folder as a link", () => {
+    const dir = repo({ "real/x.txt": "1", "was-file": "1", "was-file2": "1" });
+    const junction = (name: string) => execFileSync("cmd.exe", ["/c", "mklink", "/J", name, "real"], { cwd: dir });
+    junction("j");
+    symlinkSync("real", join(dir, "s"), "dir");
+    unlinkSync(join(dir, "was-file"));
+    junction("was-file");
+    unlinkSync(join(dir, "was-file2"));
+    symlinkSync("real", join(dir, "was-file2"), "dir");
+
+    // git ls-files --others lists j/x.txt and s; git diff-files: D was-file, T was-file2
+    expect(statuses(dir, ["j", "s", "was-file", "was-file2"])).toEqual({
+      j: "unknown",
+      s: "untracked",
+      "was-file": "deleted",
+      "was-file2": "modified",
+    });
+  });
+
   it("answers unknown for what git ls-files --others does not list, a pruned worktree, and a file it cannot stat", () => {
     const dir = repo({ "a.txt": "one\n", "locked/b.txt": "one\n" });
     mkdirSync(join(dir, "n"));
