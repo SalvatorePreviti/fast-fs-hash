@@ -42,9 +42,13 @@ describe("the child process helper", () => {
         middle.once("exit", () => reject(new Error("the parent exited first")));
       });
       middle.kill("SIGKILL");
-      // The helper holds the parent's stdout as its own: the pipe ends once both are gone.
-      await once(middle.stdout, "end", { signal: AbortSignal.timeout(3000) }); // the helper checks each second
-      expect(alive(helper)).toBe(false);
+      // The helper holds the parent's stdout as its own, so the pipe ends only once the helper has exited too (its pid
+      // may outlive that, a zombie until reaped). It checks each second.
+      const exited = await once(middle.stdout, "end", { signal: AbortSignal.timeout(3000) }).then(
+        () => true,
+        () => false,
+      );
+      expect(exited).toBe(true);
     } finally {
       middle.kill("SIGKILL");
       if (helper && alive(helper)) {
