@@ -11,17 +11,9 @@ import type { FileHashCacheSession } from "fast-fs-hash";
 import { FileHashCache } from "fast-fs-hash";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { setupCacheTestDir } from "./_fixture-utils";
+import { setupCacheTestDir, writeWithMtime } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath, fixtureFile } = setupCacheTestDir("fhc-change");
-
-/** Write file with an explicit mtime so stat changes are guaranteed without sleeping. */
-let epochCounter = 1700000000;
-function writeWithMtime(filePath: string, content: string): void {
-  writeFileSync(filePath, content);
-  const t = new Date(++epochCounter * 1000);
-  utimesSync(filePath, t, t);
-}
 
 async function withCache<T>(
   cp: string,
@@ -521,7 +513,7 @@ describe("FileHashCache change detection [native]", () => {
       // clean/DONE entries excluded from clustering.
       const changed = [1, 9, 17, 23];
       for (const i of changed) {
-        writeWithMtime(fixtureFile(names[i]), `modified-${names[i]}-${epochCounter}`);
+        writeWithMtime(fixtureFile(names[i]), `modified-${names[i]}`);
       }
       cache.invalidate(names.slice(0, 25).map(fixtureFile));
 

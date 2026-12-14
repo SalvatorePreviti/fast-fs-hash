@@ -9,6 +9,7 @@ import { digestFile, FileHashCache, hashToHex } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
+import { writeWithMtime } from "./_fixture-utils";
 
 const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-resolve");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
@@ -21,18 +22,6 @@ function cp(label = "test"): string {
 
 function fx(name: string): string {
   return path.join(FIXTURE_DIR, name);
-}
-
-/**
- * Writes `text` over `file` and sets its mtime a second past the cached one. The suite turns the racily-clean rule
- * off (vite.config.ts), so an edit that keeps the size and, on a coarse clock (NTFS's 15.6 ms), the mtime would be
- * unseen by the stat: as on a clock finer than the test, the stat tells the open the file moved, its hash what changed.
- */
-function edit(file: string, text: string): void {
-  const cachedAt = statSync(file).mtimeMs;
-  writeFileSync(file, text);
-  const later = new Date(cachedAt + 1000);
-  utimesSync(file, later, later);
 }
 
 beforeAll(() => {
@@ -113,7 +102,7 @@ describe("session.resolve()", () => {
     const cache = new FileHashCache({ cachePath: cp(), files: [emptied, edited, deleted], rootPath: FIXTURE_DIR });
     await (await cache.open()).write();
     writeFileSync(emptied, ""); // the change the open stops at: its size alone says so, its hash is left to resolve()
-    edit(edited, `${edited} as edited\n`); // the size it was cached at
+    writeWithMtime(edited, `${edited} as edited\n`); // the size it was cached at
     rmSync(deleted);
 
     using session = await cache.open();
@@ -167,7 +156,7 @@ describe("session.resolve()", () => {
     writeFileSync(file, "aaa\n");
     const cache = new FileHashCache({ cachePath: cp(), files: [file], rootPath: FIXTURE_DIR });
     await (await cache.open()).write();
-    edit(file, "bbb\n");
+    writeWithMtime(file, "bbb\n");
     using session = await cache.open();
     expect([session.status, (await session.resolve()).find(file)?.changed]).toEqual(["changed", true]);
   });
@@ -238,7 +227,7 @@ describe("session.resolve()", () => {
       {
         using session = await cache.open();
         await session.resolve();
-        edit(edited, `${"x".repeat(statSync(edited).size - 1)}\n`); // the same size: only the hash tells
+        writeWithMtime(edited, `${"x".repeat(statSync(edited).size - 1)}\n`); // the same size: only the hash tells
         if (kind === "a cache whose file list grew before the write") {
           cache.files = [edited, fx("a.txt")]; // the write stores the cache's list as it is then
         }
