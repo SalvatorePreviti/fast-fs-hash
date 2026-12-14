@@ -663,9 +663,9 @@ namespace fast_fs_hash {
     return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
   }
 
-  /** Deletes the entry open as `h` (with DELETE and FILE_WRITE_ATTRIBUTES access) when it is closed, a read-only one
-   *  too, as POSIX unlink and rmdir ignore the mode: whether it is marked. */
-  inline bool prune_dispose_(HANDLE h) noexcept {
+  /** Deletes the entry open as `h` (with DELETE access) at `w` when it is closed, a read-only one too, as POSIX
+   *  unlink and rmdir ignore the mode: whether it is marked. */
+  inline bool prune_dispose_(HANDLE h, const std::wstring & w) noexcept {
     FILE_DISPOSITION_INFO_EX ex{
       FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
       FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
@@ -677,29 +677,31 @@ namespace fast_fs_hash {
     if (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_FUNCTION) {
       return false;
     }
-    // Before Windows 10 1809, or a file system with no POSIX delete (FAT): clear read-only, then the plain flag.
-    FILE_BASIC_INFO basic;
-    if (
-      ::GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) &&
-      (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0
-    ) {
-      basic.FileAttributes &= ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
-      if (basic.FileAttributes == 0) {
-        basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-      }
-      ::SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic));
+    // Before Windows 10 1809, or a file system with no POSIX delete (FAT): read-only cleared by path, put back when
+    // the plain flag fails.
+    const DWORD attributes = ::GetFileAttributesW(w.c_str());
+    const bool readOnly = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0;
+    if (readOnly && !::SetFileAttributesW(w.c_str(), attributes & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY))) {
+      return false;
     }
     FILE_DISPOSITION_INFO plain{TRUE};
-    return ::SetFileInformationByHandle(h, FileDispositionInfo, &plain, sizeof(plain)) != 0;
+    if (::SetFileInformationByHandle(h, FileDispositionInfo, &plain, sizeof(plain))) {
+      return true;
+    }
+    if (readOnly) {
+      ::SetFileAttributesW(w.c_str(), attributes);
+    }
+    return false;
   }
 
   /** Deletes `w` itself, a file or, `dirLink`, a link to a folder (a junction too), never through a link and never a
    *  plain folder, as unlink: 1 removed, 0 already gone (another sweep or the owner got there first), -1 failed. */
   inline int prune_delete_(const std::wstring & w, bool dirLink = false) noexcept {
-    // Without BACKUP_SEMANTICS a folder does not open: a file swapped for one since its listing stays.
+    // Without BACKUP_SEMANTICS a folder does not open: a file swapped for one since its listing stays. DELETE alone:
+    // the parent's FILE_DELETE_CHILD grants it, as it does unlink, whatever the entry's own ACL.
     const HANDLE h = ::CreateFileW(
       w.c_str(),
-      DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+      DELETE | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,
       OPEN_EXISTING,
@@ -713,9 +715,33 @@ namespace fast_fs_hash {
     const bool marked = (!dirLink ||
                          (::GetFileInformationByHandleEx(h, FileBasicInfo, &kind, sizeof(kind)) &&
                           (kind.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)) &&
-      prune_dispose_(h);
+      prune_dispose_(h, w);
     ::CloseHandle(h);
     return marked ? 1 : -1;
+  }
+
+  /** Whether folder `w`, refused by a sharing violation to a deleting open, is held by a handle with DELETE access
+   *  (another deleting walk, which removes it): one that only refuses to share DELETE (a process's current folder, a
+   *  scan) lets an open without DELETE through. */
+  inline bool prune_held_by_delete_(const std::wstring & w) noexcept {
+    if (::GetLastError() != ERROR_SHARING_VIOLATION) {
+      return false;
+    }
+    // A data access: an open asking attributes alone skips the share check.
+    const HANDLE h = ::CreateFileW(
+      w.c_str(),
+      FILE_LIST_DIRECTORY | SYNCHRONIZE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr
+    );
+    if (h != INVALID_HANDLE_VALUE) {
+      ::CloseHandle(h);
+      return false;
+    }
+    return ::GetLastError() == ERROR_SHARING_VIOLATION;
   }
 
   /** 1 removed, 0 already gone, -1 failed. */
@@ -753,7 +779,7 @@ namespace fast_fs_hash {
     const auto enter = [&](std::wstring dir) noexcept -> bool {
       const HANDLE h = ::CreateFileW(
         dir.c_str(),
-        FILE_LIST_DIRECTORY | SYNCHRONIZE | FILE_READ_ATTRIBUTES | (willDelete ? DELETE | FILE_WRITE_ATTRIBUTES : 0),
+        FILE_LIST_DIRECTORY | SYNCHRONIZE | FILE_READ_ATTRIBUTES | (willDelete ? DELETE : 0),
         FILE_SHARE_READ | FILE_SHARE_WRITE | (willDelete ? 0 : FILE_SHARE_DELETE),
         nullptr,
         OPEN_EXISTING,
@@ -762,7 +788,7 @@ namespace fast_fs_hash {
       );
       if (h == INVALID_HANDLE_VALUE) {
         // Already gone, or the unit held by another deleting walk, which removes it: nothing pushed, counted nowhere.
-        return prune_gone_() || (stack.empty() && willDelete && ::GetLastError() == ERROR_SHARING_VIOLATION);
+        return prune_gone_() || (stack.empty() && willDelete && prune_held_by_delete_(dir));
       }
       FILE_BASIC_INFO kind;  // FAT answers no FileAttributeTagInfo
       if (
@@ -776,7 +802,10 @@ namespace fast_fs_hash {
       leaves.clear();
       for (FILE_INFO_BY_HANDLE_CLASS listing = FileFullDirectoryRestartInfo;; listing = FileFullDirectoryInfo) {
         if (!::GetFileInformationByHandleEx(h, listing, buf, sizeof(buf))) {
-          frame.ok = ::GetLastError() == ERROR_NO_MORE_FILES;  // else not listed whole: kept
+          // ERROR_FILE_NOT_FOUND: an empty folder on a file system that lists no . and ..; else not listed whole: kept
+          const DWORD error = ::GetLastError();
+          frame.ok =
+            error == ERROR_NO_MORE_FILES || (error == ERROR_FILE_NOT_FOUND && listing == FileFullDirectoryRestartInfo);
           break;
         }
         for (size_t at = 0;;) {
@@ -837,7 +866,7 @@ namespace fast_fs_hash {
         continue;
       }
       int removed = top.ok ? 1 : -1;
-      if (removed > 0 && willDelete && !prune_dispose_(top.h)) {
+      if (removed > 0 && willDelete && !prune_dispose_(top.h, top.path)) {
         removed = -1;
       }
       ::CloseHandle(top.h);  // a disposed folder goes now

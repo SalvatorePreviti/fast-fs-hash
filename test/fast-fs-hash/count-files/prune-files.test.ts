@@ -6,6 +6,7 @@
  * so each case uses its own fixture directory (deletion is destructive).
  */
 
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -463,6 +464,35 @@ describe("pruneFiles", () => {
       outside: ["keep.txt"],
     });
   });
+
+  it.runIf(process.platform === "win32")(
+    "counts a unit another process has as its current folder in errors, and removes it once that process ends",
+    async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "u"));
+      file(join(dir, "u"), "f.txt", 10, 1_000_000);
+      const child = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
+        cwd: join(dir, "u"),
+      });
+      await new Promise((resolve) => child.stdout.once("data", resolve));
+
+      const held = await removeFiles(dir, { unit: "dir", match: "u" });
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      child.kill();
+      await exited;
+      const freed = await removeFiles(dir, { unit: "dir", match: "u" });
+
+      expect({
+        held: [held.deleted, held.errors],
+        freed: [freed.deleted, freed.errors],
+        left: readdirSync(dir),
+      }).toEqual({
+        held: [0, 1],
+        freed: [1, 0],
+        left: [],
+      });
+    },
+  );
 
   it("counts files it could not unlink as errors, not deleted", async () => {
     const dir = freshDir();
