@@ -1003,7 +1003,9 @@ namespace fast_fs_hash {
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
         fm.listedOnly = listed;  // as statWatchedFile_
-        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED);
+        // A followed link's record is its own entry's (its times, its attributes): its target's content is written
+        // where the target lies.
+        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED && !(link && follows));
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {
