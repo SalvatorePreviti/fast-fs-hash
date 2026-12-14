@@ -60,14 +60,14 @@ describe("paths past 260 units", () => {
 
     expect({
       counted,
-      stats: [stats.files, stats.bytes],
+      stats,
       nearest: nearest.path,
       project: project.nearestPackageJson,
       pruned: pruned.deleted,
       deepLength: t.file.length > 300,
     }).toEqual({
       counted: 3,
-      stats: [3, 3n],
+      stats: { count: 3, files: 3, dirs: 0, others: 0, bytes: 3n },
       nearest: join(t.root, "marker"),
       project: join(t.root, "package.json"),
       pruned: 1,
