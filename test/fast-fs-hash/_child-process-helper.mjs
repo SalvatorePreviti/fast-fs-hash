@@ -8,7 +8,7 @@
  *   lock-and-hang: opens a cache (acquiring exclusive lock), sends { acquired: true },
  *                  then waits for a "release" message from the parent to close/dispose
  *                  the cache and send { released: true }. If no release message arrives,
- *                  the process hangs until killed — the OS releases the lock on exit.
+ *                  the process hangs until killed or its parent is gone — the OS releases the lock on exit.
  *   watch-flush: an unref'd watcher with a flush() pending; sends { events } once it resolves.
  *   watch-error-codes: a watcher started and flushed once; prints its error codes as JSON.
  *   watch-close-then-start: a watcher closed and another started at once on the same files; prints the second's
@@ -31,6 +31,15 @@ import { digestFile, FileHashCache, threadPoolTrim, watch } from "fast-fs-hash";
 
 const args = JSON.parse(process.argv[2]);
 
+// A run that dies before its test kills this helper (a timeout, an abort) leaves no watcher or lock behind: a forked
+// helper exits once its parent's channel closes. The modes spawned without one end on their own.
+if (process.channel) {
+  process.on("disconnect", () => process.exit(1));
+  if (!process.connected) {
+    process.exit(1); // closed while this module loaded
+  }
+}
+
 if (args.mode === "lock-and-hang") {
   const cache = new FileHashCache({
     cachePath: args.cachePath,
@@ -51,7 +60,7 @@ if (args.mode === "lock-and-hang") {
     }
   });
 
-  // Hang forever — parent will either send "release" or kill us.
+  // Hang until the parent sends "release", kills this process or is gone.
   setTimeout(() => {}, 2147483647);
 }
 
@@ -217,14 +226,16 @@ if (args.mode === "watch-limit-racy") {
     },
   });
   await w.flush();
+  const baselineAt = Date.now();
   await sleep(closedS * 1000 + 3100 - Date.now());
   for (let i = 0; i < args.past; ++i) {
     writeFileSync(join(args.dir, `n${i}.txt`), "1"); // past the limit: the swap
   }
   await w.flush(); // the poll's first scan, reading the rewrites after them or before
   await w.flush(); // a scan after them
+  const inTick = { closed: baselineAt < (closedS + 3) * 1000, open: Date.now() < (openS + 3) * 1000 };
   await w.close();
-  console.log(JSON.stringify({ codes, backend: w.backend, updated: [...updated].sort() }));
+  console.log(JSON.stringify({ inTick, codes, backend: w.backend, updated: [...updated].sort() }));
 }
 
 // A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file and an untracked one it names

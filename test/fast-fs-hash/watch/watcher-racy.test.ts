@@ -45,6 +45,13 @@ function nextSecond(): number {
   return Math.floor(Date.now() / 1000) + 1;
 }
 
+/** Fails unless now is within `at`'s tick (3 s for a whole-second mtime, WATCH_RACY_COARSE_NS in WatchTypes.h): a
+ *  file read before now was then read within it, the premise of a write that keeps `at`, since a read past the tick
+ *  takes an equal stat as unchanged. */
+function expectReadWithinTick(at: number): void {
+  expect(Date.now(), "the file read within its mtime's tick").toBeLessThan((at + 3) * 1000);
+}
+
 /** `content` written to `path`, its mtime then set to `seconds`: a write the stat shows only by its size. */
 function writeAt(path: string, content: string, seconds: number): void {
   writeFileSync(path, content);
@@ -133,6 +140,9 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const seconds = at === "next" ? nextSecond() : at === "ahead" ? nextSecond() + 3600 : OLD_S;
     writeAt(join(dir, "f.txt"), "aaaa", seconds);
     const { w, batches } = await watch(dir);
+    if (at === "next") {
+      expectReadWithinTick(seconds);
+    }
     const before = netIn(dir, batches.splice(0)); // the write before start, seen by the walk: no event of it
 
     rewriteAt(join(dir, "f.txt"), now, seconds); // by content where BY_CONTENT; kqueue and inotify see the write
@@ -147,6 +157,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const at = nextSecond();
     writeAt(join(dir, "f.txt"), "aaaa", at);
     await w.flush();
+    expectReadWithinTick(at);
     const made = netIn(dir, batches.splice(0));
 
     writeAt(join(dir, "f.txt"), "bbbb", at);
@@ -162,6 +173,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     writeAt(join(added, "f.txt"), "aaaa", at);
     const { w, batches } = await watch(dir);
     w.add(added); // baselines the root before it returns
+    expectReadWithinTick(at);
 
     writeAt(join(added, "f.txt"), "bbbb", at);
     await w.flush();
@@ -176,6 +188,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     writeAt(join(dir, "g.txt"), "gggg", OLD_S);
     const { w, batches } = await watch(dir, { paths: undefined, files: [join(dir, "g.txt")] });
     w.addFiles(join(dir, "f.txt")); // baselines the file before it returns
+    expectReadWithinTick(at);
 
     rewriteAt(join(dir, "f.txt"), "bbbb", at);
     await w.flush();
@@ -196,6 +209,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     writeAt(join(outside, "t.txt"), "aaaa", at);
     symlinkSync(join(outside, "t.txt"), join(dir, "l"));
     const { w, batches } = await watch(dir, row.extra(join(dir, "l")));
+    expectReadWithinTick(at);
 
     writeAt(join(outside, "t.txt"), "bbbb", at);
     await w.flush();
@@ -214,6 +228,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     writeAt(join(outside, "t.txt"), "aaaa", at);
     symlinkSync(join(outside, "t.txt"), join(dir, "l"));
     const { w, batches } = await watch(dir, { paths: row.root(dir) });
+    expectReadWithinTick(at);
 
     writeAt(row.seen === "update l" ? join(outside, "t.txt") : join(dir, "f.txt"), "bbbb", at);
     await w.flush();
@@ -230,6 +245,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     symlinkSync(join(outside, "u.txt"), join(dir, "sub", "m"));
     symlinkSync(join(dir, "sub"), join(dir, "l"), "dir");
     const { w, batches } = await watch(dir, { followSymlinks: true });
+    expectReadWithinTick(at);
 
     lutimesSync(join(dir, "sub", "m"), at, at); // the link's own times, its target unchanged
     writeFileSync(join(dir, "marker"), "1");
@@ -246,6 +262,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const at = nextSecond();
     lutimesSync(join(dir, "l"), at, at); // the link itself racy: its content is its target path, not the file's
     const { w, batches } = await watch(dir);
+    expectReadWithinTick(at);
 
     writeFileSync(join(outside, "t.txt"), "bbbb");
     await w.flush();
@@ -281,6 +298,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
             b.events.filter((e) => e.mtimeMs === at * 1000).map((e) => `${e.type} ${relative(dir, e.path)}`),
           );
         batches.length = 0;
+        expectReadWithinTick(at);
 
         writeAt(join(dir, "f.txt"), "bbbb", at);
         await w.flush();
@@ -326,6 +344,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       writeAt(join(dir, `f${i}.txt`), "aaaa", at);
     }
     const { w, batches } = await watch(dir);
+    expectReadWithinTick(at);
     await new Promise((resolve) => setTimeout(resolve, 300)); // FSEvents delivers some of their events late
     await w.flush();
 
@@ -339,6 +358,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       const at = nextSecond();
       writeAt(join(dir, "f.txt"), "aaaa", at);
       const { w, batches } = await watch(dir);
+      expectReadWithinTick(at);
 
       writeAt(join(dir, "f.txt"), "bbbb", at);
       chmodSync(join(dir, "f.txt"), 0o000);
@@ -358,6 +378,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       const at = nextSecond();
       writeAt(join(dir, "f.txt"), "aaaa", at);
       const { w, batches } = await watch(dir);
+      expectReadWithinTick(at);
 
       writeAt(join(dir, "f.txt"), "bbbbb", at); // its size tells the write
       chmodSync(join(dir, "f.txt"), 0o000);
@@ -375,8 +396,10 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     "reports a mode change alone within the tick that leaves the file unreadable where content is compared",
     async () => {
       const dir = fresh();
-      writeAt(join(dir, "f.txt"), "aaaa", nextSecond());
+      const at = nextSecond();
+      writeAt(join(dir, "f.txt"), "aaaa", at);
       const { w, batches } = await watch(dir);
+      expectReadWithinTick(at);
 
       chmodSync(join(dir, "f.txt"), 0o000);
       await w.flush();
@@ -402,6 +425,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const at = nextSecond();
     writeAt(join(dir, "f.txt"), "aaaa", at);
     const { w, batches } = await watch(dir, row.root === "its folder" ? {} : { paths: join(dir, "f.txt") });
+    expectReadWithinTick(at);
 
     row.change(join(dir, "f.txt"), at); // Windows sends a write's record for either
     await w.flush();
@@ -414,7 +438,8 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     async () => {
       const dir = fresh();
       const file = join(dir, "f.txt");
-      writeAt(file, "aaaa", nextSecond());
+      const at = nextSecond();
+      writeAt(file, "aaaa", at);
       const { w, batches } = await watch(dir);
       const setFileTime =
         'Add-Type -Namespace W -Name K -MemberDefinition \'[DllImport("kernel32.dll")] public static extern bool ' +
@@ -424,7 +449,8 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         const s = statSync(file, { bigint: true });
         return `${s.size} ${s.mtimeNs}`;
       };
-      // Its record comes while the writer holds it, so its read is refused; no record follows the close.
+      // Its record comes while the writer holds it, so its read is refused; no record follows the close. The write
+      // moves the mtime, so the premise of `after` is that refused read within the write's own tick, not `at`'s.
       const held = ps([
         `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'None')`,
         "$s.Write([Text.Encoding]::ASCII.GetBytes('bbbb'), 0, 4)",
@@ -465,6 +491,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       const at = nextSecond();
       writeAt(join(dir, "f.txt"), "a".repeat((1 << 20) + 1), at);
       const { w, batches } = await watch(dir);
+      expectReadWithinTick(at);
 
       utimesSync(join(dir, "f.txt"), at, at); // its record: too large to read, an equal racy stat reports
       await w.flush();
