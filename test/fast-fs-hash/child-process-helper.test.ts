@@ -31,7 +31,7 @@ describe("the child process helper", () => {
         "-e",
         `const c = require("node:child_process").fork(${JSON.stringify(CHILD_SCRIPT)}, [${JSON.stringify(
           JSON.stringify({ mode: "watch-ref", dir, backend: "poll", ref: true }),
-        )}]); c.on("message", () => console.log(c.pid)); setInterval(() => {}, 1000);`,
+        )}]); c.on("message", () => console.log(c.pid));`,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
@@ -39,11 +39,11 @@ describe("the child process helper", () => {
     try {
       helper = await new Promise<number>((resolve, reject) => {
         middle.stdout.once("data", (d) => resolve(Number(String(d).trim())));
-        middle.once("exit", () => reject(new Error("the parent exited first")));
+        middle.once("exit", () => reject(new Error("the helper exited before it was ready")));
       });
       middle.kill("SIGKILL");
       // The helper holds the parent's stdout as its own, so the pipe ends only once the helper has exited too (its pid
-      // may outlive that, a zombie until reaped). It checks each second.
+      // may outlive that, a zombie until reaped).
       const exited = await once(middle.stdout, "end", { signal: AbortSignal.timeout(3000) }).then(
         () => true,
         () => false,
