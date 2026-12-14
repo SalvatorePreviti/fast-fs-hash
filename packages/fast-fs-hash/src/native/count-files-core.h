@@ -484,25 +484,6 @@ namespace fast_fs_hash {
     return s;
   }
 
-  /** UTF-8 → UTF-16 with `/` lowered to `\`. Returns empty on failure. */
-  inline std::wstring count_widen_(const std::string & s) noexcept {
-    if (s.empty()) {
-      return std::wstring();
-    }
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) {
-      return std::wstring();
-    }
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    for (auto & ch : w) {
-      if (ch == L'/') {
-        ch = L'\\';
-      }
-    }
-    return w;
-  }
-
   inline void count_files_run(
     const std::vector<std::string> & roots, const CountFilesOptions & o, CountFilesResult & res
   ) noexcept {
@@ -514,7 +495,7 @@ namespace fast_fs_hash {
       const std::string dir = std::move(stack.back());
       stack.pop_back();
 
-      std::wstring search = count_widen_(dir);
+      std::wstring search = fsh_win_file_path(dir);
       if (search.empty()) {
         continue;
       }
@@ -597,7 +578,7 @@ namespace fast_fs_hash {
       const std::string dir = std::move(stack.back());
       stack.pop_back();
 
-      std::wstring search = count_widen_(dir);
+      std::wstring search = fsh_win_file_path(dir);
       if (search.empty()) {
         continue;
       }

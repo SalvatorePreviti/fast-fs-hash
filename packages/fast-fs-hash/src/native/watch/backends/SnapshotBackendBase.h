@@ -46,7 +46,7 @@ namespace fast_fs_hash {
 #ifdef _WIN32
     out.clear();
     const HANDLE h = ::CreateFileW(
-      poll_widen_(path).c_str(),
+      fsh_win_file_path(path).c_str(),
       0,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,
@@ -115,7 +115,7 @@ namespace fast_fs_hash {
   /** Whether `path` itself is a link (a symlink; on Windows any reparse point fsh_win_link_tag takes for one). */
   inline bool watch_is_link(const char * path) {
 #ifdef _WIN32
-    const std::wstring w = poll_widen_(path);
+    const std::wstring w = fsh_win_file_path(path);
     const DWORD attr = ::GetFileAttributesW(w.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && watch_win_is_link(w, attr);
 #else

@@ -230,7 +230,7 @@ namespace fast_fs_hash {
      *  root's none (the root checks watch it once it appears). */
     void openRoot_(size_t i) {
       const std::string & root = (*this->roots_)[i];
-      const std::wstring wroot = poll_widen_(root);
+      const std::wstring wroot = fsh_win_file_path(root);
       const DWORD attr = GetFileAttributesW(wroot.c_str());
       if (attr == INVALID_FILE_ATTRIBUTES) {
         return;
@@ -415,7 +415,7 @@ namespace fast_fs_hash {
     /** Open and arm a handle on `dirPath` (watcher thread, or before it runs). A followed target's that cannot be armed
      *  is closed, its links read again at the next check. */
     void openDir_(const std::string & dirPath, std::string file, std::string report, size_t root, std::string target) {
-      const std::wstring wdir = poll_widen_(dirPath);
+      const std::wstring wdir = fsh_win_file_path(dirPath);
       HANDLE h = wdir.empty() ? INVALID_HANDLE_VALUE
                               : CreateFileW(
                                   wdir.c_str(),
@@ -891,8 +891,8 @@ namespace fast_fs_hash {
       if (a == b) {
         return true;  // fast path: exact byte match
       }
-      const std::wstring wa = poll_widen_(a);
-      const std::wstring wb = poll_widen_(b);
+      const std::wstring wa = fsh_win_file_path(a);
+      const std::wstring wb = fsh_win_file_path(b);
       return CompareStringOrdinal(
                wa.c_str(), static_cast<int>(wa.size()), wb.c_str(), static_cast<int>(wb.size()), TRUE
              ) == CSTR_EQUAL;
@@ -902,7 +902,7 @@ namespace fast_fs_hash {
      *  also gives the leaf's spelling on disk: true only when `path` is there as spelled (`spelled` false: the volume
      *  matched it in another case). */
     static bool statSpelled_(const std::string & path, bool follow, FileMeta & meta, bool & spelled, bool * link) {
-      const std::wstring w = poll_widen_(path);
+      const std::wstring w = fsh_win_file_path(path);
       WIN32_FIND_DATAW fd;
       const HANDLE h = w.empty() ? INVALID_HANDLE_VALUE : ::FindFirstFileW(w.c_str(), &fd);
       if (h == INVALID_HANDLE_VALUE) {
@@ -1144,7 +1144,7 @@ namespace fast_fs_hash {
             return false;
           }
           WIN32_FIND_DATAW fd;
-          const HANDLE h = ::FindFirstFileW(poll_widen_(path).c_str(), &fd);
+          const HANDLE h = ::FindFirstFileW(fsh_win_file_path(path).c_str(), &fd);
           if (h == INVALID_HANDLE_VALUE) {
             return false;
           }

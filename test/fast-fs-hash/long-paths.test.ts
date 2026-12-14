@@ -1,0 +1,95 @@
+// Paths past Windows' MAX_PATH (260 units) under a short root: each walker, finder and watcher backend reads them
+// as Node's fs does, whatever the system's long-path setting.
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+
+import type { WatchBatch } from "fast-fs-hash";
+import { countFiles, findNearestFile, findProjectRoot, pruneFiles, removeFiles, Watcher } from "fast-fs-hash";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+
+import { tmpRoot } from "./_tmp-root";
+import { WATCH_BACKENDS } from "./watch/_backends";
+
+const TMP_DIR = tmpRoot(__dirname, "long-paths");
+const SEGMENT = "a-folder-name-of-thirty-units-";
+
+let dirSeq = 0;
+const watchers: Watcher[] = [];
+
+beforeEach(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterEach(async () => {
+  await Promise.all(watchers.splice(0).map((w) => w.close()));
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+/** A root holding package.json and marker, and a folder below it whose file f.txt lies past 300 units. */
+function longTree(): { root: string; deep: string; file: string } {
+  const root = join(TMP_DIR, `r${dirSeq++}`);
+  let deep = root;
+  while (deep.length < 300) {
+    deep = join(deep, SEGMENT);
+  }
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(root, "package.json"), "{}");
+  writeFileSync(join(root, "marker"), "");
+  const file = join(deep, "f.txt");
+  writeFileSync(file, "1");
+  return { root, deep, file };
+}
+
+describe("paths past 260 units", () => {
+  it("counts, finds from and prunes a file past them", async () => {
+    const t = longTree();
+    const counted = await countFiles(t.root);
+    const nearest = await findNearestFile(t.deep, "marker");
+    const project = await findProjectRoot(t.deep);
+    const hourAgo = Date.now() / 1000 - 3600;
+    utimesSync(t.file, hourAgo, hourAgo);
+    const pruned = await pruneFiles(t.deep, { maxAgeMs: 60_000, keepNewest: false, dryRun: true });
+
+    expect({
+      counted,
+      nearest: nearest.path,
+      project: project.nearestPackageJson,
+      pruned: pruned.deleted,
+      deepLength: t.file.length > 300,
+    }).toEqual({
+      counted: 3,
+      nearest: join(t.root, "marker"),
+      project: join(t.root, "package.json"),
+      pruned: 1,
+      deepLength: true,
+    });
+  });
+
+  it("removes a folder whose files lie past them", async () => {
+    const t = longTree();
+
+    const removed = await removeFiles(t.root, { unit: "dir", match: SEGMENT });
+
+    expect({
+      deleted: removed.deleted,
+      folder: existsSync(join(t.root, SEGMENT)),
+      kept: existsSync(join(t.root, "marker")),
+    }).toEqual({ deleted: 1, folder: false, kept: true });
+  });
+
+  it.each(WATCH_BACKENDS)("reports a write and a create past them (%s)", async (backend) => {
+    const t = longTree();
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({ backend, paths: t.root, onChange: (b) => void batches.push(b) });
+    watchers.push(w);
+    await w.start().flush();
+
+    writeFileSync(t.file, "22");
+    writeFileSync(join(t.deep, "g.txt"), "1");
+    await w.flush();
+
+    const seen = new Set(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(t.deep, e.path)}`)));
+    expect([...seen].sort()).toEqual(["create g.txt", "update f.txt"]);
+  });
+});

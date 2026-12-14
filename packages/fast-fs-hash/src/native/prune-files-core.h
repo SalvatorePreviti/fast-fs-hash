@@ -610,7 +610,7 @@ namespace fast_fs_hash {
   inline void prune_enumerate_(
     const std::string & dir, const CountFilesOptions & filter, bool wantDirs, std::vector<PruneEntry> & out
   ) noexcept {
-    std::wstring search = count_widen_(dir);
+    std::wstring search = fsh_win_file_path(dir);
     if (search.empty()) {
       return;
     }
@@ -665,7 +665,7 @@ namespace fast_fs_hash {
 
   /** 1 removed, 0 already gone (another sweep or the owner got there first), -1 failed. */
   inline int prune_unlink_(const std::string & p) noexcept {
-    std::wstring w = count_widen_(p);
+    std::wstring w = fsh_win_file_path(p);
     if (w.empty()) {
       return -1;
     }
@@ -742,7 +742,8 @@ namespace fast_fs_hash {
       return true;
     };
 
-    std::wstring root = count_widen_(path);
+    // Children are composed in wide form from the root: a root in the long form keeps each of them openable.
+    std::wstring root = fsh_win_file_path(path, 0);
     if (root.empty() || !enter(std::move(root))) {
       return -1;
     }
@@ -774,7 +775,7 @@ namespace fast_fs_hash {
 
   /** mtime of the sweep stamp in unix-ms, or 0 when it does not exist / is unreadable. */
   inline uint64_t prune_stamp_read_(const std::string & p) noexcept {
-    std::wstring w = count_widen_(p);
+    std::wstring w = fsh_win_file_path(p);
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (w.empty() || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
       return 0;
@@ -788,7 +789,7 @@ namespace fast_fs_hash {
 
   /** Create/refresh the stamp. Best-effort: a read-only directory just keeps sweeping. */
   inline void prune_stamp_write_(const std::string & p) noexcept {
-    std::wstring w = count_widen_(p);
+    std::wstring w = fsh_win_file_path(p);
     if (w.empty()) {
       return;
     }
@@ -812,7 +813,7 @@ namespace fast_fs_hash {
 
   /** Free bytes on `path`'s volume (available to the caller). */
   inline bool prune_free_bytes_(const std::string & path, uint64_t & out) noexcept {
-    std::wstring w = count_widen_(path);
+    std::wstring w = fsh_win_file_path(path);
     if (w.empty()) {
       return false;
     }
@@ -868,7 +869,7 @@ namespace fast_fs_hash {
   inline bool prune_root_identity_(const std::string & path, uint64_t & volume, uint64_t & file) noexcept {
 #ifdef _WIN32
     const HANDLE h = ::CreateFileW(
-      count_widen_(path).c_str(),
+      fsh_win_file_path(path).c_str(),
       FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,

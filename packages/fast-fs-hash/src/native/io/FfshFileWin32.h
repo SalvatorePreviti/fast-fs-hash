@@ -38,13 +38,10 @@ namespace fast_fs_hash {
 
   /**
    * UTF-8 → UTF-16, FfshFile's one path converter: into the caller's scratch when it fits, else the heap.
-   * A path of LONG_FROM units or more once resolved is made absolute and `\\?\`-prefixed, as Node's fs does,
-   * since the plain form fails past MAX_PATH; a shorter one is passed as given.
+   * A path of FSH_WIN_LONG_FROM units or more once resolved takes fsh_win_long_path's form; a shorter one is
+   * passed as given.
    */
   struct WPath : NonCopyable {
-    /** MAX_PATH - 12: CreateDirectoryW's limit, the lowest of the calls FfshFile makes (CreateFileW's is MAX_PATH). */
-    static constexpr int LONG_FROM = MAX_PATH - 12;
-
     const wchar_t * data = nullptr;
 
     /** Length in units, without the NUL. */
@@ -73,7 +70,7 @@ namespace fast_fs_hash {
         this->data = this->heap_;
       }
       this->len = wlen - 1;
-      if (this->len >= LONG_FROM || !is_absolute_(this->data)) [[unlikely]] {
+      if (static_cast<DWORD>(this->len) >= FSH_WIN_LONG_FROM || !is_absolute_(this->data)) [[unlikely]] {
         this->namespace_();  // a relative path's length is the resolved one's, the one Win32 limits
       }
     }
@@ -85,38 +82,25 @@ namespace fast_fs_hash {
    private:
     wchar_t * heap_ = nullptr;
 
-    /** `data` as `\\?\` + its full path; left as is when already a `\\?\` or `\\.\` path, when its full path is under
-     *  LONG_FROM, or when it cannot resolve. */
+    /** `data` as fsh_win_long_path makes it, when its full path is FSH_WIN_LONG_FROM units or more. */
     FSH_COLD void namespace_() noexcept {
-      const wchar_t * w = this->data;
-      if (is_namespaced_(w)) {
-        return;
-      }
-      const DWORD need = GetFullPathNameW(w, 0, nullptr, nullptr);  // with its NUL
-      if (need == 0 || need - 1 < static_cast<DWORD>(LONG_FROM)) {
+      const DWORD need = GetFullPathNameW(this->data, 0, nullptr, nullptr);  // with its NUL
+      if (need == 0 || need - 1 < FSH_WIN_LONG_FROM) {
         return;  // short once resolved: passed as given
       }
-      // 6 units before the full path: "\\?\UNC" (7) takes the place of a share's first backslash
-      auto * buf = static_cast<wchar_t *>(malloc((static_cast<size_t>(need) + 6) * sizeof(wchar_t)));
+      auto * buf = static_cast<wchar_t *>(malloc((static_cast<size_t>(need) + 8) * sizeof(wchar_t)));
       if (!buf) [[unlikely]] {
         return;
       }
-      wchar_t * full = buf + 6;
-      const DWORD n = GetFullPathNameW(w, need, full, nullptr);  // without its NUL
-      if (n == 0 || n >= need) [[unlikely]] {
+      const DWORD n = fsh_win_long_path(this->data, buf, need + 8, FSH_WIN_LONG_FROM);
+      if (n == 0) [[unlikely]] {
         free(buf);
         return;
       }
-      wchar_t * start = full;  // a device path (`\\.\nul`) stays as resolved
-      if (!is_namespaced_(full)) {
-        const bool share = full[0] == L'\\' && full[1] == L'\\';  // \\server\share → \\?\UNC\server\share
-        start = full - (share ? 6 : 4);
-        wmemcpy(start, share ? L"\\\\?\\UNC" : L"\\\\?\\", share ? 7 : 4);
-      }
       free(this->heap_);
       this->heap_ = buf;
-      this->data = start;
-      this->len = static_cast<int>((full + n) - start);
+      this->data = buf;
+      this->len = static_cast<int>(n);
     }
 
     /** `X:\` or `X:/`, a share or a namespaced path: one the working directory does not change. */
@@ -128,10 +112,6 @@ namespace fast_fs_hash {
         return sep(w[1]);
       }
       return ((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) && w[1] == L':' && sep(w[2]);
-    }
-
-    static bool is_namespaced_(const wchar_t * w) noexcept {
-      return w[0] == L'\\' && w[1] == L'\\' && (w[2] == L'?' || w[2] == L'.') && w[3] == L'\\';
     }
   };
 
@@ -1001,7 +981,7 @@ namespace fast_fs_hash {
    * Concatenates a root prefix with relative packed paths into a fixed
    * path_buf: [rootPath\\][relativePath\0], converting '/' to '\\'.
    * A pre-allocated wpath_scratch avoids per-file heap allocation when
-   * converting UTF-8 → UTF-16 via WPath, for paths under WPath::LONG_FROM.
+   * converting UTF-8 → UTF-16 via WPath, for paths under FSH_WIN_LONG_FROM.
    *
    * Lifecycle: init() once with root path, then resolve()+stat/hash per file.
    */
