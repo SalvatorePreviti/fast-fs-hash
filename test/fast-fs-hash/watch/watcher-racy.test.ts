@@ -163,23 +163,55 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     expect(netIn(dir, batches)).toEqual(["update l"]);
   });
 
-  it.skipIf(process.platform === "win32")(
-    "reports nothing for a link in the tree, its own mtime within the tick, when the file outside it is rewritten",
-    async () => {
-      const dir = fresh();
-      const outside = fresh();
-      writeFileSync(join(outside, "t.txt"), "aaaa");
-      symlinkSync(join(outside, "t.txt"), join(dir, "l"));
-      const at = nextSecond();
-      lutimesSync(join(dir, "l"), at, at); // the link itself racy: its content is its target path, not the file's
-      const { w, batches } = await watch(dir);
+  it.each([
+    { how: "a file root", root: (dir: string) => join(dir, "f.txt"), seen: "update f.txt" },
+    { how: "a file root that is a link, at the link", root: (dir: string) => join(dir, "l"), seen: "update l" },
+  ])("reports such a write to $how", async (row) => {
+    const dir = fresh();
+    const outside = fresh();
+    const at = nextSecond();
+    writeAt(join(dir, "f.txt"), "aaaa", at);
+    writeAt(join(outside, "t.txt"), "aaaa", at);
+    symlinkSync(join(outside, "t.txt"), join(dir, "l"));
+    const { w, batches } = await watch(dir, { paths: row.root(dir) });
 
-      writeFileSync(join(outside, "t.txt"), "bbbb");
-      await w.flush();
+    writeAt(row.seen === "update l" ? join(outside, "t.txt") : join(dir, "f.txt"), "bbbb", at);
+    await w.flush();
 
-      expect(netIn(dir, batches)).toEqual([]);
-    },
-  );
+    expect(netIn(dir, batches)).toEqual([row.seen]);
+  });
+
+  it("reports nothing for a followed link's own mtime set within its target's tick, at it and under a link to its folder", async () => {
+    const dir = fresh();
+    const outside = fresh();
+    const at = nextSecond();
+    writeAt(join(outside, "u.txt"), "aaaa", at);
+    mkdirSync(join(dir, "sub"));
+    symlinkSync(join(outside, "u.txt"), join(dir, "sub", "m"));
+    symlinkSync(join(dir, "sub"), join(dir, "l"), "dir");
+    const { w, batches } = await watch(dir, { followSymlinks: true });
+
+    lutimesSync(join(dir, "sub", "m"), at, at); // the link's own times, its target unchanged
+    writeFileSync(join(dir, "marker"), "1");
+    await w.flush();
+
+    expect(netIn(dir, batches)).toEqual(["create marker"]);
+  });
+
+  it("reports nothing for a link in the tree, its own mtime within the tick, when the file outside it is rewritten", async () => {
+    const dir = fresh();
+    const outside = fresh();
+    writeFileSync(join(outside, "t.txt"), "aaaa");
+    symlinkSync(join(outside, "t.txt"), join(dir, "l"));
+    const at = nextSecond();
+    lutimesSync(join(dir, "l"), at, at); // the link itself racy: its content is its target path, not the file's
+    const { w, batches } = await watch(dir);
+
+    writeFileSync(join(outside, "t.txt"), "bbbb");
+    await w.flush();
+
+    expect(netIn(dir, batches)).toEqual([]);
+  });
 
   it("reports a write after start once, its mtime the clock's", async () => {
     const dir = fresh();
