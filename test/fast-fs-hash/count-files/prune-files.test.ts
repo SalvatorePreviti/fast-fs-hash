@@ -494,6 +494,31 @@ describe("pruneFiles", () => {
     },
   );
 
+  it.runIf(process.platform === "win32")(
+    "counts a unit another sweep is removing in neither result's errors",
+    async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, "u"));
+      for (let i = 0; i < 2000; i++) {
+        file(join(dir, "u"), `f${i}.txt`, 10, 1_000_000);
+      }
+
+      const pending = removeFiles(dir, { unit: "dir", match: "u" });
+      const sync = removeFilesSync(dir, { unit: "dir", match: "u" });
+      const async = await pending;
+
+      expect({
+        deleted: sync.deleted + async.deleted,
+        errors: [sync.errors, async.errors],
+        left: readdirSync(dir),
+      }).toEqual({
+        deleted: 1,
+        errors: [0, 0],
+        left: [],
+      });
+    },
+  );
+
   it("counts files it could not unlink as errors, not deleted", async () => {
     const dir = freshDir();
     for (let i = 0; i < 3; i++) {

@@ -1896,8 +1896,10 @@ rules — and the counts in `PruneResult` read as directories (`deletedBytes` is
 files removed). Symlinks are never candidates and are never followed, in either mode: one inside an
 evicted tree is unlinked, its target untouched (on Windows a junction is one too); one that replaces a
 directory while the tree is being removed is never followed: it and the directories above it stay, and the
-candidate counts in `errors`. A read-only file is removed, as `unlink` ignores the mode; on Windows a
-read-only directory too, while on POSIX one holding entries stays (they cannot be unlinked from it). A tree
+candidate counts in `errors`. A read-only file is removed, as `unlink` ignores the mode (on Windows, unless
+its ACL also denies changing its attributes); on Windows a read-only directory too, while on POSIX one
+holding entries stays unless the process may override permissions (root). On Windows a unit another
+process holds open for deletion (another sweep removing it) counts in neither `deleted` nor `errors`. A tree
 of any depth is removed (as deep as the process may hold open directories, one per level; on Windows,
 within 32,767 UTF-16 units of path), but never across into another file system: a mount inside it is left
 in place with the directories around it, and the candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the

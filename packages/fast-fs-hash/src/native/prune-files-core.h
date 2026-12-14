@@ -722,26 +722,30 @@ namespace fast_fs_hash {
 
   /** Whether folder `w`, refused by a sharing violation to a deleting open, is held by a handle with DELETE access
    *  (another deleting walk, which removes it): one that only refuses to share DELETE (a process's current folder, a
-   *  scan) lets an open without DELETE through. */
+   *  scan) lets a read without DELETE through, and one that refuses to share reading lets none. */
   inline bool prune_held_by_delete_(const std::wstring & w) noexcept {
     if (::GetLastError() != ERROR_SHARING_VIOLATION) {
       return false;
     }
-    // A data access: an open asking attributes alone skips the share check.
-    const HANDLE h = ::CreateFileW(
-      w.c_str(),
-      FILE_LIST_DIRECTORY | SYNCHRONIZE,
-      FILE_SHARE_READ | FILE_SHARE_WRITE,
-      nullptr,
-      OPEN_EXISTING,
-      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-      nullptr
-    );
-    if (h != INVALID_HANDLE_VALUE) {
+    // A data access each: an open asking attributes alone skips the share check.
+    const auto opens = [&w](DWORD share) noexcept {
+      const HANDLE h = ::CreateFileW(
+        w.c_str(),
+        FILE_LIST_DIRECTORY | SYNCHRONIZE,
+        share,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr
+      );
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
       ::CloseHandle(h);
-      return false;
-    }
-    return ::GetLastError() == ERROR_SHARING_VIOLATION;
+      return true;
+    };
+    return !opens(FILE_SHARE_READ | FILE_SHARE_WRITE) && ::GetLastError() == ERROR_SHARING_VIOLATION &&
+      opens(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
   }
 
   /** 1 removed, 0 already gone, -1 failed. */
