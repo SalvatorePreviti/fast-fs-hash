@@ -1895,7 +1895,7 @@ rules — and the counts in `PruneResult` read as directories (`deletedBytes` is
 files removed). Symlinks are never candidates and are never followed, in either mode: one inside an
 evicted tree is unlinked, its target untouched; on Linux, macOS and FreeBSD even one that replaces a
 directory while the tree is being removed. A tree of any depth is removed (as deep as the process may
-hold open directories, one per level; on Windows, within its path length limit), but never across into
+hold open directories, one per level), but never across into
 another file system: a mount inside it is left in place with the directories around it, and the
 candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
 same file system is not recognized as one. On Windows a volume mount point, like a junction, is never entered, only removed as a link.

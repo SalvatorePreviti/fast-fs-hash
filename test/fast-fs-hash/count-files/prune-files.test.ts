@@ -424,6 +424,28 @@ describe("pruneFiles", () => {
     expect(r).toEqual({ scanned: 5, deleted: 3, deletedBytes: 30n, errors: 0, kept: 2 });
   });
 
+  it("removes a read-only file, a folder holding one and a read-only folder, as unlink and rmdir ignore the mode", async () => {
+    const dir = freshDir();
+    file(dir, "ro.log", 10, 1_000_000);
+    chmodSync(join(dir, "ro.log"), 0o444);
+    mkdirSync(join(dir, "holds"));
+    file(join(dir, "holds"), "ro.txt", 10, 1_000_000);
+    chmodSync(join(dir, "holds", "ro.txt"), 0o444);
+    mkdirSync(join(dir, "itself"));
+    chmodSync(join(dir, "itself"), 0o555);
+
+    const files = await removeFiles(dir, { match: "*.log" });
+    const dirs = await removeFiles(dir, { unit: "dir", match: ["holds", "itself"] });
+
+    expect({ files: [files.deleted, files.errors], dirs: [dirs.deleted, dirs.errors], left: readdirSync(dir) }).toEqual(
+      {
+        files: [1, 0],
+        dirs: [2, 0],
+        left: [],
+      },
+    );
+  });
+
   it("counts files it could not unlink as errors, not deleted", async () => {
     const dir = freshDir();
     for (let i = 0; i < 3; i++) {

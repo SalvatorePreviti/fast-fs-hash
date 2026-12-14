@@ -139,8 +139,8 @@ export interface PruneFilesOptions {
    * candidates whose own mtime is past the cutoff. The file mode gets both from the scan.
    *
    * Symlinks are never candidates and never followed, in either mode. Under `"dir"` an
-   * evicted tree goes at any depth (bounded by the open-file limit, one directory per level;
-   * on Windows, by the path length limit), but never across into another file system: a
+   * evicted tree goes at any depth (bounded by the open-file limit, one directory per level),
+   * but never across into another file system: a
    * mount inside it stays, with the directories around it, and the candidate counts in
    * `errors`. On Windows a volume mount point, like a junction, is only removed as a link.
    */

@@ -663,19 +663,94 @@ namespace fast_fs_hash {
     return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
   }
 
-  /** 1 removed, 0 already gone (another sweep or the owner got there first), -1 failed. */
-  inline int prune_unlink_(const std::string & p) noexcept {
-    std::wstring w = fsh_win_file_path(p);
-    if (w.empty()) {
-      return -1;
+  /** Deletes the entry open as `h` (with DELETE and FILE_WRITE_ATTRIBUTES access) when it is closed, a read-only one
+   *  too, as POSIX unlink and rmdir ignore the mode: whether it is marked. */
+  inline bool prune_dispose_(HANDLE h) noexcept {
+    FILE_DISPOSITION_INFO_EX ex{
+      FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
+      FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+    };
+    if (::SetFileInformationByHandle(h, FileDispositionInfoEx, &ex, sizeof(ex))) [[likely]] {
+      return true;
     }
-    return ::DeleteFileW(w.c_str()) != 0 ? 1 : prune_gone_() ? 0 : -1;
+    const DWORD error = ::GetLastError();
+    if (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_FUNCTION) {
+      return false;
+    }
+    // Before Windows 10 1809, or a file system with no POSIX delete (FAT): clear read-only, then the plain flag.
+    FILE_BASIC_INFO basic;
+    if (
+      ::GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic)) &&
+      (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0
+    ) {
+      basic.FileAttributes &= ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
+      if (basic.FileAttributes == 0) {
+        basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+      }
+      ::SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic));
+    }
+    FILE_DISPOSITION_INFO plain{TRUE};
+    return ::SetFileInformationByHandle(h, FileDispositionInfo, &plain, sizeof(plain)) != 0;
+  }
+
+  /** Deletes `w` itself, never through a link (a link is removed as one): 1 removed, 0 already gone (another sweep
+   *  or the owner got there first), -1 failed. */
+  inline int prune_delete_(const std::wstring & w) noexcept {
+    const HANDLE h = ::CreateFileW(
+      w.c_str(),
+      DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr
+    );
+    if (h == INVALID_HANDLE_VALUE) {
+      return prune_gone_() ? 0 : -1;
+    }
+    const bool marked = prune_dispose_(h);
+    ::CloseHandle(h);
+    return marked ? 1 : -1;
+  }
+
+  /** 1 removed, 0 already gone, -1 failed. */
+  inline int prune_unlink_(const std::string & p) noexcept {
+    const std::wstring w = fsh_win_file_path(p);
+    return w.empty() ? -1 : prune_delete_(w);
+  }
+
+  /** Each entry of the folder open as `h` but . and .. for `visit(info, name)`: false when it cannot be listed whole.
+   */
+  template <typename Fn>
+  // called once per entry: forwarding would move it on the first call
+  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
+  inline bool prune_list_handle_(HANDLE h, Fn && visit) noexcept {
+    alignas(8) unsigned char buf[64 * 1024];
+    FILE_INFO_BY_HANDLE_CLASS kind = FileFullDirectoryRestartInfo;
+    for (;;) {
+      if (!::GetFileInformationByHandleEx(h, kind, buf, sizeof(buf))) {
+        return ::GetLastError() == ERROR_NO_MORE_FILES;
+      }
+      kind = FileFullDirectoryInfo;
+      for (size_t at = 0;;) {
+        const auto * e = reinterpret_cast<const FILE_FULL_DIR_INFO *>(buf + at);
+        const std::wstring_view name(e->FileName, e->FileNameLength / sizeof(wchar_t));
+        if (name != L"." && name != L"..") {
+          visit(*e, name);
+        }
+        if (e->NextEntryOffset == 0) {
+          break;
+        }
+        at += e->NextEntryOffset;
+      }
+    }
   }
 
   inline int prune_unlink_(const PruneEntry & entry) noexcept { return prune_unlink_(entry.path); }
 
-  /** Win32 counterpart of the POSIX prune_walk_tree_. A reparse point (symlink, junction, volume mount) is never
-   *  entered, only removed as itself, so the walk stays on the tree's volume; depth is bounded by the path limit. */
+  /** Win32 counterpart of the POSIX prune_walk_tree_, on handles: a reparse point is never entered, only removed as
+   *  itself. A deleting walk holds each folder it is in open without FILE_SHARE_DELETE, so no folder on the path can be
+   *  renamed or replaced by a link meanwhile; one that opens as a link or a file is neither entered nor removed. */
   inline int prune_walk_tree_(
     const std::string & path, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs
   ) noexcept {
@@ -683,6 +758,7 @@ namespace fast_fs_hash {
 
     struct Frame {
       std::wstring path;
+      HANDLE h;
       std::vector<std::wstring> subdirs;
       size_t next;
       bool ok;
@@ -690,51 +766,59 @@ namespace fast_fs_hash {
     struct Leaf {
       std::wstring name;
       uint64_t size;
-      bool dirLink;  // a directory reparse point: RemoveDirectoryW drops the link, never the target
     };
     std::vector<Frame> stack;
     std::vector<Leaf> leaves;
 
-    // Lists `dir` whole, deletes its leaves and pushes its frame. False when it cannot be listed.
+    // Opens and lists `dir` whole, deletes its leaves and pushes its frame. False when it cannot be listed or is no
+    // longer a folder.
     const auto enter = [&](std::wstring dir) noexcept -> bool {
-      WIN32_FIND_DATAW fd;
-      HANDLE h = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
+      const HANDLE h = ::CreateFileW(
+        dir.c_str(),
+        FILE_LIST_DIRECTORY | SYNCHRONIZE | FILE_READ_ATTRIBUTES | (willDelete ? DELETE | FILE_WRITE_ATTRIBUTES : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE | (willDelete ? 0 : FILE_SHARE_DELETE),
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr
+      );
       if (h == INVALID_HANDLE_VALUE) {
         return prune_gone_();  // already gone: nothing to delete, nothing pushed
       }
-      Frame frame{std::move(dir), {}, 0, true};
+      FILE_ATTRIBUTE_TAG_INFO kind;
+      if (
+        !::GetFileInformationByHandleEx(h, FileAttributeTagInfo, &kind, sizeof(kind)) ||
+        (kind.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY
+      ) {
+        ::CloseHandle(h);
+        return false;
+      }
+      Frame frame{std::move(dir), h, {}, 0, true};
       leaves.clear();
-      do {
-        const wchar_t * wname = fd.cFileName;
-        if (wname[0] == L'.' && (wname[1] == L'\0' || (wname[1] == L'.' && wname[2] == L'\0'))) {
-          continue;
-        }
-        const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool isReparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-        const uint64_t size = isDir ? 0 : ((static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow);
+      frame.ok = prune_list_handle_(h, [&](const FILE_FULL_DIR_INFO & e, std::wstring_view name) {
+        const bool isDir = (e.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool isReparse = (e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        const uint64_t size = isDir ? 0 : static_cast<uint64_t>(e.EndOfFile.QuadPart);
         if (!isReparse) {
-          ULARGE_INTEGER ft;
-          ft.LowPart = fd.ftLastWriteTime.dwLowDateTime;
-          ft.HighPart = fd.ftLastWriteTime.dwHighDateTime;
-          const uint64_t mtimeMs = ft.QuadPart / 10000ULL - 11644473600000ULL;  // 100ns since 1601 → ms since 1970
+          // 100ns since 1601 → ms since 1970
+          const uint64_t mtimeMs = static_cast<uint64_t>(e.LastWriteTime.QuadPart) / 10000ULL - 11644473600000ULL;
           if (mtimeMs > newestMs) {
             newestMs = mtimeMs;
           }
         }
         if (isDir && !isReparse) {
-          frame.subdirs.emplace_back(wname);
+          frame.subdirs.emplace_back(name);
         } else if (willDelete) {
-          leaves.push_back(Leaf{wname, size, isDir});
+          leaves.push_back(Leaf{std::wstring(name), size});
         } else {
           bytes += size;
         }
-      } while (::FindNextFileW(h, &fd));
-      ::FindClose(h);
+      });
       for (const Leaf & leaf : leaves) {
-        const std::wstring child = frame.path + L"\\" + leaf.name;
-        if ((leaf.dirLink ? ::RemoveDirectoryW(child.c_str()) : ::DeleteFileW(child.c_str())) != 0) {
+        const int removed = prune_delete_(frame.path + L"\\" + leaf.name);
+        if (removed > 0) {
           bytes += leaf.size;
-        } else if (!prune_gone_()) {
+        } else if (removed < 0) {
           frame.ok = false;
         }
       }
@@ -760,9 +844,10 @@ namespace fast_fs_hash {
         continue;
       }
       int removed = top.ok ? 1 : -1;
-      if (removed > 0 && willDelete && ::RemoveDirectoryW(top.path.c_str()) == 0) {
-        removed = prune_gone_() ? 0 : -1;
+      if (removed > 0 && willDelete && !prune_dispose_(top.h)) {
+        removed = -1;
       }
+      ::CloseHandle(top.h);  // a disposed folder goes now
       stack.pop_back();
       if (stack.empty()) {
         return removed;
