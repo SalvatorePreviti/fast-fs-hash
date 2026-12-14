@@ -663,8 +663,9 @@ const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 | `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, in a `.git` folder, behind a symlinked folder or a folder with no entry below, on neither disk nor index, an unreadable index or file, a FIFO or socket with no entry below, a non-ASCII name not in the index under `core.precomposeUnicode`, or content git would convert (a filter, an encoding, a CR under a line-ending rule) |
 
 `options.root` names the work tree (the innermost folder holding a `.git` at or above it; default the working
-directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows a tracked file whose
-stat must be compared answers `"unknown"` for now.
+directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
+for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink still a symlink there
+answers `"unknown"`.
 
 ### Dispose
 

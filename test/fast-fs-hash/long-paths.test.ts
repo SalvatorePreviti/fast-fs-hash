@@ -1,10 +1,20 @@
 // Paths past Windows' MAX_PATH (260 units) under a short root: each walker, finder and watcher backend reads them
 // as Node's fs does, whatever the system's long-path setting.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
-import { countFiles, dirStats, findNearestFile, findProjectRoot, pruneFiles, removeFiles, Watcher } from "fast-fs-hash";
+import {
+  countFiles,
+  dirStats,
+  findNearestFile,
+  findProjectRoot,
+  gitStatusSync,
+  pruneFiles,
+  removeFiles,
+  Watcher,
+} from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -90,6 +100,32 @@ describe("paths past 260 units", () => {
       marker: existsSync(join(t.deep, ".fast-fs-hash-prune")),
       again: again.skipped,
     }).toEqual({ deleted: 1, gone: true, marker: true, again: true });
+  });
+
+  it("answers a tracked file past them as git does, clean, then modified once rewritten", () => {
+    const t = longTree();
+    const env = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null", // git for Windows maps it, as gitStatus does
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@t",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@t",
+    };
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: t.root, env });
+    git("init", "-q");
+    git("config", "core.longpaths", "true"); // git for Windows' own reach past MAX_PATH
+    const minuteAgo = Date.now() / 1000 - 60;
+    utimesSync(t.file, minuteAgo, minuteAgo); // the index written after it: its stat trusted
+    git("add", "-A");
+    git("commit", "-qm", "c");
+
+    const before = gitStatusSync([t.file], { root: t.root, env });
+    writeFileSync(t.file, "2");
+    const after = gitStatusSync([t.file], { root: t.root, env });
+
+    expect({ before, after }).toEqual({ before: ["clean"], after: ["modified"] });
   });
 
   it("removes a folder whose files lie past them", async () => {
