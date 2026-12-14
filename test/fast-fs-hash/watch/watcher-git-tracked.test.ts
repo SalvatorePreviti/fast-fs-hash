@@ -65,7 +65,8 @@ function repo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
 }
 
 /** A started watcher and its events since the last read, each "<type> <path from dir>" ("." for dir itself),
- *  delivered by flush() alone (a 10 s debounce). */
+ *  delivered by flush() alone (a 10 s debounce), an update after a create or an update of the same path folded: a
+ *  writeFileSync truncates, then writes, and a record read between them reports the size-0 state too. */
 async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher; events: () => Promise<string[]> }> {
   const batches: WatchBatch[] = [];
   const w = new Watcher({
@@ -78,10 +79,19 @@ async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher
   await w.start().flush();
   const events = async (): Promise<string[]> => {
     await w.flush();
-    return batches
+    const lines = batches
       .splice(0)
       .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/") || "."}`))
       .sort();
+    const written = new Set<string>();
+    return lines.filter((line) => {
+      const path = line.slice(line.indexOf(" ") + 1);
+      const folded = line.startsWith("update ") && written.has(path);
+      if (!line.startsWith("delete ")) {
+        written.add(path);
+      }
+      return !folded;
+    });
   };
   return { w, events };
 }
