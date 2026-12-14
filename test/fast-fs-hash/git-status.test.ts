@@ -231,7 +231,7 @@ describe("gitStatus", () => {
           "deleted.txt": "deleted",
           "now-folder.txt": "deleted",
           "now-link.txt": "modified",
-          link: "modified",
+          link: isWindows ? "unknown" : "modified", // git for Windows reads a link's target by its readlink
           "exec.txt": isWindows ? "clean" : "modified",
           "assumed.txt": "clean",
           "skipped.txt": "clean",
@@ -252,7 +252,7 @@ describe("gitStatus", () => {
           "deleted",
           "deleted",
           "modified",
-          "modified",
+          isWindows ? "unknown" : "modified",
           isWindows ? "clean" : "modified",
           "clean",
           "clean",
@@ -479,7 +479,7 @@ describe("gitStatus", () => {
     },
   );
 
-  it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index, a file or a kind it cannot read, an untracked FIFO git does not list, and tracked for a FIFO or socket where git tracks a folder", () => {
+  it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index it cannot read", () => {
     const caseful = repo({ "a.txt": "one\n" });
     git(caseful, "config", "core.ignoreCase", "false");
     const blob = git(caseful, "rev-parse", ":a.txt");
@@ -511,63 +511,71 @@ describe("gitStatus", () => {
       return gitStatusSync([join(attributed, "a.txt")], { root: attributed, env })[0];
     };
 
-    const special = repo({ "fifo.txt": "one\n", "locked.txt": "one\n" });
-    unlinkSync(join(special, "fifo.txt"));
-    execFileSync("mkfifo", [join(special, "fifo.txt")]);
-    execFileSync("mkfifo", [join(special, "pipe")]); // untracked: git lists no FIFO
-    mkdirSync(join(special, "gone"));
-    writeFileSync(join(special, "gone", "a.txt"), "one\n");
-    git(special, "add", "gone/a.txt");
-    git(special, "commit", "-qm", "gone");
-    rmSync(join(special, "gone"), { recursive: true });
-    execFileSync("mkfifo", [join(special, "gone")]); // a FIFO where git tracks a folder: as a path gone
-    mkdirSync(join(special, "sock"));
-    writeFileSync(join(special, "sock", "a.txt"), "one\n");
-    git(special, "add", "sock/a.txt");
-    git(special, "commit", "-qm", "sock");
-    rmSync(join(special, "sock"), { recursive: true });
-    // Unix sockets, bound by relative name (a socket path is capped near 104 bytes) and left by the exiting process.
-    const bind =
-      "for (const p of process.argv.slice(1)) require('net').createServer().listen(p); setTimeout(() => process.exit(0), 50)";
-    execFileSync(process.execPath, ["-e", bind, "sock", "socket"], { cwd: special });
-    writeFileSync(join(special, "locked.txt"), "two\n");
-    chmodSync(join(special, "locked.txt"), 0o000);
-
     const broken = join(TMP_DIR, "broken");
     mkdirSync(broken);
     git(broken, "init", "-q");
     mkdirSync(join(broken, ".git", "index"));
     writeFileSync(join(broken, "a.txt"), "one\n");
 
-    try {
-      expect({
-        caseful: statuses(caseful, ["a.txt", "A.txt"]),
-        links: statuses(links, ["l", "m", "t.txt"]),
-        attributed: {
-          home: attributedAs("~/attributes", GIT_ENV),
-          noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
-          absolute: attributedAs(attributes, GIT_ENV),
-        },
-        special: statuses(special, ["fifo.txt", "pipe", "gone", "sock", "socket", "locked.txt"]),
-        broken: statuses(realpathSync(broken), ["a.txt"]),
-      }).toEqual({
-        caseful: { "a.txt": "untracked", "A.txt": "clean" },
-        links: { l: "clean", m: "modified", "t.txt": "modified" },
-        attributed: { home: "unknown", noHome: "modified", absolute: "unknown" },
-        special: {
+    expect({
+      caseful: statuses(caseful, ["a.txt", "A.txt"]),
+      links: statuses(links, ["l", "m", "t.txt"]),
+      attributed: {
+        home: attributedAs("~/attributes", GIT_ENV),
+        noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
+        absolute: attributedAs(attributes, GIT_ENV),
+      },
+      broken: statuses(realpathSync(broken), ["a.txt"]),
+    }).toEqual({
+      caseful: { "a.txt": "untracked", "A.txt": "clean" },
+      // a link over a link: git for Windows compares the target's length, which it reads by its readlink
+      links: isWindows
+        ? { l: "unknown", m: "unknown", "t.txt": "modified" }
+        : { l: "clean", m: "modified", "t.txt": "modified" },
+      attributed: { home: "unknown", noHome: "modified", absolute: "unknown" },
+      broken: { "a.txt": "unknown" },
+    });
+  });
+
+  it.skipIf(isWindows)(
+    "answers unknown for a kind or a file it cannot read, an untracked FIFO git does not list, and tracked for a FIFO or socket where git tracks a folder",
+    () => {
+      const special = repo({ "fifo.txt": "one\n", "locked.txt": "one\n" });
+      unlinkSync(join(special, "fifo.txt"));
+      execFileSync("mkfifo", [join(special, "fifo.txt")]);
+      execFileSync("mkfifo", [join(special, "pipe")]); // untracked: git lists no FIFO
+      mkdirSync(join(special, "gone"));
+      writeFileSync(join(special, "gone", "a.txt"), "one\n");
+      git(special, "add", "gone/a.txt");
+      git(special, "commit", "-qm", "gone");
+      rmSync(join(special, "gone"), { recursive: true });
+      execFileSync("mkfifo", [join(special, "gone")]); // a FIFO where git tracks a folder: as a path gone
+      mkdirSync(join(special, "sock"));
+      writeFileSync(join(special, "sock", "a.txt"), "one\n");
+      git(special, "add", "sock/a.txt");
+      git(special, "commit", "-qm", "sock");
+      rmSync(join(special, "sock"), { recursive: true });
+      // Unix sockets, bound by relative name (a socket path is capped near 104 bytes) and left by the exiting process.
+      const bind =
+        "for (const p of process.argv.slice(1)) require('net').createServer().listen(p); setTimeout(() => process.exit(0), 50)";
+      execFileSync(process.execPath, ["-e", bind, "sock", "socket"], { cwd: special });
+      writeFileSync(join(special, "locked.txt"), "two\n");
+      chmodSync(join(special, "locked.txt"), 0o000);
+
+      try {
+        expect(statuses(special, ["fifo.txt", "pipe", "gone", "sock", "socket", "locked.txt"])).toEqual({
           "fifo.txt": "unknown",
           pipe: "unknown",
           gone: "tracked",
           sock: "tracked",
           socket: "unknown",
           "locked.txt": "unknown",
-        },
-        broken: { "a.txt": "unknown" },
-      });
-    } finally {
-      chmodSync(join(special, "locked.txt"), 0o644);
-    }
-  });
+        });
+      } finally {
+        chmodSync(join(special, "locked.txt"), 0o644);
+      }
+    },
+  );
 
   it("reads attributes from each file git reads them from, the stat core.checkStat names, and a repository's own object format", () => {
     const FILTER = "*.txt filter=x\n";
@@ -667,13 +675,13 @@ describe("gitStatus", () => {
       indexOnlySubFolderFirst: { sub: "tracked", "sub/a.txt": "unknown" }, // its folder asked too: the same answer
       none: { "a.txt": "modified" },
       minimal: { "a.txt": "clean" }, // git trusts the stat it compares, as git diff does
-      fullStat: { "b.txt": "modified" },
+      fullStat: { "b.txt": isWindows ? "clean" : "modified" }, // Windows: the name keeps its creation time (tunneling)
       minimalCrlf: { "a.txt": "modified" },
       globalSha256: ["clean"],
       includedSha256: { "a.txt": "clean" },
       worktreeSha256: { "a.txt": "clean" },
       otherSectionSha256: { "a.txt": "clean" },
-      globalWorktreeConfig: ["modified"],
+      globalWorktreeConfig: [isWindows ? "clean" : "modified"], // Windows: git init sets core.fileMode false
     });
   });
 
@@ -722,7 +730,7 @@ describe("gitStatus", () => {
           "gone.txt": "unknown",
           n: "unknown",
           "n/x.txt": "unknown",
-          "locked/b.txt": "unknown",
+          "locked/b.txt": isWindows ? "clean" : "unknown", // Windows: chmod leaves the folder readable
           ".git/config": "unknown",
           "link/x.txt": "unknown",
           link: "untracked",
