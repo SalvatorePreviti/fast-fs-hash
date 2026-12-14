@@ -465,15 +465,34 @@ describe("pruneFiles", () => {
     });
   });
 
-  it.runIf(process.platform === "win32")(
-    "counts a unit another process has as its current folder in errors, and removes it once that process ends",
-    async () => {
+  /** CreateFileW on the folder with share mode 0: a lock, not a sweep. */
+  const SHARE_NOTHING = [
+    "$k = Add-Type -PassThru -Name K -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode)] public static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);'",
+    "$h = $k::CreateFileW($env:UNIT, 1, 0, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)",
+    "[Console]::Out.Write('ready'); [Console]::Out.Flush(); Start-Sleep 120",
+  ].join("; ");
+
+  it.runIf(process.platform === "win32").each([
+    {
+      how: "has as its current folder",
+      command: process.execPath,
+      args: ["-e", "process.stdout.write('ready'); setInterval(() => {}, 1000)"],
+      inUnit: true,
+    },
+    {
+      how: "holds open sharing nothing",
+      command: "powershell.exe",
+      args: ["-NoProfile", "-Command", SHARE_NOTHING],
+      inUnit: false,
+    },
+  ])(
+    "counts a unit another process $how in errors, and removes it once that process ends",
+    async ({ command, args, inUnit }) => {
       const dir = freshDir();
-      mkdirSync(join(dir, "u"));
-      file(join(dir, "u"), "f.txt", 10, 1_000_000);
-      const child = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
-        cwd: join(dir, "u"),
-      });
+      const unit = join(dir, "u");
+      mkdirSync(unit);
+      file(unit, "f.txt", 10, 1_000_000);
+      const child = spawn(command, args, { cwd: inUnit ? unit : dir, env: { ...process.env, UNIT: unit } });
       await new Promise((resolve) => child.stdout.once("data", resolve));
 
       const held = await removeFiles(dir, { unit: "dir", match: "u" });

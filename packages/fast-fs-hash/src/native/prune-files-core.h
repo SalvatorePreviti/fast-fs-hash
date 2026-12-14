@@ -744,8 +744,17 @@ namespace fast_fs_hash {
       ::CloseHandle(h);
       return true;
     };
-    return !opens(FILE_SHARE_READ | FILE_SHARE_WRITE) && ::GetLastError() == ERROR_SHARING_VIOLATION &&
-      opens(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    // A probe that finds the unit gone, or delete pending (refused access the first open was granted), finds it as
+    // the sweep holding it leaves it.
+    if (opens(FILE_SHARE_READ | FILE_SHARE_WRITE)) {
+      return false;
+    }
+    if (prune_gone_() || ::GetLastError() == ERROR_ACCESS_DENIED) {
+      return true;
+    }
+    return ::GetLastError() == ERROR_SHARING_VIOLATION &&
+      (opens(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) || prune_gone_() ||
+       ::GetLastError() == ERROR_ACCESS_DENIED);
   }
 
   /** 1 removed, 0 already gone, -1 failed. */
