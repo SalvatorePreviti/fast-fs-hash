@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
 import { binding as b } from "../../packages/fast-fs-hash/src/init-native";
+import { toComparablePath } from "../../packages/fast-fs-hash/src/utils";
 
 const PKG_DIR = join(__dirname, "..", "..", "packages", "fast-fs-hash");
 
@@ -118,9 +119,11 @@ describe("calling the native addon with arguments of other shapes than its JavaS
   });
 
   it("keeps a watcher's targets when a new roots or files list throws while read", async () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), `ffh-set-targets-${process.pid}-`)));
-    const tree = join(dir, "tree");
-    const member = join(dir, "m.txt");
+    // Watcher.ts hands the binding '/'-joined paths with an upper-case drive (toComparablePath) and gets its events
+    // so.
+    const dir = toComparablePath(realpathSync(mkdtempSync(join(tmpdir(), `ffh-set-targets-${process.pid}-`))));
+    const tree = posix.join(dir, "tree");
+    const member = posix.join(dir, "m.txt");
     mkdirSync(tree);
     writeFileSync(member, "0");
     const events: string[] = [];
@@ -145,8 +148,7 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       snapshotKey: "",
     };
     const handle = b.watchStart(config, (batch) => {
-      // The binding joins a root and what is under it with '/', as Watcher.ts turns back into the platform's separator.
-      batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path.replaceAll("/", sep)}`));
+      batch.paths.forEach((path, i) => events.push(`${batch.types[i]} ${path}`));
     });
     const throwingAt0 = (list: string[]) => {
       Object.defineProperty(list, 0, {
@@ -158,13 +160,13 @@ describe("calling the native addon with arguments of other shapes than its JavaS
     };
     try {
       await b.watchFlush(handle);
-      expect(() => b.watchSetTargets(handle, throwingAt0([tree, join(dir, "missing")]), [member])).toThrow(
+      expect(() => b.watchSetTargets(handle, throwingAt0([tree, posix.join(dir, "missing")]), [member])).toThrow(
         "element getter threw",
       );
-      writeFileSync(join(tree, "a.txt"), "a");
+      writeFileSync(posix.join(tree, "a.txt"), "a");
       await b.watchFlush(handle);
       const afterRoots = events.splice(0);
-      expect(() => b.watchSetTargets(handle, [tree], throwingAt0([member, join(dir, "other.txt")]))).toThrow(
+      expect(() => b.watchSetTargets(handle, [tree], throwingAt0([member, posix.join(dir, "other.txt")]))).toThrow(
         "element getter threw",
       );
       writeFileSync(member, "12");
@@ -172,7 +174,7 @@ describe("calling the native addon with arguments of other shapes than its JavaS
 
       // 1: a create, 2: an update.
       expect({ afterRoots, afterFiles: events }).toEqual({
-        afterRoots: [`1 ${join(tree, "a.txt")}`],
+        afterRoots: [`1 ${posix.join(tree, "a.txt")}`],
         afterFiles: [`2 ${member}`],
       });
     } finally {
@@ -198,6 +200,10 @@ describe("the build id the build scripts compare", () => {
     `;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
 
-    expect(r.stdout && JSON.parse(r.stdout)).toEqual({ own: false, other: true, absent: false });
+    expect({ status: r.status, stderr: r.stderr, out: r.stdout && JSON.parse(r.stdout) }).toEqual({
+      status: 0,
+      stderr: "",
+      out: { own: false, other: true, absent: false },
+    });
   });
 });
