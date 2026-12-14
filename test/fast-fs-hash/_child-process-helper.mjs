@@ -31,6 +31,20 @@ import { digestFile, FileHashCache, threadPoolTrim, watch } from "fast-fs-hash";
 
 const args = JSON.parse(process.argv[2]);
 
+// A run that dies before its test kills this helper (a timeout, an abort) leaves no watcher or lock behind: the
+// helper exits once its parent is gone, a check for the process's life that holds no mode's event loop open.
+const parent = process.ppid;
+setInterval(() => {
+  try {
+    process.kill(parent, 0);
+  } catch {
+    process.exit(1);
+  }
+  if (process.ppid !== parent) {
+    process.exit(1); // reparented: the pid may already name another process
+  }
+}, 1000).unref();
+
 if (args.mode === "lock-and-hang") {
   const cache = new FileHashCache({
     cachePath: args.cachePath,
