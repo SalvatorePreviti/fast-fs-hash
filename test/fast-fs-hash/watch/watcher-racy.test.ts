@@ -1,7 +1,7 @@
 import { chmodSync, lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
-import type { WatchBatch } from "fast-fs-hash";
+import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -62,15 +62,15 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
    *  synchronous write-then-set is one change to them. */
   const READS_BETWEEN = resolved === "fsevents" || resolved === "windows";
 
-  async function watch(dir: string, alwaysStat = false): Promise<{ w: Watcher; batches: WatchBatch[] }> {
+  async function watch(dir: string, extra: Partial<WatchOptions> = {}): Promise<{ w: Watcher; batches: WatchBatch[] }> {
     const batches: WatchBatch[] = [];
     const w = new Watcher({
       backend,
       paths: dir,
       pollIntervalMs: 60_000, // poll scans only when flush asks
-      alwaysStat,
       debounceMs: 10,
       gitignore: false,
+      ...extra,
       onChange: (b) => void batches.push(b),
     });
     watchers.push(w);
@@ -143,6 +143,26 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     expect(netIn(added, batches)).toEqual(["update f.txt"]);
   });
 
+  it.each([
+    { how: "a followed link", extra: (_link: string): Partial<WatchOptions> => ({ followSymlinks: true }) },
+    {
+      how: "a listed member link",
+      extra: (link: string): Partial<WatchOptions> => ({ paths: undefined, files: [link] }),
+    },
+  ])("reports such a write to the target outside the tree of $how, at the link", async (row) => {
+    const dir = fresh();
+    const outside = fresh();
+    const at = nextSecond();
+    writeAt(join(outside, "t.txt"), "aaaa", at);
+    symlinkSync(join(outside, "t.txt"), join(dir, "l"));
+    const { w, batches } = await watch(dir, row.extra(join(dir, "l")));
+
+    writeAt(join(outside, "t.txt"), "bbbb", at);
+    await w.flush();
+
+    expect(netIn(dir, batches)).toEqual(["update l"]);
+  });
+
   it.skipIf(process.platform === "win32")(
     "reports nothing for a link in the tree, its own mtime within the tick, when the file outside it is rewritten",
     async () => {
@@ -182,7 +202,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       writeAt(join(dir, "f.txt"), "aaaa", at);
       process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "1"; // FSEvents answers each flush by a rescan
       try {
-        const { w, batches } = await watch(dir, true);
+        const { w, batches } = await watch(dir, { alwaysStat: true });
         // The events carrying the write's final stat: off the loop thread the stat before the mtime set may be read too.
         const raw = () =>
           batches.flatMap((b) =>

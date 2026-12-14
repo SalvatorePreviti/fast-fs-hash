@@ -944,11 +944,12 @@ namespace fast_fs_hash {
 
     /** One record in a tree, decided by one read: a folder or followed link added, removed or renamed queued in
      *  `structural` (its subtree rescanned; a listed link in `memberLinks`, read again), a file classified; `gone`:
-     *  paths this buffer added already gone. An old name the disk spells in another case is gone (NTFS ignores case).
-     */
+     *  paths this buffer added already gone; `ofTarget`: the real entry's record, under a link reaching it. An old name
+     *  the disk spells in another case is gone (NTFS ignores case). */
     void handleRecord_(
       const std::string & path,
       DWORD action,
+      bool ofTarget,
       std::vector<RawEvent> & out,
       std::vector<std::string> & structural,
       std::vector<std::string> & gone,
@@ -1003,9 +1004,9 @@ namespace fast_fs_hash {
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
         fm.listedOnly = listed;  // as statWatchedFile_
-        // A followed link's record is its own entry's (its times, its attributes): its target's content is written
-        // where the target lies.
-        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED && !(link && follows));
+        // A record on a followed link's own entry is its times or attributes, never a write: its target's writes come
+        // from the target's entry, under each link reaching it.
+        this->classifyRead_(path, present, fm, out, action == FILE_ACTION_MODIFIED && (ofTarget || !(link && follows)));
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {
@@ -1019,6 +1020,7 @@ namespace fast_fs_hash {
     void handlePath_(
       const std::string & path,
       DWORD action,
+      bool ofTarget,
       std::vector<RawEvent> & out,
       std::vector<std::string> & structural,
       std::vector<std::string> & gone,
@@ -1035,7 +1037,7 @@ namespace fast_fs_hash {
         );
       }
       if (!skip) {
-        this->handleRecord_(path, action, out, structural, gone, memberLinks);
+        this->handleRecord_(path, action, ofTarget, out, structural, gone, memberLinks);
       }
     }
 
@@ -1076,7 +1078,7 @@ namespace fast_fs_hash {
             this->classifyFile_(wd->report.empty() ? wd->file : wd->report, out);  // single-file root: only its file
           }
         } else if (named && wd->target.empty()) {
-          this->handlePath_(child, fni->Action, out, structural, gone, memberLinks);
+          this->handlePath_(child, fni->Action, false, out, structural, gone, memberLinks);
         }
         if (spells && matched) {
           if (!wd->file.empty()) {
@@ -1087,7 +1089,7 @@ namespace fast_fs_hash {
             real += name;
           }
           this->forEachFollowedSpelling_(real.c_str(), scratch, [&](const std::string & spelling) {
-            this->handlePath_(spelling, fni->Action, out, structural, gone, memberLinks);
+            this->handlePath_(spelling, fni->Action, true, out, structural, gone, memberLinks);
           });
         }
         if (fni->NextEntryOffset == 0) {
