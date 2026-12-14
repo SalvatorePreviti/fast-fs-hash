@@ -693,60 +693,36 @@ namespace fast_fs_hash {
     return ::SetFileInformationByHandle(h, FileDispositionInfo, &plain, sizeof(plain)) != 0;
   }
 
-  /** Deletes `w` itself, never through a link (a link is removed as one): 1 removed, 0 already gone (another sweep
-   *  or the owner got there first), -1 failed. */
-  inline int prune_delete_(const std::wstring & w) noexcept {
+  /** Deletes `w` itself, a file or, `dirLink`, a link to a folder (a junction too), never through a link and never a
+   *  plain folder, as unlink: 1 removed, 0 already gone (another sweep or the owner got there first), -1 failed. */
+  inline int prune_delete_(const std::wstring & w, bool dirLink = false) noexcept {
+    // Without BACKUP_SEMANTICS a folder does not open: a file swapped for one since its listing stays.
     const HANDLE h = ::CreateFileW(
       w.c_str(),
       DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,
       OPEN_EXISTING,
-      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+      FILE_FLAG_OPEN_REPARSE_POINT | (dirLink ? FILE_FLAG_BACKUP_SEMANTICS : 0),
       nullptr
     );
     if (h == INVALID_HANDLE_VALUE) {
       return prune_gone_() ? 0 : -1;
     }
-    const bool marked = prune_dispose_(h);
+    FILE_BASIC_INFO kind;  // FAT answers no FileAttributeTagInfo
+    const bool marked = (!dirLink ||
+                         (::GetFileInformationByHandleEx(h, FileBasicInfo, &kind, sizeof(kind)) &&
+                          (kind.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)) &&
+      prune_dispose_(h);
     ::CloseHandle(h);
     return marked ? 1 : -1;
   }
 
   /** 1 removed, 0 already gone, -1 failed. */
-  inline int prune_unlink_(const std::string & p) noexcept {
-    const std::wstring w = fsh_win_file_path(p);
+  inline int prune_unlink_(const PruneEntry & entry) noexcept {
+    const std::wstring w = fsh_win_file_path(entry.path);
     return w.empty() ? -1 : prune_delete_(w);
   }
-
-  /** Each entry of the folder open as `h` but . and .. for `visit(info, name)`: false when it cannot be listed whole.
-   */
-  template <typename Fn>
-  // called once per entry: forwarding would move it on the first call
-  // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-  inline bool prune_list_handle_(HANDLE h, Fn && visit) noexcept {
-    alignas(8) unsigned char buf[64 * 1024];
-    FILE_INFO_BY_HANDLE_CLASS kind = FileFullDirectoryRestartInfo;
-    for (;;) {
-      if (!::GetFileInformationByHandleEx(h, kind, buf, sizeof(buf))) {
-        return ::GetLastError() == ERROR_NO_MORE_FILES;
-      }
-      kind = FileFullDirectoryInfo;
-      for (size_t at = 0;;) {
-        const auto * e = reinterpret_cast<const FILE_FULL_DIR_INFO *>(buf + at);
-        const std::wstring_view name(e->FileName, e->FileNameLength / sizeof(wchar_t));
-        if (name != L"." && name != L"..") {
-          visit(*e, name);
-        }
-        if (e->NextEntryOffset == 0) {
-          break;
-        }
-        at += e->NextEntryOffset;
-      }
-    }
-  }
-
-  inline int prune_unlink_(const PruneEntry & entry) noexcept { return prune_unlink_(entry.path); }
 
   /** Win32 counterpart of the POSIX prune_walk_tree_, on handles: a reparse point is never entered, only removed as
    *  itself. A deleting walk holds each folder it is in open without FILE_SHARE_DELETE, so no folder on the path can be
@@ -766,7 +742,9 @@ namespace fast_fs_hash {
     struct Leaf {
       std::wstring name;
       uint64_t size;
+      bool dirLink;
     };
+    alignas(8) unsigned char buf[64 * 1024];
     std::vector<Frame> stack;
     std::vector<Leaf> leaves;
 
@@ -783,11 +761,12 @@ namespace fast_fs_hash {
         nullptr
       );
       if (h == INVALID_HANDLE_VALUE) {
-        return prune_gone_();  // already gone: nothing to delete, nothing pushed
+        // Already gone, or the unit held by another deleting walk, which removes it: nothing pushed, counted nowhere.
+        return prune_gone_() || (stack.empty() && willDelete && ::GetLastError() == ERROR_SHARING_VIOLATION);
       }
-      FILE_ATTRIBUTE_TAG_INFO kind;
+      FILE_BASIC_INFO kind;  // FAT answers no FileAttributeTagInfo
       if (
-        !::GetFileInformationByHandleEx(h, FileAttributeTagInfo, &kind, sizeof(kind)) ||
+        !::GetFileInformationByHandleEx(h, FileBasicInfo, &kind, sizeof(kind)) ||
         (kind.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY
       ) {
         ::CloseHandle(h);
@@ -795,27 +774,41 @@ namespace fast_fs_hash {
       }
       Frame frame{std::move(dir), h, {}, 0, true};
       leaves.clear();
-      frame.ok = prune_list_handle_(h, [&](const FILE_FULL_DIR_INFO & e, std::wstring_view name) {
-        const bool isDir = (e.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool isReparse = (e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-        const uint64_t size = isDir ? 0 : static_cast<uint64_t>(e.EndOfFile.QuadPart);
-        if (!isReparse) {
-          // 100ns since 1601 → ms since 1970
-          const uint64_t mtimeMs = static_cast<uint64_t>(e.LastWriteTime.QuadPart) / 10000ULL - 11644473600000ULL;
-          if (mtimeMs > newestMs) {
-            newestMs = mtimeMs;
+      for (FILE_INFO_BY_HANDLE_CLASS listing = FileFullDirectoryRestartInfo;; listing = FileFullDirectoryInfo) {
+        if (!::GetFileInformationByHandleEx(h, listing, buf, sizeof(buf))) {
+          frame.ok = ::GetLastError() == ERROR_NO_MORE_FILES;  // else not listed whole: kept
+          break;
+        }
+        for (size_t at = 0;;) {
+          const auto * e = reinterpret_cast<const FILE_FULL_DIR_INFO *>(buf + at);
+          const std::wstring_view name(e->FileName, e->FileNameLength / sizeof(wchar_t));
+          if (name != L"." && name != L"..") {
+            const bool isDir = (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            const bool isReparse = (e->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            const uint64_t size = isDir ? 0 : static_cast<uint64_t>(e->EndOfFile.QuadPart);
+            if (!isReparse) {
+              // 100ns since 1601 → ms since 1970
+              const uint64_t mtimeMs = static_cast<uint64_t>(e->LastWriteTime.QuadPart) / 10000ULL - 11644473600000ULL;
+              if (mtimeMs > newestMs) {
+                newestMs = mtimeMs;
+              }
+            }
+            if (isDir && !isReparse) {
+              frame.subdirs.emplace_back(name);
+            } else if (willDelete) {
+              leaves.push_back(Leaf{std::wstring(name), size, isDir});
+            } else {
+              bytes += size;
+            }
           }
+          if (e->NextEntryOffset == 0) {
+            break;
+          }
+          at += e->NextEntryOffset;
         }
-        if (isDir && !isReparse) {
-          frame.subdirs.emplace_back(name);
-        } else if (willDelete) {
-          leaves.push_back(Leaf{std::wstring(name), size});
-        } else {
-          bytes += size;
-        }
-      });
+      }
       for (const Leaf & leaf : leaves) {
-        const int removed = prune_delete_(frame.path + L"\\" + leaf.name);
+        const int removed = prune_delete_(frame.path + L"\\" + leaf.name, leaf.dirLink);
         if (removed > 0) {
           bytes += leaf.size;
         } else if (removed < 0) {

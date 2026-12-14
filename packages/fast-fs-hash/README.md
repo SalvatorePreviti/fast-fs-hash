@@ -1894,12 +1894,13 @@ await pruneFiles(cacheRoot, { unit: "dir", maxCount: 3 });
 Everything else is unchanged — the same filters, the same retention policy, the same never-delete-live
 rules — and the counts in `PruneResult` read as directories (`deletedBytes` is still the bytes of the
 files removed). Symlinks are never candidates and are never followed, in either mode: one inside an
-evicted tree is unlinked, its target untouched, even one that replaces a directory while the tree is
-being removed (on Windows a junction is treated as a symlink). A read-only file or directory is removed
-too, on Windows as well, where the walk deletes each entry through a handle. A tree of any depth is removed (as deep as the process may
-hold open directories, one per level), but never across into
-another file system: a mount inside it is left in place with the directories around it, and the
-candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
+evicted tree is unlinked, its target untouched (on Windows a junction is one too); one that replaces a
+directory while the tree is being removed is never followed: it and the directories above it stay, and the
+candidate counts in `errors`. A read-only file is removed, as `unlink` ignores the mode; on Windows a
+read-only directory too, while on POSIX one holding entries stays (they cannot be unlinked from it). A tree
+of any depth is removed (as deep as the process may hold open directories, one per level; on Windows,
+within 32,767 UTF-16 units of path), but never across into another file system: a mount inside it is left
+in place with the directories around it, and the candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
 same file system is not recognized as one. On Windows a volume mount point, like a junction, is never entered, only removed as a link.
 A directory's age is the newest mtime in its tree, not its own: a folder's mtime moves only when an entry
 directly in it comes or goes, so a rebuild writing `dist/out.js` inside it would otherwise leave it "old".
