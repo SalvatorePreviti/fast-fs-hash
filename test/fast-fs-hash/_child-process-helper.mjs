@@ -226,14 +226,16 @@ if (args.mode === "watch-limit-racy") {
     },
   });
   await w.flush();
+  const baselineAt = Date.now();
   await sleep(closedS * 1000 + 3100 - Date.now());
   for (let i = 0; i < args.past; ++i) {
     writeFileSync(join(args.dir, `n${i}.txt`), "1"); // past the limit: the swap
   }
   await w.flush(); // the poll's first scan, reading the rewrites after them or before
   await w.flush(); // a scan after them
+  const inTick = { closed: baselineAt < (closedS + 3) * 1000, open: Date.now() < (openS + 3) * 1000 };
   await w.close();
-  console.log(JSON.stringify({ codes, backend: w.backend, updated: [...updated].sort() }));
+  console.log(JSON.stringify({ inTick, codes, backend: w.backend, updated: [...updated].sort() }));
 }
 
 // A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file and an untracked one it names

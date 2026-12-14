@@ -45,8 +45,9 @@ function nextSecond(): number {
   return Math.floor(Date.now() / 1000) + 1;
 }
 
-/** Fails unless now is within `at`'s tick (3 s for a whole-second mtime): a file read before now was then read within
- *  it, the premise of a write that keeps `at`, since a read past the tick takes an equal stat as unchanged. */
+/** Fails unless now is within `at`'s tick (3 s for a whole-second mtime, WATCH_RACY_COARSE_NS in WatchTypes.h): a
+ *  file read before now was then read within it, the premise of a write that keeps `at`, since a read past the tick
+ *  takes an equal stat as unchanged. */
 function expectReadWithinTick(at: number): void {
   expect(Date.now(), "the file read within its mtime's tick").toBeLessThan((at + 3) * 1000);
 }
@@ -318,9 +319,9 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       writeAt(join(dir, `f${i}.txt`), "aaaa", at);
     }
     const { w, batches } = await watch(dir);
+    expectReadWithinTick(at);
     await new Promise((resolve) => setTimeout(resolve, 300)); // FSEvents delivers some of their events late
     await w.flush();
-    expectReadWithinTick(at);
 
     expect(netIn(dir, batches)).toEqual([]);
   });
@@ -415,7 +416,6 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       const at = nextSecond();
       writeAt(file, "aaaa", at);
       const { w, batches } = await watch(dir);
-      expectReadWithinTick(at);
       const setFileTime =
         'Add-Type -Namespace W -Name K -MemberDefinition \'[DllImport("kernel32.dll")] public static extern bool ' +
         "SetFileTime(Microsoft.Win32.SafeHandles.SafeFileHandle h, IntPtr c, IntPtr a, ref long w);'";
@@ -424,7 +424,8 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         const s = statSync(file, { bigint: true });
         return `${s.size} ${s.mtimeNs}`;
       };
-      // Its record comes while the writer holds it, so its read is refused; no record follows the close.
+      // Its record comes while the writer holds it, so its read is refused; no record follows the close. The write
+      // moves the mtime, so the premise of `after` is that refused read within the write's own tick, not `at`'s.
       const held = ps([
         `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'None')`,
         "$s.Write([Text.Encoding]::ASCII.GetBytes('bbbb'), 0, 4)",

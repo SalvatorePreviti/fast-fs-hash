@@ -6473,8 +6473,11 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
     });
 
     // open.txt: its content cannot be told unchanged; closed.txt: its tick ended before the swap, so a write since is
-    // a new mtime.
-    expect(JSON.parse(r.stdout)).toEqual({
+    // a new mtime. Each premise first: the start read closed.txt within its tick, the poll read the rest within theirs.
+    const out = JSON.parse(r.stdout);
+    expect(out.inTick, "each read within its mtime's tick").toEqual({ closed: true, open: true });
+    expect(out).toEqual({
+      inTick: { closed: true, open: true },
       codes: ["ELIMIT"],
       backend: "poll",
       updated: [...rewrite, "open.txt"].sort(),
