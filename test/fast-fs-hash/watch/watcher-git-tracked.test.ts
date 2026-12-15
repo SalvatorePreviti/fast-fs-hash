@@ -279,14 +279,12 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const forced = batches
       .splice(0)
       .map((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`).sort());
-    w.resume();
-    rmSync(file);
+    rmSync(file); // paused still: a backend reading beside JS delivers the two as one batch
     writeFileSync(file, "3");
     await w.flush();
     const created = ["create gen/new.ts", "update .gitignore"];
     expect([[created], [created, ["update gen/new.ts"]]]).toContainEqual(forced);
-    const rewritten = LOOP_BACKENDS.includes(w.backend) ? batches : foldLoadSplits(batches); // Windows splits the two
-    expect(rewritten.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
+    expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
       `update ${join("gen", "new.ts")}`,
     ]);
   });
