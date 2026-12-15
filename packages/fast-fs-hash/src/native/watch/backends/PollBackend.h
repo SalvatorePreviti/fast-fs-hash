@@ -252,7 +252,8 @@ namespace fast_fs_hash {
     meta.size = static_cast<uint64_t>(st.st_size);
     meta.ino = static_cast<uint64_t>(st.st_ino);
     meta.link = S_ISLNK(st.st_mode);
-    meta.racy = S_ISREG(st.st_mode) && watch_racy(meta.mtime_ns);  // a link's content is its target's, not its own
+    // An unfollowed link's content is its target path (RacyContent reads it), not its target's content.
+    meta.racy = (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && watch_racy(meta.mtime_ns);
     return meta;
   }
 
@@ -1431,8 +1432,9 @@ namespace fast_fs_hash {
 
   /** git's racy-clean answer where a write after a read cannot be told from one before it (poll sees none; FSEvents'
    *  write flag may be of an earlier write or a mode change): a racy file record (FileMeta::racy) keeps its content's
-   *  hash, and an equal stat over it is judged by content; past readUpTo none is kept and an equal stat reports. One
-   *  handed over at a swap to poll has none until poll's first scan reads it, or an unknown one (unknown). */
+   *  hash (an unfollowed link's: its target path), and an equal stat over it is judged by content; past readUpTo
+   *  none is kept and an equal stat reports. One handed over at a swap to poll has none until poll's first scan reads
+   *  it, or an unknown one (unknown). */
   class RacyContent final {
    public:
     /** `readUpTo`: the largest file read to compare; a larger one's equal racy stat reports, a write or not. */
@@ -1450,7 +1452,7 @@ namespace fast_fs_hash {
       }
       bool moved = compare;
       if (now.size <= this->readUpTo_) [[likely]] {
-        moved = this->moved_(abs, compare, now.racy);
+        moved = this->moved_(abs, compare, now.racy, now.link);
       } else {
         this->forget(abs);  // too large to read per record or scan: unread, as cannot be read to tell
       }
@@ -1497,7 +1499,7 @@ namespace fast_fs_hash {
      *  to readUpTo without a hash. */
     void keep(const std::string & path, const FileMeta & meta) {
       if (meta.racy && !meta.isDir && meta.size <= this->readUpTo_ && !this->hashes_.contains(path)) [[unlikely]] {
-        this->moved_(path, false, true);
+        this->moved_(path, false, true, meta.link);
       }
     }
 
@@ -1521,8 +1523,8 @@ namespace fast_fs_hash {
     uint64_t readUpTo_;
 
     /** True when `compare` and the content moved from the kept hash, or cannot be read to tell. The new hash is kept
-     *  while `racy`. */
-    bool moved_(const std::string & abs, bool compare, bool racy) {
+     *  while `racy`. A `link`'s content is its target path (POSIX: Windows keeps no link racy). */
+    bool moved_(const std::string & abs, bool compare, bool racy, [[maybe_unused]] bool link) {
       static constexpr size_t BUF_SIZE = 16 * 1024;  // a racy file is rare: no buffer outlives the read
       unsigned char buf[BUF_SIZE];
       Hash128 hash;
@@ -1533,9 +1535,17 @@ namespace fast_fs_hash {
       const bool held = !file && GetLastError() == ERROR_SHARING_VIOLATION;
 #else
       constexpr bool held = false;
-      // Never blocks: the path may have become a FIFO or a device since its stat.
       FfshFile file;
-      file.fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      if (link) [[unlikely]] {
+        const ssize_t n = ::readlink(abs.c_str(), reinterpret_cast<char *>(buf), BUF_SIZE);
+        if (n > 0) {
+          hash.from_xxh128_canonical(XXH3_128bits(buf, static_cast<size_t>(n)));
+          read = true;
+        }
+      } else {
+        // Never blocks: the path may have become a FIFO or a device since its stat.
+        file.fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      }
       struct stat st;
       if (file && (::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode))) [[unlikely]] {
         file = FfshFile();

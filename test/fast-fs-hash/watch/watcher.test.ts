@@ -621,15 +621,15 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it("reports a symlink pointed elsewhere in a tree that does not follow links by flush()", async () => {
+    it("reports a symlink pointed elsewhere within the tick of its read, in a tree that does not follow links, by flush()", async () => {
       const dir = freshDir();
       writeFileSync(join(dir, "t1.ts"), "one");
       writeFileSync(join(dir, "t2.ts"), "two");
       symlinkSync("t1.ts", join(dir, "ln"));
-      // A whole second lutimes sets exactly, the old link's and the new one's; not on Linux, where such a re-point
-      // keeps size and mtime and ext4 may reuse its inode, a gap no field closes yet.
-      const at = new Date(2001, 0, 1);
-      const pin = (path: string) => process.platform !== "linux" && lutimesSync(path, at, at);
+      // The current whole second, the old link's and the new one's: the read is within its tick, and Linux gives
+      // the new link the freed inode, so the stat alone cannot tell them apart.
+      const at = new Date(Math.floor(Date.now() / 1000) * 1000);
+      const pin = (path: string) => lutimesSync(path, at, at);
       pin(join(dir, "ln"));
       const batches = await startCollect(opts({ paths: dir, followSymlinks: false }));
       const w = watchers[watchers.length - 1];
