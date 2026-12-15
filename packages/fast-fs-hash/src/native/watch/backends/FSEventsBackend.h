@@ -107,11 +107,10 @@ namespace fast_fs_hash {
       this->switch_(&moved);
     }
 
-    /** A cookie file in the folder only this backend's streams watch, removed when a stream reports it, and passed at
-     *  the report of that removal: a cookie's own report can come ahead of a change made just before it, as a stream
-     *  does not keep the order of two folders' changes. Met once the current stream passed it and every older one
-     *  retired. A root on another volume has no proven order against it: a rescan answers instead.
-     *  Decided on the queue, which owns the streams: a callback may replace them. */
+    /** A cookie file in the folder only this backend's streams watch, removed at its first report and passed at the
+     *  report of that removal, as its own can come ahead of a change made before it in another folder. Met once the
+     *  current stream passed it and every older one retired. A root on another volume has no order against it: a rescan
+     *  answers instead. Decided on the queue, which owns the streams: a callback may replace them. */
     void requestBarrier(uint64_t /*seq*/) override { dispatch_async_f(this->queue_, this, &barrier_cb_); }
 
     /** Queued ahead of a barrier's cookie, so what a resolved link holds is reported before the barrier is met. */
