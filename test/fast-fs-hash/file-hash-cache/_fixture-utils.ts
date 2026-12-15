@@ -28,7 +28,7 @@ export interface CacheTestDirs {
 
 /**
  * Per-test-file fixture scaffolding. Registers vitest `beforeAll`/`afterAll`
- * hooks to create and tear down `tmp/<label>/{fixtures,cache}`, and returns
+ * hooks to create and tear down `tmpRoot(label)/{fixtures,cache}`, and returns
  * helpers:
  *   - `cachePath(label?, subdir?)` — unique cache file path; `subdir` (e.g.
  *     `"nested/deep"`) is created on demand under CACHE_DIR.

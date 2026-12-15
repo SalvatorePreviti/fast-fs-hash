@@ -37,7 +37,7 @@ setupFixtures("error-recovery");
 
 const READ_ERROR_ROOT = tmpRoot("_new-impl-error-recovery");
 
-// Not managed by setupFixtures — clean up so it doesn't accumulate under test/tmp.
+// Not managed by setupFixtures: removed here, or it stays among the fixture roots until the reaper sees its pid gone.
 afterAll(() => {
   rmSync(READ_ERROR_ROOT, { recursive: true, force: true });
 });

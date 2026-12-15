@@ -9,8 +9,8 @@ import { join } from "node:path";
 
 import { expect, it } from "vite-plus/test";
 
-import { reapDeadTmpRoots } from "../_reap-tmp";
-import { tmpRoot } from "./_tmp-root";
+import setup, { reapDeadTmpRoots } from "../_reap-tmp";
+import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 it("removes a dead process's fixture root, an unreadable folder in it too, and keeps a live process's and a folder no pid names", () => {
   const roots = tmpRoot("reaper");
@@ -31,4 +31,19 @@ it("removes a dead process's fixture root, an unreadable folder in it too, and k
     }
     rmSync(roots, { recursive: true, force: true });
   }
+});
+
+it("reaps the fixture roots' folder from the global setup", () => {
+  const dead = join(TMP_ROOTS, `reaper-setup-${spawnSync(process.execPath, ["-e", ""]).pid}`);
+  mkdirSync(dead, { recursive: true });
+  try {
+    setup();
+    expect(existsSync(dead)).toBe(false);
+  } finally {
+    rmSync(dead, { recursive: true, force: true });
+  }
+});
+
+it("reaps nothing, and throws nothing, before any run has made a fixture root", () => {
+  expect(reapDeadTmpRoots(join(tmpRoot("reaper"), "absent"))).toBeUndefined();
 });

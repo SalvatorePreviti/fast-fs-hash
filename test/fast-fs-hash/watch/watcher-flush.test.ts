@@ -26,7 +26,8 @@ import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 
 const TMP_DIR = tmpRoot("watch-flush");
 // A debounce no test outlives: whatever these tests see came through flush(), not the timer.
-const HELD = { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000, gitignore: false } as const; // fixtures sit in this checkout: its .gitignore is not theirs
+// No rule hides a fixture's file: outside a work tree gitignore still skips node_modules.
+const HELD = { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000, gitignore: false } as const;
 const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");
 const WORKER_SCRIPT = join(__dirname, "..", "_worker-thread-helper.mjs");
 const FSEVENTS = process.platform === "darwin";
@@ -1339,50 +1340,41 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it("delivers as without waitForGit a root no work tree holds", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "ffh-nogit-")); // the checkout's own work tree holds every fixture
-      try {
-        const batches = (await started(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5, waitForGit: true })))
-          .batches;
+      const dir = freshDir(); // no work tree holds it
+      const batches = (await started(opts({ paths: dir, debounceMs: 2, maxDebounceMs: 5, waitForGit: true }))).batches;
 
-        writeFileSync(join(dir, "a.txt"), "1");
-        await waitUntil(() => batches.length > 0);
+      writeFileSync(join(dir, "a.txt"), "1");
+      await waitUntil(() => batches.length > 0);
 
-        expect(names(batches)).toEqual(["create a.txt"]);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      expect(names(batches)).toEqual(["create a.txt"]);
     });
 
     it("holds for the index lock of a work tree made after start, with gitState on too (waitForGit)", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "ffh-nogit-")); // the checkout's own work tree holds every fixture
-      try {
-        const timing = { paths: dir, debounceMs: 2, maxDebounceMs: 5, gitState: true };
-        const { w, batches } = await started(opts({ ...timing, waitForGit: true }));
-        const plain = await started(opts(timing));
-        mkdirSync(join(dir, ".git"));
-        const lock = join(dir, ".git", "index.lock");
-        writeFileSync(lock, "");
-        await w.flush(); // the new work tree's git event
-        await plain.w.flush();
-        batches.length = 0;
-        plain.batches.length = 0;
+      const dir = freshDir(); // no work tree holds it
+      const timing = { paths: dir, debounceMs: 2, maxDebounceMs: 5, gitState: true };
+      const { w, batches } = await started(opts({ ...timing, waitForGit: true }));
+      const plain = await started(opts(timing));
+      mkdirSync(join(dir, ".git"));
+      const lock = join(dir, ".git", "index.lock");
+      writeFileSync(lock, "");
+      await w.flush(); // the new work tree's git event
+      await plain.w.flush();
+      batches.length = 0;
+      plain.batches.length = 0;
 
-        writeFileSync(join(dir, "a.txt"), "1");
-        await held(w, join(dir, "a.txt"));
-        await waitUntil(() => plain.batches.length > 0); // without waitForGit it went out past its debounce
-        await osTurn();
-        const whileLocked = names(batches);
-        rmSync(lock);
-        await waitUntil(() => batches.length > 0);
+      writeFileSync(join(dir, "a.txt"), "1");
+      await held(w, join(dir, "a.txt"));
+      await waitUntil(() => plain.batches.length > 0); // without waitForGit it went out past its debounce
+      await osTurn();
+      const whileLocked = names(batches);
+      rmSync(lock);
+      await waitUntil(() => batches.length > 0);
 
-        expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
-          plain: ["create a.txt"],
-          whileLocked: [],
-          after: ["create a.txt"],
-        });
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
+        plain: ["create a.txt"],
+        whileLocked: [],
+        after: ["create a.txt"],
+      });
     });
 
     it("holds for the index lock of the work tree setPaths() moves it to (waitForGit)", async () => {
@@ -1579,7 +1571,7 @@ for (const backend of WATCH_BACKENDS) {
 
     it("reports the stats of a file a .gitignore edit stops ignoring (alwaysStat)", async () => {
       const dir = freshDir();
-      mkdirSync(join(dir, ".git")); // a work tree of its own: the checkout's rules stay out
+      mkdirSync(join(dir, ".git")); // git's rules apply only inside a work tree
       writeFileSync(join(dir, ".gitignore"), "*.log\n");
       const log = join(dir, "x.log");
       writeFileSync(log, "1234");

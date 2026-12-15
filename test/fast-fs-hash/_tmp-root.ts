@@ -4,9 +4,13 @@ import { join } from "node:path";
 
 /**
  * The folder every fixture root lives in: outside the checkout, so the editors and indexers watching it see none of
- * the suite's churn, and `.noindex` keeps Spotlight out. A real path: macOS reaches its temp folder through a link.
+ * the fixtures' churn, and `.noindex` keeps Spotlight out. A real path: macOS reaches its temp folder through a link.
+ * Per user where the temp folder is shared (Linux's /tmp): another user's folder would refuse this one's roots.
  */
-export const TMP_ROOTS = join(realpathSync.native(tmpdir()), "fast-fs-hash-tests.noindex");
+export const TMP_ROOTS = join(
+  realpathSync.native(tmpdir()),
+  process.getuid === undefined ? "fast-fs-hash-tests.noindex" : `fast-fs-hash-tests-${process.getuid()}.noindex`,
+);
 
 /**
  * Fixture root `<TMP_ROOTS>/<name>-<pid>`, scoped to this process.

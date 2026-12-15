@@ -31,10 +31,19 @@ function unlock(dir: string): void {
  * process. A folder removed meanwhile by a run started beside this one is skipped.
  */
 export function reapDeadTmpRoots(roots: string): void {
-  for (const name of listDirs(roots)) {
-    const pid = PID_ROOT.exec(name)?.[1];
-    if (pid !== undefined && !alive(Number(pid))) {
-      const path = join(roots, name);
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(roots, { withFileTypes: true });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      return; // no run has made a root yet
+    }
+    throw e;
+  }
+  for (const entry of entries) {
+    const pid = PID_ROOT.exec(entry.name)?.[1];
+    if (entry.isDirectory() && pid !== undefined && !alive(Number(pid))) {
+      const path = join(roots, entry.name);
       try {
         unlock(path);
         rmSync(path, { recursive: true, force: true });
@@ -45,26 +54,6 @@ export function reapDeadTmpRoots(roots: string): void {
       }
     }
   }
-}
-
-/** The folders in `dir`; none once it is gone. */
-function listDirs(dir: string): string[] {
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-      return [];
-    }
-    throw e;
-  }
-  const dirs: string[] = [];
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      dirs.push(entry.name);
-    }
-  }
-  return dirs;
 }
 
 export default function setup(): void {
