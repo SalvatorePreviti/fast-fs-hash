@@ -296,7 +296,6 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     const { w, batches } = await watch(dir);
 
     writeFileSync(join(dir, "f.txt"), "bbbb");
-    await new Promise((resolve) => setTimeout(resolve, 300)); // a second event of the write may come late
     await w.flush();
 
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual(["update f.txt"]);
@@ -323,7 +322,11 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         writeAt(join(dir, "f.txt"), "bbbb", at);
         await w.flush();
         const inFlush = raw();
-        await new Promise((resolve) => setTimeout(resolve, 300)); // the write's own event, after the rescan
+        if (resolved === "fsevents") {
+          // The write's own event comes after the rescan: a file written after it arrives behind it in the stream.
+          writeFileSync(join(dir, "later.txt"), "");
+          await expect.poll(() => batches.some((b) => b.events.some((e) => e.path.endsWith("later.txt")))).toBe(true);
+        }
 
         expect([inFlush, raw()]).toEqual([["update f.txt"], ["update f.txt"]]);
       } finally {
@@ -372,7 +375,6 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     } finally {
       closeSync(fd);
     }
-    await new Promise((resolve) => setTimeout(resolve, 300)); // past the listing's catch-up after the close
     await w.flush();
 
     expect({ held, closed: seen(batches) }).toEqual({ held: ["update f.txt"], closed: [] });
@@ -386,7 +388,6 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     }
     const { w, batches } = await watch(dir);
     expectReadWithinTick(at);
-    await new Promise((resolve) => setTimeout(resolve, 300)); // FSEvents delivers some of their events late
     await w.flush();
 
     expect(netIn(dir, batches)).toEqual([]);
