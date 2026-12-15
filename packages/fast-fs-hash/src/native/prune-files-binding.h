@@ -3,7 +3,7 @@
  *
  *   pruneFiles(dir, globs[], exts[], excludeGlobs[], groupSuffixes[], maxCount, olderThanMs, newerThanMs, keep[],
  *              leaseKey, leaseTtlNs, stampCutoffMs, stampName, maxTotalBytes, minFreeBytes, maxDeletes, minEntries,
- *              dryRun, skipHidden, removeAll, dirUnits, keepNewest, listDeleted)
+ *              dryRun, skipHidden, removeAll, dirUnits, keepNewest, listDeleted, moveTo)
  *     → Promise<{ scanned, deleted, deletedBytes, errors, kept, skipped?, deletedPaths? }>
  *   pruneFilesSync(...same args...) → same object
  *
@@ -25,7 +25,7 @@ namespace fast_fs_hash {
     return value.IsString() ? value.As<Napi::String>().Utf8Value() : std::string();
   }
 
-  /** Arguments 1-22 as {@link PruneOptions}, in its field order. */
+  /** Arguments 1-23 as {@link PruneOptions}, in its field order. */
   static PruneOptions prune_read_options_(const Napi::CallbackInfo & info) {
     return PruneOptions{
       .globs = count_read_string_array_(info[1]),
@@ -50,6 +50,7 @@ namespace fast_fs_hash {
       .dirUnits = count_read_bool_(info, 20),
       .keepNewest = count_read_bool_(info, 21),
       .listDeleted = count_read_bool_(info, 22),
+      .moveTo = prune_read_string_(info[23]),
     };
   }
 
@@ -68,6 +69,10 @@ namespace fast_fs_hash {
     const PruneOptions opts = prune_read_options_(info);
     PruneResult result;
     prune_files_run(count_read_dirs_(info[0]), opts, result);
+    if (result.error != nullptr) [[unlikely]] {
+      Napi::Error::New(env, result.error).ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
     return prune_result_object(env, result, opts.listDeleted);
   }
 

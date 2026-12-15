@@ -641,6 +641,12 @@ namespace fast_fs_hash {
     /** Close a raw fd. */
     static inline void close_fd(int f) noexcept { ::_close(f); }
 
+    /** Makes the folder `path` and its missing parents; one already there is the wanted state. */
+    static bool make_dirs(const char * path) noexcept {
+      const WPath wpath(path);
+      return wpath && mkdirW_(wpath.data, wpath.len);
+    }
+
     /** Atomic replace, as POSIX `rename`: without REPLACE_EXISTING this fails when the target exists. */
     static inline bool rename_file(const char * from, const char * to) noexcept {
       wchar_t fromScratch[FSH_MAX_PATH];
