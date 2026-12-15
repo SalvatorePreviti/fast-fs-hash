@@ -256,6 +256,12 @@ namespace fast_fs_hash {
     return ::unlinkat(entry.dirFd, entry.path.c_str() + entry.nameOff, 0) == 0 ? 1 : errno == ENOENT ? 0 : -1;
   }
 
+  /** Whether someone else took the entry since the listing. */
+  inline bool prune_entry_gone_(const PruneEntry & entry) noexcept {
+    struct stat st;
+    return ::fstatat(entry.dirFd, entry.path.c_str() + entry.nameOff, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT;
+  }
+
   /** `moveTo`'s folder, opened once as a root is; -1 until then. */
   struct PruneTarget {
     int fd = -1;
@@ -275,6 +281,11 @@ namespace fast_fs_hash {
         this->fd = ::open(path.c_str(), flags);
       }
       return this->fd >= 0;
+    }
+    /** Whether it holds the name of `entry`. */
+    bool holds(const PruneEntry & entry) const noexcept {
+      struct stat st;
+      return ::fstatat(this->fd, entry.path.c_str() + entry.nameOff, &st, AT_SYMLINK_NOFOLLOW) == 0;
     }
   };
 
@@ -300,9 +311,8 @@ namespace fast_fs_hash {
     if (moved) [[likely]] {
       return 1;
     }
-    // Asked of the entry itself: a target folder removed meanwhile gives ENOENT too.
-    struct stat st;
-    return ::fstatat(entry.dirFd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT ? 0 : -1;
+    return prune_entry_gone_(entry) ? 0
+                                    : -1;  // not the rename's ENOENT: a target folder removed meanwhile gives it too
   }
 
   /** Each root's folder, opened once for the run: a folder replaced after the listing never has a file of the same
@@ -819,13 +829,28 @@ namespace fast_fs_hash {
     return w.empty() ? -1 : prune_delete_(w);
   }
 
+  /** Whether someone else took the entry since the listing. */
+  inline bool prune_entry_gone_(const PruneEntry & entry) noexcept {
+    return ::GetFileAttributesW(fsh_win_file_path(entry.path).c_str()) == INVALID_FILE_ATTRIBUTES && prune_gone_();
+  }
+
   /** `moveTo`'s folder: entries are moved by path. */
   struct PruneTarget {
     std::string path;
-    /** Takes `dir`, made with its parents when missing. */
+    /** Takes `dir`, made with its parents when missing: a drive root exists, yet refuses to be made. */
     bool open(const std::string & dir) {
       this->path = dir;
-      return FfshFile::make_dirs(dir.c_str());
+      const DWORD attributes = ::GetFileAttributesW(fsh_win_file_path(dir).c_str());
+      return (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) ||
+        FfshFile::make_dirs(dir.c_str());
+    }
+    /** Where `entry` goes in it. */
+    std::wstring at(const PruneEntry & entry) const {
+      return fsh_win_file_path(this->path + "\\" + entry.path.substr(entry.nameOff));
+    }
+    /** Whether it holds the name of `entry`. */
+    bool holds(const PruneEntry & entry) const {
+      return ::GetFileAttributesW(this->at(entry).c_str()) != INVALID_FILE_ATTRIBUTES;
     }
   };
 
@@ -833,7 +858,7 @@ namespace fast_fs_hash {
    *  1 moved, 0 already gone or held by another deleting walk, which removes it, -1 failed. */
   inline int prune_move_(const PruneEntry & entry, const PruneTarget & target) noexcept {
     const std::wstring from = fsh_win_file_path(entry.path);
-    const std::wstring to = fsh_win_file_path(target.path + "\\" + entry.path.substr(entry.nameOff));
+    const std::wstring to = target.at(entry);
     if (from.empty() || to.empty()) {
       return -1;
     }
@@ -843,8 +868,8 @@ namespace fast_fs_hash {
     if (prune_held_by_delete_(from)) {
       return 0;
     }
-    // Asked of the entry itself: a target folder removed meanwhile gives ERROR_PATH_NOT_FOUND too.
-    return ::GetFileAttributesW(from.c_str()) == INVALID_FILE_ATTRIBUTES && prune_gone_() ? 0 : -1;
+    return prune_entry_gone_(entry) ? 0
+                                    : -1;  // not MoveFileExW's error: a target folder removed meanwhile gives it too
   }
 
   /** Win32 counterpart of the POSIX prune_walk_tree_, on handles: a reparse point is never entered, only removed as
@@ -1132,38 +1157,57 @@ namespace fast_fs_hash {
   /** A folder as its volume and its id on it. */
   using PruneFolderId = std::pair<uint64_t, uint64_t>;
 
-  /** Why the entries of `roots` cannot be moved into `moveTo`, or null; `onPath` takes the folders that exist on its
-   *  path, links resolved, itself included: the ones no move into it can take. */
-  inline const char * prune_check_target_(
-    const std::string & moveTo, const std::vector<std::string> & roots, std::vector<PruneFolderId> & onPath
-  ) noexcept {
+  /** Why the entries of `roots` cannot be moved into `moveTo`, or null. */
+  inline const char * prune_check_target_(const std::string & moveTo, const std::vector<std::string> & roots) noexcept {
     char path[FSH_MAX_PATH];
     bool isDir = false;
-    PruneFolderId id;
-    for (size_t len = find_project_root_detail::resolve_tolerant(moveTo.c_str(), path, isDir); len != 0;) {
-      if (prune_root_identity_(path, id.first, id.second)) {
-        onPath.push_back(id);
-      }
-      const size_t parent = find_project_root_detail::trim_to_parent(path, len);
-      len = parent < len ? parent : 0;
-    }
-    if (!isDir || onPath.empty()) {
+    PruneFolderId nearest;  // the last folder of its path that exists: its volume is the one `moveTo` is made on
+    if (
+      find_project_root_detail::resolve_tolerant(moveTo.c_str(), path, isDir) == 0 || !isDir ||
+      !prune_root_identity_(path, nearest.first, nearest.second)
+    ) {
       return "pruneFiles: moveTo is not a directory";
     }
-    const PruneFolderId nearest = onPath.front();
-    const bool exists = prune_root_identity_(moveTo, id.first, id.second);
+    PruneFolderId self;  // never `nearest`, read before: another sweep may have made `moveTo` since
+    const bool exists = prune_root_identity_(moveTo, self.first, self.second);
     for (const std::string & root : roots) {
+      PruneFolderId id;
       if (!prune_root_identity_(root, id.first, id.second)) {
         continue;  // a missing root contributes nothing
       }
       if (id.first != nearest.first) {
         return "pruneFiles: moveTo is on another volume than a pruned directory";
       }
-      if (exists && id == nearest) {
+      if (exists && id == self) {
         return "pruneFiles: moveTo is a pruned directory itself";
       }
     }
     return nullptr;
+  }
+
+  /** The folders that exist on `moveTo`'s path, itself included: for each part of the path as given, the folder it
+   *  leads to and every one above that. A link that leads to another link shows its end, not the folder between. */
+  inline std::vector<PruneFolderId> prune_target_path_(const std::string & moveTo) noexcept {
+    std::vector<PruneFolderId> onPath;
+    const auto up = [](char * path, size_t len) noexcept -> size_t {
+      const size_t parent = find_project_root_detail::trim_to_parent(path, len);
+      return parent < len ? parent : 0;
+    };
+    char given[FSH_MAX_PATH];
+    char real[FSH_MAX_PATH];
+    bool isDir;
+    for (size_t g = find_project_root_detail::make_absolute(moveTo.c_str(), given); g != 0; g = up(given, g)) {
+      for (size_t r = find_project_root_detail::resolve_tolerant(given, real, isDir); r != 0; r = up(real, r)) {
+        PruneFolderId id;
+        if (prune_root_identity_(real, id.first, id.second)) {
+          if (std::ranges::find(onPath, id) != onPath.end()) {
+            break;  // those above it are in too
+          }
+          onPath.push_back(id);
+        }
+      }
+    }
+    return onPath;
   }
 
   inline void prune_files_run(
@@ -1216,9 +1260,8 @@ namespace fast_fs_hash {
     };
 
     const bool moving = !opts.moveTo.empty();
-    std::vector<PruneFolderId> targetPath;
     if (moving) [[unlikely]] {
-      res.error = prune_check_target_(opts.moveTo, roots, targetPath);
+      res.error = prune_check_target_(opts.moveTo, roots);
       if (res.error != nullptr) {
         return;  // before the marker, the guard releasing the lease: the next call sweeps
       }
@@ -1309,8 +1352,10 @@ namespace fast_fs_hash {
       );
     }
 
-    // Nor is a folder `moveTo` is or lies in: the newest unit as a rule, it would take a place in every budget.
+    // Nor is a folder `moveTo` is or lies in: the newest unit as a rule, it would take a place in every budget. Read
+    // after the listing, so one another sweep made before it is known.
     if (moving && opts.dirUnits) [[unlikely]] {
+      const std::vector<PruneFolderId> targetPath = prune_target_path_(opts.moveTo);
       std::erase_if(entries, [&targetPath](const PruneEntry & entry) {
         PruneFolderId id;
         return prune_root_identity_(entry.path, id.first, id.second) &&
@@ -1487,7 +1532,21 @@ namespace fast_fs_hash {
       if (evict[i] == 0) {
         continue;
       }
-      for (const uint32_t idx : units[i].members) {
+      // A group goes whole or stays whole: a taken name is looked for before its first member moves. One another sweep
+      // moved there itself is gone from here, and takes nothing.
+      const std::vector<uint32_t> & members = units[i].members;
+      if (
+        moving && !opts.dryRun && members.size() > 1 && (opts.maxDeletes == 0 || res.deleted < opts.maxDeletes) &&
+        std::ranges::any_of(members, [&](uint32_t idx) {
+          return target.holds(entries[idx]) && !prune_entry_gone_(entries[idx]);
+        })
+      ) [[unlikely]] {
+        for (const uint32_t idx : members) {
+          res.errors += prune_entry_gone_(entries[idx]) ? 0 : 1;
+        }
+        continue;
+      }
+      for (const uint32_t idx : members) {
         PruneEntry & entry = entries[idx];
         if (opts.maxDeletes != 0 && res.deleted >= opts.maxDeletes) {
           ++res.kept;  // hit the per-call delete cap → leave the rest for next time

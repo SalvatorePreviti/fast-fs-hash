@@ -711,6 +711,9 @@ function pruneMoveTo(options: PruneFilesOptions | undefined): string | undefined
   if (options?.moveTo === undefined) {
     return undefined;
   }
+  if (typeof options.moveTo !== "string") {
+    throw new TypeError("fast-fs-hash: moveTo must be a string");
+  }
   if (options.minFreeBytes !== undefined && options.minFreeBytes > 0) {
     throw new TypeError("fast-fs-hash: moveTo frees no space on the volume, so minFreeBytes cannot go with it");
   }

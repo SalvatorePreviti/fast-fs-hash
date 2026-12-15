@@ -28,7 +28,7 @@ export interface PruneResult {
   /** Sum of the deleted files' sizes in bytes, as a `bigint`. */
   deletedBytes: bigint;
   /** Files slated for deletion that could not be unlinked (in-use / permission), or moved (`moveTo` holds the name
-   *  too). `0` in `dryRun`. */
+   *  too, or one of its `group` unit). `0` in `dryRun`. */
   errors: number;
   /** Candidate files deliberately retained (policy survivors + `maxDeletes` leftovers). */
   kept: number;
@@ -145,6 +145,7 @@ export interface PruneFilesOptions {
    * on Windows, by 32,767 UTF-16 units of path), but never across into another file system: a
    * mount inside it stays, with the directories around it, and the candidate counts in
    * `errors`. On Windows a volume mount point, like a junction, is only removed as a link.
+   * {@link PruneFilesOptions.moveTo} enters no tree: it renames the folder with all it holds, mounts too.
    */
   unit?: "file" | "dir";
   /**
@@ -279,9 +280,12 @@ export interface PruneFilesOptions {
    * `unit: "dir"`) is renamed there under its own name, its mtime kept. Resolved to an absolute path; made with its
    * parents when the first entry moves.
    *
+   * A folder moves as it is, with the links and the mounts in it.
+   *
    * Nothing there is ever replaced: an entry whose name is taken stays where it is and counts in `errors` (so does
-   * the second of one name from two directories). Where the system or the volume has no rename that refuses a taken
-   * name (FreeBSD, FAT, NFS), a file created there at the very moment of the move can still be replaced.
+   * the second of one name from two directories), and with it every file of its {@link PruneFilesOptions.group} unit.
+   * Where the system or the volume has no rename that refuses a taken name (FreeBSD, FAT, NFS), a file created there
+   * at the very moment of the move can still be replaced.
    *
    * The folder may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
    *

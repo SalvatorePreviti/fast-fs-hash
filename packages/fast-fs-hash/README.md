@@ -1892,16 +1892,17 @@ without listing the directory again; it is empty when the sweep was skipped.
 ### Moving instead
 
 With `moveTo`, what the policy rejects is renamed into that folder under its own name (a folder whole, under
-`unit: "dir"`) instead of deleted. `deleted`, `deletedBytes` and `deletedPaths` (the paths left) then count what
+`unit: "dir"`, with the links and the mounts in it) instead of deleted. `deleted`, `deletedBytes` and `deletedPaths` (the paths left) then count what
 moved. `keep`, `minAgeMs`, `keepNewest`, `maxDeletes`, `leaseMs` and `minIntervalMs` hold as for a deletion.
 
 - The folder is made, with its parents, when the first entry moves; a dry run makes nothing.
 - Nothing in it is replaced: an entry whose name is taken there stays in place and counts in `errors`, as does the
-  second of one name from two pruned directories. A dry run does not look for taken names. On FreeBSD, FAT and NFS a
+  second of one name from two pruned directories. A `group` unit with one name taken stays whole, each of its files
+  counted in `errors`. A dry run does not look for taken names. On FreeBSD, FAT and NFS a
   file created there at the very moment of the move can still be replaced.
 - It may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
 - The call fails with nothing moved when the folder is on another volume than a pruned directory, is one itself, is a
-  file or cannot be made, and throws a `TypeError` for an empty path or together with `minFreeBytes`, as a move
+  file or cannot be made, and throws a `TypeError` for an empty path, a value that is not a string, or together with `minFreeBytes`, as a move
   frees no space.
 - A moved file keeps its mtime, so a `maxAgeMs` over the folder would take it at once: move into a folder per day and
   prune those with `unit: "dir"`, as above. Each counts its age from the last entry moved into it.
@@ -1929,6 +1930,7 @@ of any depth is removed (as deep as the process may hold open directories, one p
 within 32,767 UTF-16 units of path), but never across into another file system: a mount inside it is left
 in place with the directories around it, and the candidate counts in `errors`. On Linux before 5.8, or where a sandbox blocks `statx`, a bind mount of the
 same file system is not recognized as one. On Windows a volume mount point, like a junction, is never entered, only removed as a link.
+With [`moveTo`](#moving-instead) no tree is entered: the folder is renamed with its links and mounts.
 A directory's age is the newest mtime in its tree, not its own: a folder's mtime moves only when an entry
 directly in it comes or goes, so a rebuild writing `dist/out.js` inside it would otherwise leave it "old".
 Measuring a tree costs a walk: every candidate's under `maxCount` or a byte budget; under `maxAgeMs` alone,

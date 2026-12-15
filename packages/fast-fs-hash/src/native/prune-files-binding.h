@@ -54,15 +54,17 @@ namespace fast_fs_hash {
     };
   }
 
-  static FSH_FORCE_INLINE bool prune_dir_arg_ok_(const Napi::CallbackInfo & info) {
-    return info.Length() >= 1 && (info[0].IsString() || info[0].IsArray());
+  static FSH_FORCE_INLINE bool prune_args_ok_(const Napi::CallbackInfo & info) {
+    // A `moveTo` of another type is refused: read as absent, it would delete.
+    return info.Length() >= 1 && (info[0].IsString() || info[0].IsArray()) &&
+      (info[23].IsUndefined() || info[23].IsString());
   }
 
   /** pruneFilesSync(dir, ...options) */
   static Napi::Value bindPruneFilesSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    if (!prune_dir_arg_ok_(info)) {
-      Napi::TypeError::New(env, "pruneFilesSync: dir must be a string or an array of strings")
+    if (!prune_args_ok_(info)) {
+      Napi::TypeError::New(env, "pruneFilesSync: dir must be a string or an array of strings, moveTo a string")
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
@@ -80,8 +82,10 @@ namespace fast_fs_hash {
   static Napi::Value bindPruneFiles(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const auto deferred = Napi::Promise::Deferred::New(env);
-    if (!prune_dir_arg_ok_(info)) {
-      deferred.Reject(Napi::TypeError::New(env, "pruneFiles: dir must be a string or an array of strings").Value());
+    if (!prune_args_ok_(info)) {
+      deferred.Reject(
+        Napi::TypeError::New(env, "pruneFiles: dir must be a string or an array of strings, moveTo a string").Value()
+      );
       return deferred.Promise();
     }
     auto * worker = new PruneFilesWorker(env, deferred, count_read_dirs_(info[0]), prune_read_options_(info));

@@ -157,6 +157,23 @@ describe("pruneFiles moveTo", () => {
     expect(tree(moveTo)).toEqual({ "a.log": "theirs", "b.log": "b", "sub/": "" });
   });
 
+  it("keeps a group whole when the folder holds one of its names, each of its files counted in errors", async () => {
+    const dir = files(freshDir(), { "a.js": "new", "a.js.map": "new", "b.js": "b", "b.js.map": "b", "c.js": "c" });
+    const moveTo = files(freshDir(), { "a.js": "old" });
+    const r = await pruneFiles(dir, { group: [".js", ".js.map"], maxCount: 1, moveTo });
+    expect(r).toEqual({ scanned: 5, deleted: 2, deletedBytes: 2n, errors: 2, kept: 1 });
+    expect(tree(dir)).toEqual({ "a.js": "new", "a.js.map": "new", "c.js": "c" });
+    expect(tree(moveTo)).toEqual({ "a.js": "old", "b.js": "b", "b.js.map": "b" });
+  });
+
+  it("of one name in two folders pruned together, the second stays where it is", async () => {
+    const [one, two] = [files(freshDir(), { same: "1" }), files(freshDir(), { older: "o", same: "2", last: "l" })];
+    const moveTo = freshDir();
+    const r = await pruneFiles([one, two], { maxCount: 1, moveTo });
+    expect(r).toEqual({ scanned: 4, deleted: 2, deletedBytes: 2n, errors: 1, kept: 1 });
+    expect([tree(one), tree(two), tree(moveTo)]).toEqual([{}, { same: "2", last: "l" }, { same: "1", older: "o" }]);
+  });
+
   it("of one name in two folders moved at once, the second to arrive stays where it is", async () => {
     const names = Array.from({ length: 60 }, (_, i) => `f${i}`);
     const [one, two] = ["1", "2"].map((text) => files(freshDir(), Object.fromEntries(names.map((n) => [n, text]))));
@@ -205,6 +222,10 @@ describe("pruneFiles moveTo", () => {
     const r = await pruneFiles(dir, { maxCount: 1, keep: "pinned", minAgeMs: 60_000, maxDeletes: 2, moveTo });
     expect(r).toEqual({ scanned: 6, deleted: 2, deletedBytes: 2n, errors: 0, kept: 4 });
     expect(Object.keys(tree(moveTo)).sort()).toEqual(["a", "b"]);
+
+    const stale = files(freshDir(), { a: "a", newest: "n" });
+    await pruneFiles(stale, { maxAgeMs: 60_000, moveTo: freshDir() });
+    expect(tree(stale)).toEqual({ newest: "n" });
   });
 
   describe("a folder inside the pruned one", () => {
@@ -241,6 +262,36 @@ describe("pruneFiles moveTo", () => {
         "through a link": [result, { ...rest, "_backup/day/a/x": "a" }],
       });
     });
+
+    it("is no candidate when it only holds the link moveTo names, itself named through a link or not", async () => {
+      for (const through of [false, true]) {
+        const dir = files(freshDir(), { "a/x": "a", "holder/x": "h", "b/x": "b" });
+        const [outside, alias] = [freshDir(), join(freshDir(), "alias")];
+        symlinkSync(outside, join(dir, "holder", "link"), "junction");
+        symlinkSync(join(dir, "holder"), alias, "junction");
+
+        const moveTo = join(through ? alias : join(dir, "holder"), "link");
+        const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo });
+
+        expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 });
+        expect([readdirSync(dir).sort(), tree(outside)]).toEqual([["b", "holder"], { "a/x": "a" }]);
+      }
+    });
+
+    it("is no candidate for a sweep it is made under by another one", async () => {
+      // Empty folders listed before it, for the other sweep to make the folder while this one is still at them.
+      const empty = Array.from({ length: 50 }, freshDir);
+      for (let round = 0; round < 20; round++) {
+        const dir = files(freshDir(), { "a/x": "a", "b/x": "b", "c/x": "c" });
+        const policy = { unit: "dir", maxCount: 1, moveTo: join(dir, "_backup", "day") } as const;
+        const other = pruneFiles([...empty, dir], policy);
+        const start = performance.now() + round / 20;
+        while (performance.now() < start) {}
+        pruneFilesSync([...empty, dir], policy);
+        await other;
+        expect(tree(dir)).toEqual({ "c/x": "c", "_backup/day/a/x": "a", "_backup/day/b/x": "b" });
+      }
+    });
   });
 
   describe("refuses before anything moves", () => {
@@ -274,6 +325,19 @@ describe("pruneFiles moveTo", () => {
         return link;
       };
       expect(await refused((dir) => ({ moveTo: linked(dir) }))).toEqual(thrice(/^Error: .*pruned/));
+    });
+
+    it("the second of two pruned folders", async () => {
+      const [one, two] = [files(freshDir(), { a: "a" }), files(freshDir(), { b: "b" })];
+      expect(await outcome(() => pruneFiles([one, two], { maxCount: 1, moveTo: two }))).toMatch(/^Error: .*pruned/);
+      expect([tree(one), tree(two)]).toEqual([{ a: "a" }, { b: "b" }]);
+    });
+
+    it("a value that is not a string, which must not read as no folder and delete", async () => {
+      for (const moveTo of ['["to"]', "null", "1", "false"]) {
+        const ends = await refused(() => JSON.parse(`{ "moveTo": ${moveTo} }`));
+        expect(ends).toEqual(thrice(/^TypeError: .*moveTo must be a string/));
+      }
     });
 
     it("a path that is a file", async () => {
