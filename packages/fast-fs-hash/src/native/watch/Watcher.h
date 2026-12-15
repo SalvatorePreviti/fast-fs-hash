@@ -736,7 +736,7 @@ namespace fast_fs_hash {
         this->refreshTracked_(false, this->snapshotConfig().treeRoots, &tracked);
       size_t merged = 0;
       for (const RawEvent & event : evs) {
-        if (event.type == WatchEventType::Delete && this->handedOver_(event)) [[unlikely]] {
+        if (!this->handing_.empty() && this->handedOver_(event, merged)) [[unlikely]] {
           continue;
         }
         this->merge_(event);
@@ -749,8 +749,10 @@ namespace fast_fs_hash {
       return merged != 0 || !tracked.empty();
     }
 
-    /** The tree's one delete of a file tracked_ took over from it (handing_), still on disk: no news. */
-    bool handedOver_(const RawEvent & event);
+    /** Whether the tree's `event` for a file tracked_ took over (handing_) is taken: its delete, the file on disk, is
+     *  no news, or merged as its update where its work tree moved (RawEvent::topMoved, counted in `merged`); any
+     *  other but a create shows the tree held it (Handing::unsure). */
+    bool handedOver_(const RawEvent & event, size_t & merged);
 
     /** Once the barrier asked for them is met: each unsure gain of handing_ the tree's delete did not claim was
      *  watched by neither (a forced add), so created. */
@@ -1489,9 +1491,9 @@ namespace fast_fs_hash {
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
-    /** A gain the tree or the caller held until then: a delete of it is no news (handedOver_); a listed file's never
-     *  comes, so it stays until git stops tracking it. `unsure`: a check or batch saw it (not a baseline) under the
-     *  old targets, unlisted: a create unless the tree's delete comes by unsureSeq_ (settleUnsure_). */
+    /** A gain the tree or the caller held until then, its delete judged by handedOver_; a listed file's never comes,
+     *  so it stays until git stops tracking it. `unsure`: seen (not a baseline) under the old targets, unlisted: a
+     *  create unless the tree's delete or another event of its but a create comes by unsureSeq_ (settleUnsure_). */
     struct Handing {
       std::string path;
       bool unsure;

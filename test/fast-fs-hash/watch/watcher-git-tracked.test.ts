@@ -445,6 +445,29 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     },
   );
 
+  it("reports what a git init stops watching deleted, and each file it keeps watching updated, a tracked one its rules ignore too", async () => {
+    const dir = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(dir, "gen"));
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n");
+    writeFileSync(join(dir, "a.txt"), "1");
+    writeFileSync(join(dir, "gen", "t.ts"), "1");
+    writeFileSync(join(dir, "gen", "u.ts"), "1");
+    writeFileSync(join(dir, "x.log"), "1");
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "add", ".gitignore", "a.txt");
+    git(dir, "add", "-f", "gen/t.ts");
+    git(dir, "commit", "-qm", "c");
+    const made = (await s.events()).filter((e) => !/ \.git(\/|$)/.test(e));
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect({ made, written: await s.events() }).toEqual({
+      made: ["delete gen/u.ts", "delete x.log", "update .gitignore", "update a.txt", "update gen/t.ts"],
+      written: ["update gen/t.ts"],
+    });
+  });
+
   it("follows the tree roots when a listed file's folder becomes a root and when a root becomes a listed file's folder", async () => {
     const dir = ignoringRepo();
     const toTree = await started(dir, { backend, files: [join(dir, "x.log")], gitTracked: true });

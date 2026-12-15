@@ -103,9 +103,9 @@ namespace fast_fs_hash {
     }
   }
 
-  /** An `update` for each file of `files` in the trees whose work tree came or went (`tops`, from
-   *  GitIgnoreCache::takeMovedTops): one under a moved top and under no top below it. Its git answer moved, though the
-   *  file did not; one created in the same batch stays a create. */
+  /** An `update` for each file of `files` under a work tree top that came or went (`tops`) and under no top below
+   *  it: its git answer moved, though the file did not; one created in the same batch stays a create. A delete there
+   *  in `out` is marked topMoved. */
   inline void watch_report_moved_tops(
     const std::vector<GitIgnoreCache::MovedTop> & tops,
     const std::unordered_map<std::string, FileMeta> & files,
@@ -113,6 +113,16 @@ namespace fast_fs_hash {
     std::vector<RawEvent> & out
   ) {
     for (const GitIgnoreCache::MovedTop & moved : tops) {
+      const auto under = [&](const std::string & path) {
+        return path.starts_with(moved.below) && std::ranges::none_of(moved.deeper, [&](const std::string & top) {
+                 return path.starts_with(top);
+               });
+      };
+      for (RawEvent & event : out) {
+        if (event.type == WatchEventType::Delete && !event.isDir && under(event.path)) {
+          event.topMoved = true;
+        }
+      }
       for (const auto & [path, meta] : files) {
         if (
           meta.isDir || !path.starts_with(moved.below) ||
@@ -2181,14 +2191,27 @@ namespace fast_fs_hash {
     return true;
   }
 
-  inline bool Watcher::handedOver_(const RawEvent & event) {
+  inline bool Watcher::handedOver_(const RawEvent & event, size_t & merged) {
     const auto it = std::ranges::lower_bound(this->handing_, event.path, {}, &Handing::path);
     if (event.isDir || it == this->handing_.end() || it->path != event.path) [[likely]] {
       return false;
     }
-    this->handing_.erase(it);  // its one delete: no news
+    if (event.type != WatchEventType::Delete) {
+      it->unsure = it->unsure && event.type == WatchEventType::Create;  // poll's tree keeps a member: no delete comes
+      return false;
+    }
+    this->handing_.erase(it);  // its one delete
     FileMeta meta;
-    return poll_stat_member(event.path, false, meta);
+    if (!poll_stat_member(event.path, false, meta)) {
+      return false;
+    }
+    if (event.topMoved) {
+      this->merge_(
+        RawEvent{.path = event.path, .type = WatchEventType::Update, .size = meta.size, .mtime_ns = meta.mtime_ns}
+      );
+      ++merged;
+    }
+    return true;
   }
 
   inline bool Watcher::refreshTracked_(
