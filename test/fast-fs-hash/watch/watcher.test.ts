@@ -11,7 +11,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -136,17 +135,6 @@ function seenIn(dir: string, batches: WatchBatch[]): string[] {
 /** Every event delivered, as `seenIn` spells it, sorted. */
 function netIn(dir: string, batches: WatchBatch[]): string[] {
   return seenIn(dir, batches).sort();
-}
-
-/** Points `link` at `target` in one step, its new link made outside the watched folder: a scan beside JS never finds
- *  the link gone. A folder link on Windows is removed first, as no rename replaces it. */
-function repoint(link: string, target: string): void {
-  const next = join(TMP_DIR, "next-link");
-  symlinkSync(target, next);
-  if (WINDOWS && statSync(link).isDirectory()) {
-    rmSync(link);
-  }
-  renameSync(next, link);
 }
 
 /** `p`'s 8.3 short spelling (Windows), or `p` where the volume makes none. */
@@ -619,7 +607,8 @@ for (const backend of WATCH_BACKENDS) {
 
       symlinkSync(join(dir, "a.txt"), link);
       const made = await step("m1");
-      repoint(link, join(dir, "b.txt"));
+      symlinkSync(join(dir, "b.txt"), join(dir, "next")); // one rename: a scan beside JS never finds the link gone
+      renameSync(join(dir, "next"), link);
       const repointed = await step("m2");
       writeFileSync(join(dir, "b.txt"), "333"); // the target, outside the root: nothing for the link
       rmSync(link);
@@ -641,7 +630,7 @@ for (const backend of WATCH_BACKENDS) {
       const at = new Date(2001, 0, 1);
       const pin = (path: string) => process.platform !== "linux" && lutimesSync(path, at, at);
       pin(join(dir, "ln"));
-      // poll scans only at flush(): an interval scan between the rm and the new link would split the re-point.
+      // poll scans only at flush(): an interval scan before the new link is pinned would report it twice.
       const batches = await startCollect(opts({ paths: dir, followSymlinks: false, pollIntervalMs: 60_000 }));
       const w = watchers[watchers.length - 1];
       await w.flush(); // FSEvents may report the setup's link late
@@ -650,7 +639,9 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "t1.ts"), "one!"); // the target written: the link itself is unchanged
       await w.flush();
       const written = seenIn(dir, batches.splice(0)).sort();
-      repoint(join(dir, "ln"), "t2.ts"); // the target's name as long
+      w.pause(); // a delete delivered between the two steps would split the re-point
+      rmSync(join(dir, "ln"));
+      symlinkSync("t2.ts", join(dir, "ln")); // as ln -sf does, the target's name as long
       pin(join(dir, "ln")); // as a re-point within one tick of the clock leaves it
 
       await w.flush();
@@ -1751,7 +1742,9 @@ for (const backend of WATCH_BACKENDS) {
       const batches = await startCollect(opts({ paths: [dir, link] }));
       const w = watchers[watchers.length - 1];
 
-      repoint(link, join(dir, "b.txt"));
+      w.pause(); // the two steps delivered as one
+      rmSync(link);
+      symlinkSync(join(dir, "b.txt"), link);
       await w.flush();
 
       expect(relEvents(batches, dir)).toEqual(["update L"]);
@@ -3907,8 +3900,11 @@ for (const backend of WATCH_BACKENDS) {
       const w = watchers[watchers.length - 1];
       const step = stepper(batches, base);
 
-      repoint(link, t2);
+      w.pause(); // the two steps delivered as one
+      rmSync(link);
+      symlinkSync(t2, link);
       await w.flush();
+      w.resume();
       const retargeted = step();
       writeFileSync(join(t2, "d.txt"), "1");
       await w.flush();
@@ -3955,8 +3951,11 @@ for (const backend of WATCH_BACKENDS) {
       const w = watchers[watchers.length - 1];
       const step = stepper(batches, base);
 
-      repoint(link, join(base, "f2.txt"));
+      w.pause(); // the two steps delivered as one
+      rmSync(link);
+      symlinkSync(join(base, "f2.txt"), link);
       await w.flush();
+      w.resume();
       const retargeted = step();
       writeFileSync(join(base, "f2.txt"), "333");
       await w.flush();
@@ -4180,8 +4179,11 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(target, "f.tmp"), "333");
         renameSync(join(target, "f.tmp"), join(target, "f.txt"));
         const saved = await step();
-        repoint(member, join(target, "g.txt"));
+        w.pause(); // the two steps delivered as one
+        rmSync(member);
+        symlinkSync(join(target, "g.txt"), member);
         const repointed = await step();
+        w.resume();
         writeFileSync(join(target, "g.txt"), "4444");
         const writtenAfter = await step();
         rmSync(join(target, "g.txt"));
@@ -5147,6 +5149,32 @@ for (const backend of WATCH_BACKENDS) {
       expect(seenIn(dir, batches)).toEqual(["update t/also.txt"]);
     });
 
+    it.each(["inside", "outside"])(
+      "reports nothing for unlisted files behind a link the tree does not follow named as its target, %s the tree",
+      async (where) => {
+        const dir = freshDir();
+        const store = join(dir, where === "inside" ? "t" : "o", "store");
+        const links = join(dir, "t", "links");
+        mkdirSync(links, { recursive: true });
+        for (const name of ["foo", "bar"]) {
+          mkdirSync(join(store, name), { recursive: true });
+          writeFileSync(join(store, name, "m.txt"), "1");
+          symlinkSync(join(store, name), join(links, name), "dir");
+        }
+        const batches = await startCollect(opts({ paths: [join(dir, "t")], files: [join(links, "foo", "m.txt")] }));
+        const w = watchers[watchers.length - 1];
+
+        writeFileSync(join(store, "foo", "new.txt"), "1");
+        writeFileSync(join(store, "bar", "new.txt"), "1");
+        writeFileSync(join(store, "foo", "m.txt"), "22");
+        await w.flush();
+
+        const listed = "update t/links/foo/m.txt";
+        const own = ["create t/store/bar/new.txt", "create t/store/foo/new.txt", listed, "update t/store/foo/m.txt"];
+        expect(netIn(dir, batches)).toEqual(where === "inside" ? own : [listed]);
+      },
+    );
+
     it("reports nothing for unlisted files made in a listed file's folder, in ignored ground, behind a link the tree does not follow or outside the trees", async () => {
       const dir = layout();
       mkdirSync(join(dir, "q"));
@@ -5196,8 +5224,11 @@ for (const backend of WATCH_BACKENDS) {
       await step(); // FSEvents may carry the link's create in this touch's event
       lutimesSync(ln, new Date(2002, 0, 1), new Date(2002, 0, 1)); // may carry it too: both must report alike
       const touched = await step();
-      repoint(ln, join(dir, "q2"));
+      w.pause(); // the two steps delivered as one
+      rmSync(ln);
+      symlinkSync(join(dir, "q2"), ln);
       const repointed = await step();
+      w.resume();
       rmSync(ln);
 
       expect({ touched, repointed, removed: await step() }).toEqual({

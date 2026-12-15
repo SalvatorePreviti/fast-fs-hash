@@ -1673,15 +1673,9 @@ namespace fast_fs_hash {
 
   /** Whether the walks of `treeRoots` (sorted) reach `path`, `isDir` its kind, as its events are judged: the rules
    *  leave it and each folder from its innermost root down in, and, links not followed, none of them is a link (a
-   *  walk lists names by lstat). Asked for listed files only: nothing else the walks miss enters a backend's data.
-   *  Only the folders ending within `linksTo` are checked for a link: the caller knows the rest are real. */
+   *  walk lists names by lstat). Asked for listed files only: nothing else the walks miss enters a backend's data. */
   inline bool watch_tree_reaches(
-    const IgnoreSet & ign,
-    bool follow,
-    const std::vector<std::string> & treeRoots,
-    const std::string & path,
-    bool isDir,
-    size_t linksTo = std::string::npos
+    const IgnoreSet & ign, bool follow, const std::vector<std::string> & treeRoots, const std::string & path, bool isDir
   ) {
     IgnoreBases bases;
     watch_ignore_bases(treeRoots, path.c_str(), path.size(), bases);
@@ -1697,8 +1691,7 @@ namespace fast_fs_hash {
     }
     if (!follow) {
       std::string part;
-      const size_t end = std::min(linksTo, path.size());
-      for (size_t i = bases.at.back(); i <= end; ++i) {
+      for (size_t i = bases.at.back(); i <= path.size(); ++i) {
         if (i == path.size() || path[i] == '/') {
           part.assign(path, 0, i);
 #ifndef _WIN32

@@ -662,7 +662,7 @@ namespace fast_fs_hash {
       // Then a root spelling must name a watched path: the target may lie outside every root.
       const bool followed =
         this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path, bool /*whole*/) {
-          this->handleLogical_(path, path.size(), event, retiring, out, reconcileDirs);
+          this->handleLogical_(path, cpath, event, retiring, out, reconcileDirs);
         });
       size_t spellings = 0;
       for (const auto & remap : this->pathRemap_) {
@@ -671,7 +671,7 @@ namespace fast_fs_hash {
       if (spellings == 0) {
         scratch.assign(cpath);
         if (!followed || watch_targets_cover(this->roots_, nullptr, scratch)) {
-          this->handleLogical_(scratch, 0, event, retiring, out, reconcileDirs);
+          this->handleLogical_(scratch, cpath, event, retiring, out, reconcileDirs);
         }
         return;
       }
@@ -680,19 +680,52 @@ namespace fast_fs_hash {
           scratch.assign(remap.second);
           scratch.append(cpath + remap.first.size());
           if ((spellings == 1 && !followed) || watch_targets_cover(this->roots_, nullptr, scratch)) {
-            this->handleLogical_(scratch, remap.second.size(), event, retiring, out, reconcileDirs);
+            this->handleLogical_(scratch, cpath, event, retiring, out, reconcileDirs);
           }
         }
       }
     }
 
+    /** treeLists_ for an event at `path` that came as `resolved`: a tree reached its folder through no link when the
+     *  folder's resolved path is the tree root's with the same names below, so no folder is read (one replaced by a
+     *  link since has its own event). */
+    bool treeListsEvent_(const std::string & path, std::string_view resolved) const {
+      if (std::ranges::binary_search(*this->treeRoots_, path)) {
+        return true;
+      }
+      const std::string folder = path.substr(0, watch_parent_folder_len(path));
+      const std::string * root = nullptr;  // the innermost over the folder: an outer one sorts before it
+      for (const std::string & candidate : *this->treeRoots_) {
+        if (watch_root_covers(candidate, folder)) {
+          root = &candidate;
+        }
+      }
+      if (root == nullptr) {
+        return false;
+      }
+      if (!this->follow_) {
+        const auto at = std::ranges::lower_bound(*this->roots_, *root) - this->roots_->begin();
+        const std::string_view real = this->rootReal_[static_cast<size_t>(at)];
+        if (real.empty()) [[unlikely]] {
+          return this->treeLists_(path);  // a root missing when the stream was made
+        }
+        const std::string_view below = std::string_view(folder).substr(root->size());
+        resolved = resolved.substr(0, std::max<size_t>(resolved.rfind('/'), 1));
+        if (
+          resolved.size() != real.size() + below.size() || !resolved.starts_with(real) || !resolved.ends_with(below)
+        ) {
+          return false;
+        }
+      }
+      return watch_tree_reaches(this->ignoreOrEmpty(), true, *this->treeRoots_, folder, true);
+    }
+
     /** A structural folder change queues the folder for a scoped post-batch rescan (which also emits its
      *  folder events when opted in); a file is meta-gated against known_, which suppresses no-op modifies
-     *  (in-flight events for files already there at baseline, touch/no-content saves). Past its first `linksTo`
-     *  characters `path` is the event's resolved path: no folder there is a link. */
+     *  (in-flight events for files already at baseline, touch/no-content saves). `resolved`: the path as it came. */
     void handleLogical_(
       const std::string & path,
-      size_t linksTo,
+      const char * resolved,
       const LogicalEvent & event,
       bool retiring,
       std::vector<RawEvent> & out,
@@ -729,7 +762,7 @@ namespace fast_fs_hash {
         if (!this->forgetSpelling_(path, out)) {
           this->handleLogical_(
             listed,
-            linksTo,
+            resolved,
             LogicalEvent{.isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false},
             retiring,
             out,
@@ -739,7 +772,8 @@ namespace fast_fs_hash {
         return;
       }
       if (
-        this->members_ && !(isDir ? overrides : this->members_->contains(path)) && !this->treeLists_(path, linksTo)
+        this->members_ && !(isDir ? overrides : this->members_->contains(path)) &&
+        !this->treeListsEvent_(path, resolved)
       ) {
         // The stream holds each member folder's whole subtree, yet a member lies directly in its folder: a folder no
         // tree lists, neither a member's folder nor a member, holds none. A file there: as classifiable_ says.

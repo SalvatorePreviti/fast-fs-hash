@@ -170,12 +170,11 @@ namespace fast_fs_hash {
 
     /** Whether a walk from `path` is a tree's: a tree root covers it and, with files listed, the tree reaches it (a
      *  member's folder inside an ignored one, or behind a link the tree does not follow, is listed, never walked). */
-    bool treeWalks_(const std::string & path, size_t linksTo = std::string::npos) const {
+    bool treeWalks_(const std::string & path) const {
       if (!watch_targets_cover(this->treeRoots_, nullptr, path)) {
         return false;
       }
-      return !this->members_ ||
-        watch_tree_reaches(this->ignoreOrEmpty(), this->follow_, *this->treeRoots_, path, true, linksTo);
+      return !this->members_ || watch_tree_reaches(this->ignoreOrEmpty(), this->follow_, *this->treeRoots_, path, true);
     }
 
     /** Whether a stat of `path` follows a link there as the walks do: when following, at a listed file, at a root
@@ -188,17 +187,16 @@ namespace fast_fs_hash {
     }
 
     /** Whether a tree walks `path`'s folder (a nested tree root too). */
-    bool treeFile_(const std::string & path, size_t linksTo = std::string::npos) const {
+    bool treeFile_(const std::string & path) const {
       const size_t parentLen = watch_parent_folder_len(path);
-      return parentLen != 0 && this->treeWalks_(path.substr(0, parentLen), linksTo);
+      return parentLen != 0 && this->treeWalks_(path.substr(0, parentLen));
     }
 
     /** Whether a tree's walk lists the entry `path`: a tree root, or in a folder treeWalks_ holds for (the entry's own
-     *  rules are the caller's), `linksTo` as watch_tree_reaches takes it. What every event filter asks of an unlisted
-     *  path on a watcher holding both kinds. */
-    bool treeLists_(const std::string & path, size_t linksTo = std::string::npos) const {
+     *  rules are the caller's). What every event filter asks of an unlisted path on a watcher holding both kinds. */
+    bool treeLists_(const std::string & path) const {
       const std::vector<std::string> & tree = *this->treeRoots_;
-      return std::ranges::binary_search(tree, path) || this->treeFile_(path, linksTo);
+      return std::ranges::binary_search(tree, path) || this->treeFile_(path);
     }
 
     /** Whether a target change from `old` mixes the kinds: trees and listed files on either side, or files listed on
