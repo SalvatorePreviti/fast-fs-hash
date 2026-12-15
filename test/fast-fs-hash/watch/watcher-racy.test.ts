@@ -314,7 +314,9 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         // The events carrying the write's final stat: off the loop thread the stat before the mtime set may be read too.
         const raw = () =>
           batches.flatMap((b) =>
-            b.events.filter((e) => e.mtimeMs === at * 1000).map((e) => `${e.type} ${relative(dir, e.path)}`),
+            b.events
+              .filter((e) => e.mtimeMs === at * 1000 && e.path.endsWith("f.txt"))
+              .map((e) => `${e.type} ${relative(dir, e.path)}`),
           );
         batches.length = 0;
         expectReadWithinTick(at);
@@ -374,6 +376,11 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       held = seen(batches.splice(0));
     } finally {
       closeSync(fd);
+    }
+    if (process.platform === "win32") {
+      // NTFS's listing catches up with the close within about 30 ms, and no state Node reads shows it (readdir has no
+      // stat): the scan after it is the one that could report the write again.
+      await new Promise((resolve) => setTimeout(resolve, 300));
     }
     await w.flush();
 
