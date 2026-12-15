@@ -399,10 +399,10 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
     rmSync(join(dir, ".git"), { recursive: true, force: true });
-    const removed = (await s.events()).filter((e) => !e.includes(".git"));
+    const removed = (await s.events()).filter((e) => !/ \.git(\/|$)/.test(e));
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({ removed, written: await s.events() }).toEqual({
-      removed: ["delete gen/t.ts", "delete x.log", "update a.txt"], // a.txt: its work tree ended
+      removed: ["delete gen/t.ts", "delete x.log", "update .gitignore", "update a.txt"], // its work tree ended
       written: [],
     });
   });
@@ -413,13 +413,37 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
     rmSync(join(dir, ".git"), { recursive: true, force: true });
-    const removed = (await s.events()).filter((e) => !e.includes(".git"));
+    const removed = (await s.events()).filter((e) => !/ \.git(\/|$)/.test(e));
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({ removed, written: await s.events() }).toEqual({
-      removed: ["create gen/u.ts", "update a.txt", "update gen/t.ts", "update x.log"], // no rules apply outside one
+      // no rules apply outside a work tree
+      removed: ["create gen/u.ts", "update .gitignore", "update a.txt", "update gen/t.ts", "update x.log"],
       written: ["update gen/t.ts"],
     });
   });
+
+  it.each([
+    { option: "gitTracked", options: { gitTracked: true }, moved: [] },
+    { option: "gitState", options: { gitState: true }, moved: ["git ."] },
+  ])(
+    "reports what a standalone work tree's .git removal stops ignoring created, with $option and no tracked file ignored",
+    async ({ options, moved }) => {
+      const dir = repo();
+      mkdirSync(join(dir, "gen"));
+      writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n");
+      writeFileSync(join(dir, "gen", "u.ts"), "1");
+      writeFileSync(join(dir, "w.log"), "1");
+      const s = await started(dir, { backend, paths: dir, ...options });
+
+      rmSync(join(dir, ".git"), { recursive: true, force: true });
+      const removed = (await s.events()).filter((e) => !/ \.git(\/|$)/.test(e));
+      writeFileSync(join(dir, "w.log"), "2");
+      expect({ removed, written: await s.events() }).toEqual({
+        removed: ["create gen/u.ts", "create w.log", ...moved, "update .gitignore", "update a.txt"],
+        written: ["update w.log"],
+      });
+    },
+  );
 
   it("follows the tree roots when a listed file's folder becomes a root and when a root becomes a listed file's folder", async () => {
     const dir = ignoringRepo();

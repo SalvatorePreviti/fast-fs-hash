@@ -1196,10 +1196,10 @@ namespace fast_fs_hash {
       for (const GitWorkTreeState & gone : this->gitTrees_) {
         if (!gone.top.empty()) [[unlikely]] {
           changed = true;
-          if (this->ignore_ && this->ignore_->git) {
+          if (this->ignore_ && this->ignore_->git && !git_exists_(gone.top + "/.git")) {
             // The rules learn the work tree ended before tracked_ judges its files by them: a backend's sighting of
-            // the `.git` delete can come later (FSEvents' queue).
-            this->ignore_->git->topSeen(gone.top, git_exists_(gone.top + "/.git"));
+            // the `.git` delete can come later (FSEvents' queue). A tree the roots moved off keeps its `.git`.
+            this->ignore_->git->topSeen(gone.top, false);
           }
           if (moved != nullptr) {
             moved->push_back(RawEvent{.path = gone.top, .type = WatchEventType::Git, .isDir = true});

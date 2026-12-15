@@ -1098,9 +1098,16 @@ namespace fast_fs_hash {
         return;
       }
       std::vector<std::string> dirs;  // allocates only when some folder's rules changed
+      std::vector<GitIgnoreCache::MovedTop> moved;  // the work trees started or ended, whichever thread saw it
       for (size_t from = 0, cut = 0;; from = cut) {
         cut = out.size();
         git_forget_changed(*git, out, from, *this->treeRoots_, &dirs);
+        if (git->topsMoved()) [[unlikely]] {
+          for (GitIgnoreCache::MovedTop & top : git->takeMovedTops()) {
+            this->ruledFolder_(top.below.size() > 1 ? top.below.substr(0, top.below.size() - 1) : top.below, dirs);
+            moved.push_back(std::move(top));
+          }
+        }
         for (std::string & dir : this->ruleDirs_) {
           dirs.push_back(std::move(dir));
         }
@@ -1112,7 +1119,7 @@ namespace fast_fs_hash {
         dirs.clear();
         this->refilter_(outer, out);
       }
-      watch_report_moved_tops(*git, this->known_, *this->treeRoots_, out);
+      watch_report_moved_tops(moved, this->known_, *this->treeRoots_, out);
     }
 
     /** An event at `path` named `.git` (the rules hide it from every backend): its folder, when no rule ignores it,
@@ -1153,9 +1160,7 @@ namespace fast_fs_hash {
       if (!this->treeRoots_ || this->ignored_(folder, true)) {
         return;
       }
-      if (git.topSeen(folder, hasGit)) {
-        this->ruleDirs_.push_back(folder);
-      }
+      git.topSeen(folder, hasGit);  // a flip queues the folder (takeMovedTops), judged again at the hand-off
     }
 
     /** At the root check, before its hand-off: the rule files no tree event reaches (GitIgnoreCache::checkRuleFiles);
@@ -1170,21 +1175,27 @@ namespace fast_fs_hash {
         return;
       }
       for (const std::string & ruled : governed) {
-        bool inTree = false;
-        for (const std::string & root : *this->treeRoots_) {
-          const bool inRoot = watch_root_covers(root, ruled);
-          // a tree root under the governed folder
-          // NOLINTNEXTLINE(readability-suspicious-call-argument)
-          const bool rootInside = !inRoot && watch_root_covers(ruled, root);
-          if (inRoot) {
-            inTree = true;
-          } else if (rootInside) {
-            this->ruleDirs_.push_back(root);
-          }
+        this->ruledFolder_(ruled, this->ruleDirs_);
+      }
+    }
+
+    /** A folder whose rules moved, to `dirs` to judge again: itself in a tree, unless ignored, else the roots below it.
+     */
+    void ruledFolder_(const std::string & ruled, std::vector<std::string> & dirs) {
+      bool inTree = false;
+      for (const std::string & root : *this->treeRoots_) {
+        const bool inRoot = watch_root_covers(root, ruled);
+        // a tree root under the governed folder
+        // NOLINTNEXTLINE(readability-suspicious-call-argument)
+        const bool rootInside = !inRoot && watch_root_covers(ruled, root);
+        if (inRoot) {
+          inTree = true;
+        } else if (rootInside) {
+          dirs.push_back(root);
         }
-        if (inTree && !this->ignored_(ruled, true)) {
-          this->ruleDirs_.push_back(ruled);
-        }
+      }
+      if (inTree && !this->ignored_(ruled, true)) {
+        dirs.push_back(ruled);
       }
     }
 

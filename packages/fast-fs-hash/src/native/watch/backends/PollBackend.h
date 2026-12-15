@@ -103,19 +103,16 @@ namespace fast_fs_hash {
     }
   }
 
-  /** An `update` for each file of `files` in the trees whose work tree came or went (GitIgnoreCache::takeMovedTops):
-   *  one under a moved top and under no top below it. Its git answer moved, though the file did not; one created in
-   *  the same batch stays a create. */
+  /** An `update` for each file of `files` in the trees whose work tree came or went (`tops`, from
+   *  GitIgnoreCache::takeMovedTops): one under a moved top and under no top below it. Its git answer moved, though the
+   *  file did not; one created in the same batch stays a create. */
   inline void watch_report_moved_tops(
-    GitIgnoreCache & git,
+    const std::vector<GitIgnoreCache::MovedTop> & tops,
     const std::unordered_map<std::string, FileMeta> & files,
     const std::vector<std::string> & treeRoots,
     std::vector<RawEvent> & out
   ) {
-    if (!git.topsMoved()) [[likely]] {
-      return;
-    }
-    for (const GitIgnoreCache::MovedTop & moved : git.takeMovedTops()) {
+    for (const GitIgnoreCache::MovedTop & moved : tops) {
       for (const auto & [path, meta] : files) {
         if (
           meta.isDir || !path.starts_with(moved.below) ||
@@ -2005,7 +2002,9 @@ namespace fast_fs_hash {
         sameTargets = true;
       }
       if (git != nullptr) {
-        watch_report_moved_tops(*git, this->snapshot_, *cfg.treeRoots, this->scanEvents_);
+        if (git->topsMoved()) [[unlikely]] {
+          watch_report_moved_tops(git->takeMovedTops(), this->snapshot_, *cfg.treeRoots, this->scanEvents_);
+        }
       }
       this->racy_.prune(this->snapshot_);
     }
