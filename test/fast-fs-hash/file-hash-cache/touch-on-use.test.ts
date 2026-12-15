@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const ROOT = tmpRoot(join(__dirname, ".."), "touch-on-use");
+const ROOT = tmpRoot("touch-on-use");
 
 let seq = 0;
 function freshDir(): string {

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "lz4-read-and-compress");
+const TMP_DIR = tmpRoot("lz4-read-and-compress");
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });

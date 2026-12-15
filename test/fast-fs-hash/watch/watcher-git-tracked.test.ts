@@ -22,7 +22,7 @@ import { buildRepo, git, gitTemplates } from "./_git-repo";
 import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-tracked");
+const TMP_DIR = tmpRoot("watch-git-tracked");
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];
@@ -37,7 +37,7 @@ afterEach(async () => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
-const template = gitTemplates(tmpRoot(join(__dirname, ".."), "watch-git-tracked-templates"));
+const template = gitTemplates(tmpRoot("watch-git-tracked-templates"));
 
 /** A work tree with one commit of a.txt on branch main. */
 const repo = (dir = join(TMP_DIR, `r${dirSeq++}`)): string => template("repo", buildRepo)(dir);
@@ -389,8 +389,14 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     expect(await s.events()).toEqual(["update gen/t.ts"]);
   });
 
-  it("reports tracked files git's rules ignore deleted, once each, when their work tree's .git is removed", async () => {
-    const dir = ignoringRepo();
+  it("reports tracked files git's rules ignore deleted, once each, when the .git of a work tree inside another is removed", async () => {
+    // The outer work tree then holds the inner one's files, its .gitignore with them.
+    const outer = template("nested", (real) => {
+      git(real, "init", "-q", "-b", "main");
+      mkdirSync(join(real, "w"));
+      buildIgnoring(join(real, "w"));
+    })(join(TMP_DIR, `r${dirSeq++}`));
+    const dir = join(outer, "w");
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
     rmSync(join(dir, ".git"), { recursive: true, force: true });

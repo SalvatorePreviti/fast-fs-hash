@@ -27,7 +27,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
 
-const ROOT = tmpRoot(import.meta.dirname, "write-file-atomic");
+const ROOT = tmpRoot("write-file-atomic");
 
 beforeAll(() => {
   rmSync(ROOT, { recursive: true, force: true });

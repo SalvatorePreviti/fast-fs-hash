@@ -17,7 +17,7 @@ import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const ROOT = tmpRoot(join(__dirname, ".."), "prune-compile-cache");
+const ROOT = tmpRoot("prune-compile-cache");
 
 // Observed before this file enables anything — the only moment the "no cache configured"
 // path exists in this process, since enabling is permanent.

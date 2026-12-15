@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-since");
+const TMP_DIR = tmpRoot("watch-since");
 const SINCE_MS = 2_000_000_000_000; // 2033-05-18
 const OLD_S = 1_000_000_000; // 2001, before SINCE_MS
 const NEW_S = 2_100_000_000; // 2036, after SINCE_MS

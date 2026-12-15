@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "file-access");
+const TMP_DIR = tmpRoot("file-access");
 /** Three 100-character folder names: past 300 characters whatever TMP_DIR's length. */
 const LONG_DIR = join(TMP_DIR, "a".repeat(100), "b".repeat(100), "c".repeat(100));
 

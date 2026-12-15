@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "files-equal");
+const TMP_DIR = tmpRoot("files-equal");
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });

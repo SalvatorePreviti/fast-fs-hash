@@ -28,7 +28,7 @@ import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backend
 import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch");
+const TMP_DIR = tmpRoot("watch");
 
 /** Whether the test folder's volume ignores a name's case (macOS and Windows by default; not Linux, FreeBSD). */
 const CASE_INSENSITIVE = (() => {

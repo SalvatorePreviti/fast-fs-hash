@@ -20,7 +20,7 @@ import { WATCH_BACKENDS } from "./_backends";
 
 // A tree at a volume root: on Windows a `subst` drive over a fresh folder; on POSIX `/` itself, its rules keeping
 // only one fresh folder.
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "drive-root");
+const TMP_DIR = tmpRoot("drive-root");
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100, gitignore: false } as const;
 
 let dirSeq = 0;

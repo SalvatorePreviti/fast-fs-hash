@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "count-files");
+const TMP_DIR = tmpRoot("count-files");
 
 // Fixture — direct entries of root (8): a.ts b.ts c.tsx d.js e.txt .hidden.ts sub .git
 //   root/sub/       f.ts g.js  (+ deep/)

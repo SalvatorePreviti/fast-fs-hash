@@ -24,7 +24,7 @@ import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-flush");
+const TMP_DIR = tmpRoot("watch-flush");
 // A debounce no test outlives: whatever these tests see came through flush(), not the timer.
 const HELD = { pollIntervalMs: 15, debounceMs: 60_000, maxDebounceMs: 60_000, gitignore: false } as const; // fixtures sit in this checkout: its .gitignore is not theirs
 const CHILD_SCRIPT = join(__dirname, "..", "_child-process-helper.mjs");

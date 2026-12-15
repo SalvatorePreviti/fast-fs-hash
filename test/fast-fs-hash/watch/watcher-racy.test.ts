@@ -24,7 +24,7 @@ import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { foldLoadSplits } from "./_load-splits";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-racy");
+const TMP_DIR = tmpRoot("watch-racy");
 /** libuv's open flag for a Windows handle that shares nothing (uv/win.h); Node exports no name for it. */
 const UV_FS_O_EXLOCK = 0x10000000;
 const OLD_S = 1_000_000_000; // 2001: far from the clock, so a write would have moved it

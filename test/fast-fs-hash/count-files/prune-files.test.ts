@@ -32,7 +32,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const ROOT = tmpRoot(join(__dirname, ".."), "prune-files");
+const ROOT = tmpRoot("prune-files");
 
 let seq = 0;
 /** Fresh empty directory for one test. */

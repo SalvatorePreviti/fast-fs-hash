@@ -37,7 +37,7 @@ export interface CacheTestDirs {
  * Callers add their own `beforeAll` to write fixture file contents.
  */
 export function setupCacheTestDir(label: string): CacheTestDirs {
-  const TEST_DIR = tmpRoot(import.meta.dirname, label);
+  const TEST_DIR = tmpRoot(label);
   const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
   const CACHE_DIR = path.join(TEST_DIR, "cache");
 
