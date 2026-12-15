@@ -71,6 +71,16 @@ function repo(files: Record<string, string>, init: string[] = []): string {
   return realpathSync(dir);
 }
 
+/** Attributes putting a filter on every .txt file. */
+const FILTER = "*.txt filter=x\n";
+
+/** A work tree committing a.txt (and `files`), then a.txt written with other content of another size. */
+function changed(files: Record<string, string> = {}): string {
+  const dir = repo({ "a.txt": "one\n", ...files });
+  writeFileSync(join(dir, "a.txt"), "two more\n");
+  return dir;
+}
+
 /** Each path's status (sync), the names given relative to `dir`. */
 function statuses(dir: string, names: string[]): Record<string, string> {
   const answers = gitStatusSync(
@@ -274,11 +284,15 @@ describe("gitStatus", () => {
     }
   });
 
-  it("follows git's config: core.fileMode, an index entry whose stat git trusts or cannot, and a conversion it would make", () => {
+  it("follows core.fileMode false: answers clean for a file made executable", () => {
     const modes = repo({ "exec.txt": "one\n" });
     git(modes, "config", "core.fileMode", "false");
     chmodSync(join(modes, "exec.txt"), 0o755);
 
+    expect(statuses(modes, ["exec.txt"])).toEqual({ "exec.txt": "clean" });
+  });
+
+  it("follows an index entry whose stat git trusts or cannot: racy, smudged, written before 1901", () => {
     // core.trustctime off: a rewrite with its mtime put back leaves the stat git compares equal.
     const racy = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(racy);
@@ -303,10 +317,28 @@ describe("gitStatus", () => {
       utimesSync(join(racy, name), at, at);
     }
 
+    expect(statuses(racy, ["racy.txt", "trusted.txt", "ancient.txt", "smudged.txt"])).toEqual({
+      "racy.txt": "modified",
+      "trusted.txt": "clean",
+      "ancient.txt": "clean",
+      "smudged.txt": "clean",
+    });
+  });
+
+  it("follows core.autocrlf: answers unknown for a conversion git would make, modified for another size", () => {
     const crlf = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
     git(crlf, "config", "core.autocrlf", "true");
     writeFileSync(join(crlf, "a.txt"), "one\r\n");
     writeFileSync(join(crlf, "c.txt"), "one more\n");
+
+    expect(statuses(crlf, ["a.txt", "b.txt", "c.txt"])).toEqual({
+      "a.txt": "unknown",
+      "b.txt": "clean",
+      "c.txt": "modified",
+    });
+  });
+
+  it("follows .gitattributes: answers modified for bytes with no CR, unknown for a CR it would convert or a filter", () => {
     const attributed = repo({
       "a.txt": "one\n",
       "b.txt": "one\n",
@@ -318,20 +350,14 @@ describe("gitStatus", () => {
     writeFileSync(join(attributed, "b.txt"), "on\r\n");
     writeFileSync(join(attributed, "f/c.txt"), "ONE\n");
 
-    expect({
-      modes: statuses(modes, ["exec.txt"]),
-      racy: statuses(racy, ["racy.txt", "trusted.txt", "ancient.txt", "smudged.txt"]),
-      crlf: statuses(crlf, ["a.txt", "b.txt", "c.txt"]),
-      attributed: statuses(attributed, ["a.txt", "b.txt", "f/c.txt"]),
-    }).toEqual({
-      modes: { "exec.txt": "clean" },
-      racy: { "racy.txt": "modified", "trusted.txt": "clean", "ancient.txt": "clean", "smudged.txt": "clean" },
-      crlf: { "a.txt": "unknown", "b.txt": "clean", "c.txt": "modified" },
-      attributed: { "a.txt": "modified", "b.txt": "unknown", "f/c.txt": "unknown" },
+    expect(statuses(attributed, ["a.txt", "b.txt", "f/c.txt"])).toEqual({
+      "a.txt": "modified",
+      "b.txt": "unknown",
+      "f/c.txt": "unknown",
     });
   });
 
-  it("reads a conflict, a split index, a sparse index, a SHA-256 repository and a case-folding one", () => {
+  it("reads a conflict", () => {
     const conflict = repo({ "a.txt": "one\n" });
     git(conflict, "checkout", "-qb", "x");
     writeFileSync(join(conflict, "a.txt"), "x\n");
@@ -345,6 +371,10 @@ describe("gitStatus", () => {
       // the conflict this row wants
     }
 
+    expect(statuses(conflict, ["a.txt"])).toEqual({ "a.txt": "unmerged" });
+  });
+
+  it("reads a split index, its split part over the shared entries", () => {
     const split = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n", "d.txt": "one\n" });
     git(split, "update-index", "--split-index");
     writeFileSync(join(split, "b.txt"), "ONE\n");
@@ -353,31 +383,44 @@ describe("gitStatus", () => {
     git(split, "add", "c.txt", "d.txt"); // the split part replaces their shared entries
     writeFileSync(join(split, "d.txt"), "one\n");
 
+    expect(statuses(split, ["a.txt", "b.txt", "c.txt", "d.txt"])).toEqual({
+      "a.txt": "clean",
+      "b.txt": "modified",
+      "c.txt": "clean",
+      "d.txt": "modified",
+    });
+  });
+
+  it("reads a sparse index, a folder outside the cone asked too", () => {
     const sparse = repo({ "in/a.txt": "one\n", "out/b.txt": "one\n" });
     git(sparse, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
 
+    expect({
+      sparse: statuses(sparse, ["in/a.txt", "out/b.txt"]),
+      sparseFolderFirst: statuses(sparse, ["out", "out/b.txt"]),
+    }).toEqual({
+      sparse: { "in/a.txt": "clean", "out/b.txt": "clean" },
+      sparseFolderFirst: { out: "tracked", "out/b.txt": "clean" }, // its folder asked too: the same answer
+    });
+  });
+
+  it("reads a SHA-256 repository", () => {
     const sha256 = repo({ "a.txt": "one\n", "b.txt": "one\n" }, ["--object-format=sha256"]);
     utimesSync(join(sha256, "a.txt"), new Date(), new Date());
     writeFileSync(join(sha256, "b.txt"), "ONE\n");
 
+    expect(statuses(sha256, ["a.txt", "b.txt"])).toEqual({ "a.txt": "clean", "b.txt": "modified" });
+  });
+
+  it("reads a case-folding repository, its names sorted as git folds them", () => {
     // B.txt and C.txt sort before a.txt bytewise, after it folded
     const folding = repo({ "Name.txt": "one\n", "B.txt": "one\n", "C.txt": "one\n", "a.txt": "one\n" });
     git(folding, "config", "core.ignoreCase", "true");
 
-    expect({
-      conflict: statuses(conflict, ["a.txt"]),
-      split: statuses(split, ["a.txt", "b.txt", "c.txt", "d.txt"]),
-      sparse: statuses(sparse, ["in/a.txt", "out/b.txt"]),
-      sparseFolderFirst: statuses(sparse, ["out", "out/b.txt"]),
-      sha256: statuses(sha256, ["a.txt", "b.txt"]),
-      folding: statuses(folding, ["NAME.TXT", "A.txt", "b.txt"]),
-    }).toEqual({
-      conflict: { "a.txt": "unmerged" },
-      split: { "a.txt": "clean", "b.txt": "modified", "c.txt": "clean", "d.txt": "modified" },
-      sparse: { "in/a.txt": "clean", "out/b.txt": "clean" },
-      sparseFolderFirst: { out: "tracked", "out/b.txt": "clean" }, // its folder asked too: the same answer
-      sha256: { "a.txt": "clean", "b.txt": "modified" },
-      folding: { "NAME.TXT": "clean", "A.txt": "clean", "b.txt": "clean" },
+    expect(statuses(folding, ["NAME.TXT", "A.txt", "b.txt"])).toEqual({
+      "NAME.TXT": "clean",
+      "A.txt": "clean",
+      "b.txt": "clean",
     });
   });
 
@@ -411,7 +454,7 @@ describe("gitStatus", () => {
     }
   });
 
-  it("hashes content past many blocks in both object formats, reads a symlink git keeps as a file, and asks git for another normalization", () => {
+  it("hashes content past many blocks in both object formats", () => {
     const big = "x".repeat(200_000);
     const sha1 = repo({ "big.txt": big, "edited.txt": big });
     const sha256 = repo({ "big.txt": big, "edited.txt": big }, ["--object-format=sha256"]);
@@ -420,6 +463,16 @@ describe("gitStatus", () => {
       writeFileSync(join(dir, "edited.txt"), `${big.slice(0, -1)}y`);
     }
 
+    expect({
+      sha1: statuses(sha1, ["big.txt", "edited.txt"]),
+      sha256: statuses(sha256, ["big.txt", "edited.txt"]),
+    }).toEqual({
+      sha1: { "big.txt": "clean", "edited.txt": "modified" },
+      sha256: { "big.txt": "clean", "edited.txt": "modified" },
+    });
+  });
+
+  it("reads a symlink git keeps as a file under core.symlinks false", () => {
     const links = repo({ "a.txt": "one\n" });
     symlinkSync("a.txt", join(links, "l"));
     symlinkSync("a.txt", join(links, "m"));
@@ -434,22 +487,16 @@ describe("gitStatus", () => {
       writeFileSync(join(links, name), text); // git writes a link's target as a plain file under core.symlinks false
     }
 
+    expect(statuses(links, ["l", "m"])).toEqual({ l: "clean", m: "modified" });
+  });
+
+  it("answers unknown for another normalization of a name under core.precomposeUnicode, for git to decide", () => {
     const nfc = `${String.fromCharCode(0xe9)}.txt`;
     const nfd = nfc.normalize("NFD");
     const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
     git(unicode, "config", "core.precomposeUnicode", "true");
 
-    expect({
-      sha1: statuses(sha1, ["big.txt", "edited.txt"]),
-      sha256: statuses(sha256, ["big.txt", "edited.txt"]),
-      links: statuses(links, ["l", "m"]),
-      unicode: statuses(unicode, [nfc, nfd, "f"]),
-    }).toEqual({
-      sha1: { "big.txt": "clean", "edited.txt": "modified" },
-      sha256: { "big.txt": "clean", "edited.txt": "modified" },
-      links: { l: "clean", m: "modified" },
-      unicode: { [nfc]: "clean", [nfd]: "unknown", f: "tracked" },
-    });
+    expect(statuses(unicode, [nfc, nfd, "f"])).toEqual({ [nfc]: "clean", [nfd]: "unknown", f: "tracked" });
   });
 
   it.skipIf(isWindows)(
@@ -483,13 +530,17 @@ describe("gitStatus", () => {
     },
   );
 
-  it("reads a case-sensitive index, a symlink made again, a global attributes file, and answers unknown for an index it cannot read", () => {
+  it("reads a case-sensitive index", () => {
     const caseful = repo({ "a.txt": "one\n" });
     git(caseful, "config", "core.ignoreCase", "false");
     const blob = git(caseful, "rev-parse", ":a.txt");
     git(caseful, "rm", "-q", "--cached", "a.txt");
     git(caseful, "update-index", "--add", "--cacheinfo", `100644,${blob},A.txt`);
 
+    expect(statuses(caseful, ["a.txt", "A.txt"])).toEqual({ "a.txt": "untracked", "A.txt": "clean" });
+  });
+
+  it("reads a symlink made again, and a file now a symlink", () => {
     const links = repo({ "a.txt": "one\n", "b.txt": "two\n", "t.txt": "a.txt" });
     unlinkSync(join(links, "t.txt"));
     symlinkSync("a.txt", join(links, "t.txt")); // a file now a link whose target is the file's content: another type
@@ -506,6 +557,15 @@ describe("gitStatus", () => {
       symlinkSync(target, join(links, name)); // a new link: its stat no longer the index's, its target the same length
     }
 
+    expect(statuses(links, ["l", "m", "t.txt"])).toEqual(
+      // a link over a link: git for Windows compares the target's length, which it reads by its readlink
+      isWindows
+        ? { l: "unknown", m: "unknown", "t.txt": "modified" }
+        : { l: "clean", m: "modified", "t.txt": "modified" },
+    );
+  });
+
+  it("reads a global attributes file core.attributesFile names, under HOME or absolute", () => {
     const attributes = join(TMP_DIR, "attributes");
     writeFileSync(attributes, "*.txt filter=x\n");
     const attributed = repo({ "a.txt": "one\n" });
@@ -515,30 +575,21 @@ describe("gitStatus", () => {
       return gitStatusSync([join(attributed, "a.txt")], { root: attributed, env })[0];
     };
 
+    expect({
+      home: attributedAs("~/attributes", GIT_ENV),
+      noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
+      absolute: attributedAs(attributes, GIT_ENV),
+    }).toEqual({ home: "unknown", noHome: "modified", absolute: "unknown" });
+  });
+
+  it("answers unknown for an index it cannot read", () => {
     const broken = join(TMP_DIR, "broken");
     mkdirSync(broken);
     git(broken, "init", "-q");
     mkdirSync(join(broken, ".git", "index"));
     writeFileSync(join(broken, "a.txt"), "one\n");
 
-    expect({
-      caseful: statuses(caseful, ["a.txt", "A.txt"]),
-      links: statuses(links, ["l", "m", "t.txt"]),
-      attributed: {
-        home: attributedAs("~/attributes", GIT_ENV),
-        noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
-        absolute: attributedAs(attributes, GIT_ENV),
-      },
-      broken: statuses(realpathSync(broken), ["a.txt"]),
-    }).toEqual({
-      caseful: { "a.txt": "untracked", "A.txt": "clean" },
-      // a link over a link: git for Windows compares the target's length, which it reads by its readlink
-      links: isWindows
-        ? { l: "unknown", m: "unknown", "t.txt": "modified" }
-        : { l: "clean", m: "modified", "t.txt": "modified" },
-      attributed: { home: "unknown", noHome: "modified", absolute: "unknown" },
-      broken: { "a.txt": "unknown" },
-    });
+    expect(statuses(realpathSync(broken), ["a.txt"])).toEqual({ "a.txt": "unknown" });
   });
 
   it.skipIf(isWindows)(
@@ -581,33 +632,58 @@ describe("gitStatus", () => {
     },
   );
 
-  it("reads attributes from each file git reads them from, the stat core.checkStat names, and a repository's own object format", () => {
-    const FILTER = "*.txt filter=x\n";
-    const changed = (files: Record<string, string> = {}) => {
-      const dir = repo({ "a.txt": "one\n", ...files });
-      writeFileSync(join(dir, "a.txt"), "two more\n");
-      return dir;
-    };
+  it("reads attributes from a core.attributesFile relative to the work tree's top", () => {
     const relative = changed();
     writeFileSync(join(relative, "attrs"), FILTER);
     git(relative, "config", "core.attributesFile", "attrs"); // against the work tree's top, as core.excludesFile
 
+    expect(statuses(relative, ["a.txt"])).toEqual({ "a.txt": "unknown" });
+  });
+
+  it("reads attributes from .git/info/attributes", () => {
     const info = changed();
     writeFileSync(join(info, ".git", "info", "attributes"), FILTER);
 
+    expect(statuses(info, ["a.txt"])).toEqual({ "a.txt": "unknown" });
+  });
+
+  it("reads attributes from git/attributes under XDG_CONFIG_HOME", () => {
     const xdg = changed();
     const xdgEnv = { ...GIT_ENV, XDG_CONFIG_HOME: join(TMP_DIR, "xdg-attributes") };
     mkdirSync(join(xdgEnv.XDG_CONFIG_HOME, "git"), { recursive: true });
     writeFileSync(join(xdgEnv.XDG_CONFIG_HOME, "git", "attributes"), FILTER);
 
+    expect(gitStatusSync([join(xdg, "a.txt")], { root: xdg, env: xdgEnv })).toEqual(["unknown"]);
+  });
+
+  it("reads a .gitattributes git keeps only in the index", () => {
     const indexOnly = changed({ ".gitattributes": FILTER });
     git(indexOnly, "update-index", "--skip-worktree", ".gitattributes");
     unlinkSync(join(indexOnly, ".gitattributes"));
+
+    expect(statuses(indexOnly, ["a.txt"])).toEqual({ "a.txt": "unknown" });
+  });
+
+  it("reads a folder's .gitattributes git keeps only in the index, the folder asked too", () => {
     const indexOnlySub = repo({ "sub/a.txt": "one\n", "sub/.gitattributes": FILTER });
     git(indexOnlySub, "update-index", "--skip-worktree", "sub/.gitattributes");
     unlinkSync(join(indexOnlySub, "sub", ".gitattributes"));
     writeFileSync(join(indexOnlySub, "sub", "a.txt"), "two more\n");
 
+    expect({
+      indexOnlySub: statuses(indexOnlySub, ["sub/a.txt"]),
+      indexOnlySubFolderFirst: statuses(indexOnlySub, ["sub", "sub/a.txt"]),
+    }).toEqual({
+      indexOnlySub: { "sub/a.txt": "unknown" },
+      indexOnlySubFolderFirst: { sub: "tracked", "sub/a.txt": "unknown" }, // its folder asked too: the same answer
+    });
+  });
+
+  it("answers modified for a changed file no attributes name", () => {
+    expect(statuses(changed(), ["a.txt"])).toEqual({ "a.txt": "modified" });
+  });
+
+  it("follows core.checkStat minimal: trusts the size and mtime alone, and compares the whole stat without it", () => {
     const minimal = repo({ "a.txt": "one\n", "b.txt": "one\n" });
     git(minimal, "config", "core.checkStat", "minimal");
     for (const dir of [minimal]) {
@@ -621,72 +697,78 @@ describe("gitStatus", () => {
     const fullStat = statuses(minimal, ["b.txt"]);
     git(minimal, "config", "core.checkStat", "minimal");
 
+    expect({
+      minimal: statuses(minimal, ["a.txt"]),
+      fullStat,
+    }).toEqual({
+      minimal: { "a.txt": "clean" }, // git trusts the stat it compares, as git diff does
+      fullStat: { "b.txt": isWindows ? "clean" : "modified" }, // Windows: the name keeps its creation time (tunneling)
+    });
+  });
+
+  it("follows core.checkStat minimal with core.autocrlf: answers modified for another size", () => {
     const minimalCrlf = repo({ "a.txt": "one\n" });
     git(minimalCrlf, "config", "core.autocrlf", "true");
     git(minimalCrlf, "config", "core.checkStat", "minimal");
     writeFileSync(join(minimalCrlf, "a.txt"), "two more\n"); // another size, the mtime the index holds
     utimesSync(join(minimalCrlf, "a.txt"), PAST, PAST);
 
+    expect(statuses(minimalCrlf, ["a.txt"])).toEqual({ "a.txt": "modified" });
+  });
+
+  it("reads a repository's object format from its own config, not the global one", () => {
     const globalConfig = join(TMP_DIR, "global-sha256");
     writeFileSync(globalConfig, "[extensions]\n\tobjectFormat = sha256\n");
     const sha1 = repo({ "a.txt": "one\n" });
+
+    expect(
+      gitStatusSync([join(sha1, "a.txt")], {
+        root: sha1,
+        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig },
+      }),
+    ).toEqual(["clean"]);
+  });
+
+  it("reads a repository's object format from its own config file, not one it includes", () => {
     const includedSha256 = repo({ "a.txt": "one\n" });
     writeFileSync(join(includedSha256, ".git", "format.inc"), "[extensions]\n\tobjectFormat = sha256\n");
     git(includedSha256, "config", "include.path", "format.inc"); // git reads extensions from the repository's own file
+
+    expect(statuses(includedSha256, ["a.txt"])).toEqual({ "a.txt": "clean" });
+  });
+
+  it("reads a repository's object format from its own config, not its config.worktree", () => {
+    const worktreeSha256 = repo({ "a.txt": "one\n" });
+    git(worktreeSha256, "config", "extensions.worktreeConfig", "true");
+    writeFileSync(join(worktreeSha256, ".git", "config.worktree"), "[extensions]\n\tobjectFormat = sha256\n");
+
+    expect(statuses(worktreeSha256, ["a.txt"])).toEqual({ "a.txt": "clean" });
+  });
+
+  it("reads a repository's object format from [extensions] alone", () => {
+    const otherSectionSha256 = repo({ "a.txt": "one\n" }); // objectFormat outside [extensions]: git reads SHA-1
+    writeFileSync(
+      join(otherSectionSha256, ".git", "config"),
+      `${readFileSync(join(otherSectionSha256, ".git", "config"), "utf8")}[extensions "sub"]\n\tobjectFormat = sha256\n[other]\n\tobjectFormat = sha256\n`,
+    );
+
+    expect(statuses(otherSectionSha256, ["a.txt"])).toEqual({ "a.txt": "clean" });
+  });
+
+  it("follows a global extensions.worktreeConfig: reads no config.worktree", () => {
     const globalWorktreeConfig = join(TMP_DIR, "global-worktree-config");
     // A global extensions.worktreeConfig: git reads no config.worktree
     writeFileSync(globalWorktreeConfig, "[extensions]\n\tworktreeConfig = true\n");
     const worktreeMode = repo({ "a.txt": "one\n" });
     writeFileSync(join(worktreeMode, ".git", "config.worktree"), "[core]\n\tfileMode = false\n");
     chmodSync(join(worktreeMode, "a.txt"), 0o755);
-    const otherSectionSha256 = repo({ "a.txt": "one\n" }); // objectFormat outside [extensions]: git reads SHA-1
-    writeFileSync(
-      join(otherSectionSha256, ".git", "config"),
-      `${readFileSync(join(otherSectionSha256, ".git", "config"), "utf8")}[extensions "sub"]\n\tobjectFormat = sha256\n[other]\n\tobjectFormat = sha256\n`,
-    );
-    const worktreeSha256 = repo({ "a.txt": "one\n" });
-    git(worktreeSha256, "config", "extensions.worktreeConfig", "true");
-    writeFileSync(join(worktreeSha256, ".git", "config.worktree"), "[extensions]\n\tobjectFormat = sha256\n");
 
-    expect({
-      relative: statuses(relative, ["a.txt"]),
-      info: statuses(info, ["a.txt"]),
-      xdg: gitStatusSync([join(xdg, "a.txt")], { root: xdg, env: xdgEnv }),
-      indexOnly: statuses(indexOnly, ["a.txt"]),
-      indexOnlySub: statuses(indexOnlySub, ["sub/a.txt"]),
-      indexOnlySubFolderFirst: statuses(indexOnlySub, ["sub", "sub/a.txt"]),
-      none: statuses(changed(), ["a.txt"]),
-      minimal: statuses(minimal, ["a.txt"]),
-      fullStat,
-      minimalCrlf: statuses(minimalCrlf, ["a.txt"]),
-      globalSha256: gitStatusSync([join(sha1, "a.txt")], {
-        root: sha1,
-        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig },
-      }),
-      includedSha256: statuses(includedSha256, ["a.txt"]),
-      worktreeSha256: statuses(worktreeSha256, ["a.txt"]),
-      otherSectionSha256: statuses(otherSectionSha256, ["a.txt"]),
-      globalWorktreeConfig: gitStatusSync([join(worktreeMode, "a.txt")], {
+    expect(
+      gitStatusSync([join(worktreeMode, "a.txt")], {
         root: worktreeMode,
         env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalWorktreeConfig },
       }),
-    }).toEqual({
-      relative: { "a.txt": "unknown" },
-      info: { "a.txt": "unknown" },
-      xdg: ["unknown"],
-      indexOnly: { "a.txt": "unknown" },
-      indexOnlySub: { "sub/a.txt": "unknown" },
-      indexOnlySubFolderFirst: { sub: "tracked", "sub/a.txt": "unknown" }, // its folder asked too: the same answer
-      none: { "a.txt": "modified" },
-      minimal: { "a.txt": "clean" }, // git trusts the stat it compares, as git diff does
-      fullStat: { "b.txt": isWindows ? "clean" : "modified" }, // Windows: the name keeps its creation time (tunneling)
-      minimalCrlf: { "a.txt": "modified" },
-      globalSha256: ["clean"],
-      includedSha256: { "a.txt": "clean" },
-      worktreeSha256: { "a.txt": "clean" },
-      otherSectionSha256: { "a.txt": "clean" },
-      globalWorktreeConfig: [isWindows ? "clean" : "modified"], // Windows: git init sets core.fileMode false
-    });
+    ).toEqual([isWindows ? "clean" : "modified"]); // Windows: git init sets core.fileMode false
   });
 
   it.runIf(isWindows)("reads a junction as git for Windows does, a folder, and a symlink to a folder as a link", () => {
