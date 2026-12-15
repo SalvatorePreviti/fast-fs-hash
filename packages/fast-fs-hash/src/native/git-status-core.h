@@ -109,52 +109,54 @@ namespace fast_fs_hash {
   }
 #endif
 
-  /** Which folders below a work tree's top are symlinks or lie behind one, each read once a query: git takes nothing
-   *  behind a link as the work tree's. */
+  /** What the folders below a work tree's top say of the paths in them, each folder read once a query: git takes
+   *  nothing behind a symlink as the work tree's. */
   class GitStatusFolders {
    public:
     explicit GitStatusFolders(const std::string & top) : topLen_(top.size()) {}
 
-    /** Whether a folder above `path` (a name below the top) is a symlink, or gone. */
-    bool behindLink(const std::string & path) {
-      const size_t slash = path.rfind('/');
-      if (slash <= this->topLen_) {
-        return false;
+    /** GIT_STATUS_CLEAN where `folder` (the top or below it) and those above it are folders, GIT_STATUS_DELETED where
+     * one is a symlink or gone, GIT_STATUS_UNKNOWN where one cannot be read. */
+    uint8_t read(const std::string & folder) {
+      if (folder.size() <= this->topLen_) {
+        return GIT_STATUS_CLEAN;
       }
-      if (this->last_.size() != slash || path.compare(0, slash, this->last_) != 0) {
-        this->last_.assign(path, 0, slash);
-        this->lastLinked_ = this->linked(this->last_);
-      }
-      return this->lastLinked_;
-    }
-
-    /** Whether `folder` (below the top) or one above it is a symlink, or gone. */
-    bool linked(const std::string & folder) {
-      const auto [it, added] = this->linked_.try_emplace(folder, false);
-      bool & answer = it->second;  // stays in place while the folders above are added
+      const auto [it, added] = this->folders_.try_emplace(folder, GIT_STATUS_CLEAN);
+      uint8_t & answer = it->second;  // stays in place while the folders above are added
       if (added) {
-        const size_t slash = folder.rfind('/');
-        answer = (slash > this->topLen_ && this->linked(folder.substr(0, slash))) || isLink_(folder);
+        answer = this->read(folder.substr(0, folder.rfind('/')));
+        if (answer == GIT_STATUS_CLEAN) {
+          answer = readOne_(folder);
+        }
       }
       return answer;
     }
 
    private:
-    static bool isLink_(const std::string & folder) {
+    static uint8_t readOne_(const std::string & folder) {
 #ifdef _WIN32
       std::wstring wide;
-      const DWORD attributes = git_wide_(folder, wide) ? ::GetFileAttributesW(wide.c_str()) : INVALID_FILE_ATTRIBUTES;
-      return attributes == INVALID_FILE_ATTRIBUTES || git_win_link_(wide, attributes) != 0;  // a junction is a folder
+      if (!git_wide_(folder, wide)) {
+        return GIT_STATUS_UNKNOWN;
+      }
+      const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+      if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = ::GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      }
+      const uint8_t link = git_win_link_(wide, attributes);  // 0: a junction too, a folder to git
+      return link == 0 ? GIT_STATUS_CLEAN : link == 1 ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
 #else
       struct stat st{};
-      return ::lstat(folder.c_str(), &st) != 0 || S_ISLNK(st.st_mode);
+      if (::lstat(folder.c_str(), &st) != 0) {
+        return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      }
+      return S_ISLNK(st.st_mode) ? GIT_STATUS_DELETED : GIT_STATUS_CLEAN;
 #endif
     }
 
     size_t topLen_;
-    std::unordered_map<std::string, bool> linked_;
-    std::string last_;  // the folder asked last: a query's paths mostly come folder by folder
-    bool lastLinked_ = false;
+    std::unordered_map<std::string, uint8_t> folders_;
   };
 
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
@@ -193,7 +195,7 @@ namespace fast_fs_hash {
         break;
       }
       const std::string folder = path.substr(0, slash);
-      if (folders.linked(folder)) {
+      if (folders.read(folder) != GIT_STATUS_CLEAN) {
         return GIT_STATUS_UNKNOWN;  // git lists the link
       }
       if (git_exists_(folder + "/.git")) {
@@ -237,8 +239,8 @@ namespace fast_fs_hash {
     if (!st.link && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
       return GIT_STATUS_DELETED;  // a junction too: git reads it as a folder
     }
-    if (folders.behindLink(path)) {
-      return GIT_STATUS_DELETED;
+    if (const uint8_t above = folders.read(path.substr(0, path.rfind('/'))); above != GIT_STATUS_CLEAN) {
+      return above;
     }
     st.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
     // 100 ns ticks since 1601; git records the creation time as ctime, and no inode, owner, group or exec bit.
@@ -267,8 +269,13 @@ namespace fast_fs_hash {
     if (failed != 0) {
       return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
     }
-    if (S_ISDIR(s.st_mode) || (ask && folders.behindLink(path))) {
+    if (S_ISDIR(s.st_mode)) {
       return GIT_STATUS_DELETED;
+    }
+    if (ask) {
+      if (const uint8_t above = folders.read(path.substr(0, path.rfind('/'))); above != GIT_STATUS_CLEAN) {
+        return above;
+      }
     }
     st.link = S_ISLNK(s.st_mode);
     if (!st.link && !S_ISREG(s.st_mode)) {
