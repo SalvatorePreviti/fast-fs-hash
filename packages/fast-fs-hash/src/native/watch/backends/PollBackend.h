@@ -390,7 +390,7 @@ namespace fast_fs_hash {
     if (reparse && m.ino == 0) [[unlikely]] {
       return false;  // removed since its attributes were read
     }
-    m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a link's content is its target's, not its own
+    m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a re-pointed link gets a new file index
     meta = m;
     if (dev) {
       *dev = 0;
@@ -897,7 +897,7 @@ namespace fast_fs_hash {
     en.meta.isDir = isDir;
     en.meta.mtime_ns = e.mtime_ns;
     en.meta.size = isDir ? 0 : e.size;
-    en.meta.racy = !isDir && !reparse && watch_racy(e.mtime_ns);  // a link's content is its target's, not its own
+    en.meta.racy = !isDir && !reparse && watch_racy(e.mtime_ns);  // a re-pointed link gets a new file index
   }
 
 #endif  // _WIN32
@@ -1431,10 +1431,9 @@ namespace fast_fs_hash {
   }
 
   /** git's racy-clean answer where a write after a read cannot be told from one before it (poll sees none; FSEvents'
-   *  write flag may be of an earlier write or a mode change): a racy file record (FileMeta::racy) keeps its content's
-   *  hash (an unfollowed link's: its target path), and an equal stat over it is judged by content; past readUpTo
-   *  none is kept and an equal stat reports. One handed over at a swap to poll has none until poll's first scan reads
-   *  it, or an unknown one (unknown). */
+   *  write flag may be of an earlier write or a mode change): a racy record (FileMeta::racy) keeps its content's hash
+   *  (a link's: its target path); an equal stat over it is judged by content, past readUpTo it reports. One handed
+   *  to poll at a swap has none until poll's first scan reads it, or an unknown one (unknown). */
   class RacyContent final {
    public:
     /** `readUpTo`: the largest file read to compare; a larger one's equal racy stat reports, a write or not. */
@@ -1539,7 +1538,8 @@ namespace fast_fs_hash {
       if (link) [[unlikely]] {
         const ssize_t n = ::readlink(abs.c_str(), reinterpret_cast<char *>(buf), BUF_SIZE);
         if (n > 0) {
-          hash.from_xxh128_canonical(XXH3_128bits(buf, static_cast<size_t>(n)));
+          // Seeded: a link whose target path spells a file's content never compares equal to that file.
+          hash.from_xxh128_canonical(XXH3_128bits_withSeed(buf, static_cast<size_t>(n), 1));
           read = true;
         }
       } else {

@@ -329,6 +329,27 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "reports a link in the tree pointed elsewhere within the tick, at a target name as long",
+    async () => {
+      const dir = fresh();
+      writeFileSync(join(dir, "t1.ts"), "one");
+      writeFileSync(join(dir, "t2.ts"), "two");
+      symlinkSync("t1.ts", join(dir, "l"));
+      const at = nextSecond();
+      lutimesSync(join(dir, "l"), at, at); // ext4 may give the new link the freed inode: only its target path tells
+      const { w, batches } = await watch(dir);
+
+      expectReadWithinTick(at);
+      rmSync(join(dir, "l"));
+      symlinkSync("t2.ts", join(dir, "l")); // as ln -sf does
+      lutimesSync(join(dir, "l"), at, at);
+      await w.flush();
+
+      expect(netIn(dir, batches)).toEqual(["update l"]);
+    },
+  );
+
   it.runIf(resolved === "poll").each([
     { how: "truncated, then written at the same size", flags: "w" },
     { how: "written in place at the same size, its racy record equal to the stale listing", flags: "r+" },

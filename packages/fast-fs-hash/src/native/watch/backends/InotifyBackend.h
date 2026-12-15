@@ -214,8 +214,9 @@ namespace fast_fs_hash {
           this->watchLink_(path);
         }
       }
-      // File event: re-stat + create/update/delete. A node made at the path writes it, as a link re-pointed there does.
-      this->classifyFile_(path, out, (event->mask & (IN_MODIFY | IN_CREATE | IN_MOVED_TO)) != 0U);
+      // File event: re-stat + create/update/delete. A node found after its path's delete replaced it, as a link
+      // re-pointed there is: that read is a write, though the freed inode came back.
+      this->classifyFile_(path, out, (event->mask & (IN_MODIFY | IN_DELETE | IN_MOVED_FROM)) != 0U);
     }
 
     /** Whether `path` still names the inode `watchDesc` watches, by the kernel's identity: adding a watch for an inode
