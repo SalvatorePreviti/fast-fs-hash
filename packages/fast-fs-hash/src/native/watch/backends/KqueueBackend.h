@@ -176,7 +176,7 @@ namespace fast_fs_hash {
     }
 
     void handleNodeEvent_(KNode * node, uint32_t fflags, std::vector<RawEvent> & out) {
-      std::optional<FileMeta> retaken;
+      bool retaken = false;
       if (
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
@@ -197,7 +197,7 @@ namespace fast_fs_hash {
           this->removeSubtree_(gone, out, rewatch);
         } else if (retaken) {
           // Its folder's rescan may have come first, and taken the new file for the old by a reused inode number.
-          this->swapFile_(node, *retaken, out);
+          this->swapFile_(node, out);
         } else {
           this->remove_(node, out, true);
         }
@@ -230,8 +230,8 @@ namespace fast_fs_hash {
 
     /** Whether `node`'s path still names its vnode's object (stat'd as add_ stats it), which still exists: a
      *  delete or rename queued before the path joined the vnode (a rescan drained first) is about another name.
-     *  `retaken`: set when another file or symlink holds the path now. */
-    bool namesVnode_(const KNode * node, std::optional<FileMeta> & retaken) const {
+     *  `retaken`: whether another file or symlink holds the path now. */
+    bool namesVnode_(const KNode * node, bool & retaken) const {
       const std::string & path = node->path;
       const bool follow = this->follow_ || this->isRoot_(path) || this->isListedMember_(path);
       struct stat st;
@@ -246,15 +246,13 @@ namespace fast_fs_hash {
       ) {
         return true;
       }
-      if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
-        retaken = poll_meta_from_stat_(st);
-      }
+      retaken = S_ISREG(st.st_mode) || S_ISLNK(st.st_mode);
       return false;
     }
 
-    /** Another file at `node`'s path, `listed` its stat: the old fd dropped silently, the new file watched, and one
-     *  update reported, not the old node's delete. */
-    void swapFile_(KNode * node, const FileMeta & listed, std::vector<RawEvent> & out) {
+    /** Another file at `node`'s path: the old fd dropped silently, the new file watched, and one update reported, not
+     *  the old node's delete. */
+    void swapFile_(KNode * node, std::vector<RawEvent> & out) {
       const std::string path = node->path;  // the node is freed below
       const auto reported = this->known_.find(path);
       std::optional<FileMeta> old;
@@ -264,11 +262,17 @@ namespace fast_fs_hash {
       this->remove_(node, out, false);
       this->add_(path, nullptr, this->known_);
       const auto added = this->known_.find(path);  // the watched object's fstat: what the next change meets
-      const FileMeta now = added != this->known_.end() ? added->second : listed;
+      const bool watched = added != this->known_.end();
+      const FileMeta now = watched ? added->second : FileMeta{};
       if (old) {
-        this->known_[path] = *old;  // classified against what was reported: an update (the inode differs)
+        old->ino = ~old->ino;  // another file, so an update, also when it took the old one's freed inode number
+        this->known_[path] = *old;
       }
-      this->classifyRead_(path, true, now, out);
+      if (watched) [[likely]] {
+        this->classifyRead_(path, true, now, out);
+      } else {
+        this->classifyFile_(path, out);  // gone again, or not ours to open
+      }
     }
 
     /** A watched directory changed: diff its entries against tracked children. */
@@ -343,7 +347,7 @@ namespace fast_fs_hash {
             // An atomic save (rename over the file) swaps the inode: the node watches the old one, now unlinked.
             const auto knownIt = this->known_.find(child);
             if (knownIt != this->known_.end() && knownIt->second.ino != static_cast<uint64_t>(st.st_ino)) {
-              this->swapFile_(existing->second, poll_meta_from_stat_(st), out);
+              this->swapFile_(existing->second, out);
             }
           }
         }
