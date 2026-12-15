@@ -6,6 +6,7 @@ import {
   lutimesSync,
   mkdirSync,
   openSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -482,18 +483,19 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         `$t = [IO.File]::GetLastWriteTimeUtc('${file}')`, // a DateTime: the FILETIME's 100 ns ticks whole
         `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'ReadWrite')`,
         "$s.Write([Text.Encoding]::ASCII.GetBytes('aaaa'), 0, 4)",
+        `[IO.File]::SetLastWriteTimeUtc('${file}', $t)`, // before the close: no read sees the write's own mtime
         "$s.Close()",
-        `[IO.File]::SetLastWriteTimeUtc('${file}', $t)`,
       ]);
       const statKept = stat() === heldStat;
+      const rewritten = readFileSync(file, "utf8");
       await w.flush();
 
       expect({
         held: held.status,
         whileHeld,
-        again: [again.status, statKept],
+        again: [again.status, statKept, rewritten],
         after: netIn(dir, batches),
-      }).toEqual({ held: 0, whileHeld: ["update f.txt"], again: [0, true], after: ["update f.txt"] });
+      }).toEqual({ held: 0, whileHeld: ["update f.txt"], again: [0, true, "aaaa"], after: ["update f.txt"] });
     },
   );
 

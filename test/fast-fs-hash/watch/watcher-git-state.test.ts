@@ -237,6 +237,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
   it("takes a root added in another work tree as its baseline, then reports that work tree's commits", async () => {
     const first = repo();
     const second = repo();
+    git(second, "commit", "-q", "--allow-empty", "-m", "s"); // a HEAD of its own: first's baseline cannot stand for it
     const s = await started(join(first, ".."), { backend, paths: first, gitState: true });
 
     s.w.add(second);
@@ -304,7 +305,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
 
   it("with a split index, reports an entry its shared index holds being unstaged", async () => {
     const dir = template("split", (real) => {
-      buildRepo(real);
+      repo(real);
       utimesSync(join(real, "a.txt"), 1e9, 1e9); // not racily clean: git moves it to the shared index
       git(real, "update-index", "--refresh");
       git(real, "update-index", "--split-index");

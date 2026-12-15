@@ -142,7 +142,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
 
   it("reports a tracked file a checkout brings into an ignored folder, then its writes", async () => {
     const dir = template("side-k", (real) => {
-      buildIgnoring(real);
+      ignoringRepo(real);
       git(real, "switch", "-q", "-c", "side");
       writeFileSync(join(real, "gen", "k.ts"), "1");
       git(real, "add", "-f", "gen/k.ts");
@@ -586,7 +586,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
 
   it("reads a split index whose bitmaps delete past 128 shared entries and replace one, and one whose shared index ends partway", async () => {
     const dir = template("split-200", (real) => {
-      buildIgnoring(real);
+      ignoringRepo(real);
       mkdirSync(join(real, "src"));
       for (let i = 0; i < 200; ++i) {
         writeFileSync(join(real, "src", `f${String(i).padStart(3, "0")}`), "1");
@@ -605,7 +605,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const replaced = await s.events();
 
     const cut = template("split", (real) => {
-      buildIgnoring(real);
+      ignoringRepo(real);
       git(real, "update-index", "--split-index");
     })(join(TMP_DIR, `r${dirSeq++}`));
     const shared = readdirSync(join(cut, ".git")).find((name) => name.startsWith("sharedindex."))!;
