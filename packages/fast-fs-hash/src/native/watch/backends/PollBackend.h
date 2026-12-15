@@ -1493,11 +1493,18 @@ namespace fast_fs_hash {
       }
     }
 
-    /** `meta`, recorded for `path` silently (a baseline, no judge): hashed when it is a racy file record up to
-     *  readUpTo without a hash, so every racy record has one. */
+    /** `meta`, recorded for `path` silently (a baseline, no judge): hashed when it is a readable racy file record up
+     *  to readUpTo without a hash. */
     void keep(const std::string & path, const FileMeta & meta) {
       if (meta.racy && !meta.isDir && meta.size <= this->readUpTo_ && !this->hashes_.contains(path)) [[unlikely]] {
         this->moved_(path, false, true);
+      }
+    }
+
+    /** Each record of a baseline no diff judges (a backend's start) kept. */
+    void keepAll(const std::unordered_map<std::string, FileMeta> & known) {
+      for (const auto & [path, meta] : known) {
+        this->keep(path, meta);
       }
     }
 

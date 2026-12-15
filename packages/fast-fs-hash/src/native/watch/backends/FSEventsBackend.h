@@ -1001,6 +1001,7 @@ namespace fast_fs_hash {
       bool unitsOnly = false;
       if (!started) {
         self->baselineKnown_(walkLinks);
+        self->racy_->keepAll(self->known_);
         self->w_->reportStart(
           self->known_, self->treeRoots_, self->members_
         );  // on the queue owning known_, before the stream's events are read

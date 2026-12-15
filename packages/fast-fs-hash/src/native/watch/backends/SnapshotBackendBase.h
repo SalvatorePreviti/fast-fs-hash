@@ -568,11 +568,14 @@ namespace fast_fs_hash {
         }
       }
       for (const auto & kv : before) {
-        if (!fresh.contains(kv.first) && watch_targets_cover(this->roots_, nullptr, kv.first)) {
+        if (fresh.contains(kv.first)) [[likely]] {
+          continue;
+        }
+        if (watch_targets_cover(this->roots_, nullptr, kv.first)) {
           out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
-          if (this->racy_) [[unlikely]] {
-            this->racy_->forget(kv.first);
-          }
+        }
+        if (this->racy_) [[unlikely]] {
+          this->racy_->forget(kv.first);  // out of known_, reported or not
         }
       }
       this->known_.merge(fresh);
@@ -728,11 +731,6 @@ namespace fast_fs_hash {
       }
       if (this->members_) {
         this->scanMembers_(this->known_);
-      }
-      if (this->racy_) [[unlikely]] {
-        for (const auto & [path, meta] : this->known_) {
-          this->racy_->keep(path, meta);  // no prune: diffKept_ still compares against the old records' hashes
-        }
       }
     }
 
