@@ -191,9 +191,9 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** A file's gitignore lines parsed (a UTF-8 BOM and CRLF endings as git reads them); null when it holds none. */
-  inline std::shared_ptr<const IgnoreRules> git_parse_rules_(const std::string & text) {
-    const auto rules = std::make_shared<IgnoreRules>();
+  /** Each line of an ignore or attributes file to `each`, a UTF-8 BOM and CRLF endings as git reads them. */
+  template <typename Each>
+  inline void git_each_line_(std::string_view text, const Each & each) {
     size_t pos = text.starts_with("\xEF\xBB\xBF") ? 3 : 0;
     while (pos < text.size()) {
       size_t end = text.find('\n', pos);
@@ -204,9 +204,17 @@ namespace fast_fs_hash {
       if (lineEnd > pos && text[lineEnd - 1] == '\r') {
         --lineEnd;
       }
-      rules->add(text.substr(pos, lineEnd - pos));
+      each(text.substr(pos, lineEnd - pos));
       pos = end + 1;
     }
+  }
+
+  /** A file's gitignore lines parsed; null when it holds none. */
+  inline std::shared_ptr<const IgnoreRules> git_parse_rules_(const std::string & text) {
+    const auto rules = std::make_shared<IgnoreRules>();
+    git_each_line_(text, [&](std::string_view line) {
+      rules->add(std::string(line));
+    });
     return rules->empty() ? nullptr : rules;
   }
 
@@ -359,6 +367,7 @@ namespace fast_fs_hash {
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
+    bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
   };
 
   /** A git config boolean (git-config(1)): a bare key and true/yes/on/a non-zero number are true. */
@@ -554,7 +563,7 @@ namespace fast_fs_hash {
     if (!git_read_file_(path, text, false, &files.emplace_back(path, GitFileStamp()).second)) {
       return;
     }
-    enum class Section : uint8_t { OTHER, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
+    enum class Section : uint8_t { OTHER, ATTR, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
     Section section = Section::OTHER;
     std::string condition;  // Section::INCLUDE_IF's subsection
     const size_t n = text.size();
@@ -603,6 +612,8 @@ namespace fast_fs_hash {
         }
         if (!sub && name == "core") {
           section = Section::CORE;
+        } else if (!sub && name == "attr") {
+          section = Section::ATTR;
         } else if (!sub && name == "extensions" && formatFile) {
           section = Section::EXTENSIONS;
         } else if (!sub && name == "include") {
@@ -685,6 +696,8 @@ namespace fast_fs_hash {
         } else if (section == Section::CORE && key == "attributesfile" && !bare) {
           config.hasAttributesFile = true;
           config.attributesFile = std::move(value);
+        } else if (section == Section::ATTR && key == "tree") {
+          config.attrTree = true;
         } else if (section == Section::EXTENSIONS && key == "objectformat" && !bare) {
           config.sha256 = value == "sha256";
         } else if (section == Section::EXTENSIONS && key == "worktreeconfig") {

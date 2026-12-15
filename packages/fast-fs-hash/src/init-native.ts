@@ -362,6 +362,21 @@ export interface BindingExportNative {
   /** Each path's status code (an index into GIT_STATUS_NAMES); `root` and the paths absolute, `/`-separated. */
   gitStatus(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Promise<Uint8Array>;
   gitStatusSync(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Uint8Array;
+  /** The attribute `name`'s state for each path, null where only git can tell; `root` and the paths as gitStatus. */
+  gitAttribute(
+    this: void,
+    root: string,
+    paths: readonly string[],
+    name: string,
+    env: WatchNativeGitEnv,
+  ): Promise<(string | null)[]>;
+  gitAttributeSync(
+    this: void,
+    root: string,
+    paths: readonly string[],
+    name: string,
+    env: WatchNativeGitEnv,
+  ): (string | null)[];
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

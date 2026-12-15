@@ -112,6 +112,12 @@ namespace fast_fs_hash {
     uint32_t mode() const noexcept { return this->field(6); }
   };
 
+  // GitIndexEntry::mode() >> 12.
+  inline constexpr uint32_t GIT_MODE_TYPE_FILE = 0x8;
+  inline constexpr uint32_t GIT_MODE_TYPE_LINK = 0xA;
+  inline constexpr uint32_t GIT_MODE_TYPE_GITLINK = 0xE;
+  inline constexpr uint32_t GIT_MODE_TYPE_FOLDER = 0x4;  // a sparse index's folder entry
+
   /** git's index entries (gitformat-index(5), versions 2 to 4) in its order, read through one fixed buffer. */
   class GitIndexEntries : NonCopyable {
    public:

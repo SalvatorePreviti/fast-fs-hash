@@ -415,6 +415,14 @@ describe("GitIgnore", () => {
     ]);
   });
 
+  it("reads brackets as git does: a reversed range is its first character, a '/' no member, an unclosed one never matches", () => {
+    const dir = tree({ ".git/": "", ".gitignore": "x[c-a]\nt/y[a/b]\nz[\n" });
+    const query = new GitIgnore({ root: dir });
+
+    const rels = ["xa", "xb", "xc", "t/ya", "t/yc", "z[", "z[q"];
+    expect(leftOut(dir, rels, (p) => query.isIgnored(p, false))).toEqual(["xc", "t/ya"]);
+  });
+
   // A name cannot end in `\` on Windows.
   it.skipIf(process.platform === "win32")(
     "matches nothing by a rule ending in an escape before its '/', as git",

@@ -94,6 +94,8 @@ export type { WatchSnapshotOptions } from "./Watcher";
 export {
   GitIgnore,
   getWatchEventsSince,
+  gitAttribute,
+  gitAttributeSync,
   gitStatus,
   gitStatusSync,
   WatchError,

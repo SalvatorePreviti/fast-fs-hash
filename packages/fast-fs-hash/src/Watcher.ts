@@ -64,6 +64,8 @@ const {
   ignoreCreate,
   ignoreTest,
   ignoreClear,
+  gitAttribute: nativeGitAttribute,
+  gitAttributeSync: nativeGitAttributeSync,
   gitStatus: nativeGitStatus,
   gitStatusSync: nativeGitStatusSync,
 } = binding;
@@ -1319,5 +1321,60 @@ export async function gitStatus(paths: readonly string[], options?: GitStatusOpt
 export function gitStatusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
   return gitStatusNames(
     nativeGitStatusSync(toAbsPosix(options?.root ?? "."), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
+  );
+}
+
+/**
+ * The state of the git attribute `name` for each of `paths`, in the order given, as `git check-attr name` prints it,
+ * read without a git process: `"set"`, `"unset"`, `"unspecified"` or the value the attributes files give it. Macros
+ * (`binary`, a file's `[attr]` ones) are expanded. A path need not exist. Reads the files again at each call. Runs on
+ * the native thread pool.
+ *
+ * `null` where only git can tell: a path outside the work tree holding `options.root` (its top folder too), an
+ * attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk, an index that cannot
+ * be read, `attr.tree`, or a `core.attributesFile` starting with `~user/` or `%(prefix)/`.
+ *
+ * @example
+ * ```ts
+ * const [a, b] = await gitAttribute(["/repo/logo.png", "/repo/src/b.ts"], "diff", { root: "/repo" });
+ * if (a === "unset") {
+ *   // `*.png binary` or `*.png -diff`: git diff shows no text for it
+ * }
+ * ```
+ * @param paths Files to ask about (relative: against the working directory).
+ * @param name The attribute: letters, digits, `-`, `.` and `_`, not starting with `-`.
+ * @returns One state per path.
+ * @throws TypeError when `name` is not an attribute name.
+ */
+export async function gitAttribute(
+  paths: readonly string[],
+  name: string,
+  options?: GitStatusOptions,
+): Promise<(string | null)[]> {
+  return nativeGitAttribute(
+    toAbsPosix(options?.root ?? "."),
+    paths.map(toAbsPosix),
+    name,
+    gitEnv(options?.env ?? process.env),
+  );
+}
+
+/**
+ * Synchronous variant of {@link gitAttribute}: blocks the JS thread for the reads.
+ * @param paths Files to ask about (relative: against the working directory).
+ * @param name The attribute: letters, digits, `-`, `.` and `_`, not starting with `-`.
+ * @returns One state per path.
+ * @throws TypeError when `name` is not an attribute name.
+ */
+export function gitAttributeSync(
+  paths: readonly string[],
+  name: string,
+  options?: GitStatusOptions,
+): (string | null)[] {
+  return nativeGitAttributeSync(
+    toAbsPosix(options?.root ?? "."),
+    paths.map(toAbsPosix),
+    name,
+    gitEnv(options?.env ?? process.env),
   );
 }
