@@ -631,7 +631,8 @@ for (const backend of WATCH_BACKENDS) {
       const at = new Date(2001, 0, 1);
       const pin = (path: string) => process.platform !== "linux" && lutimesSync(path, at, at);
       pin(join(dir, "ln"));
-      const batches = await startCollect(opts({ paths: dir, followSymlinks: false }));
+      // poll scans only at flush(): an interval scan between the rm and the new link would split the re-point.
+      const batches = await startCollect(opts({ paths: dir, followSymlinks: false, pollIntervalMs: 60_000 }));
       const w = watchers[watchers.length - 1];
       await w.flush(); // FSEvents may report the setup's link late
       batches.splice(0);
