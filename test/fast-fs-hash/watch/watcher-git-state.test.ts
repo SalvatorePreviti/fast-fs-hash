@@ -75,7 +75,7 @@ async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher
 }
 
 describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
-  it("reports each move of HEAD once, with no file event, and nothing for a ref HEAD does not resolve through nor for HEAD's ref rewritten or packed with the oid it holds", async () => {
+  it("reports nothing for a ref HEAD does not resolve through, nor for HEAD's ref rewritten or packed with the oid it holds", async () => {
     const dir = repo();
     git(dir, "branch", "side");
     const s = await started(dir, { backend, paths: dir, gitState: true });
@@ -89,6 +89,13 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual([]);
     git(dir, "pack-refs", "--all");
     expect(await s.events()).toEqual([]);
+  });
+
+  it("reports each move of HEAD once, with no file event: a ref moved back, a commit, a soft reset, a switch, a detach", async () => {
+    const dir = repo();
+    git(dir, "commit", "-q", "--allow-empty", "-m", "b");
+    const s = await started(dir, { backend, paths: dir, gitState: true });
+
     git(dir, "update-ref", "refs/heads/main", "HEAD~1");
     expect(await s.events()).toEqual(["git ."]);
     git(dir, "commit", "-q", "--allow-empty", "-m", "b2");

@@ -687,7 +687,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     ).toEqual(["create gen/new.ts"]);
   });
 
-  it("reads a split index whose bitmaps delete past 128 shared entries and replace one, and one whose shared index ends partway", async () => {
+  it("reads a split index whose bitmaps delete past 128 shared entries and replace one", async () => {
     const dir = template("split-200", (real) => {
       ignoringRepo(real);
       mkdirSync(join(real, "src"));
@@ -705,8 +705,14 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const written = await s.events();
     // A split entry replacing a shared one keeps the shared name and brings its own mode: here a submodule's commit.
     git(dir, "update-index", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD").trim()},gen/t.ts`);
-    const replaced = await s.events();
+    expect({ removed, written, replaced: await s.events() }).toEqual({
+      removed: ["delete x.log"],
+      written: ["update gen/t.ts"],
+      replaced: ["delete gen/t.ts"],
+    });
+  });
 
+  it("reads no tracked file from a split index whose shared index ends partway", async () => {
     const cut = template("split", (real) => {
       ignoringRepo(real);
       git(real, "update-index", "--split-index");
@@ -717,12 +723,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     writeFileSync(sharedPath, readFileSync(sharedPath).subarray(0, 12 + 80 + 72 + 72 + 8));
     const c = await started(cut, { backend, paths: cut, gitTracked: true });
     writeFileSync(join(cut, "gen", "t.ts"), "2");
-    expect({ removed, written, replaced, cut: await c.events() }).toEqual({
-      removed: ["delete x.log"],
-      written: ["update gen/t.ts"],
-      replaced: ["delete gen/t.ts"],
-      cut: [],
-    });
+    expect(await c.events()).toEqual([]);
   });
 
   it("reads an index whose link extension names no shared index as itself, and nothing through a bitmap longer than its bits", async () => {
