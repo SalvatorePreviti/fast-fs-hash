@@ -22,7 +22,7 @@ const fastFsHashAlias = {
 const FFH = "test/fast-fs-hash";
 
 // The suite reaches the native addon through the source alias above; the reaper removes the fixture roots of dead runs.
-const globalSetup = [path.resolve(root, "test/_ensure-native.ts"), path.resolve(root, "test/_reap-tmp.ts")];
+const globalSetup = [path.resolve(root, "test/_ensure-native.js"), path.resolve(root, "test/_reap-tmp.ts")];
 
 // Standalone npm projects that install the published package — never run here.
 const smokeTests = [`${FFH}/smoke-test/**`];

@@ -349,7 +349,11 @@ namespace fast_fs_hash {
         if (!meta.isDir && watch_mtime_ms(meta.mtime_ns) >= since) {
           evs.push_back(
             RawEvent{
-              .path = path, .type = WatchEventType::Update, .isDir = false, .size = meta.size, .mtime_ns = meta.mtime_ns
+              .path = path,
+              .type = WatchEventType::Update,
+              .isDir = false,
+              .size = meta.size,
+              .mtime_ns = meta.mtime_ns,
             }
           );
         }
@@ -806,7 +810,7 @@ namespace fast_fs_hash {
 
     /** Loop thread: each ask's promise resolved with its snapshot (a Buffer) or its paths (getWatched), or rejected
      *  once closing (defined in PollBackend.h). */
-    void settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due);
+    void settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due) const;
 
     /** On the start task, before the backend's baseline: the snapshot read and parsed into restore_, or reported
      *  through onError (defined in PollBackend.h). */
@@ -1561,7 +1565,7 @@ namespace fast_fs_hash {
           if (watcher->gitTracked_) {
             watcher->trackedRulesId_ = watcher->ignore_->git->id();  // taken first: a renewal meanwhile reads again
             watcher->tracked_ = watcher->trackedIgnored_(*tree);
-            watcher->trackedRoots_ = tree;
+            watcher->trackedRoots_ = std::move(tree);
             const std::scoped_lock lk(watcher->cfgMu_);
             if (!watcher->tracked_.empty()) {
               // In the backend's baseline, so since and a snapshot cover them. members_ is the caller's alone while

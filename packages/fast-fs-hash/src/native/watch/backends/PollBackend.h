@@ -2381,7 +2381,7 @@ namespace fast_fs_hash {
     }
   }
 
-  inline void Watcher::settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due) {
+  inline void Watcher::settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due) const {
     for (auto & ask : due) {
       if (ask.bytes.empty() || this->closing_) {
         ask.deferred.Reject(Napi::Error::New(env, "Watcher is closed").Value());

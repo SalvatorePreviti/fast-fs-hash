@@ -26,6 +26,8 @@ than a load error. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
 npm run build              # native addon + the package + generated files
 npm run build:native       # C++ addon (and the package, when built from other native sources)
 npm run build:ts           # the package's JS/TS (and the local addon, when built from other sources)
+npm run build:linux        # the addon on Linux, in Docker: run it before merging a change under src/native
+npm run build:linux -- git-status watch/   # then those test files, by vitest's name filter
 ```
 
 ## Test
