@@ -170,11 +170,12 @@ namespace fast_fs_hash {
 
     /** Whether a walk from `path` is a tree's: a tree root covers it and, with files listed, the tree reaches it (a
      *  member's folder inside an ignored one, or behind a link the tree does not follow, is listed, never walked). */
-    bool treeWalks_(const std::string & path) const {
+    bool treeWalks_(const std::string & path, size_t linksTo = std::string::npos) const {
       if (!watch_targets_cover(this->treeRoots_, nullptr, path)) {
         return false;
       }
-      return !this->members_ || watch_tree_reaches(this->ignoreOrEmpty(), this->follow_, *this->treeRoots_, path, true);
+      return !this->members_ ||
+        watch_tree_reaches(this->ignoreOrEmpty(), this->follow_, *this->treeRoots_, path, true, linksTo);
     }
 
     /** Whether a stat of `path` follows a link there as the walks do: when following, at a listed file, at a root
@@ -187,16 +188,17 @@ namespace fast_fs_hash {
     }
 
     /** Whether a tree walks `path`'s folder (a nested tree root too). */
-    bool treeFile_(const std::string & path) const {
+    bool treeFile_(const std::string & path, size_t linksTo = std::string::npos) const {
       const size_t parentLen = watch_parent_folder_len(path);
-      return parentLen != 0 && this->treeWalks_(path.substr(0, parentLen));
+      return parentLen != 0 && this->treeWalks_(path.substr(0, parentLen), linksTo);
     }
 
     /** Whether a tree's walk lists the entry `path`: a tree root, or in a folder treeWalks_ holds for (the entry's own
-     *  rules are the caller's). What every event filter asks of an unlisted path on a watcher holding both kinds. */
-    bool treeLists_(const std::string & path) const {
+     *  rules are the caller's), `linksTo` as watch_tree_reaches takes it. What every event filter asks of an unlisted
+     *  path on a watcher holding both kinds. */
+    bool treeLists_(const std::string & path, size_t linksTo = std::string::npos) const {
       const std::vector<std::string> & tree = *this->treeRoots_;
-      return std::ranges::binary_search(tree, path) || this->treeFile_(path);
+      return std::ranges::binary_search(tree, path) || this->treeFile_(path, linksTo);
     }
 
     /** Whether a target change from `old` mixes the kinds: trees and listed files on either side, or files listed on
@@ -590,9 +592,11 @@ namespace fast_fs_hash {
 
     /** Re-stat file `path` and classify it (classifyRead_); true when it is gone and not kept. */
     bool classifyFile_(const std::string & path, std::vector<RawEvent> & out, bool written = false) {
-      if (!this->classifiable_(path)) {
-        return false;
-      }
+      return this->classifiable_(path) && this->classifyStat_(path, out, written);
+    }
+
+    /** classifyFile_ for a path known to be classifiable_. */
+    bool classifyStat_(const std::string & path, std::vector<RawEvent> & out, bool written = false) {
       FileMeta meta;
       const bool exists = this->statWatchedFile_(path, meta);
       return this->classifyRead_(path, exists, meta, out, written);
