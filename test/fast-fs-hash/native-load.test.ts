@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { binding as b } from "../../packages/fast-fs-hash/src/init-native";
 import { toComparablePath } from "../../packages/fast-fs-hash/src/utils";
+import { tmpRoot } from "./_tmp-root";
 
 const PKG_DIR = join(__dirname, "..", "..", "packages", "fast-fs-hash");
 
@@ -15,10 +16,12 @@ describe("loading the native addon", () => {
   it("fails with one error naming both builds when the dist was built from other native sources", () => {
     const dist = readFileSync(join(PKG_DIR, "dist", "index.cjs"), "utf8");
     const addonId = (require(join(PKG_DIR, "build", "Release", "fast_fs_hash.node")) as { buildId?: string }).buildId;
-    // A sibling of dist/, so the copy finds the same build/Release addon.
-    const dir = join(PKG_DIR, `dist-native-load-${process.pid}`);
+    // A package outside the checkout, its build/ a link to the real one: the copies find the same addon.
+    const pkg = tmpRoot("native-load");
+    const dir = join(pkg, "dist");
     mkdirSync(dir, { recursive: true });
     try {
+      symlinkSync(join(PKG_DIR, "build"), join(pkg, "build"), "junction");
       writeFileSync(join(dir, "same.cjs"), dist);
       writeFileSync(join(dir, "other.cjs"), dist.replaceAll(`"${addonId}"`, '"0123456789abcdef"'));
       const load = (file: string) => {
@@ -37,7 +40,7 @@ describe("loading the native addon", () => {
         aborted: other.stderr.includes("FATAL ERROR"),
       }).toEqual({ same: 0, other: 1, named: true, aborted: false });
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(pkg, { recursive: true, force: true });
     }
   });
 });

@@ -1574,15 +1574,16 @@ for (const backend of WATCH_BACKENDS) {
     it("reports the stats of a file a .gitignore edit stops ignoring (alwaysStat)", async () => {
       const dir = freshDir();
       mkdirSync(join(dir, ".git")); // git's rules apply only inside a work tree
-      writeFileSync(join(dir, ".gitignore"), "*.log\n");
+      const rules = join(dir, ".gitignore");
+      writeFileSync(rules, "*.log\n");
       const log = join(dir, "x.log");
       writeFileSync(log, "1234");
       const { w, batches } = await started(opts({ paths: dir, gitignore: true, alwaysStat: true }));
 
-      writeFileSync(join(dir, ".gitignore"), "*.tmp\n*.bak\n"); // another length: poll misses a same-length rewrite in one tick
+      writeFileSync(rules, "*.tmp\n*.bak\n"); // another length: poll misses a same-length rewrite in one tick
       await w.flush();
 
-      expect(statted(batches).filter((e) => e.event.endsWith(" x.log"))).toEqual([statOf("create", log)]);
+      expect(statted(batches)).toEqual([statOf("create", log), statOf("update", rules)]);
     });
 
     it("reports the stats of the files setPaths() or a root made again brings in (alwaysStat)", async () => {

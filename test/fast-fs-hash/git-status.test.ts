@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -563,6 +564,38 @@ describe("gitStatus", () => {
         ? { l: "unknown", m: "unknown", "t.txt": "modified" }
         : { l: "clean", m: "modified", "t.txt": "modified" },
     );
+  });
+
+  it("answers deleted for tracked files under a folder that is now a symlink, unknown for an untracked one", () => {
+    const dir = repo({ "a/x.txt": "one\n", "a/b/y.txt": "two\n", "kept/z.txt": "three\n" });
+    renameSync(join(dir, "a"), join(dir, "moved"));
+    writeFileSync(join(dir, "moved", "new.txt"), "x");
+    symlinkSync("moved", join(dir, "a"), "dir");
+
+    const names = ["a/x.txt", "a/b/y.txt", "a/new.txt", "kept/z.txt", "moved/x.txt"];
+    expect({
+      deleted: git(dir, "diff", "--name-only", "--diff-filter=D").split("\n").sort(),
+      answers: statuses(dir, names),
+    }).toEqual({
+      deleted: ["a/b/y.txt", "a/x.txt"],
+      answers: {
+        "a/x.txt": "deleted",
+        "a/b/y.txt": "deleted",
+        "a/new.txt": "unknown",
+        "kept/z.txt": "clean",
+        "moved/x.txt": "untracked",
+      },
+    });
+  });
+
+  it("answers the same for a work tree named through a symlink above it", () => {
+    const dir = repo({ "a/x.txt": "one\n", "b/y.txt": "two\n" });
+    renameSync(join(dir, "b"), join(dir, "moved"));
+    symlinkSync("moved", join(dir, "b"), "dir");
+    const link = join(TMP_DIR, `l${dirSeq++}`);
+    symlinkSync(dir, link, "dir");
+
+    expect(statuses(link, ["a/x.txt", "b/y.txt"])).toEqual({ "a/x.txt": "clean", "b/y.txt": "deleted" });
   });
 
   it("reads a global attributes file core.attributesFile names, under HOME or absolute", () => {

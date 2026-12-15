@@ -17,8 +17,8 @@ npm run build:native   # required at least once — see below
 ```
 
 The test suite resolves `fast-fs-hash` to source, and that source loads the native addon, so the
-addon must be built before `npm test`. If it isn't, the run fails with an explicit message rather
-than a load error. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
+addon must be built before `npm test`. If it is missing or built from other sources, the run fails
+with an explicit message rather than a load error. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
 
 ## Build
 
@@ -26,6 +26,8 @@ than a load error. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
 npm run build              # native addon + the package + generated files
 npm run build:native       # C++ addon (and the package, when built from other native sources)
 npm run build:ts           # the package's JS/TS (and the local addon, when built from other sources)
+npm run build:linux        # the addon on Linux, in Docker: run it before merging a change under src/native
+npm run build:linux -- git-status watch/   # then those test files, by vitest's file filter
 ```
 
 ## Test

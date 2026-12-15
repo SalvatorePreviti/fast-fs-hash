@@ -12,6 +12,7 @@
     "build:all": "node scripts/build-all.js",
     "build:native": "node scripts/build-native.js",
     "build:ts": "node scripts/build-ts.js",
+    "build:linux": "bash scripts/build-linux.sh",
     "test": "node scripts/run-test.js",
     "test:ffh": "node scripts/run-test.js --project fast-fs-hash",
     "test:watch": "vp test --watch",
