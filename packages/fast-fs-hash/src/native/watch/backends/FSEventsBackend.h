@@ -107,9 +107,10 @@ namespace fast_fs_hash {
       this->switch_(&moved);
     }
 
-    /** A cookie file in the folder only this backend's streams watch: one stream's events arrive in order,
-     *  so its event follows every change made before it; met once the current stream passed it and every
-     *  older one retired. A root on another volume has no proven order against it: a rescan answers instead.
+    /** A cookie file in the folder only this backend's streams watch, removed when a stream reports it, and passed at
+     *  the report of that removal: a cookie's own report can come ahead of a change made just before it, as a stream
+     *  does not keep the order of two folders' changes. Met once the current stream passed it and every older one
+     *  retired. A root on another volume has no proven order against it: a rescan answers instead.
      *  Decided on the queue, which owns the streams: a callback may replace them. */
     void requestBarrier(uint64_t /*seq*/) override { dispatch_async_f(this->queue_, this, &barrier_cb_); }
 
@@ -174,8 +175,10 @@ namespace fast_fs_hash {
         ) {
           char * end = nullptr;
           const uint64_t seq = eventPath[cookieLen] == '/' ? std::strtoull(eventPath + cookieLen + 1, &end, 10) : 0;
-          if ((end != nullptr) && *end == '-') {  // `<seq>-<n>`: anything else in the folder is not a cookie
+          const bool cookie = (end != nullptr) && *end == '-';  // `<seq>-<n>`: nothing else in the folder is one
+          if (cookie && (flags[i] & kFSEventStreamEventFlagItemRemoved) == 0U) {
             ::unlink(eventPath);
+          } else if (cookie) {
             met = seq > met ? seq : met;
             // What follows the cookie, the newer stream holds: a retiring stream stops at it.
             retired = !current && std::strtoull(end + 1, nullptr, 10) >= retireAt;
@@ -317,7 +320,7 @@ namespace fast_fs_hash {
     static void barrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->askBarrier_(); }
 
     /** Barrier `seq` met (on the queue): the stall clock stops once no barrier waits on a cookie, else restarts when
-     *  this met a newer barrier (a cookie reported again, as its unlink is, is no progress). */
+     *  this met a newer barrier (a cookie reported again is no progress). */
     void meet_(uint64_t seq) {
       const bool progress = seq > this->metSeq_;
       this->metSeq_ = progress ? seq : this->metSeq_;
