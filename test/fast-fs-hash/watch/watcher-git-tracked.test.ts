@@ -407,6 +407,20 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     });
   });
 
+  it("reports what a standalone work tree's .git removal stops ignoring created, and each file it keeps watching updated", async () => {
+    const dir = ignoringRepo();
+    writeFileSync(join(dir, "gen", "u.ts"), "1"); // untracked: ignored until the work tree ends
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+
+    rmSync(join(dir, ".git"), { recursive: true, force: true });
+    const removed = (await s.events()).filter((e) => !e.includes(".git"));
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect({ removed, written: await s.events() }).toEqual({
+      removed: ["create gen/u.ts", "update a.txt", "update gen/t.ts", "update x.log"], // no rules apply outside one
+      written: ["update gen/t.ts"],
+    });
+  });
+
   it("follows the tree roots when a listed file's folder becomes a root and when a root becomes a listed file's folder", async () => {
     const dir = ignoringRepo();
     const toTree = await started(dir, { backend, files: [join(dir, "x.log")], gitTracked: true });
