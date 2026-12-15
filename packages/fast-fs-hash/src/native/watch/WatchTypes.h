@@ -166,8 +166,8 @@ namespace fast_fs_hash {
     std::string path;  // absolute, forward-slash normalized
     WatchEventType type;
     bool isDir = false;
-    // A tree's delete under a work tree that started or ended (watch_report_moved_tops): a file tracked_ took over is
-    // reported updated, as the tree reports the files it keeps there (Watcher::handedOver_).
+    // A tree's delete or update of a file under a work tree that started or ended (watch_report_moved_tops): the tree
+    // held it, so a file tracked_ took over is reported updated (Watcher::handedOver_).
     bool topMoved = false;
     uint64_t size = 0;  // a file create's or update's: the stat it was judged by (alwaysStat)
     uint64_t mtime_ns = 0;

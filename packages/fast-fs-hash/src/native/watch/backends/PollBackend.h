@@ -104,8 +104,8 @@ namespace fast_fs_hash {
   }
 
   /** An `update` for each file of `files` under a work tree top that came or went (`tops`) and under no top below
-   *  it: its git answer moved, though the file did not; one created in the same batch stays a create. A delete there
-   *  in `out` is marked topMoved. */
+   *  it: its git answer moved, though the file did not; one created in the same batch stays a create. These updates
+   *  and each delete there in `out` are marked topMoved. */
   inline void watch_report_moved_tops(
     const std::vector<GitIgnoreCache::MovedTop> & tops,
     const std::unordered_map<std::string, FileMeta> & files,
@@ -124,23 +124,20 @@ namespace fast_fs_hash {
         }
       }
       for (const auto & [path, meta] : files) {
-        if (
-          meta.isDir || !path.starts_with(moved.below) ||
-          std::ranges::any_of(
-            moved.deeper,
-            [&](const std::string & top) {
-              return path.starts_with(top);
-            }
-          ) ||
-          std::ranges::none_of(treeRoots, [&](const std::string & root) {
-            return watch_root_covers(root, path);
-          })
-        ) {
+        if (meta.isDir || !under(path) || std::ranges::none_of(treeRoots, [&](const std::string & root) {
+              return watch_root_covers(root, path);
+            })) {
           continue;  // a folder; outside the moved top; a deeper repository's; a listed file outside the trees, whose
                      // folder's `.git` no event of theirs sees
         }
         out.push_back(
-          RawEvent{.path = path, .type = WatchEventType::Update, .size = meta.size, .mtime_ns = meta.mtime_ns}
+          RawEvent{
+            .path = path,
+            .type = WatchEventType::Update,
+            .topMoved = true,
+            .size = meta.size,
+            .mtime_ns = meta.mtime_ns,
+          }
         );
       }
     }
@@ -2197,8 +2194,10 @@ namespace fast_fs_hash {
       return false;
     }
     if (event.type != WatchEventType::Delete) {
-      it->unsure = it->unsure && event.type == WatchEventType::Create;  // poll's tree keeps a member: no delete comes
-      return false;
+      if (event.topMoved) {
+        this->handing_.erase(it);  // the tree held it: poll's keeps a member it lists, so no delete comes
+      }
+      return false;  // else the member's own event: it says nothing of the tree
     }
     this->handing_.erase(it);  // its one delete
     FileMeta meta;

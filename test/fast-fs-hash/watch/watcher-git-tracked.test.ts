@@ -254,6 +254,45 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     ).toEqual(["create gen/new.ts", "update .gitignore"]);
   });
 
+  it("delivers a forced add written as it is taken over as created, and its later removal and rewrite as updated", async () => {
+    const dir = ignoringRepo();
+    const file = join(dir, "gen", "new.ts");
+    writeFileSync(file, "1"); // ignored, untracked: watched by neither
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 0,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+    const events = (): string[] =>
+      batches
+        .splice(0)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))
+        .sort();
+    w.pause();
+
+    git(dir, "add", "-f", "gen/new.ts");
+    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n");
+    await waitFor(() => !w.isIgnored(file)); // its member watch's own write event comes before the gain is settled
+    writeFileSync(file, "2");
+    await w.flush();
+    // The write's own event may come after the barrier that settled the gain: a later batch's update.
+    const forced = batches
+      .splice(0)
+      .map((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`).sort());
+    w.resume();
+    rmSync(file);
+    writeFileSync(file, "3");
+    await w.flush();
+    const created = ["create gen/new.ts", "update .gitignore"];
+    expect([[created], [created, ["update gen/new.ts"]]]).toContainEqual(forced);
+    expect(events()).toEqual(["update gen/new.ts"]);
+  });
+
   it("reports a tracked file deleted when it is removed as a rule starts ignoring its folder", async () => {
     const dir = ignoringRepo();
     mkdirSync(join(dir, "f"));

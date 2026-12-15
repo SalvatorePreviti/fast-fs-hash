@@ -728,8 +728,8 @@ namespace fast_fs_hash {
     }
 
     /** A backend's batch, merged in order. The rules moved since tracked_ was judged move it first: a backend moves
-     *  them before judging a batch by them, so tracked_ takes a file over no later than the tree's delete, which is
-     *  dropped (handedOver_); the targets follow once the batch has merged. Whether anything merged. */
+     *  them before judging a batch by them, so tracked_ takes a file over no later than the tree's delete, which
+     *  handedOver_ takes; the targets follow once the batch has merged. Whether anything merged. */
     bool takeBatch_(const std::vector<RawEvent> & evs) {
       std::vector<RawEvent> tracked;
       const bool moved = this->gitTracked_ && this->ignore_->git->id() != this->trackedRulesId_ && !this->starting_() &&
@@ -750,12 +750,12 @@ namespace fast_fs_hash {
     }
 
     /** Whether the tree's `event` for a file tracked_ took over (handing_) is taken: its delete, the file on disk, is
-     *  no news, or merged as its update where its work tree moved (RawEvent::topMoved, counted in `merged`); any
-     *  other but a create shows the tree held it (Handing::unsure). */
+     *  no news, or merged as its update where its work tree moved (RawEvent::topMoved, counted in `merged`); a moved
+     *  top's update settles it. */
     bool handedOver_(const RawEvent & event, size_t & merged);
 
-    /** Once the barrier asked for them is met: each unsure gain of handing_ the tree's delete did not claim was
-     *  watched by neither (a forced add), so created. */
+    /** Once the barrier asked for them is met: each unsure gain of handing_ no event of the tree's claimed (its delete,
+     *  a moved top's update) was watched by neither (a forced add), so created. */
     void settleUnsure_();
 
     /** Enqueue raw events from an off-loop backend's thread; wakes the loop, which ingests
@@ -1493,7 +1493,7 @@ namespace fast_fs_hash {
     uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
     /** A gain the tree or the caller held until then, its delete judged by handedOver_; a listed file's never comes,
      *  so it stays until git stops tracking it. `unsure`: seen (not a baseline) under the old targets, unlisted: a
-     *  create unless the tree's delete or another event of its but a create comes by unsureSeq_ (settleUnsure_). */
+     *  create unless the tree's delete or moved-top update comes by unsureSeq_ (settleUnsure_). */
     struct Handing {
       std::string path;
       bool unsure;
