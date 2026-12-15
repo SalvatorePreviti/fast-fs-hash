@@ -393,8 +393,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     // The outer work tree then holds the inner one's files, its .gitignore with them.
     const outer = template("nested", (real) => {
       git(real, "init", "-q", "-b", "main");
-      mkdirSync(join(real, "w"));
-      buildIgnoring(join(real, "w"));
+      ignoringRepo(join(real, "w"));
     })(join(TMP_DIR, `r${dirSeq++}`));
     const dir = join(outer, "w");
     const s = await started(dir, { backend, paths: dir, gitTracked: true });

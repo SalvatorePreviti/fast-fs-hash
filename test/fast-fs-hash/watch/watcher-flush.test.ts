@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { foldLoadSplits } from "./_load-splits";
 
 const TMP_DIR = tmpRoot("watch-flush");
 // A debounce no test outlives: whatever these tests see came through flush(), not the timer.
@@ -1370,7 +1371,8 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(lock);
       await waitUntil(() => batches.length > 0);
 
-      expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
+      // One write may reach the 2 ms debounce as two batches (a file seen empty, then written).
+      expect({ plain: names(foldLoadSplits(plain.batches)), whileLocked, after: names(batches) }).toEqual({
         plain: ["create a.txt"],
         whileLocked: [],
         after: ["create a.txt"],
