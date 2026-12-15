@@ -4,12 +4,13 @@
  * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too).
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
- * - `"deleted"`: in the index, gone from disk (or a folder now).
+ * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
- * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository, a `.git` folder or behind a
- *   symlinked folder, or a folder, FIFO or socket, with no entry below; the submodule itself; on no disk or index.
+ * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
+ *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
+ *   disk or index.
  *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
  *   symlink (a FIFO), or holds bytes git would convert first (any byte under a filter, `ident` or
  *   `working-tree-encoding` attribute; a CR under `core.autocrlf` or a line-ending attribute). Or the path, with

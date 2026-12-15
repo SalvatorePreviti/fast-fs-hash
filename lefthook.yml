@@ -1,7 +1,10 @@
 pre-commit:
-  parallel: true
+  piped: true # the README is copied once formatted
   jobs:
     - name: vp check --fix
       glob: "*.{js,ts,jsx,tsx,json,jsonc,css,md,mjs,cjs,mts,cts}"
       run: npx vp check --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
+    - name: platform package READMEs
+      glob: "{packages/fast-fs-hash/README.md,LICENSE,NOTICES.md}"
+      run: node scripts/build-readme.js && git add npm packages/fast-fs-hash/LICENSE packages/fast-fs-hash/NOTICES.md
