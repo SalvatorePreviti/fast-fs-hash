@@ -4,7 +4,7 @@
  * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too).
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
- * - `"deleted"`: in the index, gone from disk (or a folder now).
+ * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).

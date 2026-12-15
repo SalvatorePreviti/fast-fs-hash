@@ -20,6 +20,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#  include <fcntl.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -108,10 +109,60 @@ namespace fast_fs_hash {
   }
 #endif
 
+  /** Which folders below a work tree's top are symlinks or lie behind one, each read once a query: git takes nothing
+   *  behind a link as the work tree's. */
+  class GitStatusFolders {
+   public:
+    explicit GitStatusFolders(const std::string & top) : topLen_(top.size()) {}
+
+    /** Whether a folder above `path` (a name below the top) is a symlink, or gone. */
+    bool behindLink(const std::string & path) {
+      const size_t slash = path.rfind('/');
+      if (slash <= this->topLen_) {
+        return false;
+      }
+      if (this->last_.size() != slash || path.compare(0, slash, this->last_) != 0) {
+        this->last_.assign(path, 0, slash);
+        this->lastLinked_ = this->linked(this->last_);
+      }
+      return this->lastLinked_;
+    }
+
+    /** Whether `folder` (below the top) or one above it is a symlink, or gone. */
+    bool linked(const std::string & folder) {
+      const auto [it, added] = this->linked_.try_emplace(folder, false);
+      bool & answer = it->second;  // stays in place while the folders above are added
+      if (added) {
+        const size_t slash = folder.rfind('/');
+        answer = (slash > this->topLen_ && this->linked(folder.substr(0, slash))) || isLink_(folder);
+      }
+      return answer;
+    }
+
+   private:
+    static bool isLink_(const std::string & folder) {
+#ifdef _WIN32
+      std::wstring wide;
+      const DWORD attributes = git_wide_(folder, wide) ? ::GetFileAttributesW(wide.c_str()) : INVALID_FILE_ATTRIBUTES;
+      return attributes == INVALID_FILE_ATTRIBUTES || git_win_link_(wide, attributes) != 0;  // a junction is a folder
+#else
+      struct stat st{};
+      return ::lstat(folder.c_str(), &st) != 0 || S_ISLNK(st.st_mode);
+#endif
+    }
+
+    size_t topLen_;
+    std::unordered_map<std::string, bool> linked_;
+    std::string last_;  // the folder asked last: a query's paths mostly come folder by folder
+    bool lastLinked_ = false;
+  };
+
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
    *  (absent, a folder, a FIFO or socket, in a `.git` folder, behind a symlinked folder, or under a nested repository
    *  below `top`). `holder`: anything but a regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
-  inline uint8_t git_status_untracked_(const std::string & top, const std::string & path, bool fold, bool & holder) {
+  inline uint8_t git_status_untracked_(
+    const std::string & top, const std::string & path, bool fold, GitStatusFolders & folders, bool & holder
+  ) {
 #ifdef _WIN32
     std::wstring wide;
     if (!git_wide_(path, wide)) {
@@ -142,17 +193,9 @@ namespace fast_fs_hash {
         break;
       }
       const std::string folder = path.substr(0, slash);
-#ifdef _WIN32
-      const DWORD folderAttributes =
-        git_wide_(folder, wide) ? ::GetFileAttributesW(wide.c_str()) : INVALID_FILE_ATTRIBUTES;
-      if (folderAttributes == INVALID_FILE_ATTRIBUTES || git_win_link_(wide, folderAttributes) != 0) {
-        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link (a junction is a folder)
+      if (folders.linked(folder)) {
+        return GIT_STATUS_UNKNOWN;  // git lists the link
       }
-#else
-      if (::lstat(folder.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) {
-        return GIT_STATUS_UNKNOWN;  // behind a symlink: git lists the link
-      }
-#endif
       if (git_exists_(folder + "/.git")) {
         return GIT_STATUS_UNKNOWN;  // a nested repository's file: git lists only its folder
       }
@@ -176,8 +219,9 @@ namespace fast_fs_hash {
   };
 
   /** `path`'s stat into `st`: GIT_STATUS_CLEAN for a file or a symlink, else its answer: deleted when absent or a
-   *  folder (its files are untracked), unknown when it cannot be read or is another kind (a FIFO, a socket). */
-  inline uint8_t git_status_lstat_(const std::string & path, GitWorkStat & st) {
+   *  folder (its files are untracked) or behind a symlinked folder (another folder's file), unknown when it cannot be
+   *  read or is another kind (a FIFO, a socket). */
+  inline uint8_t git_status_lstat_(const std::string & path, GitStatusFolders & folders, GitWorkStat & st) {
 #ifdef _WIN32
     std::wstring w;
     WIN32_FILE_ATTRIBUTE_DATA d;
@@ -193,6 +237,9 @@ namespace fast_fs_hash {
     if (!st.link && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
       return GIT_STATUS_DELETED;  // a junction too: git reads it as a folder
     }
+    if (folders.behindLink(path)) {
+      return GIT_STATUS_DELETED;
+    }
     st.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
     // 100 ns ticks since 1601; git records the creation time as ctime, and no inode, owner, group or exec bit.
     // Signed, as git's filetime_to_timespec: a time before 1970 truncates toward zero.
@@ -206,10 +253,21 @@ namespace fast_fs_hash {
     unix(d.ftCreationTime, st.ctimeSec, st.ctimeNsec);
 #else
     struct stat s{};
-    if (::lstat(path.c_str(), &s) != 0) {
+#  ifdef AT_SYMLINK_NOFOLLOW_ANY
+    // macOS: no folder on the way is a symlink, at lstat's cost. ELOOP: one is, perhaps above the top; EINVAL: too old.
+    int failed = ::fstatat(AT_FDCWD, path.c_str(), &s, AT_SYMLINK_NOFOLLOW_ANY);
+    const bool ask = failed != 0 && (errno == ELOOP || errno == EINVAL);
+    if (ask) {
+      failed = ::lstat(path.c_str(), &s);
+    }
+#  else
+    const int failed = ::lstat(path.c_str(), &s);
+    constexpr bool ask = true;
+#  endif
+    if (failed != 0) {
       return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
     }
-    if (S_ISDIR(s.st_mode)) {
+    if (S_ISDIR(s.st_mode) || (ask && folders.behindLink(path))) {
       return GIT_STATUS_DELETED;
     }
     st.link = S_ISLNK(s.st_mode);
@@ -431,6 +489,7 @@ namespace fast_fs_hash {
       return level;
     };
 
+    GitStatusFolders folders(top);
     std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
@@ -460,7 +519,7 @@ namespace fast_fs_hash {
             code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of an entry's name
           } else {
             bool holder = false;
-            code = git_status_untracked_(top, path, fold, holder);
+            code = git_status_untracked_(top, path, fold, folders, holder);
             if (holder && !indexAbsent) [[unlikely]] {
               holders.push_back(i);
             }
@@ -489,7 +548,7 @@ namespace fast_fs_hash {
         continue;
       }
       GitWorkStat st;
-      if (const uint8_t read = git_status_lstat_(path, st); read != GIT_STATUS_CLEAN) {
+      if (const uint8_t read = git_status_lstat_(path, folders, st); read != GIT_STATUS_CLEAN) {
         out[i] = read;
         continue;
       }

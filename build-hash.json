@@ -1,9 +1,9 @@
 {
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-  "generatedAt": "2026-12-14T22:48:25.983Z",
+  "generatedAt": "2026-12-15T22:57:38.636Z",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "a7e62820d688bb51e56639bc3c965e399ad019c02876b36dd052dcbea725ea02",
+      "sha256": "4db624f693ec6b69faabd3ee40756a5ad8fb088fa347dfe11762658be8310f6c",
       "bytes": 88770,
       "lines": 2575
     },
@@ -190,9 +190,9 @@
         "lines": 65
       },
       "git-status-core.h": {
-        "sha256": "6dbcbc4ac9d783a1a9905e594704bd79eb0771e17ce4fa567074585e4a8c9cbc",
-        "bytes": 24672,
-        "lines": 569
+        "sha256": "fb21525dde33c97b7e5a75297f167a16e38f0ad5ffe2ea214de041e1794e6794",
+        "bytes": 26917,
+        "lines": 628
       },
       "includes.h": {
         "sha256": "5bb6c24697e62c783910d96b03c296fbda5123900d1fc1f6e5250607dd425065",
