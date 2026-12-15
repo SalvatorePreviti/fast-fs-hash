@@ -25,7 +25,7 @@ import { tmpRoot } from "../_tmp-root";
 
 //  - Fixture setup
 
-const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-binary-format");
+const TEST_DIR = tmpRoot("fhc-binary-format");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

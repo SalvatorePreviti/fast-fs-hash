@@ -11,7 +11,7 @@ import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-state");
+const TMP_DIR = tmpRoot("watch-git-state");
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];
@@ -46,7 +46,7 @@ const GIT_REFTABLE = (() => {
   }
 })();
 
-const template = gitTemplates(tmpRoot(join(__dirname, ".."), "watch-git-state-templates"));
+const template = gitTemplates(tmpRoot("watch-git-state-templates"));
 
 /** A work tree with one commit of a.txt on branch main. */
 const repo = (dir = join(TMP_DIR, `r${dirSeq++}`)): string => template("repo", buildRepo)(dir);

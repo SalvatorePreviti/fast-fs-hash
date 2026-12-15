@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
 
-const TMP_DIR = tmpRoot(__dirname, "git-status");
+const TMP_DIR = tmpRoot("git-status");
 const isWindows = process.platform === "win32";
 
 let dirSeq = 0;

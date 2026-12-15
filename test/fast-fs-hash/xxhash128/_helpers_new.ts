@@ -19,7 +19,7 @@ let _fixturesDir = "";
 export const fixturesDir = (): string => _fixturesDir;
 
 export function setupFixtures(suffix: string): void {
-  const dir = tmpRoot(path.resolve(import.meta.dirname, ".."), `xxhash128-${suffix}`);
+  const dir = tmpRoot(`xxhash128-${suffix}`);
   _fixturesDir = dir;
 
   beforeAll(() => {

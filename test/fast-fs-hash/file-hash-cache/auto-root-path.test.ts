@@ -17,7 +17,7 @@ import { tmpRoot } from "../_tmp-root";
 
 //  - Fixture setup
 
-const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-auto-root");
+const TEST_DIR = tmpRoot("fhc-auto-root");
 const FIX_A = path.join(TEST_DIR, "project-a");
 const FIX_B = path.join(TEST_DIR, "project-b");
 const CACHE_DIR = path.join(TEST_DIR, "cache");

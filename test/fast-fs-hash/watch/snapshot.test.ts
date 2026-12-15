@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-snap");
+const TMP_DIR = tmpRoot("watch-snap");
 let seq = 0;
 
 beforeEach(() => {
@@ -319,8 +319,7 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     writeFileSync(join(dir, "a.log"), "1");
     writeFileSync(join(dir, "b.log"), "2");
 
-    // gitignore off: the checkout holding the fixture ignores *.log itself.
-    const batch = await getWatchEventsSince(dir, snap, { gitignore: false, filter: (path) => !path.endsWith(".log") });
+    const batch = await getWatchEventsSince(dir, snap, { filter: (path) => !path.endsWith(".log") });
     expect(batch.events.length).toBe(0);
     expect(batch.paths.length).toBe(0);
     expect(batch.overflow).toBe(false);

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { tmpRoot } from "../_tmp-root";
 import { waitFor } from "./_wait-for";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "cache-watch");
+const TMP_DIR = tmpRoot("cache-watch");
 const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100 } as const;
 
 let seq = 0;

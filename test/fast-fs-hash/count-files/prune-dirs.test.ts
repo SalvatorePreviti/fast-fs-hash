@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const ROOT = tmpRoot(join(__dirname, ".."), "prune-dirs");
+const ROOT = tmpRoot("prune-dirs");
 
 let seq = 0;
 /** Fresh empty root for one test. */

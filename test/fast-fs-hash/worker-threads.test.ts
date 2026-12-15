@@ -24,7 +24,7 @@ const H_HELLO_WORLD_LF = "eefac9d87100cd1336b2e733a5484425";
 
 //  - Fixtures
 
-const FIXTURES_DIR = tmpRoot(import.meta.dirname, "fixtures-worker-threads");
+const FIXTURES_DIR = tmpRoot("fixtures-worker-threads");
 const fileA = () => path.join(FIXTURES_DIR, "a.txt");
 
 const WORKER_SCRIPT = path.resolve(import.meta.dirname, "_worker-thread-helper.mjs");

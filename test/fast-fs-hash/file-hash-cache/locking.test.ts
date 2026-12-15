@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/
 
 import { tmpRoot } from "../_tmp-root";
 
-const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-trim-race");
+const TEST_DIR = tmpRoot("fhc-trim-race");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CHILD_SCRIPT = path.resolve(import.meta.dirname, "../_child-process-helper.mjs");
 

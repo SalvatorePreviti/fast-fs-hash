@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/
 import { tmpRoot } from "../_tmp-root";
 import { cleanupChildren, killChild, lockInChild, releaseChild } from "./_child-lock-utils";
 
-const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-lock-release");
+const TEST_DIR = tmpRoot("fhc-lock-release");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

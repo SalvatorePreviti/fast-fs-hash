@@ -28,7 +28,7 @@ export interface CacheTestDirs {
 
 /**
  * Per-test-file fixture scaffolding. Registers vitest `beforeAll`/`afterAll`
- * hooks to create and tear down `tmp/<label>/{fixtures,cache}`, and returns
+ * hooks to create and tear down `tmpRoot(label)/{fixtures,cache}`, and returns
  * helpers:
  *   - `cachePath(label?, subdir?)` — unique cache file path; `subdir` (e.g.
  *     `"nested/deep"`) is created on demand under CACHE_DIR.
@@ -37,7 +37,7 @@ export interface CacheTestDirs {
  * Callers add their own `beforeAll` to write fixture file contents.
  */
 export function setupCacheTestDir(label: string): CacheTestDirs {
-  const TEST_DIR = tmpRoot(import.meta.dirname, label);
+  const TEST_DIR = tmpRoot(label);
   const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
   const CACHE_DIR = path.join(TEST_DIR, "cache");
 

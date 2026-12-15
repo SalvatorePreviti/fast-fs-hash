@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "dir-stats");
+const TMP_DIR = tmpRoot("dir-stats");
 
 // Known sizes — root: a.ts=10, b.ts=20, c.js=5, sub/(dir) ; sub: d.ts=100, e.js=3
 function file(name: string, size: number): void {
@@ -160,7 +160,7 @@ describe("dirStats", () => {
   describe("entry classification (bulk-scan parity)", () => {
     // Its own tree, not a child of TMP_DIR — nesting it there would silently
     // change the entry counts every test above asserts.
-    const D = tmpRoot(join(__dirname, ".."), "dir-stats-classify");
+    const D = tmpRoot("dir-stats-classify");
 
     beforeAll(() => {
       rmSync(D, { recursive: true, force: true });

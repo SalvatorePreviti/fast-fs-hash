@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { tmpRoot } from "./_tmp-root";
 import { WATCH_BACKENDS } from "./watch/_backends";
 
-const TMP_DIR = tmpRoot(__dirname, "long-paths");
+const TMP_DIR = tmpRoot("long-paths");
 const SEGMENT = "a-folder-name-of-thirty-units-";
 
 let dirSeq = 0;

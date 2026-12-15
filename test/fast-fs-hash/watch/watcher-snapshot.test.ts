@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-snapshot");
+const TMP_DIR = tmpRoot("watch-snapshot");
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];

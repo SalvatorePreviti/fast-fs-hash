@@ -7,7 +7,6 @@ import {
   lstatSync,
   lutimesSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -16,7 +15,6 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 
 import type { WatchBackend, WatchBatch, WatchEvent, WatchOptions } from "fast-fs-hash";
@@ -28,7 +26,7 @@ import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backend
 import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch");
+const TMP_DIR = tmpRoot("watch");
 
 /** Whether the test folder's volume ignores a name's case (macOS and Windows by default; not Linux, FreeBSD). */
 const CASE_INSENSITIVE = (() => {
@@ -42,7 +40,8 @@ const CASE_INSENSITIVE = (() => {
 const WINDOWS = process.platform === "win32";
 
 // Poll fast in tests so scans + debounce settle well within the timeout.
-const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100, gitignore: false } as const; // fixtures sit in this checkout: its .gitignore is not theirs
+// No rule hides a fixture's file: outside a work tree gitignore still skips node_modules.
+const FAST = { pollIntervalMs: 15, debounceMs: 10, maxDebounceMs: 100, gitignore: false } as const;
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];
@@ -79,7 +78,7 @@ function firmlinked(p: string): string {
 }
 
 /** Whether this machine has a second spelling of the test folders (macOS APFS with a Data volume). */
-const HAS_FIRMLINK = process.platform === "darwin" && existsSync(firmlinked(__dirname));
+const HAS_FIRMLINK = process.platform === "darwin" && existsSync(firmlinked(TMP_DIR));
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -2239,60 +2238,48 @@ for (const backend of WATCH_BACKENDS) {
 
     it("leaves node_modules to git's rules inside a work tree, and ignores it outside one or with gitignore off", async () => {
       const repo = freshDir();
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(repo, { ".git/": "", ".gitignore": "*.log\n" });
-        const batches = await startCollect(opts({ paths: [repo, plain], gitignore: true }));
-        const { w, batches: off } = collect(opts({ paths: repo }));
-        await w.start().flush();
+      const plain = freshDir(); // outside every work tree
+      files(repo, { ".git/": "", ".gitignore": "*.log\n" });
+      const batches = await startCollect(opts({ paths: [repo, plain], gitignore: true }));
+      const { w, batches: off } = collect(opts({ paths: repo }));
+      await w.start().flush();
 
-        files(plain, { "node_modules/b.js": "x" });
-        files(repo, { "node_modules/a.js": "x", "c.log": "x" });
-        await Promise.all([watchers[watchers.length - 2].flush(), w.flush()]);
+      files(plain, { "node_modules/b.js": "x" });
+      files(repo, { "node_modules/a.js": "x", "c.log": "x" });
+      await Promise.all([watchers[watchers.length - 2].flush(), w.flush()]);
 
-        expect([relEvents(batches, repo), relEvents(off, repo)]).toEqual([
-          ["create node_modules/a.js"],
-          ["create c.log"],
-        ]);
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      expect([relEvents(batches, repo), relEvents(off, repo)]).toEqual([
+        ["create node_modules/a.js"],
+        ["create c.log"],
+      ]);
     });
 
     it("reads the repositories a root outside every work tree holds, and no .gitignore outside them", async () => {
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(plain, { ".gitignore": "y.txt\n", "repo/.git/": "", "repo/.gitignore": "x.txt\n" });
-        const batches = await startCollect(opts({ paths: plain, gitignore: true }));
+      const plain = freshDir(); // outside every work tree
+      files(plain, { ".gitignore": "y.txt\n", "repo/.git/": "", "repo/.gitignore": "x.txt\n" });
+      const batches = await startCollect(opts({ paths: plain, gitignore: true }));
 
-        await written(plain, { "repo/x.txt": "x", "repo/sub/x.txt": "x", "x.txt": "x", "y.txt": "y" });
+      await written(plain, { "repo/x.txt": "x", "repo/sub/x.txt": "x", "x.txt": "x", "y.txt": "y" });
 
-        expect(relEvents(batches, plain)).toEqual(["create x.txt", "create y.txt"]);
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      expect(relEvents(batches, plain)).toEqual(["create x.txt", "create y.txt"]);
     });
 
     it("starts a work tree where a .git is made: git's rules judge the folder from then on", async () => {
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(plain, { ".gitignore": "*.log\n", "w.log": "1", "node_modules/m.js": "1" });
-        const batches = await startCollect(opts({ paths: plain, gitignore: true }));
+      const plain = freshDir(); // outside every work tree
+      files(plain, { ".gitignore": "*.log\n", "w.log": "1", "node_modules/m.js": "1" });
+      const batches = await startCollect(opts({ paths: plain, gitignore: true }));
 
-        await written(plain, { ".git/HEAD": "ref: refs/heads/main\n" });
-        const started = relEvents(batches.splice(0), plain);
-        await written(plain, { "w.log": "22", ".git/index": "i" });
+      await written(plain, { ".git/HEAD": "ref: refs/heads/main\n" });
+      const started = relEvents(batches.splice(0), plain);
+      await written(plain, { "w.log": "22", ".git/index": "i" });
 
-        const w = watchers[0];
-        expect([
-          started,
-          relEvents(batches, plain),
-          w.isIgnored(join(plain, "w.log")),
-          w.isIgnored(join(plain, "node_modules", "m.js")),
-        ]).toEqual([["create node_modules/m.js", "delete w.log", "update .gitignore"], [], true, false]);
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      const w = watchers[0];
+      expect([
+        started,
+        relEvents(batches, plain),
+        w.isIgnored(join(plain, "w.log")),
+        w.isIgnored(join(plain, "node_modules", "m.js")),
+      ]).toEqual([["create node_modules/m.js", "delete w.log", "update .gitignore"], [], true, false]);
     });
 
     it("starts a nested work tree where .git is made in a folder of one, the outer rules ending there", async () => {
@@ -2319,25 +2306,21 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it("reports each move's own files once: a repository made in a new folder, then a .git made in one folder, then in another", async () => {
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(plain, { "r.txt": "r", "p/a.txt": "a", "q/b.txt": "b" }); // r.txt: in no work tree, no move reaches it
-        const batches = await startCollect(opts({ paths: plain, gitignore: true }));
+      const plain = freshDir(); // outside every work tree
+      files(plain, { "r.txt": "r", "p/a.txt": "a", "q/b.txt": "b" }); // r.txt: in no work tree, no move reaches it
+      const batches = await startCollect(opts({ paths: plain, gitignore: true }));
 
-        await written(plain, { "n/.git/HEAD": "h", "n/c.txt": "c" }); // first seen holding .git: its files' creates
-        const found = relEvents(batches.splice(0), plain);
-        await written(plain, { "p/.git/HEAD": "h" });
-        const first = relEvents(batches.splice(0), plain);
-        await written(plain, { "q/.git/HEAD": "h" });
+      await written(plain, { "n/.git/HEAD": "h", "n/c.txt": "c" }); // first seen holding .git: its files' creates
+      const found = relEvents(batches.splice(0), plain);
+      await written(plain, { "p/.git/HEAD": "h" });
+      const first = relEvents(batches.splice(0), plain);
+      await written(plain, { "q/.git/HEAD": "h" });
 
-        expect({ found, first, second: relEvents(batches, plain) }).toEqual({
-          found: ["create n/c.txt"],
-          first: ["update p/a.txt"],
-          second: ["update q/b.txt"],
-        });
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      expect({ found, first, second: relEvents(batches, plain) }).toEqual({
+        found: ["create n/c.txt"],
+        first: ["update p/a.txt"],
+        second: ["update q/b.txt"],
+      });
     });
 
     it("reports nothing for a nested repository's files when setPaths() adds its root", async () => {
@@ -2537,23 +2520,19 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it("ends a work tree where a root's .git is removed: its .gitignore is no git file, node_modules ignored", async () => {
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(plain, { ".git/HEAD": "h", ".gitignore": "*.log\n", "w.log": "1", "node_modules/m.js": "1" });
-        const batches = await startCollect(opts({ paths: plain, gitignore: true }));
+      const plain = freshDir(); // outside every work tree
+      files(plain, { ".git/HEAD": "h", ".gitignore": "*.log\n", "w.log": "1", "node_modules/m.js": "1" });
+      const batches = await startCollect(opts({ paths: plain, gitignore: true }));
 
-        rmSync(join(plain, ".git"), { recursive: true });
-        await watchers[0].flush();
-        const ended = relEvents(batches.splice(0), plain);
-        await written(plain, { "node_modules/m.js": "22", "w.log": "22" }); // another length: one NTFS tick's mtime
+      rmSync(join(plain, ".git"), { recursive: true });
+      await watchers[0].flush();
+      const ended = relEvents(batches.splice(0), plain);
+      await written(plain, { "node_modules/m.js": "22", "w.log": "22" }); // another length: one NTFS tick's mtime
 
-        expect([ended, relEvents(batches, plain)]).toEqual([
-          ["create w.log", "delete node_modules/m.js", "update .gitignore"],
-          ["update w.log"],
-        ]);
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      expect([ended, relEvents(batches, plain)]).toEqual([
+        ["create w.log", "delete node_modules/m.js", "update .gitignore"],
+        ["update w.log"],
+      ]);
     });
 
     it("reads a .gitignore with CRLF line ends and a byte order mark as git does", async () => {
@@ -2720,7 +2699,7 @@ for (const backend of WATCH_BACKENDS) {
 
     it("reads the XDG default ignore file, which a repository's relative core.excludesFile replaces", async () => {
       const dir = freshDir();
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
+      const plain = freshDir(); // outside every work tree
       files(dir, {
         "xdg/git/ignore": "*.tmp\n",
         "a/.git/": "",
@@ -2745,8 +2724,11 @@ for (const backend of WATCH_BACKENDS) {
         );
         expect(events.sort()).toEqual(["create a/2.md", "create b/3.tmp", "create b/sub/5.txt", "create plain/p.tmp"]);
       } finally {
-        process.env.XDG_CONFIG_HOME = saved;
-        rmSync(plain, { recursive: true, force: true });
+        if (saved === undefined) {
+          delete process.env.XDG_CONFIG_HOME; // assigning undefined would store "undefined"
+        } else {
+          process.env.XDG_CONFIG_HOME = saved;
+        }
       }
     });
 
@@ -2945,40 +2927,32 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it("starts a work tree where a .git is made in a root's parent folder", async () => {
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(plain, { "r/.gitignore": "*.log\n", "r/w.log": "1", "r/node_modules/m.js": "1" });
-        const batches = await startCollect(opts({ paths: join(plain, "r"), gitignore: true }));
+      const plain = freshDir(); // outside every work tree
+      files(plain, { "r/.gitignore": "*.log\n", "r/w.log": "1", "r/node_modules/m.js": "1" });
+      const batches = await startCollect(opts({ paths: join(plain, "r"), gitignore: true }));
 
-        await written(plain, { ".git/HEAD": "h" });
+      await written(plain, { ".git/HEAD": "h" });
 
-        expect(relEvents(batches, join(plain, "r"))).toEqual([
-          "create node_modules/m.js",
-          "delete w.log",
-          "update .gitignore",
-        ]);
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      expect(relEvents(batches, join(plain, "r"))).toEqual([
+        "create node_modules/m.js",
+        "delete w.log",
+        "update .gitignore",
+      ]);
     });
 
     it("ends a work tree where the .git of a root's parent folder is removed", async () => {
-      const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
-      try {
-        files(plain, { ".git/HEAD": "h", "r/.gitignore": "*.log\n", "r/w.log": "1", "r/node_modules/m.js": "1" });
-        const batches = await startCollect(opts({ paths: join(plain, "r"), gitignore: true }));
+      const plain = freshDir(); // outside every work tree
+      files(plain, { ".git/HEAD": "h", "r/.gitignore": "*.log\n", "r/w.log": "1", "r/node_modules/m.js": "1" });
+      const batches = await startCollect(opts({ paths: join(plain, "r"), gitignore: true }));
 
-        rmSync(join(plain, ".git"), { recursive: true });
-        await watchers[0].flush();
+      rmSync(join(plain, ".git"), { recursive: true });
+      await watchers[0].flush();
 
-        expect(relEvents(batches, join(plain, "r"))).toEqual([
-          "create w.log",
-          "delete node_modules/m.js",
-          "update .gitignore",
-        ]);
-      } finally {
-        rmSync(plain, { recursive: true, force: true });
-      }
+      expect(relEvents(batches, join(plain, "r"))).toEqual([
+        "create w.log",
+        "delete node_modules/m.js",
+        "update .gitignore",
+      ]);
     });
 
     it("applies a changed .gitignore between a root and a nested root inside a folder it ignores", async () => {

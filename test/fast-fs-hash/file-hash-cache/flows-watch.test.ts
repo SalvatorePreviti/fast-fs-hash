@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { tmpRoot } from "../_tmp-root";
 import { writeWithMtime } from "./_fixture-utils";
 
-const TEST_DIR = tmpRoot(import.meta.dirname, "fhc-flows-watch");
+const TEST_DIR = tmpRoot("fhc-flows-watch");
 const FIXTURE_DIR = path.join(TEST_DIR, "fixtures");
 const CACHE_DIR = path.join(TEST_DIR, "cache");
 

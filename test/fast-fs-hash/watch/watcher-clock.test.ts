@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { setWatcherHistoryCap, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-clock");
+const TMP_DIR = tmpRoot("watch-clock");
 // A debounce no test outlives: each batch is one flush()'s.
 const HELD = { debounceMs: 60_000, maxDebounceMs: 60_000, gitignore: false } as const;
 

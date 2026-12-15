@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const ROOT = tmpRoot(join(__dirname, ".."), "remove-files");
+const ROOT = tmpRoot("remove-files");
 
 let seq = 0;
 function freshDir(): string {

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
-const TMP_DIR = tmpRoot(join(__dirname, ".."), "git-ignore");
+const TMP_DIR = tmpRoot("git-ignore");
 let seq = 0;
 
 beforeEach(() => {
