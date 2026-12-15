@@ -176,9 +176,12 @@ namespace fast_fs_hash {
         target;  // a followed link's target no root covers (wantedExtra_): its records by the links' spellings
       size_t root = NO_ROOT;  // a root's handle: its index in roots_ (rootReal_), set again at each delta
       int ops = 0;  // its read and oplock requests not drained yet: a closed handle is freed at 0
-      alignas(DWORD) char buf[64 * 1024];
+      std::vector<DWORD> buf;  // DWORD-aligned, as the records are; sized when armed
     };
 
+    static constexpr DWORD TREE_BUFFER_BYTES =
+      64 * 1024;  // a network share's limit; a larger one lost no fewer records
+    static constexpr DWORD FOLDER_BUFFER_BYTES = 16 * 1024;  // one folder's records; each listed file's folder has one
     static constexpr size_t NO_ROOT = SIZE_MAX;
 
     static constexpr ULONG_PTR BARRIER_KEY = 1;  // never a WatchDir address
@@ -886,9 +889,10 @@ namespace fast_fs_hash {
       // subscription would only deliver events we immediately filter out.
       const bool treeRoot = std::binary_search(this->treeRoots_->begin(), this->treeRoots_->end(), wd->path);
       const BOOL subtree = (wd->file.empty() && (treeRoot || !wd->target.empty())) ? TRUE : FALSE;
-      return ReadDirectoryChangesW(
-               wd->dir, wd->buf, sizeof(wd->buf), subtree, NOTIFY_FILTER, nullptr, &wd->ov, nullptr
-             ) != 0;
+      const DWORD bytes = subtree ? TREE_BUFFER_BYTES : FOLDER_BUFFER_BYTES;
+      wd->buf.resize(std::max<size_t>(wd->buf.size(), bytes / sizeof(DWORD)));  // a folder may become a tree's root
+      return ReadDirectoryChangesW(wd->dir, wd->buf.data(), bytes, subtree, NOTIFY_FILTER, nullptr, &wd->ov, nullptr) !=
+        0;
     }
 
     /** Ordinal case-insensitive path compare (NTFS is case-insensitive). */
@@ -1039,7 +1043,7 @@ namespace fast_fs_hash {
       bool lost = false;
       DWORD offset = 0;
       for (;;) {
-        auto * fni = reinterpret_cast<FILE_NOTIFY_INFORMATION *>(wd->buf + offset);
+        auto * fni = reinterpret_cast<FILE_NOTIFY_INFORMATION *>(reinterpret_cast<char *>(wd->buf.data()) + offset);
         const int wlen = static_cast<int>(fni->FileNameLength / sizeof(WCHAR));
         std::string name = poll_narrow_(fni->FileName, wlen);
         for (auto & c : name) {
