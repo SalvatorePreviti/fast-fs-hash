@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  constants,
   futimesSync,
   lutimesSync,
   mkdirSync,
   openSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,6 +25,8 @@ import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { foldLoadSplits } from "./_load-splits";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-racy");
+/** libuv's open flag for a Windows handle that shares nothing (uv/win.h); Node exports no name for it. */
+const UV_FS_O_EXLOCK = 0x10000000;
 const OLD_S = 1_000_000_000; // 2001: far from the clock, so a write would have moved it
 
 let dirSeq = 0;
@@ -479,46 +482,39 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       const at = nextSecond();
       writeAt(file, "aaaa", at);
       const { w, batches } = await watch(dir);
-      const setFileTime =
-        'Add-Type -Namespace W -Name K -MemberDefinition \'[DllImport("kernel32.dll")] public static extern bool ' +
-        "SetFileTime(Microsoft.Win32.SafeHandles.SafeFileHandle h, IntPtr c, IntPtr a, ref long w);'";
-      const ps = (lines: string[]) => spawnSync("powershell.exe", ["-NoProfile", "-Command", lines.join("; ")]);
       const stat = () => {
         const s = statSync(file, { bigint: true });
         return `${s.size} ${s.mtimeNs}`;
       };
+      // Each write's mtime is set on its handle before it writes, so no read sees the write's own mtime; the same
+      // seconds give the same 100 ns tick both times.
+      const tick = Date.now() / 1000;
       // Its record comes while the writer holds it, so its read is refused; no record follows the close. The write
       // moves the mtime, so the premise of `after` is that refused read within the write's own tick, not `at`'s.
-      const held = ps([
-        `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'None')`,
-        "$s.Write([Text.Encoding]::ASCII.GetBytes('bbbb'), 0, 4)",
-        "$s.Flush($true)",
-        "Start-Sleep -Milliseconds 300",
-        "$s.Close()",
-      ]);
+      const held = openSync(file, constants.O_RDWR | UV_FS_O_EXLOCK);
+      futimesSync(held, tick, tick);
+      writeSync(held, "bbbb", 0);
+      await w.flush();
+      closeSync(held);
       await w.flush();
       const whileHeld = netIn(dir, batches.splice(0));
       const heldStat = stat();
 
       // The content before the hold back, at the same size and the very mtime that read saw, as a second write within
       // its tick leaves them.
-      const again = ps([
-        setFileTime,
-        `$t = [IO.File]::GetLastWriteTimeUtc('${file}').ToFileTimeUtc()`,
-        `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'ReadWrite')`,
-        "$s.Write([Text.Encoding]::ASCII.GetBytes('aaaa'), 0, 4)",
-        "[W.K]::SetFileTime($s.SafeFileHandle, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$t)",
-        "$s.Close()",
-      ]);
+      const again = openSync(file, "r+");
+      futimesSync(again, tick, tick);
+      writeSync(again, "aaaa", 0);
+      closeSync(again);
       const statKept = stat() === heldStat;
+      const rewritten = readFileSync(file, "utf8");
       await w.flush();
 
-      expect({
-        held: held.status,
-        whileHeld,
-        again: [again.status, String(again.stdout).trim(), statKept],
-        after: netIn(dir, batches),
-      }).toEqual({ held: 0, whileHeld: ["update f.txt"], again: [0, "True", true], after: ["update f.txt"] });
+      expect({ whileHeld, again: [statKept, rewritten], after: netIn(dir, batches) }).toEqual({
+        whileHeld: ["update f.txt"],
+        again: [true, "aaaa"],
+        after: ["update f.txt"],
+      });
     },
   );
 

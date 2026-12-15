@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -19,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { buildRepo, git, gitTemplates } from "./_git-repo";
 import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
@@ -37,33 +37,10 @@ afterEach(async () => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
-/** git with no user or system config, a fixed identity. */
-const GIT_ENV = {
-  ...process.env,
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@t",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@t",
-};
-
-function git(cwd: string, ...args: (string | { input: string })[]): string {
-  const last = args.at(-1);
-  const input = typeof last === "object" ? last.input : undefined;
-  const argv = args.filter((arg) => typeof arg === "string");
-  return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
-}
+const template = gitTemplates(tmpRoot(join(__dirname, ".."), "watch-git-tracked-templates"));
 
 /** A work tree with one commit of a.txt on branch main. */
-function repo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
-  mkdirSync(dir, { recursive: true });
-  git(dir, "init", "-q", "-b", "main");
-  writeFileSync(join(dir, "a.txt"), "1");
-  git(dir, "add", "a.txt");
-  git(dir, "commit", "-qm", "a");
-  return realpathSync(dir);
-}
+const repo = (dir = join(TMP_DIR, `r${dirSeq++}`)): string => template("repo", buildRepo)(dir);
 
 /** A started watcher and its events since the last read, each "<type> <path from dir>" ("." for dir itself),
  *  delivered by flush() alone (a 10 s debounce), folded (foldLoadSplits) unless its backend is a loop one. */
@@ -92,9 +69,9 @@ async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher
   return { w, events };
 }
 
-/** A work tree whose .gitignore ignores gen/ and *.log, tracking gen/t.ts and x.log (added with -f), and a.txt. */
-function ignoringRepo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
-  const real = repo(dir);
+/** Builds a work tree whose .gitignore ignores gen/ and *.log, tracking a.txt, and gen/t.ts and x.log (added -f). */
+function buildIgnoring(real: string): void {
+  buildRepo(real);
   mkdirSync(join(real, "gen"));
   writeFileSync(join(real, ".gitignore"), "gen/\n*.log\n");
   writeFileSync(join(real, "gen", "t.ts"), "1");
@@ -102,8 +79,10 @@ function ignoringRepo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
   git(real, "add", ".gitignore");
   git(real, "add", "-f", "gen/t.ts", "x.log");
   git(real, "commit", "-qm", "ignored");
-  return real;
 }
+
+/** A copy of buildIgnoring's work tree. */
+const ignoringRepo = (dir = join(TMP_DIR, `r${dirSeq++}`)): string => template("ignoring", buildIgnoring)(dir);
 
 describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
   it("reports writes to tracked files git's own rules ignore, a folder's and a file's, and nothing for untracked ones there", async () => {
@@ -162,12 +141,14 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
   });
 
   it("reports a tracked file a checkout brings into an ignored folder, then its writes", async () => {
-    const dir = ignoringRepo();
-    git(dir, "switch", "-q", "-c", "side");
-    writeFileSync(join(dir, "gen", "k.ts"), "1");
-    git(dir, "add", "-f", "gen/k.ts");
-    git(dir, "commit", "-qm", "k");
-    git(dir, "switch", "-q", "main");
+    const dir = template("side-k", (real) => {
+      ignoringRepo(real);
+      git(real, "switch", "-q", "-c", "side");
+      writeFileSync(join(real, "gen", "k.ts"), "1");
+      git(real, "add", "-f", "gen/k.ts");
+      git(real, "commit", "-qm", "k");
+      git(real, "switch", "-q", "main");
+    })(join(TMP_DIR, `r${dirSeq++}`));
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
     git(dir, "switch", "-q", "side");
@@ -604,14 +585,16 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
   });
 
   it("reads a split index whose bitmaps delete past 128 shared entries and replace one, and one whose shared index ends partway", async () => {
-    const dir = ignoringRepo();
-    mkdirSync(join(dir, "src"));
-    for (let i = 0; i < 200; ++i) {
-      writeFileSync(join(dir, "src", `f${String(i).padStart(3, "0")}`), "1");
-    }
-    git(dir, "add", "src");
-    git(dir, "commit", "-qm", "src");
-    git(dir, "update-index", "--split-index");
+    const dir = template("split-200", (real) => {
+      ignoringRepo(real);
+      mkdirSync(join(real, "src"));
+      for (let i = 0; i < 200; ++i) {
+        writeFileSync(join(real, "src", `f${String(i).padStart(3, "0")}`), "1");
+      }
+      git(real, "add", "src");
+      git(real, "commit", "-qm", "src");
+      git(real, "update-index", "--split-index");
+    })(join(TMP_DIR, `r${dirSeq++}`));
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
     git(dir, "rm", "-q", "--cached", "x.log"); // the 204th shared entry: a run of three zero words, then a literal
     const removed = await s.events();
@@ -621,8 +604,10 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     git(dir, "update-index", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD").trim()},gen/t.ts`);
     const replaced = await s.events();
 
-    const cut = ignoringRepo();
-    git(cut, "update-index", "--split-index");
+    const cut = template("split", (real) => {
+      ignoringRepo(real);
+      git(real, "update-index", "--split-index");
+    })(join(TMP_DIR, `r${dirSeq++}`));
     const shared = readdirSync(join(cut, ".git")).find((name) => name.startsWith("sharedindex."))!;
     const sharedPath = join(cut, ".git", shared);
     // Version 2, SHA-1: the header, then .gitignore, a.txt and gen/t.ts whole (80, 72 and 72 bytes), x.log cut.
