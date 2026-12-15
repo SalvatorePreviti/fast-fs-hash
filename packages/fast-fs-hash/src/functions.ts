@@ -200,6 +200,9 @@ function isUnsignedBytes(value: unknown): boolean {
   if (!ArrayBuffer.isView(value)) {
     return false;
   }
+  if (value instanceof Uint8Array) {
+    return true;
+  }
   const tag = (value as Uint8Array)[Symbol.toStringTag];
   return tag === "Uint8Array" || tag === "Uint8ClampedArray";
 }

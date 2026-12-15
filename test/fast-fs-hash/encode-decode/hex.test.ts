@@ -109,3 +109,9 @@ describe("hashesToHexArray", () => {
     }
   });
 });
+
+it.each(["Uint8Array", "Uint8ClampedArray"])("hashToHex and hashesToHexArray read another realm's %s", (type) => {
+  const bytes = runInNewContext(`${type}.from({ length: 32 }, (_, i) => i + 1)`);
+  expect(hashToHex(bytes, 16)).toBe("1112131415161718191a1b1c1d1e1f20");
+  expect(hashesToHexArray(bytes)).toEqual(["0102030405060708090a0b0c0d0e0f10", "1112131415161718191a1b1c1d1e1f20"]);
+});
