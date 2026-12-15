@@ -458,9 +458,6 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       const at = nextSecond();
       writeAt(file, "aaaa", at);
       const { w, batches } = await watch(dir);
-      const setFileTime =
-        'Add-Type -Namespace W -Name K -MemberDefinition \'[DllImport("kernel32.dll")] public static extern bool ' +
-        "SetFileTime(Microsoft.Win32.SafeHandles.SafeFileHandle h, IntPtr c, IntPtr a, ref long w);'";
       const ps = (lines: string[]) => spawnSync("powershell.exe", ["-NoProfile", "-Command", lines.join("; ")]);
       const stat = () => {
         const s = statSync(file, { bigint: true });
@@ -482,12 +479,11 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       // The content before the hold back, at the same size and the very mtime that read saw, as a second write within
       // its tick leaves them.
       const again = ps([
-        setFileTime,
-        `$t = [IO.File]::GetLastWriteTimeUtc('${file}').ToFileTimeUtc()`,
+        `$t = [IO.File]::GetLastWriteTimeUtc('${file}')`, // a DateTime: the FILETIME's 100 ns ticks whole
         `$s = [IO.File]::Open('${file}', 'Open', 'ReadWrite', 'ReadWrite')`,
         "$s.Write([Text.Encoding]::ASCII.GetBytes('aaaa'), 0, 4)",
-        "[W.K]::SetFileTime($s.SafeFileHandle, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$t)",
         "$s.Close()",
+        `[IO.File]::SetLastWriteTimeUtc('${file}', $t)`,
       ]);
       const statKept = stat() === heldStat;
       await w.flush();
@@ -495,9 +491,9 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       expect({
         held: held.status,
         whileHeld,
-        again: [again.status, String(again.stdout).trim(), statKept],
+        again: [again.status, statKept],
         after: netIn(dir, batches),
-      }).toEqual({ held: 0, whileHeld: ["update f.txt"], again: [0, "True", true], after: ["update f.txt"] });
+      }).toEqual({ held: 0, whileHeld: ["update f.txt"], again: [0, true], after: ["update f.txt"] });
     },
   );
 

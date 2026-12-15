@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
 
 const TMP_DIR = tmpRoot(join(__dirname, ".."), "watch-git-state");
 
@@ -29,24 +30,6 @@ afterEach(async () => {
   }
 });
 
-/** git with no user or system config, a fixed identity. */
-const GIT_ENV = {
-  ...process.env,
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@t",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@t",
-};
-
-function git(cwd: string, ...args: (string | { input: string })[]): string {
-  const last = args.at(-1);
-  const input = typeof last === "object" ? last.input : undefined;
-  const argv = args.filter((arg) => typeof arg === "string");
-  return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
-}
-
 /** Whether this git makes reftable repositories (2.45 and later). */
 const GIT_REFTABLE = (() => {
   const probe = mkdtempSync(join(tmpdir(), "ffh-reftable-"));
@@ -63,15 +46,10 @@ const GIT_REFTABLE = (() => {
   }
 })();
 
+const template = gitTemplates(tmpRoot(join(__dirname, ".."), "watch-git-state-templates"));
+
 /** A work tree with one commit of a.txt on branch main. */
-function repo(dir = join(TMP_DIR, `r${dirSeq++}`)): string {
-  mkdirSync(dir, { recursive: true });
-  git(dir, "init", "-q", "-b", "main");
-  writeFileSync(join(dir, "a.txt"), "1");
-  git(dir, "add", "a.txt");
-  git(dir, "commit", "-qm", "a");
-  return realpathSync(dir);
-}
+const repo = (dir = join(TMP_DIR, `r${dirSeq++}`)): string => template("repo", buildRepo)(dir);
 
 /** A started watcher and its events since the last read, each "<type> <path from dir>" ("." for dir itself),
  *  delivered by flush() alone (a 10 s debounce). */
@@ -160,16 +138,15 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
   it.each(indexKinds)(
     "reports no git move for git's own index refresh, a staged file's: $name",
     async ({ init, index }) => {
-      const dir = join(TMP_DIR, `r${dirSeq++}`);
-      mkdirSync(dir, { recursive: true });
-      git(dir, "init", "-q", "-b", "main", ...init);
-      writeFileSync(join(dir, "a.txt"), "1");
-      writeFileSync(join(dir, "intent.txt"), "1");
-      git(dir, "add", "a.txt");
-      git(dir, "add", "-N", "intent.txt");
-      git(dir, "commit", "-qm", "a");
-      git(dir, "update-index", "--index-version", index);
-      const real = realpathSync(dir);
+      const real = template(`refresh-${index}-${init.join("")}`, (dir) => {
+        git(dir, "init", "-q", "-b", "main", ...init);
+        writeFileSync(join(dir, "a.txt"), "1");
+        writeFileSync(join(dir, "intent.txt"), "1");
+        git(dir, "add", "a.txt");
+        git(dir, "add", "-N", "intent.txt");
+        git(dir, "commit", "-qm", "a");
+        git(dir, "update-index", "--index-version", index);
+      })(join(TMP_DIR, `r${dirSeq++}`));
       const s = await started(real, { backend, paths: real, gitState: true });
 
       writeFileSync(join(real, "a.txt"), "22");
@@ -326,10 +303,12 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
   );
 
   it("with a split index, reports an entry its shared index holds being unstaged", async () => {
-    const dir = repo();
-    utimesSync(join(dir, "a.txt"), 1e9, 1e9); // not racily clean: git moves it to the shared index
-    git(dir, "update-index", "--refresh");
-    git(dir, "update-index", "--split-index");
+    const dir = template("split", (real) => {
+      buildRepo(real);
+      utimesSync(join(real, "a.txt"), 1e9, 1e9); // not racily clean: git moves it to the shared index
+      git(real, "update-index", "--refresh");
+      git(real, "update-index", "--split-index");
+    })(join(TMP_DIR, `r${dirSeq++}`));
     const s = await started(dir, { backend, paths: dir, gitState: true });
 
     git(dir, "rm", "-q", "--cached", "a.txt"); // recorded in the link extension's deletions
