@@ -662,7 +662,7 @@ namespace fast_fs_hash {
       // Then a root spelling must name a watched path: the target may lie outside every root.
       const bool followed =
         this->forEachFollowedSpelling_(cpath, scratch, [&](const std::string & path, bool /*whole*/) {
-          this->handleLogical_(path, event, retiring, out, reconcileDirs);
+          this->handleLogical_(path, path.size(), event, retiring, out, reconcileDirs);
         });
       size_t spellings = 0;
       for (const auto & remap : this->pathRemap_) {
@@ -671,7 +671,7 @@ namespace fast_fs_hash {
       if (spellings == 0) {
         scratch.assign(cpath);
         if (!followed || watch_targets_cover(this->roots_, nullptr, scratch)) {
-          this->handleLogical_(scratch, event, retiring, out, reconcileDirs);
+          this->handleLogical_(scratch, 0, event, retiring, out, reconcileDirs);
         }
         return;
       }
@@ -680,7 +680,7 @@ namespace fast_fs_hash {
           scratch.assign(remap.second);
           scratch.append(cpath + remap.first.size());
           if ((spellings == 1 && !followed) || watch_targets_cover(this->roots_, nullptr, scratch)) {
-            this->handleLogical_(scratch, event, retiring, out, reconcileDirs);
+            this->handleLogical_(scratch, remap.second.size(), event, retiring, out, reconcileDirs);
           }
         }
       }
@@ -688,9 +688,11 @@ namespace fast_fs_hash {
 
     /** A structural folder change queues the folder for a scoped post-batch rescan (which also emits its
      *  folder events when opted in); a file is meta-gated against known_, which suppresses no-op modifies
-     *  (in-flight events for files that existed at baseline, touch/no-content saves). */
+     *  (in-flight events for files already there at baseline, touch/no-content saves). Past its first `linksTo`
+     *  characters `path` is the event's resolved path: no folder there is a link. */
     void handleLogical_(
       const std::string & path,
+      size_t linksTo,
       const LogicalEvent & event,
       bool retiring,
       std::vector<RawEvent> & out,
@@ -727,6 +729,7 @@ namespace fast_fs_hash {
         if (!this->forgetSpelling_(path, out)) {
           this->handleLogical_(
             listed,
+            linksTo,
             LogicalEvent{.isDir = isDir, .linkFile = false, .structural = event.structural, .renamed = false},
             retiring,
             out,
@@ -735,15 +738,17 @@ namespace fast_fs_hash {
         }
         return;
       }
-      if (isDir && !overrides && this->members_ && !this->treeLists_(path)) {
+      if (
+        this->members_ && !(isDir ? overrides : this->members_->contains(path)) && !this->treeLists_(path, linksTo)
+      ) {
         // The stream holds each member folder's whole subtree, yet a member lies directly in its folder: a folder no
-        // tree lists, neither a member's folder nor a member, holds none, and its rescan would find nothing.
+        // tree lists, neither a member's folder nor a member, holds none. A file there: as classifiable_ says.
         return;
       }
       if (isDir) {
         reconcileDirs.push_back(path);  // a copy: the caller's buffer is reused by the next event
       } else {
-        this->classifyFile_(path, out);
+        this->classifyStat_(path, out);
       }
     }
 
