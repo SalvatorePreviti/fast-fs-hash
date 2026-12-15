@@ -268,11 +268,6 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     });
     watchers.push(w);
     await w.start().flush();
-    const events = (): string[] =>
-      batches
-        .splice(0)
-        .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))
-        .sort();
     w.pause();
 
     git(dir, "add", "-f", "gen/new.ts");
@@ -290,7 +285,10 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     await w.flush();
     const created = ["create gen/new.ts", "update .gitignore"];
     expect([[created], [created, ["update gen/new.ts"]]]).toContainEqual(forced);
-    expect(events()).toEqual(["update gen/new.ts"]);
+    const rewritten = LOOP_BACKENDS.includes(w.backend) ? batches : foldLoadSplits(batches); // Windows splits the two
+    expect(rewritten.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
+      `update ${join("gen", "new.ts")}`,
+    ]);
   });
 
   it("reports a tracked file deleted when it is removed as a rule starts ignoring its folder", async () => {
