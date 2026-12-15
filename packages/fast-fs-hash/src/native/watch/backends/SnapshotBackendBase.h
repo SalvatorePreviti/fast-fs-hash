@@ -568,11 +568,14 @@ namespace fast_fs_hash {
         }
       }
       for (const auto & kv : before) {
-        if (!fresh.contains(kv.first) && watch_targets_cover(this->roots_, nullptr, kv.first)) {
+        if (fresh.contains(kv.first)) [[likely]] {
+          continue;
+        }
+        if (watch_targets_cover(this->roots_, nullptr, kv.first)) {
           out.push_back(RawEvent{.path = kv.first, .type = WatchEventType::Delete, .isDir = kv.second.isDir});
-          if (this->racy_) [[unlikely]] {
-            this->racy_->forget(kv.first);
-          }
+        }
+        if (this->racy_) [[unlikely]] {
+          this->racy_->forget(kv.first);  // out of known_, reported or not
         }
       }
       this->known_.merge(fresh);
@@ -696,11 +699,17 @@ namespace fast_fs_hash {
         FileMeta meta;
         if (!oldMembers.contains(member) && poll_stat_member(member, this->directories_, meta)) {
           this->known_[member] = meta;
+          if (this->racy_) [[unlikely]] {
+            this->racy_->keep(member, meta);
+          }
         }
       }
       for (const auto & member : oldMembers) {
         if (!this->members_->contains(member)) {
           this->known_.erase(member);
+          if (this->racy_) [[unlikely]] {
+            this->racy_->forget(member);
+          }
         }
       }
     }
@@ -889,6 +898,9 @@ namespace fast_fs_hash {
         this->known_ = std::move(fresh);
       } else {
         this->known_.merge(fresh);
+      }
+      if (this->racy_) [[unlikely]] {
+        this->racy_->prune(this->known_);  // the paths the pass deleted keep no hash
       }
     }
 

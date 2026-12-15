@@ -276,7 +276,6 @@ namespace fast_fs_hash {
           this->followTargets_(added, out);
         restreamed = moved || restreamed;
       }
-      this->racy_->sweep(this->known_);
       this->pushEvents_(out);
       if (asked != 0) {
         this->meet_(asked);
@@ -1002,6 +1001,7 @@ namespace fast_fs_hash {
       bool unitsOnly = false;
       if (!started) {
         self->baselineKnown_(walkLinks);
+        self->racy_->keepAll(self->known_);
         self->w_->reportStart(
           self->known_, self->treeRoots_, self->members_
         );  // on the queue owning known_, before the stream's events are read
@@ -1025,7 +1025,6 @@ namespace fast_fs_hash {
         ((rewalked || unitsOnly) && (walkLinks != nullptr) &&
          self->refollow_(unitsOnly ? &unitsWalked : nullptr, links, added) && self->followTargets_(added, out)) ||
         (memberLinksMoved && !newStream && self->followTargets_(memberAdded, out));
-      self->racy_->sweep(self->known_);
       self->pushEvents_(out);
       call->newStream = newStream || restreamed;  // switch_ asks the cookie retiring the stream replaced
       call->retiring = !self->retiring_.empty();

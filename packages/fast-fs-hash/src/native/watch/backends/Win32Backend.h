@@ -62,7 +62,7 @@ namespace fast_fs_hash {
       this->refreshConfig_();
       const bool opened = this->openRoots_();
       this->baselineFollowing_();
-      this->racy_->sweep(this->known_);
+      this->racy_->keepAll(this->known_);
       this->w_->reportStart(
         this->known_, this->treeRoots_, this->members_
       );  // before run_(): the watcher thread owns known_ from then
@@ -318,7 +318,6 @@ namespace fast_fs_hash {
         added.push_back(f.first);  // a kept link whose target a dropped folder covered: read once its handle opens
       }
       this->followTargets_(added, out);
-      this->racy_->sweep(this->known_);  // rediffMembers_ baselines added members silently
     }
 
     /** Each root without a working handle opened again (armed), then rescanned with the listed links under it: what

@@ -190,6 +190,29 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     expect(netIn(dir, batches)).toEqual(["update f.txt"]);
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports nothing for a mode change alone to a file listed again after it was unlisted and rewritten within the tick",
+    async () => {
+      const dir = fresh();
+      const file = join(dir, "f.txt");
+      const at = nextSecond();
+      writeAt(file, "aaaa", at);
+      writeAt(join(dir, "g.txt"), "gggg", OLD_S);
+      const { w, batches } = await watch(dir, { paths: undefined, files: [file, join(dir, "g.txt")] });
+      expectReadWithinTick(at);
+      w.setFiles([join(dir, "g.txt")]);
+      writeAt(file, "bbbb", at); // unwatched: its listing again reads this content
+      w.setFiles([file, join(dir, "g.txt")]);
+      await w.flush();
+      const relisted = netIn(dir, batches.splice(0));
+
+      chmodSync(file, 0o444);
+      await w.flush();
+
+      expect({ relisted, changed: netIn(dir, batches) }).toEqual({ relisted: [], changed: [] });
+    },
+  );
+
   it.each([
     { how: "a followed link", extra: (_link: string): Partial<WatchOptions> => ({ followSymlinks: true }) },
     {
