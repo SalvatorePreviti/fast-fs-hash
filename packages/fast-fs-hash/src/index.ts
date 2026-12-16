@@ -557,7 +557,7 @@ function pruneDirs(dir: string): string;
 function pruneDirs(dir: string | readonly string[]): string | string[];
 function pruneDirs(dir: string | readonly string[]): string | string[] {
   if (typeof dir === "string" ? dir === "" : dir.includes("")) {
-    throw new TypeError("fast-fs-hash: an empty directory path would prune the working directory");
+    throw new TypeError("fast-fs-hash: an empty directory path would mean the working directory");
   }
   return countDirs(dir);
 }
@@ -706,6 +706,20 @@ function pruneFloorCutoff(ms: number | undefined): number {
   return ms !== undefined && ms > 0 ? Math.max(1, Date.now() - ms) : 0;
 }
 
+/** `moveTo` resolved. A move on one volume frees nothing, so `minFreeBytes` would never be met: throws. */
+function pruneMoveTo(options: PruneFilesOptions | undefined): string | undefined {
+  if (options?.moveTo === undefined) {
+    return undefined;
+  }
+  if (typeof options.moveTo !== "string") {
+    throw new TypeError("fast-fs-hash: moveTo must be a string");
+  }
+  if (options.minFreeBytes !== undefined && options.minFreeBytes > 0) {
+    throw new TypeError("fast-fs-hash: moveTo frees no space on the volume, so minFreeBytes cannot go with it");
+  }
+  return pruneDirs(options.moveTo);
+}
+
 /** Calls the prune binding `fn` with {@link pruneFiles}' options, positional. */
 function prune<R>(
   fn: (this: void, ...args: NativePruneArgs) => R,
@@ -736,6 +750,7 @@ function prune<R>(
     options?.unit === "dir",
     options?.keepNewest !== false,
     !!options?.listDeleted,
+    pruneMoveTo(options),
   );
 }
 
@@ -769,6 +784,7 @@ function remove<R>(
     options?.unit === "dir",
     true,
     !!options?.listDeleted,
+    undefined,
   );
 }
 
@@ -792,7 +808,8 @@ function remove<R>(
  * deleted; directories, symlinks and (by default) dot-prefixed names are never
  * touched, and subdirectories are never entered. Tolerant: unreadable dirs and
  * in-use files are left in place. When `maxDeletes` caps a call, the stalest
- * units go first, so repeated calls drain the backlog oldest-to-newest.
+ * units go first, so repeated calls drain the backlog oldest-to-newest. `moveTo`
+ * moves what the policy rejects into a folder instead of deleting it.
  *
  * @param dir Directory to prune — or an array of directories, pruned together as
  *   one unit set (a shared budget). Resolved to absolute paths. An empty path throws a `TypeError` (it

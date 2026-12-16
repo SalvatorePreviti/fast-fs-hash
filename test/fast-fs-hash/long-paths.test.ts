@@ -2,7 +2,7 @@
 // as Node's fs does, whatever the system's long-path setting.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
 import {
@@ -100,6 +100,18 @@ describe("paths past 260 units", () => {
       marker: existsSync(join(t.deep, ".fast-fs-hash-prune")),
       again: again.skipped,
     }).toEqual({ deleted: 1, gone: true, marker: true, again: true });
+  });
+
+  it("moves a file past them into a folder past them, made as needed", async () => {
+    const t = longTree();
+    const hourAgo = Date.now() / 1000 - 3600;
+    utimesSync(t.file, hourAgo, hourAgo);
+    const moveTo = join(t.deep, "moved", "here");
+    const name = basename(t.file);
+
+    const r = await pruneFiles(t.deep, { maxAgeMs: 60_000, keepNewest: false, moveTo });
+
+    expect([r.deleted, r.errors, existsSync(t.file), existsSync(join(moveTo, name))]).toEqual([1, 0, false, true]);
   });
 
   it("answers a tracked file past them as git does, clean, then modified once rewritten", () => {

@@ -2,7 +2,7 @@
  * PruneFilesWorker: async worker that prunes surplus files from a directory (or
  * directories) on a pool thread. All inputs are copied to owned members on the
  * JS thread before queueing; Execute() runs the pure-C++ core, which enumerates,
- * groups, orders newest-first, and unlinks the surplus. Resolves with
+ * groups, orders newest-first, and unlinks or moves the surplus. Resolves with
  * { scanned, deleted, deletedBytes: bigint, errors, kept }.
  */
 
@@ -47,6 +47,10 @@ namespace fast_fs_hash {
    protected:
     void Execute() override {
       prune_files_run(this->dirs_, this->options_, this->result_);
+      if (this->result_.error != nullptr) [[unlikely]] {
+        this->signal(this->result_.error);
+        return;
+      }
       this->signal();
     }
 

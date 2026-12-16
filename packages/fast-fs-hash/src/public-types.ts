@@ -16,7 +16,8 @@ export interface Lz4ReadAndCompressResult {
 /**
  * What a {@link pruneFiles} / {@link removeFiles} pass examined and deleted.
  * Under `unit: "dir"` every count below is directories rather than files —
- * except `deletedBytes`, which is always the bytes of the files removed.
+ * except `deletedBytes`, which is always the bytes of the files removed. With
+ * {@link PruneFilesOptions.moveTo}, "deleted" reads as "moved" in all of them.
  */
 export interface PruneResult {
   /** Candidate files examined (`0` when the size guard skipped the scan entirely). */
@@ -26,7 +27,8 @@ export interface PruneResult {
   deleted: number;
   /** Sum of the deleted files' sizes in bytes, as a `bigint`. */
   deletedBytes: bigint;
-  /** Files slated for deletion that could not be unlinked (in-use / permission). `0` in `dryRun`. */
+  /** Files slated for deletion that could not be unlinked (in-use / permission), or moved (`moveTo` holds the name
+   *  too, or one of its `group` unit). `0` in `dryRun`. */
   errors: number;
   /** Candidate files deliberately retained (policy survivors + `maxDeletes` leftovers). */
   kept: number;
@@ -143,6 +145,7 @@ export interface PruneFilesOptions {
    * on Windows, by 32,767 UTF-16 units of path), but never across into another file system: a
    * mount inside it stays, with the directories around it, and the candidate counts in
    * `errors`. On Windows a volume mount point, like a junction, is only removed as a link.
+   * {@link PruneFilesOptions.moveTo} enters no tree: it renames the folder with all it holds, mounts too.
    */
   unit?: "file" | "dir";
   /**
@@ -272,6 +275,25 @@ export interface PruneFilesOptions {
    * show a sweep item by item without walking the directory again. Default `false`: the common call builds no list.
    */
   listDeleted?: boolean;
+  /**
+   * Move what the policy rejects into this folder instead of deleting it: each file (each folder whole, under
+   * `unit: "dir"`) is renamed there under its own name, its mtime kept. Resolved to an absolute path; made with its
+   * parents when the first entry moves.
+   *
+   * A folder moves as it is, with the links and the mounts in it.
+   *
+   * Nothing there is ever replaced: an entry whose name is taken stays where it is and counts in `errors` (so does
+   * the second of one name from two directories), and with it every file of its {@link PruneFilesOptions.group} unit.
+   * Where the system or the volume has no rename that refuses a taken name (FreeBSD, FAT, NFS), a file created there
+   * at the very moment of the move can still be replaced.
+   *
+   * The folder may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
+   *
+   * The call fails with nothing moved, a `dryRun` too, when the folder is on another volume than a pruned directory,
+   * is one itself or is a file; a sweep also does when it cannot make the folder. Moving frees no space, so together
+   * with {@link PruneFilesOptions.minFreeBytes} it throws a `TypeError`, as an empty path does.
+   */
+  moveTo?: string;
   /**
    * Exclude dot-prefixed names from the candidate set. Default `true` — unlike
    * {@link CountFilesOptions.skipHidden}, which defaults to `false`: this API
