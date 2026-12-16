@@ -119,7 +119,7 @@ function kinds(): { dir: string; names: string[] } {
 
 /**
  * What gitStatus owes each of `names` by git's own answers: its status, but unknown for a changed-looking file whose
- * attributes (git check-attr) or core.autocrlf make git convert its content.
+ * attributes (git check-attr) or core.autocrlf may have git convert its content: any named filter counts.
  */
 function gitSays(dir: string, names: string[], env: Record<string, string | undefined>, autocrlf: boolean) {
   const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).split("\0");
@@ -128,12 +128,13 @@ function gitSays(dir: string, names: string[], env: Record<string, string | unde
   const asked = ["filter", "ident", "working-tree-encoding", "text", "crlf", "eol"];
   const fields = run("check-attr", "-z", ...asked, "--", ...names);
   const none = new Set(["unspecified", "unset", "set"]);
+  const asIs = new Set(["unspecified", "unset", "", "utf-8", "utf8"]); // git's git_path_check_encoding
   const says = names.map((name, i): [string, string] => {
     const [filter, ident, encoding, text, crlf, eol] = asked.map((_, k) => fields[(i * asked.length + k) * 3 + 2]!);
     const named = [text!, crlf!].find((state) => ["set", "unset", "auto", "input"].includes(state));
     const lines = (named ?? (/^(?:cr)?lf$/.test(eol!) || autocrlf ? "set" : "unset")) !== "unset";
     const converted =
-      !none.has(filter!) || ident === "set" || encoding !== "unspecified" || (lines && name.includes("crlf."));
+      !none.has(filter!) || ident === "set" || !asIs.has(encoding!.toLowerCase()) || (lines && name.includes("crlf."));
     return [name, converted && !name.includes("kept.") ? "unknown" : modified.has(name) ? "modified" : "clean"];
   });
   return Object.fromEntries(says);
@@ -407,7 +408,7 @@ describe("gitStatus", () => {
     });
   });
 
-  it("answers each file by its own attributes as git resolves them, unknown only where git would convert it", () => {
+  it("answers each file by its own attributes as git resolves them, unknown only for a named filter, ident, an encoding or a CR", () => {
     const { dir, names } = kinds();
     const config = join(TMP_DIR, "config");
     const user = join(TMP_DIR, "user-attributes");
@@ -426,6 +427,10 @@ describe("gitStatus", () => {
       "a nested file taking back": { "": "* filter=lfs\n* text\n", "sub/": "*.txt -filter -text\n" },
       "no name": { "": "*.psd filter\n*.txt -filter\n" },
       "ident and an encoding": { "": "*.psd ident\n", "sub/": "*.psd -ident\n*.txt working-tree-encoding=UTF-16\n" },
+      "an encoding that is none": {
+        "": "*.psd working-tree-encoding=UTF-8\n*.txt -working-tree-encoding\n",
+        "sub/": "*.psd working-tree-encoding=\n*.txt working-tree-encoding=utf8 text\n",
+      },
       "a macro": { "": "[attr]lfs filter=lfs -text\n*.psd lfs\n", "sub/": "*.psd -lfs\n*.txt lfs !filter\n" },
       "a macro below the top": { "sub/": "[attr]lfs filter=lfs\n*.psd lfs\n" },
       "a macro the info file defines again": { [info]: "[attr]lfs -text\n", "": "[attr]lfs filter=lfs\n* lfs\n" },
@@ -464,6 +469,26 @@ describe("gitStatus", () => {
       }
     }
     expect([...seen].sort()).toEqual(["clean", "modified", "unknown"]);
+  });
+
+  it("answers unknown only for an encoding git hash-object converts from", () => {
+    const states = ["-", "!", ...["", "UTF-8", "Utf8", "UTF-16LE"].map((name) => `=${name}`)];
+    const names = states.map((_, i) => `f${i}.txt`);
+    const dir = repo(Object.fromEntries(names.map((name) => [name, "one\n"])));
+    const lines = states.map((state, i) => {
+      const attribute = "working-tree-encoding";
+      return `${names[i]} ${state.startsWith("=") ? attribute + state : state + attribute}\n`;
+    });
+    writeFileSync(join(dir, ".gitattributes"), lines.join(""));
+    for (const name of names) {
+      writeFileSync(join(dir, name), "two\n");
+    }
+    const asIs = git(dir, "hash-object", "--no-filters", ...names).split("\n");
+    const added = git(dir, "hash-object", ...names).split("\n");
+    const expected = names.map((_, i) => (asIs[i] === added[i] ? "modified" : "unknown"));
+
+    expect(expected).toEqual([...Array.from({ length: 5 }, () => "modified"), "unknown"]);
+    expect(Object.values(statuses(dir, names))).toEqual(expected);
   });
 
   it("answers the files no filter line matches, and the matched ones whose stat git trusts", () => {

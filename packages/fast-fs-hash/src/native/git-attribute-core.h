@@ -425,17 +425,16 @@ namespace fast_fs_hash {
       if (!this->values_.resolve(path)) {
         return GIT_CONVERTS_MORE;
       }
-      const std::string_view encoding = this->values_.state(2);
       if (
         isValue_(this->values_.state(0)) || is_(this->values_.state(1), GIT_ATTRIBUTE_SET) ||
-        (encoding.data() != nullptr && !is_(encoding, GIT_ATTRIBUTE_UNSPECIFIED))
+        encodes_(this->values_.state(2))
       ) {
         return GIT_CONVERTS_MORE;
       }
       int8_t text = text_(this->values_.state(3));
       text = text < 0 ? text_(this->values_.state(4)) : text;
       const std::string_view eol = this->values_.state(5);
-      if (text < 0 && isValue_(eol) && (eol == "lf" || eol == "crlf")) {
+      if (text < 0 && (eol == "lf" || eol == "crlf")) {
         text = 1;
       }
       return text > 0 || (text < 0 && this->autocrlf_) ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
@@ -455,7 +454,17 @@ namespace fast_fs_hash {
       if (is_(state, GIT_ATTRIBUTE_UNSET)) {
         return 0;
       }
-      return is_(state, GIT_ATTRIBUTE_SET) || (isValue_(state) && (state == "auto" || state == "input")) ? 1 : -1;
+      return is_(state, GIT_ATTRIBUTE_SET) || state == "auto" || state == "input" ? 1 : -1;
+    }
+
+    /** Whether git decodes a file of this `working-tree-encoding` (git_path_check_encoding): one named, but UTF-8; on
+     *  one set with no name it stops. */
+    static bool encodes_(std::string_view state) noexcept {
+      if (!isValue_(state)) {
+        return is_(state, GIT_ATTRIBUTE_SET);
+      }
+      return !state.empty() && !(state.size() == 5 && watch_equal_n(state.data(), "utf-8", 5, true)) &&
+        !(state.size() == 4 && watch_equal_n(state.data(), "utf8", 4, true));
     }
 
     GitAttributeValues values_;

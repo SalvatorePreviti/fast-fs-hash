@@ -414,7 +414,7 @@ namespace fast_fs_hash {
    */
   struct GitConfig {
     int8_t ignoreCase = -1;  // core.ignoreCase; -1 unset
-    bool versioned = false;  // core.repositoryformatversion is set: git takes extensions.* only then
+    bool versioned = false;  // core.repositoryformatversion is set: git takes extensions.*, bare, worktree only then
     bool worktreeConfig = false;  // extensions.worktreeConfig: config.worktree is read too
     bool hasExcludesFile = false;
     std::string excludesFile;  // core.excludesFile as written
@@ -424,8 +424,8 @@ namespace fast_fs_hash {
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
-    bool bare = false;  // core.bare
-    std::string worktree;  // core.worktree as written; empty: unset
+    bool bare = false;  // core.bare in the repository's own files
+    std::string worktree;  // core.worktree as written there; empty: unset
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
@@ -980,9 +980,9 @@ namespace fast_fs_hash {
           config.autocrlf = static_cast<int8_t>(value == "input" || git_config_bool_(value, bare) ? 1 : 0);
         } else if (section == Section::CORE && key == "precomposeunicode") {
           config.precomposeUnicode = git_config_bool_(value, bare);
-        } else if (section == Section::CORE && key == "bare") {
+        } else if (section == Section::CORE && key == "bare" && role != GitConfigRole::OTHER) {
           config.bare = git_config_bool_(value, bare);
-        } else if (section == Section::CORE && key == "worktree") {
+        } else if (section == Section::CORE && key == "worktree" && role != GitConfigRole::OTHER) {
           config.worktree = std::move(value);
         } else if (section == Section::CORE && key == "attributesfile" && !bare) {
           config.hasAttributesFile = true;
@@ -1040,6 +1040,8 @@ namespace fast_fs_hash {
     if (role == GitConfigRole::REPOSITORY && !config.versioned) {  // known only now: the version may come last
       config.worktreeConfig = false;
       config.sha256 = false;
+      config.bare = false;
+      config.worktree.clear();
     }
   }
 
