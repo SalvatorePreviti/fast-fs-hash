@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "eff1ef4dc46a5e36015fd7d81a67c5c8a7e135acecdd38445b7af7fe52263676",
+      "sha256": "124a207aad90824e417d343740dc7f375658ff7a6576cce005423bd7b54a16e0",
       "bytes": 93457,
       "lines": 2675
     },
@@ -24,7 +24,7 @@
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 131,
+    "files": 132,
     "ts": {
       "FileHashCache.ts": {
         "sha256": "b7806f180515305999c46c862c2e08d9d2737c9902756381b26ba38ac78d81a5",
@@ -124,9 +124,9 @@
         "lines": 69
       },
       "clone-tree-core.h": {
-        "sha256": "bd09ee07620153b8913c784ff3ca5539bfd354e5f24ccac12968c35a8cdf800b",
-        "bytes": 56758,
-        "lines": 1416
+        "sha256": "dfbc2fba45a30226992a9aeec35e5ac8a2508aa1b5d1dd2ed1c48b5d4ad47a27",
+        "bytes": 56605,
+        "lines": 1377
       },
       "core/AddonData.h": {
         "sha256": "af585f333f9e079bd03a387b4c4d709e337cdfade4897b9e7bc8711ff32b2e76",
@@ -169,9 +169,9 @@
         "lines": 79
       },
       "core/ListAhead.h": {
-        "sha256": "a8865fe37e43809adb1a74da5a4124485af8813a006483674bf1093f1ed4c247",
-        "bytes": 9220,
-        "lines": 264
+        "sha256": "e03bc2f0c201b0087e10bb8d0584f5418cd7d3c0d59972e4487c0b23cb35c3c0",
+        "bytes": 7072,
+        "lines": 204
       },
       "core/NonCopyable.h": {
         "sha256": "bc7cf8fc2a6e43292aedcf57f1363117c754e7948443cf7ab00544ba7cfbea9d",
@@ -192,6 +192,11 @@
         "sha256": "5f8af61a56616be0b353735feff250711ba3ccce196d7e94c2399b1027bf7c3a",
         "bytes": 22850,
         "lines": 639
+      },
+      "core/WalkCrew.h": {
+        "sha256": "9d6e0ade17fb6ce351544d0001a6814829a45e8e94de1deb3ef1777569f3caab",
+        "bytes": 4675,
+        "lines": 141
       },
       "count-files-binding.h": {
         "sha256": "88f31df464743bd8d235c1d125f64e38d33d79dc525c9cda7dc7930a38c75460",
@@ -214,9 +219,9 @@
         "lines": 238
       },
       "dir-stats-walk.h": {
-        "sha256": "16d33cb00ae1b2384a5044c6ad02456e702f8ebc8e842e17348c5a139254df9c",
-        "bytes": 17126,
-        "lines": 470
+        "sha256": "95f25043a9d0b4db5c162e8029a0c10e1adc528a5d86987120e8ab5f8d909fcb",
+        "bytes": 13958,
+        "lines": 367
       },
       "file-hash-cache/ParsedPayloads.h": {
         "sha256": "d6c4b4cf9ca3f0db2f07e5e4fac6ee9c5be1c41d4c2af13cde93e04bc5deff2b",
@@ -354,9 +359,9 @@
         "lines": 66
       },
       "git-untracked-core.h": {
-        "sha256": "4929db39d54fb8d6dd66c555a31056ed9fa04c0ec38a32f25e5acf838df320ae",
-        "bytes": 35382,
-        "lines": 912
+        "sha256": "38d39465a9533d114f856fa6bbaa8adef24db32839144631ad6dce1cbfb66d2f",
+        "bytes": 35016,
+        "lines": 904
       },
       "includes.h": {
         "sha256": "5bb6c24697e62c783910d96b03c296fbda5123900d1fc1f6e5250607dd425065",
@@ -429,9 +434,9 @@
         "lines": 99
       },
       "prune-files-core.h": {
-        "sha256": "924044756cb0a4de20ecb0f3b11ba910a1ce08dde2dfdf8206047b5f173048ec",
-        "bytes": 70438,
-        "lines": 1722
+        "sha256": "5bc559717a9fab0cedbdc1a589c52464c4ddfaac6eb8c069914d040a2b24e798",
+        "bytes": 71811,
+        "lines": 1755
       },
       "stream-functions.h": {
         "sha256": "e2b2be9dafa8b01365c3f08435ffabd18d81ff6d5541a5e16ca4ab9a13adeeb3",
@@ -474,9 +479,9 @@
         "lines": 369
       },
       "watch/Watcher.h": {
-        "sha256": "08ea9e135e2c7a3755670383cd56368b7e9ca7e4a08fe92c054e80f631f4d602",
-        "bytes": 74614,
-        "lines": 1608
+        "sha256": "423718b74ff1a0bb93ff8c4a8d308f685e7ec8f2b4985f1d4b52b7145bb01a06",
+        "bytes": 74459,
+        "lines": 1605
       },
       "watch/backends/FSEventsBackend.h": {
         "sha256": "f86958f51438b9156543b344969c0458c9c427a834616ae8a57ba82971f36d8c",
@@ -499,9 +504,9 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "977ddaaecc7e63a9b6e81c21307f2817a88690bf1261e7e8fb3b2abf18b7d9c1",
-        "bytes": 99037,
-        "lines": 2442
+        "sha256": "293c98f504f08e5bfd9561dee0d1738a712fa772eba30b1fea6e2326238decb6",
+        "bytes": 92754,
+        "lines": 2302
       },
       "watch/backends/SnapshotBackendBase.h": {
         "sha256": "f768c668ee2e6bebd9a1ffb5998b6e2a901b80e2226bce3ef0c7d459e94f3393",

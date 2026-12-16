@@ -4,6 +4,7 @@
  * before anything moves, and what the result counts.
  */
 
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -278,41 +279,68 @@ describe("pruneFiles moveTo", () => {
       }
     });
 
-    it.skipIf(process.platform === "win32")(
-      "is no candidate when it holds a link of the chain moveTo goes through, its first, middle or last part a link",
+    it("is no candidate when it holds a link of the chain moveTo goes through, its first, middle or last part a link", async () => {
+      const seen = new Map<string, unknown>();
+      const spellings: Record<string, (held: string, first: string) => string> = {
+        "to the next by its path": (held, first) => (symlinkSync(held, first), first),
+        "to the next two by relative paths": (held, first) => (
+          symlinkSync(`./${relative(join(first, ".."), held)}`, `${first}-mid`),
+          symlinkSync("./first-mid//", first),
+          first
+        ),
+        "above the folder": (held, first) => (symlinkSync(held, first), join(first, "day")),
+        "relative to the folder a link above it leads to": (held, first) => (
+          symlinkSync("../link", join(held, "..", "x", "up"), "dir"),
+          symlinkSync(join(held, "..", "x"), first),
+          join(first, "up")
+        ),
+      };
+      // Windows takes `..` from a link's text when it is made
+      if (process.platform !== "win32") {
+        spellings["through a link's own parent"] = (held, first) => (
+          symlinkSync(join(held, "..", "x"), `${first}-x`),
+          symlinkSync(`${first}-x/../link`, first),
+          first
+        );
+      }
+      for (const [name, spell] of Object.entries(spellings)) {
+        const dir = files(freshDir(), { "holder/x/y": "h", "a/x": "a", "b/x": "b" });
+        const outside = freshDir();
+        symlinkSync(outside, join(dir, "holder", "link"));
+        const moveTo = spell(join(dir, "holder", "link"), join(freshDir(), "first"));
+        utimesSync(join(dir, "a/x"), 4e9, 4e9); // the holder is the stalest: the first to go
+        utimesSync(join(dir, "b/x"), 4.1e9, 4.1e9);
+
+        const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo });
+
+        seen.set(name, [r, readdirSync(dir).sort(), Object.values(tree(outside))]);
+      }
+      const moved = [{ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 }, ["b", "holder"], ["a"]];
+      expect(Object.fromEntries(seen)).toEqual(Object.fromEntries(Object.keys(spellings).map((name) => [name, moved])));
+    });
+
+    // Through the share every Windows has of its drive, where this process may use it.
+    it.runIf(process.platform === "win32")(
+      "is no candidate when a link from the root of a drive or share leads into it",
       async () => {
-        const seen = new Map<string, unknown>();
-        for (const [name, spell] of Object.entries({
-          "to the next by its path": (held: string, first: string) => (symlinkSync(held, first), first),
-          "to the next two by relative paths": (held: string, first: string) => (
-            symlinkSync(`./${relative(join(first, ".."), held)}`, `${first}-mid`),
-            symlinkSync("./first-mid//", first),
-            first
-          ),
-          "above the folder": (held: string, first: string) => (symlinkSync(held, first), join(first, "day")),
-          "through a link's own parent": (held: string, first: string) => (
-            symlinkSync(join(held, "..", "x"), `${first}-x`),
-            symlinkSync(`${first}-x/../link`, first),
-            first
-          ),
-        })) {
-          const dir = files(freshDir(), { "holder/x/y": "h", "a/x": "a", "b/x": "b" });
-          const outside = freshDir();
-          symlinkSync(outside, join(dir, "holder", "link"));
-          utimesSync(join(dir, "holder"), 1, 1); // the stalest: the first to go
-          const moveTo = spell(join(dir, "holder", "link"), join(freshDir(), "first"));
+        const share = (path: string): string => `\\\\localhost\\${path[0]}$${path.slice(2)}`;
+        for (const at of [(path: string) => path, share].slice(0, existsSync(share(ROOT.slice(0, 3))) ? 2 : 1)) {
+          const dir = files(freshDir(), { "holder/x": "h", "a/x": "a", "b/x": "b" });
+          const [outside, first] = [freshDir(), join(freshDir(), "first")];
+          symlinkSync(outside, join(dir, "holder", "link"), "junction");
+          // Not by symlinkSync, which adds the drive to the text
+          execFileSync("cmd", ["/c", "mklink", "/D", first, join(dir, "holder", "link").slice(2)]);
+          utimesSync(join(dir, "a/x"), 4e9, 4e9); // the holder is the stalest: the first to go
+          utimesSync(join(dir, "b/x"), 4.1e9, 4.1e9);
 
-          const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo });
+          const r = await pruneFiles(at(dir), { unit: "dir", maxCount: 1, moveTo: at(first) });
 
-          seen.set(name, [r, readdirSync(dir).sort(), Object.values(tree(outside))]);
+          expect([r, readdirSync(dir).sort(), tree(outside)]).toEqual([
+            { scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 },
+            ["b", "holder"],
+            { "a/x": "a" },
+          ]);
         }
-        const moved = [{ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 }, ["b", "holder"], ["a"]];
-        expect(Object.fromEntries(seen)).toEqual({
-          "to the next by its path": moved,
-          "to the next two by relative paths": moved,
-          "above the folder": moved,
-          "through a link's own parent": moved,
-        });
       },
     );
 

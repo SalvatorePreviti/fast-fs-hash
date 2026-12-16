@@ -13,12 +13,12 @@
 
 #include "includes.h"
 #include "core/ThreadPool.h"
+#include "core/WalkCrew.h"
 #include "count-files-core.h"
 #include "io/write-file-atomic.h"
 #include "prune-files-core.h"
 
 #include <atomic>
-#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <string>
@@ -93,120 +93,9 @@ namespace fast_fs_hash {
   struct CloneFolder;
   class CloneWalk;
 
-  /** Copies the folder's own entries, offers the crew the folders among them, and settles those all done: the times
-   * hold once nothing more is made in a folder, and a mode without write access keeps nothing out of it. */
-  inline void clone_folder_(CloneWalk & walk, CloneFolder * folder) noexcept;
-
-  /**
-   * The threads of one walk: its caller, who works through the queue to the end, and pool threads that join while there
-   * are folders to spare. The caller waits only for helpers at work, never for one the pool has not started: that one
-   * finds the queue empty, and the last to leave frees the crew.
-   */
-  class CloneCrew {
-   public:
-    static constexpr int MAX_HELPERS = 7;  // of the pool's 32 threads: its other calls keep theirs
-
-    CloneCrew(ThreadPool & pool, CloneWalk & walk) noexcept : pool_(pool), walk_(walk) {
-      const int others = static_cast<int>(ThreadPool::hardware_concurrency()) - 1;
-      this->helpers_ = others < MAX_HELPERS ? others : MAX_HELPERS;
-      for (Helper & helper : this->tasks_) {
-        helper.crew = this;
-      }
-    }
-
-    /** Queue a folder: the newest is taken first, so the folders held open stay near the tree's depth per thread. */
-    void push(CloneFolder * folder) noexcept {
-      AddonTask * started = nullptr;
-      {
-        const std::scoped_lock lock(this->mu_);
-        this->queue_.push_back(folder);
-        if (
-          this->running_ < this->helpers_ && static_cast<size_t>(this->running_) + 1 < this->queue_.size() &&
-          !this->pool_.is_shutdown()
-        ) {
-          for (Helper & helper : this->tasks_) {
-            if (!helper.busy) {
-              helper.busy = true;
-              started = &helper;
-              break;
-            }
-          }
-          ++this->running_;
-        }
-        this->idle_.notify_one();
-      }
-      if (started != nullptr) {
-        this->pool_.enqueue_beside(&started, 1);
-      }
-    }
-
-    /** Copy `root` and all below it, then leave: the crew is not to be used after. */
-    void run(CloneFolder * root) noexcept {
-      {
-        std::unique_lock lock(this->mu_);
-        this->queue_.push_back(root);
-        for (;;) {
-          if (!this->queue_.empty()) [[likely]] {
-            this->take_(lock);
-          } else if (this->active_ > 0) {
-            this->idle_.wait(lock);  // a helper at work may still queue folders
-          } else {
-            break;
-          }
-        }
-        this->left_ = true;
-        if (this->running_ > 0) {
-          return;  // the last helper frees the crew
-        }
-      }
-      delete this;
-    }
-
-   private:
-    struct Helper : AddonTask {
-      CloneCrew * crew = nullptr;
-      bool busy = false;  // queued or running, under mu_
-      void run() noexcept override { this->crew->help_(*this); }
-    };
-
-    void help_(Helper & self) noexcept {
-      {
-        std::unique_lock lock(this->mu_);
-        while (!this->queue_.empty()) {
-          this->take_(lock);
-        }
-        self.busy = false;
-        if (--this->running_ > 0 || !this->left_) {
-          return;
-        }
-      }
-      delete this;
-    }
-
-    /** Copies the newest folder queued, `lock` released meanwhile. */
-    void take_(std::unique_lock<std::mutex> & lock) noexcept {
-      CloneFolder * const folder = this->queue_.back();
-      this->queue_.pop_back();
-      ++this->active_;
-      lock.unlock();
-      clone_folder_(this->walk_, folder);
-      lock.lock();
-      if (--this->active_ == 0 && this->queue_.empty()) {
-        this->idle_.notify_one();
-      }
-    }
-
-    ThreadPool & pool_;
-    CloneWalk & walk_;  // the caller's: read only with a folder in hand, which the caller waits for
-    int helpers_;
-    std::mutex mu_;
-    std::condition_variable idle_;
-    std::vector<CloneFolder *> queue_;
-    int active_ = 0;  // folders in hand
-    int running_ = 0;  // helpers queued or running
-    bool left_ = false;  // the caller is done
-    Helper tasks_[MAX_HELPERS];
-  };
+  /** At most 7: 20,000 files of APFS by their bytes, on 16 CPUs: 6.2 s with none, 3.3 with 3, 3.1 with 7 or 11; cloned,
+   *  3.3 and 2.2 to 2.3 with any. */
+  using CloneCrew = WalkCrew<CloneWalk, CloneFolder *, 7>;
 
   /** What the walks of both platforms share. */
   struct CloneState {
@@ -314,8 +203,11 @@ namespace fast_fs_hash {
         return;
       }
       this->crew = new CloneCrew(pool, *this);
-      this->crew->run(new CloneFolder(nullptr, std::string()));
+      this->crew->run({new CloneFolder(nullptr, std::string())});
     }
+
+    /** Copies the folder's own entries, offers the crew the folders among them, and settles those all done. */
+    void visit(CloneFolder * folder, int thread) noexcept;
 
     void settle_folder(const CloneFolder & folder) noexcept {
       if (!settle_(folder.src, folder.dst, folder.st, 07777)) [[unlikely]] {
@@ -392,7 +284,8 @@ namespace fast_fs_hash {
           return this->result.fail(EINVAL, this->options.to);  // through a mount of a part of `from`: the copy itself
         }
         folder.unsettled.fetch_add(1, std::memory_order_relaxed);
-        this->crew->push(new CloneFolder(&folder, name));
+        CloneFolder * inner[] = {new CloneFolder(&folder, name)};
+        this->crew->push(inner);
         return true;
       }
       if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) [[likely]] {
@@ -1027,6 +920,20 @@ namespace fast_fs_hash {
     );
   }
 
+  /** Whether the open `file` is still what `was` read; false with an error. */
+  inline bool clone_unchanged_(const BY_HANDLE_FILE_INFORMATION & was, HANDLE file) noexcept {
+    BY_HANDLE_FILE_INFORMATION now;
+    if (
+      ::GetFileInformationByHandle(file, &now) && now.nFileIndexLow == was.nFileIndexLow &&
+      now.nFileIndexHigh == was.nFileIndexHigh && now.nFileSizeLow == was.nFileSizeLow &&
+      now.nFileSizeHigh == was.nFileSizeHigh && ::CompareFileTime(&now.ftLastWriteTime, &was.ftLastWriteTime) == 0
+    ) [[likely]] {
+      return true;
+    }
+    ::SetLastError(ERROR_SHARING_VIOLATION);
+    return false;
+  }
+
   /** A folder of the walk, its source held open until all below it is done. */
   struct CloneFolder : NonCopyable {
     CloneFolder * const parent;  // null: the root
@@ -1046,11 +953,16 @@ namespace fast_fs_hash {
   class CloneWalk : public CloneState {
    public:
     CloneWalk(
-      const CloneTreeOptions & request, CloneTreeResult & outcome, std::wstring fromPath, std::wstring toPath
+      const CloneTreeOptions & request,
+      CloneTreeResult & outcome,
+      std::wstring fromPath,
+      std::wstring toPath,
+      bool byHandle
     ) noexcept :
       CloneState{.options = request, .result = outcome, .crew = nullptr},
       from_(std::move(fromPath)),
-      to_(std::move(toPath)) {}
+      to_(std::move(toPath)),
+      byHandle_(byHandle) {}
 
     /** Copies `from`, of these attributes and reparse tag, to the new path. */
     void run(DWORD attributes, DWORD tag, ThreadPool & pool) noexcept {
@@ -1059,8 +971,11 @@ namespace fast_fs_hash {
         return;
       }
       this->crew = new CloneCrew(pool, *this);
-      this->crew->run(new CloneFolder(nullptr, std::wstring()));
+      this->crew->run({new CloneFolder(nullptr, std::wstring())});
     }
+
+    /** Copies the folder's own entries, offers the crew the folders among them, and settles those all done. */
+    void visit(CloneFolder * folder, int thread) noexcept;
 
     void settle_folder(const CloneFolder & folder) noexcept {
       if (!settle_(this->to_ + folder.path, folder.info)) [[unlikely]] {
@@ -1130,6 +1045,8 @@ namespace fast_fs_hash {
     }
 
    private:
+    static constexpr DWORD PLAIN_SIZE_ =
+      1024 * 1024;  // beyond, the copying is what costs, and the system's is made for it
     static constexpr DWORD TAG_SOCKET_ = 0x80000023;  // IO_REPARSE_TAG_AF_UNIX
 
     std::string named_(const std::wstring & path) const {
@@ -1155,7 +1072,8 @@ namespace fast_fs_hash {
       path += name;
       if (!is_link(attributes, tag) && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         folder.unsettled.fetch_add(1, std::memory_order_relaxed);
-        this->crew->push(new CloneFolder(&folder, std::move(path)));
+        CloneFolder * inner[] = {new CloneFolder(&folder, std::move(path))};
+        this->crew->push(inner);
         return true;
       }
       return this->leaf_(path, attributes, tag, true);
@@ -1172,15 +1090,21 @@ namespace fast_fs_hash {
       }
       const std::wstring src = this->source_(path);
       const std::wstring dst = this->to_ + path;
-      const bool ok = is_link(attributes, tag) ? copy_link_(src, dst, (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-                                               : this->copy_file_(src, dst, path, inTree);
+      const bool ok = is_link(attributes, tag)
+        ? copy_link_(src, dst, (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        : this->copy_file_(src, dst, inTree, inTree && this->is_plain_(attributes, tag));
       return ok || this->result.fail(static_cast<int>(::GetLastError()), this->named_(path));
     }
 
-    bool copy_file_(
-      const std::wstring & src, const std::wstring & dst, const std::wstring & path, bool inTree
-    ) noexcept {
-      const CloneHandle file(clone_open_(src, FILE_READ_ATTRIBUTES));
+    /** Whether a file's content and attributes are all it holds, its streams apart; `eas`: its extended attributes. */
+    bool is_plain_(DWORD attributes, DWORD eas) const noexcept {
+      constexpr DWORD PLAIN = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
+        FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+      return this->byHandle_ && eas == 0 && (attributes & ~PLAIN) == 0;
+    }
+
+    bool copy_file_(const std::wstring & src, const std::wstring & dst, bool inTree, bool plain) noexcept {
+      const CloneHandle file(clone_open_(src, plain ? GENERIC_READ : FILE_READ_ATTRIBUTES));
       BY_HANDLE_FILE_INFORMATION was;
       FILE_BASIC_INFO info;
       if (
@@ -1201,6 +1125,12 @@ namespace fast_fs_hash {
           return true;
         }
       }
+      if (
+        plain && this->is_plain_(was.dwFileAttributes, 0) && was.nFileSizeHigh == 0 &&
+        was.nFileSizeLow <= PLAIN_SIZE_ && one_stream_(file.h)
+      ) [[likely]] {
+        return copy_plain_(file.h, dst, info) && clone_unchanged_(was, file.h);
+      }
       // Its bytes, attributes, streams and last write; COPY_SYMLINK: a link put there meanwhile is not followed.
       if (!::CopyFileExW(
             src.c_str(), dst.c_str(), nullptr, nullptr, nullptr, COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK
@@ -1208,17 +1138,37 @@ namespace fast_fs_hash {
         return false;
       }
       const CloneHandle copied(clone_open_(src, FILE_READ_ATTRIBUTES));
-      BY_HANDLE_FILE_INFORMATION now;
-      if (
-        copied.h == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(copied.h, &now) ||
-        now.nFileIndexLow != was.nFileIndexLow || now.nFileIndexHigh != was.nFileIndexHigh ||
-        now.nFileSizeLow != was.nFileSizeLow || now.nFileSizeHigh != was.nFileSizeHigh ||
-        ::CompareFileTime(&now.ftLastWriteTime, &was.ftLastWriteTime) != 0
-      ) [[unlikely]] {
-        ::SetLastError(ERROR_SHARING_VIOLATION);
+      return clone_unchanged_(was, copied.h) && settle_(dst, info);  // the access time, which the call gives anew
+    }
+
+    static bool one_stream_(HANDLE file) noexcept {
+      alignas(8) unsigned char data[1024];  // a second stream that does not fit fails the call
+      return ::GetFileInformationByHandleEx(file, FileStreamInfo, data, sizeof(data)) &&
+        reinterpret_cast<const FILE_STREAM_INFO *>(data)->NextEntryOffset == 0;
+    }
+
+    /** By one handle on each file: CopyFileExW, which opens both by name again and asks more of them, took 1.2 to 2.8
+     *  times as long on 2,000 files of 2 kB, one thread or four. */
+    static bool copy_plain_(HANDLE src, const std::wstring & dst, const FILE_BASIC_INFO & info) noexcept {
+      const CloneHandle made(
+        ::CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)
+      );
+      if (made.h == INVALID_HANDLE_VALUE) [[unlikely]] {
         return false;
       }
-      return settle_(dst, info);  // the access time, which the call gives anew
+      char buf[64 * 1024];
+      for (DWORD got = 0;;) {
+        if (!::ReadFile(src, buf, sizeof(buf), &got, nullptr)) [[unlikely]] {
+          return false;
+        }
+        if (got == 0) {
+          return settle_(made.h, info);
+        }
+        DWORD put = 0;
+        if (!::WriteFile(made.h, buf, got, &put, nullptr)) [[unlikely]] {
+          return false;
+        }
+      }
     }
 
     /** A symlink by its text, as a link to a file or to a folder; another link (a junction) by its reparse data. */
@@ -1279,17 +1229,23 @@ namespace fast_fs_hash {
 
     /** Gives an entry, done, the attributes and times of its source. */
     static bool settle_(const std::wstring & path, const FILE_BASIC_INFO & source) noexcept {
+      const CloneHandle made(clone_open_(path, FILE_WRITE_ATTRIBUTES));
+      return made.h != INVALID_HANDLE_VALUE && settle_(made.h, source);
+    }
+
+    static bool settle_(HANDLE made, const FILE_BASIC_INFO & source) noexcept {
       constexpr DWORD KEPT = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
         FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
       FILE_BASIC_INFO info = source;
       info.ChangeTime.QuadPart = 0;  // 0: left as it is
-      info.FileAttributes = source.FileAttributes & KEPT;
-      const CloneHandle made(clone_open_(path, FILE_WRITE_ATTRIBUTES));
-      return made.h != INVALID_HANDLE_VALUE && ::SetFileInformationByHandle(made.h, FileBasicInfo, &info, sizeof(info));
+      const DWORD kept = source.FileAttributes & KEPT;
+      info.FileAttributes = kept != 0 ? kept : FILE_ATTRIBUTE_NORMAL;  // 0 would leave the archive bit a new file has
+      return ::SetFileInformationByHandle(made, FileBasicInfo, &info, sizeof(info));
     }
 
     const std::wstring from_;
     const std::wstring to_;
+    const bool byHandle_;  // copy_plain_ may stand in for CopyFileExW on the copy's volume
     std::mutex linkedMu_;
     std::map<std::pair<DWORD, uint64_t>, std::wstring> linked_;  // files of several names: the first one's copy
   };
@@ -1358,20 +1314,24 @@ namespace fast_fs_hash {
       return;
     }
     // Windows does not tell whether a copy shares its blocks: what cannot be promised is refused.
-    if (
-      options.sharing == CloneSharing::REQUIRED ||
-      (options.sharing == CloneSharing::NEVER && clone_volume_shares_(fsh_win_file_path(parentPath, 0)))
-    ) {
+    const bool sharesBlocks = clone_volume_shares_(fsh_win_file_path(parentPath, 0));
+    if (options.sharing == CloneSharing::REQUIRED || (options.sharing == CloneSharing::NEVER && sharesBlocks)) {
       result.fail(ERROR_NOT_SUPPORTED, from);
       return;
     }
+    // A share may refuse bytes it took, a full disk for one, after the write returned: the system's copy has its say.
+    char real[FSH_MAX_PATH];
+    bool parentIsDir;
+    const bool remote =
+      find_project_root_detail::resolve_tolerant(parentPath.c_str(), real, parentIsDir) == 0 || real[0] == '\\';
     std::string copy;
     for (int tries = 0; tries < 8; ++tries) {
       char name[32];
       snprintf(name, sizeof(name), ".fsh-%016llx.tmp", static_cast<unsigned long long>(fsh_temp_id()));
       copy = parentPath + name;
       result.error = 0;
-      CloneWalk(options, result, fromPath, fsh_win_file_path(copy, 0)).run(source.FileAttributes, tag.ReparseTag, pool);
+      CloneWalk(options, result, fromPath, fsh_win_file_path(copy, 0), !sharesBlocks && !remote)
+        .run(source.FileAttributes, tag.ReparseTag, pool);
       // EEXIST on `from` itself: an entry of that name was there, and is not this call's to remove.
       if (result.error != UV_EEXIST || result.path != from) [[likely]] {
         break;
@@ -1395,14 +1355,15 @@ namespace fast_fs_hash {
 
 #endif  // _WIN32
 
-  inline void clone_folder_(CloneWalk & walk, CloneFolder * folder) noexcept {
-    if (!walk.result.failed()) [[likely]] {
-      walk.copy_folder(*folder);
+  inline void CloneWalk::visit(CloneFolder * folder, int /*thread*/) noexcept {
+    if (!this->result.failed()) [[likely]] {
+      this->copy_folder(*folder);
     }
-    // The last of a folder and the folders in it settles it.
+    // The last of a folder and the folders in it settles it: the times hold once nothing more is made in a folder, and
+    // a mode without write access keeps nothing out of it.
     while (folder != nullptr && folder->unsettled.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-      if (!walk.result.failed()) [[likely]] {
-        walk.settle_folder(*folder);
+      if (!this->result.failed()) [[likely]] {
+        this->settle_folder(*folder);
       }
       CloneFolder * const parent = folder->parent;
       delete folder;

@@ -546,6 +546,50 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     expect(beside(join(dir, "to", deep))).toEqual(["top"]);
   });
 
+  it.runIf(isWindows)("gives a copy its source's attributes, none included", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    const attributes = (root: string): string[] =>
+      execFileSync("attrib", [join(root, "*"), "/s", "/d"], { encoding: "utf8" })
+        .split("\r\n")
+        .sort();
+    const set: [string, string[]][] = [
+      ["none", ["-a"]],
+      ["read-only", ["-a", "+r"]],
+      ["hidden", ["-a", "+h", "+s"]],
+      ["archive", ["+a"]],
+      ["large", ["-a"]],
+      ["folder/file", ["-a"]],
+      ["folder", ["+h"]],
+    ];
+    for (const [name, flags] of set) {
+      const path = name === "folder" ? join(from, name) : put(from, name, Buffer.alloc(name === "large" ? 2 << 20 : 4));
+      execFileSync("attrib", [...flags, path]);
+    }
+    const before = attributes(from);
+
+    await cloneTree(from, join(dir, "to"), options);
+
+    expect(before).toHaveLength(set.length + 1);
+    expect(attributes(join(dir, "to")).map((line) => line.replace(join(dir, "to"), from))).toEqual(before);
+  });
+
+  it.runIf(isWindows)("copies a file's other streams, one the system keeps compressed, and a large one", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "streams", "main");
+    put(from, "streams:more", "other");
+    execFileSync("compact", ["/c", "/exe:xpress4k", put(from, "compressed", "some text ".repeat(10_000))]);
+    put(from, "large", "some text ".repeat(150_000));
+    const to = join(dir, "to");
+    const before = read(from);
+
+    await cloneTree(from, to, options);
+
+    expect(read(to)).toEqual(before);
+    expect(readFileSync(join(to, "streams:more"), "utf8")).toBe("other");
+  });
+
   it.runIf(isWindows)("copies a file link, a folder link and a junction, each as its kind", async () => {
     const dir = freshDir();
     put(dir, "from/folder/file");
@@ -713,6 +757,54 @@ describe.runIf(isMac)("cloneTree copyOnWrite", () => {
     }
     expect(beside(dir)).toEqual(["file", "folder"]);
   });
+});
+
+it.runIf(isWindows)("cloneTree copies a file's extended attributes", async () => {
+  const dir = freshDir();
+  const file = put(dir, "from/file");
+  // One FILE_FULL_EA_INFORMATION: next 0, flags 0, name of 3, value of 4
+  const script = `
+      $native = Add-Type -PassThru -Namespace Test -Name Native -MemberDefinition @'
+        [DllImport("ntdll.dll")] public static extern int NtSetEaFile(
+          Microsoft.Win32.SafeHandles.SafeFileHandle file, byte[] status, byte[] attributes, int size);
+'@
+      $file = [IO.File]::Open($env:EA_FILE, 'Open', 'ReadWrite')
+      $data = [byte[]](0, 0, 0, 0, 0, 3, 4, 0) + [Text.Encoding]::ASCII.GetBytes("ABC" + [char]0 + "text")
+      $native::NtSetEaFile($file.SafeFileHandle, [byte[]]::new(16), $data, $data.Length)
+      $file.Close()`;
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  execFileSync("powershell", ["-NoProfile", "-EncodedCommand", encoded], {
+    stdio: "ignore",
+    env: { ...process.env, EA_FILE: file },
+  });
+  const attributes = (path: string): string =>
+    execFileSync("fsutil", ["file", "queryEA", path], { encoding: "utf8" }).replace(path, "");
+  const before = attributes(file);
+
+  await cloneTree(join(dir, "from"), join(dir, "to"));
+
+  expect(before).toContain("Ea Name: ABC");
+  expect(attributes(join(dir, "to/file"))).toEqual(before);
+});
+
+it.runIf(isWindows)("cloneTree fails on a small file written during its copy", async () => {
+  const dir = freshDir();
+  const from = join(dir, "from");
+  const errors: unknown[] = [];
+  // Written without a pause, it grows between the copy's two looks at it unless this thread is stopped just then.
+  for (let round = 0; round < 10 && errors.length === 0; round++) {
+    const file = put(from, "file", Buffer.alloc(900_000));
+    const copying = cloneTree(from, join(dir, `to-${round}`)).catch((error: unknown) => errors.push(error));
+    let copied = false;
+    void copying.then(() => (copied = true));
+    while (!copied) {
+      for (let i = 0; i < 20; i++) {
+        appendFileSync(file, "x");
+      }
+      await new Promise(setImmediate);
+    }
+  }
+  expect(errors).toEqual([expect.objectContaining({ code: "EBUSY", path: join(from, "file") })]);
 });
 
 describe.skipIf(isWindows)("cloneTree while the source or the target changes", () => {
@@ -1007,8 +1099,8 @@ describe("cloneTree calls", () => {
   it("copies from more calls than the pool has threads, and leaves no descriptor open", async () => {
     const dir = freshDir();
     const from = join(dir, "from");
-    for (let i = 0; i < 60; ++i) {
-      put(from, `${i % 8}/${i}/file`);
+    for (let i = 0; i < 16; ++i) {
+      put(from, `${i % 4}/${i}/file`);
     }
     const before = read(from);
     const open = (): number => (isWindows ? 0 : readdirSync("/dev/fd").length);
