@@ -31,7 +31,7 @@ export type GitFileStatus =
 /** Options for {@link gitStatus} / {@link gitStatusSync} and {@link gitAttribute} / {@link gitAttributeSync}. */
 export interface GitStatusOptions {
   /** A folder in the work tree to ask (relative: against the working directory): the innermost one holding a
-   *  `.git` at or above it. Default the working directory. */
+   *  `.git` at or above it, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
   root?: string | undefined;
   /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
@@ -40,7 +40,7 @@ export interface GitStatusOptions {
 /** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
 export interface GitUntrackedOptions extends GitStatusOptions {
   /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
-   *  or above its real path. Default the working directory. */
+   *  or above its real path, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
   root?: string | undefined;
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
    *  directory). One that does not exist holds nothing, as git reads it. */
@@ -61,11 +61,12 @@ export interface GitUntrackedOptions extends GitStatusOptions {
 /** Options for {@link gitConfigEntries} / {@link gitConfigEntriesSync}. */
 export interface GitConfigOptions extends GitStatusOptions {
   /** A folder in the work tree (relative: against the working directory): the innermost one holding a `.git` at or
-   *  above its real path. Default the working directory. */
+   *  above its real path, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
   root?: string | undefined;
-  /** Only the entries of the repository's own config file (a linked worktree's main repository's) and of the files it
-   *  includes, as `git config --local --includes`. Default false: the system's and the user's files too. */
-  local?: boolean | undefined;
+  /** `true`: only the entries of the repository's own config file (a linked worktree's main repository's) and of the
+   *  files it includes, as `git config --local --includes`. `"worktree"`: then those of the work tree's
+   *  `config.worktree` too, where git reads it. Default false: the system's and the user's files too. */
+  local?: boolean | "worktree" | undefined;
 }
 
 /** One entry of git's config: the key, its section and name in lower case and its subsection as written

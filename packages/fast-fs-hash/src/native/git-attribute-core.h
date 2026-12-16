@@ -35,17 +35,20 @@ namespace fast_fs_hash {
     GitConfig config;
 
     /** Reads them for the innermost work tree holding `root`, every config entry to `entries` when given; false when
-     *  there is none. Walks PATH: called on the thread running the query. */
+     *  there is none. Walks PATH, unless `entries` are of the repository's own files: called on the thread running the
+     *  query. */
     bool read(const std::string & root, const GitEnv & env, GitConfigEntries * entries = nullptr) {
-      const std::vector<std::string> tops = git_work_tree_tops({root});
+      const std::vector<std::string> tops = git_work_tree_tops({root}, env.ceilings);
       if (tops.empty()) {
         return false;
       }
       this->top = tops.front();
       GitStampedFiles files;
       git_top_dirs_(this->top, files, this->gitDir, this->commonDir);
-      this->xdgGit = git_xdg_dir_(env);
-      this->system = git_system_files_(env);
+      if (entries == nullptr || entries->of == GitConfigFiles::ALL) {
+        this->xdgGit = git_xdg_dir_(env);
+        this->system = git_system_files_(env);
+      }
       git_read_configs_(env, this->system, this->xdgGit, this->config, files, this->gitDir, this->commonDir, entries);
       return true;
     }

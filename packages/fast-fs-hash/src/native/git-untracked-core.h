@@ -389,7 +389,8 @@ namespace fast_fs_hash {
         return false;  // git refuses it
       }
       const std::string root = git_realpath_(this->options_.root);  // git climbs from the folder a symlink leads to
-      const std::vector<std::string> tops = root.empty() ? std::vector<std::string>() : git_work_tree_tops({root});
+      const std::vector<std::string> tops =
+        root.empty() ? std::vector<std::string>() : git_work_tree_tops({root}, this->options_.env.ceilings);
       if (tops.empty()) {
         return false;
       }
