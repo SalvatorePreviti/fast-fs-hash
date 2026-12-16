@@ -14,6 +14,7 @@
 #include "clone-tree-binding.h"
 #include "git-attribute-binding.h"
 #include "git-config-binding.h"
+#include "git-diff-binding.h"
 #include "git-status-binding.h"
 #include "git-untracked-binding.h"
 #include "normalize-paths-binding.h"
@@ -150,6 +151,25 @@ namespace {
     // A work tree's untracked or ignored entries as git ls-files --others lists them, no git process
     exports.Set("gitUntracked", Napi::Function::New(env, fast_fs_hash::bindGitUntracked));
     exports.Set("gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitUntrackedSync));
+
+    // What changed between two trees, or a tree and the index, and an object id made short, no git process
+    using fast_fs_hash::GitDiffOptions;
+    using fast_fs_hash::GitShortIdOptions;
+    exports.Set(
+      "gitDiffTrees", Napi::Function::New(env, fast_fs_hash::bindGitObjects<GitDiffOptions, fast_fs_hash::git_diff_run>)
+    );
+    exports.Set(
+      "gitDiffTreesSync",
+      Napi::Function::New(env, fast_fs_hash::bindGitObjectsSync<GitDiffOptions, fast_fs_hash::git_diff_run>)
+    );
+    exports.Set(
+      "gitShortId",
+      Napi::Function::New(env, fast_fs_hash::bindGitObjects<GitShortIdOptions, fast_fs_hash::git_short_id_run>)
+    );
+    exports.Set(
+      "gitShortIdSync",
+      Napi::Function::New(env, fast_fs_hash::bindGitObjectsSync<GitShortIdOptions, fast_fs_hash::git_short_id_run>)
+    );
 
     // Git's config, every entry, no git process
     exports.Set("gitConfigEntries", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntries));

@@ -102,6 +102,46 @@ export type NativeGitUntrackedArgs = [
   folders: readonly string[] | undefined,
 ];
 
+/** What the environment makes of a repository's files: `undefined` = git's own place. */
+export type NativeGitPlaces = [
+  objects: string | undefined,
+  alternates: string | undefined,
+  indexFile: string | undefined,
+  /** Whether git reads `refs/replace`. */
+  replaced: boolean,
+  /** Whether the config files alone decide a file's attributes. */
+  attributes: boolean,
+];
+
+/** One gitDiffTrees call's arguments, positional: `root` absolute and `/`-separated, `folders` names from the top. */
+export type NativeGitDiffTreesArgs = [
+  root: string,
+  env: WatchNativeGitEnv,
+  from: string,
+  /** `undefined` = the index. */
+  to: string | undefined,
+  /** An index into GIT_DIFF_FORMATS. */
+  format: number,
+  /** Status letters and `*`, empty for every status. */
+  filter: string,
+  renames: boolean,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+  places: NativeGitPlaces,
+];
+
+/** One gitShortId call's arguments, positional. */
+export type NativeGitShortIdArgs = [
+  root: string,
+  env: WatchNativeGitEnv,
+  id: string,
+  /** 0 = `core.abbrev`'s. */
+  length: number,
+  /** `core.abbrev` as the environment sets it; `undefined` = the config files'. */
+  abbrev: string | undefined,
+  places: NativeGitPlaces,
+];
+
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
  *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete, 4=git). */
@@ -416,6 +456,10 @@ export interface BindingExportNative {
   ): (string | null)[];
   gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
+  gitDiffTrees(this: void, ...args: NativeGitDiffTreesArgs): Promise<Buffer | null>;
+  gitDiffTreesSync(this: void, ...args: NativeGitDiffTreesArgs): Buffer | null;
+  gitShortId(this: void, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
+  gitShortIdSync(this: void, ...args: NativeGitShortIdArgs): Buffer | null;
   /** Git's config entries for the work tree holding `root`, null where git fails or only git can tell. */
   gitConfigEntries(
     this: void,

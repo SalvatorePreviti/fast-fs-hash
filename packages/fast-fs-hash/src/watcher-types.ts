@@ -72,6 +72,46 @@ export interface GitConfigOptions extends GitStatusOptions {
  *  (`branch.Main.remote`), and the value, `null` for a key written with no `=` (git takes it for true). */
 export type GitConfigEntry = [key: string, value: string | null];
 
+/** How {@link gitDiffTrees} lists a change, each field ended by a NUL, as `git diff -z` prints it:
+ *  - `"raw"`: `:<mode> <mode> <id> <id> <status>`, the ids in full, then the name (`--raw --no-abbrev`);
+ *  - `"name-only"`: the name;
+ *  - `"name-status"`: the status, then the name. */
+export type GitDiffFormat = "raw" | "name-only" | "name-status";
+
+/** Options for {@link gitDiffTrees} / {@link gitDiffTreesSync}. */
+export interface GitDiffTreesOptions {
+  /** A folder in the repository (relative: against the working directory): the innermost one at or above its real path.
+   *  Default the working directory. */
+  root?: string | undefined;
+  /** The environment git's files are found by: `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+   *  `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_NO_REPLACE_OBJECTS` as git reads them. Default `process.env`. */
+  env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** The old side: the full id of a commit, a tag or a tree. */
+  from: string;
+  /** The new side, as `from`. Default the index, as `git diff --cached <from>`. */
+  to?: string | undefined;
+  /** Default `"raw"`. */
+  format?: GitDiffFormat | undefined;
+  /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`). With a `*`, every
+   *  change when one of them is there, else nothing. Default every change. */
+  filter?: string | undefined;
+  /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
+   *  the new one, however many files that compares. Default `false`. */
+  renames?: boolean | undefined;
+  /** Files and folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated); one ending in
+   *  `/` is a folder alone. None (`[]`) lists nothing. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
+/** Options for {@link gitShortId} / {@link gitShortIdSync}. */
+export interface GitShortIdOptions extends GitStatusOptions {
+  /** A folder in the repository (relative: against the working directory): the innermost one at or above its real path.
+   *  Default the working directory. */
+  root?: string | undefined;
+  /** The least digits to give, as `--short=<length>`: 4 at least. Default `core.abbrev`'s. */
+  length?: number | undefined;
+}
+
 /**
  * Public types for the fast-fs-hash file watcher.
  *

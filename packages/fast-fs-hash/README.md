@@ -60,6 +60,8 @@ Every export, grouped by the job it does. Each links to its section.
 | **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
 | **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
+| **What changed between two commits**          | [`gitDiffTrees`](#git-changes-between-two-trees)                                                                       |
+| **A git object's short id**                   | [`gitShortId`](#git-short-object-ids)                                                                                  |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -82,7 +84,7 @@ Every export, grouped by the job it does. Each links to its section.
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
+`gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`, `gitDiffTreesSync`, `gitShortIdSync`).
 
 ---
 
@@ -801,6 +803,75 @@ The answer is `null`, never a part of the list, where git would fail or only git
 
 The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with another
 `sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
+
+### Git changes between two trees
+
+`gitDiffTrees(options)` lists the files that differ between two commits, or between a commit and the index, byte for byte
+as `git diff --raw --no-abbrev -z --no-renames <from> <to>` prints them, without running git. A folder equal on both
+sides is not read, so the cost is the change's, not the repository's.
+
+```ts
+import { gitDiffTrees, gitDiffTreesSync } from "fast-fs-hash";
+
+const names = await gitDiffTrees({ root: "/repo", from: before, to: after, format: "name-only" });
+if (names === null) {
+  // Ask git: `git diff --name-only -z --no-renames <before> <after>`
+}
+const changed = names?.toString().split("\0").slice(0, -1);
+
+// As `git diff --cached --name-status -z -M -l0 --diff-filter=d <head> -- packages/a`
+const staged = gitDiffTreesSync({
+  root: "/repo",
+  from: head,
+  format: "name-status",
+  renames: true,
+  filter: "d",
+  folders: ["packages/a"],
+});
+```
+
+| Option    | Default       | Meaning                                                                       |
+| --------- | ------------- | ----------------------------------------------------------------------------- |
+| `root`    | `"."`         | A folder in the repository                                                    |
+| `env`     | `process.env` | The environment git's files are found by                                      |
+| `from`    |               | The old side: the full id of a commit, a tag or a tree                        |
+| `to`      | the index     | The new side, as `from`                                                       |
+| `format`  | `"raw"`       | `"raw"`, `"name-only"` or `"name-status"`                                     |
+| `filter`  | all           | `--diff-filter`: the status letters to list, in lower case those to leave out |
+| `renames` | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score  |
+| `folders` | everything    | Files and folders, literal names from the work tree's top; `[]` lists nothing |
+
+Git's `diff.*` config is not read. Scores are those of git 2.44 and later: an older one counts less of a file whose last
+line has no end.
+
+The answer is `null`, never a part of the list, where only git can tell:
+
+- no repository holds `root`, or its format or an extension it uses is not known;
+- `from` or `to` is no full object id (a branch's name, a short id), or names no commit, tag or tree;
+- an object is missing, as in a partial clone, or damaged;
+- `git replace` replaced an object, or the refs are in reftables, unless `GIT_NO_REPLACE_OBJECTS` is set;
+- `env` points git elsewhere: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like;
+- `filter` mixes letters of both cases, which git's versions read apart;
+- a name in `folders` is empty, absolute, or holds `.` or `..`;
+- for the index: the repository is bare, or the index cannot be read;
+- with `renames`, a file with CRLF line ends whose `diff` attribute names a driver or cannot be told.
+
+Repositories are read even where git refuses them for their owner (`safe.directory`).
+
+### Git short object ids
+
+`gitShortId(id, options?)` shortens a full object id as `git rev-parse --short` does: to as many digits as `core.abbrev`
+or `length` asks, and more while another object of the repository starts with them.
+
+```ts
+import { gitShortId, gitShortIdSync } from "fast-fs-hash";
+
+const short = await gitShortId(commit, { root: "/repo" }); // e.g. "c83326b1"
+const longer = gitShortIdSync(commit, { root: "/repo", length: 12 });
+```
+
+With no `core.abbrev`, git counts the repository's objects to choose a length, and so does this. The answer is `null`
+where only git can tell, as for `gitDiffTrees`, and where git's versions count the objects apart.
 
 ### Dispose
 
@@ -2422,6 +2493,8 @@ The native C++ backend uses:
 - [wildmatch](https://github.com/davvid/wildmatch) by David Aguilar (OpenBSD `fnmatch` lineage) —
   git/rsync-style glob matching for the file watcher's `ignore` rules
   ([BSD 3-Clause License](https://github.com/davvid/wildmatch/blob/main/LICENSE))
+- [libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers — zlib decompression of git's objects
+  ([MIT License](https://github.com/ebiggers/libdeflate/blob/master/COPYING))
 
 See [NOTICES.md](NOTICES.md) for full license texts.
 

@@ -1,0 +1,366 @@
+/**
+ * git-rename-core.h — which deleted files a diff's added ones were renamed from, scored as git diff -M -l0 scores them.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_RENAME_CORE_H
+#define _FAST_FS_HASH_GIT_RENAME_CORE_H
+
+#include "core/NonCopyable.h"
+#include "git-objects-core.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  inline constexpr uint32_t GIT_SCORE_MAX = 60000;
+  inline constexpr uint32_t GIT_SCORE_RENAME = GIT_SCORE_MAX / 2;  // -M's 50%
+  inline constexpr uint32_t GIT_SCORE_SAME_NAME = 45000;  // for two files alone in having their base name
+
+  /** A changed path. */
+  struct GitDiffRecord {
+    static constexpr uint32_t NONE = UINT32_MAX;
+
+    size_t name = 0;  // in the diff's names
+    size_t nameSize = 0;
+    uint32_t fromMode = 0;  // 0: no file on that side
+    uint32_t toMode = 0;
+    uint8_t from[GIT_OID_MAX]{};
+    uint8_t to[GIT_OID_MAX]{};
+    uint32_t source = NONE;  // an added file's: the record it was renamed from
+    uint32_t score = 0;
+    char status = 0;
+    bool moved = false;  // a deleted file's: it is the source of a rename
+  };
+
+  class GitRenames : NonCopyable {
+   public:
+    /** What attributes make of a file's content: text, binary, or its own bytes to tell. */
+    enum class Content : uint8_t { TEXT, BINARY, AUTO, UNKNOWN };
+    /** One answer for each path asked. */
+    using Contents = std::function<std::vector<Content>(const std::vector<std::string> &)>;
+
+    GitRenames(
+      GitObjectStore & store, std::vector<GitDiffRecord> & records, const std::string & names, Contents contents
+    ) :
+      store_(store), records_(records), names_(names), contents_(std::move(contents)) {}
+
+    /** Marks each rename in the records; false where only git can tell. */
+    bool run() {
+      for (uint32_t i = 0; i < this->records_.size(); ++i) {
+        const GitDiffRecord & record = this->records_[i];
+        if (record.status == 'D' || record.status == 'A') {
+          const bool added = record.status == 'A';
+          const uint32_t mode = added ? record.toMode : record.fromMode;
+          (added ? this->added_ : this->deleted_)
+            .push_back(
+              File{
+                .record = i,
+                .regular = (mode & 0170000U) == 0100000U,
+                .mode = mode,
+                .oid = added ? record.to : record.from,
+                .base = baseName_(std::string_view(this->names_).substr(record.name, record.nameSize))
+              }
+            );
+        }
+      }
+      if (this->deleted_.empty() || this->added_.empty()) {
+        return true;
+      }
+      this->matchSame_();
+      this->dropMatched_();
+      return this->matchBaseNames_() && (this->dropMatched_(), this->matchSimilar_());
+    }
+
+   private:
+    /** How many of a file's bytes are in chunks of one hash. */
+    struct Span {
+      uint32_t hash;
+      uint32_t bytes;
+    };
+
+    struct File {
+      uint32_t record;
+      bool regular;
+      bool matched = false;
+      bool read = false;
+      uint32_t mode;
+      const uint8_t * oid;
+      std::string_view base;
+      uint64_t size = 0;
+      std::vector<Span> spans;  // by hash
+    };
+
+    struct Score {
+      uint32_t from = 0;
+      uint32_t to = GitDiffRecord::NONE;
+      uint32_t score = 0;
+      bool sameName = false;
+
+      /** Whether it comes before `other`, as git orders them; an empty one comes last. */
+      bool operator<(const Score & other) const noexcept {
+        if (this->to == GitDiffRecord::NONE || other.to == GitDiffRecord::NONE) {
+          return this->to != GitDiffRecord::NONE && other.to == GitDiffRecord::NONE;
+        }
+        return this->score != other.score ? this->score > other.score : this->sameName && !other.sameName;
+      }
+    };
+
+    static std::string_view baseName_(std::string_view path) noexcept {
+      return path.substr(path.rfind('/') + 1);  // npos + 1 is 0
+    }
+
+    void match_(File & from, File & to, uint32_t score) noexcept {
+      from.matched = true;
+      to.matched = true;
+      GitDiffRecord & record = this->records_[to.record];
+      GitDiffRecord & source = this->records_[from.record];
+      record.status = 'R';
+      record.source = from.record;
+      record.score = score;
+      record.fromMode = source.fromMode;
+      std::memcpy(record.from, source.from, GIT_OID_MAX);
+      source.moved = true;
+    }
+
+    void dropMatched_() {
+      const auto matched = [](const File & file) noexcept {
+        return file.matched;
+      };
+      std::erase_if(this->deleted_, matched);
+      std::erase_if(this->added_, matched);
+    }
+
+    /** Files of one content: each added one takes the first deleted one of its base name, of the next hundred, else
+     *  the first. */
+    void matchSame_() {
+      const size_t size = this->store_.oidSize();
+      const auto less = [&](const uint8_t * left, const uint8_t * right) noexcept {
+        return std::memcmp(left, right, size) < 0;
+      };
+      std::vector<uint32_t> byOid(this->deleted_.size());
+      std::iota(byOid.begin(), byOid.end(), 0U);
+      const auto oidOf = [&](uint32_t i) noexcept {
+        return this->deleted_[i].oid;
+      };
+      std::ranges::stable_sort(byOid, less, oidOf);
+      for (File & to : this->added_) {
+        File * best = nullptr;
+        int left = 100;
+        for (const uint32_t i : std::ranges::equal_range(byOid, to.oid, less, oidOf)) {
+          File & from = this->deleted_[i];
+          if (from.matched || (from.mode != to.mode && !(from.regular && to.regular))) {
+            continue;
+          }
+          const bool sameName = from.base == to.base;
+          if (best == nullptr || sameName) {
+            best = &from;
+          }
+          if (sameName || --left == 0) {
+            break;
+          }
+        }
+        if (best != nullptr) {
+          this->match_(*best, to, GIT_SCORE_MAX);
+        }
+      }
+    }
+
+    /** Files alone on their side in having their base name. */
+    bool matchBaseNames_() {
+      std::unordered_map<std::string_view, File *> added(this->added_.size());
+      std::unordered_map<std::string_view, size_t> deleted(this->deleted_.size());
+      for (File & to : this->added_) {
+        const auto [it, first] = added.try_emplace(to.base, &to);
+        it->second = first ? &to : nullptr;
+      }
+      for (const File & from : this->deleted_) {
+        ++deleted[from.base];
+      }
+      for (File & from : this->deleted_) {
+        const auto found = added.find(from.base);
+        if (found == added.end() || found->second == nullptr || deleted.find(from.base)->second != 1) {
+          continue;
+        }
+        uint32_t score = 0;
+        if (!this->score_(from, *found->second, GIT_SCORE_SAME_NAME, score)) {
+          return false;
+        }
+        if (score >= GIT_SCORE_SAME_NAME) {
+          this->match_(from, *found->second, score);
+        }
+      }
+      return true;
+    }
+
+    /** Every file left against every other, the most similar pairs first. */
+    bool matchSimilar_() {
+      static constexpr size_t KEPT = 4;  // candidates an added file keeps
+      std::vector<Score> scores(this->added_.size() * KEPT);
+      for (uint32_t to = 0; to < this->added_.size(); ++to) {
+        Score * const kept = scores.data() + (to * KEPT);
+        for (uint32_t from = 0; from < this->deleted_.size(); ++from) {
+          Score score{.from = from, .to = to, .sameName = this->deleted_[from].base == this->added_[to].base};
+          if (!this->score_(this->deleted_[from], this->added_[to], GIT_SCORE_RENAME, score.score)) {
+            return false;
+          }
+          Score * worst = kept;
+          for (size_t i = 1; i < KEPT; ++i) {
+            worst = *worst < kept[i] ? kept + i : worst;
+          }
+          if (score < *worst) {
+            *worst = score;
+          }
+        }
+      }
+      std::ranges::stable_sort(scores, std::less<>());
+      for (const Score & score : scores) {
+        if (score.to == GitDiffRecord::NONE || score.score < GIT_SCORE_RENAME) {
+          break;
+        }
+        File & from = this->deleted_[score.from];
+        File & to = this->added_[score.to];
+        if (!from.matched && !to.matched) {
+          this->match_(from, to, score.score);
+        }
+      }
+      return true;
+    }
+
+    /** How much of the larger file the two share into `score`, 0 for two whose sizes alone keep them under `least`;
+     *  false where only git can tell. */
+    bool score_(File & from, File & to, uint32_t least, uint32_t & score) {
+      score = 0;
+      if (!from.regular || !to.regular) {
+        return true;
+      }
+      if (!this->read_(from) || !this->read_(to)) {
+        return false;
+      }
+      const uint64_t most = std::max(from.size, to.size);
+      const uint64_t apart = most - std::min(from.size, to.size);
+      if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {
+        return true;
+      }
+      uint64_t shared = 0;
+      const Span * one = from.spans.data();
+      const Span * two = to.spans.data();
+      const Span * const oneEnd = one + from.spans.size();
+      const Span * const twoEnd = two + to.spans.size();
+      while (one != oneEnd && two != twoEnd) {
+        const uint32_t oneHash = one->hash;
+        const uint32_t twoHash = two->hash;
+        shared += oneHash == twoHash ? std::min(one->bytes, two->bytes) : 0;
+        one += oneHash <= twoHash ? 1 : 0;
+        two += twoHash <= oneHash ? 1 : 0;
+      }
+      score = static_cast<uint32_t>(shared * GIT_SCORE_MAX / most);
+      return true;
+    }
+
+    /** The file's size and spans. */
+    bool read_(File & file) {
+      if (file.read) [[likely]] {
+        return true;
+      }
+      GitObject blob;
+      if (!this->store_.read(file.oid, blob) || blob.type != GIT_OBJECT_BLOB) {
+        return false;
+      }
+      file.read = true;
+      file.size = blob.size;
+      bool text = false;
+      if (blob.text().find("\r\n") != std::string_view::npos && !this->isText_(file, blob.text(), text)) {
+        return false;
+      }
+      this->split_(blob.text(), text, file.spans);
+      return true;
+    }
+
+    /** Whether git takes `file` for text, into `text`: a CRLF there counts as a LF. */
+    bool isText_(const File & file, std::string_view content, bool & text) {
+      if (this->contentOf_.empty()) {
+        std::vector<std::string> paths;
+        for (const GitDiffRecord & record : this->records_) {
+          paths.push_back(this->names_.substr(record.name, record.nameSize));
+        }
+        this->contentOf_ = this->contents_(paths);
+      }
+      const Content known = this->contentOf_[file.record];
+      static constexpr size_t LOOKED_AT = 8000;
+      text = known == Content::TEXT ||
+        (known == Content::AUTO && content.substr(0, LOOKED_AT).find('\0') == std::string_view::npos);
+      return known != Content::UNKNOWN;
+    }
+
+    /** `content` cut at each LF and at 64 bytes, the bytes of each chunk counted under its hash. */
+    void split_(std::string_view content, bool text, std::vector<Span> & spans) {
+      static constexpr uint32_t HASHES = 107927;
+      static constexpr uint32_t CHUNK = 64;
+      if (this->bytesOf_.empty()) {
+        this->bytesOf_.resize(HASHES);
+      }
+      uint32_t * const bytesOf = this->bytesOf_.data();
+      std::vector<uint32_t> & hashes = this->hashes_;
+      hashes.clear();
+      uint32_t low = 0;
+      uint32_t high = 0;
+      uint32_t size = 0;
+      const auto * at = reinterpret_cast<const uint8_t *>(content.data());
+      const uint8_t * const end = at + content.size();
+      const auto close = [&] {
+        const uint32_t hash = (low + (high * 0x61U)) % HASHES;
+        if (bytesOf[hash] == 0) {
+          hashes.push_back(hash);
+        }
+        bytesOf[hash] += size;
+        low = 0;
+        high = 0;
+        size = 0;
+      };
+      while (at != end) {
+        const uint8_t byte = *at++;
+        if (text && byte == '\r' && at != end && *at == '\n') {
+          continue;
+        }
+        const uint32_t before = low;
+        low = ((low << 7U) ^ (high >> 25U)) + byte;
+        high = (high << 7U) ^ (before >> 25U);
+        if (++size == CHUNK || byte == '\n') {
+          close();
+        }
+      }
+      if (size != 0) {
+        close();
+      }
+      std::ranges::sort(hashes);
+      spans.reserve(hashes.size());
+      for (const uint32_t hash : hashes) {
+        spans.push_back({.hash = hash, .bytes = std::exchange(bytesOf[hash], 0U)});
+      }
+    }
+
+    GitObjectStore & store_;
+    std::vector<GitDiffRecord> & records_;
+    const std::string & names_;
+    Contents contents_;
+    std::vector<Content> contentOf_;  // each record's, once one must tell
+    std::vector<File> deleted_;
+    std::vector<File> added_;
+    std::vector<uint32_t> bytesOf_;
+    std::vector<uint32_t> hashes_;
+  };
+
+}  // namespace fast_fs_hash
+
+#endif
