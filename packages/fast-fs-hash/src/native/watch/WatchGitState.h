@@ -122,7 +122,8 @@ namespace fast_fs_hash {
   class GitIndexEntries : NonCopyable {
    public:
     GitIndexEntries(const std::string & path, size_t oidSize) : reader_(path), oidSize_(oidSize) {
-      if (this->reader_.size() < 12 || !this->reader_.need(12) || std::memcmp(this->reader_.at(), "DIRC", 4) != 0)
+      const auto least = static_cast<int64_t>(12 + oidSize);  // its header and checksum
+      if (this->reader_.size() < least || !this->reader_.need(12) || std::memcmp(this->reader_.at(), "DIRC", 4) != 0)
         [[unlikely]] {
         return;
       }

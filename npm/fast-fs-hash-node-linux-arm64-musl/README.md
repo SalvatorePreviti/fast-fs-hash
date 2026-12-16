@@ -755,21 +755,28 @@ submodule as one name. It is empty when the index holds nothing, or there is non
 | Option      | Default               | Meaning                                                                                                                                                  |
 | ----------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `root`      | the working directory | a folder in the work tree, symlinks followed                                                                                                             |
-| `env`       | `process.env`         | the environment git's config is found by; its `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are not read                                               |
+| `env`       | `process.env`         | the environment git's config is found by; not `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE`                                           |
 | `indexFile` | the work tree's own   | the index to read, as `GIT_INDEX_FILE` names one                                                                                                         |
 | `folders`   | everything            | literal names from the top, as the index spells them: only entries at or under one are listed; one ending in `/` is a folder's alone; `[]` lists nothing |
 | `stage`     | `false`               | `-s`: each name after its entry's mode, object id and stage                                                                                              |
 
 It is `null` where git would fail or only git can tell:
 
-- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere, or `root` lies in the
-  `.git` folder or a bare repository;
+- no work tree holds `root` (its real path; `GIT_CEILING_DIRECTORIES` bounds the search as git's), or it is bare, or
+  `core.worktree` is empty or puts it elsewhere;
+- `root` lies in the `.git` folder, in a bare repository or below a `.git` that is no valid git directory, or (but on
+  Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
 - the index cannot be read, is split or sparse, or is of a version or holds an extension this library does not know;
-- git's config is one [`gitConfigEntries`](#git-config-entries) answers `null` for because of its files or the
-  repository's format;
+- a config file cannot be read or parsed, or has an include only git can follow
+  ([`gitConfigEntries`](#git-config-entries) names them);
+- only some versions of git know the repository's format or one of its extensions;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
-  `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+  `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean, or it names
+  a home or a config file by a relative path;
 - a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
+
+The files are listed even where git refuses the repository for its owner (`safe.directory`). A `folders` that is no
+array throws a `TypeError`.
 
 ### Git untracked files
 
@@ -801,17 +808,19 @@ The answer is a `Buffer`: names from the top in byte order, each ended by a NUL;
 The answer is `null`, never a guess, where only git can tell:
 
 - no work tree holds `root` (its real path; `GIT_CEILING_DIRECTORIES` bounds the search as git's), or it is bare, or
-  `core.worktree` puts it elsewhere;
-- the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
-  two names that differ only in case;
+  `core.worktree` is empty or puts it elsewhere;
+- the index cannot be read, is split or sparse, is of a version or holds an extension this library does not know, marks
+  a `.gitignore` skip-worktree, or under `core.ignoreCase` holds two names that differ only in case;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
-  `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+  `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean;
 - `ignored` without `excludeStandard`, which git refuses;
 - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
 - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled otherwise
   than on disk or in the index;
 - a name in `folders` lies in a nested repository that is ignored or holds tracked files or, with `ignored` and
   `directory`, in an ignored folder: git may list that one whole.
+
+A `folders` that is no array throws a `TypeError`.
 
 ### Git config entries
 

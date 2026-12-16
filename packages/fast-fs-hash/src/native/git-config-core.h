@@ -129,9 +129,9 @@ namespace fast_fs_hash {
     ) {
       return std::nullopt;
     }
-    // A linked worktree takes core.worktree from its own config.worktree alone, and none without a format version.
-    if (entries.worktree && tree.config.versioned && (tree.gitDir == tree.commonDir || tree.config.worktreeConfig)) {
-      const std::string & worktree = *entries.worktree;
+    // A linked worktree takes core.worktree from its own config.worktree alone.
+    if (tree.config.worktree && (tree.gitDir == tree.commonDir || tree.config.worktreeConfig)) {
+      const std::string & worktree = *tree.config.worktree;
       if (
         worktree.empty() || git_real_folder_(git_absolute_(worktree) ? worktree : tree.gitDir + "/" + worktree).empty()
       ) {

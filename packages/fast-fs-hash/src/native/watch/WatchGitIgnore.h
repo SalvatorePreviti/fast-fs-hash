@@ -434,7 +434,7 @@ namespace fast_fs_hash {
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
     bool bare = false;  // core.bare in the repository's own files
-    std::string worktree;  // core.worktree as written there; empty: unset
+    std::optional<std::string> worktree;  // core.worktree as written there
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
@@ -526,7 +526,6 @@ namespace fast_fs_hash {
     bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool needsLaterGit = false;  // an extension only some versions of git know
-    std::optional<std::string> worktree;  // core.worktree in the files git opens the repository by
 
     /** Whether every git opens a repository of this format (`versioned`: it names one). */
     bool opens(bool versioned) const noexcept {
@@ -541,7 +540,6 @@ namespace fast_fs_hash {
         return text && std::ranges::find(words, std::string_view(*text)) != words.end();
       };
       if (key == "core.worktree") {
-        this->worktree = value;
         return value.has_value();
       }
       if (key == "core.bare") {
@@ -1183,7 +1181,7 @@ namespace fast_fs_hash {
       config.worktreeConfig = false;
       config.sha256 = false;
       config.bare = false;
-      config.worktree.clear();
+      config.worktree.reset();
     }
   }
 

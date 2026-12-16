@@ -356,10 +356,10 @@ namespace fast_fs_hash {
     if (commonDir != gitDir && !config.worktreeConfig) {
       return true;  // a linked worktree's, which neither decides
     }
-    const std::string & worktree = config.worktree;
+    const std::optional<std::string> & worktree = config.worktree;  // an empty one, where git stops, is no top either
     return !config.bare &&
-      (worktree.empty() ||
-       git_realpath_(git_absolute_(worktree) ? worktree : gitDir + "/" + worktree) == git_realpath_(top));
+      (!worktree ||
+       git_realpath_(git_absolute_(*worktree) ? *worktree : gitDir + "/" + *worktree) == git_realpath_(top));
   }
 
   /** What git's ignore rules say of a query's untracked files, each rule file read once, as a file first needs it. */
