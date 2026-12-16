@@ -29,6 +29,7 @@
 #  include <cerrno>
 #  include <climits>
 #  include <fcntl.h>
+#  include <sys/param.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -676,8 +677,12 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** The links git follows in one path before it gives up. */
-  inline constexpr int GIT_MAX_LINKS = 32;
+  /** The links git follows in one path (strbuf_realpath): one more than the platform's limit. */
+#ifdef MAXSYMLINKS
+  inline constexpr int GIT_MAX_LINKS = MAXSYMLINKS + 1;
+#else
+  inline constexpr int GIT_MAX_LINKS = 33;
+#endif
 
   /** The absolute `path` with its links followed as git follows them, each name kept as written (realpath gives the one
    *  on disk where the file system folds); empty when it does not resolve. */
@@ -1243,12 +1248,16 @@ namespace fast_fs_hash {
       if (!files[own].second.present) {
         entries.failed = true;
       }
-      const bool listed = entries.of == GitConfigFiles::WORKTREE;
-      if (config.worktreeConfig && !entries.failed && (listed || scope.collectUrls == nullptr)) {
-        const size_t mark = entries.list.size();
+      if (config.worktreeConfig && !entries.failed) {
+        const size_t listedSize = entries.list.size();
+        const size_t urlCount = scope.collectUrls == nullptr ? 0 : scope.collectUrls->size();
         git_config_read_(gitDir + "/config.worktree", config, files, scope, GitConfigRole::WORKTREE);
-        if (!listed) {
-          entries.list.resize(mark);  // git opens the repository by it all the same
+        if (entries.of != GitConfigFiles::WORKTREE) {
+          // Read all the same: git opens the repository by it, and fails where it does
+          entries.list.resize(listedSize);
+          if (scope.collectUrls != nullptr) {
+            scope.collectUrls->resize(urlCount);
+          }
         }
       }
       return;

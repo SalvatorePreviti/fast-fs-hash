@@ -1292,7 +1292,8 @@ export class GitIgnore {
 
   /**
    * Whether the rules leave out `path` (relative: against the working directory), as {@link Watcher.isIgnored}
-   * judges it for a watcher on `root`; a symlink is judged as itself, as git does.
+   * judges it for a watcher on `root`, but for `GIT_CEILING_DIRECTORIES` (see {@link GitIgnore}); a symlink is judged
+   * as itself, as git does.
    * @param isDir the path's kind; omitted, it is read from disk only when a folder-only rule decides (a missing path
    *   is taken as a file).
    */
@@ -1300,8 +1301,9 @@ export class GitIgnore {
     return ignoreTest(this.#ignore, toAbsPosix(path), this.#roots, isDir, false);
   }
 
-  /** Forget every git file read (`.gitignore` files, `info/exclude`, `core.excludesFile`, git's config): each is
-   *  read again as a query next needs it. Call it after any of them changes. */
+  /** Forget every git file read (`.gitignore` files, `info/exclude`, `core.excludesFile`, git's config) and the folder
+   *  `GIT_CEILING_DIRECTORIES` leads to: each is read again as a query next needs it. Call it after any of them
+   *  changes. */
   public clear(): void {
     ignoreClear(this.#ignore);
   }

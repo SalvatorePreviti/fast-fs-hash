@@ -375,6 +375,29 @@ describe("gitConfigEntries", () => {
     expect(ask(user)).toBeNull();
   });
 
+  it.each([
+    ["a file its hasconfig condition includes is broken, the URL its own", "", '[remote "o"]\nurl = x\n', "bad"],
+    ["a file its hasconfig condition includes is broken, no URL matching", '[remote "o"]\nurl = y\n', "", "bad"],
+    ["a file its hasconfig condition includes names a remote", "", "", "url"],
+    ["a remote's URL has no value, the condition the repository's", "asks", '[remote "o"]\nurl\n', "none"],
+  ])(
+    "answers null with local where git fails on config.worktree as it reads the URLs: %s",
+    (_name, own, more, path) => {
+      const asks = `[includeIf "hasconfig:remote.*.url:x"]\npath = ${path}\n`;
+      const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+      const dir = tree(version + (own === "asks" ? asks : own), {
+        ".git/config.worktree": own === "asks" ? more : more + asks,
+        ".git/bad": "[a\n",
+        ".git/url": '[remote "p"]\nurl = y\n',
+      });
+
+      expect(gitSays(dir, envOf(dir), true)).toBeNull();
+      for (const local of [true, "worktree"] as const) {
+        expect(ask(dir, envOf(dir), local), String(local)).toBeNull();
+      }
+    },
+  );
+
   it('adds the entries of config.worktree to the repository\'s own with local: "worktree"', () => {
     const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
     const asks = '[includeIf "hasconfig:remote.*.url:x"]\npath = inc\n';

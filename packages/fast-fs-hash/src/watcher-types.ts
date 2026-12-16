@@ -427,7 +427,8 @@ export interface WatchOptions {
   onError?: WatchErrorListener;
 }
 
-/** Everything {@link GitIgnore} accepts: the rules a tree watcher on `root` would apply. */
+/** Everything {@link GitIgnore} accepts: the rules a tree watcher on `root` would apply, within
+ *  `GIT_CEILING_DIRECTORIES` ({@link GitIgnoreOptions.env}). */
 export interface GitIgnoreOptions {
   /** The folder the rules are judged from, as a watcher root (relative: against the working directory). Default the
    *  working directory. */
@@ -439,7 +440,9 @@ export interface GitIgnoreOptions {
   /** Read git's ignore files, as {@link WatchOptions.gitignore} does (git's config found by `env` as the object is
    *  made). Default true. */
   gitignore?: boolean | undefined;
-  /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
+  /** The environment git's config is found by, as {@link WatchOptions.env} reads it, and `GIT_CEILING_DIRECTORIES`,
+   *  which a watcher does not follow: the rules of a work tree it keeps git started in `root` from do not apply.
+   *  Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Levels of folders below `root` to keep, as {@link WatchOptions.depth} reads it. Default no limit. */
   depth?: number | undefined;

@@ -2,7 +2,14 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { gitAttributeSync, gitConfigEntriesSync, GitIgnore, gitStatusSync, gitUntrackedSync } from "fast-fs-hash";
+import {
+  gitAttributeSync,
+  gitConfigEntriesSync,
+  GitIgnore,
+  gitStatusSync,
+  gitUntrackedSync,
+  Watcher,
+} from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -141,6 +148,45 @@ describe("GIT_CEILING_DIRECTORIES", () => {
       expect(gitFinds(`${link}/sub/deep`, ceilings), ceilings).toBe(found);
       expect(answers(`${link}/sub/deep`, ceilings, link), ceilings).toEqual(found ? FOUND : NONE);
     }
+  });
+
+  it.skipIf(isWindows)("follows as many links in an entry as git does", () => {
+    const links = `${TMP_DIR}/links`;
+    mkdirSync(links);
+    for (let i = 1; i <= 36; ++i) {
+      symlinkSync(i === 1 ? TOP : `${links}/${i - 1}`, `${links}/${i}`);
+    }
+    const counts = [1, 20, 21, 22, 32, 33, 34, 36];
+    const finds = counts.map((count) => gitFinds(DEEP, `${links}/${count}`));
+
+    expect([finds.at(0), finds.at(-1)]).toEqual([false, true]); // the platform's limit lies between
+    expect(counts.map((count) => answers(DEEP, `${links}/${count}`))).toEqual(
+      finds.map((found) => (found ? FOUND : NONE)),
+    );
+  });
+
+  it("keeps GitIgnore from the rules above a ceiling, where a watcher applies them", () => {
+    const env = envOf(TOP);
+    const watcher = new Watcher({ paths: DEEP, env });
+    try {
+      expect(watcher.isIgnored(`${DEEP}/x.log`, false)).toBe(true);
+    } finally {
+      void watcher.close();
+    }
+    expect(new GitIgnore({ root: DEEP, env }).isIgnored(`${DEEP}/x.log`, false)).toBe(false);
+  });
+
+  it("reads the ceilings again after GitIgnore.clear", () => {
+    const link = `${TMP_DIR}/moved`;
+    symlinkSync(TOP, link, "junction");
+    const rules = new GitIgnore({ root: DEEP, env: envOf(link) });
+    expect(rules.isIgnored(`${DEEP}/x.log`, false)).toBe(false);
+    rmSync(link);
+    symlinkSync(`${TMP_DIR}/other`, link, "junction");
+    rules.clear();
+
+    expect(gitFinds(DEEP, link)).toBe(true);
+    expect(rules.isIgnored(`${DEEP}/x.log`, false)).toBe(true);
   });
 
   it("leaves GitIgnore the rules of a repository below its root", () => {
