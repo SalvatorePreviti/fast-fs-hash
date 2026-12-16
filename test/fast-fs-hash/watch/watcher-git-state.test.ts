@@ -272,7 +272,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     });
     watchers.push(w);
     w.start();
-    w.add(join(dir, "y")); // while the start task runs
+    // The baseline is read on its thread; the start ends on a turn of this one, which has none before flush().
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    w.add(join(dir, "y"));
     git(dir, "commit", "-q", "--allow-empty", "-m", "b");
     await w.flush();
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`))).toEqual(["git ."]);
