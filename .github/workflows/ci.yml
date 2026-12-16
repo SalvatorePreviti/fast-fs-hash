@@ -59,6 +59,8 @@ jobs:
           node-version: "26"
           cache: npm
       - run: npm ci
+      # The runner's own clang-format is years older and formats otherwise; the newest wheel of the major used here.
+      - run: pipx install "clang-format==23.*"
       - run: npm run lint
       - run: npm run typecheck
       # Build first: this compiles fast-fs-hash's *built* declaration bundle as a
