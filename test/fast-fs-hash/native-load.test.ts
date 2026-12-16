@@ -43,6 +43,13 @@ describe("loading the native addon", () => {
       rmSync(pkg, { recursive: true, force: true });
     }
   });
+
+  it("does not load node:fs/promises until a call needs it", () => {
+    const script = `require(${JSON.stringify(join(PKG_DIR, "dist", "index.cjs"))}); console.log(process.moduleLoadList.join())`;
+    const { stdout, stderr } = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+    expect(stdout, stderr).toContain("NativeModule path");
+    expect(stdout).not.toContain("NativeModule internal/fs/promises");
+  });
 });
 
 describe("calling the native addon with arguments of other shapes than its JavaScript passes", () => {
