@@ -37,6 +37,9 @@ export interface WatchNativeIgnore {
   gitignore: WatchNativeGitEnv | null;
 }
 
+/** The files gitConfigEntries lists: every one, the repository's own, or that and config.worktree. */
+export type NativeGitConfigFiles = 0 | 1 | 2;
+
 /** The environment git's config is found by, from the `env` option, else the calling thread's `process.env` (a
  *  worker's own: native code reading the process environment would not see it). */
 export interface WatchNativeGitEnv {
@@ -56,6 +59,8 @@ export interface WatchNativeGitEnv {
   path: string;
   /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */
   developerDir: string;
+  /** GIT_CEILING_DIRECTORIES; empty when unset. */
+  ceilings: string;
 }
 
 /** Opaque: the native ignore set built by `ignoreCreate`, shared by the watcher or snapshot it is passed to. */
@@ -88,6 +93,21 @@ export interface WatchNativeConfig {
   /** The options shaping the baseline's entries, written in each snapshot; a restored one must hold the same. */
   snapshotKey: string;
 }
+
+/** One gitStatus call's arguments, positional: `root` and the paths absolute, `/`-separated. */
+export type NativeGitStatusArgs = [root: string, paths: readonly string[], env: WatchNativeGitEnv, ignored: boolean];
+
+/** One gitTracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
+export type NativeGitTrackedArgs = [
+  root: string,
+  env: WatchNativeGitEnv,
+  /** `undefined` = the work tree's own. */
+  indexFile: string | undefined,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+  stage: boolean,
+  unchecked: boolean,
+];
 
 /** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
 export type NativeGitUntrackedArgs = [
@@ -140,6 +160,16 @@ export type NativeGitShortIdArgs = [
   /** Each `core.abbrev` the environment sets, after the config files'. */
   abbrevs: readonly string[],
   places: NativeGitPlaces,
+];
+
+/** What gitRefs, gitRefList and gitWorktrees start with: `root` absolute and `/`-separated, then the variables of their
+ *  names, `undefined` when not set. */
+export type NativeGitRepositoryArgs = [
+  root: string,
+  gitDir: string | undefined,
+  gitCommonDir: string | undefined,
+  gitCeilingDirectories: string | undefined,
+  gitDiscoveryAcrossFilesystem: string | undefined,
 ];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
@@ -423,7 +453,7 @@ export interface BindingExportNative {
     followSymlinks: boolean,
     alwaysStat: boolean,
   ): Promise<WatchNativeBatch>;
-  ignoreCreate(this: void, spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
+  ignoreCreate(this: void, spec: WatchNativeIgnore, root?: string): WatchNativeIgnoreHandle;
   /** Whether the rules ignore `path` (absolute, forward-slash) under `roots`; `isDir` undefined: stat'ed when a
    *  folder-only line decides, following a link when `follow`. */
   ignoreTest(
@@ -436,9 +466,9 @@ export interface BindingExportNative {
   ): boolean;
   /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
   ignoreClear(this: void, handle: WatchNativeIgnoreHandle): void;
-  /** Each path's status code (an index into GIT_STATUS_NAMES); `root` and the paths absolute, `/`-separated. */
-  gitStatus(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Promise<Uint8Array>;
-  gitStatusSync(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Uint8Array;
+  /** Each path's status code (an index into GIT_STATUS_NAMES). */
+  gitStatus(this: void, ...args: NativeGitStatusArgs): Promise<Uint8Array>;
+  gitStatusSync(this: void, ...args: NativeGitStatusArgs): Uint8Array;
   /** The attribute `name`'s state for each path, null where only git can tell; `root` and the paths as gitStatus. */
   gitAttribute(
     this: void,
@@ -454,6 +484,8 @@ export interface BindingExportNative {
     name: string,
     env: WatchNativeGitEnv,
   ): (string | null)[];
+  gitTracked(this: void, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
+  gitTrackedSync(this: void, ...args: NativeGitTrackedArgs): Buffer | null;
   gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
   gitDiffTrees(this: void, ...args: NativeGitDiffTreesArgs): Promise<Buffer | null>;
@@ -464,15 +496,31 @@ export interface BindingExportNative {
   gitConfigEntries(
     this: void,
     root: string,
-    local: boolean,
+    of: NativeGitConfigFiles,
     env: WatchNativeGitEnv,
   ): Promise<[key: string, value: string | null][] | null>;
   gitConfigEntriesSync(
     this: void,
     root: string,
-    local: boolean,
+    of: NativeGitConfigFiles,
     env: WatchNativeGitEnv,
   ): [key: string, value: string | null][] | null;
+  /** A line per name: empty, or the ref as gitRefList's, its object id empty where its symbolic refs end nowhere. */
+  gitRefs(this: void, ...args: [...NativeGitRepositoryArgs, names: readonly string[]]): Promise<string | null>;
+  gitRefsSync(this: void, ...args: [...NativeGitRepositoryArgs, names: readonly string[]]): string | null;
+  /** A line per ref: its object id, its name and, of a symbolic one, the ref it ends at, parted by a space. */
+  gitRefList(this: void, ...args: [...NativeGitRepositoryArgs, prefix: string]): Promise<string | null>;
+  gitRefListSync(this: void, ...args: [...NativeGitRepositoryArgs, prefix: string]): string | null;
+  /** Per work tree its path, head, branch, marks (b: bare, d: detached, p: prunable, l: locked) and lock reason, each
+   *  ended by NUL. */
+  gitWorktrees(
+    this: void,
+    ...args: [...NativeGitRepositoryArgs, env: WatchNativeGitEnv, envDecides: boolean]
+  ): Promise<string | null>;
+  gitWorktreesSync(
+    this: void,
+    ...args: [...NativeGitRepositoryArgs, env: WatchNativeGitEnv, envDecides: boolean]
+  ): string | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

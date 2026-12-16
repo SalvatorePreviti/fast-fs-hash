@@ -11,11 +11,16 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifndef _WIN32
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 namespace fast_fs_hash {
 
@@ -46,15 +51,28 @@ namespace fast_fs_hash {
   /** Whether the system's files of `git` may lie elsewhere than its place tells: there is none, or it is a script or a
    *  Nix package, which name another. */
   inline bool git_system_unknown_(const std::string & git) {
+#ifdef _WIN32
+    (void)git;  // none is looked for
+    return true;
+#else
+    const int fd = git.empty() || git.starts_with("/nix/store/") ? -1 : ::open(git.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      return true;
+    }
     char start[2] = {};
-    return git.empty() || git.starts_with("/nix/store/") ||
-      !std::ifstream(git, std::ios::binary).read(start, sizeof(start)) || (start[0] == '#' && start[1] == '!');
+    const bool read = ::read(fd, start, sizeof(start)) == static_cast<ssize_t>(sizeof(start));
+    ::close(fd);
+    return !read || (start[0] == '#' && start[1] == '!');
+#endif
   }
 
   /** Whether git, started in `root`, opens the repository of the `.git` in `top`: no folder from one to the other is a
    *  bare repository (the work tree's own git directory is one) or, unless the environment lets git cross, another
    * disk's. */
   inline bool git_climbs_to_(const std::string & root, const std::string & top, bool acrossFilesystem) {
+    if (root.size() == top.size()) {
+      return true;
+    }
 #ifndef _WIN32
     struct stat start;
     if (::stat(root.c_str(), &start) != 0) {
@@ -76,48 +94,47 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** The config entries of the innermost work tree at or above the folder `asked` leads to (absolute, `/`-separated) in
-   *  the order git reads them, `local`: those of the repository's own file and what it includes. None where git fails
-   *  or only git can tell. */
-  inline std::optional<std::vector<GitConfigEntry>> git_config_run(
-    const std::string & asked, bool local, const GitEnv & env
+  /** The repository git opens for the folder `asked` (absolute, `/`-separated), the innermost work tree at or above its
+   *  real path, into `tree` and its config into `entries`: false where git fails or only git can tell. */
+  inline bool git_open_tree_(
+    const std::string & asked, const GitEnv & env, GitQueryTree & tree, GitConfigEntries & entries
   ) {
     for (const std::string * path : {&env.home, &env.xdgConfigHome, &env.configGlobal, &env.configSystemFile}) {
       if (!path->empty() && !git_absolute_(*path)) {
-        return std::nullopt;  // relative to the folder git runs in
+        return false;  // relative to the folder git runs in
       }
     }
     const std::string root = git_real_folder_(asked);
     if (root.empty()) {
+      return false;
+    }
+    entries.asked = asked;
+    entries.root = root;
+    return tree.read(root, env, &entries) && !entries.failed && entries.opens(tree.config.versioned) &&
+      git_is_directory_(tree.gitDir, tree.commonDir) && git_climbs_to_(root, tree.top, env.acrossFilesystem);
+  }
+
+  /** The config entries of the innermost work tree at or above the folder `asked` leads to (absolute, `/`-separated) in
+   *  the order git reads them: those of the files `of` names. None where git fails or only git can tell. */
+  inline std::optional<std::vector<GitConfigEntry>> git_config_run(
+    const std::string & asked, GitConfigFiles of, const GitEnv & env
+  ) {
+    GitConfigEntries entries{.of = of};
+    GitQueryTree tree;
+    if (!git_open_tree_(asked, env, tree, entries)) {
       return std::nullopt;
     }
-    GitConfigEntries entries{.asked = asked, .root = root};
-    GitQueryTree tree;
     if (
-      !tree.read(root, env, &entries) || entries.failed || !entries.opens(tree.config.versioned) ||
-      !git_is_directory_(tree.gitDir, tree.commonDir) || !git_climbs_to_(root, tree.top, env.acrossFilesystem)
+      of == GitConfigFiles::ALL && !env.hasConfigSystemFile && !env.noSystem && git_system_unknown_(tree.system.git)
     ) {
       return std::nullopt;
     }
-    if (!local && !env.hasConfigSystemFile && !env.noSystem && git_system_unknown_(tree.system.git)) {
-      return std::nullopt;
-    }
-    // A linked worktree takes core.worktree from its own config.worktree alone, and none without a format version.
-    if (entries.worktree && tree.config.versioned && (tree.gitDir == tree.commonDir || tree.config.worktreeConfig)) {
-      const std::string & worktree = *entries.worktree;
+    // A linked worktree takes core.worktree from its own config.worktree alone.
+    if (tree.config.worktree && (tree.gitDir == tree.commonDir || tree.config.worktreeConfig)) {
+      const std::string & worktree = *tree.config.worktree;
       if (
         worktree.empty() || git_real_folder_(git_absolute_(worktree) ? worktree : tree.gitDir + "/" + worktree).empty()
       ) {
-        return std::nullopt;
-      }
-    }
-    if (local) {
-      // Git starts by reading them all, failing on any; then this one, a hasconfig condition asking for its own URLs.
-      entries = GitConfigEntries{.asked = asked, .root = root, .local = true};
-      GitConfig unused;
-      GitStampedFiles files;
-      git_read_configs_(env, tree.system, tree.xdgGit, unused, files, tree.gitDir, tree.commonDir, &entries);
-      if (entries.failed || !files.front().second.present) {
         return std::nullopt;
       }
     }

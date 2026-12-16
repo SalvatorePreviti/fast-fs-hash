@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,14 +74,14 @@ namespace fast_fs_hash {
   };
 
   /** A repository as git opens it, with what was read of it: to ask more than once, keep one. */
-  class GitRepository : NonCopyable {
+  class GitObjectRepository : NonCopyable {
    public:
     std::string top;  // the work tree's; empty when git was asked in a git directory
     std::string gitDir;
     std::string commonDir;
     size_t oidSize = 20;
     bool bare = false;
-    GitConfigEntries config;  // its own files'
+    std::optional<std::string> worktree;  // core.worktree
     std::unique_ptr<GitObjectStore> objects;  // packs are named by what they hold, and listed again at a miss
     GitIndexTable index;  // empty until readIndex
 
@@ -139,33 +140,15 @@ namespace fast_fs_hash {
     bool readFormat_(const std::string & asked, const std::string & root, const GitEnv & env) {
       GitConfig format;
       GitStampedFiles files;
-      GitConfigEntries & entries = this->config;
-      entries = GitConfigEntries{.asked = asked, .root = root, .local = true};
+      GitConfigEntries entries{.asked = asked, .root = root, .of = GitConfigFiles::WORKTREE};
       git_read_configs_(env, GitSystemFiles(), std::string(), format, files, this->gitDir, this->commonDir, &entries);
-      if (entries.failed || (format.versioned && entries.needsVersion1 && !entries.version1)) {
+      if (entries.failed || !entries.opens(format.versioned)) {
         return false;
       }
       this->oidSize = format.sha256 ? 32 : 20;
       this->bare = format.bare && this->gitDir == this->commonDir;
-      if (!format.versioned) {
-        return true;
-      }
-      for (const auto & [key, value] : entries.list) {
-        // Those that change nothing read here: any other may change how objects or the index are stored.
-        static constexpr std::array<std::string_view, 7> KNOWN = {
-          "objectformat", "refstorage", "worktreeconfig", "relativeworktrees", "preciousobjects", "partialclone", "noop"
-        };
-        static constexpr std::string_view SECTION = "extensions.";
-        if (
-          key.starts_with(SECTION) &&
-          std::ranges::find(KNOWN, std::string_view(key).substr(SECTION.size())) == KNOWN.end()
-        ) {
-          return false;
-        }
-        if (key == "extensions.refstorage") {
-          this->reftable_ = value != "files";
-        }
-      }
+      this->worktree = std::move(format.worktree);
+      this->reftable_ = entries.reftable;
       return true;
     }
 

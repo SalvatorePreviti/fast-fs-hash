@@ -356,8 +356,6 @@ export interface PruneFilesOptions {
    *
    * Nothing there is ever replaced: an entry whose name is taken stays where it is and counts in `errors` (so does
    * the second of one name from two directories), and with it every file of its {@link PruneFilesOptions.group} unit.
-   * Where the system or the volume has no rename that refuses a taken name (FreeBSD, FAT, NFS), a file created there
-   * at the very moment of the move can still be replaced.
    *
    * The folder may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
    *

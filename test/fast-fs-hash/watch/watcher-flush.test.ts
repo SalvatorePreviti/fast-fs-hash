@@ -1469,7 +1469,8 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it.skipIf(process.platform === "win32")(
+    // FreeBSD's UFS takes the second -1 for "no time given" and sets nothing.
+    it.skipIf(process.platform === "win32" || process.platform === "freebsd")(
       "reports a file's mtimeMs as fs.stat does for a time a nanosecond before 1970 (alwaysStat)",
       async () => {
         const dir = freshDir();

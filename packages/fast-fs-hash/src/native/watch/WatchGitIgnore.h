@@ -27,9 +27,15 @@
 #  include <windows.h>
 #else
 #  include <cerrno>
+#  include <climits>
 #  include <fcntl.h>
+#  include <sys/param.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
+#endif
+#ifdef __APPLE__
+#  include <sys/attr.h>
+#  include <sys/vnode.h>
 #endif
 
 namespace fast_fs_hash {
@@ -158,7 +164,7 @@ namespace fast_fs_hash {
       ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0));  // a FIFO never blocks
     if (fd < 0) {
       if (stamp != nullptr) {
-        *stamp = git_stamp_(path, noFollow);  // present when only unreadable
+        *stamp = errno == ENOENT ? GitFileStamp() : git_stamp_(path, noFollow);  // present when only unreadable
       }
       return false;
     }
@@ -172,6 +178,9 @@ namespace fast_fs_hash {
     for (ssize_t got; ok && (got = ::read(fd, buf, sizeof(buf))) != 0;) {
       if (got > 0) {
         out.append(buf, static_cast<size_t>(got));
+        if (out.size() == fileStamp.size) {
+          break;
+        }
       } else if (errno != EINTR) {
         ok = false;
       }
@@ -281,6 +290,7 @@ namespace fast_fs_hash {
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
     std::string path;  // PATH: the git whose system files are read (git_system_files_)
     std::string developerDir;  // DEVELOPER_DIR
+    std::string ceilings;  // GIT_CEILING_DIRECTORIES (git_ceiling_)
     std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
     bool hasConfigSystemFile = false;
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
@@ -425,11 +435,13 @@ namespace fast_fs_hash {
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
     bool bare = false;  // core.bare in the repository's own files
-    std::string worktree;  // core.worktree as written there; empty: unset
+    std::optional<std::string> worktree;  // core.worktree as written there
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
     bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
+    bool sparseCheckout = false;  // core.sparseCheckout
+    bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
   };
 
   /** The file core.excludesFile or core.attributesFile names (`value` as written, null when unset) for the tree at
@@ -499,22 +511,32 @@ namespace fast_fs_hash {
    *  value, none for a key with no `=`. */
   using GitConfigEntry = std::pair<std::string, std::optional<std::string>>;
 
+  /** The files a GitConfigEntries lists. */
+  enum class GitConfigFiles : uint8_t {
+    ALL,
+    LOCAL,  // the repository's own file, with what it includes
+    WORKTREE,  // LOCAL's, then config.worktree
+  };
+
   /** Every entry of a config, for a query answering as git: the read ends where git would fail or only git can tell
    *  (GitConfigScope::refuse). */
   struct GitConfigEntries {
     std::string asked;  // the folder asked about, as the caller spells it
     std::string root;  // its realpath
     std::vector<GitConfigEntry> list;
-    bool local = false;  // the repository's own file alone, with what it includes
+    GitConfigFiles of = GitConfigFiles::ALL;
     bool failed = false;
     bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
-    bool needsLaterGit = false;  // an extension only some versions of git know
-    std::optional<std::string> worktree;  // core.worktree in the files git opens the repository by
+    bool unknown = false;  // an extension not read here
+    bool reftable = false;  // extensions.refStorage is reftable
+    bool formatOnly = false;  // asked for the repository's format alone: no entry kept, no include followed
+    std::optional<bool> bare;  // core.bare in the files git opens the repository by
 
-    /** Whether every git opens a repository of this format (`versioned`: it names one). */
+    /** Whether git opens a repository of this format (`versioned`: it names one), as the latest git known here does:
+     *  false for an extension not read here. */
     bool opens(bool versioned) const noexcept {
-      return !versioned || (!this->needsLaterGit && (this->version1 || !this->needsVersion1));
+      return !versioned || (this->version1 ? !this->unknown : !this->needsVersion1);
     }
 
     /** Takes an entry git opens the repository by, from its own config file or (`worktreeFile`) config.worktree: false
@@ -525,10 +547,10 @@ namespace fast_fs_hash {
         return text && std::ranges::find(words, std::string_view(*text)) != words.end();
       };
       if (key == "core.worktree") {
-        this->worktree = value;
         return value.has_value();
       }
       if (key == "core.bare") {
+        this->bare = git_config_bool_(value.value_or(std::string()), !value);
         return git_config_is_bool_(value);
       }
       if (worktreeFile) {
@@ -544,12 +566,27 @@ namespace fast_fs_hash {
       const bool objects = key == "extensions.objectformat";
       if (objects || key == "extensions.refstorage") {
         this->needsVersion1 = true;
+        this->reftable = objects ? this->reftable : isOneOf({"reftable"});
         return objects ? isOneOf({"sha1", "sha256"}) : isOneOf({"files", "reftable"});
+      }
+      const bool noop = key == "extensions.noop-v1";
+      if (noop || key == "extensions.relativeworktrees" || key == "extensions.submodulepathconfig") {
+        this->needsVersion1 = true;
+        return noop || git_config_is_bool_(value);
+      }
+      if (key == "extensions.objectstorage") {
+        this->needsVersion1 = true;
+        return isOneOf({"files"});  // git's development branch: today's layout, its only one
+      }
+      if (key == "extensions.compatobjectformat") {
+        this->needsVersion1 = true;
+        this->unknown = true;  // some gits read it under version 1, others fail
+        return true;
       }
       if (key == "extensions.partialclone") {
         return value.has_value();
       }
-      this->needsLaterGit = this->needsLaterGit || (key.starts_with("extensions.") && key != "extensions.noop");
+      this->unknown = this->unknown || (key.starts_with("extensions.") && key != "extensions.noop");
       return true;
     }
   };
@@ -580,6 +617,29 @@ namespace fast_fs_hash {
       return true;
     }
   };
+
+#ifdef __APPLE__
+  /** The realpath of the folder `path` leads to in one call, where realpath makes one a name; empty for anything else
+   * (a file's may name another of its hard links). */
+  inline std::string git_folder_path_(const std::string & path) {
+    struct attrlist asked{};
+    asked.bitmapcount = ATTR_BIT_MAP_COUNT;
+    asked.commonattr = ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
+    struct __attribute__((packed)) {
+      uint32_t size;
+      fsobj_type_t type;
+      attrreference_t name;
+      char text[PATH_MAX];
+    } got;
+    if (
+      ::getattrlist(path.c_str(), &asked, &got, sizeof(got), 0) != 0 || got.type != VDIR || got.name.attr_length <= 1
+    ) {
+      return std::string();
+    }
+    const char * const real = reinterpret_cast<const char *>(&got.name) + got.name.attr_dataoffset;
+    return std::string(real, got.name.attr_length - 1);
+  }
+#endif
 
   /** `path`'s realpath, or empty when it does not resolve. */
   inline std::string git_realpath_(const std::string & path) {
@@ -625,6 +685,11 @@ namespace fast_fs_hash {
     std::replace(out.begin(), out.end(), '\\', '/');
     return out;
 #else
+#  ifdef __APPLE__
+    if (std::string folder = git_folder_path_(path); !folder.empty()) [[likely]] {
+      return folder;
+    }
+#  endif
     char * real = ::realpath(path.c_str(), nullptr);
     std::string out = real != nullptr ? real : "";
     ::free(real);  // NOLINT(cppcoreguidelines-no-malloc): realpath allocates with malloc
@@ -632,17 +697,118 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** The realpath of the folder `path` leads to, or empty when there is none. */
-  inline std::string git_real_folder_(const std::string & path) {
+  /** The links git follows in one path (strbuf_realpath): one more than the platform's limit. */
+#ifdef MAXSYMLINKS
+  inline constexpr int GIT_MAX_LINKS = MAXSYMLINKS + 1;
+#else
+  inline constexpr int GIT_MAX_LINKS = 33;
+#endif
+
+  /** The absolute `path` with its links followed as git follows them, each name kept as written (realpath gives the one
+   *  on disk where the file system folds); empty when it does not resolve. */
+  inline std::string git_follow_links_(const std::string & path) {
 #ifdef _WIN32
-    const std::string real = git_realpath_(path);
+    return git_realpath_(path);
+#else
+    std::string out;
+    std::string rest = path;
+    char target[PATH_MAX];
+    int links = 0;
+    for (size_t start = 0; start < rest.size();) {
+      const size_t end = std::min(rest.find('/', start), rest.size());
+      const std::string name = rest.substr(start, end - start);
+      start = end + 1;
+      if (name.empty() || name == ".") {
+        continue;
+      }
+      const size_t parent = out.size();
+      if (name == "..") {
+        out.resize(parent == 0 ? 0 : out.rfind('/'));
+        continue;
+      }
+      out.append("/").append(name);
+      const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
+      if (len < 0) {
+        if (errno != EINVAL) {
+          return std::string();
+        }
+        continue;  // no link
+      }
+      if (++links > GIT_MAX_LINKS) {
+        return std::string();
+      }
+      out.resize(target[0] == '/' ? 0 : parent);
+      rest = std::string(target, static_cast<size_t>(len)) + (start < rest.size() ? "/" + rest.substr(start) : "");
+      start = 0;
+    }
+    return out;
+#endif
+  }
+
+  /** Whether `path` is a folder, links followed. */
+  inline bool git_is_folder_(const std::string & path) {
+#ifdef _WIN32
     std::wstring w;
-    const DWORD kind = !real.empty() && git_wide_(real, w) ? ::GetFileAttributesW(w.c_str()) : INVALID_FILE_ATTRIBUTES;
-    return kind != INVALID_FILE_ATTRIBUTES && (kind & FILE_ATTRIBUTE_DIRECTORY) != 0 ? real : std::string();
+    const DWORD kind = git_wide_(path, w) ? ::GetFileAttributesW(w.c_str()) : INVALID_FILE_ATTRIBUTES;
+    return kind != INVALID_FILE_ATTRIBUTES && (kind & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #else
     struct stat st;
-    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) ? git_realpath_(path) : std::string();
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 #endif
+  }
+
+  /** The realpath of the folder `path` leads to, or empty when there is none. */
+  inline std::string git_real_folder_(const std::string & path) {
+    const std::string real = git_realpath_(path);
+    return git_is_folder_(real) ? real : std::string();
+  }
+
+  /** The length of the ceiling folder `variable` (GIT_CEILING_DIRECTORIES) sets above `root`, as `root` spells it: a
+   *  .git at or above it is not found from there. 0: none. As git's setup: the nearest entry above the real path of the
+   *  folder git starts in, compared byte for byte. */
+  inline size_t git_ceiling_(const std::string & root, const std::string & variable) {
+    if (variable.empty()) [[likely]] {
+      return 0;
+    }
+#ifdef _WIN32
+    static constexpr char SEPARATOR = ';';
+#else
+    static constexpr char SEPARATOR = ':';
+#endif
+    const std::string real = git_real_folder_(root);
+    size_t ceiling = 0;
+    bool resolved = true;  // up to the first empty entry
+    for (size_t start = 0; start <= variable.size();) {
+      const size_t end = std::min(variable.find(SEPARATOR, start), variable.size());
+      std::string entry = variable.substr(start, end - start);
+      start = end + 1;
+      resolved = resolved && !entry.empty();
+      if (!git_absolute_(entry)) {
+        continue;
+      }
+      if (resolved) {
+        entry = git_follow_links_(entry);
+      }
+      if (entry.ends_with('/')) {
+        entry.pop_back();
+      }
+      if (
+        entry.size() > ceiling && entry.size() + 1 < real.size() && real[entry.size()] == '/' && real.starts_with(entry)
+      ) {
+        ceiling = entry.size();
+      }
+    }
+    if (ceiling == 0 || real == root) {
+      return ceiling;
+    }
+    // The spelled folders lead to other lengths: the nearest one leading to the ceiling or above it.
+    for (size_t len = root.rfind('/'); len != std::string::npos && len != 0; len = root.rfind('/', len - 1)) {
+      const std::string above = git_realpath_(root.substr(0, len));
+      if (above.size() <= ceiling && watch_root_covers(above, real)) {
+        return len;
+      }
+    }
+    return 0;
   }
 
   /** git-config(1)'s `gitdir:` (`fold`: `gitdir/i:`) condition, as git's include_by_gitdir: a leading tilde the home's
@@ -777,8 +943,9 @@ namespace fast_fs_hash {
     (void)userFile;
     return !git_exists_(path);
 #else
-    return git_realpath_(path) == "/dev/null" ||
-      (::access(path.c_str(), R_OK) != 0 && (errno == ENOENT || errno == ENOTDIR || (userFile && errno == EACCES)));
+    return (::access(path.c_str(), R_OK) != 0 &&
+            (errno == ENOENT || errno == ENOTDIR || (userFile && errno == EACCES))) ||
+      git_realpath_(path) == "/dev/null";
 #endif
   }
 
@@ -811,10 +978,11 @@ namespace fast_fs_hash {
       scope.refuse();
       return;
     }
-    enum class Section : uint8_t { OTHER, ATTR, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
+    enum class Section : uint8_t { OTHER, ATTR, SPARSE, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
     Section section = Section::OTHER;
     std::string condition;  // Section::INCLUDE_IF's subsection
     std::string prefix;  // the section's part of an entry's key
+    bool listed = scope.entries != nullptr && !scope.entries->formatOnly;  // the section's entries go to `entries`
     const size_t n = text.size();
     const auto lower = [](char letter) {
       // ASCII case fold of a letter A-Z
@@ -876,10 +1044,18 @@ namespace fast_fs_hash {
           section = Section::CORE;
         } else if (!sub && name == "attr") {
           section = Section::ATTR;
+        } else if (!sub && name == "sparse") {
+          section = Section::SPARSE;
         } else if (!sub && name == "extensions" && role == GitConfigRole::REPOSITORY) {
           section = Section::EXTENSIONS;
         } else if (!sub && name == "include") {
           section = Section::INCLUDE;
+        }
+        listed = scope.entries != nullptr;
+        if (listed && scope.entries->formatOnly && section != Section::CORE) {
+          // An extension's section may have a subsection, as any: none git knows does.
+          listed = prefix.starts_with("extensions.");
+          section = section == Section::EXTENSIONS ? section : Section::OTHER;
         }
       } else {
         std::string key;
@@ -955,7 +1131,7 @@ namespace fast_fs_hash {
             continue;
           }
         }
-        if (scope.entries != nullptr) {
+        if (listed) {
           const GitConfigEntry & entry =
             scope.entries->list.emplace_back(prefix + key, bare ? std::nullopt : std::optional(value));
           if (role != GitConfigRole::OTHER && !scope.entries->takeFormat(entry, role == GitConfigRole::WORKTREE)) {
@@ -989,6 +1165,10 @@ namespace fast_fs_hash {
           config.attributesFile = std::move(value);
         } else if (section == Section::ATTR && key == "tree") {
           config.attrTree = true;
+        } else if (section == Section::CORE && key == "sparsecheckout") {
+          config.sparseCheckout = git_config_bool_(value, bare);
+        } else if (section == Section::SPARSE && key == "expectfilesoutsideofpatterns") {
+          config.sparseExpectsFiles = git_config_bool_(value, bare);
         } else if (section == Section::CORE && key == "repositoryformatversion" && role == GitConfigRole::REPOSITORY) {
           config.versioned = true;
         } else if (section == Section::EXTENSIONS && key == "objectformat" && !bare) {
@@ -1041,26 +1221,25 @@ namespace fast_fs_hash {
       config.worktreeConfig = false;
       config.sha256 = false;
       config.bare = false;
-      config.worktree.clear();
+      config.worktree.reset();
     }
   }
 
-  /** A top's git directory (a worktree's `.git` file names it) and the common directory its commondir names, else
-   *  itself; the files read go to `files`. */
-  inline void git_top_dirs_(
-    const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
+  /** The git directory at `path` (the file a linked work tree or a submodule has there names it) and the common
+   *  directory its commondir names, else itself; the files read go to `files`, `path` first. */
+  inline void git_dirs_at_(
+    const std::string & path, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
   ) {
-    gitDir = top + "/.git";
+    gitDir = path;
     std::string text;
-    if (
-      git_read_file_(gitDir, text, false, &files.emplace_back(gitDir, GitFileStamp()).second) &&
-      text.starts_with("gitdir: ")
-    ) {
+    GitFileStamp & stamp = files.emplace_back(gitDir, GitFileStamp()).second;
+    // A folder nearly always, which a stat tells in a fraction of an open's time
+    if (!git_is_folder_(gitDir) && git_read_file_(gitDir, text, false, &stamp) && text.starts_with("gitdir: ")) {
       std::string named = text.substr(8);
       while (!named.empty() && (named.back() == '\n' || named.back() == '\r' || named.back() == ' ')) {
         named.pop_back();
       }
-      gitDir = git_absolute_(named) ? named : top + "/" + named;
+      gitDir = git_absolute_(named) ? named : path.substr(0, path.rfind('/') + 1) + named;
     }
     commonDir = gitDir;
     const std::string common = gitDir + "/commondir";
@@ -1072,6 +1251,13 @@ namespace fast_fs_hash {
         commonDir = git_absolute_(text) ? text : gitDir + "/" + text;
       }
     }
+  }
+
+  /** git_dirs_at_ for a work tree's top. */
+  inline void git_top_dirs_(
+    const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
+  ) {
+    git_dirs_at_(top + "/.git", files, gitDir, commonDir);
   }
 
   /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */
@@ -1095,8 +1281,25 @@ namespace fast_fs_hash {
     const std::string & gitDir,
     const std::string & commonDir
   ) {
-    if (scope.entries != nullptr && scope.entries->local) {
+    if (scope.entries != nullptr && scope.entries->of != GitConfigFiles::ALL) {
+      GitConfigEntries & entries = *scope.entries;
+      const size_t own = files.size();
       git_config_read_(commonDir + "/config", config, files, scope, GitConfigRole::REPOSITORY);
+      if (!files[own].second.present) {
+        entries.failed = true;
+      }
+      if (config.worktreeConfig && !entries.failed) {
+        const size_t listedSize = entries.list.size();
+        const size_t urlCount = scope.collectUrls == nullptr ? 0 : scope.collectUrls->size();
+        git_config_read_(gitDir + "/config.worktree", config, files, scope, GitConfigRole::WORKTREE);
+        if (entries.of != GitConfigFiles::WORKTREE) {
+          // Read all the same: git opens the repository by it, and fails where it does
+          entries.list.resize(listedSize);
+          if (scope.collectUrls != nullptr) {
+            scope.collectUrls->resize(urlCount);
+          }
+        }
+      }
       return;
     }
     for (const std::string & file : system.config) {
@@ -1145,7 +1348,7 @@ namespace fast_fs_hash {
       GitConfigScope collect{.home = env.home, .gitDir = gitDir, .commonDir = commonDir, .collectUrls = &urls};
       GitConfigEntries unlisted;
       if (entries != nullptr) {
-        unlisted.local = entries->local;
+        unlisted.of = entries->of;
         collect.entries = &unlisted;
       }
       git_read_configs_once_(env, system, xdgGit, unused, collected, collect, gitDir, commonDir);
@@ -1161,8 +1364,10 @@ namespace fast_fs_hash {
   }
 
   /** The work trees holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself included,
-   *  `/` never), one per work tree. */
-  inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots) {
+   *  `/` never, nor a folder at or above the root's ceiling in `ceilings`: git_ceiling_), one per work tree. */
+  inline std::vector<std::string> git_work_tree_tops(
+    const std::vector<std::string> & roots, const std::string & ceilings = std::string()
+  ) {
     std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
     std::set<std::string> tops;
     std::vector<std::string> chain;
@@ -1190,7 +1395,7 @@ namespace fast_fs_hash {
       for (const std::string & walked : chain) {
         topOf.emplace(walked, top);
       }
-      if (!top.empty()) {
+      if (top.size() > git_ceiling_(root, ceilings)) {
         tops.insert(top);
       }
     }
@@ -1202,8 +1407,11 @@ namespace fast_fs_hash {
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
-    explicit GitIgnoreCache(GitEnv env) :
+    /** `root`: the one folder git is started in, whose ceiling the queries keep to; empty: GIT_CEILING_DIRECTORIES
+     *  is not followed. */
+    explicit GitIgnoreCache(GitEnv env, std::string root = std::string()) :
       env_(std::move(env)),
+      root_(std::move(root)),
       xdgGit_(git_xdg_dir_(this->env_)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
@@ -1349,6 +1557,19 @@ namespace fast_fs_hash {
         return true;
       }
       return top;
+    }
+
+    /** Takes work tree `top`'s config as its caller read it, before any query under it, so that it is read once; false
+     *  where only git resolves its core.excludesFile (no rule is then read from it). */
+    bool takeTop(const std::string & top, const std::string & commonDir, const GitConfig & config) {
+      const std::scoped_lock lk(this->mu_);
+      Folder & state = this->folders_[top];
+      this->setTop_(state, top, true, true);
+      state.topRead = true;
+      readExclude_(commonDir, state);
+      const bool told = this->takeConfig_(top, config, state.config, state.topFiles);
+      this->readExcludesFile_(state);
+      return told;
     }
 
     /** The frames judging the entries of `folder`, its own `.gitignore` included: its innermost work tree's only,
@@ -1574,6 +1795,7 @@ namespace fast_fs_hash {
       this->tops_.clear();
       this->unwatchedGitignores_.clear();
       this->excludesFiles_.clear();
+      this->ceiling_.reset();
     }
 
    private:
@@ -1726,12 +1948,40 @@ namespace fast_fs_hash {
       }
       git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, files, gitDir, commonDir);
       TopConfig topConfig;
-      topConfig.ignoreCase = config.ignoreCase == 1;
-      topConfig.worktreeConfig = config.worktreeConfig;
-      const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
-      topConfig.excludesPath =
-        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, files).value_or(std::string());
+      this->takeConfig_(top, config, topConfig, files);
       return topConfig;
+    }
+
+    /** `config`, read for `top`, as the rules need it; false where only git resolves core.excludesFile. */
+    bool takeConfig_(
+      const std::string & top, const GitConfig & config, TopConfig & out, GitStampedFiles & files
+    ) const {
+      out.ignoreCase = config.ignoreCase == 1;
+      out.worktreeConfig = config.worktreeConfig;
+      const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
+      const std::optional<std::string> file =
+        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, files);
+      out.excludesPath = file.value_or(std::string());
+      return file.has_value();
+    }
+
+    static void readExclude_(const std::string & commonDir, Folder & state) {
+      const std::string exclude = commonDir + "/info/exclude";
+      state.exclude = readRules_(exclude, false, state.topFiles.emplace_back(exclude, GitFileStamp()).second);
+    }
+
+    /** The excludes file a top's config names, read once for every top naming it. */
+    void readExcludesFile_(Folder & state) {
+      if (state.config.excludesPath.empty()) {
+        return;
+      }
+      auto it = this->excludesFiles_.find(state.config.excludesPath);
+      if (it == this->excludesFiles_.end()) {
+        ExcludesFile read;
+        read.rules = readRules_(state.config.excludesPath, false, read.stamp);
+        it = this->excludesFiles_.emplace(state.config.excludesPath, std::move(read)).first;
+      }
+      state.excludesFile = it->second.rules;
     }
 
     /** A top's git directory read: info/exclude, its config, the excludes file it names. */
@@ -1741,18 +1991,9 @@ namespace fast_fs_hash {
       std::string gitDir;
       std::string commonDir;
       git_top_dirs_(top, state.topFiles, gitDir, commonDir);
-      const std::string exclude = commonDir + "/info/exclude";
-      state.exclude = readRules_(exclude, false, state.topFiles.emplace_back(exclude, GitFileStamp()).second);
+      readExclude_(commonDir, state);
       state.config = this->topConfig_(top, gitDir, commonDir, state.topFiles);
-      if (!state.config.excludesPath.empty()) {
-        auto it = this->excludesFiles_.find(state.config.excludesPath);
-        if (it == this->excludesFiles_.end()) {
-          ExcludesFile read;
-          read.rules = readRules_(state.config.excludesPath, false, read.stamp);
-          it = this->excludesFiles_.emplace(state.config.excludesPath, std::move(read)).first;
-        }
-        state.excludesFile = it->second.rules;
-      }
+      this->readExcludesFile_(state);
     }
 
     /** `files` takes `fresh`'s stamps when it holds every file `fresh` read and `changed` is one of them (a re-read
@@ -1796,6 +2037,9 @@ namespace fast_fs_hash {
     void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
       std::vector<size_t> ends;  // the folders from `path` up to that top
       std::string folder;
+      if (!this->ceiling_) [[unlikely]] {
+        this->ceiling_ = this->root_.empty() ? 0 : git_ceiling_(this->root_, this->env_.ceilings);
+      }
       for (size_t end = len;;) {
         folder.assign(path, end);
         ends.push_back(end);
@@ -1803,7 +2047,7 @@ namespace fast_fs_hash {
           break;
         }
         const size_t slash = folder.rfind('/');
-        if (slash == std::string::npos || slash == 0) {
+        if (slash == std::string::npos || slash <= *this->ceiling_) {
           // No work tree holds the root: only the repositories nested below it have frames.
           while (!ends.empty() && this->folders_[std::string(path, ends.back())].isTop != 1) {
             ends.pop_back();
@@ -1845,6 +2089,8 @@ namespace fast_fs_hash {
 
     std::atomic<uint64_t> id_{nextId_()};
     const GitEnv env_;
+    const std::string root_;
+    std::optional<size_t> ceiling_;  // under mu_: root_'s, read at the first chain
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
     std::unordered_map<std::string, Folder> folders_;

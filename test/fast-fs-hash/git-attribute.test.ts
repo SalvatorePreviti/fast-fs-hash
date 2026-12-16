@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { gitAttribute, gitAttributeSync, gitStatusSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { addIndexExtension } from "./_git-index";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-attribute");
@@ -368,12 +369,17 @@ describe("gitAttribute", () => {
     expect(ask(dir, ["a", "b/c"], "x")).toEqual([null, null]);
   });
 
-  it("answers null outside the work tree, at its top, for a computed attribute, and with an index it cannot read", () => {
+  it("answers null outside the work tree, at its top, for a computed attribute, and with an index it cannot read or an extension there git must not skip", () => {
     const dir = tree({ ".gitattributes": "* x builtin_objectmode=1\n* y\n" });
     const beside = "q".repeat(basename(dir).length); // as long as the top's name
     expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, null]);
     expect(ask(dir, ["a"], "builtin_objectmode")).toEqual([null]);
     expect(gitAttributeSync([join(dir, "a")], "y", { root: dirname(dir), env: envOf(dir) })).toEqual([null]);
+
+    gitAdd(dir, ".gitattributes");
+    expect(ask(dir, ["a"], "y")).toEqual(["set"]);
+    addIndexExtension(join(dir, ".git", "index"), "zzzz");
+    expect(ask(dir, ["a"], "y")).toEqual([null]);
 
     writeFileSync(join(dir, ".git", "index"), "DIRC, cut short");
     expect(ask(dir, ["a"], "y")).toEqual([null]);

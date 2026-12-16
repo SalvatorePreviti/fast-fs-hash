@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { GitConfigEntry } from "fast-fs-hash";
+import type { GitConfigEntry, GitConfigOptions } from "fast-fs-hash";
 import { gitConfigEntries, gitConfigEntriesSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -80,7 +80,7 @@ function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
     });
 }
 
-function ask(root: string, env: Env = envOf(root), local = false): Entries {
+function ask(root: string, env: Env = envOf(root), local: GitConfigOptions["local"] = false): Entries {
   return gitConfigEntriesSync({ root, env, local });
 }
 
@@ -159,7 +159,8 @@ describe("gitConfigEntries", () => {
       });
 
       for (const local of [false, true]) {
-        const expected = gitSays(dir, envOf(dir), local);
+        // With local git reads the user's files too, only to fail on a broken one.
+        const expected = gitSays(dir, envOf(dir, local ? { GIT_CONFIG_GLOBAL: "/dev/null" } : {}), local);
         ++seen[expected === null ? "refusals" : "lists"];
         expect(ask(dir, envOf(dir), local), `seed ${seed}, local ${local}`).toEqual(expected);
       }
@@ -357,17 +358,74 @@ describe("gitConfigEntries", () => {
     expect(ask(held)).toEqual(gitSays(held));
   });
 
-  it("answers null with local for a broken file git reads beside the repository's own", () => {
-    const broken: Record<string, string>[] = [
-      { "home/.gitconfig": "[a\n" },
-      { "home/.gitconfig": "[include]\npath = inc\n", "home/inc": "[a\n" },
-      { ".git/config.worktree": "[a\n" },
-    ];
-    for (const files of broken) {
-      const dir = tree("[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n", files);
-      expect(gitSays(dir, envOf(dir), true), JSON.stringify(files)).toBeNull();
-      expect(ask(dir, envOf(dir), true), JSON.stringify(files)).toBeNull();
+  it("answers null with local for a broken config.worktree, which git opens the repository by, not for the user's file", () => {
+    const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+    const broken = tree(own, { ".git/config.worktree": "[a\n" });
+    const user = tree(own, { "home/.gitconfig": "[a\n" });
+
+    expect(gitSays(broken, envOf(broken), true)).toBeNull();
+    expect(gitSays(user, envOf(user, { GIT_CONFIG_GLOBAL: "/dev/null" }), true)).toHaveLength(2);
+    for (const local of [true, "worktree"] as const) {
+      expect(ask(broken, envOf(broken), local), String(local)).toBeNull();
+      expect(ask(user, envOf(user), local), String(local)).toEqual([
+        ["core.repositoryformatversion", "0"],
+        ["extensions.worktreeconfig", null],
+      ]);
     }
+    expect(ask(user)).toBeNull();
+  });
+
+  it.each([
+    ["a file its hasconfig condition includes is broken, the URL its own", "", '[remote "o"]\nurl = x\n', "bad"],
+    ["a file its hasconfig condition includes is broken, no URL matching", '[remote "o"]\nurl = y\n', "", "bad"],
+    ["a file its hasconfig condition includes names a remote", "", "", "url"],
+    ["a remote's URL has no value, the condition the repository's", "asks", '[remote "o"]\nurl\n', "none"],
+  ])(
+    "answers null with local where git fails on config.worktree as it reads the URLs: %s",
+    (_name, own, more, path) => {
+      const asks = `[includeIf "hasconfig:remote.*.url:x"]\npath = ${path}\n`;
+      const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+      const dir = tree(version + (own === "asks" ? asks : own), {
+        ".git/config.worktree": own === "asks" ? more : more + asks,
+        ".git/bad": "[a\n",
+        ".git/url": '[remote "p"]\nurl = y\n',
+      });
+
+      expect(gitSays(dir, envOf(dir), true)).toBeNull();
+      for (const local of [true, "worktree"] as const) {
+        expect(ask(dir, envOf(dir), local), String(local)).toBeNull();
+      }
+    },
+  );
+
+  it('adds the entries of config.worktree to the repository\'s own with local: "worktree"', () => {
+    const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+    const asks = '[includeIf "hasconfig:remote.*.url:x"]\npath = inc\n';
+    const files = {
+      ".git/config.worktree": '[remote "o"]\nurl = x\n[include]\npath = beside\n',
+      ".git/beside": "[b]\nn = 1\n",
+      ".git/inc": "[i]\nj = 1\n",
+      "home/.gitconfig": "[user]\nname = x\n",
+    };
+    const taken = tree(own + asks, files);
+    const untaken = tree(asks, files); // no format version: git takes no extension
+    const noFile = tree(null, files);
+    const alone = (dir: string): Env => envOf(dir, { GIT_CONFIG_GLOBAL: "/dev/null" });
+
+    expect(ask(taken, envOf(taken), "worktree")).toEqual(gitSays(taken, alone(taken)));
+    expect(ask(taken, envOf(taken), "worktree")?.map(([key]) => key)).toEqual([
+      "core.repositoryformatversion",
+      "extensions.worktreeconfig",
+      "includeif.hasconfig:remote.*.url:x.path",
+      "i.j",
+      "remote.o.url",
+      "include.path",
+      "b.n",
+    ]);
+    expect(ask(taken, envOf(taken), true)).toEqual(gitSays(taken, envOf(taken), true));
+    expect(ask(taken, envOf(taken), true)).toHaveLength(3);
+    expect(ask(untaken, envOf(untaken), "worktree")).toEqual(gitSays(untaken, alone(untaken)));
+    expect(ask(noFile, envOf(noFile), "worktree")).toBeNull();
   });
 
   it("asks a hasconfig condition of the local file's own URLs only with local", () => {
@@ -410,6 +468,7 @@ describe("gitConfigEntries", () => {
     expect(ask(linked)).toEqual(gitSays(linked));
     expect(ask(linked, envOf(linked), true)).toEqual(main);
     expect(ask(linked, envOf(linked), true)).toEqual(gitSays(linked, envOf(linked), true));
+    expect(ask(linked, envOf(linked), "worktree")).toEqual([...main, ["m.n", "linked"]]);
     expect(ask(sub)).toHaveLength(3); // two conditions, and the entry of the one that holds
     expect(ask(sub)).toEqual(gitSays(sub));
     expect(ask(unversioned)).toEqual([["extensions.worktreeconfig", "true"]]); // as git, which then reads no extension
@@ -424,19 +483,33 @@ describe("gitConfigEntries", () => {
     expect(ask(join(away, "linked"), envOf(away))).toEqual(gitSays(join(away, "linked"), envOf(away)));
   });
 
-  it.skipIf(!asOurs)("answers null for a repository format or an extension only some versions of git open", () => {
+  it.skipIf(!asOurs)("answers null for a repository format or an extension it does not know, or git fails on", () => {
     const format = (version: string, ...lines: string[]): string =>
       ["[core]", `repositoryformatversion = ${version}`, "[extensions]", ...lines, ""].join("\n");
     const opened = [
       format("0", "partialClone = origin", "noop", "preciousObjects = no"),
       format("1", "objectFormat = sha1", "refStorage = files", "worktreeConfig"),
+      format("0", "later = 1"),
+    ];
+    const openedByLaterGit = [
+      format("1", "relativeWorktrees = true", "noop-v1"), // git 2.48
+      format("1", "submodulePathConfig = true"),
+      format("1", "objectStorage = files"),
+    ];
+    const refusedByVersion0 = [
+      "relativeWorktrees = true",
+      "noop-v1",
+      "submodulePathConfig = true",
+      "objectStorage = files",
     ];
     const left = [
       format("2"),
       format("x"),
       format("0", "objectFormat = sha1"),
       format("0", "refStorage = files"),
+      format("0", "compatObjectFormat = sha256"),
       format("1", "objectFormat = files"),
+      format("1", "objectStorage = other"),
       format("1", "later = 1"),
       format("0", "worktreeConfig = maybe"),
       "[core]\nbare = maybe\n",
@@ -444,8 +517,17 @@ describe("gitConfigEntries", () => {
 
     for (const text of opened) {
       const dir = tree(text);
-      expect(gitSays(dir)?.length, text).toBeGreaterThan(2);
+      expect(gitSays(dir)?.length, text).toBeGreaterThan(1);
       expect(ask(dir), text).toEqual(gitSays(dir));
+    }
+    for (const text of openedByLaterGit) {
+      const dir = tree(text);
+      const entries = ask(dir);
+      expect(entries?.length, text).toBeGreaterThan(1);
+      expect([entries, []], text).toContainEqual(gitSays(dir)); // an older git reads no repository
+    }
+    for (const extension of refusedByVersion0) {
+      expect(ask(tree(format("0", extension))), extension).toBeNull(); // a git not knowing it yet opens it
     }
     for (const text of left) {
       const dir = tree(text, { "home/.gitconfig": "[g]\nh = 1\n" });
@@ -532,7 +614,6 @@ describe("gitConfigEntries", () => {
       { GIT_CONFIG_PARAMETERS: "'a.b=1'" },
       { GIT_DIR: join(dir, ".git") },
       { GIT_COMMON_DIR: join(dir, ".git") },
-      { GIT_CEILING_DIRECTORIES: dir },
       { GIT_CONFIG: join(dir, "x") },
       { GIT_CONFIG_GLOBAL: "relative" },
       { HOME: "relative" },

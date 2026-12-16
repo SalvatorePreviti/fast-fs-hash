@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  chownSync,
   constants,
   copyFileSync,
   existsSync,
@@ -26,6 +27,7 @@ import {
   symlinkSync,
   truncateSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -234,7 +236,10 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
   it("copies every entry with its content, mode, time, link text and shared names", async () => {
     const dir = freshDir();
     const from = join(dir, "from");
-    put(from, "plain.txt");
+    const plain = put(from, "plain.txt");
+    if (process.platform === "freebsd") {
+      execFileSync("touch", ["-d", "2001-02-03T04:05:06.123456789Z", plain]); // the clock there gives microseconds
+    }
     put(from, "empty", "");
     put(from, "run.sh", "#!/bin/sh\n", 0o755);
     put(from, "read-only", "r", 0o444);
@@ -264,7 +269,7 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     }
     const before = read(from);
     expect(before.length).toBeGreaterThan(180);
-    // the clock gave times finer than a microsecond, so a copy that rounds them shows
+    // a time finer than a microsecond, so a copy that rounds them shows
     expect(before.some((line) => !/ \d+000( |$)/.test(line))).toBe(true);
 
     expect(await cloneTree(from, join(dir, "to"), options)).toEqual({ skipped: [] });
@@ -319,20 +324,23 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
   it("keeps access times", async () => {
     const dir = freshDir();
     put(dir, "from/folder/file");
+    // Later than the other times: a read by another program, as an indexer's, then leaves it.
     for (const path of ["from/folder/file", "from/folder", "from"]) {
-      lutimesSync(join(dir, path), 1_111_111_111, 1_222_222_222);
+      lutimesSync(join(dir, path), 2_000_000_000, 1_222_222_222);
     }
 
     await cloneTree(join(dir, "from"), join(dir, "to"), options);
 
     for (const path of ["to", "to/folder", "to/folder/file"]) {
       const { atimeMs, mtimeMs } = lstatSync(join(dir, path));
-      expect([path, atimeMs, mtimeMs]).toEqual([path, 1_111_111_111_000, 1_222_222_222_000]);
+      expect([path, atimeMs, mtimeMs]).toEqual([path, 2_000_000_000_000, 1_222_222_222_000]);
     }
   });
 
   it.skipIf(isWindows)("drops a file's set-user-id and set-group-id, and keeps a folder's own bits", async () => {
     const dir = freshDir();
+    // BSD gives a file its folder's group, and a user cannot set the bit of /tmp's.
+    chownSync(dir, process.getuid?.() ?? -1, process.getgid?.() ?? -1);
     put(dir, "from/tool", "x", 0o6755);
     mkdirSync(join(dir, "from/shared"));
     chmodSync(join(dir, "from/shared"), 0o3750);
@@ -540,8 +548,12 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
 
     await cloneTree(join(dir, "from"), join(dir, "to"), options);
 
-    renameSync(join(dir, "from", deep, "half"), join(dir, "from-half"));
-    renameSync(join(dir, "to", deep, "half"), join(dir, "to-half"));
+    const times = ["from", "to"].map((tree) => lstatSync(join(dir, tree, deep, "half"), { bigint: true }).mtimeNs);
+    expect(times[1]).toBe(times[0]);
+    for (const tree of ["from", "to"]) {
+      renameSync(join(dir, tree, deep, "half"), join(dir, `${tree}-half`));
+      utimesSync(join(dir, `${tree}-half`), 1, 1); // UFS stamps a folder moved to another
+    }
     expect(read(join(dir, "to-half"))).toEqual(read(join(dir, "from-half")));
     expect(beside(join(dir, "to", deep))).toEqual(["top"]);
   });

@@ -1,17 +1,19 @@
 /**
  * git-status-core.h — each named path's status against its work tree's git index, as git diff (the work tree against
- * the index) and git ls-files --others answer it, without a git process. Reads the index, git's config and the
- * attributes files, each call; keeps nothing.
+ * the index) and git ls-files --others answer it, without a git process. Reads the index, git's config, the
+ * attributes files and, asked for the ignored, the ignore files, each call; keeps nothing.
  */
 
 #ifndef _FAST_FS_HASH_GIT_STATUS_CORE_H
 #define _FAST_FS_HASH_GIT_STATUS_CORE_H
 
+#include "core/NonCopyable.h"
 #include "core/Sha.h"
 #include "git-attribute-core.h"
 #include "io/FfshFile.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/WatchGitState.h"
+#include "watch/WatchGlob.h"
 
 #include <algorithm>
 #include <optional>
@@ -38,6 +40,7 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_UNMERGED = 5;
   inline constexpr uint8_t GIT_STATUS_UNKNOWN = 6;
   inline constexpr uint8_t GIT_STATUS_TRACKED = 7;  // no entry of its own, entries below it: git ls-files lists them
+  inline constexpr uint8_t GIT_STATUS_IGNORED = 8;  // untracked, left out by git's ignore rules
 
   // git_status_blob_id_'s outcomes.
   inline constexpr uint8_t GIT_BLOB_READ = 0;
@@ -342,15 +345,146 @@ namespace fast_fs_hash {
     return GIT_BLOB_READ;
   }
 
+  /** Whether git opens the repository of `top`'s .git with `top` as its work tree: the .git is a git directory, not
+   *  bare, and core.worktree puts the tree nowhere else. */
+  inline bool git_is_work_tree_(
+    const std::string & top, const std::string & gitDir, const std::string & commonDir, const GitConfig & config
+  ) {
+    if (!git_is_directory_(gitDir, commonDir)) {
+      return false;  // git looks further up, or stops
+    }
+    if (commonDir != gitDir && !config.worktreeConfig) {
+      return true;  // a linked worktree's, which neither decides
+    }
+    const std::optional<std::string> & worktree = config.worktree;  // an empty one, where git stops, is no top either
+    return !config.bare &&
+      (!worktree ||
+       git_realpath_(git_absolute_(*worktree) ? *worktree : gitDir + "/" + *worktree) == git_realpath_(top));
+  }
+
+  /** Whether git takes every core.ignoreCase and core.excludesFile of `list`: it stops at one it refuses, even one set
+   *  again later. False too where only git can tell, as for another user's home. */
+  inline bool git_takes_rules_config_(const std::vector<GitConfigEntry> & list, const std::string & home) {
+    return std::ranges::all_of(list, [&home](const GitConfigEntry & entry) {
+      const auto & [key, value] = entry;
+      if (key == "core.ignorecase") {
+        return git_config_is_bool_(value);
+      }
+      if (key != "core.excludesfile") {
+        return true;
+      }
+      if (!value) {
+        return false;
+      }
+      constexpr std::string_view optional = ":(optional)";
+      const std::string_view file = std::string_view(*value).substr(value->starts_with(optional) ? optional.size() : 0);
+      return !file.starts_with('~') || (file.starts_with("~/") && !home.empty());
+    });
+  }
+
+  /** The entries of the work tree at `top` git compares with nothing on disk: those marked assume-unchanged, and those
+   *  marked skip-worktree but, in a sparse checkout, for what is on disk all the same: there git drops the mark. */
+  class GitUncheckedEntries : NonCopyable {
+   public:
+    GitUncheckedEntries(const std::string & top, const GitConfig & config) :
+      top_(top), drops_(config.sparseCheckout && !config.sparseExpectsFiles) {}
+
+    /** Fastest asked in the index's order: a folder not on disk is looked for once. */
+    bool holds(const std::string & name, const GitIndexEntry & entry) {
+      return (entry.flags & 0x8000) != 0 || ((entry.extended & 0x4000) != 0 && !(this->drops_ && this->onDisk_(name)));
+    }
+
+   private:
+    bool onDisk_(const std::string & name) {
+      if (!this->gone_.empty() && name.starts_with(this->gone_)) {
+        return false;
+      }
+      if (this->there_(name, name.size())) {
+        return true;
+      }
+      for (size_t end = name.rfind('/'); end != std::string::npos && end != 0; end = name.rfind('/', end - 1)) {
+        if (name.compare(0, end + 1, this->found_) == 0) {
+          break;
+        }
+        if (this->there_(name, end)) {
+          this->found_.assign(name, 0, end + 1);
+          break;
+        }
+        this->gone_.assign(name, 0, end + 1);
+      }
+      return false;
+    }
+
+    bool there_(const std::string & name, size_t length) {
+      this->path_.assign(this->top_).append(1, '/').append(name, 0, length);
+#ifdef _WIN32
+      std::wstring w;
+      return git_wide_(this->path_, w) && ::GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+      struct stat st;
+      return ::lstat(this->path_.c_str(), &st) == 0;
+#endif
+    }
+
+    const std::string & top_;
+    const bool drops_;
+    std::string path_;
+    std::string gone_;  // the last folder found missing, with its `/`
+    std::string found_;  // the last one found there
+  };
+
+  /** What git's ignore rules say of a query's untracked files, each rule file read once, as a file first needs it. */
+  class GitStatusRules : NonCopyable {
+   public:
+    /** `read`: what reading `tree` gave of its config. */
+    GitStatusRules(const GitQueryTree & tree, const GitConfigEntries & read, const GitEnv & env) :
+      cache_(env), base_(static_cast<uint32_t>(tree.top.size() + 1)) {
+      this->told_ = !read.failed && read.opens(tree.config.versioned) && git_takes_rules_config_(read.list, env.home) &&
+        git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) &&
+        this->cache_.takeTop(tree.top, tree.commonDir, tree.config);
+    }
+
+    /** GIT_STATUS_IGNORED or GIT_STATUS_UNTRACKED for the untracked file at `path`, below the top and in no nested
+     *  repository; GIT_STATUS_UNKNOWN where only git can tell which rules it reads. */
+    uint8_t of(const std::string & path) {
+      if (!this->told_) [[unlikely]] {
+        return GIT_STATUS_UNKNOWN;
+      }
+      return this->cache_.prunedBelow(
+               this->none_, path.c_str(), path.size(), this->base_ - 1, &this->base_, 1, false, this->frames_
+             )
+        ? GIT_STATUS_IGNORED
+        : GIT_STATUS_UNTRACKED;
+    }
+
+   private:
+    GitIgnoreCache cache_;
+    IgnoreSet none_;  // no rules but git's
+    const uint32_t base_;
+    std::vector<GitFrame> frames_;
+    bool told_;
+  };
+
   /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of the work tree
-   *  holding `root`. */
+   *  holding `root`; `ignored`: an untracked file the ignore rules leave out is GIT_STATUS_IGNORED. */
   inline void git_status_run(
-    const std::string & root, const std::vector<std::string> & paths, const GitEnv & env, std::vector<uint8_t> & out
+    const std::string & root,
+    const std::vector<std::string> & paths,
+    const GitEnv & env,
+    bool ignored,
+    std::vector<uint8_t> & out
   ) {
     out.assign(paths.size(), GIT_STATUS_UNKNOWN);
     GitQueryTree tree;
-    if (paths.empty() || !tree.read(root, env)) {
+    GitConfigEntries configRead;
+    if (paths.empty() || !tree.read(root, env, ignored ? &configRead : nullptr)) {
       return;
+    }
+    if (configRead.failed) [[unlikely]] {
+      // That read ended early: a tracked file's state is judged by the config read as without `ignored`.
+      tree.config = GitConfig();
+      GitStampedFiles files;
+      git_read_configs_(env, tree.system, tree.xdgGit, tree.config, files, tree.gitDir, tree.commonDir);
     }
     const std::string & top = tree.top;
     const std::string & gitDir = tree.gitDir;
@@ -369,6 +503,9 @@ namespace fast_fs_hash {
       paths.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
     );
     wanted.emplace(".gitattributes");
+    if (ignored) {
+      wanted.emplace(".gitignore");
+    }
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
       if (!tree.holds(path)) {
@@ -386,6 +523,9 @@ namespace fast_fs_hash {
         wanted.emplace(folder);
         wanted.emplace(rel, 0, slash + 1);
         wanted.emplace(rel.substr(0, slash + 1) + ".gitattributes");
+        if (ignored) {
+          wanted.emplace(rel.substr(0, slash + 1) + ".gitignore");
+        }
       }
     }
 
@@ -424,7 +564,25 @@ namespace fast_fs_hash {
       );
     };
 
+    GitUncheckedEntries unchecked(top, config);
     std::optional<GitConversions> conversions;  // once a file's content must tell
+    std::optional<GitStatusRules> rules;  // once an untracked file must be judged
+    // A skip-worktree .gitignore's rules are in the index's blob: git reads them there when no file holds them.
+    const bool anyInIndex = ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
+                              return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
+                            });
+    const auto rulesInIndex = [&range](const std::string & rel) {
+      for (size_t end = 0;; ++end) {
+        const auto found = range(rel.substr(0, end) + ".gitignore");
+        if (!found.empty() && (found.front().entry.extended & 0x4000) != 0) {
+          return true;
+        }
+        end = rel.find('/', end);
+        if (end == std::string::npos) {
+          return false;
+        }
+      }
+    };
 
     GitStatusFolders folders(top);
     std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
@@ -450,15 +608,21 @@ namespace fast_fs_hash {
           }
         }
         if (code == GIT_STATUS_UNTRACKED) {
-          if (!indexAbsent && config.precomposeUnicode && std::ranges::any_of(rel, [](char byte) {
+          if ((!indexAbsent || ignored) && config.precomposeUnicode && std::ranges::any_of(rel, [](char byte) {
                 return (byte & 0x80) != 0;
               })) {
-            code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of an entry's name
+            code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of the name an entry, or a rule, has
           } else {
             bool holder = false;
             code = git_status_untracked_(top, path, fold, folders, holder);
             if (holder && !indexAbsent) [[unlikely]] {
               holders.push_back(i);
+            }
+            if (ignored && code == GIT_STATUS_UNTRACKED) {
+              if (!rules) {
+                rules.emplace(tree, configRead, env);
+              }
+              code = anyInIndex && rulesInIndex(rel) ? GIT_STATUS_UNKNOWN : rules->of(path);
             }
           }
         }
@@ -476,8 +640,8 @@ namespace fast_fs_hash {
       if (type == GIT_MODE_TYPE_GITLINK) {
         continue;  // a submodule: its commit, git's to compare
       }
-      if ((entry.flags & 0x8000) != 0 || (entry.extended & 0x4000) != 0) {
-        out[i] = GIT_STATUS_CLEAN;  // assume-unchanged, skip-worktree: git does not look
+      if (unchecked.holds(found.front().name, entry)) {
+        out[i] = GIT_STATUS_CLEAN;
         continue;
       }
       if ((entry.extended & 0x2000) != 0) {

@@ -14,16 +14,22 @@ namespace fast_fs_hash {
   class GitStatusWorker final : public AddonWorker {
    public:
     GitStatusWorker(
-      Napi::Env env, Napi::Promise::Deferred deferred, std::string root, std::vector<std::string> paths, GitEnv gitEnv
+      Napi::Env env,
+      Napi::Promise::Deferred deferred,
+      std::string root,
+      std::vector<std::string> paths,
+      GitEnv gitEnv,
+      bool ignored
     ) :
       AddonWorker(env, deferred, /* pWalk */ true),
       root_(std::move(root)),
       paths_(std::move(paths)),
-      gitEnv_(std::move(gitEnv)) {}
+      gitEnv_(std::move(gitEnv)),
+      ignored_(ignored) {}
 
    protected:
     void Execute() override {
-      git_status_run(this->root_, this->paths_, this->gitEnv_, this->codes_);
+      git_status_run(this->root_, this->paths_, this->gitEnv_, this->ignored_, this->codes_);
       this->signal();
     }
 
@@ -38,6 +44,7 @@ namespace fast_fs_hash {
     std::string root_;
     std::vector<std::string> paths_;
     GitEnv gitEnv_;
+    bool ignored_;
     std::vector<uint8_t> codes_;
   };
 

@@ -1,11 +1,13 @@
 /**
  * A file's state against its work tree's git index, as `git diff` (the work tree against the index) and
  * `git ls-files --others` tell it:
- * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too).
+ * - `"clean"`: its content and mode are the index's, or git does not compare it: marked assume-unchanged, or
+ *   skip-worktree but, in a sparse checkout, for a file that is on disk.
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
  * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
- * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
+ * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
+ * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
@@ -16,7 +18,8 @@
  *   not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf`. Where
  *   only git can read the attributes (`attr.tree`, a `core.attributesFile` starting with `~user/` or `%(prefix)/`, a
  *   `.gitattributes` in the index and not on disk), each such file. Or the path, with non-ASCII bytes, is not in the
- *   index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
+ *   index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink. With
+ *   {@link GitStatusOptions.ignored}, also an untracked file whose rules only git can tell, as that option says.
  */
 export type GitFileStatus =
   | "clean"
@@ -24,23 +27,64 @@ export type GitFileStatus =
   | "added"
   | "deleted"
   | "untracked"
+  | "ignored"
   | "unmerged"
   | "tracked"
   | "unknown";
 
-/** Options for {@link gitStatus} / {@link gitStatusSync} and {@link gitAttribute} / {@link gitAttributeSync}. */
-export interface GitStatusOptions {
+/** The work tree a git query asks, and how its config is found: {@link gitAttribute} / {@link gitAttributeSync} take
+ *  these alone. */
+export interface GitTreeOptions {
   /** A folder in the work tree to ask (relative: against the working directory): the innermost one holding a
-   *  `.git` at or above it. Default the working directory. */
+   *  `.git` at or above it, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
   root?: string | undefined;
   /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
-/** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
-export interface GitUntrackedOptions extends GitStatusOptions {
+/** Options for {@link gitStatus} / {@link gitStatusSync}. */
+export interface GitStatusOptions extends GitTreeOptions {
+  /**
+   * Answer `"ignored"`, not `"untracked"`, for an untracked file the rules of `.gitignore`, `info/exclude` and
+   * `core.excludesFile` leave out, as `git status --ignored` marks it. One below an ignored folder is ignored too; a
+   * tracked file keeps its own state, whatever the rules say. Default `false`.
+   *
+   * An untracked file answers `"unknown"` where only git can tell its rules: a `.gitignore` above it is marked
+   * skip-worktree; `core.excludesFile` starts with `~user/` or `%(prefix)/`; `env` sets `GIT_CONFIG_PARAMETERS`, or a
+   * `core.`, `extensions.` or `include` key by `GIT_CONFIG_COUNT`; its name is not ASCII under
+   * `core.precomposeUnicode`; git cannot parse or read a config file, `core.excludesFile` has no value or lies in the
+   * home while `env` names none, or `core.ignoreCase` or `GIT_CONFIG_NOSYSTEM` is no boolean; an include or an
+   * `includeIf` condition is one only git can tell ({@link gitConfigEntries} lists them); or git would not open the
+   * repository with its work tree there (bare, `core.worktree` elsewhere, a format or extension this library does not
+   * read).
+   */
+  ignored?: boolean | undefined;
+}
+
+/** Options for {@link gitTracked} / {@link gitTrackedSync}. */
+export interface GitTrackedOptions extends GitTreeOptions {
   /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
-   *  or above its real path. Default the working directory. */
+   *  or above its real path, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
+  root?: string | undefined;
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated), as the index spells them.
+   *  A name that is a tracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
+   *  everything. */
+  folders?: readonly string[] | undefined;
+  /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
+  stage?: boolean | undefined;
+  /** Only the entries git status compares with nothing on disk, which `git ls-files -v` tags with a lower-case letter
+   *  or `S`: marked assume-unchanged, or skip-worktree but, in a sparse checkout, for a file that is on disk (each one
+   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true). Default `false`. */
+  unchecked?: boolean | undefined;
+}
+
+/** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
+export interface GitUntrackedOptions extends GitTreeOptions {
+  /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
+   *  or above its real path, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
   root?: string | undefined;
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
    *  directory). One that does not exist holds nothing, as git reads it. */
@@ -59,13 +103,14 @@ export interface GitUntrackedOptions extends GitStatusOptions {
 }
 
 /** Options for {@link gitConfigEntries} / {@link gitConfigEntriesSync}. */
-export interface GitConfigOptions extends GitStatusOptions {
+export interface GitConfigOptions extends GitTreeOptions {
   /** A folder in the work tree (relative: against the working directory): the innermost one holding a `.git` at or
-   *  above its real path. Default the working directory. */
+   *  above its real path, as far up as `GIT_CEILING_DIRECTORIES` lets git look. Default the working directory. */
   root?: string | undefined;
-  /** Only the entries of the repository's own config file (a linked worktree's main repository's) and of the files it
-   *  includes, as `git config --local --includes`. Default false: the system's and the user's files too. */
-  local?: boolean | undefined;
+  /** `true`: only the entries of the repository's own config file (a linked worktree's main repository's) and of the
+   *  files it includes, as `git config --local --includes`. `"worktree"`: then those of the work tree's
+   *  `config.worktree` too, where git reads it. Default false: the system's and the user's files too. */
+  local?: boolean | "worktree" | undefined;
 }
 
 /** One entry of git's config: the key, its section and name in lower case and its subsection as written
@@ -431,7 +476,8 @@ export interface WatchOptions {
   onError?: WatchErrorListener;
 }
 
-/** Everything {@link GitIgnore} accepts: the rules a tree watcher on `root` would apply. */
+/** Everything {@link GitIgnore} accepts: the rules a tree watcher on `root` would apply, within
+ *  `GIT_CEILING_DIRECTORIES` ({@link GitIgnoreOptions.env}). */
 export interface GitIgnoreOptions {
   /** The folder the rules are judged from, as a watcher root (relative: against the working directory). Default the
    *  working directory. */
@@ -443,7 +489,9 @@ export interface GitIgnoreOptions {
   /** Read git's ignore files, as {@link WatchOptions.gitignore} does (git's config found by `env` as the object is
    *  made). Default true. */
   gitignore?: boolean | undefined;
-  /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
+  /** The environment git's config is found by, as {@link WatchOptions.env} reads it, and `GIT_CEILING_DIRECTORIES`,
+   *  which a watcher does not follow: the rules of a work tree it keeps git started in `root` from do not apply.
+   *  Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Levels of folders below `root` to keep, as {@link WatchOptions.depth} reads it. Default no limit. */
   depth?: number | undefined;

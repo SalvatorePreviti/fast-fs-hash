@@ -10,6 +10,7 @@
 #include "core/ListAhead.h"
 #include "core/NonCopyable.h"
 #include "core/ThreadPool.h"
+#include "git-config-core.h"
 #include "git-status-core.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/WatchGitState.h"
@@ -156,6 +157,16 @@ namespace fast_fs_hash {
     bool enabled_;
 #endif
   };
+
+  /** A folder asked for, its trailing `/` dropped, as git would match it; false when it is no name from the top. */
+  inline bool git_folder_name_(std::string & folder, GitNameComposer & composer) {
+    while (folder.ends_with('/') && folder.size() > 1) {
+      folder.pop_back();
+    }
+    const std::string framed = "/" + folder + "/";
+    return folder.find('\0') == std::string::npos && framed.find("//") == std::string::npos &&
+      framed.find("/./") == std::string::npos && framed.find("/../") == std::string::npos && composer.compose(folder);
+  }
 
   /** One folder's entries, as ListAhead's threads read them. */
   struct GitUntrackedListing : ListAheadSlot {
@@ -388,15 +399,17 @@ namespace fast_fs_hash {
       if (this->options_.ignored && !this->options_.excludeStandard) {
         return false;  // git refuses it
       }
-      const std::string root = git_realpath_(this->options_.root);  // git climbs from the folder a symlink leads to
-      const std::vector<std::string> tops = root.empty() ? std::vector<std::string>() : git_work_tree_tops({root});
-      if (tops.empty()) {
+      GitQueryTree & tree = this->tree_;
+      GitConfigEntries config;
+      if (
+        !git_open_tree_(this->options_.root, this->options_.env, tree, config) ||
+        !git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) ||
+        !git_takes_rules_config_(config.list, this->options_.env.home)
+      ) {
         return false;
       }
-      this->top_ = tops.front();
-      if (!this->readConfig_()) {
-        return false;
-      }
+      this->fold_ = tree.config.ignoreCase == 1;
+      this->precompose_ = tree.config.precomposeUnicode;
       GitNameSet spelled(0, GitStatusNameHash{this->fold_}, GitStatusNameEqual{this->fold_});
       if (!this->options_.everything && !this->readFolders_(spelled)) {
         return false;
@@ -404,20 +417,26 @@ namespace fast_fs_hash {
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
       const std::string & index = this->options_.indexFile;
       if (!this->index_->read(
-            index.empty() ? this->gitDir_ + "/index" : index, this->oidSize_, this->options_.excludeStandard, spelled
+            index.empty() ? this->tree_.gitDir + "/index" : index,
+            this->tree_.oidSize(),
+            this->options_.excludeStandard,
+            spelled
           )) {
         return false;
       }
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
         this->ignore_ = std::make_unique<GitIgnoreCache>(this->options_.env);
-        this->ignore_->folderFrames(this->top_, frames);
+        if (!this->ignore_->takeTop(tree.top, tree.commonDir, tree.config)) {
+          return false;
+        }
+        this->ignore_->folderFrames(tree.top, frames);
       }
       Folder & start = this->folders_.emplace_back();
       start.at.tracked = !this->index_->empty();
       start.nests = false;
       if (this->options_.everything) {
-        start.abs = this->top_;
+        start.abs = this->tree_.top;
         if (!this->walk_(0)) {
           return false;
         }
@@ -468,53 +487,17 @@ namespace fast_fs_hash {
       bool listable;  // a folder: no index entry has its very name (git's index_name_is_other)
     };
 
-    bool readConfig_() {
-      GitStampedFiles files;
-      std::string commonDir;
-      git_top_dirs_(this->top_, files, this->gitDir_, commonDir);
-      if (!git_is_directory_(this->gitDir_, commonDir)) {
-        return false;  // git looks further up, or stops
-      }
-      GitConfig config;
-      const GitEnv & env = this->options_.env;
-      git_read_configs_(env, git_system_files_(env), git_xdg_dir_(env), config, files, this->gitDir_, commonDir);
-      if (commonDir == this->gitDir_ || config.worktreeConfig) {  // else a linked worktree's, which neither decides
-        if (config.bare) {
-          return false;
-        }
-        const std::string & worktree = config.worktree;
-        if (
-          !worktree.empty() &&
-          git_realpath_(git_absolute_(worktree) ? worktree : this->gitDir_ + "/" + worktree) != this->top_
-        ) {
-          return false;
-        }
-      }
-      this->fold_ = config.ignoreCase == 1;
-      this->precompose_ = config.precomposeUnicode;
-      this->oidSize_ = config.sha256 ? 32 : 20;
-      return true;
-    }
-
     /** options_.folders into asked_, as git would match them; `spelled`: the folder holding each. False when one is no
      *  name from the top. */
     bool readFolders_(GitNameSet & spelled) {
       GitNameComposer composer(this->precompose_);
       for (std::string folder : this->options_.folders) {
         const bool slashed = folder.ends_with('/');
-        while (folder.ends_with('/') && folder.size() > 1) {
-          folder.pop_back();
-        }
-        const std::string framed = "/" + folder + "/";
-        if (
-          folder.find('\0') != std::string::npos || framed.find("//") != std::string::npos ||
-          framed.find("/./") != std::string::npos || framed.find("/../") != std::string::npos ||
-          !composer.compose(folder)
-        ) {
+        if (!git_folder_name_(folder, composer)) {
           return false;
         }
         if (slashed) {
-          const GitEntryKind kind = git_entry_kind_(this->top_ + "/" + folder);
+          const GitEntryKind kind = git_entry_kind_(this->tree_.top + "/" + folder);
           if (kind == GitEntryKind::FILE || kind == GitEntryKind::OTHER || kind == GitEntryKind::GONE) {
             continue;  // a name ending in `/` is a folder's alone
           }
@@ -568,7 +551,7 @@ namespace fast_fs_hash {
 
     bool startFolder_(const std::string & folder) {
       const size_t base = this->relative_();
-      const std::string path = this->top_ + (base == this->top_.size() ? "" : "/") + folder;
+      const std::string path = this->tree_.top + (base == this->tree_.top.size() ? "" : "/") + folder;
       GitEntryKind kind = GitEntryKind::FOLDER;
       for (size_t start = base; start <= path.size();) {
         if (kind != GitEntryKind::FOLDER) {
@@ -650,11 +633,11 @@ namespace fast_fs_hash {
       if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
         return true;  // a file git cannot read: it errs on this side
       }
-      return git_is_directory_(gitDir, commonDir) && git_realpath_(git) != git_realpath_(this->gitDir_);
+      return git_is_directory_(gitDir, commonDir) && git_realpath_(git) != git_realpath_(this->tree_.gitDir);
     }
 
     /** Where a name from the top starts in an absolute path. */
-    size_t relative_() const noexcept { return this->top_.size() + (this->top_.ends_with('/') ? 0 : 1); }
+    size_t relative_() const noexcept { return this->tree_.top.size() + (this->tree_.top.ends_with('/') ? 0 : 1); }
 
     bool ruledOut_(const std::string & path, const Judge & at, bool isFolder) const {
       const std::vector<GitFrame> & frames = this->frames_[at.frames];
@@ -886,9 +869,7 @@ namespace fast_fs_hash {
 
     const GitUntrackedOptions & options_;
     ThreadPool * const pool_;
-    std::string top_;  // its real path
-    std::string gitDir_;
-    size_t oidSize_ = 20;
+    GitQueryTree tree_;  // by its real path
     bool fold_ = false;  // core.ignoreCase
     bool precompose_ = false;
     std::vector<std::string> asked_;  // options_.folders, composed and sorted, a trailing `/` kept
@@ -902,7 +883,7 @@ namespace fast_fs_hash {
   };
 
   /** options' answer into `out`; false where only git can tell. */
-  inline bool git_untracked_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
+  inline bool git_list_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
     return GitUntrackedWalk(options, pool).run(out);
   }
 

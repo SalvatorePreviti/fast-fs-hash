@@ -46,7 +46,7 @@ namespace fast_fs_hash {
 
   class GitTreeDiff : NonCopyable {
    public:
-    GitTreeDiff(GitRepository & repository, const GitDiffOptions & options) :
+    GitTreeDiff(GitObjectRepository & repository, const GitDiffOptions & options) :
       options_(options), repository_(repository), store_(repository.objects.get()), index_(repository.index) {}
 
     /** The answer into `out`; false where only git can tell. */
@@ -448,8 +448,8 @@ namespace fast_fs_hash {
     std::vector<GitRenames::Content> contentsOf_(const std::vector<std::string> & names) {
       using Content = GitRenames::Content;
       std::vector<Content> out(names.size(), Content::UNKNOWN);
-      const GitRepository & repository = this->repository_;
-      const std::optional<std::string> & moved = repository.config.worktree;
+      const GitObjectRepository & repository = this->repository_;
+      const std::optional<std::string> & moved = repository.worktree;
       if (
         repository.top.empty() || repository.bare || !this->options_.attributes ||
         (moved && git_real_folder_(git_absolute_(*moved) ? *moved : repository.gitDir + "/" + *moved) != repository.top)
@@ -483,7 +483,7 @@ namespace fast_fs_hash {
     }
 
     const GitDiffOptions & options_;
-    GitRepository & repository_;
+    GitObjectRepository & repository_;
     GitObjectStore * store_;
     const GitIndexTable & index_;
     std::vector<Asked> asked_;
@@ -496,7 +496,7 @@ namespace fast_fs_hash {
 
   /** options' answer into `out`; false where only git can tell. */
   inline bool git_diff_run(const GitDiffOptions & options, std::string & out) {
-    GitRepository repository;
+    GitObjectRepository repository;
     return repository.open(options) && GitTreeDiff(repository, options).run(out);
   }
 

@@ -60,13 +60,13 @@ namespace fast_fs_hash {
   /** The first digits of options' id that name no other object of its repository into `out`; false where only git can
    *  tell. */
   inline bool git_short_id_run(const GitShortIdOptions & options, std::string & out) {
-    GitRepository repository;
+    GitObjectRepository repository;
     uint8_t oid[GIT_OID_MAX];
     if (!repository.open(options) || !repository.id(options.id, oid)) {
       return false;
     }
     const size_t most = repository.oidSize * 2;
-    std::optional<std::vector<GitConfigEntry>> entries = git_config_run(options.root, false, options.env);
+    std::optional<std::vector<GitConfigEntry>> entries = git_config_run(options.root, GitConfigFiles::ALL, options.env);
     if (!entries) {
       return false;
     }

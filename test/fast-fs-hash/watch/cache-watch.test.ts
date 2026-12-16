@@ -344,9 +344,9 @@ describe("FileHashCache.watch()", () => {
 
     // A full open→write cycle while the watcher is live must not deadlock.
     write(a, "a-changed-longer");
-    await waitFor(() => cache.needsOpen);
-    const session = await cache.open();
-    await session.write();
+    await cache.watcher!.flush(); // its two changes may come in two batches
+    expect(cache.needsOpen).toBe(true);
+    await baseline(cache);
     expect(cache.needsOpen).toBe(false);
   });
 

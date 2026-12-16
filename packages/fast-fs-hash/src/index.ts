@@ -102,6 +102,8 @@ export type {
   RemoveFilesOptions,
   WriteFileAtomicResult,
 } from "./public-types";
+export type { GitRef, GitRefListOptions, GitRefsOptions, GitWorktree } from "./git-refs";
+export { gitRefList, gitRefListSync, gitRefs, gitRefsSync, gitWorktrees, gitWorktreesSync } from "./git-refs";
 export type { WatchSnapshotOptions } from "./Watcher";
 export {
   GitIgnore,
@@ -116,6 +118,8 @@ export {
   gitShortIdSync,
   gitStatus,
   gitStatusSync,
+  gitTracked,
+  gitTrackedSync,
   gitUntracked,
   gitUntrackedSync,
   WatchError,
@@ -132,6 +136,8 @@ export type {
   GitFileStatus,
   GitIgnoreOptions,
   GitStatusOptions,
+  GitTrackedOptions,
+  GitTreeOptions,
   GitUntrackedOptions,
   WatchBackend,
   WatchBackendName,
