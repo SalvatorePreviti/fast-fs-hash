@@ -639,8 +639,9 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
  *   {@link countFiles} sums them.
  * @param options Filtering and traversal options.
  */
-export function dirStats(dir: string | readonly string[], options?: DirStatsSizedOptions): Promise<DirStats>;
+export function dirStats(dir: string | readonly string[], options: DirStatsSizedOptions): Promise<DirStats>;
 export function dirStats(dir: string | readonly string[], options: DirStatsOptions): Promise<DirStatsCounts>;
+export function dirStats(dir: string | readonly string[], options?: DirStatsSizedOptions): Promise<DirStats>;
 export function dirStats(dir: string | readonly string[], options?: DirStatsOptions): Promise<DirStatsCounts> {
   return nativeDirStats(
     countDirs(dir),
@@ -661,8 +662,9 @@ export function dirStats(dir: string | readonly string[], options?: DirStatsOpti
  * @param dir Directory (or array of directories) to scan.
  * @param options Filtering and traversal options.
  */
-export function dirStatsSync(dir: string | readonly string[], options?: DirStatsSizedOptions): DirStats;
+export function dirStatsSync(dir: string | readonly string[], options: DirStatsSizedOptions): DirStats;
 export function dirStatsSync(dir: string | readonly string[], options: DirStatsOptions): DirStatsCounts;
+export function dirStatsSync(dir: string | readonly string[], options?: DirStatsSizedOptions): DirStats;
 export function dirStatsSync(dir: string | readonly string[], options?: DirStatsOptions): DirStatsCounts {
   return nativeDirStatsSync(
     countDirs(dir),

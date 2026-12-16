@@ -42,7 +42,7 @@ namespace fast_fs_hash {
    public:
     using FileId = std::pair<uint64_t, uint64_t>;  // device and inode
 
-    /** `given`, sorted: the roots measured, each counted as one and not again where another root holds it. */
+    /** `given`, sorted, each once: the roots whose own space the caller counts. */
     static void run(
       ThreadPool & pool,
       std::vector<CountQueued> roots,
@@ -60,6 +60,10 @@ namespace fast_fs_hash {
         res.add(walk->res_);
       }
       walk->unref_();
+    }
+
+    static FileId idOf(const struct stat & st) noexcept {
+      return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
     }
 
     /** An entry's hard links: 1 for a folder, whose count is of its subfolders. */
@@ -181,17 +185,28 @@ namespace fast_fs_hash {
     bool list_(CountQueued & folder, DirStatsResult & res, std::vector<CountQueued> & found) const noexcept {
       bool measured = folder.measured;
       const bool isRoot = folder.parent == nullptr;
+      std::shared_ptr<CountOpenDir> parent;
+      if (measured && this->given_.size() > 1) [[unlikely]] {
+        parent = folder.parent;
+      }
       const int fd = count_open_queued_(folder);
       if (fd < 0) {
-        res.unreadable += measured ? 1 : 0;
+        res.unreadable += measured && this->firstUnread_(folder, isRoot, parent.get()) ? 1 : 0;
         return true;
       }
+      parent.reset();
       uint64_t dev = 0;
       if (measured) {
         struct stat st;
         ::fstat(fd, &st);  // no error an open folder gives
         dev = static_cast<uint64_t>(st.st_dev);
-        measured = isRoot || !this->isGiven_(dev, static_cast<uint64_t>(st.st_ino));
+        const FileId id = idOf(st);
+        if (isRoot && this->givenAt_(id) == this->given_.size()) [[unlikely]] {
+          ++res.unreadable;  // another folder or a link took its place since
+          measured = false;
+        } else {
+          measured = this->claim_(id);
+        }
       }
       DIR * dirStream = nullptr;
       bool more = true;
@@ -216,15 +231,31 @@ namespace fast_fs_hash {
       return more;
     }
 
-    bool isGiven_(uint64_t dev, uint64_t ino) const noexcept {
-      return std::ranges::binary_search(this->given_, FileId(dev, ino));
+    /** Where `id` is in `given_`, its size when it is not there. */
+    FSH_FORCE_INLINE size_t givenAt_(const FileId & id) const noexcept {
+      const auto it = std::ranges::lower_bound(this->given_, id);
+      return it != this->given_.end() && *it == id ? static_cast<size_t>(it - this->given_.begin()) : this->given_.size();
     }
 
-    /** Adds the space an entry takes, unless it is a root of its own. */
+    /** False for a folder given that another walk already measures: its own, or that of a root it lies in. */
+    bool claim_(const FileId & id) const noexcept {
+      const size_t at = this->givenAt_(id);
+      return at == this->given_.size() || !this->walked_[at].exchange(true, std::memory_order_relaxed);
+    }
+
+    /** claim_ for a folder that did not open; `parent` holds its name, unless it is a root or no other one is given. */
+    bool firstUnread_(const CountQueued & folder, bool isRoot, const CountOpenDir * parent) const noexcept {
+      struct stat st;
+      return (!isRoot && parent == nullptr) ||
+        ::fstatat(isRoot ? AT_FDCWD : parent->fd, folder.name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+        this->claim_(idOf(st));
+    }
+
+    /** Adds the space an entry takes, unless it is a root, which the caller counts. */
     FSH_FORCE_INLINE void addDisk_(
       DirStatsResult & res, uint64_t dev, uint64_t ino, uint64_t links, uint64_t space
     ) const noexcept {
-      if (!this->isGiven_(dev, ino)) [[likely]] {
+      if (this->givenAt_(FileId(dev, ino)) == this->given_.size()) [[likely]] {
         res.addDisk(dev, ino, links, space);
       }
     }
@@ -363,6 +394,7 @@ namespace fast_fs_hash {
     ThreadPool & pool_;
     const CountFilesOptions & opts_;
     const std::vector<FileId> & given_;
+    mutable std::vector<std::atomic<bool>> walked_ = std::vector<std::atomic<bool>>(given_.size());  // beside `given_`
     const bool hasFilter_ = count_has_filter_(opts_);
     const bool hasExclude_ = !opts_.excludeGlobs->empty();
     const int maxHelpers_;
@@ -389,19 +421,31 @@ namespace fast_fs_hash {
     std::vector<DirStatsWalk::FileId> given;
     res.measured = opts.diskBytes;
     if (opts.diskBytes) {
+      struct Root {
+        DirStatsWalk::FileId id;
+        uint64_t links;
+        uint64_t space;
+      };
+      std::vector<Root> found;
+      found.reserve(stack.size());
       for (CountQueued & root : stack) {
         struct stat st;
         if (::lstat(root.name.c_str(), &st) != 0) {
           ++res.unreadable;
           continue;
         }
-        const DirStatsWalk::FileId id(static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
-        const auto at = std::ranges::lower_bound(given, id);
-        if (at == given.end() || *at != id) {  // else given twice
-          given.insert(at, id);
-          root.measured = S_ISDIR(st.st_mode);  // a link's target counts in the other figures only
-          res.addDisk(id.first, id.second, DirStatsWalk::linksOf(st), DirStatsWalk::spaceOf(st));
-        }
+        root.measured = S_ISDIR(st.st_mode);  // a link's target counts in the other figures only
+        found.push_back(
+          {.id = DirStatsWalk::idOf(st), .links = DirStatsWalk::linksOf(st), .space = DirStatsWalk::spaceOf(st)}
+        );
+      }
+      std::ranges::sort(found, {}, &Root::id);
+      const auto repeated = std::ranges::unique(found, {}, &Root::id);
+      found.erase(repeated.begin(), repeated.end());
+      given.reserve(found.size());
+      for (const Root & root : found) {
+        given.push_back(root.id);
+        res.addDisk(root.id.first, root.id.second, root.links, root.space);
       }
     }
     DirStatsWalk::run(pool, std::move(stack), given, opts, res);

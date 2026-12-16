@@ -318,10 +318,13 @@ describe("pruneFiles moveTo", () => {
 
     it.skipIf(process.platform === "win32")("ends on a moveTo that is a link to itself", async () => {
       const dir = files(freshDir(), { "a/x": "a", "b/x": "b" });
-      const loop = join(freshDir(), "loop");
-      symlinkSync("./loop", loop);
-      const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo: loop, dryRun: true });
-      expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 });
+      // The first reads as the same path each time, the second as a longer one.
+      for (const to of ["loop", "./loop"]) {
+        const loop = join(freshDir(), "loop");
+        symlinkSync(to, loop);
+        const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo: loop, dryRun: true });
+        expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 });
+      }
     });
 
     it("is no candidate for a sweep it is made under by another one", async () => {

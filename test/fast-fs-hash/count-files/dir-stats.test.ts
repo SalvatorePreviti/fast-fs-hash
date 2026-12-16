@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 
 import type { DirStats, DirStatsCounts, DirStatsOptions } from "fast-fs-hash";
 import { dirStats, dirStatsSync } from "fast-fs-hash";
@@ -51,6 +52,19 @@ async function stats(dir: string | string[], options: DirStatsOptions = {}): Pro
   const [a, s] = [await dirStats(dir, options), dirStatsSync(dir, options)];
   expect(a).toEqual(s);
   return a;
+}
+
+const WORKER = join(import.meta.dirname, "..", "_worker-thread-helper.mjs");
+
+/** 60 folders of 4 folders of a 3-byte file each, under `root`. */
+function putWide(root: string): string {
+  for (let i = 0; i < 60; i++) {
+    for (let j = 0; j < 4; j++) {
+      mkdirSync(join(root, `d${i}`, `e${j}`), { recursive: true });
+      writeFileSync(join(root, `d${i}`, `e${j}`, "f"), "abc");
+    }
+  }
+  return root;
 }
 
 describe("dirStats", () => {
@@ -236,19 +250,30 @@ describe("dirStats", () => {
   });
 
   it("answers the same from many calls at once as from one, over more folders than threads", async () => {
-    const root = join(TMP_DIR, "wide");
-    for (let i = 0; i < 60; i++) {
-      for (let j = 0; j < 4; j++) {
-        mkdirSync(join(root, `d${i}`, `e${j}`), { recursive: true });
-        writeFileSync(join(root, `d${i}`, `e${j}`, "f"), "abc");
-      }
-    }
+    const root = putWide(join(TMP_DIR, "wide"));
     const one = { count: 540, files: 240, dirs: 300, others: 0, bytes: 720n };
     // More than the pool has threads: none may wait on a helper that has no thread to start on.
     const many = await Promise.all(Array.from({ length: 64 }, () => dirStats(root, { recursive: true })));
     expect(many).toEqual(many.map(() => one));
     expect(await stats(root, { recursive: true, max: 100 })).toMatchObject({ count: 100 });
     rmSync(root, { recursive: true });
+  });
+
+  it("outlives a worker thread ended while its walks run", async () => {
+    const root = putWide(join(TMP_DIR, "ended"));
+    for (let round = 0; round < 5; round++) {
+      const worker = new Worker(WORKER, { workerData: { mode: "dir-stats", dir: root } });
+      await new Promise((resolve, reject) => worker.once("message", resolve).once("error", reject));
+      await worker.terminate();
+      expect(await stats(root, { recursive: true })).toMatchObject({ count: 540, bytes: 720n });
+    }
+    rmSync(root, { recursive: true });
+  });
+
+  it("types a call that asks nothing new as before, bytes always there", () => {
+    const r: ReturnType<typeof dirStatsSync> = dirStatsSync(TMP_DIR);
+    const bytes: bigint = r.bytes;
+    expect(bytes).toBe(35n);
   });
 
   it.runIf(process.platform === "win32")("gives no disk space on Windows, asked or not", async () => {
@@ -399,9 +424,37 @@ describe("dirStats", () => {
         "a file in it, by each name": [whole, 0],
         "through a link too": [whole + blocks(link), 0],
       });
+      // `max` is every entry of `dir`: it ends the walk before a path given second has its own.
+      expect(await disk([dir, sub], { max: 6 })).toEqual([whole, 0]);
+      expect(await disk([sub, dir], { max: 6 })).toEqual([whole, 0]);
       // A folder the filters leave out of one path's matches but not of the other's is still the other's alone.
       expect(await disk([dir, sub], { match: "g" })).toEqual([blocks(dir, sub, deep), 0]);
       expect(await disk([dir, sub], { recursive: false })).toEqual([blocks(dir, file, sub, join(sub, "deeper")), 0]);
+    });
+
+    it("never counts what a link leads to when one takes the place of a folder during the walk", async () => {
+      const dir = join(ROOT, "swap");
+      const [big, inside, wide] = [join(dir, "big"), join(dir, "inside"), putWide(join(dir, "wide"))];
+      const [folder, link] = [join(inside, "folder"), join(dir, "link")];
+      put(join(big, "f"), 500_000);
+      put(join(folder, "f"), 5000);
+      symlinkSync(big, link, "dir");
+      const limit = async (paths: string[]) => (await stats(paths, { recursive: true, diskBytes: true })).diskBytes!;
+      const given = [big, wide, folder]; // `folder` waits for `wide`: swapped after it was found to be a folder
+      const [asGiven, asEntry] = [await limit(given), await limit([inside])];
+      const own = blocks(link);
+      const swaps = new Int32Array(new SharedArrayBuffer(4));
+      const worker = new Worker(WORKER, { workerData: { mode: "swap", a: folder, b: link, swaps } });
+      try {
+        await expect.poll(() => Atomics.load(swaps, 0)).toBeGreaterThan(0);
+        for (let round = 0; round < 150; round++) {
+          const r = await Promise.all([given, [inside]].map((p) => dirStats(p, { recursive: true, diskBytes: true })));
+          expect(Number(r[0]!.diskBytes)).toBeLessThanOrEqual(Number(asGiven + own));
+          expect(Number(r[1]!.diskBytes)).toBeLessThanOrEqual(Number(asEntry + own));
+        }
+      } finally {
+        await worker.terminate();
+      }
     });
 
     it("never throws while the tree is removed under it, and closes what it opened", async () => {
@@ -452,6 +505,13 @@ describe("dirStats", () => {
         expect([r.diskBytes, r.unreadable]).toEqual(
           isRoot ? [blocks(dir, join(dir, "g"), join(dir, "sub"), join(dir, "sub", "f")), 1] : [blocks(dir), 3],
         );
+        const within = join(ROOT, "unsearchable-in");
+        const shut = join(within, "shut");
+        mkdirSync(shut, { recursive: true });
+        chmodSync(shut, 0);
+        const seen = [await disk(within), await disk([within, shut]), await disk([shut, within])];
+        chmodSync(shut, 0o700);
+        expect(seen).toEqual(seen.map(() => [blocks(within, shut), isRoot ? 0 : 1]));
       } finally {
         chmodSync(dir, 0o700);
       }

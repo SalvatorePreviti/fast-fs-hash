@@ -65,7 +65,8 @@ export interface DirStatsCounts {
   diskBytes?: bigint;
   /**
    * With {@link DirStatsOptions.diskBytes}: how many entries `diskBytes` lacks, as they were gone or could not be read,
-   * a directory that could not be listed and a path given that does not exist included. Absent when `diskBytes` is.
+   * a directory that could not be listed included, and one more for each path given that does not exist or cannot be
+   * looked up. Absent when `diskBytes` is.
    */
   unreadable?: number;
 }
@@ -112,8 +113,9 @@ export interface CountFilesOptions {
 /** Options for {@link dirStats} / {@link dirStatsSync}. */
 export interface DirStatsOptions extends CountFilesOptions {
   /**
-   * Sum the files' sizes in {@link DirStats.bytes}. Default `true`. `false` leaves `bytes` out: on Linux and macOS that
-   * saves reading each file's size, the main cost of the scan. On Windows sizes cost nothing.
+   * Sum the files' sizes in {@link DirStats.bytes}. Default `true`. `false` leaves `bytes` out and saves
+   * reading each file's size: the main cost of the scan on Linux, on macOS only in directories of many files. On
+   * Windows sizes cost nothing.
    */
   bytes?: boolean;
   /**

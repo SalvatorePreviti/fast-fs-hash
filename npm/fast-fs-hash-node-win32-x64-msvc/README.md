@@ -1788,11 +1788,11 @@ await countFiles("src", { recursive: true, extensions: "ts", exclude: "node_modu
 Count entries — broken down into **files / dirs / others** — and sum the files' sizes in a single native
 pass. That's the count-plus-total-bytes you'd otherwise build from a `readdir` + a `stat` per file (each
 `stat` a separate syscall / async round-trip). `bytes` is a `bigint`, so multi-terabyte trees never lose
-precision. On Windows the size comes free from the directory read; on POSIX only regular files are `lstat`'d.
+precision. The sizes come with the directory read on Windows and macOS; on Linux each regular file is `lstat`'d.
 
-Takes the exact same options as [`countFiles`](#count-files) (`match`, `extensions`, `exclude`, `max`,
-`recursive`, `onlyFiles`, `skipHidden`) and accepts an array of directories to sum across them. Every entry is tallied
-by default; `bytes` always sums regular-file sizes only. Tolerant — a missing or unreadable directory
+Takes the options of [`countFiles`](#count-files) (`match`, `extensions`, `exclude`, `max`, `recursive`, `onlyFiles`,
+`skipHidden`) and two more, below, and accepts an array of directories to sum across them. Every entry is tallied by
+default; `bytes` always sums regular-file sizes only. Tolerant — a missing or unreadable directory
 yields all-zeros.
 
 The result is `{ count, files, dirs, others, bytes }`: `count` = total matched entries, `files` /
@@ -1843,18 +1843,18 @@ const counts = await dirStats("src", { recursive: true, bytes: false });
 const here = dirStatsSync(".");
 ```
 
-| Function                      | Description                                                      |
-| ----------------------------- | ---------------------------------------------------------------- |
-| `dirStats(dir, options?)`     | Breakdown + summed size on the pool thread → `Promise<DirStats>` |
-| `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`               |
+| Function                      | Description                                                   |
+| ----------------------------- | ------------------------------------------------------------- |
+| `dirStats(dir, options?)`     | Breakdown + summed size on pool threads → `Promise<DirStats>` |
+| `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`            |
 
 `DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`. Beside the options of
 [`countFiles`](#count-files), two choose the figures that cost something; the counts come free with the listing:
 
-| Option      | Type      | Default | Description                                                                                                                 |
-| ----------- | --------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size, most of the time on Linux and macOS.          |
-| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link. |
+| Option      | Type      | Default | Description                                                                                                                                      |
+| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size: most of the time on Linux, on macOS only in folders of many files. |
+| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link.                      |
 
 `diskBytes` is what the matched entries are allocated, as `du` counts it:
 
@@ -1862,7 +1862,7 @@ const here = dirStatsSync(".");
 - Everything counts once over all the paths given: a file of several hard links, a path given twice or inside another.
 - Each path given counts itself too, whatever the filters: a folder, a file or a link. The entries of a link's target
   then count in the other figures only.
-- An entry that is gone or cannot be read never throws: `unreadable` counts it, as it does a path that does not exist.
+- An entry that is gone or cannot be read never throws: `unreadable` counts it, and each path given that does not exist.
 - On Windows both figures are absent.
 
 A tree of many folders is read by a few pool threads at once, unless `max` is set.
