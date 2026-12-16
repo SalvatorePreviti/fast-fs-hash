@@ -22,16 +22,14 @@ namespace fast_fs_hash {
    * shutdown() sets the flag, wakes all, joins all — draining remaining tasks first.
    * trim() wakes idle threads so they can check and exit if no work is pending.
    *
-   * Task queue is FIFO: tasks are executed in the order they are submitted.
-   * Uses a TTAS spinlock-guarded intrusive linked list (head/tail pointers).
-   * The critical section is ~2 pointer operations so contention is negligible.
+   * Tasks run in the order they are submitted, but walks over walk_limit_ wait and the tasks after them pass: walks
+   * and the other tasks have an intrusive FIFO list each, guarded by one TTAS spinlock held for a few operations.
    *
    * Wakeup signaling uses an idle_count_ to avoid wasted semaphore posts:
    * only threads that are actually blocked in wait_for_ms() are woken.
    *
    * Short tasks share one thread; one that will keep its thread says so (long_task), and the pool has a thread
-   * more than those, up to the cap; a lock wait goes past the cap. Walks over walk_limit_ wait, and the tasks queued
-   * after them pass.
+   * more than those, up to the cap; a lock wait goes past the cap.
    */
   class ThreadPool : NonCopyable {
    public:
@@ -172,7 +170,9 @@ namespace fast_fs_hash {
       const bool walk = task.walk;  // once pushed, the task may run and free itself
       this->push_task_(&task);
       this->ensure_threads_(1, walk);
-      if (!walk || this->walk_may_run_()) {
+      if (walk) {
+        this->notify_walks_(1);
+      } else {
         this->notify_one_();
       }
     }
@@ -185,9 +185,7 @@ namespace fast_fs_hash {
         this->push_task_(tasks[i]);
       }
       this->ensure_threads_(count, true);
-      if (this->walk_may_run_()) {
-        this->notify_n_(count);
-      }
+      this->notify_walks_(count);
     }
 
     /** Wake idle threads so they can self-terminate if no work is pending. */
@@ -403,7 +401,8 @@ namespace fast_fs_hash {
       this->q_release_();
     }
 
-    /** True if one more walk may run beside the tasks that keep their threads. */
+    /** True if one more walk may run beside the tasks that keep their threads. Under q_lock_: a task moves between the
+     *  counts under it, so it is never seen in two. */
     FSH_FORCE_INLINE bool walk_may_run_() const noexcept {
       return this->walk_count_.load(std::memory_order_relaxed) + this->long_count_.load(std::memory_order_relaxed) +
         this->wait_count_.load(std::memory_order_relaxed) <
@@ -464,6 +463,16 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Wake up to `n` threads for walks just queued, when one may run: else a walk that ends takes the next. */
+    void notify_walks_(int n) noexcept {
+      this->q_acquire_();
+      const bool run = this->walk_may_run_();
+      this->q_release_();
+      if (run) {
+        this->notify_n_(n);
+      }
+    }
+
     /** Post up to n semaphore wakes, capped by the current idle count.
      *  Same lost-wakeup guarantee as notify_one_. */
     void notify_n_(int n) noexcept {
@@ -479,9 +488,11 @@ namespace fast_fs_hash {
       if (worker == nullptr || worker->counted == &(worker->pool->*count)) {
         return;
       }
+      worker->pool->q_acquire_();
       worker->uncount();
       worker->counted = &(worker->pool->*count);
       worker->counted->fetch_add(1, std::memory_order_relaxed);
+      worker->pool->q_release_();
       worker->pool->spare_thread_();
     }
 
@@ -497,6 +508,16 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Only raises it, as the counts `limit` comes from may be old by now; a thread that exits lowers it. */
+    FSH_NO_INLINE void raise_walk_limit_(int limit) noexcept {
+      this->q_acquire_();
+      this->walk_limit_.store(
+        std::max(limit, this->walk_limit_.load(std::memory_order_relaxed)), std::memory_order_relaxed
+      );
+      this->q_release_();
+      this->notify_one_();  // a thread may be idle with a walk waiting
+    }
+
     /** Ensure at least `needed` threads exist beside those long tasks keep, up to the cap, spawning if necessary.
      *  `walks`: only walks wait, for which no thread starts beside more than MAX_LONG_WALKS others. */
     FSH_FORCE_INLINE void ensure_threads_(int needed, bool walks = false) noexcept {
@@ -506,13 +527,8 @@ namespace fast_fs_hash {
       const int threads = this->thread_count_.load(std::memory_order_acquire);
       needed += waits + this->long_count_.load(std::memory_order_relaxed);
       const int forWalks = std::min(needed + std::min(running, MAX_LONG_WALKS), cap);
-      const int limit = this->walk_limit_.load(std::memory_order_relaxed);
-      const int newLimit = std::max(forWalks, std::min(limit, threads));
-      if (newLimit != limit) [[unlikely]] {
-        this->q_acquire_();
-        this->walk_limit_.store(newLimit, std::memory_order_relaxed);
-        this->q_release_();
-        this->notify_one_();  // a thread may be idle with a walk waiting
+      if (forWalks > this->walk_limit_.load(std::memory_order_relaxed)) [[unlikely]] {
+        this->raise_walk_limit_(forWalks);
       }
       needed = walks ? forWalks : std::min(needed + running, cap);
       if (threads >= needed) [[likely]] {
@@ -571,6 +587,18 @@ namespace fast_fs_hash {
 #endif
     }
 
+    /** True if no task waits, so a thread may exit and leave `threads`: no more walks than those run at once then. */
+    bool leave_queue_(int threads) noexcept {
+      this->q_acquire_();
+      const bool idle = !this->q_has_work_.load(std::memory_order_relaxed);
+      if (idle) {
+        const int limit = this->walk_limit_.load(std::memory_order_relaxed);
+        this->walk_limit_.store(std::max(1, std::min(limit, threads)), std::memory_order_relaxed);
+      }
+      this->q_release_();
+      return idle;
+    }
+
     /**
      * Try to unregister and detach this thread from the pool.
      * Returns true if the thread was detached and MUST exit immediately.
@@ -612,10 +640,7 @@ namespace fast_fs_hash {
           }
           this->thread_count_.store(last, std::memory_order_release);
 
-          this->q_acquire_();
-          const bool still_has_work = this->q_has_work_.load(std::memory_order_relaxed);
-          this->q_release_();
-          if (still_has_work) {
+          if (!this->leave_queue_(last)) {
             this->handles_[last] = h;
             this->thread_ids_[last] = my_id;
             this->thread_count_.store(count, std::memory_order_release);
@@ -636,10 +661,7 @@ namespace fast_fs_hash {
           }
           this->thread_count_.store(last, std::memory_order_release);
 
-          this->q_acquire_();
-          const bool still_has_work = this->q_has_work_.load(std::memory_order_relaxed);
-          this->q_release_();
-          if (still_has_work) {
+          if (!this->leave_queue_(last)) {
             this->threads_[last] = my_tid;
             this->thread_count_.store(count, std::memory_order_release);
             return false;

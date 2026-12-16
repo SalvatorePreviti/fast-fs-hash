@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "3e9bb8726423af80b0ac94fbeab81b8a838db949031c56948882acc02d8afc29",
+      "sha256": "86256e85dc98c8d955b947292d9ce660b84036d7e5b8c833c244df95603aa3f5",
       "bytes": 93675,
       "lines": 2686
     },
@@ -139,8 +139,8 @@
         "lines": 178
       },
       "core/AddonTask.h": {
-        "sha256": "456d37eb94f384c3542c78a18b723a3a8d51cd581fb07c5e799aafa462dc4a74",
-        "bytes": 738,
+        "sha256": "1823257c93be9d8ed83130e38107ec5aefca81c276eeb5fecc8962222b4112ec",
+        "bytes": 745,
         "lines": 24
       },
       "core/AddonWorker.h": {
@@ -189,9 +189,9 @@
         "lines": 197
       },
       "core/ThreadPool.h": {
-        "sha256": "785f3d570a61371b3eb53aa5bc5fbbc8c6f0c5da7f8b1bd6af3b4e6f23b6978c",
-        "bytes": 28856,
-        "lines": 758
+        "sha256": "9083169a2c2740d780e0f86c41a558ead50ec94d2989190795da5b2e82972a32",
+        "bytes": 29663,
+        "lines": 780
       },
       "core/WalkCrew.h": {
         "sha256": "6856ac0b33bbda5de467fb271b57a17c02500819bf4b74ac5e5b6937fb0452ac",

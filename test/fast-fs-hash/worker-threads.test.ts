@@ -10,7 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
@@ -186,28 +186,39 @@ describe("Worker Threads", () => {
       10_000,
     );
 
-    // The pool has at most a thread per CPU, so the find needs one more than the walks that run at once.
-    it.skipIf(process.platform === "win32" || availableParallelism() < 4).each([
+    for (const [name, walks] of [
       ["a walk", 1],
       ["three walks", 3],
       ["more walks than run at once", 5],
-    ])(
-      "completes beside %s whose snapshot is not there to read yet",
-      async (_name, walks) => {
-        const fifo = makeFifo(`beside-walk-${walks}.fifo`);
-        const worker = start("find-beside", { held: "events", fifo, find: "a.txt", walks });
-        onTestFinished(async () => {
-          const end = await open(fifo, "r+");
-          await worker.terminate();
-          await end.close();
-        });
-        expect(await once(worker, "message")).toEqual([{ found: fileA() }]);
-        const held = once(worker, "message");
-        await using _end = await open(fifo, "w");
-        expect(await held).toEqual([{ held: Array.from({ length: walks }, () => ["a.txt"]) }]);
-      },
-      10_000,
-    );
+    ] as const) {
+      const atOnce = Math.min(walks, 3);
+      // The pool has at most a thread per CPU, two at least, and the find needs one more than the walks at once.
+      it.skipIf(process.platform === "win32" || (availableParallelism() <= atOnce && atOnce > 1))(
+        `completes beside ${name} whose snapshot is not there to read yet`,
+        async () => {
+          const fifos = Array.from({ length: walks }, (_, i) => makeFifo(`beside-walk-${walks}-${i}.fifo`));
+          const worker = start("find-beside", { held: "events", fifo: fifos[0], fifos, find: "a.txt" });
+          onTestFinished(async () => {
+            const left = await Promise.all(fifos.map((fifo) => open(fifo, "r+")));
+            const ended = worker.terminate();
+            await Promise.all(left.map((end) => end.close()));
+            await ended;
+          });
+          expect(await once(worker, "message")).toEqual([{ found: fileA() }]);
+
+          // The walks over the limit have not opened theirs: without a reader, open() fails with ENXIO.
+          for (const fifo of fifos.slice(atOnce)) {
+            expect(() => openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)).toThrow("ENXIO");
+          }
+
+          const held = once(worker, "message");
+          const ends = await Promise.all(fifos.map((fifo) => open(fifo, "w"))); // lets each walk go on
+          await Promise.all(ends.map((end) => end.close()));
+          expect(await held).toEqual([{ held: Array.from({ length: walks }, () => ["a.txt"]) }]);
+        },
+        10_000,
+      );
+    }
   });
 
   // - Cross-thread FileHashCache lock serialization

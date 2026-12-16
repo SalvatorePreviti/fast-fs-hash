@@ -6,7 +6,7 @@
 namespace fast_fs_hash {
 
   /** Base class for tasks queued on the ThreadPool.
-   *  Provides an intrusive next_ pointer for the spinlock-guarded FIFO queue
+   *  Provides an intrusive next_ pointer for the pool's spinlock-guarded FIFO lists
    *  and a virtual run() method called by the worker thread. */
   struct AddonTask {
     AddonTask * next_ = nullptr;
