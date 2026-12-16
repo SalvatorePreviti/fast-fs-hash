@@ -34,9 +34,9 @@ namespace fast_fs_hash {
     GitSystemFiles system;
     GitConfig config;
 
-    /** Reads them for the innermost work tree holding `root`; false when there is none. Walks PATH: called on the
-     *  thread running the query. */
-    bool read(const std::string & root, const GitEnv & env) {
+    /** Reads them for the innermost work tree holding `root`, every config entry to `entries` when given; false when
+     *  there is none. Walks PATH: called on the thread running the query. */
+    bool read(const std::string & root, const GitEnv & env, GitConfigEntries * entries = nullptr) {
       const std::vector<std::string> tops = git_work_tree_tops({root});
       if (tops.empty()) {
         return false;
@@ -46,7 +46,7 @@ namespace fast_fs_hash {
       git_top_dirs_(this->top, files, this->gitDir, this->commonDir);
       this->xdgGit = git_xdg_dir_(env);
       this->system = git_system_files_(env);
-      git_read_configs_(env, this->system, this->xdgGit, this->config, files, this->gitDir, this->commonDir);
+      git_read_configs_(env, this->system, this->xdgGit, this->config, files, this->gitDir, this->commonDir, entries);
       return true;
     }
 

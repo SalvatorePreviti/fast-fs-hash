@@ -511,8 +511,8 @@ namespace fast_fs_hash {
         GitConfig config;
         GitStampedFiles files;
         const std::string noHome;
-        GitConfigScope scope{.home = noHome, .gitDir = this->gitDir};
-        git_config_read_(this->commonDir + "/config", config, files, scope, true);
+        GitConfigScope scope{.home = noHome, .gitDir = this->gitDir, .commonDir = this->commonDir};
+        git_config_read_(this->commonDir + "/config", config, files, scope, GitConfigRole::REPOSITORY);
         this->oidSize = config.sha256 ? 32 : 20;
       }
       uint8_t moved = 0;

@@ -35,6 +35,7 @@ namespace fast_fs_hash {
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_bool_(str(value.Get("noSystem")), false),
       .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
+      .acrossFilesystem = git_config_bool_(str(value.Get("acrossFilesystem")), false),
     };
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for

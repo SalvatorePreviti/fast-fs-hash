@@ -42,6 +42,17 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** A fresh id for a temp name: the pid, a counter and the clock, hashed, as two PID namespaces may share a folder. */
+  inline uint64_t fsh_temp_id() noexcept {
+    static std::atomic<uint64_t> seq{0};
+    const uint64_t parts[3] = {
+      static_cast<uint64_t>(fsh_current_pid()),
+      seq.fetch_add(1, std::memory_order_relaxed),
+      fsh_now_stamp(),
+    };
+    return XXH3_64bits(parts, sizeof(parts));
+  }
+
   /**
    * Does `path` already hold exactly these bytes? A writer that leaves an unchanged file alone keeps
    * its mtime — which is what everything watching it keys on, from a test runner deciding to rerun to a
@@ -139,20 +150,13 @@ namespace fast_fs_hash {
 #else
     const char * const target = path;
 #endif
-    static std::atomic<uint64_t> seq{0};
     char tmp[FSH_MAX_PATH];
     FfshFile file;
     for (int attempt = 0; !file; ++attempt) {
       if (attempt == 8) [[unlikely]] {
         return "writeFileAtomic: cannot create temp file";
       }
-      const uint64_t parts[3] = {
-        static_cast<uint64_t>(fsh_current_pid()),
-        seq.fetch_add(1, std::memory_order_relaxed),
-        fsh_now_stamp(),
-      };
-      const int n =
-        snprintf(tmp, sizeof(tmp), "%s.%08x.tmp", target, static_cast<unsigned>(XXH3_64bits(parts, sizeof(parts))));
+      const int n = snprintf(tmp, sizeof(tmp), "%s.%08x.tmp", target, static_cast<unsigned>(fsh_temp_id()));
       if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) [[unlikely]] {
         return "writeFileAtomic: path too long";
       }

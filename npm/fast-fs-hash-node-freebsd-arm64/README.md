@@ -47,6 +47,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
+  - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
   - [Find Nearest File](#find-nearest-file) — walk up for a named file, optionally reading it in the same pass
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
@@ -70,6 +71,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
 | **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
 | **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
+| **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -78,6 +80,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                                   |
+| **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                                |
 | **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                                               |
@@ -89,9 +92,9 @@ Every export, grouped by the job it does. Each links to its section.
 | **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
-(`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
+(`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`, `gitUntrackedSync`).
+`gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
 
 ---
 
@@ -752,6 +755,63 @@ The answer is `null`, never a guess, where only git can tell:
   than on disk or in the index;
 - a name in `folders` lies in a nested repository that is ignored or holds tracked files or, with `ignored` and
   `directory`, in an ignored folder: git may list that one whole.
+
+### Git config entries
+
+`gitConfigEntries(options?)` lists every entry of git's config for a work tree, as `git config --list` prints them,
+without running git.
+
+```ts
+import { gitConfigEntries, gitConfigEntriesSync } from "fast-fs-hash";
+
+const entries = await gitConfigEntries({ root: "/repo" });
+// e.g. [["user.name", "Ada"], ["core.bare", "false"], ["branch.Main.remote", "origin"], ["alias.x", null]]
+const name = entries?.findLast(([key]) => key === "user.name")?.[1];
+const own = gitConfigEntriesSync({ root: "/repo", local: true });
+```
+
+- The order is git's: the system's file, the user's, the repository's, `config.worktree` under
+  `extensions.worktreeConfig`, then the entries of `GIT_CONFIG_COUNT`. Each `include.path`, and each `includeIf` whose
+  condition holds, is read where it stands; a missing one is skipped. A key set several times is listed each time, and
+  the last one is the one git takes for a single value.
+- A key has its section and its name in lower case and its subsection as written. The value is unquoted, and `null` for a
+  key written with no `=`, which git takes for true.
+- The options are `gitStatus`'s, and `local`: only the repository's own file and what it includes, as
+  `git config --local --includes --list`. `root` is taken by its real path, as git does: below a link, the work tree is
+  the one the link leads into.
+
+The answer is `null`, never a part of the list, where git would fail or only git can tell:
+
+- git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest past
+  git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
+- a key or a value is not valid UTF-8, which a string cannot hold;
+- `root` is no folder, no work tree holds its real path, or that lies in a bare repository, in the `.git` folder or
+  below a `.git` that is no valid git directory; with `local`, the repository has no config file;
+- the work tree's top is on another file system than `root` (but on Windows) and `GIT_DISCOVERY_ACROSS_FILESYSTEM` is
+  not true;
+- the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder (git
+  itself takes an absolute one whose last folder alone is missing);
+- only some versions of git know the repository's format, one of its extensions (even where no
+  `core.repositoryformatversion` makes git read them) or an `includeIf` condition; or a number in one of these has a
+  unit or another base;
+- an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or such a condition starts from a home
+  that does not resolve;
+- a `gitdir:` condition matches only the spelling `root` or a linked `.git` gives the git directory, not its real path:
+  git takes the spelling from the `PWD` it is started with;
+- an `onbranch:` condition meets a reftable repository, a `HEAD` that is a symlink, or a branch that names another ref
+  or holds no object id;
+- a remote's `url` has no value, or stands in a file an `includeIf` includes, where a `hasconfig:` condition asks for
+  the URLs;
+- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is
+  set, `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM`
+  is no boolean;
+- a `GIT_CONFIG_COUNT` entry is one git refuses, includes a file or sets a remote's URL, or the environment names a home
+  or a config file by a relative path;
+- the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on
+  `PATH`, the first one is a script or lies in `/nix/store`, or on Windows, where it is not looked for.
+
+The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with another
+`sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
 
 ### Dispose
 
@@ -1478,6 +1538,68 @@ if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
 `data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an
 `ArrayBuffer`. It is copied before the write is queued, so the caller may reuse the buffer
 immediately.
+
+---
+
+## Clone a Tree
+
+Copy a file, a symbolic link or a folder with all it holds to a path that does not exist yet. The copy
+appears there at once, complete; when anything fails, nothing does.
+
+```ts
+import { cloneTree } from "fast-fs-hash";
+
+const { skipped } = await cloneTree("project", "backup/project");
+
+// without the folders of that name, at every depth
+await cloneTree("project", "backup/sources", { exclude: "node_modules" });
+```
+
+| Function                            | Description                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `cloneTree(from, to, options?)`     | Copy on the pool threads → `Promise<CloneTreeResult>`                     |
+| `cloneTreeSync(from, to, options?)` | The same, blocking the JS thread; throws what the other form rejects with |
+
+| Option        | Default | Description                                                                                                                                                                                                                                                  |
+| ------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exclude`     | —       | Glob(s) of names left out at every depth, with all they hold. `from` itself is never matched                                                                                                                                                                 |
+| `copyOnWrite` | —       | Unset: files share their disk blocks with the source until one is written, where the file system can (APFS, Btrfs, XFS, ReFS), else their bytes are copied. `true`: required, the call fails where a file cannot. `false`: never, every byte is written anew |
+
+- **Kept:** permissions, access and modification times, the holes of a sparse file, symbolic links as links with their
+  exact text, and hard links between names of the tree. On macOS also extended attributes, access control lists and the
+  hidden flag; on Linux the `user.*` attributes and POSIX access control lists.
+- **Not kept:** the owner (the copy is yours), so nor a file's set-user-id and set-group-id bits. On macOS the locked
+  flags, and list entries the source inherited: the copy inherits its own from the folder of `to`, as with `cp -p`. On
+  Linux file capabilities and the `security.*` and `trusted.*` attributes.
+- **No link is followed,** `from` itself included: what it leads to is neither read nor changed.
+- **Sockets, pipes and devices** are left out; `skipped` lists their absolute paths.
+- A file system mounted inside `from` is copied too. Missing parent folders of `to` are made.
+
+A failure has the `code`, `path` (what failed) and `dest` of node's `fs` errors:
+
+| `code`             | When                                                                                                                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EEXIST`           | `to` exists, if only as a dangling link. It is left as it is, also when it came during the copy                                                                                                           |
+| `EINVAL`           | `to` is inside `from`, or `from` is a socket, a pipe or a device                                                                                                                                          |
+| `EBUSY`            | a file or folder of `from` was changed during its copy                                                                                                                                                    |
+| `EACCES`           | something in `from` cannot be read, or the folder of `to` takes no new entry (`EPERM` on Windows)                                                                                                         |
+| `EXDEV`, `ENOTSUP` | `copyOnWrite: true` on files that cannot share blocks; always on Windows and FreeBSD, which do not tell. On Windows also `copyOnWrite: false` on a volume that may share them unasked (ReFS, a Dev Drive) |
+
+An empty path, or one holding a NUL, throws a `TypeError`.
+
+On APFS, where one system call clones a whole folder, a file rewritten in place during that call is not noticed: its copy
+holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY`.
+
+The copy is made beside `to` as `.fsh-<16 hex digits>.tmp` and then renamed. A process killed meanwhile, or ended by
+`process.exit()`, leaves it there: one that no longer grows is safe to delete.
+
+On APFS a folder is cloned in one system call: 20,000 small files took 0.34 s, against 3.3 s for `cp -Rc` and 4.3 s for
+`fs.cpSync`. With `exclude` or `copyOnWrite: false`, and for a folder holding a socket, a pipe, a mounted file system, a
+locked entry or an access control list, or copied into one whose list is inherited, it is copied entry by entry on
+several threads: 2.1 s on the same files, 3.6 s by their bytes.
+
+Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), a file made at `to` at the very moment the copy
+is put there can still be replaced.
 
 ---
 

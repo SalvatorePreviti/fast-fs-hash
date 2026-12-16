@@ -57,6 +57,20 @@ export interface GitUntrackedOptions extends GitStatusOptions {
   folders?: readonly string[] | undefined;
 }
 
+/** Options for {@link gitConfigEntries} / {@link gitConfigEntriesSync}. */
+export interface GitConfigOptions extends GitStatusOptions {
+  /** A folder in the work tree (relative: against the working directory): the innermost one holding a `.git` at or
+   *  above its real path. Default the working directory. */
+  root?: string | undefined;
+  /** Only the entries of the repository's own config file (a linked worktree's main repository's) and of the files it
+   *  includes, as `git config --local --includes`. Default false: the system's and the user's files too. */
+  local?: boolean | undefined;
+}
+
+/** One entry of git's config: the key, its section and name in lower case and its subsection as written
+ *  (`branch.Main.remote`), and the value, `null` for a key written with no `=` (git takes it for true). */
+export type GitConfigEntry = [key: string, value: string | null];
+
 /**
  * Public types for the fast-fs-hash file watcher.
  *

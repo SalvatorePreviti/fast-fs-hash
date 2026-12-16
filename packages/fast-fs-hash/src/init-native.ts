@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import type {
+  CloneTreeResult,
   DirStatsCounts,
   NearestFile,
   NearestProjectFiles,
@@ -49,6 +50,8 @@ export interface WatchNativeGitEnv {
   noSystem: string;
   /** GIT_ATTR_NOSYSTEM, a git boolean; empty when unset. */
   attrNoSystem: string;
+  /** GIT_DISCOVERY_ACROSS_FILESYSTEM, a git boolean; empty when unset. */
+  acrossFilesystem: string;
   /** PATH: the git whose system files are read. */
   path: string;
   /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */
@@ -321,6 +324,21 @@ export interface BindingExportNative {
     bytes: boolean,
     diskBytes: boolean,
   ): DirStatsCounts;
+  /** Absolute paths; `copyOnWrite` undefined: where the file system can. */
+  cloneTree(
+    this: void,
+    from: string,
+    to: string,
+    exclude: readonly string[] | undefined,
+    copyOnWrite: boolean | undefined,
+  ): Promise<CloneTreeResult>;
+  cloneTreeSync(
+    this: void,
+    from: string,
+    to: string,
+    exclude: readonly string[] | undefined,
+    copyOnWrite: boolean | undefined,
+  ): CloneTreeResult;
   pruneFiles(this: void, ...args: NativePruneArgs): Promise<PruneResult>;
   pruneFilesSync(this: void, ...args: NativePruneArgs): PruneResult;
   watchStart(
@@ -398,6 +416,19 @@ export interface BindingExportNative {
   ): (string | null)[];
   gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
+  /** Git's config entries for the work tree holding `root`, null where git fails or only git can tell. */
+  gitConfigEntries(
+    this: void,
+    root: string,
+    local: boolean,
+    env: WatchNativeGitEnv,
+  ): Promise<[key: string, value: string | null][] | null>;
+  gitConfigEntriesSync(
+    this: void,
+    root: string,
+    local: boolean,
+    env: WatchNativeGitEnv,
+  ): [key: string, value: string | null][] | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

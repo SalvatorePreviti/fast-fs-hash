@@ -20,6 +20,7 @@
  *   watch-limit-racy, watch-limit-tracked: kqueue swapping to polling at its limit (each described at its code).
  *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
  *   poll-threads: a polling watcher's pool threads after a tick and after a flush(); prints { tick, flush } as JSON.
+ *   clone-trees: clones `from` to each of `to`, `rounds` times over, all at once; prints how each call ended as JSON.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
@@ -28,7 +29,7 @@
  *              is only observable in a process the test runner does not hold open.
  */
 
-import { digestFile, FileHashCache, threadPoolTrim, watch } from "fast-fs-hash";
+import { cloneTree, digestFile, FileHashCache, threadPoolTrim, watch } from "fast-fs-hash";
 
 const args = JSON.parse(process.argv[2]);
 
@@ -230,7 +231,8 @@ if (args.mode === "watch-limit-racy") {
   const baselineAt = Date.now();
   await sleep(closedS * 1000 + 3100 - Date.now());
   for (let i = 0; i < args.past; ++i) {
-    writeFileSync(join(args.dir, `n${i}.txt`), "1"); // past the limit: the swap
+    // Past the limit: the swap. Empty, so made in one step: a scan between a creation and its write tells an update.
+    writeFileSync(join(args.dir, `n${i}.txt`), "");
   }
   await w.flush(); // the poll's first scan, reading the rewrites after them or before
   await w.flush(); // a scan after them
@@ -349,6 +351,15 @@ if (args.mode === "poll-threads") {
   const flush = threads() - before;
   void w.close();
   writeSync(1, `${JSON.stringify({ tick, flush })}\n`);
+}
+
+if (args.mode === "clone-trees") {
+  const ends = [];
+  for (let round = 0; round < args.rounds; ++round) {
+    const calls = args.to.map((to) => cloneTree(args.from, to, args.options));
+    ends.push(...(await Promise.allSettled(calls)).map((call) => call.reason?.code ?? "copied"));
+  }
+  console.log(JSON.stringify(ends));
 }
 
 if (args.mode === "trim-race") {
