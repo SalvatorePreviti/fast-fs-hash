@@ -29,16 +29,14 @@ namespace fast_fs_hash {
   /**
    * The next folders a walk will read, listed ahead of it (`Listing::list`) by pool threads in the order it reads them,
    * the last offered first when `DEPTH_FIRST`, each once, by the walk when it reaches one no helper has. An ending walk
-   * waits only for the listings being made: list() may read what the walk owns.
+   * waits only for the listings being made: list() may read what the walk owns. A thread with nothing to do stays awake
+   * `Listing::AWAKE` for the other side before it sleeps or leaves.
    */
   template <typename Listing, bool DEPTH_FIRST = false>
   class ListAhead : NonCopyable {
    public:
     // A large work tree's walk on 16 cores at load 5, against one thread: 2 helpers 1.8x faster, 3 2.5x, 4 2.1x.
     static constexpr int MAX_HELPERS = 3;
-    // How long a thread stays awake for the other side, a sleep and its wake costing more than listing a folder: on
-    // Linux a warm walk of 20,000 entries is 1.2x slower than on one thread with none, 2x faster with this.
-    static constexpr std::chrono::microseconds AWAKE{50};
     // The folders offered at once, so at most these listings are held ahead of the walk, depth first per folder on its
     // path: there 8 lists as fast as 16 to 64.
     static constexpr size_t WINDOW = 8;
@@ -160,13 +158,13 @@ namespace fast_fs_hash {
       this->waitingFor_.store(nullptr, std::memory_order_relaxed);
     }
 
-    /** Whether `ready` came true within AWAKE. */
+    /** Whether `ready` came true within Listing::AWAKE. */
     template <typename Ready>
     static bool awake_(const Ready & ready) noexcept {
       if (ready()) {
         return true;
       }
-      const auto end = std::chrono::steady_clock::now() + AWAKE;
+      const auto end = std::chrono::steady_clock::now() + Listing::AWAKE;
       while (std::chrono::steady_clock::now() < end) {
         for (int i = 0; i < 16; ++i) {
           cpu_pause();
@@ -200,7 +198,7 @@ namespace fast_fs_hash {
     }
 
     void help_(Helper & self) noexcept {
-      bool idle = false;  // nothing came in all of AWAKE
+      bool idle = false;  // nothing came in all of Listing::AWAKE
       for (;;) {
         Listing * listing = nullptr;
         bool leave = false;

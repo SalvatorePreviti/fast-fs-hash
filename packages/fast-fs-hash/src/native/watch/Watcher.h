@@ -606,6 +606,9 @@ namespace fast_fs_hash {
     /** The highest barrier asked; read by backends on any thread. */
     uint64_t barrierAsked() const noexcept { return this->barrierAsked_.load(std::memory_order_acquire); }
 
+    /** The highest barrier a caller asked (barrierCalled_; loop thread). */
+    uint64_t barrierCalled() const noexcept { return this->barrierCalled_; }
+
     /** The highest barrier asked and not yet met, or 0 (loop thread). */
     uint64_t barrierOutstanding() const noexcept {
       const uint64_t asked = this->barrierAsked_.load(std::memory_order_relaxed);

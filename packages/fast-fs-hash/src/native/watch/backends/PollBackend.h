@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -547,6 +548,7 @@ namespace fast_fs_hash {
    *  `.git` and `.gitignore` are among its names. `opened` false: the folder could not be opened; `ok` false: the
    * volume refused the bulk read, the entries are to be discarded. */
   struct PollBulkListing : ListAheadSlot {
+    static constexpr std::chrono::microseconds AWAKE{0};  // 50 us: 1.1-1.3x the CPU, in the same time
     std::string rel;
     std::string abs;
     std::vector<std::pair<std::string, FileMeta>> staged;
@@ -849,6 +851,9 @@ namespace fast_fs_hash {
   /** One folder read ahead of the walk: the entries its parent's set keeps, each named by its path below the walk's
    *  root. `judged` false: a `.git` or `.gitignore` in it may judge them, which only the walk reads. */
   struct PollFolderListing : ListAheadSlot {
+    // A sleep and its wake cost more than listing a folder: on Linux a warm walk of 20,000 entries is 1.2x slower than
+    // on one thread with none, 2x faster with this.
+    static constexpr std::chrono::microseconds AWAKE{50};
     const PollEntryRules * rules = nullptr;
     const PollWalkBases::Set * set = nullptr;
     uint64_t dev = 0;  // on Windows, the folder's volume serial
@@ -868,7 +873,7 @@ namespace fast_fs_hash {
       DIR * const dir = fd < 0 ? nullptr : poll_read_names_(fd, this->names_, hasGit, hasGitignore);
       this->opened = dir != nullptr;
 #else
-      std::vector<uint64_t> buf;  // one per thread listing, not one per listing held
+      thread_local std::vector<uint64_t> buf;  // one per thread listing, not one per listing held
       this->opened = poll_list_dir_(abs, false, buf, this->names_, hasGit, hasGitignore);
 #endif
       if (!this->opened) {
@@ -1748,8 +1753,8 @@ namespace fast_fs_hash {
    *
    * Each scan, on a pool thread, walks the tree roots, stats each listed file the walk did not reach (never its
    * folder), diffs against the previous snapshot, then wakes the loop by its own uv_async to hand events to the core
-   * and coordinate close. A scan the timer starts walks alone; one a start, a flush() or a swap waits for lists
-   * folders ahead (ListAhead).
+   * and coordinate close. A start's, a swap's first and one any call waits for list folders ahead (ListAhead); the
+   * timer's and the core's own walk alone.
    */
   class PollBackend final : public IWatchBackend {
    public:
@@ -1859,7 +1864,7 @@ namespace fast_fs_hash {
     /** A scan started after the request covers every change before it. */
     void requestBarrier(uint64_t) override {
       if (!this->scanBusy_ && !this->stopRequested_) {
-        this->kickScan_(true);
+        this->kickScan_(this->callWaits_());
       }  // else the running scan, done, starts the one covering it
     }
 
@@ -1904,6 +1909,9 @@ namespace fast_fs_hash {
       self->kickScan_(false);
     }
 
+    /** Whether a call waits for a scan after the last one: the core asks barriers of its own too. */
+    bool callWaits_() const noexcept { return this->w_->barrierCalled() > this->scanCovers_; }
+
     /** `awaited`: someone waits for this scan (scan_). */
     void kickScan_(bool awaited) {
       this->scanBusy_ = true;
@@ -1932,11 +1940,11 @@ namespace fast_fs_hash {
                                 // never restarts the debounce of what is pending
       }
       if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
-        self->kickScan_(true);  // asked while this scan ran
+        self->kickScan_(self->callWaits_());  // asked while this scan ran
       }
     }
 
-    /** `awaited`: someone waits for this scan, so its walks list ahead; a tick's cost no other thread's time. */
+    /** `awaited`: someone waits for this scan, so its walks list ahead; another's cost no other thread's time. */
     void scan_(bool awaited) {
       const std::scoped_lock lk(this->scanMu_);
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();

@@ -19,6 +19,7 @@
  *                with `small`, then a second watcher on it: { again: { codes, backend } }.
  *   watch-limit-racy, watch-limit-tracked: kqueue swapping to polling at its limit (each described at its code).
  *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
+ *   poll-close-early: polling watchers closed at once or within 3 ms of their start, their walk under way.
  *   poll-threads: a polling watcher's pool threads after a tick and after a flush(); prints { tick, flush } as JSON.
  *   clone-trees: clones `from` to each of `to`, `rounds` times over, all at once; prints how each call ended as JSON.
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
@@ -309,6 +310,23 @@ if (args.mode === "watch-drop") {
   });
   await w.flush(); // ready once the baseline is taken: a change before it is part of it, not an event
   process.send("ready");
+}
+
+if (args.mode === "poll-close-early") {
+  for (let i = 0; i < args.rounds; ++i) {
+    const w = watch({
+      paths: args.dir,
+      backend: "poll",
+      pollIntervalMs: 60_000,
+      gitignore: false,
+      followSymlinks: true,
+    });
+    if (i % 4 !== 0) {
+      // real wait: a walk shows nothing of how far it is
+      await new Promise((resolve) => setTimeout(resolve, i % 4));
+    }
+    await w.close();
+  }
 }
 
 if (args.mode === "poll-threads") {

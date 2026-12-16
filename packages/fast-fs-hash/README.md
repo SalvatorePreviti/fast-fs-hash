@@ -854,8 +854,8 @@ watcher's option does.
 
 Both calls walk the tree in one native pass, reading each entry's type, mtime, inode and size from the
 directory enumeration itself rather than issuing a `stat` per file. This is the same walk the poll
-backend runs on every interval, there on one native thread; these calls, and a polling watcher's start and
-`flush()`, list folders ahead on up to three more, as a caller waits for them.
+backend runs on every interval, there on one native thread; these calls, a polling watcher's start and any
+call that waits for its scan (`flush()`, `writeSnapshot()`) list folders ahead on up to three more.
 
 <!-- WATCH_SNAPSHOT_BENCHMARKS:START -->
 
