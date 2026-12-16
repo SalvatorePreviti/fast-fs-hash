@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -111,8 +112,11 @@ namespace fast_fs_hash {
         const std::string folder = root.substr(0, length);
         const std::string dotGit = folder + "/.git";
         bool isFile = false;
-        if (git_exists_(dotGit) && (this->at_(dotGit, root, env, &isFile) || isFile)) {
-          return !isFile || git_is_directory_(this->gitDir, this->commonDir);
+        if (git_exists_(dotGit)) {
+          const bool opens = this->at_(dotGit, root, env, &isFile);
+          if (opens || isFile) {
+            return opens;
+          }
         }
         if (git_exists_(folder + "/HEAD") && this->at_(folder, root, env)) {
           return this->treeless = true;
@@ -205,8 +209,8 @@ namespace fast_fs_hash {
     return value;
   }
 
-  /** Each entry of `folder` but those a dot leads as `each(name, isFolder)`, a link being what it leads to; false when
-   * the folder is there and cannot be read. */
+  /** Each entry of `folder` as `each(name, isFolder)`, a link being what it leads to; false when the folder is there
+   * and cannot be read. */
   template <typename Each>
   bool git_each_entry_(const std::string & folder, const Each & each) {
 #ifndef _WIN32
@@ -220,7 +224,7 @@ namespace fast_fs_hash {
       if (entry == nullptr) {
         break;
       }
-      if (entry->d_name[0] == '.') {
+      if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
         continue;
       }
       bool isFolder = entry->d_type == DT_DIR;
@@ -246,9 +250,7 @@ namespace fast_fs_hash {
       return !git_exists_(folder);
     }
     for (PollDirEntry & entry : entries) {
-      if (!entry.name.starts_with('.')) {
-        each(std::move(entry.name), (entry.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
-      }
+      each(std::move(entry.name), (entry.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
     }
     return whole;
 #endif
@@ -304,15 +306,8 @@ namespace fast_fs_hash {
       }
       value = this->loose_(directory.append("/").append(bare));
       // packed-refs after the ref's own file: git puts a new one in place before it removes the files it packed.
-      if (value.kind == GitRefValue::Kind::ABSENT && name.starts_with("refs/") && !this->reftable_) {
-        const std::string_view packed = this->packed_.refresh() ? this->packed_.find(name) : std::string_view();
-        if (!packed.empty()) {
-          value.kind = GitRefValue::Kind::OID;
-        }
-        this->failed_ = this->failed_ || !this->packed_.valid() ||
-          (!packed.empty() && (packed.size() != this->hexSize_ || !git_take_oid_(packed, this->hexSize_, value.text)));
-      }
-      return value;
+      const bool packed = value.kind == GitRefValue::Kind::ABSENT && name.starts_with("refs/") && !this->reftable_;
+      return packed ? this->readPacked_(name) : value;
     }
 
     /** What the ref `name` leads to. */
@@ -361,14 +356,12 @@ namespace fast_fs_hash {
       if (below) {
         at.pop_back();
       }
-      if (
-        !git_ref_name_valid_(at) || !(at == "refs" || at.starts_with("refs/")) || !this->composer_.compose(at) ||
-        !this->asSpelled_(at)
-      ) {
+      if (!git_ref_name_valid_(at) || !(at == "refs" || at.starts_with("refs/")) || !this->composer_.compose(at)) {
         return;
       }
+      const bool loose = this->asSpelled_(at);
       if (!below && at != "refs") {
-        this->append_(at, this->resolve(at), out);
+        this->append_(at, this->follow_(at, loose ? this->read(at) : this->readPacked_(at)), out);
       }
       at += '/';
       std::vector<Own> own;
@@ -388,7 +381,7 @@ namespace fast_fs_hash {
             }
           });
         }
-      } else {
+      } else if (loose) {
         this->walk_(at, own);
         std::ranges::sort(own, {}, &Own::first);
       }
@@ -468,6 +461,17 @@ namespace fast_fs_hash {
       out += '\n';
     }
 
+    GitRefValue readPacked_(std::string_view name) {
+      GitRefValue value;
+      const std::string_view oid = this->packed_.refresh() ? this->packed_.find(name) : std::string_view();
+      if (!oid.empty()) {
+        value.kind = GitRefValue::Kind::OID;
+      }
+      this->failed_ = this->failed_ || !this->packed_.valid() ||
+        (!oid.empty() && (oid.size() != this->hexSize_ || !git_take_oid_(oid, this->hexSize_, value.text)));
+      return value;
+    }
+
     GitResolvedRef follow_(std::string name, GitRefValue value) {
       GitResolvedRef ref;
       for (int read = 1;; ++read) {
@@ -539,11 +543,10 @@ namespace fast_fs_hash {
       return git_loose_value_({text, length}, length < sizeof(text), this->hexSize_);
 #else
       std::string text;
-      GitFileStamp stamp;
-      if (git_read_file_(path, text, true, &stamp)) {
+      if (git_read_file_(path, text, true)) {
         return git_loose_value_(text, true, this->hexSize_);
       }
-      const GitEntryKind kind = stamp.present ? GitEntryKind::UNREADABLE : git_entry_kind_(path);
+      const GitEntryKind kind = git_entry_kind_(path);  // now: git may have packed it since it was listed
       this->failed_ = this->failed_ || (kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER);
       return {};
 #endif
@@ -558,7 +561,7 @@ namespace fast_fs_hash {
       const bool top = this->linked_() && directory == "refs/";
       std::vector<std::string> folders;
       const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder) {
-        if (entry.ends_with(".lock")) {
+        if (entry.starts_with('.') || entry.ends_with(".lock")) {
           return;
         }
         std::string name = entry;
@@ -587,7 +590,8 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether no part of `name` is on disk in other letters alone: the disk may match it, git's listing never does. */
+    /** Whether a loose ref found at or below `name` bears it: false where the disk matches a part of it in other
+     *  letters, which git's listing never does. */
     bool asSpelled_(const std::string & name) {
       if (this->reftable_ || !this->foldsCase_) {
         return true;
@@ -604,10 +608,11 @@ namespace fast_fs_hash {
           return true;
         }
         bool found = false;
-        git_each_entry_(path + name.substr(0, slash), [&](std::string entry, bool) {
+        const bool listed = git_each_entry_(path + name.substr(0, slash), [&](std::string entry, bool) {
           this->composer_.compose(entry);
           found = found || name.compare(slash + 1, end - slash - 1, entry) == 0;
         });
+        this->failed_ = this->failed_ || !listed;
         if (!found) {
           return false;
         }

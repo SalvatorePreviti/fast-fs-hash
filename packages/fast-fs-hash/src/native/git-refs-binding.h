@@ -35,8 +35,11 @@ namespace fast_fs_hash {
     return env;
   }
 
-  /** (…, names[]): a line per name. */
+  /** (…, names[]): a line per name; nothing to run where that is no array. */
   static GitRefsRun git_refs_call_(const Napi::CallbackInfo & info, std::string root, GitRepositoryEnv env) {
+    if (!info[GIT_REFS_ENV_END].IsArray()) {
+      return nullptr;
+    }
     return [root = std::move(root), env = std::move(env), names = git_status_paths_(info[GIT_REFS_ENV_END])] {
       return git_refs_run(root, env, names);
     };
@@ -61,26 +64,40 @@ namespace fast_fs_hash {
 
   using GitRefsCall = GitRefsRun (*)(const Napi::CallbackInfo &, std::string, GitRepositoryEnv);
 
+  /** What `call` makes of the arguments; nothing, `error` set, where they are wrong. */
+  template <GitRefsCall call>
+  static GitRefsRun git_refs_take_(const Napi::CallbackInfo & info, Napi::Error & error) {
+    GitRefsRun run =
+      info[0].IsString() ? call(info, info[0].As<Napi::String>().Utf8Value(), git_repository_env_(info)) : nullptr;
+    if (!run) {
+      error = Napi::TypeError::New(info.Env(), "root must be a string and names an array");
+    }
+    return run;
+  }
+
   template <GitRefsCall call>
   static Napi::Value bindGitRefsSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    if (!info[0].IsString()) {
-      Napi::TypeError::New(env, "root must be a string").ThrowAsJavaScriptException();
+    Napi::Error error;
+    const GitRefsRun run = git_refs_take_<call>(info, error);
+    if (!run) {
+      error.ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    return git_refs_to_js(env, call(info, info[0].As<Napi::String>().Utf8Value(), git_repository_env_(info))());
+    return git_refs_to_js(env, run());
   }
 
   template <GitRefsCall call>
   static Napi::Value bindGitRefs(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const auto deferred = Napi::Promise::Deferred::New(env);
-    if (!info[0].IsString()) {
-      deferred.Reject(Napi::TypeError::New(env, "root must be a string").Value());
+    Napi::Error error;
+    GitRefsRun run = git_refs_take_<call>(info, error);
+    if (!run) {
+      deferred.Reject(error.Value());
       return deferred.Promise();
     }
-    auto * worker =
-      new GitRefsWorker(env, deferred, call(info, info[0].As<Napi::String>().Utf8Value(), git_repository_env_(info)));
+    auto * worker = new GitRefsWorker(env, deferred, std::move(run));
     worker->Queue();
     return deferred.Promise();
   }

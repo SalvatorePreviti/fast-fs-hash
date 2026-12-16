@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { GitRef, GitWorktree } from "fast-fs-hash";
@@ -471,6 +472,61 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     expectAsGit(dir, ENV, ["broken", "plain", "folder", "main"], ["refs/"]);
   });
 
+  it("list a packed ref whose folder is on disk in other letters", () => {
+    const dir = repo().dir;
+    git(dir, "update-ref", "refs/heads/Feat/a", "main");
+    git(dir, "update-ref", "refs/heads/Solo", "main");
+    git(dir, "pack-refs", "--all");
+    git(dir, "update-ref", "refs/heads/feat/b", "main");
+    git(dir, "update-ref", "refs/heads/solo", "main");
+    const prefixes = ["Feat", "Feat/", "Feat/a", "feat", "feat/b", "FEAT", "Solo", "solo", "SOLO", ""];
+
+    expectAsGit(
+      dir,
+      ENV,
+      ["Feat/a", "feat/b"],
+      prefixes.map((prefix) => `refs/heads/${prefix}`),
+    );
+  });
+
+  it("keep a ref in its own prefix's list while git packs it", async () => {
+    const { dir, git: gitDir, oid } = repo();
+    git(dir, "commit", "-q", "--allow-empty", "-m", "two");
+    git(dir, "update-ref", "refs/heads/topic", oid);
+    // names no ref has, for git to pack the ref while its folder is listed
+    for (let i = 0; i < 4000; ++i) {
+      writeFileSync(join(gitDir, `refs/heads/${i}.lock`), "");
+    }
+    const round = `git update-ref refs/heads/topic main; git pack-refs --all; git update-ref refs/heads/topic ${oid}`;
+    const child = spawn("sh", ["-c", `for i in $(seq 40); do ${round}; git pack-refs --all; done`], {
+      cwd: dir,
+      env: ENV,
+      stdio: "ignore",
+    });
+    const ended = new Promise((resolve) => {
+      child.on("close", resolve);
+    });
+    while (child.exitCode === null) {
+      const listed = gitRefListSync({ root: dir, env: ENV, prefix: "refs/heads/topic" });
+      expect(listed?.map((ref) => ref.name)).toEqual(["refs/heads/topic"]);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    expect(await ended).toBe(0);
+  });
+
+  it.skipIf(isWindows)("answer null for a prefix in a folder that cannot be listed", () => {
+    const { dir, git: gitDir } = repo();
+    git(dir, "update-ref", "refs/heads/shut/a", "main");
+    const shut = join(gitDir, "refs/heads/shut");
+    chmodSync(shut, 0o300);
+    const listed = gitRefListSync({ root: dir, env: ENV, prefix: "refs/heads/shut/a" });
+    chmodSync(shut, 0o700);
+
+    expect(listed).toBeNull();
+  });
+
   it("read packed-refs of every writer: sorted, unsorted, with no header, with no peeled line", () => {
     const { dir, git: gitDir, oid } = repo();
     const other = "2".repeat(40);
@@ -537,6 +593,9 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
       at("0", "objectformat = sha1"),
       at("1"),
       at("1", "foo = 1"),
+      at("1", '[extensions "foo"]', "bar = 1"),
+      at("1", "[extensions.foo]", "bar = 1"),
+      at("0", '[extensions "foo"]', "bar = 1"),
       at("1", "refstorage = files"),
       at("1", "refstorage = other"),
       at("1", "noop = 1", "preciousobjects = 1", "partialclone = x", "worktreeconfig = 0"),
@@ -559,6 +618,14 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     writeFileSync(join(gitDir, "config"), "");
     expect(gitRefsSync(["main"], { root: dir, env: ENV })?.[0]?.oid).toBe(oid);
     expect(gitRefsSync(["main"], { root: dir, env: envOf({ GIT_REFERENCE_BACKEND: "files" }) })).toBeNull();
+
+    // git fails on any config it reads, the user's too; these read the repository's own alone
+    const home = join(dir, "home");
+    put(join(home, ".gitconfig"), "[broken\n");
+    const env = envOf({ HOME: home });
+    expect(oidOf(dir, "main", env)).toBeNull();
+    expect(gitRefsSync(["main"], { root: dir, env })?.[0]?.oid).toBe(oid);
+    expect(gitWorktreesSync({ root: dir, env })).toHaveLength(1);
   });
 
   it("find the repository where git does: the innermost, below a ceiling, never past a .git it refuses", () => {
@@ -621,6 +688,10 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     put(join(gitDir, "worktrees/file"), "");
     same("no gitdir");
     writeFileSync(join(record, "gitdir"), gitdir);
+    // the record's name a git that did not clean it gave
+    renameSync(record, join(gitDir, "worktrees/.old"));
+    same("a dot first");
+    renameSync(join(gitDir, "worktrees/.old"), record);
 
     const config = readFileSync(join(gitDir, "config"), "utf8").replace(/\tbare = false\n/, "");
     const apart = `${config}[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n`;
@@ -688,6 +759,43 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     writeFileSync(Buffer.concat([Buffer.from(join(gitDir, "refs/heads/")), Buffer.from([0xe9])]), `${oid}\n`);
 
     expect(gitRefListSync({ root: dir, env: ENV })).toBeNull();
+  });
+
+  it.runIf(gitIs(46)).each([
+    ["blocks of 300 bytes", 300, 400, 64],
+    ["blocks of 300 bytes, an index of many levels", 300, 5000, 100],
+    ["blocks of 512 bytes", 512, 3000, 64],
+    ["blocks of 1024 bytes", 1024, 4000, 64],
+    ["blocks of 4096 bytes", 4096, 5000, 64],
+  ])("find each ref of a reftable by its index: %s", (_, blockSize, count, length) => {
+    const { dir, git: gitDir, oid } = repo("--ref-format=reftable");
+    git(dir, "config", "reftable.blockSize", String(blockSize));
+    const names = Array.from({ length: count }, (_unused, at) => {
+      const hash = createHash("sha256").update(String(at)).digest("hex");
+      return `refs/heads/${hash.repeat(2).slice(0, length)}`;
+    });
+    execFileSync("git", ["update-ref", "--stdin"], {
+      cwd: dir,
+      env: ENV,
+      input: names.map((name) => `create ${name} ${oid}\n`).join(""),
+    });
+    git(dir, "pack-refs", "--all");
+    const tables = readFileSync(join(gitDir, "reftable/tables.list"), "utf8").trimEnd().split("\n");
+    expect(tables).toHaveLength(1);
+    expect(readFileSync(join(gitDir, "reftable", tables[0]!)).readUIntBE(5, 3)).toBe(blockSize);
+    const options = { root: dir, env: ENV };
+
+    const listed = gitLists(dir, "refs/")!;
+    expect(listed).toHaveLength(count + 1);
+    expect(gitRefListSync(options)).toEqual(listed);
+    const asked = listed.map((ref) => ref.name);
+    expect(gitRefsSync(asked, options)).toEqual(listed);
+    const absent = asked.flatMap((name) => [name.slice(0, -1), `${name}0`]);
+    expect(gitRefsSync(absent, options)).toEqual(absent.map(() => null));
+    const some = asked.filter((_unused, at) => at % Math.ceil(count / 12) === 0);
+    for (const prefix of [...some, ...some.map((name) => `${name}/`), asked.at(-2)!, "refs/heads/g", "refs/z"]) {
+      expect([prefix, gitRefListSync({ ...options, prefix })]).toEqual([prefix, gitLists(dir, prefix)]);
+    }
   });
 
   it.runIf(gitIs(45))("answer null for a reftable cut short, changed, of another version or gone", () => {

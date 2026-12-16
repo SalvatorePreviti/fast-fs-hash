@@ -916,13 +916,15 @@ const trees = await gitWorktrees({ root: "/repo" });
 The whole answer is `null`, never a guess, where git would fail or only git can tell:
 
 - `root` is in no repository, its `.git` file leads to none, or `GIT_DIR` names none;
-- the repository has a format, an extension or a ref storage only a later git may know, or a config that cannot be
+- the repository has a format, an extension or a ref storage only a later git may know, its own config file cannot be
   parsed, or `GIT_REFERENCE_BACKEND` is set;
 - `packed-refs` or a reftable is damaged, a file cannot be read, or a name is not valid UTF-8;
 - for `gitWorktrees`, two paths whose order hangs on `core.ignoreCase` where the environment may set it.
 
-The repository is read even where git refuses it for its owner (`safe.directory`) or for being bare
-(`safe.bareRepository`).
+Of git's config only the repository's own file is read, for its syntax, its format and `core.bare`: what else git fails
+on there, in an included file or in the user's config changes no answer. The repository is read even where git refuses
+it for its owner (`safe.directory`) or for being bare (`safe.bareRepository`). A `names` that is no array throws a
+`TypeError`.
 
 ### Dispose
 

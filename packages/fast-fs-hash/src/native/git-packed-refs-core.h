@@ -65,7 +65,7 @@ namespace fast_fs_hash {
 
     /** Holds `text` in place of the file's bytes. */
     void hold(std::string_view text) {
-      this->bytes_.reset(new char[text.size() + 1]);
+      this->bytes_.reset(new char[text.size()]);
       std::memcpy(this->bytes_.get(), text.data(), text.size());
       this->start_ = 0;
       this->size_ = this->held_ = this->capacity_ = text.size();

@@ -89,12 +89,19 @@ namespace fast_fs_hash {
       uint64_t position = 0;
       if (this->index_ != 0) {
         position = this->index_;
-        for (int depth = 0; !this->load_(position, 'r'); ++depth) {
-          if (!this->valid_ || depth == MAX_DEPTH || !this->load_(position, 'i')) {
+        while (!this->load_(position, 'r')) {
+          if (!this->valid_ || !this->load_(position, 'i')) {
             return this->valid_ = false;
           }
-          if (!this->seekInBlock_(name)) {
-            return false;
+          // Each record names the last ref of the block it leads to; the highest level may take several blocks.
+          while (!this->seekInBlock_(name)) {
+            if (!this->valid_ || !this->load_(this->next_, 'i')) {
+              return false;
+            }
+          }
+          // Written before what indexes it: no chain of blocks leads back to one.
+          if (this->child_ >= position) {
+            return this->valid_ = false;
           }
           position = this->child_;
         }
@@ -139,8 +146,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    static constexpr int MAX_DEPTH = 8;  // of indexes: each level divides by a block's records
-
     static uint32_t be24_(const uint8_t * bytes) noexcept {
       return (static_cast<uint32_t>(bytes[0]) << 16U) | (static_cast<uint32_t>(bytes[1]) << 8U) | bytes[2];
     }

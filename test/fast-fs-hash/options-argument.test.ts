@@ -80,4 +80,11 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     await expect(gitUntracked({ folders })).rejects.toThrow(TypeError);
   });
+
+  it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {
+    // @ts-expect-error deliberate wrong type
+    expect(() => gitRefsSync(names)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitRefs(names)).rejects.toThrow(TypeError);
+  });
 });

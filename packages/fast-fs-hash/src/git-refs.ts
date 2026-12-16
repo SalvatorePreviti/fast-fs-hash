@@ -135,14 +135,15 @@ function worktreesOf(text: string | null): GitWorktree[] | null {
  *
  * The whole answer is `null` where git would fail or only git can tell:
  * - `root` is no folder or in no repository, its `.git` file leads to none, or `GIT_DIR` names none;
- * - the repository's format, one of its extensions or its way to store refs is one only a later git may know, its
- *   config cannot be parsed, or `GIT_REFERENCE_BACKEND` is set;
+ * - the repository's format, one of its extensions or its way to store refs is one only a later git may know, its own
+ *   config file cannot be parsed, or `GIT_REFERENCE_BACKEND` is set;
  * - `packed-refs` or a reftable is damaged, or a file cannot be read;
  * - a name is not valid UTF-8, which a string cannot hold.
  *
- * The repository is read even where git refuses it for its owner (`safe.directory`) or for being bare
- * (`safe.bareRepository`). On macOS `core.precomposeUnicode` is taken from the repository's own config alone, where
- * git writes it.
+ * Of git's config only the repository's own file is read, for its syntax, its format and `core.bare`: what else git
+ * fails on there, in an included file or in the user's config changes no answer. On macOS `core.precomposeUnicode` is
+ * taken from that file too, where git writes it. The repository is read even where git refuses it for its owner
+ * (`safe.directory`) or for being bare (`safe.bareRepository`).
  *
  * @example
  * ```ts
@@ -197,7 +198,8 @@ export function gitRefListSync(options?: GitRefListOptions): GitRef[] | null {
  * order, the main one (or the bare repository) first, read without a git process. Runs on the native thread pool.
  *
  * `null` as {@link gitRefs}, and where the order of two paths that differ in case hangs on a `core.ignoreCase` the
- * environment may set (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`).
+ * environment may set (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`): for that order alone every config file is read,
+ * and one git fails on changes no answer.
  *
  * @example
  * ```ts

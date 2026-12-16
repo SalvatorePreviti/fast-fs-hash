@@ -977,6 +977,7 @@ namespace fast_fs_hash {
     Section section = Section::OTHER;
     std::string condition;  // Section::INCLUDE_IF's subsection
     std::string prefix;  // the section's part of an entry's key
+    bool listed = scope.entries != nullptr && !scope.entries->formatOnly;  // the section's entries go to `entries`
     const size_t n = text.size();
     const auto lower = [](char letter) {
       // ASCII case fold of a letter A-Z
@@ -1043,11 +1044,11 @@ namespace fast_fs_hash {
         } else if (!sub && name == "include") {
           section = Section::INCLUDE;
         }
-        if (
-          scope.entries != nullptr && scope.entries->formatOnly && section != Section::CORE &&
-          section != Section::EXTENSIONS
-        ) {
-          section = Section::OTHER;
+        listed = scope.entries != nullptr;
+        if (listed && scope.entries->formatOnly && section != Section::CORE) {
+          // An extension's section may have a subsection, as any: none git knows does.
+          listed = prefix.starts_with("extensions.");
+          section = section == Section::EXTENSIONS ? section : Section::OTHER;
         }
       } else {
         std::string key;
@@ -1123,7 +1124,7 @@ namespace fast_fs_hash {
             continue;
           }
         }
-        if (scope.entries != nullptr && (!scope.entries->formatOnly || section != Section::OTHER)) {
+        if (listed) {
           const GitConfigEntry & entry =
             scope.entries->list.emplace_back(prefix + key, bare ? std::nullopt : std::optional(value));
           if (role != GitConfigRole::OTHER && !scope.entries->takeFormat(entry, role == GitConfigRole::WORKTREE)) {
