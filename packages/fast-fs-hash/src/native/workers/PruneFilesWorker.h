@@ -42,11 +42,10 @@ namespace fast_fs_hash {
     PruneFilesWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::vector<std::string> dirs, PruneOptions options
     ) :
-      AddonWorker(env, deferred), dirs_(std::move(dirs)), options_(std::move(options)) {}
+      AddonWorker(env, deferred, /* pWalk */ true), dirs_(std::move(dirs)), options_(std::move(options)) {}
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       prune_files_run(this->dirs_, this->options_, this->result_);
       if (this->result_.error != nullptr) [[unlikely]] {
         this->signal(this->result_.error);

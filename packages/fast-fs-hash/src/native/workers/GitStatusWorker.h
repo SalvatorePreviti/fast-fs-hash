@@ -16,11 +16,13 @@ namespace fast_fs_hash {
     GitStatusWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::string root, std::vector<std::string> paths, GitEnv gitEnv
     ) :
-      AddonWorker(env, deferred), root_(std::move(root)), paths_(std::move(paths)), gitEnv_(std::move(gitEnv)) {}
+      AddonWorker(env, deferred, /* pWalk */ true),
+      root_(std::move(root)),
+      paths_(std::move(paths)),
+      gitEnv_(std::move(gitEnv)) {}
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       git_status_run(this->root_, this->paths_, this->gitEnv_, this->codes_);
       this->signal();
     }

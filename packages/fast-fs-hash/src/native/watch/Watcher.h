@@ -536,6 +536,7 @@ namespace fast_fs_hash {
       this->refreshPresence_();
       this->startState_.store(START_RUNNING, std::memory_order_relaxed);
       this->startTask_.w = this;
+      this->startTask_.walk = true;
       this->addon_->pool.enqueue(this->startTask_);
     }
 
@@ -1545,7 +1546,6 @@ namespace fast_fs_hash {
     struct StartTask : AddonTask {
       Watcher * w = nullptr;
       void run() noexcept override {
-        ThreadPool::long_walk();
         Watcher * watcher = this->w;
         // Until reportStart, which the backend calls once its baseline is read: no root was watched before.
         watcher->baselining_(std::make_shared<const std::vector<std::string>>());

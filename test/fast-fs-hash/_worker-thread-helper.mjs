@@ -98,7 +98,7 @@ if (!isMainThread && parentPort && workerData) {
     // `held` keeps its thread until the parent ends what it reads from `fifo`; the find is asked after it.
     const { digestFile, findNearestFile, getWatchEventsSince } = await import("fast-fs-hash");
     const { mkdirSync, writeFileSync } = await import("node:fs");
-    const { held, fifo, find } = workerData;
+    const { held, fifo, find, walks = 1 } = workerData;
     let keeping;
     if (held === "digest") {
       keeping = digestFile(fifo).then((digest) => digest.toString("hex"));
@@ -106,7 +106,9 @@ if (!isMainThread && parentPort && workerData) {
       const root = `${fifo}.root`;
       mkdirSync(root);
       writeFileSync(path.join(root, "a.txt"), "1");
-      keeping = getWatchEventsSince(root, fifo).then((batch) => batch.events.map((e) => path.relative(root, e.path)));
+      const changed = async () =>
+        (await getWatchEventsSince(root, fifo)).events.map((e) => path.relative(root, e.path));
+      keeping = Promise.all(Array.from({ length: walks }, changed));
     }
     parentPort.postMessage({ found: (await findNearestFile(fifo, find))?.path });
     parentPort.postMessage({ held: await keeping });

@@ -34,7 +34,7 @@ namespace fast_fs_hash {
       std::string name,
       GitEnv gitEnv
     ) :
-      AddonWorker(env, deferred),
+      AddonWorker(env, deferred, /* pWalk */ true),
       root_(std::move(root)),
       paths_(std::move(paths)),
       name_(std::move(name)),
@@ -42,7 +42,6 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       git_attribute_run(this->root_, this->paths_, this->name_, this->gitEnv_, this->states_);
       this->signal();
     }

@@ -46,7 +46,7 @@ namespace fast_fs_hash {
       bool bytes,
       bool diskBytes
     ) :
-      AddonWorker(env, deferred),
+      AddonWorker(env, deferred, /* pWalk */ true),
       dirs_(std::move(dirs)),
       globs_(std::move(globs)),
       exts_(std::move(exts)),
@@ -60,7 +60,6 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       const CountFilesOptions opts{
         .globs = &globs_,
         .exts = &exts_,

@@ -186,11 +186,16 @@ describe("Worker Threads", () => {
       10_000,
     );
 
-    it.skipIf(process.platform === "win32")(
-      "completes beside a walk whose snapshot is not there to read yet",
-      async () => {
-        const fifo = makeFifo("beside-walk.fifo");
-        const worker = start("find-beside", { held: "events", fifo, find: "a.txt" });
+    // The pool has at most a thread per CPU, so the find needs one more than the walks that run at once.
+    it.skipIf(process.platform === "win32" || availableParallelism() < 4).each([
+      ["a walk", 1],
+      ["three walks", 3],
+      ["more walks than run at once", 5],
+    ])(
+      "completes beside %s whose snapshot is not there to read yet",
+      async (_name, walks) => {
+        const fifo = makeFifo(`beside-walk-${walks}.fifo`);
+        const worker = start("find-beside", { held: "events", fifo, find: "a.txt", walks });
         onTestFinished(async () => {
           const end = await open(fifo, "r+");
           await worker.terminate();
@@ -199,7 +204,7 @@ describe("Worker Threads", () => {
         expect(await once(worker, "message")).toEqual([{ found: fileA() }]);
         const held = once(worker, "message");
         await using _end = await open(fifo, "w");
-        expect(await held).toEqual([{ held: ["a.txt"] }]);
+        expect(await held).toEqual([{ held: Array.from({ length: walks }, () => ["a.txt"]) }]);
       },
       10_000,
     );

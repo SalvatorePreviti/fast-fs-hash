@@ -19,8 +19,10 @@ namespace fast_fs_hash {
    */
   class AddonWorker : public AddonTask {
    public:
-    AddonWorker(Napi::Env pEnv, Napi::Promise::Deferred pDeferred) noexcept :
-      deferred(pDeferred), addon(AddonData::get(pEnv)), env(pEnv) {}
+    AddonWorker(Napi::Env pEnv, Napi::Promise::Deferred pDeferred, bool pWalk = false) noexcept :
+      deferred(pDeferred), addon(AddonData::get(pEnv)), env(pEnv) {
+      this->walk = pWalk;
+    }
 
     /** Queue on the compute thread pool. Ref's the event loop handle. */
     void Queue() {

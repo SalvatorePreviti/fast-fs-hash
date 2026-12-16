@@ -30,7 +30,7 @@
 class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
  public:
   HashSequentialWorker(Napi::Env env, Napi::Promise::Deferred deferred, bool throw_on_error = true) :
-    AddonWorker(env, deferred), throw_on_error_(throw_on_error) {}
+    AddonWorker(env, deferred, /* pWalk */ true), throw_on_error_(throw_on_error) {}
 
   /** Set paths from a JS typed array (caller must ref the buffer). */
   void setPaths(Napi::ObjectReference paths_ref, const uint8_t * data, size_t len) {
@@ -71,7 +71,6 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     }
 
     const size_t fileCount = paths.count;
-    fast_fs_hash::ThreadPool::long_walk();
 
     // Hashed into a local state: fresh for static mode, a copy of the instance's committed only once every file went
     // in, so a rejected call leaves the instance's state as it was.

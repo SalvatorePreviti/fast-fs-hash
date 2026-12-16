@@ -35,11 +35,10 @@ namespace fast_fs_hash {
   class CloneTreeWorker final : public AddonWorker {
    public:
     CloneTreeWorker(Napi::Env env, Napi::Promise::Deferred deferred, CloneTreeOptions options) :
-      AddonWorker(env, deferred), options_(std::move(options)) {}
+      AddonWorker(env, deferred, /* pWalk */ true), options_(std::move(options)) {}
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       clone_tree_run(this->options_, this->addon->pool, this->result_);
       this->signal();
     }

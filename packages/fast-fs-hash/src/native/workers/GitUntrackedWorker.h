@@ -18,11 +18,10 @@ namespace fast_fs_hash {
   class GitUntrackedWorker final : public AddonWorker {
    public:
     GitUntrackedWorker(Napi::Env env, Napi::Promise::Deferred deferred, GitUntrackedOptions options) :
-      AddonWorker(env, deferred), options_(std::move(options)) {}
+      AddonWorker(env, deferred, /* pWalk */ true), options_(std::move(options)) {}
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       this->told_ = git_untracked_run(this->options_, ThreadPool::current(), this->list_);
       this->signal();
     }

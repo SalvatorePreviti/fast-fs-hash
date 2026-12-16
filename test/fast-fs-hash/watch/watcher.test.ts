@@ -7,7 +7,7 @@ import { toComparablePath, WatchError, Watcher, watch } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
-import { renameSync } from "./_fs-steps";
+import { renameSync, writeWhole } from "./_fs-steps";
 import { foldLoadSplits } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 import {
@@ -470,7 +470,7 @@ for (const backend of WATCH_BACKENDS) {
             ++inFlight;
             maxConcurrent = Math.max(maxConcurrent, inFlight);
             if (calls === 1) {
-              writeFileSync(join(dir, "second.txt"), "x"); // its batch arrives while this one is held open
+              writeWhole(join(dir, "second.txt"), "x", TMP_DIR); // its batch arrives while this one is held open
               await firstHeld;
             }
             --inFlight;
@@ -481,7 +481,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.start().flush();
       const signal = await startCollect(opts({ paths: dir })); // unheld: its delivery says the OS reported it
 
-      writeFileSync(join(dir, "first.txt"), "x");
+      writeWhole(join(dir, "first.txt"), "x", TMP_DIR);
       await waitFor(() => calls === 1);
       await waitFor(() => has(signal, join(dir, "second.txt"))); // so held behind the listener
       releaseFirst();

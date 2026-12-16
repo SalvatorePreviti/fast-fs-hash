@@ -1764,6 +1764,7 @@ namespace fast_fs_hash {
       uv_unref(reinterpret_cast<uv_handle_t *>(&this->scanDoneAsync_));
 
       this->scanTask_.b = this;
+      this->scanTask_.walk = true;
     }
 
     void start() override {
@@ -1891,7 +1892,6 @@ namespace fast_fs_hash {
       PollBackend * b = nullptr;
       bool awaited = false;
       void run() noexcept override {
-        ThreadPool::long_walk();
         this->b->scan_(this->awaited);
         uv_async_send(&this->b->scanDoneAsync_);
       }

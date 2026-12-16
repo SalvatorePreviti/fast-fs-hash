@@ -74,7 +74,7 @@ namespace fast_fs_hash {
       std::shared_ptr<const IgnoreSet> ignore,
       bool follow
     ) :
-      AddonWorker(env, deferred),
+      AddonWorker(env, deferred, /* pWalk */ true),
       root_(std::move(root)),
       snapshotPath_(std::move(snapshotPath)),
       ignore_(std::move(ignore)),
@@ -82,7 +82,6 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       std::unordered_map<std::string, FileMeta> known;
       watch_scan_root(this->root_, *this->ignore_, this->follow_, known);
       const std::string buf = watch_serialize(known);
@@ -122,7 +121,7 @@ namespace fast_fs_hash {
       bool follow,
       bool alwaysStat
     ) :
-      AddonWorker(env, deferred),
+      AddonWorker(env, deferred, /* pWalk */ true),
       root_(std::move(root)),
       snapshotPath_(std::move(snapshotPath)),
       ignore_(std::move(ignore)),
@@ -131,7 +130,6 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
-      ThreadPool::long_walk();
       std::unordered_map<std::string, FileMeta> oldSnap;
       FfshFile file(this->snapshotPath_.c_str());
       if (file) {

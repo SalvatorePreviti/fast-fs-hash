@@ -22,16 +22,15 @@ namespace fast_fs_hash {
     WriteFileAtomicWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::string path, std::string data, bool onlyIfChanged
     ) :
-      AddonWorker(env, deferred), path_(std::move(path)), data_(std::move(data)), onlyIfChanged_(onlyIfChanged) {}
+      AddonWorker(env, deferred), path_(std::move(path)), data_(std::move(data)), onlyIfChanged_(onlyIfChanged) {
+      this->walk = this->data_.size() >= READ_BUFFER_SIZE;
+    }
 
    protected:
     void Execute() override {
       const char * const path = this->path_.c_str();
       const char * const data = this->data_.data();
       const size_t len = this->data_.size();
-      if (len >= READ_BUFFER_SIZE) {
-        ThreadPool::long_walk();
-      }
       if (this->onlyIfChanged_ && fsh_file_content_equals(path, data, len)) {
         this->result_ = FshWriteFileResult::UNCHANGED;
         this->signal();

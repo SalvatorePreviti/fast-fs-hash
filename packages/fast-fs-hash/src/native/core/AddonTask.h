@@ -10,6 +10,8 @@ namespace fast_fs_hash {
    *  and a virtual run() method called by the worker thread. */
   struct AddonTask {
     AddonTask * next_ = nullptr;
+    uint64_t order_ = 0;  // the pool's, of arrival in its queue
+    bool walk = false;  // set before it is queued: changes or walks folders, so the pool limits how many run at once
 
     /** Execute this task on a worker thread. Must not throw. */
     virtual void run() noexcept = 0;
