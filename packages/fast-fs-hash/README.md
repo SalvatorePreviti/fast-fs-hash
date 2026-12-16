@@ -35,6 +35,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
+  - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
   - [Find Nearest File](#find-nearest-file) — walk up for a named file, optionally reading it in the same pass
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
@@ -67,6 +68,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                                   |
+| **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                                |
 | **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                                               |
@@ -78,7 +80,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
-(`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
+(`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
 `gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
 
@@ -1526,6 +1528,68 @@ immediately.
 
 ---
 
+## Clone a Tree
+
+Copy a file, a symbolic link or a folder with all it holds to a path that does not exist yet. The copy
+appears there at once, complete; when anything fails, nothing does.
+
+```ts
+import { cloneTree } from "fast-fs-hash";
+
+const { skipped } = await cloneTree("project", "backup/project");
+
+// without the folders of that name, at every depth
+await cloneTree("project", "backup/sources", { exclude: "node_modules" });
+```
+
+| Function                            | Description                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `cloneTree(from, to, options?)`     | Copy on the pool threads → `Promise<CloneTreeResult>`                     |
+| `cloneTreeSync(from, to, options?)` | The same, blocking the JS thread; throws what the other form rejects with |
+
+| Option        | Default | Description                                                                                                                                                                                                                                                  |
+| ------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exclude`     | —       | Glob(s) of names left out at every depth, with all they hold. `from` itself is never matched                                                                                                                                                                 |
+| `copyOnWrite` | —       | Unset: files share their disk blocks with the source until one is written, where the file system can (APFS, Btrfs, XFS, ReFS), else their bytes are copied. `true`: required, the call fails where a file cannot. `false`: never, every byte is written anew |
+
+- **Kept:** permissions, access and modification times, the holes of a sparse file, symbolic links as links with their
+  exact text, and hard links between names of the tree. On macOS also extended attributes, access control lists and the
+  hidden flag; on Linux the `user.*` attributes and POSIX access control lists.
+- **Not kept:** the owner (the copy is yours), so nor a file's set-user-id and set-group-id bits. On macOS the locked
+  flags, and list entries the source inherited: the copy inherits its own from the folder of `to`, as with `cp -p`. On
+  Linux file capabilities and the `security.*` and `trusted.*` attributes.
+- **No link is followed,** `from` itself included: what it leads to is neither read nor changed.
+- **Sockets, pipes and devices** are left out; `skipped` lists their absolute paths.
+- A file system mounted inside `from` is copied too. Missing parent folders of `to` are made.
+
+A failure has the `code`, `path` (what failed) and `dest` of node's `fs` errors:
+
+| `code`             | When                                                                                                                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EEXIST`           | `to` exists, if only as a dangling link. It is left as it is, also when it came during the copy                                                                                                           |
+| `EINVAL`           | `to` is inside `from`, or `from` is a socket, a pipe or a device                                                                                                                                          |
+| `EBUSY`            | a file or folder of `from` was changed during its copy                                                                                                                                                    |
+| `EACCES`           | something in `from` cannot be read, or the folder of `to` takes no new entry (`EPERM` on Windows)                                                                                                         |
+| `EXDEV`, `ENOTSUP` | `copyOnWrite: true` on files that cannot share blocks; always on Windows and FreeBSD, which do not tell. On Windows also `copyOnWrite: false` on a volume that may share them unasked (ReFS, a Dev Drive) |
+
+An empty path, or one holding a NUL, throws a `TypeError`.
+
+On APFS, where one system call clones a whole folder, a file rewritten in place during that call is not noticed: its copy
+holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY`.
+
+The copy is made beside `to` as `.fsh-<16 hex digits>.tmp` and then renamed. A process killed meanwhile, or ended by
+`process.exit()`, leaves it there: one that no longer grows is safe to delete.
+
+On APFS a folder is cloned in one system call: 20,000 small files took 0.34 s, against 3.3 s for `cp -Rc` and 4.3 s for
+`fs.cpSync`. With `exclude` or `copyOnWrite: false`, and for a folder holding a socket, a pipe, a mounted file system, a
+locked entry or an access control list, or copied into one whose list is inherited, it is copied entry by entry on
+several threads: 2.1 s on the same files, 3.6 s by their bytes.
+
+Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), a file made at `to` at the very moment the copy
+is put there can still be replaced.
+
+---
+
 ## Find Project Root
 
 Walk the parent chain from a start path and locate project markers in a single pass: `.git`,
@@ -1834,11 +1898,11 @@ await countFiles("src", { recursive: true, extensions: "ts", exclude: "node_modu
 Count entries — broken down into **files / dirs / others** — and sum the files' sizes in a single native
 pass. That's the count-plus-total-bytes you'd otherwise build from a `readdir` + a `stat` per file (each
 `stat` a separate syscall / async round-trip). `bytes` is a `bigint`, so multi-terabyte trees never lose
-precision. On Windows the size comes free from the directory read; on POSIX only regular files are `lstat`'d.
+precision. The sizes come with the directory read on Windows and macOS; on Linux each regular file is `lstat`'d.
 
-Takes the exact same options as [`countFiles`](#count-files) (`match`, `extensions`, `exclude`, `max`,
-`recursive`, `onlyFiles`, `skipHidden`) and accepts an array of directories to sum across them. Every entry is tallied
-by default; `bytes` always sums regular-file sizes only. Tolerant — a missing or unreadable directory
+Takes the options of [`countFiles`](#count-files) (`match`, `extensions`, `exclude`, `max`, `recursive`, `onlyFiles`,
+`skipHidden`) and two more, below, and accepts an array of directories to sum across them. Every entry is tallied by
+default; `bytes` always sums regular-file sizes only. Tolerant — a missing or unreadable directory
 yields all-zeros.
 
 The result is `{ count, files, dirs, others, bytes }`: `count` = total matched entries, `files` /
@@ -1879,16 +1943,39 @@ console.log(`${count} entries (${files} files, ${dirs} dirs), ${bytes} bytes`); 
 const js = await dirStats("dist", { recursive: true, extensions: "js" });
 console.log(`${(Number(js.bytes) / 1e6).toFixed(1)} MB across ${js.files} files`);
 
+// What it takes on disk, as `du -sk` counts it: `diskBytes` is a bigint too, absent on Windows
+const { diskBytes, unreadable } = await dirStats(["dist", "node_modules"], { recursive: true, diskBytes: true });
+
+// Counts alone, with no size read
+const counts = await dirStats("src", { recursive: true, bytes: false });
+
 // Sync variant
 const here = dirStatsSync(".");
 ```
 
-| Function                      | Description                                                      |
-| ----------------------------- | ---------------------------------------------------------------- |
-| `dirStats(dir, options?)`     | Breakdown + summed size on the pool thread → `Promise<DirStats>` |
-| `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`               |
+| Function                      | Description                                                   |
+| ----------------------------- | ------------------------------------------------------------- |
+| `dirStats(dir, options?)`     | Breakdown + summed size on pool threads → `Promise<DirStats>` |
+| `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`            |
 
-`DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`.
+`DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`. Beside the options of
+[`countFiles`](#count-files), two choose the figures that cost something; the counts come free with the listing:
+
+| Option      | Type      | Default | Description                                                                                                                                      |
+| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size: most of the time on Linux, on macOS only in folders of many files. |
+| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link.                      |
+
+`diskBytes` is what the matched entries are allocated, as `du` counts it:
+
+- Folders and links count themselves; a link is never followed. A sparse or compressed file counts less than its size.
+- Everything counts once over all the paths given: a file of several hard links, a path given twice or inside another.
+- Each path given counts itself too, whatever the filters: a folder, a file or a link. The entries of a link's target
+  then count in the other figures only.
+- An entry that is gone or cannot be read never throws: `unreadable` counts it, and each path given that does not exist.
+- On Windows both figures are absent.
+
+A tree of many folders is read by a few pool threads at once, unless `max` is set.
 
 ---
 

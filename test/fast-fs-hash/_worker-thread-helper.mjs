@@ -59,6 +59,26 @@ if (!isMainThread && parentPort && workerData) {
     const files = Array.from({ length: workerData.fileCount }, () => filePath);
     const aggregate = await digestFilesParallel(files);
     parentPort.postMessage({ hex: aggregate.toString("hex") });
+  } else if (workerData.mode === "dir-stats") {
+    // Terminated with its walks running.
+    const { dirStats } = await import("fast-fs-hash");
+    for (let i = 0; i < 3; i++) {
+      void dirStats(workerData.dir, { recursive: true, diskBytes: true });
+    }
+    parentPort.postMessage({ walking: true });
+    setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "swap") {
+    // Puts `b` in the place of `a` and back, until terminated.
+    const { renameSync } = await import("node:fs");
+    const { a, b, swaps } = workerData;
+    const aside = `${b}-aside`;
+    for (;;) {
+      renameSync(a, aside);
+      renameSync(b, a);
+      Atomics.add(swaps, 0, 1);
+      renameSync(a, b);
+      renameSync(aside, a);
+    }
   } else if (workerData.mode === "snapshot-events") {
     // getWatchEventsSince under this worker's own process.env (a Worker's `env` option).
     const { getWatchEventsSince } = await import("fast-fs-hash");

@@ -11,6 +11,7 @@
 #include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
+#include "clone-tree-binding.h"
 #include "git-attribute-binding.h"
 #include "git-config-binding.h"
 #include "git-status-binding.h"
@@ -153,6 +154,10 @@ namespace {
     // Git's config, every entry, no git process
     exports.Set("gitConfigEntries", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntries));
     exports.Set("gitConfigEntriesSync", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntriesSync));
+
+    // A file, link or folder copied whole to a new path
+    exports.Set("cloneTree", Napi::Function::New(env, fast_fs_hash::bindCloneTree));
+    exports.Set("cloneTreeSync", Napi::Function::New(env, fast_fs_hash::bindCloneTreeSync));
 
     // Directory pruning: delete surplus files by count/age/size/free-space policy
     exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));

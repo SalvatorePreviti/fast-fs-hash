@@ -8,7 +8,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
@@ -325,7 +324,7 @@ describe("gitStatus", () => {
       "racy.txt": "modified",
       "trusted.txt": "clean",
       // where the disk keeps no such time (ext4 clamps it to 1901), it reads as newer than the index: compared
-      "ancient.txt": statSync(join(racy, "ancient.txt")).mtimeMs === ANCIENT.getTime() ? "clean" : "modified",
+      "ancient.txt": git(racy, "diff-files", "--name-only").includes("ancient.txt") ? "modified" : "clean",
       "smudged.txt": "clean",
     });
   });
