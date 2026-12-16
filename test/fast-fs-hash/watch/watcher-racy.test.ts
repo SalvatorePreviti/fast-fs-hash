@@ -494,15 +494,15 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
         const s = statSync(file, { bigint: true });
         return `${s.size} ${s.mtimeNs}`;
       };
-      // Each write's mtime is set on its handle before it writes, so no read sees the write's own mtime; the same
-      // seconds give the same 100 ns tick both times.
-      const tick = Date.now() / 1000;
+      // Each write's mtime is set on its handle before it writes, so no read sees the write's own mtime.
+      const tick = at + 1;
       // Its record comes while the writer holds it, so its read is refused; no record follows the close. The write
       // moves the mtime, so the premise of `after` is that refused read within the write's own tick, not `at`'s.
       const held = openSync(file, constants.O_RDWR | UV_FS_O_EXLOCK);
       futimesSync(held, tick, tick);
       writeSync(held, "bbbb", 0);
       await w.flush();
+      expectReadWithinTick(tick);
       closeSync(held);
       await w.flush();
       const whileHeld = netIn(dir, batches.splice(0));
