@@ -71,6 +71,8 @@ namespace fast_fs_hash {
     const std::atomic<bool> * stop = nullptr;  // once true, the walk ends before its next folder: the backend stops
     // Set when a root lies under another: the roots this walk entered, by index in `roots`, whose own walks it covers.
     std::vector<char> * reached = nullptr;
+    // The pool whose other threads list folders ahead for whoever waits on the walk: the walking thread's. Null: alone.
+    ThreadPool * helpers = ThreadPool::current();
   };
 
   inline WatchWalkScope watch_walk_scope(const std::vector<std::string> & roots, const std::string & start) {
@@ -949,8 +951,8 @@ namespace fast_fs_hash {
       );  // its dev is its plain entries' on Windows
     }
 
-    // On a pool thread, the next folders the walk reads are listed ahead by other pool threads (null: listed here).
-    ThreadPool * const pool = shallow || ThreadPool::hardware_concurrency() < 2 ? nullptr : ThreadPool::current();
+    // The next folders the walk reads are listed ahead by this pool's threads (null: listed here).
+    ThreadPool * const pool = shallow || ThreadPool::hardware_concurrency() < 2 ? nullptr : scope.helpers;
 #ifdef __APPLE__
     // The bulk listing of a folder the walk lists itself; cleared, not destroyed, between folders, so steady-state
     // staging is allocation-free.
@@ -1744,11 +1746,10 @@ namespace fast_fs_hash {
   /**
    * Portable poll/brute-force backend (fallback + `backend: "poll"`).
    *
-   * A repeating uv_timer schedules bounded scan bursts on the ThreadPool (never
-   * parked — the scan returns promptly). Each scan diffs against the previous
-   * snapshot on a pool thread, then wakes the loop via its own uv_async to hand
-   * events to the core and coordinate close. Each scan walks the tree roots and
-   * stats each listed file the walk did not reach (never its folder).
+   * Each scan, on a pool thread, walks the tree roots, stats each listed file the walk did not reach (never its
+   * folder), diffs against the previous snapshot, then wakes the loop by its own uv_async to hand events to the core
+   * and coordinate close. A scan the timer starts walks alone; one a start, a flush() or a swap waits for lists
+   * folders ahead (ListAhead).
    */
   class PollBackend final : public IWatchBackend {
    public:
@@ -1766,7 +1767,7 @@ namespace fast_fs_hash {
     }
 
     void start() override {
-      this->scan_();  // the baseline (no events: no root was scanned before)
+      this->scan_(true);  // the baseline (no events: no root was scanned before)
       this->scanEvents_.clear();
       this->w_->reportStart(this->snapshot_, this->scannedTreeRoots_, this->scannedMembers_);
     }
@@ -1793,7 +1794,7 @@ namespace fast_fs_hash {
       this->scannedTreeRoots_ =
         std::move(from.treeRoots);  // targets changed since are diffed as onTargetsChanged would
       this->scannedMembers_ = std::move(from.members);
-      this->kickScan_();
+      this->kickScan_(true);
       const uint32_t interval = this->w_->pollIntervalMs();
       uv_timer_start(&this->pollTimer_, poll_timer_cb_, interval, interval);
     }
@@ -1858,7 +1859,7 @@ namespace fast_fs_hash {
     /** A scan started after the request covers every change before it. */
     void requestBarrier(uint64_t) override {
       if (!this->scanBusy_ && !this->stopRequested_) {
-        this->kickScan_();
+        this->kickScan_(true);
       }  // else the running scan, done, starts the one covering it
     }
 
@@ -1888,8 +1889,9 @@ namespace fast_fs_hash {
    private:
     struct ScanTask : AddonTask {
       PollBackend * b = nullptr;
+      bool awaited = false;
       void run() noexcept override {
-        this->b->scan_();
+        this->b->scan_(this->awaited);
         uv_async_send(&this->b->scanDoneAsync_);
       }
     };
@@ -1899,11 +1901,13 @@ namespace fast_fs_hash {
       if (self->stopRequested_ || self->scanBusy_) {
         return;
       }
-      self->kickScan_();
+      self->kickScan_(false);
     }
 
-    void kickScan_() {
+    /** `awaited`: someone waits for this scan (scan_). */
+    void kickScan_(bool awaited) {
       this->scanBusy_ = true;
+      this->scanTask_.awaited = awaited;
       this->scanCovers_ = this->w_->barrierAsked();
       this->w_->addon()->pool.enqueue(this->scanTask_);
     }
@@ -1928,11 +1932,12 @@ namespace fast_fs_hash {
                                 // never restarts the debounce of what is pending
       }
       if (!self->stopRequested_ && !self->scanBusy_ && self->w_->barrierOutstanding() > covers) {
-        self->kickScan_();  // asked while this scan ran
+        self->kickScan_(true);  // asked while this scan ran
       }
     }
 
-    void scan_() {
+    /** `awaited`: someone waits for this scan, so its walks list ahead; a tick's cost no other thread's time. */
+    void scan_(bool awaited) {
       const std::scoped_lock lk(this->scanMu_);
       const WatchConfigSnapshot cfg = this->w_->snapshotConfig();
       this->scanEvents_.clear();
@@ -1946,7 +1951,7 @@ namespace fast_fs_hash {
       for (size_t from = 0;;) {
         const uint32_t gen = ++this->scanGen_;
         if (trees) {
-          this->scanTree_(cfg, sameTargets, gen);
+          this->scanTree_(cfg, sameTargets, gen, awaited ? ThreadPool::current() : nullptr);
         }
         if (cfg.members) {
           this->scanFiles_(cfg, sameTargets, trees, gen);
@@ -2063,7 +2068,7 @@ namespace fast_fs_hash {
 
     /** Walk the roots, reusing the snapshot's key strings across ticks (and each root's walk scope until the
      *  roots change). */
-    void scanTree_(const WatchConfigSnapshot & cfg, bool sameTargets, uint32_t gen) {
+    void scanTree_(const WatchConfigSnapshot & cfg, bool sameTargets, uint32_t gen, ThreadPool * helpers) {
       const std::shared_ptr<const std::vector<std::string>> & rootsPtr = cfg.treeRoots;
       const std::vector<std::string> & roots = *rootsPtr;
       if (this->scopesOf_ != rootsPtr) {
@@ -2080,6 +2085,7 @@ namespace fast_fs_hash {
       const IgnoreSet & ignore = ignoreOf_(cfg);
       for (size_t i = 0; i < roots.size(); ++i) {
         if (this->reached_[i] == 0) [[likely]] {  // an entered root's entries are visited
+          this->scopes_[i].helpers = helpers;
           watch_scan_root_each(roots[i], ignore, cfg.followSymlinks, visit, cfg.directories, this->scopes_[i]);
         }
       }

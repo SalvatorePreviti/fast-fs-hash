@@ -1998,6 +1998,29 @@ for (const backend of WATCH_BACKENDS) {
   });
 }
 
+// The child counts its threads as these two list them.
+describe.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "Watcher.flush() [poll] — its threads",
+  () => {
+    it.each([false, true])(
+      "lists folders ahead on other threads for a flush(), never for a tick (following: %s)",
+      (follow) => {
+        const dir = freshDir();
+        for (let i = 0; i < 40; ++i) {
+          mkdirSync(join(dir, `folder${i}`));
+        }
+
+        const printed = execFileSync(process.execPath, [
+          CHILD_SCRIPT,
+          JSON.stringify({ mode: "poll-threads", dir, follow }),
+        ]);
+
+        expect(JSON.parse(String(printed))).toEqual({ tick: 1, flush: expect.toSatisfy((n: number) => n > 1) });
+      },
+    );
+  },
+);
+
 describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", () => {
   it("still delivers after the barrier directory was removed", async () => {
     const dir = freshDir();

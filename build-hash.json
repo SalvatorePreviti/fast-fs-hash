@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "472813396260b910b0b68db2546710fad6d8c6500b6d9bd0f0633354a51cdc98",
+      "sha256": "96790adc6c60728a320dbc69a81205476011b2e0c1f70d5660a6a6ed865bd3d9",
       "bytes": 91024,
       "lines": 2623
     },
@@ -159,9 +159,9 @@
         "lines": 79
       },
       "core/ListAhead.h": {
-        "sha256": "e03bc2f0c201b0087e10bb8d0584f5418cd7d3c0d59972e4487c0b23cb35c3c0",
-        "bytes": 7072,
-        "lines": 204
+        "sha256": "ad62d1d9dda8e96bbccdb0fc219fecd5760b80b62da91ef7c4db48016104b960",
+        "bytes": 9368,
+        "lines": 266
       },
       "core/NonCopyable.h": {
         "sha256": "bc7cf8fc2a6e43292aedcf57f1363117c754e7948443cf7ab00544ba7cfbea9d",
@@ -479,9 +479,9 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "293c98f504f08e5bfd9561dee0d1738a712fa772eba30b1fea6e2326238decb6",
-        "bytes": 92754,
-        "lines": 2302
+        "sha256": "5cb7d391ee61224b89c22d1047afb7a368e62d073f9f4123f5794cf7e6a7a357",
+        "bytes": 98639,
+        "lines": 2439
       },
       "watch/backends/SnapshotBackendBase.h": {
         "sha256": "f768c668ee2e6bebd9a1ffb5998b6e2a901b80e2226bce3ef0c7d459e94f3393",
