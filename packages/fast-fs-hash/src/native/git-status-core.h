@@ -368,7 +368,7 @@ namespace fast_fs_hash {
     /** `read`: what reading `tree` gave of its config. */
     GitStatusRules(const GitQueryTree & tree, const GitConfigEntries & read, const GitEnv & env) :
       cache_(env), base_(static_cast<uint32_t>(tree.top.size() + 1)) {
-      this->told_ = !read.failed && read.opens(tree.config.versioned) &&
+      this->told_ = !read.failed && read.opens(tree.config.versioned) && taken_(read.list, env.home) &&
         git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) &&
         this->cache_.takeTop(tree.top, tree.commonDir, tree.config);
     }
@@ -387,6 +387,18 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Whether git takes every value the rules come from: it stops at one it refuses, even one set again later. */
+    static bool taken_(const std::vector<GitConfigEntry> & list, const std::string & home) {
+      return std::ranges::all_of(list, [&home](const GitConfigEntry & entry) {
+        const auto & [key, value] = entry;
+        if (key == "core.ignorecase") {
+          return git_config_is_bool_(value);
+        }
+        return key != "core.excludesfile" ||
+          (value && (!home.empty() || !(value->starts_with("~/") || value->starts_with(":(optional)~/"))));
+      });
+    }
+
     GitIgnoreCache cache_;
     IgnoreSet none_;  // no rules but git's
     const uint32_t base_;
@@ -408,6 +420,12 @@ namespace fast_fs_hash {
     GitConfigEntries configRead;
     if (paths.empty() || !tree.read(root, env, ignored ? &configRead : nullptr)) {
       return;
+    }
+    if (configRead.failed) [[unlikely]] {
+      // That read ended early: a tracked file's state is judged by the config read as without `ignored`.
+      tree.config = GitConfig();
+      GitStampedFiles files;
+      git_read_configs_(env, tree.system, tree.xdgGit, tree.config, files, tree.gitDir, tree.commonDir);
     }
     const std::string & top = tree.top;
     const std::string & gitDir = tree.gitDir;
@@ -490,6 +508,9 @@ namespace fast_fs_hash {
     std::optional<GitConversions> conversions;  // once a file's content must tell
     std::optional<GitStatusRules> rules;  // once an untracked file must be judged
     // A skip-worktree .gitignore's rules are in the index's blob: git reads them there when no file holds them.
+    const bool anyInIndex = ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
+                              return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
+                            });
     const auto rulesInIndex = [&range](const std::string & rel) {
       for (size_t end = 0;; ++end) {
         const auto found = range(rel.substr(0, end) + ".gitignore");
@@ -541,7 +562,7 @@ namespace fast_fs_hash {
               if (!rules) {
                 rules.emplace(tree, configRead, env);
               }
-              code = rulesInIndex(rel) ? GIT_STATUS_UNKNOWN : rules->of(path);
+              code = anyInIndex && rulesInIndex(rel) ? GIT_STATUS_UNKNOWN : rules->of(path);
             }
           }
         }

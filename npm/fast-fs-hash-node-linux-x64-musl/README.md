@@ -692,7 +692,7 @@ for Windows records it (the creation time as ctime, no inode, owner or exec bit)
 answers `"unknown"`.
 
 With `options.ignored`, an untracked file the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave out
-answers `"ignored"`, as `git status --ignored` marks it, in one call that reads the index and each ignore file once:
+answers `"ignored"`, as `git status --ignored` marks it, in one call that reads each ignore file once:
 
 ```ts
 await gitStatus(["/repo/notes.txt", "/repo/dist/app.js"], { root: "/repo", ignored: true });
@@ -705,8 +705,12 @@ file answers `"unknown"` where only git can tell its rules:
 - a `.gitignore` above it is marked skip-worktree, or `core.excludesFile` starts with `~user/` or `%(prefix)/`;
 - `env` sets `GIT_CONFIG_PARAMETERS`, or a `core.`, `extensions.` or `include` key by `GIT_CONFIG_COUNT`;
 - its name is not ASCII under `core.precomposeUnicode`;
-- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, git refuses
-  its config, or not every git knows its format or an extension.
+- git cannot parse or read a config file, `core.excludesFile` has no value or starts with `~/` with no home in `env`, or
+  `core.ignoreCase` is no boolean;
+- an include or an `includeIf` condition in git's config is one only git can tell, as
+  [`gitConfigEntries`](#git-config-entries) lists them;
+- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, or not every
+  git knows its format or an extension.
 
 ### Git attributes of named files
 

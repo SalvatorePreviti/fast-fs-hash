@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -1242,7 +1243,7 @@ describe("gitStatus", () => {
     );
   });
 
-  it.each<[string, () => string]>([
+  it.each<[string, () => string, noIndex?: true]>([
     ["a SHA-256 repository", () => repo({ "kept.txt": "1" }, ["--object-format=sha256"])],
     [
       "a linked worktree",
@@ -1278,14 +1279,7 @@ describe("gitStatus", () => {
         return join(outer, "sub");
       },
     ],
-    [
-      "a repository with no index",
-      () => {
-        const dir = repo({ "kept.txt": "1" });
-        rmSync(join(dir, ".git", "index"));
-        return dir;
-      },
-    ],
+    ["a repository with no index", () => repo({ "kept.txt": "1" }), true],
     [
       "a case-folding repository",
       () => {
@@ -1294,9 +1288,12 @@ describe("gitStatus", () => {
         return dir;
       },
     ],
-  ])("tells ignored from untracked as git does in %s", (_, make) => {
+  ])("tells ignored from untracked as git does in %s", (_, make, noIndex) => {
     const dir = make();
     const names = layRules(dir);
+    if (noIndex) {
+      rmSync(join(dir, ".git", "index")); // what laying the rules added goes too
+    }
     const says = gitRules(dir, names);
     const answers = statuses(dir, names, { ignored: true });
 
@@ -1375,12 +1372,28 @@ describe("gitStatus", () => {
       expect(statuses(dir, names, options)).toEqual({ ...told, "a.log": "untracked" });
       return statuses(dir, names, { ...options, ignored: true });
     };
+    const raw = (text: string) => {
+      const dir = make();
+      appendFileSync(join(dir, ".git", "config"), text);
+      return dir;
+    };
+    const noHome = { ...GIT_ENV, HOME: undefined, USERPROFILE: undefined, HOMEDRIVE: undefined, HOMEPATH: undefined };
+    const refused: [dir: string, env: NodeJS.ProcessEnv][] = [
+      [raw("[core]\n\texcludesFile\n"), GIT_ENV],
+      [raw("[core]\n\tignoreCase = maybe\n"), GIT_ENV],
+      [make(["core.excludesFile", "~/rules"]), noHome],
+    ];
     const headless = make();
     rmSync(join(headless, ".git", "HEAD")); // no git directory now: git looks further up
     const byEnv = env(["color.ui", "never"], ["Core.excludesFile", join(TMP_DIR, "by-env")]);
 
     expect(gitRules(make(), names, byEnv)).toEqual({ "a.log": "ignored", "a.txt": "ignored" });
+    expect(refused.map(([dir, with_]) => spawnSync("git", ["status"], { cwd: dir, env: with_ }).status)).toEqual([
+      128, 128, 128,
+    ]);
     expect({
+      refused: refused.map(([dir, with_]) => ask(dir, { env: with_ })),
+      optionalNoHome: ask(make(["core.excludesFile", ":(optional)~/rules"]), { env: noHome }),
       told: ask(make()),
       otherEnv: ask(make(), { env: env(["color.ui", "never"]) }),
       byEnv: ask(make(), { env: byEnv }),
@@ -1391,6 +1404,8 @@ describe("gitStatus", () => {
       elsewhere: ask(make(["core.worktree", "../.."])),
       headless: ask(headless),
     }).toEqual({
+      refused: [untold, untold, untold],
+      optionalNoHome: untold,
       told,
       otherEnv: told,
       byEnv: untold,
@@ -1402,6 +1417,56 @@ describe("gitStatus", () => {
       headless: untold,
     });
   });
+
+  it.skipIf(isWindows)(
+    "keeps a tracked file's state, asked for ignored, where only git can tell the config whole",
+    () => {
+      const off = join(TMP_DIR, "mode-off");
+      writeFileSync(off, "[core]\n\tfileMode = false\n");
+      const link = join(TMP_DIR, "link");
+      const global = join(TMP_DIR, "global");
+      const env = { ...GIT_ENV, GIT_CONFIG_GLOBAL: global, PWD: link };
+      const names = ["run.sh", "a.log", "a.txt"];
+      const dir = repo({ "run.sh": "1" });
+      git(dir, "config", "--unset", "core.fileMode");
+      chmodSync(join(dir, "run.sh"), 0o755);
+      writeFileSync(join(dir, ".git", "info", "exclude"), "*.log\n");
+      writeFileSync(join(dir, "a.log"), "1");
+      writeFileSync(join(dir, "a.txt"), "1");
+      symlinkSync(dir, link);
+
+      const asked = (config: string) => {
+        writeFileSync(global, config);
+        const says = spawnSync("git", ["status", "--porcelain", "--ignored"], { cwd: link, env, encoding: "utf8" });
+        return {
+          git: says.status === 0 ? says.stdout : says.status,
+          off: statuses(link, names, { env }),
+          on: statuses(link, names, { env, ignored: true }),
+        };
+      };
+      const plain = { "run.sh": "clean", "a.log": "untracked", "a.txt": "untracked" };
+      const untold = { "run.sh": "clean", "a.log": "unknown", "a.txt": "unknown" };
+      const status = "?? a.txt\n!! a.log\n";
+
+      expect({
+        modeOn: asked(""),
+        byLink: asked(`[includeIf "gitdir:${link}/"]\n\tpath = ${off}\n`),
+        otherHome: asked("[include]\n\tpath = ~nobody/none\n[core]\n\tfileMode = false\n"),
+        byPrefix: asked("[include]\n\tpath = %(prefix)/none\n[core]\n\tfileMode = false\n"),
+        noEndQuote: asked('[core]\n\teditor = "x\n\tfileMode = false\n'),
+      }).toEqual({
+        modeOn: {
+          git: ` M run.sh\n${status}`,
+          off: { ...plain, "run.sh": "modified" },
+          on: { "run.sh": "modified", "a.log": "ignored", "a.txt": "untracked" },
+        },
+        byLink: { git: status, off: plain, on: untold },
+        otherHome: { git: status, off: plain, on: untold },
+        byPrefix: { git: status, off: plain, on: untold },
+        noEndQuote: { git: 128, off: plain, on: untold },
+      });
+    },
+  );
 
   it("answers unknown, asked for ignored, for a non-ASCII name under core.precomposeUnicode with no index", () => {
     const dir = join(TMP_DIR, `r${dirSeq++}`);
