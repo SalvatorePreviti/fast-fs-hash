@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { GitConfigEntry } from "fast-fs-hash";
+import type { GitConfigEntry, GitConfigOptions } from "fast-fs-hash";
 import { gitConfigEntries, gitConfigEntriesSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -80,7 +80,7 @@ function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
     });
 }
 
-function ask(root: string, env: Env = envOf(root), local = false): Entries {
+function ask(root: string, env: Env = envOf(root), local: GitConfigOptions["local"] = false): Entries {
   return gitConfigEntriesSync({ root, env, local });
 }
 
@@ -159,7 +159,8 @@ describe("gitConfigEntries", () => {
       });
 
       for (const local of [false, true]) {
-        const expected = gitSays(dir, envOf(dir), local);
+        // With local git reads the user's files too, only to fail on a broken one.
+        const expected = gitSays(dir, envOf(dir, local ? { GIT_CONFIG_GLOBAL: "/dev/null" } : {}), local);
         ++seen[expected === null ? "refusals" : "lists"];
         expect(ask(dir, envOf(dir), local), `seed ${seed}, local ${local}`).toEqual(expected);
       }
@@ -357,17 +358,51 @@ describe("gitConfigEntries", () => {
     expect(ask(held)).toEqual(gitSays(held));
   });
 
-  it("answers null with local for a broken file git reads beside the repository's own", () => {
-    const broken: Record<string, string>[] = [
-      { "home/.gitconfig": "[a\n" },
-      { "home/.gitconfig": "[include]\npath = inc\n", "home/inc": "[a\n" },
-      { ".git/config.worktree": "[a\n" },
-    ];
-    for (const files of broken) {
-      const dir = tree("[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n", files);
-      expect(gitSays(dir, envOf(dir), true), JSON.stringify(files)).toBeNull();
-      expect(ask(dir, envOf(dir), true), JSON.stringify(files)).toBeNull();
+  it("answers null with local for a broken config.worktree, which git opens the repository by, not for the user's file", () => {
+    const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+    const broken = tree(own, { ".git/config.worktree": "[a\n" });
+    const user = tree(own, { "home/.gitconfig": "[a\n" });
+
+    expect(gitSays(broken, envOf(broken), true)).toBeNull();
+    expect(gitSays(user, envOf(user, { GIT_CONFIG_GLOBAL: "/dev/null" }), true)).toHaveLength(2);
+    for (const local of [true, "worktree"] as const) {
+      expect(ask(broken, envOf(broken), local), String(local)).toBeNull();
+      expect(ask(user, envOf(user), local), String(local)).toEqual([
+        ["core.repositoryformatversion", "0"],
+        ["extensions.worktreeconfig", null],
+      ]);
     }
+    expect(ask(user)).toBeNull();
+  });
+
+  it('adds the entries of config.worktree to the repository\'s own with local: "worktree"', () => {
+    const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+    const asks = '[includeIf "hasconfig:remote.*.url:x"]\npath = inc\n';
+    const files = {
+      ".git/config.worktree": '[remote "o"]\nurl = x\n[include]\npath = beside\n',
+      ".git/beside": "[b]\nn = 1\n",
+      ".git/inc": "[i]\nj = 1\n",
+      "home/.gitconfig": "[user]\nname = x\n",
+    };
+    const taken = tree(own + asks, files);
+    const untaken = tree(asks, files); // no format version: git takes no extension
+    const noFile = tree(null, files);
+    const alone = (dir: string): Env => envOf(dir, { GIT_CONFIG_GLOBAL: "/dev/null" });
+
+    expect(ask(taken, envOf(taken), "worktree")).toEqual(gitSays(taken, alone(taken)));
+    expect(ask(taken, envOf(taken), "worktree")?.map(([key]) => key)).toEqual([
+      "core.repositoryformatversion",
+      "extensions.worktreeconfig",
+      "includeif.hasconfig:remote.*.url:x.path",
+      "i.j",
+      "remote.o.url",
+      "include.path",
+      "b.n",
+    ]);
+    expect(ask(taken, envOf(taken), true)).toEqual(gitSays(taken, envOf(taken), true));
+    expect(ask(taken, envOf(taken), true)).toHaveLength(3);
+    expect(ask(untaken, envOf(untaken), "worktree")).toEqual(gitSays(untaken, alone(untaken)));
+    expect(ask(noFile, envOf(noFile), "worktree")).toBeNull();
   });
 
   it("asks a hasconfig condition of the local file's own URLs only with local", () => {
@@ -410,6 +445,7 @@ describe("gitConfigEntries", () => {
     expect(ask(linked)).toEqual(gitSays(linked));
     expect(ask(linked, envOf(linked), true)).toEqual(main);
     expect(ask(linked, envOf(linked), true)).toEqual(gitSays(linked, envOf(linked), true));
+    expect(ask(linked, envOf(linked), "worktree")).toEqual([...main, ["m.n", "linked"]]);
     expect(ask(sub)).toHaveLength(3); // two conditions, and the entry of the one that holds
     expect(ask(sub)).toEqual(gitSays(sub));
     expect(ask(unversioned)).toEqual([["extensions.worktreeconfig", "true"]]); // as git, which then reads no extension
@@ -532,7 +568,6 @@ describe("gitConfigEntries", () => {
       { GIT_CONFIG_PARAMETERS: "'a.b=1'" },
       { GIT_DIR: join(dir, ".git") },
       { GIT_COMMON_DIR: join(dir, ".git") },
-      { GIT_CEILING_DIRECTORIES: dir },
       { GIT_CONFIG: join(dir, "x") },
       { GIT_CONFIG_GLOBAL: "relative" },
       { HOME: "relative" },

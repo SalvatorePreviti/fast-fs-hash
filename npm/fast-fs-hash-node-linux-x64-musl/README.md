@@ -655,7 +655,8 @@ rules.isIgnored("/repo/out", true); // judged as a folder, no stat
 rules.clear(); // after a .gitignore, info/exclude, core.excludesFile or git's config changes: all read again
 ```
 
-A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
+Where `GIT_CEILING_DIRECTORIES` in `env` keeps git started in `root` from the work tree above it, that one's rules do
+not apply (a watcher does not follow the variable). A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
 (a watcher with `gitTracked` watches it).
 
 ### Git status of named files
@@ -683,8 +684,8 @@ const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 | `"tracked"`   | anything but a file (a folder, a symlink, a FIFO or socket) or a path gone, with index entries below it, as `git ls-files` lists them (under `core.ignoreCase` names fold, as for a file); a file there answers as a file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, in a `.git` folder, not in the index and behind a symlinked folder, a folder with no entry below, on neither disk nor index, an unreadable index or file, a FIFO or socket with no entry below, a non-ASCII name not in the index under `core.precomposeUnicode`, or a changed-looking file whose own attributes may have git convert it first: a named `filter`, its driver configured or not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf` (every such file where only git can read the attributes: `attr.tree`, a `core.attributesFile` under `~user/` or `%(prefix)/`, a `.gitattributes` in the index and not on disk). A filter line for other files leaves a file its answer |
 
-`options.root` names the work tree (the innermost folder holding a `.git` at or above it; default the working
-directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
+`options.root` names the work tree (the innermost folder holding a `.git` at or above it, as far up as
+`GIT_CEILING_DIRECTORIES` lets git look; default the working directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
 for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink still a symlink there
 answers `"unknown"`.
 
@@ -745,7 +746,8 @@ The answer is a `Buffer`: names from the top in byte order, each ended by a NUL;
 
 The answer is `null`, never a guess, where only git can tell:
 
-- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
+- no work tree holds `root` (its real path; `GIT_CEILING_DIRECTORIES` bounds the search as git's), or it is bare, or
+  `core.worktree` puts it elsewhere;
 - the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
   two names that differ only in case;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
@@ -777,17 +779,20 @@ const own = gitConfigEntriesSync({ root: "/repo", local: true });
   the last one is the one git takes for a single value.
 - A key has its section and its name in lower case and its subsection as written. The value is unquoted, and `null` for a
   key written with no `=`, which git takes for true.
-- The options are `gitStatus`'s, and `local`: only the repository's own file and what it includes, as
-  `git config --local --includes --list`. `root` is taken by its real path, as git does: below a link, the work tree is
+- The options are `gitStatus`'s, and `local`: `true`, only the repository's own file and what it includes, as
+  `git config --local --includes --list`, the fastest; `"worktree"`, then those of the work tree's `config.worktree`
+  too, where git reads it. `root` is taken by its real path, as git does: below a link, the work tree is
   the one the link leads into.
 
 The answer is `null`, never a part of the list, where git would fail or only git can tell:
 
 - git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest past
-  git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
+  git's limit of 10, or a file holds a NUL character; with `local`, only the repository's files are read: git fails on
+  the user's and the system's too;
 - a key or a value is not valid UTF-8, which a string cannot hold;
-- `root` is no folder, no work tree holds its real path, or that lies in a bare repository, in the `.git` folder or
-  below a `.git` that is no valid git directory; with `local`, the repository has no config file;
+- `root` is no folder, no work tree holds its real path (`GIT_CEILING_DIRECTORIES` bounds the search as git's), or that
+  lies in a bare repository, in the `.git` folder or below a `.git` that is no valid git directory; with `local`, the
+  repository has no config file;
 - the work tree's top is on another file system than `root` (but on Windows) and `GIT_DISCOVERY_ACROSS_FILESYSTEM` is
   not true;
 - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder (git
@@ -803,9 +808,8 @@ The answer is `null`, never a part of the list, where git would fail or only git
   or holds no object id;
 - a remote's `url` has no value, or stands in a file an `includeIf` includes, where a `hasconfig:` condition asks for
   the URLs;
-- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is
-  set, `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM`
-  is no boolean;
+- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY` or `GIT_CONFIG` is set, `GIT_CONFIG_PARAMETERS`
+  (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM` is no boolean;
 - a `GIT_CONFIG_COUNT` entry is one git refuses, includes a file or sets a remote's URL, or the environment names a home
   or a config file by a relative path;
 - the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on

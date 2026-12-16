@@ -10,6 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
+  NativeGitConfigFiles,
   NativeGitUntrackedArgs,
   WatchNativeBatch,
   WatchNativeConfig,
@@ -268,7 +269,8 @@ function nativeIgnore(options: GitIgnoreOptions | undefined): WatchNativeIgnore 
 }
 
 /** What git finds its config by in env: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL,
- *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM, and PATH and DEVELOPER_DIR for the git it runs. */
+ *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM, PATH and DEVELOPER_DIR for the git it runs; and what
+ *  bounds its search for the work tree: GIT_DISCOVERY_ACROSS_FILESYSTEM, GIT_CEILING_DIRECTORIES. */
 function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
   return {
     home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
@@ -280,6 +282,7 @@ function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeG
     acrossFilesystem: env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "",
     path: env.PATH ?? "",
     developerDir: env.DEVELOPER_DIR ?? "",
+    ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
   };
 }
 
@@ -1261,7 +1264,9 @@ export async function getWatchEventsSince(
 
 /**
  * Queries what a tree watcher on `root` ignores, without watching: the same rules and git files, each git file read
- * once, as a query first needs it, and kept until {@link GitIgnore.clear}.
+ * once, as a query first needs it, and kept until {@link GitIgnore.clear}. Where `GIT_CEILING_DIRECTORIES` in
+ * `options.env` keeps git started in `root` from the work tree above it, that one's rules do not apply (a watcher does
+ * not follow the variable).
  *
  * @example
  * ```ts
@@ -1274,8 +1279,9 @@ export class GitIgnore {
   readonly #roots: readonly string[];
 
   public constructor(options: GitIgnoreOptions = {}) {
-    this.#roots = [rootOf(options)];
-    this.#ignore = ignoreCreate(nativeIgnore(options));
+    const root = rootOf(options);
+    this.#roots = [root];
+    this.#ignore = ignoreCreate(nativeIgnore(options), root);
   }
 
   /**
@@ -1473,14 +1479,7 @@ export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
 }
 
 /** Variables that make git read another repository or file than the ones found here. */
-const GIT_CONFIG_ELSEWHERE = [
-  "GIT_DIR",
-  "GIT_COMMON_DIR",
-  "GIT_WORK_TREE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_CONFIG",
-];
+const GIT_CONFIG_ELSEWHERE = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG"];
 
 /** A git boolean, but for a number with a unit or in another base; git fails on no boolean. */
 const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
@@ -1489,7 +1488,7 @@ const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
  *  file, or be a URL a file's `hasconfig:` condition asks for. */
 function gitConfigEnvEntries(
   env: Readonly<Record<string, string | undefined>>,
-  local: boolean,
+  of: NativeGitConfigFiles,
 ): GitConfigEntry[] | null {
   const count = env.GIT_CONFIG_COUNT ?? "";
   if (
@@ -1514,7 +1513,12 @@ function gitConfigEnvEntries(
     }
     entries.push([name, value]);
   }
-  return local ? [] : entries;
+  return of === 0 ? entries : [];
+}
+
+function gitConfigFiles(options: GitConfigOptions | undefined): NativeGitConfigFiles {
+  const local = options?.local;
+  return local === "worktree" ? 2 : local ? 1 : 0;
 }
 
 /**
@@ -1526,10 +1530,12 @@ function gitConfigEnvEntries(
  *
  * `null`, never a part of the list, where git would fail or only git can tell:
  * - git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest
- *   past git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
+ *   past git's limit of 10, or a file holds a NUL character; with `local`, only the repository's files are read: git
+ *   fails on the user's and the system's too;
  * - a key or a value is not valid UTF-8, which a string cannot hold;
- * - `root` is no folder, no work tree holds its real path, or that lies in a bare repository, in the `.git` folder or
- *   below a `.git` that is no valid git directory; with `local`, the repository has no config file;
+ * - `root` is no folder, no work tree holds its real path (`GIT_CEILING_DIRECTORIES` bounds the search as git's), or
+ *   that lies in a bare repository, in the `.git` folder or below a `.git` that is no valid git directory; with
+ *   `local`, the repository has no config file;
  * - the work tree's top is on another file system than `root` (but on Windows) and `GIT_DISCOVERY_ACROSS_FILESYSTEM` is
  *   not true;
  * - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder
@@ -1545,9 +1551,9 @@ function gitConfigEnvEntries(
  *   ref or holds no object id;
  * - a remote's `url` has no value, or stands in a file an `includeIf` includes, where a `hasconfig:` condition asks for
  *   the URLs;
- * - `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is
- *   set, `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or
- *   `GIT_CONFIG_NOSYSTEM` is no boolean;
+ * - `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY` or `GIT_CONFIG` is set,
+ *   `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM` is
+ *   no boolean;
  * - a `GIT_CONFIG_COUNT` entry is one git refuses, includes a file or sets a remote's URL, or the environment names a
  *   home or a config file by a relative path;
  * - the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on
@@ -1570,12 +1576,12 @@ function gitConfigEnvEntries(
 export async function gitConfigEntries(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
   const root = rootOf(options);
   const env = options?.env ?? process.env;
-  const local = options?.local ?? false;
-  const last = gitConfigEnvEntries(env, local);
+  const of = gitConfigFiles(options);
+  const last = gitConfigEnvEntries(env, of);
   if (last === null) {
     return null;
   }
-  const entries = await nativeGitConfigEntries(root, local, gitEnv(env));
+  const entries = await nativeGitConfigEntries(root, of, gitEnv(env));
   entries?.push(...last);
   return entries;
 }
@@ -1587,12 +1593,12 @@ export async function gitConfigEntries(options?: GitConfigOptions): Promise<GitC
 export function gitConfigEntriesSync(options?: GitConfigOptions): GitConfigEntry[] | null {
   const root = rootOf(options);
   const env = options?.env ?? process.env;
-  const local = options?.local ?? false;
-  const last = gitConfigEnvEntries(env, local);
+  const of = gitConfigFiles(options);
+  const last = gitConfigEnvEntries(env, of);
   if (last === null) {
     return null;
   }
-  const entries = nativeGitConfigEntriesSync(root, local, gitEnv(env));
+  const entries = nativeGitConfigEntriesSync(root, of, gitEnv(env));
   entries?.push(...last);
   return entries;
 }

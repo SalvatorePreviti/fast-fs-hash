@@ -37,6 +37,9 @@ export interface WatchNativeIgnore {
   gitignore: WatchNativeGitEnv | null;
 }
 
+/** The files gitConfigEntries lists: every one, the repository's own, or that and config.worktree. */
+export type NativeGitConfigFiles = 0 | 1 | 2;
+
 /** The environment git's config is found by, from the `env` option, else the calling thread's `process.env` (a
  *  worker's own: native code reading the process environment would not see it). */
 export interface WatchNativeGitEnv {
@@ -56,6 +59,8 @@ export interface WatchNativeGitEnv {
   path: string;
   /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */
   developerDir: string;
+  /** GIT_CEILING_DIRECTORIES; empty when unset. */
+  ceilings: string;
 }
 
 /** Opaque: the native ignore set built by `ignoreCreate`, shared by the watcher or snapshot it is passed to. */
@@ -383,7 +388,7 @@ export interface BindingExportNative {
     followSymlinks: boolean,
     alwaysStat: boolean,
   ): Promise<WatchNativeBatch>;
-  ignoreCreate(this: void, spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
+  ignoreCreate(this: void, spec: WatchNativeIgnore, root?: string): WatchNativeIgnoreHandle;
   /** Whether the rules ignore `path` (absolute, forward-slash) under `roots`; `isDir` undefined: stat'ed when a
    *  folder-only line decides, following a link when `follow`. */
   ignoreTest(
@@ -420,13 +425,13 @@ export interface BindingExportNative {
   gitConfigEntries(
     this: void,
     root: string,
-    local: boolean,
+    of: NativeGitConfigFiles,
     env: WatchNativeGitEnv,
   ): Promise<[key: string, value: string | null][] | null>;
   gitConfigEntriesSync(
     this: void,
     root: string,
-    local: boolean,
+    of: NativeGitConfigFiles,
     env: WatchNativeGitEnv,
   ): [key: string, value: string | null][] | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */

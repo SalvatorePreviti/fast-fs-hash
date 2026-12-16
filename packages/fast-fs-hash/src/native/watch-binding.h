@@ -84,9 +84,10 @@ namespace fast_fs_hash {
     return (ignoreHandle != nullptr) ? ignoreHandle->set : std::make_shared<IgnoreSet>();
   }
 
-  /** ignoreCreate(spec) → handle, from `{ paths, final, depth, rules, defaults, gitignore }`: absolute paths, three
-   *  lists of gitignore lines, a level limit, and when git's own files are read the environment its config is found by.
-   */
+  /** ignoreCreate(spec, root) → handle, from `{ paths, final, depth, rules, defaults, gitignore }`: absolute paths,
+   * three lists of gitignore lines, a level limit, and when git's own files are read the environment its config is
+   * found by. `root`: the one folder the queries are asked under, whose git ceiling they keep to; undefined: none is
+   * kept. */
   static Napi::Value bindIgnoreCreate(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     auto * ignoreHandle = new WatchIgnoreHandle();
@@ -121,7 +122,9 @@ namespace fast_fs_hash {
     }
     const Napi::Value git = obj.Get("gitignore");
     if (git.IsObject()) {
-      ignore->git = std::make_shared<GitIgnoreCache>(git_env_from_js(git.As<Napi::Object>()));
+      ignore->git = std::make_shared<GitIgnoreCache>(
+        git_env_from_js(git.As<Napi::Object>()), info[1].IsString() ? watch_read_path_(info[1]) : std::string()
+      );
     }
     return external;
   }

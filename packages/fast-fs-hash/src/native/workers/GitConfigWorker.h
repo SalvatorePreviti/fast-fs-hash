@@ -31,12 +31,14 @@ namespace fast_fs_hash {
 
   class GitConfigWorker final : public AddonWorker {
    public:
-    GitConfigWorker(Napi::Env env, Napi::Promise::Deferred deferred, std::string root, bool local, GitEnv gitEnv) :
-      AddonWorker(env, deferred), root_(std::move(root)), gitEnv_(std::move(gitEnv)), local_(local) {}
+    GitConfigWorker(
+      Napi::Env env, Napi::Promise::Deferred deferred, std::string root, GitConfigFiles of, GitEnv gitEnv
+    ) :
+      AddonWorker(env, deferred), root_(std::move(root)), gitEnv_(std::move(gitEnv)), of_(of) {}
 
    protected:
     void Execute() override {
-      this->entries_ = git_config_run(this->root_, this->local_, this->gitEnv_);
+      this->entries_ = git_config_run(this->root_, this->of_, this->gitEnv_);
       this->signal();
     }
 
@@ -46,7 +48,7 @@ namespace fast_fs_hash {
     std::string root_;
     GitEnv gitEnv_;
     std::optional<std::vector<GitConfigEntry>> entries_;
-    bool local_;
+    GitConfigFiles of_;
   };
 
 }  // namespace fast_fs_hash

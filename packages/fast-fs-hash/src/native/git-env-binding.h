@@ -15,9 +15,9 @@
 
 namespace fast_fs_hash {
 
-  /** `value`'s home, xdgConfigHome, configGlobal and configSystem (absent: unset), noSystem, attrNoSystem, path and
-   *  developerDir; anything but a string is unset, as the JS spells an unset variable "". The system files are git's
-   *  (git_system_files_ finds them where they are read). */
+  /** `value`'s home, xdgConfigHome, configGlobal and configSystem (absent: unset), noSystem, attrNoSystem, path,
+   *  developerDir and ceilings; anything but a string is unset, as the JS spells an unset variable "". The system files
+   * are git's (git_system_files_ finds them where they are read). */
   inline GitEnv git_env_from_js(const Napi::Object & value) {
     const auto str = [](const Napi::Value & item) {
       return item.IsString() ? item.As<Napi::String>().Utf8Value() : std::string();
@@ -31,6 +31,7 @@ namespace fast_fs_hash {
       .hasConfigGlobal = global.IsString(),
       .path = str(value.Get("path")),
       .developerDir = str(value.Get("developerDir")),
+      .ceilings = str(value.Get("ceilings")),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_bool_(str(value.Get("noSystem")), false),
