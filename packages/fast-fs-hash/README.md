@@ -752,6 +752,7 @@ submodule as one name. It is empty when the index holds nothing, or there is non
 | `indexFile` | the work tree's own   | the index to read, as `GIT_INDEX_FILE` names one                                                                                                         |
 | `folders`   | everything            | literal names from the top, as the index spells them: only entries at or under one are listed; one ending in `/` is a folder's alone; `[]` lists nothing |
 | `stage`     | `false`               | `-s`: each name after its entry's mode, object id and stage                                                                                              |
+| `hidden`    | `false`               | only the entries `git status` does not compare with the disk: marked assume-unchanged or skip-worktree                                                   |
 
 It is `null` where git would fail or only git can tell:
 

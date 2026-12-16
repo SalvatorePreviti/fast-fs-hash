@@ -143,6 +143,20 @@ describe("gitTracked", () => {
     expect(answered(top, { stage: true })).toBe(list);
   });
 
+  it("lists with hidden the entries git tags as assumed unchanged or skip-worktree alone", () => {
+    const top = copy();
+    expect(answered(top, { hidden: true })).toBe("");
+    git(top, ["update-index", "--skip-worktree", "a/run"]);
+    git(top, ["update-index", "--assume-unchanged", "top"]);
+    const tagged = git(top, ["ls-files", "-v", "-z"]).toString("latin1").split("\0");
+    const names = tagged.filter((line) => /^[a-zS] /.test(line)).map((line) => line.slice(2));
+    expect(names).toEqual(["a/run", "top"]);
+    expect(answered(top, { hidden: true })).toBe("a/run\0top\0");
+    expect(answered(top, { hidden: true, folders: ["a"], stage: true })).toBe(
+      listed(top, { folders: ["a/run"], stage: true }),
+    );
+  });
+
   it("lists SHA-256 object ids whole", () => {
     const top = join(TMP_DIR, "sha256");
     git(TMP_DIR, ["init", "-q", "--object-format=sha256", "sha256"]);

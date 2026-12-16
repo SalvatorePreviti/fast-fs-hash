@@ -24,6 +24,7 @@ namespace fast_fs_hash {
     GitEnv env;
     std::string indexFile;  // empty: the work tree's own
     bool stage = false;
+    bool hidden = false;  // only those git status does not compare with the disk
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
   };
@@ -117,6 +118,10 @@ namespace fast_fs_hash {
       // A split index's, a sparse one's folder, or flags no git so far writes
       if (name.empty() || type == GIT_MODE_TYPE_FOLDER || (entry.extended & ~0x6000U) != 0) {
         return false;
+      }
+      // assume-unchanged, skip-worktree
+      if (options.hidden && (entry.flags & 0x8000U) == 0 && (entry.extended & 0x4000U) == 0) {
+        continue;
       }
       if (!options.everything && !folders.hold(name, type == GIT_MODE_TYPE_GITLINK)) {
         continue;

@@ -73,6 +73,9 @@ export interface GitTrackedOptions extends GitTreeOptions {
   folders?: readonly string[] | undefined;
   /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
   stage?: boolean | undefined;
+  /** Only the entries git status does not compare with the disk: marked assume-unchanged or skip-worktree, which
+   *  `git ls-files -v` tags with a lower-case letter or `S`. Default `false`. */
+  hidden?: boolean | undefined;
 }
 
 /** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */

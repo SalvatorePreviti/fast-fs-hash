@@ -14,7 +14,7 @@
 
 namespace fast_fs_hash {
 
-  /** gitTracked(root, env, indexFile, folders, stage) */
+  /** gitTracked(root, env, indexFile, folders, stage, hidden) */
   static GitTrackedOptions git_tracked_options_(const Napi::CallbackInfo & info) {
     GitTrackedOptions options;
     options.root = info[0].As<Napi::String>().Utf8Value();
@@ -25,6 +25,7 @@ namespace fast_fs_hash {
     options.everything = !info[3].IsArray();
     options.folders = git_status_paths_(info[3]);
     options.stage = info[4].ToBoolean();
+    options.hidden = info[5].ToBoolean();
     return options;
   }
 

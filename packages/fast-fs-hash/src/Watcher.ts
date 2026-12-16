@@ -1541,6 +1541,7 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
     folders,
     options?.stage ?? false,
+    options?.hidden ?? false,
   ];
 }
 
