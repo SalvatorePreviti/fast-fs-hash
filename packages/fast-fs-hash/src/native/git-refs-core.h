@@ -36,43 +36,6 @@ namespace fast_fs_hash {
     bool acrossFilesystem = false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM
   };
 
-  /** The length of the deepest folder above `root` that `ceilings` names, which git looks for no repository in or
-   *  above: -1 for none. */
-  inline int64_t git_ceiling_(const std::string & ceilings, const std::string & root) {
-#ifdef _WIN32
-    constexpr char separator = ';';
-#else
-    constexpr char separator = ':';
-#endif
-    int64_t deepest = -1;
-    bool links = true;  // each entry's links are followed, up to an empty one
-    for (size_t start = 0; start <= ceilings.size();) {
-      const size_t end = std::min(ceilings.find(separator, start), ceilings.size());
-      std::string folder = ceilings.substr(start, end - start);
-      start = end + 1;
-      if (folder.empty()) {
-        links = false;
-        continue;
-      }
-      if (!git_absolute_(folder)) {
-        continue;
-      }
-      if (links) {
-        folder = git_realpath_(folder);
-        if (folder.empty()) {
-          continue;
-        }
-      }
-      while (folder.ends_with('/')) {
-        folder.pop_back();
-      }
-      if (root.size() > folder.size() && root[folder.size()] == '/' && root.starts_with(folder)) {
-        deepest = std::max(deepest, static_cast<int64_t>(folder.size()));
-      }
-    }
-    return deepest;
-  }
-
   /** A repository git opens: a main or linked work tree's, a submodule's, a bare one, or the one GIT_DIR names. */
   struct GitRepository {
     std::string gitDir;  // the work tree's own: its HEAD
@@ -137,7 +100,7 @@ namespace fast_fs_hash {
 
     /** The innermost repository at or above `root`, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). */
     bool discover_(const std::string & root, const GitRepositoryEnv & env) {
-      const int64_t ceiling = env.ceilings ? git_ceiling_(*env.ceilings, root) : -1;
+      const size_t ceiling = env.ceilings ? git_ceiling_(root, *env.ceilings) : 0;
 #ifndef _WIN32
       struct stat start;
       if (!env.acrossFilesystem && ::stat(root.c_str(), &start) != 0) {
@@ -155,7 +118,7 @@ namespace fast_fs_hash {
           return this->treeless = true;
         }
         const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
-        if (slash == std::string::npos || static_cast<int64_t>(slash) <= ceiling) {
+        if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
           return false;
         }
         length = slash;
