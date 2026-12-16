@@ -2,29 +2,29 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "7a440d76a2c18cfcbc7c9d123364d0688f731591c761b3acc79be2f9d49273e0",
-      "bytes": 89234,
-      "lines": 2582
+      "sha256": "7418d8f491f7a843e2084a97660d475e7eb75a2eea6f6065a3683fa131fb77e9",
+      "bytes": 89758,
+      "lines": 2590
     },
     "index.d.cts": {
-      "sha256": "b559f832b0b24d0b80c2d7b50a36e8f158998a15771554b687f5fc516b7a3248",
-      "bytes": 144100,
-      "lines": 2564
+      "sha256": "0617b3498ec61d79980e682f64957e1778b716265602bf63ea8626bf4f7b0e83",
+      "bytes": 146264,
+      "lines": 2598
     },
     "index.d.ts": {
-      "sha256": "b559f832b0b24d0b80c2d7b50a36e8f158998a15771554b687f5fc516b7a3248",
-      "bytes": 144100,
-      "lines": 2564
+      "sha256": "0617b3498ec61d79980e682f64957e1778b716265602bf63ea8626bf4f7b0e83",
+      "bytes": 146264,
+      "lines": 2598
     },
     "index.mjs": {
-      "sha256": "dbad811456efca0a6b22a0e097aa4e3ab65420cd370148f86ffa563d455678d1",
-      "bytes": 1607,
-      "lines": 77
+      "sha256": "d5459835b6646c3adc9f706d8d642bc04b205ac110c791856fe36dfa4fb2259a",
+      "bytes": 1643,
+      "lines": 79
     }
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 117,
+    "files": 120,
     "ts": {
       "FileHashCache.ts": {
         "sha256": "b7806f180515305999c46c862c2e08d9d2737c9902756381b26ba38ac78d81a5",
@@ -47,9 +47,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "f45ec960711061b70d46f2968b62754211ca137fbe142762c060831fc7add721",
-        "bytes": 50853,
-        "lines": 1324
+        "sha256": "849fb8dbd213ff77592b915431ffa47434f675fbf0d8b2864d4bf89b2a1ca5fc",
+        "bytes": 53262,
+        "lines": 1383
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
@@ -82,14 +82,14 @@
         "lines": 209
       },
       "index.ts": {
-        "sha256": "e020904fde4800b07eda755a041b79dde3495573079ca9b81f7a30f63b2651ee",
-        "bytes": 43811,
-        "lines": 1074
+        "sha256": "ed8da7e7891e14bd7daccd4a6c79e77864ff70ae116122f83a04f9083056131e",
+        "bytes": 43847,
+        "lines": 1076
       },
       "init-native.ts": {
-        "sha256": "11eed9acbf6c98c08944e38704b2c6bf7e52047ed29779ee29fffb7bb0a22ce6",
-        "bytes": 21971,
-        "lines": 544
+        "sha256": "eed11607f084b0360ac7d58e1a8975bbe1de2e70b34aeda5c7b3794e63e14128",
+        "bytes": 22402,
+        "lines": 559
       },
       "lease.ts": {
         "sha256": "03f6f1c027f38e9f1f89c4a9d3f0088bafcc4876b1a978de0d4952857956091c",
@@ -107,16 +107,16 @@
         "lines": 443
       },
       "watcher-types.ts": {
-        "sha256": "360fd21cc85bb53623a5018fb7641af1cd3c71600699b64804d648c5a46f78eb",
-        "bytes": 24446,
-        "lines": 372
+        "sha256": "07b3c7cfe19f5643705a77a1a1be2fb75d48cc1f184adb1c7794974926f391d4",
+        "bytes": 24583,
+        "lines": 373
       }
     },
     "native": {
       "binding.cpp": {
-        "sha256": "e3ee0dac97a00e52db2e293d75d440b15993a63b63d16f10f24de74839f1ef47",
-        "bytes": 11110,
-        "lines": 201
+        "sha256": "c234e7135241990e387e297b660a97e55dc95b55f7c416584b797c8ebd3ce3e2",
+        "bytes": 11399,
+        "lines": 206
       },
       "core/AddonData.h": {
         "sha256": "af585f333f9e079bd03a387b4c4d709e337cdfade4897b9e7bc8711ff32b2e76",
@@ -293,6 +293,16 @@
         "bytes": 39542,
         "lines": 1028
       },
+      "git-attribute-binding.h": {
+        "sha256": "80eb12cfea414a474cf5fb801bda6b6780cf30e631e07fa5529d1636d4317aca",
+        "bytes": 2446,
+        "lines": 66
+      },
+      "git-attribute-core.h": {
+        "sha256": "909dac36b63c9e0730ed811b0a539308eca36a328a70355a9d2351c5a372dca7",
+        "bytes": 21125,
+        "lines": 521
+      },
       "git-env-binding.h": {
         "sha256": "5dcaae0b9e96b3afa9bd8c27e3738cca94960b9f80f3ba1e98d32ae8f39a7a8a",
         "bytes": 1782,
@@ -304,9 +314,9 @@
         "lines": 65
       },
       "git-status-core.h": {
-        "sha256": "c8ca3a6b7ff7eb97547c0cdec6a749cf34803534be439afae38ec962d3e3fc56",
-        "bytes": 27235,
-        "lines": 635
+        "sha256": "42b55a498a05f9ae3dce241fbca5982caea92164748cc4dc08f82620777f4ede",
+        "bytes": 23780,
+        "lines": 568
       },
       "includes.h": {
         "sha256": "5bb6c24697e62c783910d96b03c296fbda5123900d1fc1f6e5250607dd425065",
@@ -394,19 +404,19 @@
         "lines": 564
       },
       "watch/WatchGitIgnore.h": {
-        "sha256": "98a20842f3f6438acdcc8a1645eb818aa27bbf2c9daa5418785b603ace8857e0",
-        "bytes": 64940,
-        "lines": 1599
+        "sha256": "c11769686351010b626be7a2fb6b220de63b4596ccfbb5ca1c4b2de289cc8da4",
+        "bytes": 66716,
+        "lines": 1641
       },
       "watch/WatchGitState.h": {
-        "sha256": "8880ed8638db2a23782c8c404140b73cb791c4ff02d25254d37915f162763d72",
-        "bytes": 21369,
-        "lines": 532
+        "sha256": "3242690e032c9185517497443122c10dd6fbed85fce0f986d6cadadcd94effb7",
+        "bytes": 21659,
+        "lines": 538
       },
       "watch/WatchGlob.h": {
-        "sha256": "2610b6c737167a5e3076838ad06b142e3105db54b88c9598976d60879a408a90",
-        "bytes": 18856,
-        "lines": 476
+        "sha256": "69adcc0dd495a31cd94b840d7a10069e66a434c70aaa979d2034b23bb5c5c9a3",
+        "bytes": 22307,
+        "lines": 566
       },
       "watch/WatchSnapshot.h": {
         "sha256": "8e60f4e9567d346d8895dff29c3b5db8e8d576e6c1202d30bb2587fa86dda511",
@@ -497,6 +507,11 @@
         "sha256": "e1d2a28e6ba6d929537a6f1d877d9a50cb550a10255d6903ce5d9f8f61dcfac7",
         "bytes": 3197,
         "lines": 93
+      },
+      "workers/GitAttributeWorker.h": {
+        "sha256": "c07a60395c24d6e45e5ecfddf410bd7bd52eb3339d95e86e153b9c55a9c73d47",
+        "bytes": 1888,
+        "lines": 62
       },
       "workers/GitStatusWorker.h": {
         "sha256": "d704f571dac630d8104a1bb85c1f95fd453c3ec395378b53c5da52ef81f422c0",
