@@ -1226,6 +1226,7 @@ for (const backend of WATCH_BACKENDS) {
       w.pause();
 
       writeFileSync(join(dir, "a.txt"), "1");
+      await held(w, join(dir, "a.txt"));
       // Past its native debounce, held by the pause: no fake timer reaches libuv's, and a pause shows nothing.
       await new Promise((r) => setTimeout(r, 160));
       writeFileSync(join(dir, "b.txt"), "1");

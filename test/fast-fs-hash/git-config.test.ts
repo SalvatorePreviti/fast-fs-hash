@@ -146,31 +146,27 @@ function configText(next: (n: number) => number, rarity: number, includes: reado
 }
 
 describe("gitConfigEntries", () => {
-  it.skipIf(!asOurs)(
-    "lists what git config --list does over generated files, null where git fails",
-    () => {
-      const seen = { lists: 0, refusals: 0 };
-      for (let seed = 1; seed <= 24; ++seed) {
-        const next = random(seed);
-        const rarity = seed % 2 === 0 ? 1e9 : 40;
-        const dir = tree(configText(next, rarity, ["inc", "missing", "../home/shared"]), {
-          ".git/inc": configText(next, rarity, ["../home/shared"]),
-          "home/shared": configText(next, rarity, []),
-          "home/.gitconfig": configText(next, rarity, ["shared", "~/shared"]),
-          "xdg/git/config": configText(next, rarity, []),
-        });
+  it.skipIf(!asOurs)("lists what git config --list does over generated files, null where git fails", () => {
+    const seen = { lists: 0, refusals: 0 };
+    for (let seed = 1; seed <= 24; ++seed) {
+      const next = random(seed);
+      const rarity = seed % 2 === 0 ? 1e9 : 40;
+      const dir = tree(configText(next, rarity, ["inc", "missing", "../home/shared"]), {
+        ".git/inc": configText(next, rarity, ["../home/shared"]),
+        "home/shared": configText(next, rarity, []),
+        "home/.gitconfig": configText(next, rarity, ["shared", "~/shared"]),
+        "xdg/git/config": configText(next, rarity, []),
+      });
 
-        for (const local of [false, true]) {
-          const expected = gitSays(dir, envOf(dir), local);
-          ++seen[expected === null ? "refusals" : "lists"];
-          expect(ask(dir, envOf(dir), local), `seed ${seed}, local ${local}`).toEqual(expected);
-        }
+      for (const local of [false, true]) {
+        const expected = gitSays(dir, envOf(dir), local);
+        ++seen[expected === null ? "refusals" : "lists"];
+        expect(ask(dir, envOf(dir), local), `seed ${seed}, local ${local}`).toEqual(expected);
       }
-      expect(seen.lists).toBeGreaterThan(20);
-      expect(seen.refusals).toBeGreaterThan(5);
-    },
-    120_000,
-  ); // 48 git processes, over half a second each on a busy Windows machine
+    }
+    expect(seen.lists).toBeGreaterThan(20);
+    expect(seen.refusals).toBeGreaterThan(5);
+  });
 
   // One row a form: each starts a git, slow on Windows.
   it.each(
