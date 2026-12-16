@@ -119,6 +119,9 @@ namespace fast_fs_hash {
     int dirFd = -1;  // POSIX: its root's folder as opened for the listing: stat'd and removed through it
   };
 
+  /** A folder as its volume and its id on it. */
+  using PruneFolderId = std::pair<uint64_t, uint64_t>;
+
   /** Group key = the full path with the LONGEST matching `groupSuffixes` entry removed
    *  (so `.mjs.map` wins over `.map`); no match ⇒ the path is its own key. The directory
    *  is part of the key so equal basenames under different roots stay distinct units. */
@@ -277,9 +280,13 @@ namespace fast_fs_hash {
         ::close(this->fd);
       }
     }
-    /** Opens `path`, made with its parents when missing. */
+    /** Opens `path`, made with its parents when missing, only to reach its names: it may be one that cannot be read. */
     bool open(const std::string & path) noexcept {
-      constexpr int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#  ifdef O_SEARCH
+      constexpr int flags = O_SEARCH | O_DIRECTORY | O_CLOEXEC;
+#  else
+      constexpr int flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+#  endif
       this->fd = ::open(path.c_str(), flags);
       if (this->fd < 0 && errno == ENOENT && FfshFile::make_dirs(path.c_str())) {
         this->fd = ::open(path.c_str(), flags);
@@ -412,6 +419,23 @@ namespace fast_fs_hash {
     return dropped;
   }
 #  endif
+
+  /** Removes an entry that is no folder, with `unlock` whatever its own ACL says; false with errno. */
+  inline bool prune_unlink_leaf_(int dirFd, const char * name, bool unlock) noexcept {
+    if (::unlinkat(dirFd, name, 0) == 0) [[likely]] {
+      return true;
+    }
+#  ifdef __APPLE__
+    if (unlock && errno == EACCES) [[unlikely]] {
+      const int fd = ::openat(dirFd, name, O_RDONLY | O_SYMLINK | O_CLOEXEC);
+      prune_drop_acl_(fd);
+      ::close(fd);
+      return ::unlinkat(dirFd, name, 0) == 0;
+    }
+#  endif
+    (void)unlock;
+    return false;
+  }
 
   /** A non-directory to delete, with the bytes its removal frees (0 unless a regular file). */
   struct PruneLeaf {
@@ -556,8 +580,8 @@ namespace fast_fs_hash {
    * Sum the unit's regular-file bytes and raise `newestMs` to its newest folder or file mtime; with `remove` and not
    * `dryRun`, delete it (bytes counted once unlinked): 1 removed or read whole, 0 already taken, -1 part failed.
    * `unlock` lifts the modes and ACLs that refuse the deletion, for a tree the caller itself made. It opens from its
-   * root's folder fd, each folder below from its parent's, O_NOFOLLOW: depth bounded by the fd limit, a symlink (even
-   * swapped in midway) never followed, another file system never entered.
+   * root's folder fd, each folder below from its parent's, O_NOFOLLOW: a symlink (even swapped in midway) never
+   * followed, another file system never entered. Two descriptors are enough for any depth.
    */
   inline int prune_walk_tree_(
     const PruneEntry & unit, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs, bool unlock = false
@@ -566,27 +590,56 @@ namespace fast_fs_hash {
     const char * const unitName = unit.path.c_str() + unit.nameOff;
 
     struct Frame {
-      int fd;
+      int fd;  // -1: given back, `id` the folder to find again
       std::vector<std::string> subdirs;
       size_t next;
       bool ok;
       bool vetted;  // its listing already left out the mount points among `subdirs`
+      PruneFolderId id;
     };
     std::vector<Frame> stack;
     std::vector<PruneLeaf> leaves;
     PruneFsId home{.dev = 0, .mountRoot = false, .mtimeMs = 0};
 
+    // Opens a folder. At the descriptor limit the outermost folder held, the innermost apart, gives its own back.
+    const auto open = [&](int dirFd, const char * name) noexcept -> int {
+      for (int waited = 0;;) {
+        const int fd = ::openat(dirFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd >= 0 || (errno != EMFILE && errno != ENFILE)) [[likely]] {
+          return fd;
+        }
+        const auto held = std::ranges::find_if(stack, [](const Frame & frame) {
+          return frame.fd >= 0;
+        });
+        if (stack.end() - held > 1) {
+          struct stat st;
+          ::fstat(held->fd, &st);
+          held->id = {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
+          ::close(held->fd);
+          held->fd = -1;
+        } else if (unlock && waited < 1000) {
+          ++waited;
+          ::usleep(1000);  // the process's other calls at the limit end soon, and give theirs back
+        } else {
+          return -1;
+        }
+      }
+    };
+
     // Opens `name` under `dirFd` and pushes its frame, its leaves already deleted. False when it cannot be entered.
     const auto enter = [&](int dirFd, const char * name, bool vetted) noexcept -> bool {
+      int fd = open(dirFd, name);
       if (unlock) [[unlikely]] {
-        ::fchmodat(dirFd, name, 0700, 0);
-      }
-      const int fd = ::openat(dirFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0 && errno == EACCES && ::fchmodat(dirFd, name, 0700, AT_SYMLINK_NOFOLLOW) == 0) {
+          fd = open(dirFd, name);
+        }
+        if (fd >= 0) {
 #  ifdef __APPLE__
-      if (unlock && fd >= 0) [[unlikely]] {
-        prune_drop_acl_(fd);
-      }
+          prune_drop_acl_(fd);
 #  endif
+          ::fchmod(fd, 0700);
+        }
+      }
       if (fd < 0) {
         if (errno == ENOENT) {
           return true;  // already gone: nothing to delete, nothing pushed
@@ -616,7 +669,7 @@ namespace fast_fs_hash {
       if (sameFs && id.mtimeMs > newestMs) {
         newestMs = id.mtimeMs;  // a vetted listing gave it already, from the parent's; a mount is not the tree's
       }
-      Frame frame{.fd = fd, .subdirs = {}, .next = 0, .ok = true, .vetted = false};
+      Frame frame{.fd = fd, .subdirs = {}, .next = 0, .ok = true, .vetted = false, .id = {}};
       leaves.clear();
       if (
         !sameFs || !prune_list_dir_(fd, !willDelete, frame.subdirs, leaves, bytes, newestMs, frame.ok, frame.vetted)
@@ -625,16 +678,7 @@ namespace fast_fs_hash {
         return false;
       }
       for (const PruneLeaf & leaf : leaves) {
-        bool removed = ::unlinkat(fd, leaf.name.c_str(), 0) == 0;
-#  ifdef __APPLE__
-        if (!removed && unlock && errno == EACCES) [[unlikely]] {
-          const int leafFd = ::openat(fd, leaf.name.c_str(), O_RDONLY | O_SYMLINK | O_CLOEXEC);
-          prune_drop_acl_(leafFd);
-          ::close(leafFd);
-          removed = ::unlinkat(fd, leaf.name.c_str(), 0) == 0;
-        }
-#  endif
-        if (removed) {
+        if (prune_unlink_leaf_(fd, leaf.name.c_str(), unlock)) [[likely]] {
           bytes += leaf.size;
         } else if (errno != ENOENT) {
           frame.ok = false;
@@ -656,13 +700,35 @@ namespace fast_fs_hash {
         const size_t level = stack.size() - 1;
         const std::string & name = top.subdirs[top.next++];
         if (!enter(top.fd, name.c_str(), top.vetted)) {
-          stack[level].ok = false;  // `top` may have moved: enter grows the stack
+          Frame & in = stack[level];  // `top` may have moved: enter grows the stack
+          // With `unlock`, a link put there meanwhile, or an empty folder that cannot be opened, goes as it is.
+          const char * const left = in.subdirs[in.next - 1].c_str();
+          const bool removed =
+            unlock && (::unlinkat(in.fd, left, 0) == 0 || ::unlinkat(in.fd, left, AT_REMOVEDIR) == 0);
+          in.ok = in.ok && removed;
         }
         continue;
       }
       const bool ok = top.ok;
+      int up = -1;
+      if (stack.size() > 1 && stack[stack.size() - 2].fd < 0) [[unlikely]] {
+        struct stat st;
+        up = open(top.fd, "..");
+        if (
+          up < 0 || ::fstat(up, &st) != 0 ||
+          stack[stack.size() - 2].id !=
+            PruneFolderId{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)}
+        ) [[unlikely]] {
+          ::close(up);  // moved elsewhere meanwhile
+          ::close(top.fd);
+          return -1;
+        }
+      }
       ::close(top.fd);
       stack.pop_back();
+      if (up >= 0) [[unlikely]] {
+        stack.back().fd = up;
+      }
       if (stack.empty()) {
         if (!ok) {
           return -1;
@@ -1193,9 +1259,6 @@ namespace fast_fs_hash {
     }
     return dropped;
   }
-
-  /** A folder as its volume and its id on it. */
-  using PruneFolderId = std::pair<uint64_t, uint64_t>;
 
   /** Why the entries of `roots` cannot be moved into `moveTo`, or null. */
   inline const char * prune_check_target_(const std::string & moveTo, const std::vector<std::string> & roots) noexcept {

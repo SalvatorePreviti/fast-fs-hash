@@ -23,6 +23,10 @@ namespace fast_fs_hash {
     }
     options.from = info[0].As<Napi::String>().Utf8Value();
     options.to = info[1].As<Napi::String>().Utf8Value();
+    if (options.from.find('\0') != std::string::npos || options.to.find('\0') != std::string::npos) [[unlikely]] {
+      napi_throw_type_error(env, nullptr, "cloneTree: a path must not hold a NUL");
+      return false;
+    }
     options.exclude = count_read_string_array_(info[2]);
     options.sharing = info[3].IsUndefined() ? CloneSharing::WHERE_POSSIBLE
       : info[3].ToBoolean().Value()         ? CloneSharing::REQUIRED

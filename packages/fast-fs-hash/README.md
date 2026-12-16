@@ -1494,9 +1494,12 @@ await cloneTree("project", "backup/sources", { exclude: "node_modules" });
 | `exclude`     | —       | Glob(s) of names left out at every depth, with all they hold. `from` itself is never matched                                                                                                                                                                 |
 | `copyOnWrite` | —       | Unset: files share their disk blocks with the source until one is written, where the file system can (APFS, Btrfs, XFS, ReFS), else their bytes are copied. `true`: required, the call fails where a file cannot. `false`: never, every byte is written anew |
 
-- **Kept:** permissions, access and modification times, symbolic links as links with their exact text, hard links between
-  names of the tree, extended attributes and access control lists (macOS, Linux).
-- **Not kept:** the owner (the copy is yours), so nor a file's set-user-id and set-group-id bits; macOS's locked flags.
+- **Kept:** permissions, access and modification times, the holes of a sparse file, symbolic links as links with their
+  exact text, and hard links between names of the tree. On macOS also extended attributes, access control lists and the
+  hidden flag; on Linux the `user.*` attributes and POSIX access control lists.
+- **Not kept:** the owner (the copy is yours), so nor a file's set-user-id and set-group-id bits. On macOS the locked
+  flags, and list entries the source inherited: the copy inherits its own from the folder of `to`, as with `cp -p`. On
+  Linux file capabilities and the `security.*` and `trusted.*` attributes.
 - **No link is followed,** `from` itself included: what it leads to is neither read nor changed.
 - **Sockets, pipes and devices** are left out; `skipped` lists their absolute paths.
 - A file system mounted inside `from` is copied too. Missing parent folders of `to` are made.
@@ -1511,10 +1514,18 @@ A failure has the `code`, `path` (what failed) and `dest` of node's `fs` errors:
 | `EACCES`           | something in `from` cannot be read, or the folder of `to` takes no new entry (`EPERM` on Windows)                                                                                                         |
 | `EXDEV`, `ENOTSUP` | `copyOnWrite: true` on files that cannot share blocks; always on Windows and FreeBSD, which do not tell. On Windows also `copyOnWrite: false` on a volume that may share them unasked (ReFS, a Dev Drive) |
 
+An empty path, or one holding a NUL, throws a `TypeError`.
+
+On APFS, where one system call clones a whole folder, a file rewritten in place during that call is not noticed: its copy
+holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY`.
+
+The copy is made beside `to` as `.fsh-<16 hex digits>.tmp` and then renamed. A process killed meanwhile, or ended by
+`process.exit()`, leaves it there: one that no longer grows is safe to delete.
+
 On APFS a folder is cloned in one system call: 20,000 small files took 0.34 s, against 3.3 s for `cp -Rc` and 4.3 s for
 `fs.cpSync`. With `exclude` or `copyOnWrite: false`, and for a folder holding a socket, a pipe, a mounted file system, a
-locked entry or an access control list, it is copied entry by entry on several threads: 2.1 s on the same files, 3.6 s by
-their bytes.
+locked entry or an access control list, or copied into one whose list is inherited, it is copied entry by entry on
+several threads: 2.1 s on the same files, 3.6 s by their bytes.
 
 Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), a file made at `to` at the very moment the copy
 is put there can still be replaced.

@@ -3,7 +3,7 @@
  *
  * The copy is made under a temporary name beside `to` and renamed there without replacing: a reader sees nothing or
  * all of it, a failure leaves nothing, and a `to` made meanwhile is refused. Two ways to make it:
- * - clone_whole_ (macOS): one clonefile(2) on the folder, 10 times faster than one per file on any number of threads,
+ * - CloneWhole (macOS): one clonefile(2) on the folder, 10 times faster than one per file on any number of threads,
  *   as APFS takes those one at a time; what it gets wrong is put right after.
  * - CloneWalk (every platform): folder by folder, the pool's threads helping.
  */
@@ -64,16 +64,37 @@ namespace fast_fs_hash {
     CloneSharing sharing;
   };
 
+  /** The one outcome of a call, which all its threads write. */
   struct CloneTreeResult {
     std::vector<std::string> skipped;  // the sockets, pipes and devices left out
-    int error = 0;  // libuv's code for the first failure; 0: copied
     std::string path;  // what failed
+    std::atomic<int> error{0};  // libuv's code for the first failure; 0: none
+    std::mutex mu;
+
+    /** Records the system error `systemError` on `at` unless another came first; false, for the caller to return. */
+    bool fail(int systemError, std::string at) noexcept {
+      const int code = uv_translate_sys_error(systemError);
+      const std::scoped_lock lock(this->mu);
+      if (!this->failed()) {
+        this->path = std::move(at);
+        this->error = code != 0 ? code : UV_EIO;
+      }
+      return false;
+    }
+
+    bool failed() const noexcept { return this->error.load(std::memory_order_relaxed) != 0; }
+
+    void skip(std::string at) noexcept {
+      const std::scoped_lock lock(this->mu);
+      this->skipped.push_back(std::move(at));
+    }
   };
 
   struct CloneFolder;
   class CloneWalk;
 
-  /** Copies the folder's own entries, offers the crew the folders among them, and settles those all done. */
+  /** Copies the folder's own entries, offers the crew the folders among them, and settles those all done: the times
+   * hold once nothing more is made in a folder, and a mode without write access keeps nothing out of it. */
   inline void clone_folder_(CloneWalk & walk, CloneFolder * folder) noexcept;
 
   /**
@@ -111,7 +132,6 @@ namespace fast_fs_hash {
             }
           }
           ++this->running_;
-          this->refs_.fetch_add(1, std::memory_order_relaxed);
         }
         this->idle_.notify_one();
       }
@@ -134,8 +154,12 @@ namespace fast_fs_hash {
             break;
           }
         }
+        this->left_ = true;
+        if (this->running_ > 0) {
+          return;  // the last helper frees the crew
+        }
       }
-      this->unref_();
+      delete this;
     }
 
    private:
@@ -152,9 +176,11 @@ namespace fast_fs_hash {
           this->take_(lock);
         }
         self.busy = false;
-        --this->running_;
+        if (--this->running_ > 0 || !this->left_) {
+          return;
+        }
       }
-      this->unref_();
+      delete this;
     }
 
     /** Copies the newest folder queued, `lock` released meanwhile. */
@@ -170,12 +196,6 @@ namespace fast_fs_hash {
       }
     }
 
-    void unref_() noexcept {
-      if (this->refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        delete this;
-      }
-    }
-
     ThreadPool & pool_;
     CloneWalk & walk_;  // the caller's: read only with a folder in hand, which the caller waits for
     int helpers_;
@@ -184,33 +204,15 @@ namespace fast_fs_hash {
     std::vector<CloneFolder *> queue_;
     int active_ = 0;  // folders in hand
     int running_ = 0;  // helpers queued or running
+    bool left_ = false;  // the caller is done
     Helper tasks_[MAX_HELPERS];
-    std::atomic<int> refs_{1};
   };
 
-  /** What the walks of both platforms share: the request, the crew and the one outcome, the first failure's. */
+  /** What the walks of both platforms share. */
   struct CloneState {
     const CloneTreeOptions & options;
     CloneTreeResult & result;
     CloneCrew * crew;
-    std::mutex mu;  // guards `result`
-    std::atomic<bool> failed{false};
-
-    /** Records the system error `error` on `path` unless another came first; false, for the caller to return. */
-    bool fail(int error, std::string path) noexcept {
-      const std::scoped_lock lock(this->mu);
-      if (this->result.error == 0) {
-        this->result.error = uv_translate_sys_error(error);
-        this->result.path = std::move(path);
-      }
-      this->failed.store(true, std::memory_order_relaxed);
-      return false;
-    }
-
-    void skip(std::string path) noexcept {
-      const std::scoped_lock lock(this->mu);
-      this->result.skipped.push_back(std::move(path));
-    }
 
     bool excluded(const char * name) const noexcept {
       return std::ranges::any_of(this->options.exclude, [name](const std::string & glob) {
@@ -227,12 +229,14 @@ namespace fast_fs_hash {
 
   /** A descriptor closed with its scope. */
   struct CloneFd : NonCopyable {
-    const int fd;
+    int fd;
     explicit CloneFd(int opened) noexcept : fd(opened) {}
-    ~CloneFd() {
-      if (this->fd >= 0) {
-        ::close(this->fd);
-      }
+    ~CloneFd() { this->close(); }
+    /** False with errno for what a write could not report before: a network or a quota that refuses the bytes. */
+    bool close() noexcept {
+      const int was = this->fd;
+      this->fd = -1;
+      return was < 0 || ::close(was) == 0 || errno == EINTR;
     }
   };
 
@@ -262,6 +266,11 @@ namespace fast_fs_hash {
     return was.st_ino == now.st_ino && was.st_size == now.st_size && wasModified.tv_sec == nowModified.tv_sec &&
       wasModified.tv_nsec == nowModified.tv_nsec && wasChanged.tv_sec == nowChanged.tv_sec &&
       wasChanged.tv_nsec == nowChanged.tv_nsec;
+  }
+
+  /** The entry as its volume and its id on it. */
+  inline PruneFolderId clone_id_(const struct stat & st) noexcept {
+    return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
   }
 
   /** A folder of the walk, its two descriptors open until all below it is done. */
@@ -308,20 +317,55 @@ namespace fast_fs_hash {
       this->crew->run(new CloneFolder(nullptr, std::string()));
     }
 
-    void folder(CloneFolder * folder) noexcept {
-      if (!this->failed.load(std::memory_order_relaxed)) [[likely]] {
-        this->copy_folder_(*folder);
+    void settle_folder(const CloneFolder & folder) noexcept {
+      if (!settle_(folder.src, folder.dst, folder.st, 07777)) [[unlikely]] {
+        this->result.fail(errno, this->path_(folder));
       }
-      // The last of a folder and the folders in it settles it: its times hold once nothing more is made in it, and a
-      // mode without write access keeps nothing out of it.
-      while (folder != nullptr && folder->unsettled.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        if (!this->failed.load(std::memory_order_relaxed) && !settle_(folder->src, folder->dst, folder->st, 07777)) {
-          this->fail(errno, this->path_(*folder));
+    }
+
+    bool copy_folder(CloneFolder & folder) noexcept {
+      CloneFolder * const parent = folder.parent;
+      const int srcIn = parent == nullptr ? AT_FDCWD : parent->src;
+      const int dstIn = parent == nullptr ? this->toDir_ : parent->dst;
+      const char * const srcName = parent == nullptr ? this->options.from.c_str() : folder.name.c_str();
+      const char * const dstName = parent == nullptr ? this->toName_ : folder.name.c_str();
+      folder.src = ::openat(srcIn, srcName, FOLDER_FLAGS_);
+      if (folder.src < 0 || ::fstat(folder.src, &folder.st) != 0 || ::mkdirat(dstIn, dstName, 0700) != 0) [[unlikely]] {
+        return this->result.fail(errno, this->path_(folder));
+      }
+      folder.dst = ::openat(dstIn, dstName, FOLDER_FLAGS_);
+      const int listed = ::fcntl(folder.src, F_DUPFD_CLOEXEC, 0);
+      DIR * const dir = folder.dst < 0 || listed < 0 ? nullptr : ::fdopendir(listed);
+      if (dir == nullptr) [[unlikely]] {
+        const int error = errno;
+        const CloneFd closing(listed);
+        return this->result.fail(error, this->path_(folder));
+      }
+      struct stat made;
+      if (parent == nullptr && ::fstat(folder.dst, &made) == 0) {
+        this->root_ = folder.dst;
+        this->rootId_ = clone_id_(made);
+      }
+      bool ok = true;
+      while (ok && !this->result.failed()) {
+        errno = 0;
+        const struct dirent * const entry = ::readdir(dir);
+        if (entry == nullptr) {
+          ok = errno == 0 || this->result.fail(errno, this->path_(folder));
+          break;
         }
-        CloneFolder * const parent = folder->parent;
-        delete folder;
-        folder = parent;
+        const char * const name = entry->d_name;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
+          continue;
+        }
+        ok = this->excluded(name) || this->entry_(folder, name);
       }
+      ::closedir(dir);
+      // An entry added, removed or replaced since the listing began may be missing from the copy, or be another one.
+      struct stat now;
+      return ok &&
+        ((::fstat(folder.src, &now) == 0 && clone_unchanged_(folder.st, now)) ||
+         this->result.fail(EBUSY, this->path_(folder)));
     }
 
    private:
@@ -338,55 +382,15 @@ namespace fast_fs_hash {
       return folder == nullptr ? this->options.from : this->options.from + "/" + folder->below(name);
     }
 
-    bool copy_folder_(CloneFolder & folder) noexcept {
-      CloneFolder * const parent = folder.parent;
-      const int srcIn = parent == nullptr ? AT_FDCWD : parent->src;
-      const int dstIn = parent == nullptr ? this->toDir_ : parent->dst;
-      const char * const srcName = parent == nullptr ? this->options.from.c_str() : folder.name.c_str();
-      const char * const dstName = parent == nullptr ? this->toName_ : folder.name.c_str();
-      folder.src = ::openat(srcIn, srcName, FOLDER_FLAGS_);
-      if (folder.src < 0 || ::fstat(folder.src, &folder.st) != 0 || ::mkdirat(dstIn, dstName, 0700) != 0) [[unlikely]] {
-        return this->fail(errno, this->path_(folder));
-      }
-      folder.dst = ::openat(dstIn, dstName, FOLDER_FLAGS_);
-      const int listed = ::fcntl(folder.src, F_DUPFD_CLOEXEC, 0);
-      if (parent == nullptr) {
-        this->root_ = folder.dst;
-      }
-      DIR * const dir = folder.dst < 0 || listed < 0 ? nullptr : ::fdopendir(listed);
-      if (dir == nullptr) [[unlikely]] {
-        const int error = errno;
-        const CloneFd closing(listed);
-        return this->fail(error, this->path_(folder));
-      }
-      bool ok = true;
-      while (ok && !this->failed.load(std::memory_order_relaxed)) {
-        errno = 0;
-        const struct dirent * const entry = ::readdir(dir);
-        if (entry == nullptr) {
-          ok = errno == 0 || this->fail(errno, this->path_(folder));
-          break;
-        }
-        const char * const name = entry->d_name;
-        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
-          continue;
-        }
-        ok = this->excluded(name) || this->entry_(folder, name);
-      }
-      ::closedir(dir);
-      // An entry added, removed or replaced since the listing began may be missing from the copy, or be another one.
-      struct stat now;
-      return ok &&
-        ((::fstat(folder.src, &now) == 0 && clone_unchanged_(folder.st, now)) ||
-         this->fail(EBUSY, this->path_(folder)));
-    }
-
     bool entry_(CloneFolder & folder, const char * name) noexcept {
       struct stat st;
       if (::fstatat(folder.src, name, &st, AT_SYMLINK_NOFOLLOW) != 0) [[unlikely]] {
-        return this->fail(errno, this->path_(&folder, name));
+        return this->result.fail(errno, this->path_(&folder, name));
       }
       if (S_ISDIR(st.st_mode)) {
+        if (clone_id_(st) == this->rootId_) [[unlikely]] {
+          return this->result.fail(EINVAL, this->options.to);  // through a mount of a part of `from`: the copy itself
+        }
         folder.unsettled.fetch_add(1, std::memory_order_relaxed);
         this->crew->push(new CloneFolder(&folder, name));
         return true;
@@ -394,7 +398,7 @@ namespace fast_fs_hash {
       if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) [[likely]] {
         return this->leaf_(&folder, folder.src, name, st, folder.dst, name);
       }
-      this->skip(this->path_(&folder, name));
+      this->result.skip(this->path_(&folder, name));
       return true;
     }
 
@@ -430,12 +434,12 @@ namespace fast_fs_hash {
         error = errno;
       }
       if (this->options.sharing == CloneSharing::REQUIRED && S_ISREG(st.st_mode)) {
-        return this->fail(error, this->path_(folder, srcName));
+        return this->result.fail(error, this->path_(folder, srcName));
       }
 #  endif
       const bool ok = S_ISLNK(st.st_mode) ? copy_link_(srcDir, srcName, st, dstDir, dstName)
                                           : this->copy_file_(srcDir, srcName, dstDir, dstName, linking);
-      return ok || this->fail(errno, this->path_(folder, srcName));
+      return ok || this->result.fail(errno, this->path_(folder, srcName));
     }
 
     static bool copy_link_(
@@ -457,8 +461,10 @@ namespace fast_fs_hash {
 #  ifdef __APPLE__
       const CloneFd src(::openat(srcDir, srcName, O_RDONLY | O_SYMLINK | O_CLOEXEC));
       const CloneFd dst(::openat(dstDir, dstName, O_RDONLY | O_SYMLINK | O_CLOEXEC));
-      if (src.fd < 0 || dst.fd < 0 || ::fcopyfile(src.fd, dst.fd, nullptr, COPYFILE_XATTR | COPYFILE_ACL) != 0)
-        [[unlikely]] {
+      if (
+        src.fd < 0 || dst.fd < 0 || !copy_hidden_(dst.fd, st) ||
+        ::fcopyfile(src.fd, dst.fd, nullptr, COPYFILE_XATTR | COPYFILE_ACL) != 0
+      ) [[unlikely]] {
         return false;
       }
 #  endif
@@ -479,13 +485,15 @@ namespace fast_fs_hash {
         errno = EBUSY;
         return false;
       }
-      const CloneFd dst(::openat(dstDir, dstName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+      CloneFd dst(::openat(dstDir, dstName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
       if (linking.owns_lock()) {
         linking.unlock();
       }
       // Set-user-id and set-group-id do not go with a file: the copy belongs to whoever makes it.
-      if (dst.fd < 0 || !copy_bytes_(src.fd, dst.fd, this->options.sharing) || !settle_(src.fd, dst.fd, st, 0777))
-        [[unlikely]] {
+      if (
+        dst.fd < 0 || !copy_bytes_(src.fd, dst.fd, st, this->options.sharing) || !settle_(src.fd, dst.fd, st, 0777) ||
+        !dst.close()
+      ) [[unlikely]] {
         return false;
       }
       struct stat now;
@@ -496,10 +504,12 @@ namespace fast_fs_hash {
       return true;
     }
 
-    static bool copy_bytes_(int src, int dst, CloneSharing sharing) noexcept {
+    /** A file's bytes, its holes left holes. */
+    static bool copy_bytes_(int src, int dst, const struct stat & st, CloneSharing sharing) noexcept {
 #  ifdef __APPLE__
+      (void)st;
       (void)sharing;  // leaf_ tried to clone
-      return ::fcopyfile(src, dst, nullptr, COPYFILE_DATA) == 0;
+      return ::fcopyfile(src, dst, nullptr, COPYFILE_DATA | COPYFILE_DATA_SPARSE) == 0;
 #  else
 #    ifdef __linux__
       if (sharing != CloneSharing::NEVER && ::ioctl(dst, FICLONE, src) == 0) {
@@ -517,16 +527,47 @@ namespace fast_fs_hash {
         return false;
       }
 #    endif
+      if (st.st_blocks >= st.st_size / 512) [[likely]] {
+        return copy_range_(src, dst, INT64_MAX, sharing);  // to its end, which a file of /proc does not tell
+      }
+      for (off_t at = 0; at < st.st_size;) {
+        const off_t data = ::lseek(src, at, SEEK_DATA);
+        if (data < 0 && errno == ENXIO) {
+          break;  // a hole to the end
+        }
+        const off_t end = data < 0 ? -1 : ::lseek(src, data, SEEK_HOLE);
+        if (end < 0 || ::lseek(src, data, SEEK_SET) < 0 || ::lseek(dst, data, SEEK_SET) < 0) [[unlikely]] {
+          return false;
+        }
+        if (!copy_range_(src, dst, end - data, sharing)) [[unlikely]] {
+          return false;
+        }
+        at = end;
+      }
+      return ::ftruncate(dst, st.st_size) == 0;
+#  endif
+    }
+
+#  ifndef __APPLE__
+    /** The next `left` bytes, or those up to the end. */
+    static bool copy_range_(int src, int dst, int64_t left, CloneSharing sharing) noexcept {
 #    ifdef SYS_copy_file_range
       // The kernel may share the blocks here too. Whatever stops it (an old kernel, two file systems, a file whose size
       // reads 0) leaves the rest to the loop below, which meets a real error again.
-      while (sharing != CloneSharing::NEVER &&
-             ::syscall(SYS_copy_file_range, src, nullptr, dst, nullptr, static_cast<size_t>(1) << 30, 0U) > 0) {
+      while (sharing != CloneSharing::NEVER && left > 0) {
+        const size_t most = static_cast<size_t>(std::min<int64_t>(left, 1 << 30));
+        const auto copied = ::syscall(SYS_copy_file_range, src, nullptr, dst, nullptr, most, 0U);
+        if (copied <= 0) {
+          break;
+        }
+        left -= copied;
       }
+#    else
+      (void)sharing;
 #    endif
       alignas(8) char buf[64 * 1024];
-      for (;;) {
-        const ssize_t got = ::read(src, buf, sizeof(buf));
+      while (left > 0) {
+        const ssize_t got = ::read(src, buf, static_cast<size_t>(std::min<int64_t>(left, sizeof(buf))));
         if (got == 0) {
           return true;
         }
@@ -540,9 +581,11 @@ namespace fast_fs_hash {
           }
           put += n > 0 ? n : 0;
         }
+        left -= got > 0 ? got : 0;
       }
-#  endif
+      return true;
     }
+#  endif
 
     /** Extended attributes, the mode's `modeBits`, the times, then macOS's ACL, which may refuse the rest, of a file or
      *  folder whose content is done. */
@@ -557,7 +600,8 @@ namespace fast_fs_hash {
         return false;
       }
 #  ifdef __APPLE__
-      return ::futimens(dst, CloneTimes(st).times) == 0 && ::fcopyfile(src, dst, nullptr, COPYFILE_ACL) == 0;
+      return copy_hidden_(dst, st) && ::futimens(dst, CloneTimes(st).times) == 0 &&
+        ::fcopyfile(src, dst, nullptr, COPYFILE_ACL) == 0;
 #  else
       return ::futimens(dst, CloneTimes(st).times) == 0;
 #  endif
@@ -599,6 +643,12 @@ namespace fast_fs_hash {
     }
 
 #  ifdef __APPLE__
+    static bool copy_hidden_(int dst, const struct stat & st) noexcept {
+      struct stat made;
+      return (st.st_flags & UF_HIDDEN) == 0 ||
+        (::fstat(dst, &made) == 0 && ::fchflags(dst, made.st_flags | UF_HIDDEN) == 0);
+    }
+
    public:
     /** The flags that keep an entry from being changed, renamed or removed. */
     static constexpr uint32_t LOCKS = UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND | SF_NOUNLINK;
@@ -610,37 +660,92 @@ namespace fast_fs_hash {
     std::mutex linkedMu_;
     std::map<std::pair<dev_t, ino_t>, std::string> linked_;  // files of several names: the first one copied
     int root_ = -1;  // the copy's folder, which linked_'s paths are below
+    PruneFolderId rootId_{};
   };
 
-  inline void clone_folder_(CloneWalk & walk, CloneFolder * folder) noexcept { walk.folder(folder); }
+  /** The copy on its way, beside `to`, and two descriptors kept from the copying: all that its removal needs. */
+  struct CloneTemp : NonCopyable {
+    const int dir;
+    char name[32] = "";
+    CloneFd spare[2]{CloneFd(-1), CloneFd(-1)};
+
+    explicit CloneTemp(int parent) noexcept : dir(parent) {}
+
+    /** Takes a new name and the two descriptors; false with errno. */
+    bool take() noexcept {
+      snprintf(this->name, sizeof(this->name), ".fsh-%016llx.tmp", static_cast<unsigned long long>(fsh_temp_id()));
+      return std::ranges::all_of(this->spare, [this](CloneFd & kept) {
+        kept.fd = kept.fd < 0 ? ::fcntl(this->dir, F_DUPFD_CLOEXEC, 0) : kept.fd;
+        return kept.fd >= 0;
+      });
+    }
+
+    /** Removes the copy, named `at`, half-made or refused, whatever its modes and ACLs say. */
+    void remove(const char * at) noexcept {
+      this->give_();
+      if (prune_unlink_leaf_(this->dir, at, true) || errno == ENOENT || ::unlinkat(this->dir, at, AT_REMOVEDIR) == 0) {
+        return;
+      }
+      const PruneEntry entry{.path = at, .mtimeMs = 0, .size = 0, .nameOff = 0, .dirFd = this->dir};
+      uint64_t bytes = 0;
+      uint64_t newestMs = 0;
+      prune_walk_tree_(entry, true, false, bytes, newestMs, true);
+    }
+
+    /** Renames the copy, done, to `to`, never over an entry there; false with errno, the copy still to remove. */
+    bool place(const char * to) noexcept {
+#  ifdef __APPLE__
+      // The copy's own ACL may refuse the rename ("everyone deny delete", as a home's folders have): back after it.
+      this->give_();
+      const CloneFd made(::openat(this->dir, this->name, O_RDONLY | O_SYMLINK | O_CLOEXEC));
+      const acl_t acl = made.fd < 0 ? nullptr : ::acl_get_fd_np(made.fd, ACL_TYPE_EXTENDED);
+      if (acl != nullptr) [[unlikely]] {
+        const bool placed = prune_drop_acl_(made.fd) && prune_rename_new_(this->dir, this->name, this->dir, to);
+        const bool given = placed && ::acl_set_fd_np(made.fd, acl, ACL_TYPE_EXTENDED) == 0;
+        const int error = errno;
+        struct stat own;
+        struct stat there;
+        if (
+          placed && !given && ::fstat(made.fd, &own) == 0 &&
+          ::fstatat(this->dir, to, &there, AT_SYMLINK_NOFOLLOW) == 0 && clone_id_(own) == clone_id_(there)
+        ) [[unlikely]] {
+          this->remove(to);
+        }
+        ::acl_free(acl);
+        errno = error;
+        return given;
+      }
+#  endif
+      return prune_rename_new_(this->dir, this->name, this->dir, to);
+    }
+
+   private:
+    void give_() noexcept {
+      this->spare[0].close();
+      this->spare[1].close();
+    }
+  };
 
 #  ifdef __APPLE__
 
   /** A tree copied by one clonefile(2): listed first, cloned, then put right. */
   class CloneWhole {
    public:
-    /** Makes `to` in `toDir` the copy of the folder `from`; false for a tree the walk must copy, or explain, with
-     *  `to` perhaps made in part. */
-    static bool run(const char * from, int toDir, const char * to) noexcept {
+    /** Makes `copy` that of the folder `from`; false, with nothing made, for a tree the walk must copy, or explain. */
+    static bool run(const char * from, CloneTemp & copy) noexcept {
       const CloneFd src(::open(from, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
       CloneWhole whole;
-      if (src.fd < 0 || !whole.list_(src.fd)) {
+      if (
+        src.fd < 0 || !whole.list_(src.fd) ||
+        ::fclonefileat(src.fd, copy.dir, copy.name, CLONE_ACL | CLONE_NOOWNERCOPY) != 0
+      ) {
         return false;
       }
-      if (::fclonefileat(src.fd, toDir, to, CLONE_ACL | CLONE_NOOWNERCOPY) != 0) {
+      if (!whole.unchanged_(src.fd) || !whole.repair_(copy)) [[unlikely]] {
+        copy.remove(copy.name);
         return false;
       }
-      // The call clones entry after entry, no snapshot: a folder as it was before the listing had no entry come, go or
-      // be replaced, so the listing holds for the clone.
-      for (const Folder & folder : whole.folders_) {
-        struct stat now;
-        if (::fstatat(src.fd, dot_(folder.path), &now, AT_SYMLINK_NOFOLLOW) != 0 || !clone_unchanged_(folder.st, now))
-          [[unlikely]] {
-          return false;
-        }
-      }
-      const CloneFd dst(::openat(toDir, to, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-      return dst.fd >= 0 && whole.repair_(dst.fd);
+      return true;
     }
 
    private:
@@ -652,6 +757,15 @@ namespace fast_fs_hash {
       std::string path;
       std::string first;  // the name of the same file it is linked to
     };
+
+    /** The call clones entry after entry, no snapshot: a folder as it was before the listing had no entry come, go or
+     *  be replaced, so the listing holds for the clone. */
+    bool unchanged_(int root) const noexcept {
+      return std::ranges::all_of(this->folders_, [root](const Folder & folder) {
+        struct stat now;
+        return ::fstatat(root, dot_(folder.path), &now, AT_SYMLINK_NOFOLLOW) == 0 && clone_unchanged_(folder.st, now);
+      });
+    }
 
     static const char * dot_(const std::string & path) noexcept { return path.empty() ? "." : path.c_str(); }
 
@@ -756,7 +870,9 @@ namespace fast_fs_hash {
 
     /** Joins again the names of one file, which the call made files of their own, and gives the folders back their
      *  times, and the set-group-id bit, it did not keep. */
-    bool repair_(int root) const noexcept {
+    bool repair_(const CloneTemp & copy) const noexcept {
+      const CloneFd made(::openat(copy.dir, copy.name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+      const int root = made.fd;
       for (const Link & link : this->links_) {
         const size_t slash = link.path.rfind('/');
         const CloneFd dir(open_(root, slash == std::string::npos ? std::string() : link.path.substr(0, slash)));
@@ -783,48 +899,6 @@ namespace fast_fs_hash {
 
 #  endif  // __APPLE__
 
-  /** Removes the half-made or refused copy, whatever its modes and ACLs say. */
-  inline void clone_remove_(int dir, const char * name) noexcept {
-    if (::unlinkat(dir, name, 0) == 0 || errno == ENOENT) {
-      return;
-    }
-    const PruneEntry entry{.path = name, .mtimeMs = 0, .size = 0, .nameOff = 0, .dirFd = dir};
-    uint64_t bytes = 0;
-    uint64_t newestMs = 0;
-    prune_walk_tree_(entry, true, false, bytes, newestMs, true);
-  }
-
-  /** Renames the copy, done, to its name; false with errno, the one there left as it is. */
-  inline bool clone_place_(int dir, const char * copy, const char * name) noexcept {
-    if (prune_rename_new_(dir, copy, dir, name)) [[likely]] {
-      return true;
-    }
-#  ifdef __APPLE__
-    if (errno == EACCES || errno == EPERM) {
-      // The copy's own ACL may refuse it ("everyone deny delete", as a home's folders have): set aside meanwhile.
-      const int error = errno;
-      const CloneFd fd(::openat(dir, copy, O_RDONLY | O_SYMLINK | O_CLOEXEC));
-      const acl_t acl = ::acl_get_fd_np(fd.fd, ACL_TYPE_EXTENDED);
-      if (acl == nullptr) {
-        errno = error;
-        return false;
-      }
-      const bool placed = prune_drop_acl_(fd.fd) && prune_rename_new_(dir, copy, dir, name);
-      const int placeError = errno;
-      const bool restored = ::acl_set_fd_np(fd.fd, acl, ACL_TYPE_EXTENDED) == 0;
-      ::acl_free(acl);
-      if (placed && !restored) [[unlikely]] {
-        clone_remove_(dir, name);
-        errno = EACCES;
-        return false;
-      }
-      errno = placeError;
-      return placed;
-    }
-#  endif
-    return false;
-  }
-
   /** What `from` is, into `st`; an error code, 0 for a file, a link or a folder. */
   inline int clone_source_(const std::string & from, struct stat & st) noexcept {
     if (::lstat(from.c_str(), &st) != 0) {
@@ -833,6 +907,42 @@ namespace fast_fs_hash {
     return S_ISDIR(st.st_mode) || S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? 0 : EINVAL;
   }
 
+  /** Whether the folder takes a new entry, `isDir` a folder, and lets go of it again; false with errno. */
+  inline bool clone_folder_takes_(int dir, bool isDir) noexcept {
+#  ifdef __APPLE__
+    // access(2)'s own bits, or those of an ACL and the flags: the two sets do not mix.
+    return ::faccessat(dir, ".", (isDir ? _APPEND_OK : _WRITE_OK) | _EXECUTE_OK | _RMFILE_OK, AT_EACCESS) == 0;
+#  else
+    (void)isDir;
+#    if defined(__linux__) && defined(SYS_statx) && defined(STATX_ATTR_APPEND)
+    struct statx st;
+    if (::syscall(SYS_statx, dir, "", AT_EMPTY_PATH, 0U, &st) == 0 && (st.stx_attributes & STATX_ATTR_APPEND) != 0)
+      [[unlikely]] {
+      errno = EPERM;
+      return false;
+    }
+#    endif
+    return ::faccessat(dir, ".", W_OK | X_OK, AT_EACCESS) == 0;
+#  endif
+  }
+
+#  ifdef __APPLE__
+  /** Whether what is made in the folder gets ACL entries from it, which one clone of a tree gives its root alone. */
+  inline bool clone_hands_down_(int dir) noexcept {
+    const acl_t acl = ::acl_get_fd_np(dir, ACL_TYPE_EXTENDED);
+    bool hands = acl == nullptr && errno != ENOENT;
+    acl_entry_t entry;
+    for (int at = ACL_FIRST_ENTRY; acl != nullptr && !hands && ::acl_get_entry(acl, at, &entry) == 0;
+         at = ACL_NEXT_ENTRY) {
+      acl_flagset_t flags;
+      hands = ::acl_get_flagset_np(entry, &flags) != 0 || ::acl_get_flag_np(flags, ACL_ENTRY_FILE_INHERIT) != 0 ||
+        ::acl_get_flag_np(flags, ACL_ENTRY_DIRECTORY_INHERIT) != 0;
+    }
+    ::acl_free(acl);
+    return hands;
+  }
+#  endif
+
   /**
    * Copies `options.from` to `options.to`, which must not exist, its missing parent folders made. Nothing is left at
    * `to` or beside it unless `result.error` is 0.
@@ -840,52 +950,52 @@ namespace fast_fs_hash {
   inline void clone_tree_run(const CloneTreeOptions & options, ThreadPool & pool, CloneTreeResult & result) noexcept {
     const std::string & from = options.from;
     const std::string & to = options.to;
-    const auto refuse = [&result](int error, const std::string & path) {
-      result.error = uv_translate_sys_error(error);
-      result.path = path;
-    };
     struct stat st;
     if (const int error = clone_source_(from, st)) {
-      refuse(error, from);
+      result.fail(error, from);
       return;
     }
+    const bool isDir = S_ISDIR(st.st_mode);
     struct stat there;
     const int taken = ::lstat(to.c_str(), &there) == 0 ? EEXIST : errno;
     if (taken != ENOENT && taken != ENOTDIR) {  // ENOTDIR: for the parent's open to name
-      refuse(taken, to);
+      result.fail(taken, to);
       return;
     }
-    const PruneFolderId id{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
-    if (S_ISDIR(st.st_mode) && clone_contains_(prune_target_path_(to), id)) {
-      refuse(EINVAL, to);
+    if (isDir && clone_contains_(prune_target_path_(to), clone_id_(st))) {
+      result.fail(EINVAL, to);
       return;
     }
     const size_t nameAt = to.rfind('/') + 1;
     PruneTarget parent;
-    // A folder that takes no new entry is asked first: the copy's own error would name `from`.
-    if (!parent.open(to.substr(0, nameAt)) || ::faccessat(parent.fd, ".", W_OK | X_OK, AT_EACCESS) != 0) {
-      refuse(errno, to);
+    // Asked first: the copy's own error would name `from`, and what could be made but not removed would stay.
+    if (!parent.open(to.substr(0, nameAt)) || !clone_folder_takes_(parent.fd, isDir)) {
+      result.fail(errno, to);
       return;
     }
-    char copy[32];
-    snprintf(copy, sizeof(copy), ".fsh-%016llx.tmp", static_cast<unsigned long long>(fsh_temp_id()));
-    bool copied = false;
+    CloneTemp copy(parent.fd);
+    bool whole = false;
 #  ifdef __APPLE__
-    if (S_ISDIR(st.st_mode) && options.sharing != CloneSharing::NEVER && options.exclude.empty()) {
-      copied = CloneWhole::run(from.c_str(), parent.fd, copy);
-      if (!copied) {
-        clone_remove_(parent.fd, copy);
+    whole = isDir && options.sharing != CloneSharing::NEVER && options.exclude.empty() &&
+      !clone_hands_down_(parent.fd) && copy.take() && CloneWhole::run(from.c_str(), copy);
+#  endif
+    for (int tries = 0; !whole && tries < 8; ++tries) {
+      result.error = 0;
+      if (!copy.take()) [[unlikely]] {
+        result.fail(errno, to);
+        return;
+      }
+      CloneWalk(options, result, copy.dir, copy.name).run(st, pool);
+      // EEXIST on `from` itself: an entry of the name taken was there, and is not this call's to remove.
+      if (result.error != UV_EEXIST || result.path != from) [[likely]] {
+        break;
       }
     }
-#  endif
-    if (!copied) {
-      CloneWalk(options, result, parent.fd, copy).run(st, pool);
+    if (!result.failed() && !copy.place(to.c_str() + nameAt)) [[unlikely]] {
+      result.fail(errno, to);
     }
-    if (result.error == 0 && !clone_place_(parent.fd, copy, to.c_str() + nameAt)) {
-      refuse(errno, to);
-    }
-    if (result.error != 0) {
-      clone_remove_(parent.fd, copy);
+    if (result.failed() && (result.error != UV_EEXIST || result.path != from)) {
+      copy.remove(copy.name);
     }
   }
 
@@ -944,7 +1054,7 @@ namespace fast_fs_hash {
 
     /** Copies `from`, of these attributes and reparse tag, to the new path. */
     void run(DWORD attributes, DWORD tag, ThreadPool & pool) noexcept {
-      if (is_link_(attributes, tag) || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      if (is_link(attributes, tag) || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
         this->leaf_(std::wstring(), attributes, tag, false);
         return;
       }
@@ -952,34 +1062,14 @@ namespace fast_fs_hash {
       this->crew->run(new CloneFolder(nullptr, std::wstring()));
     }
 
-    void folder(CloneFolder * folder) noexcept {
-      if (!this->failed.load(std::memory_order_relaxed)) [[likely]] {
-        this->copy_folder_(*folder);
-      }
-      // The last of a folder and the folders in it settles it: its times hold once nothing more is made in it.
-      while (folder != nullptr && folder->unsettled.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        if (!this->failed.load(std::memory_order_relaxed) && !settle_(this->to_ + folder->path, folder->info)) {
-          this->fail(static_cast<int>(::GetLastError()), this->named_(folder->path));
-        }
-        CloneFolder * const parent = folder->parent;
-        delete folder;
-        folder = parent;
+    void settle_folder(const CloneFolder & folder) noexcept {
+      if (!settle_(this->to_ + folder.path, folder.info)) [[unlikely]] {
+        this->result.fail(static_cast<int>(::GetLastError()), this->named_(folder.path));
       }
     }
 
-   private:
-    static constexpr DWORD TAG_SOCKET_ = 0x80000023;  // IO_REPARSE_TAG_AF_UNIX
-
-    static bool is_link_(DWORD attributes, DWORD tag) noexcept {
-      return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(tag);
-    }
-
-    std::string named_(const std::wstring & path) const {
-      return this->options.from + count_narrow_(path.c_str(), static_cast<int>(path.size()));
-    }
-
-    bool copy_folder_(CloneFolder & folder) noexcept {
-      const std::wstring path = this->from_ + folder.path;
+    bool copy_folder(CloneFolder & folder) noexcept {
+      const std::wstring path = this->source_(folder.path);
       folder.src = clone_open_(path, FILE_LIST_DIRECTORY | SYNCHRONIZE | FILE_READ_ATTRIBUTES, true);
       FILE_BASIC_INFO & info = folder.info;
       if (
@@ -987,7 +1077,7 @@ namespace fast_fs_hash {
         !::GetFileInformationByHandleEx(folder.src, FileBasicInfo, &info, sizeof(info)) ||
         !::CreateDirectoryW((this->to_ + folder.path).c_str(), nullptr)
       ) [[unlikely]] {
-        return this->fail(static_cast<int>(::GetLastError()), this->named_(folder.path));
+        return this->result.fail(static_cast<int>(::GetLastError()), this->named_(folder.path));
       }
       // A file or a link put there since it was listed: the link itself was opened, which lists nothing.
       FILE_ATTRIBUTE_TAG_INFO tag;
@@ -997,7 +1087,7 @@ namespace fast_fs_hash {
          (!::GetFileInformationByHandleEx(folder.src, FileAttributeTagInfo, &tag, sizeof(tag)) ||
           fsh_win_link_tag(tag.ReparseTag)))
       ) [[unlikely]] {
-        return this->fail(ERROR_SHARING_VIOLATION, this->named_(folder.path));
+        return this->result.fail(ERROR_SHARING_VIOLATION, this->named_(folder.path));
       }
       alignas(8) unsigned char buf[64 * 1024];
       for (FILE_INFO_BY_HANDLE_CLASS listing = FileFullDirectoryRestartInfo;; listing = FileFullDirectoryInfo) {
@@ -1006,14 +1096,14 @@ namespace fast_fs_hash {
           // ERROR_FILE_NOT_FOUND: an empty folder on a file system that lists no . and ..
           if (error != ERROR_NO_MORE_FILES && (error != ERROR_FILE_NOT_FOUND || listing == FileFullDirectoryInfo))
             [[unlikely]] {
-            return this->fail(static_cast<int>(error), this->named_(folder.path));
+            return this->result.fail(static_cast<int>(error), this->named_(folder.path));
           }
           break;
         }
         for (size_t at = 0;;) {
           const auto * entry = reinterpret_cast<const FILE_FULL_DIR_INFO *>(buf + at);
           const std::wstring_view name(entry->FileName, entry->FileNameLength / sizeof(wchar_t));
-          if (this->failed.load(std::memory_order_relaxed)) [[unlikely]] {
+          if (this->result.failed()) [[unlikely]] {
             return false;
           }
           // A reparse point's tag is in EaSize (MS-FSCC).
@@ -1032,7 +1122,29 @@ namespace fast_fs_hash {
       return (::GetFileInformationByHandleEx(folder.src, FileBasicInfo, &now, sizeof(now)) &&
               now.LastWriteTime.QuadPart == info.LastWriteTime.QuadPart &&
               now.ChangeTime.QuadPart == info.ChangeTime.QuadPart) ||
-        this->fail(ERROR_SHARING_VIOLATION, this->named_(folder.path));
+        this->result.fail(ERROR_SHARING_VIOLATION, this->named_(folder.path));
+    }
+
+    static bool is_link(DWORD attributes, DWORD tag) noexcept {
+      return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(tag);
+    }
+
+   private:
+    static constexpr DWORD TAG_SOCKET_ = 0x80000023;  // IO_REPARSE_TAG_AF_UNIX
+
+    std::string named_(const std::wstring & path) const {
+      std::string named = this->options.from;
+      if (!path.empty() && (named.back() == '\\' || named.back() == '/')) {
+        named.pop_back();
+      }
+      return named + count_narrow_(path.c_str(), static_cast<int>(path.size()));
+    }
+
+    /** The source of the entry at `path`: a drive's root keeps its backslash, which names the folder and not the
+     * volume. */
+    std::wstring source_(const std::wstring & path) const {
+      return path.empty() || this->from_.back() != L'\\' ? this->from_ + path
+                                                         : this->from_.substr(0, this->from_.size() - 1) + path;
     }
 
     bool entry_(CloneFolder & folder, std::wstring_view name, DWORD attributes, DWORD tag) noexcept {
@@ -1041,7 +1153,7 @@ namespace fast_fs_hash {
       }
       std::wstring path = folder.path + L"\\";
       path += name;
-      if (!is_link_(attributes, tag) && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      if (!is_link(attributes, tag) && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         folder.unsettled.fetch_add(1, std::memory_order_relaxed);
         this->crew->push(new CloneFolder(&folder, std::move(path)));
         return true;
@@ -1053,16 +1165,16 @@ namespace fast_fs_hash {
     bool leaf_(const std::wstring & path, DWORD attributes, DWORD tag, bool inTree) noexcept {
       if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && tag == TAG_SOCKET_) {
         if (!inTree) {
-          return this->fail(ERROR_INVALID_PARAMETER, this->options.from);
+          return this->result.fail(ERROR_INVALID_PARAMETER, this->options.from);
         }
-        this->skip(this->named_(path));
+        this->result.skip(this->named_(path));
         return true;
       }
-      const std::wstring src = this->from_ + path;
+      const std::wstring src = this->source_(path);
       const std::wstring dst = this->to_ + path;
-      const bool ok = is_link_(attributes, tag) ? copy_link_(src, dst, (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-                                                : this->copy_file_(src, dst, path, inTree);
-      return ok || this->fail(static_cast<int>(::GetLastError()), this->named_(path));
+      const bool ok = is_link(attributes, tag) ? copy_link_(src, dst, (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                                               : this->copy_file_(src, dst, path, inTree);
+      return ok || this->result.fail(static_cast<int>(::GetLastError()), this->named_(path));
     }
 
     bool copy_file_(
@@ -1070,7 +1182,11 @@ namespace fast_fs_hash {
     ) noexcept {
       const CloneHandle file(clone_open_(src, FILE_READ_ATTRIBUTES));
       BY_HANDLE_FILE_INFORMATION was;
-      if (file.h == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(file.h, &was)) [[unlikely]] {
+      FILE_BASIC_INFO info;
+      if (
+        file.h == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(file.h, &was) ||
+        !::GetFileInformationByHandleEx(file.h, FileBasicInfo, &info, sizeof(info))
+      ) [[unlikely]] {
         return false;
       }
       // Held from the first name of a file until its copy exists, so that a second name finds it to link to.
@@ -1102,7 +1218,7 @@ namespace fast_fs_hash {
         ::SetLastError(ERROR_SHARING_VIOLATION);
         return false;
       }
-      return true;
+      return settle_(dst, info);  // the access time, which the call gives anew
     }
 
     /** A symlink by its text, as a link to a file or to a folder; another link (a junction) by its reparse data. */
@@ -1127,11 +1243,13 @@ namespace fast_fs_hash {
         memcpy(spans, data + 8, sizeof(spans));
         const uint16_t * const span = spans[3] != 0 ? spans + 2 : spans;
         const std::wstring text(reinterpret_cast<const wchar_t *>(data + TEXTS + span[0]), span[1] / sizeof(wchar_t));
-        // Without the privilege links need, developer mode allows them when asked so.
+        // Without the privilege links need, developer mode allows them when asked so; a Windows before that mode
+        // refuses the asking, and libuv then asks no more either.
         constexpr DWORD UNPRIVILEGED = 2;
-        return ::CreateSymbolicLinkW(
-                 dst.c_str(), text.c_str(), (isDir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) | UNPRIVILEGED
-               ) &&
+        const DWORD kind = isDir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
+        return (::CreateSymbolicLinkW(dst.c_str(), text.c_str(), kind | UNPRIVILEGED) ||
+                (::GetLastError() == ERROR_INVALID_PARAMETER &&
+                 ::CreateSymbolicLinkW(dst.c_str(), text.c_str(), kind))) &&
           settle_(dst, info);
       }
       if (isDir) {
@@ -1159,7 +1277,7 @@ namespace fast_fs_hash {
       return settle_(dst, info);
     }
 
-    /** Gives a folder or a link, done, the attributes and times of its source. */
+    /** Gives an entry, done, the attributes and times of its source. */
     static bool settle_(const std::wstring & path, const FILE_BASIC_INFO & source) noexcept {
       constexpr DWORD KEPT = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
         FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
@@ -1175,8 +1293,6 @@ namespace fast_fs_hash {
     std::mutex linkedMu_;
     std::map<std::pair<DWORD, uint64_t>, std::wstring> linked_;  // files of several names: the first one's copy
   };
-
-  inline void clone_folder_(CloneWalk & walk, CloneFolder * folder) noexcept { walk.folder(folder); }
 
   /** Whether CopyFileExW may share blocks with the source on the volume of folder `path` (ReFS, a Dev Drive). */
   inline bool clone_volume_shares_(const std::wstring & path) noexcept {
@@ -1205,41 +1321,40 @@ namespace fast_fs_hash {
   inline void clone_tree_run(const CloneTreeOptions & options, ThreadPool & pool, CloneTreeResult & result) noexcept {
     const std::string & from = options.from;
     const std::string & to = options.to;
-    const auto refuse = [&result](DWORD error, const std::string & path) {
-      result.error = uv_translate_sys_error(static_cast<int>(error));
-      result.path = path;
-    };
     // The \\?\ form whatever the length: what is below may be longer.
     const std::wstring fromPath = fsh_win_file_path(from, 0);
     const std::wstring toPath = fsh_win_file_path(to, 0);
-    WIN32_FIND_DATAW source;
-    // The attributes first: a search would take a * in `from` for a pattern.
-    const HANDLE found = ::GetFileAttributesW(fromPath.c_str()) == INVALID_FILE_ATTRIBUTES
-      ? INVALID_HANDLE_VALUE
-      : ::FindFirstFileW(fromPath.c_str(), &source);
-    if (found == INVALID_HANDLE_VALUE) {
-      refuse(::GetLastError(), from);
-      return;
+    FILE_BASIC_INFO source;
+    FILE_ATTRIBUTE_TAG_INFO tag{.FileAttributes = 0, .ReparseTag = 0};
+    {
+      const CloneHandle entry(clone_open_(fromPath, FILE_READ_ATTRIBUTES));
+      if (
+        entry.h == INVALID_HANDLE_VALUE ||
+        !::GetFileInformationByHandleEx(entry.h, FileBasicInfo, &source, sizeof(source)) ||
+        ((source.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+         !::GetFileInformationByHandleEx(entry.h, FileAttributeTagInfo, &tag, sizeof(tag)))
+      ) {
+        result.fail(static_cast<int>(::GetLastError()), from);
+        return;
+      }
     }
-    ::FindClose(found);
     if (::GetFileAttributesW(toPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-      refuse(ERROR_ALREADY_EXISTS, to);
+      result.fail(ERROR_ALREADY_EXISTS, to);
       return;
     }
-    const bool isDir = (source.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    const bool isLink =
-      (source.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_link_tag(source.dwReserved0);
+    const bool isDir = (source.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const bool isLink = CloneWalk::is_link(source.FileAttributes, tag.ReparseTag);
     PruneFolderId id;
     if (
       isDir && !isLink && prune_root_identity_(from, id.first, id.second) && clone_contains_(prune_target_path_(to), id)
     ) {
-      refuse(ERROR_INVALID_PARAMETER, to);
+      result.fail(ERROR_INVALID_PARAMETER, to);
       return;
     }
     const std::string parentPath = to.substr(0, to.find_last_of("\\/") + 1);
     PruneTarget parent;
     if (!parent.open(parentPath)) {
-      refuse(::GetLastError(), to);
+      result.fail(static_cast<int>(::GetLastError()), to);
       return;
     }
     // Windows does not tell whether a copy shares its blocks: what cannot be promised is refused.
@@ -1247,29 +1362,53 @@ namespace fast_fs_hash {
       options.sharing == CloneSharing::REQUIRED ||
       (options.sharing == CloneSharing::NEVER && clone_volume_shares_(fsh_win_file_path(parentPath, 0)))
     ) {
-      refuse(ERROR_NOT_SUPPORTED, from);
+      result.fail(ERROR_NOT_SUPPORTED, from);
       return;
     }
-    char name[32];
-    snprintf(name, sizeof(name), ".fsh-%016llx.tmp", static_cast<unsigned long long>(fsh_temp_id()));
-    const std::string copy = parentPath + name;
-    const std::wstring copyPath = fsh_win_file_path(copy, 0);
-    CloneWalk(options, result, fromPath, copyPath).run(source.dwFileAttributes, source.dwReserved0, pool);
-    if (result.error == 0 && !::MoveFileExW(copyPath.c_str(), toPath.c_str(), 0)) {
-      refuse(::GetLastError(), to);
-    }
-    if (result.error != 0) {
-      if (isDir && !isLink) {
-        uint64_t bytes = 0;
-        uint64_t newestMs = 0;
-        prune_walk_tree_(copy, true, false, bytes, newestMs);
-      } else {
-        prune_delete_(copyPath, isDir);
+    std::string copy;
+    for (int tries = 0; tries < 8; ++tries) {
+      char name[32];
+      snprintf(name, sizeof(name), ".fsh-%016llx.tmp", static_cast<unsigned long long>(fsh_temp_id()));
+      copy = parentPath + name;
+      result.error = 0;
+      CloneWalk(options, result, fromPath, fsh_win_file_path(copy, 0)).run(source.FileAttributes, tag.ReparseTag, pool);
+      // EEXIST on `from` itself: an entry of that name was there, and is not this call's to remove.
+      if (result.error != UV_EEXIST || result.path != from) [[likely]] {
+        break;
       }
+    }
+    const std::wstring copyPath = fsh_win_file_path(copy, 0);
+    if (!result.failed() && !::MoveFileExW(copyPath.c_str(), toPath.c_str(), 0)) {
+      result.fail(static_cast<int>(::GetLastError()), to);
+    }
+    if (!result.failed() || (result.error == UV_EEXIST && result.path == from)) [[likely]] {
+      return;
+    }
+    if (isDir && !isLink) {
+      uint64_t bytes = 0;
+      uint64_t newestMs = 0;
+      prune_walk_tree_(copy, true, false, bytes, newestMs);
+    } else {
+      prune_delete_(copyPath, isDir);
     }
   }
 
 #endif  // _WIN32
+
+  inline void clone_folder_(CloneWalk & walk, CloneFolder * folder) noexcept {
+    if (!walk.result.failed()) [[likely]] {
+      walk.copy_folder(*folder);
+    }
+    // The last of a folder and the folders in it settles it.
+    while (folder != nullptr && folder->unsettled.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      if (!walk.result.failed()) [[likely]] {
+        walk.settle_folder(*folder);
+      }
+      CloneFolder * const parent = folder->parent;
+      delete folder;
+      folder = parent;
+    }
+  }
 
 }  // namespace fast_fs_hash
 

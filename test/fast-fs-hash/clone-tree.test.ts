@@ -3,10 +3,12 @@
  * contract is one: each row over a tree runs on all of them.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  constants,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -18,6 +20,7 @@ import {
   readFileSync,
   readlinkSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -27,16 +30,19 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 
 import { type CloneTreeOptions, cloneTree, cloneTreeSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
 
+const CHILD_SCRIPT = join(import.meta.dirname, "_child-process-helper.mjs");
+
 const ROOT = tmpRoot("clone-tree");
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
+const isLinux = process.platform === "linux";
 const isRoot = process.getuid?.() === 0;
 
 /** What leads to each way of making the copy; on APFS the first is one call for the whole folder. */
@@ -121,6 +127,17 @@ function beside(dir: string): string[] {
   return readdirSync(dir).sort();
 }
 
+/** The names in `folder` in the file system's own order, as the copy and its removal meet them. */
+function listed(folder: string): string[] {
+  const listing = opendirSync(folder);
+  const names: string[] = [];
+  for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
+    names.push(entry.name);
+  }
+  listing.closeSync();
+  return names;
+}
+
 /** The error of a call that must fail. */
 function failure(from: string, to: string, options?: CloneTreeOptions): Promise<unknown> {
   return cloneTree(from, to, options).then(
@@ -134,6 +151,72 @@ function failure(from: string, to: string, options?: CloneTreeOptions): Promise<
 /** All that the error of a failed copy says. */
 function says(code: string, path: string, dest: string): object {
   return { code, syscall: "cloneTree", path, dest, message: expect.stringMatching(new RegExp(`^${code}: `)) };
+}
+
+/** The C library's calls through which the addon makes and closes a file, failing once as the environment says. */
+const FAULTS = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#define REAL(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
+int close(int);
+static __thread int made = -1;
+int mkdirat(int dir, const char *name, mode_t mode) {
+  static int taken;
+  if (getenv("TAKE_NAME") && strncmp(name, ".fsh-", 5) == 0 && !__sync_fetch_and_add(&taken, 1))
+    REAL(mkdirat)(dir, name, 0755);
+  return REAL(mkdirat)(dir, name, mode);
+}
+static int opened(int fd, int flags) {
+  if (getenv("LOSE_FILE") && (flags & O_CREAT) && (flags & O_EXCL)) made = fd;
+  return fd;
+}
+int openat(int dir, const char *name, int flags, ...) {
+  va_list ap; va_start(ap, flags); int mode = va_arg(ap, int); va_end(ap);
+  return opened(REAL(openat)(dir, name, flags, mode), flags);
+}
+int openat64(int dir, const char *name, int flags, ...) {
+  va_list ap; va_start(ap, flags); int mode = va_arg(ap, int); va_end(ap);
+  return opened(REAL(openat64)(dir, name, flags, mode), flags);
+}
+int close(int fd) {
+  int result = REAL(close)(fd);
+  if (fd < 0 || fd != made) return result;
+  made = -1; errno = ENOSPC; return -1;
+}
+`;
+
+/** The output of a helper process that clones `from` to each of `to`: how each call ended. */
+function ends(
+  args: { from: string; to: string[]; rounds: number; options: CloneTreeOptions },
+  shell = "",
+  env: NodeJS.ProcessEnv = {},
+): string[] {
+  const json = JSON.stringify({ mode: "clone-trees", ...args });
+  const child = spawnSync("sh", ["-c", `${shell} exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, json], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+  expect(child.stderr).toBe("");
+  return JSON.parse(child.stdout);
+}
+
+/** A folder whose copy by its bytes lasts long enough to be met half-made. */
+function slow(dir: string): string {
+  const from = join(dir, "from");
+  const big = join(ROOT, "big");
+  if (!existsSync(big)) {
+    for (let i = 0; i < 32; ++i) {
+      appendFileSync(big, Buffer.alloc(4 << 20, `${i} `));
+    }
+  }
+  put(from, "sub/other");
+  copyFileSync(big, join(from, "sub/big"), constants.COPYFILE_FICLONE);
+  return from;
 }
 
 /** Waits, in the same turn of the event loop, for the copy under way in `dir` to hold `path`. */
@@ -336,6 +419,105 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     expect(read(dir)).toEqual(before);
   });
 
+  it("keeps the holes of a file", async () => {
+    const dir = freshDir();
+    const file = put(dir, "from/image", Buffer.alloc(64 << 10, "head"));
+    truncateSync(file, 48 << 20);
+    appendFileSync(file, Buffer.alloc(64 << 10, "tail"));
+    truncateSync(file, 80 << 20);
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    const copy = join(dir, "to/image");
+    expect(readFileSync(copy).equals(readFileSync(file))).toBe(true);
+    if (!isWindows) {
+      expect(lstatSync(copy).blocks * 512).toBeLessThan(4 << 20);
+    }
+  });
+
+  it.skipIf(isWindows || isRoot)("copies into a folder that may be written but not read", async () => {
+    const dir = freshDir();
+    put(dir, "from/file");
+    mkdirSync(join(dir, "drop"));
+    chmodSync(join(dir, "drop"), 0o300);
+
+    await cloneTree(join(dir, "from"), join(dir, "drop/folder"), options);
+    await cloneTree(join(dir, "from/file"), join(dir, "drop/file"), options);
+
+    chmodSync(join(dir, "drop"), 0o755);
+    expect(beside(join(dir, "drop"))).toEqual(["file", "folder"]);
+    expect(read(join(dir, "drop/folder"))).toEqual(read(join(dir, "from")));
+  });
+
+  it.runIf(isMac)("makes nothing in a folder that lets nothing be removed", async () => {
+    const dir = freshDir();
+    put(dir, "from/file");
+    mkdirSync(join(dir, "list"));
+    mkdirSync(join(dir, "append-only"));
+    execFileSync("chmod", ["+a", "everyone deny delete_child", join(dir, "list")]);
+    execFileSync("chflags", ["uappnd", join(dir, "append-only")]);
+    try {
+      for (const [folder, code] of [
+        ["list", "EACCES"],
+        ["append-only", "EPERM"],
+      ]) {
+        const to = join(dir, folder, "to");
+        expect(await failure(join(dir, "from"), to, options)).toMatchObject(says(code, to, to));
+        expect(await failure(join(dir, "from/file"), to, options)).toMatchObject(says(code, to, to));
+        expect(beside(join(dir, folder))).toEqual([]);
+      }
+    } finally {
+      execFileSync("chflags", ["0", join(dir, "append-only")]);
+      execFileSync("chmod", ["-RN", dir]);
+    }
+  });
+
+  it.runIf(isMac)("gives what is made the list entries the folder of to hands down, as cp does", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "folder/file");
+    put(from, "folder/inner/file");
+    execFileSync("chmod", ["+a", "everyone deny writeextattr", from]);
+    mkdirSync(join(dir, "shared"));
+    const handed = "everyone allow readattr,file_inherit,directory_inherit";
+    execFileSync("chmod", ["+a", handed, join(dir, "shared")]);
+    execFileSync("chmod", ["+a", "everyone deny delete,file_inherit,directory_inherit", join(dir, "shared")]);
+    const lists = (root: string): string[] =>
+      ["", "folder", "folder/file", "folder/inner", "folder/inner/file"].map((path) =>
+        execFileSync("ls", ["-lde", join(dir, "shared", root, path)], { encoding: "utf8" }).replace(
+          /^.*\n/,
+          `${path}\n`,
+        ),
+      );
+    try {
+      execFileSync("cp", ["-Rp", from, join(dir, "shared/cp")]);
+      await cloneTree(from, join(dir, "shared/to"), options);
+
+      expect(lists("to")).toEqual(lists("cp"));
+      expect(lists("to")[3]).toContain("inherited allow readattr");
+      expect(beside(join(dir, "shared"))).toEqual(["cp", "to"]);
+    } finally {
+      execFileSync("chmod", ["-RN", join(dir, "shared"), from]);
+    }
+  });
+
+  it.runIf(isMac)("keeps the hidden flag", async () => {
+    const dir = freshDir();
+    put(dir, "from/folder/file");
+    put(dir, "from/plain");
+    symlinkSync("plain", join(dir, "from/link"));
+    const paths = ["", "folder", "folder/file", "link", "plain"];
+    for (const path of paths.slice(0, -1)) {
+      execFileSync("chflags", ["-h", "hidden", join(dir, "from", path)]);
+    }
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    const flags = paths.map((path) => execFileSync("stat", ["-f", "%Sf", join(dir, "to", path)], { encoding: "utf8" }));
+    expect(flags).toEqual(["hidden\n", "hidden\n", "hidden\n", "hidden\n", "-\n"]);
+    expect(read(join(dir, "to"))).toEqual(read(join(dir, "from")));
+  });
+
   it("makes the missing parents of to", async () => {
     const dir = freshDir();
     put(dir, "from/file");
@@ -383,7 +565,7 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     expect(read(join(dir, "to"))).toEqual(read(join(dir, "from")));
   });
 
-  it.runIf(process.platform === "linux")("copies a name that is not valid UTF-8", async () => {
+  it.runIf(isLinux)("copies a name that is not valid UTF-8", async () => {
     const dir = freshDir();
     mkdirSync(join(dir, "from"));
     const name = Buffer.from([0x66, 0xff, 0xfe]);
@@ -534,15 +716,6 @@ describe.runIf(isMac)("cloneTree copyOnWrite", () => {
 });
 
 describe.skipIf(isWindows)("cloneTree while the source or the target changes", () => {
-  /** A tree whose copy by its bytes lasts long enough to be met half-made: a file of holes, read and written whole. */
-  const slow = (dir: string): string => {
-    const from = join(dir, "from");
-    put(from, "sub/big", "");
-    truncateSync(join(from, "sub/big"), 128 << 20);
-    put(from, "sub/other");
-    return from;
-  };
-
   it("fails on a file written during its copy", async () => {
     const dir = freshDir();
     const from = slow(dir);
@@ -601,6 +774,71 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
     expect(beside(to)).toEqual([]);
   });
 
+  it.runIf(isMac)("removes the copy of a single file whose own list denies its removal", async () => {
+    for (const written of [true, false]) {
+      const dir = freshDir();
+      const from = join(slow(dir), "sub/big");
+      const to = join(dir, "to");
+      execFileSync("chmod", ["+a", "everyone deny delete", from]);
+      const copying = failure(from, to, { copyOnWrite: false });
+      half(dir, ".");
+      if (written) {
+        appendFileSync(from, "more");
+      } else {
+        mkdirSync(to);
+      }
+
+      expect(await copying).toMatchObject(written ? says("EBUSY", from, to) : says("EEXIST", to, to));
+      execFileSync("chmod", ["-N", from]);
+      expect(beside(dir)).toEqual(written ? ["from"] : ["from", "to"]);
+    }
+  });
+
+  it.skipIf(isWindows)(
+    "changes nothing outside the copy when its folders are swapped for links during its removal",
+    async () => {
+      const dir = freshDir();
+      const from = join(dir, "from");
+      for (let i = 0; i < 3000; ++i) {
+        mkdirSync(join(from, String(i)), { recursive: true });
+      }
+      put(dir, "outside/file");
+      const before = read(join(dir, "outside"));
+      const to = join(dir, "to");
+      let last = "";
+      // a removal may end before this thread meets it: a round more
+      for (let round = 0; round < 20 && last === ""; ++round) {
+        const copying = failure(from, to, { copyOnWrite: false });
+        half(dir, ".");
+        mkdirSync(to);
+        const copy = join(dir, beside(dir)[0]);
+        try {
+          // whole, then fewer: the removal goes folder by folder as they are listed, and meets the last ones last
+          let names = listed(copy);
+          for (let next = names; next.length >= names.length; next = listed(copy)) {
+            names = next;
+          }
+          for (const name of names.reverse()) {
+            rmdirSync(join(copy, name));
+            symlinkSync(join(dir, "outside"), join(copy, name));
+            last = name;
+          }
+        } catch {
+          // met by the removal, or all gone
+        }
+        expect(await copying).toMatchObject({ code: "EEXIST" });
+        expect(read(join(dir, "outside"))).toEqual(before);
+        // a link made once the removal has passed its name is all that can stay
+        const late = existsSync(copy) ? listed(copy) : [];
+        expect(late).toEqual(late.length === 0 ? [] : [last]);
+        expect(beside(dir)).toEqual([...(late.length === 0 ? [] : [basename(copy)]), "from", "outside", "to"]);
+        rmSync(copy, { recursive: true, force: true });
+        rmdirSync(to);
+      }
+      expect(last).not.toBe("");
+    },
+  );
+
   it.runIf(isMac)("copies an entry that came while the folder was cloned", async () => {
     const dir = freshDir();
     const from = join(dir, "from");
@@ -608,17 +846,8 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
       mkdirSync(join(from, `${i % 10}/${i}`), { recursive: true });
     }
     // the folder listed last is checked last: the entry comes before
-    const listedLast = (folder: string): string => {
-      const listing = opendirSync(folder);
-      let name = "";
-      for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
-        name = entry.name;
-      }
-      listing.closeSync();
-      return name;
-    };
-    const last = listedLast(from);
-    const inner = join(last, listedLast(join(from, last)));
+    const last = listed(from).at(-1) ?? "";
+    const inner = join(last, listed(join(from, last)).at(-1) ?? "");
     // On a busy machine an entry can come after that check, and is then rightly missing: a round more.
     let caught = false;
     for (let round = 0; round < 20 && !caught; ++round) {
@@ -701,6 +930,71 @@ describe("cloneTree calls", () => {
       expect(beside(join(dir, "closed"))).toEqual([]);
     },
   );
+
+  it("throws a TypeError for a path with a NUL, which would cut it, and makes nothing", () => {
+    const dir = freshDir();
+    put(dir, "from/file");
+    for (const [from, to] of [
+      ["from", "to\0.bak"],
+      ["from\0.bak", "to"],
+    ]) {
+      expect(() => cloneTree(join(dir, from), join(dir, to))).toThrow(TypeError);
+      expect(() => cloneTreeSync(join(dir, from), join(dir, to))).toThrow(TypeError);
+    }
+    expect(beside(dir)).toEqual(["from"]);
+  });
+
+  it.skipIf(isWindows)("leaves nothing when the process runs out of descriptors", () => {
+    const dir = freshDir();
+    for (const branch of ["a", "b", "c", "d"]) {
+      put(dir, `from/${branch}/${"d/".repeat(40)}file`);
+    }
+    const to = Array.from({ length: 8 }, (_, i) => join(dir, `to-${i}`));
+    // one call holds two descriptors a level: none can end, and each removes its copy beside the others' copying
+    const codes = ends({ from: join(dir, "from"), to, rounds: 15, options: { copyOnWrite: false } }, "ulimit -n 90;");
+
+    expect(codes).toEqual(Array.from({ length: 120 }, () => "EMFILE"));
+    expect(beside(dir)).toEqual(["from"]);
+  });
+
+  it.runIf(isLinux)("refuses a to whose folder is a part of from mounted elsewhere", async (context) => {
+    const dir = freshDir();
+    put(dir, "from/part/file");
+    mkdirSync(join(dir, "view"));
+    if (spawnSync("mount", ["--bind", join(dir, "from/part"), join(dir, "view")]).status !== 0) {
+      context.skip("this process may not mount");
+    }
+    try {
+      const to = join(dir, "view/to");
+      expect(await failure(join(dir, "from"), to)).toMatchObject(says("EINVAL", to, to));
+      expect(beside(join(dir, "view"))).toEqual(["file"]);
+    } finally {
+      execFileSync("umount", [join(dir, "view")]);
+    }
+  });
+
+  it.runIf(isLinux).each([
+    ["fails on a file whose bytes are lost at its close", "LOSE_FILE"],
+    ["takes another temporary name when its own is taken, and leaves that one alone", "TAKE_NAME"],
+  ])("%s", (_title, fault) => {
+    const dir = freshDir();
+    put(dir, "from/file");
+    const source = put(dir, "faults/faults.c", FAULTS);
+    const faults = join(dir, "faults/faults.so");
+    execFileSync("cc", ["-shared", "-fPIC", "-o", faults, source]);
+    const call = { from: join(dir, "from"), to: [join(dir, "to")], rounds: 1, options: { copyOnWrite: false } };
+
+    const codes = ends(call, "", { LD_PRELOAD: faults, [fault]: "1" });
+
+    if (fault === "LOSE_FILE") {
+      expect(codes).toEqual(["ENOSPC"]);
+      expect(beside(dir)).toEqual(["faults", "from"]);
+    } else {
+      expect(codes).toEqual(["copied"]);
+      expect(beside(dir)).toEqual([expect.stringMatching(/^\.fsh-[0-9a-f]{16}\.tmp$/), "faults", "from", "to"]);
+      expect(read(join(dir, "to"))).toEqual(read(join(dir, "from")));
+    }
+  });
 
   it("throws a TypeError for an empty path or a copyOnWrite that is no boolean", () => {
     const dir = freshDir();
