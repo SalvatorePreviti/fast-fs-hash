@@ -133,6 +133,14 @@ function toAbsPosix(p: string): string {
   return toComparablePath(resolve(p));
 }
 
+/** `options.root`, else the working directory; a path given in place of the options would silently mean the latter. */
+function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+  if (typeof options === "string") {
+    throw new TypeError("expected options, got a string: give a path as { root: path }");
+  }
+  return toAbsPosix(options?.root ?? ".");
+}
+
 /** Convert a forward-slash native-emitted path back to the platform separator. */
 function fromPosix(p: string): string {
   return isWindows ? p.replaceAll("/", "\\") : p;
@@ -1260,7 +1268,7 @@ export class GitIgnore {
   readonly #roots: readonly string[];
 
   public constructor(options: GitIgnoreOptions = {}) {
-    this.#roots = [toAbsPosix(options.root ?? ".")];
+    this.#roots = [rootOf(options)];
     this.#ignore = ignoreCreate(nativeIgnore(options));
   }
 
@@ -1319,7 +1327,7 @@ function gitStatusNames(codes: Uint8Array): GitFileStatus[] {
  */
 export async function gitStatus(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
   return gitStatusNames(
-    await nativeGitStatus(toAbsPosix(options?.root ?? "."), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
+    await nativeGitStatus(rootOf(options), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
   );
 }
 
@@ -1330,7 +1338,7 @@ export async function gitStatus(paths: readonly string[], options?: GitStatusOpt
  */
 export function gitStatusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
   return gitStatusNames(
-    nativeGitStatusSync(toAbsPosix(options?.root ?? "."), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
+    nativeGitStatusSync(rootOf(options), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
   );
 }
 
@@ -1363,12 +1371,7 @@ export async function gitAttribute(
   name: string,
   options?: GitStatusOptions,
 ): Promise<(string | null)[]> {
-  return nativeGitAttribute(
-    toAbsPosix(options?.root ?? "."),
-    paths.map(toAbsPosix),
-    name,
-    gitEnv(options?.env ?? process.env),
-  );
+  return nativeGitAttribute(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
 
 /**
@@ -1383,12 +1386,7 @@ export function gitAttributeSync(
   name: string,
   options?: GitStatusOptions,
 ): (string | null)[] {
-  return nativeGitAttributeSync(
-    toAbsPosix(options?.root ?? "."),
-    paths.map(toAbsPosix),
-    name,
-    gitEnv(options?.env ?? process.env),
-  );
+  return nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
 
 /** Whether env hands git config that can change which entries are untracked, or that git refuses: it is not read. */
@@ -1414,7 +1412,7 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
   }
   const indexFile = options?.indexFile;
   return [
-    toAbsPosix(options?.root ?? "."),
+    rootOf(options),
     gitEnv(env),
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
     options?.excludeStandard ?? true,
@@ -1568,7 +1566,7 @@ export async function gitConfigEntries(options?: GitConfigOptions): Promise<GitC
   if (last === null) {
     return null;
   }
-  const entries = await nativeGitConfigEntries(toAbsPosix(options?.root ?? "."), local, gitEnv(env));
+  const entries = await nativeGitConfigEntries(rootOf(options), local, gitEnv(env));
   entries?.push(...last);
   return entries;
 }
@@ -1584,7 +1582,7 @@ export function gitConfigEntriesSync(options?: GitConfigOptions): GitConfigEntry
   if (last === null) {
     return null;
   }
-  const entries = nativeGitConfigEntriesSync(toAbsPosix(options?.root ?? "."), local, gitEnv(env));
+  const entries = nativeGitConfigEntriesSync(rootOf(options), local, gitEnv(env));
   entries?.push(...last);
   return entries;
 }
