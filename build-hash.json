@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "f85ad3f46f3c58887b3fd64078932d99998e03f4dd727a9c0ce5429680e90c6c",
+      "sha256": "150e8b3871d11d8025d3561ae8dff859ae307d912b330e16da7199b0fcccd56e",
       "bytes": 93684,
       "lines": 2686
     },
@@ -57,8 +57,8 @@
         "lines": 418
       },
       "file-hash-cache-format.ts": {
-        "sha256": "6dee7b9051d53a40c6bc087dde00c8fc4f03c2ae1e0ad8c2ceec514d1990dbc6",
-        "bytes": 5900,
+        "sha256": "5c31d8685d25d2b664c47ebe4a552fbced72274f9ac921b8b4789060e62ae841",
+        "bytes": 5899,
         "lines": 169
       },
       "file-hash-cache-internal.ts": {
@@ -249,14 +249,14 @@
         "lines": 469
       },
       "file-hash-cache/file-hash-cache-format.h": {
-        "sha256": "45361f2b3a070af486bdeac39f8c5e53bd0b0d6df63d7172541df52c72862ded",
-        "bytes": 22790,
+        "sha256": "903163ff258ae589176626aae659e1030f8b8d008f4b7990e9b7caf7fac3f620",
+        "bytes": 22803,
         "lines": 493
       },
       "file-hash-cache/workers/CacheOpen.h": {
-        "sha256": "788f084c1120eae47d10d16cb790ae59d50abc8688b9954edc1eda774466509b",
-        "bytes": 50483,
-        "lines": 1198
+        "sha256": "f7dbb1786f503c133022b737dd509a5a66ed2fbefcd7359df30378c5b33ba968",
+        "bytes": 50600,
+        "lines": 1199
       },
       "file-hash-cache/workers/CacheOpenLockOnly.h": {
         "sha256": "6242c8376a7fc8d3d1ef3b974b34e137bf59c659d2f27e80123b65cb340562da",

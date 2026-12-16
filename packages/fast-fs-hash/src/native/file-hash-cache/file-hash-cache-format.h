@@ -80,7 +80,7 @@
 
 namespace fast_fs_hash {
 
-  // On-disk file entry (48 bytes, 16-byte aligned stride)
+  // On-disk file entry (48 bytes, 8-byte aligned)
   //
   // High 2 bits of `ino` encode per-file state in memory (see cache-constants.h).
   // stat_into() always clears these bits, so on-disk data is clean.
@@ -300,7 +300,7 @@ namespace fast_fs_hash {
   static_assert(CacheStateBuf::HEADER_SIZE == 112);
   static_assert(alignof(CacheStateBuf) <= 8, "JS allocates it in Node's Buffer pool, whose slices are 8-byte aligned");
 
-  // Bump on any state-buffer / on-disk layout change so a stale native binary
+  // Bump on any state-buffer, on-disk or in-memory dataBuf layout change, so a stale native binary
   // paired with newer JS fails the load-time guard instead of misreading fields.
   static constexpr uint32_t CACHE_ABI_VERSION = 5;
 

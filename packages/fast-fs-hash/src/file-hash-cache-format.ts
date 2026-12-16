@@ -98,7 +98,7 @@ export const H_UNCOMPRESSED_PAYLOAD_ITEM_COUNT = 72;
 /** Header byte 76: Total byte length of uncompressed payloads (u32). */
 export const H_UNCOMPRESSED_PAYLOADS_LEN = 76;
 
-/** Fixed byte size of each file entry (48 bytes, 16-byte aligned). */
+/** Fixed byte size of each file entry (48 bytes, 8-byte aligned). */
 export const ENTRY_STRIDE = 48;
 
 /** Maximum total compressed payload size (128 MiB, matches C++ CACHE_MAX_COMPRESSED_PAYLOADS). */

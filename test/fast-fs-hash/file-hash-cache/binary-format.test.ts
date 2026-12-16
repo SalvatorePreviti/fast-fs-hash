@@ -295,9 +295,9 @@ describe("FileHashCache binary format [native]", () => {
       expect(readBodyFormat(cp)).toBe(BodyFormat.LZ4);
     });
 
-    // x64 compilers move entries and the state buffer with aligned SSE instructions, which fault off their boundary.
+    // The entries' 8-byte fields are read in place, so an entry off that boundary is undefined behaviour.
     it.each([
-      { body: "LZ4", format: BodyFormat.LZ4, compressedPayloads: [] },
+      { body: "LZ4", format: BodyFormat.LZ4, compressedPayloads: [Buffer.alloc(1024, "a")] },
       { body: "PLAIN", format: BodyFormat.PLAIN, compressedPayloads: [incompressibleBytes(64 * 1024)] },
     ])("entries stay 8-byte aligned and correct after payloads of any length ($body body)", async (row) => {
       const files = ["aligned-0.txt", "aligned-1.txt"].map(fixtureFile);

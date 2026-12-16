@@ -644,6 +644,7 @@ namespace fast_fs_hash {
       }
 
       memcpy(oldBuf.ptr, &peekHdr, CacheHeader::SIZE);
+      memset(oldBuf.ptr + diskPrefix, 0, bodyAt - diskPrefix);  // JS reaches the padding through a payload's buffer
 
       // Each section is read straight to its final position, the checksum with the last one; an empty body leaves
       // the uncompressed section last.
