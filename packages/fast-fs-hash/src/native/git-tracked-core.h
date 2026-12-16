@@ -101,11 +101,11 @@ namespace fast_fs_hash {
       return false;
     }
     const std::string index = options.indexFile.empty() ? tree.gitDir + "/index" : options.indexFile;
-    const size_t oidSize = tree.oidSize();
-    GitIndexEntries entries(index, oidSize);
-    if (entries.reader().size() < 0) {
+    if (!git_stamp_(index, false).present) {
       return git_entry_kind_(index) == GitEntryKind::GONE;  // holds nothing, as git reads it
     }
+    const size_t oidSize = tree.oidSize();
+    GitIndexEntries entries(index, oidSize);
     if (entries.valid()) {
       out.reserve(static_cast<size_t>(entries.reader().size()));  // more than versions 2 and 3 list
     }
