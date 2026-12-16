@@ -2,9 +2,9 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "124a207aad90824e417d343740dc7f375658ff7a6576cce005423bd7b54a16e0",
-      "bytes": 93457,
-      "lines": 2675
+      "sha256": "45c7a50154bec34566c4043c43ebaff42323a2c4eac0137842747561ae7d8d93",
+      "bytes": 93513,
+      "lines": 2679
     },
     "index.d.cts": {
       "sha256": "62bc76f9c34baa8540bacd127c6e9d3cf1e89fa2ae93cbdd842c9b8bb29cdf22",
@@ -47,9 +47,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "966196a5630f7a58338ea33ee46ea9ef1d7c8fe35fc268083bfcdbe20b7c47b8",
-        "bytes": 63141,
-        "lines": 1591
+        "sha256": "705eab73a57656e0e449b3e88127bf0f3aecb1233bf9d77aa05b4b90e7f2a121",
+        "bytes": 63348,
+        "lines": 1589
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
