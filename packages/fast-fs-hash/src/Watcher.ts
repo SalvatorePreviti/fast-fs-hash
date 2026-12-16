@@ -133,11 +133,16 @@ function toAbsPosix(p: string): string {
   return toComparablePath(resolve(p));
 }
 
-/** `options.root`, else the working directory; a path given in place of the options would silently mean the latter. */
-function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+/** A path given in place of the options would silently stand for the working directory, or for nothing to watch. */
+function refusePath(options: object | undefined, key: string): void {
   if (typeof options === "string") {
-    throw new TypeError("expected options, got a string: give a path as { root: path }");
+    throw new TypeError(`expected options, got a string: give a path as { ${key}: path }`);
   }
+}
+
+/** `options.root`, else the working directory. */
+function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+  refusePath(options, "root");
   return toAbsPosix(options?.root ?? ".");
 }
 
@@ -473,6 +478,7 @@ export class Watcher {
   #historyEvents = 0; // the events the kept batches hold
 
   public constructor(options: WatchOptions = {}) {
+    refusePath(options, "paths");
     this.#backend = resolveBackend(options.backend);
     this.#roots = toList(options.paths);
     this.#members = new Set(toList(options.files));
@@ -1364,7 +1370,7 @@ export function gitStatusSync(paths: readonly string[], options?: GitStatusOptio
  * @param paths Files to ask about (relative: against the working directory).
  * @param name The attribute: letters, digits, `-`, `.` and `_`, not starting with `-`.
  * @returns One state per path.
- * @throws TypeError when `name` is not an attribute name.
+ * @throws TypeError when `name` is not an attribute name, or a path is given in place of the options.
  */
 export async function gitAttribute(
   paths: readonly string[],
@@ -1379,7 +1385,7 @@ export async function gitAttribute(
  * @param paths Files to ask about (relative: against the working directory).
  * @param name The attribute: letters, digits, `-`, `.` and `_`, not starting with `-`.
  * @returns One state per path.
- * @throws TypeError when `name` is not an attribute name.
+ * @throws TypeError when `name` is not an attribute name, or a path is given in place of the options.
  */
 export function gitAttributeSync(
   paths: readonly string[],
@@ -1406,13 +1412,14 @@ function envConfigDecides(env: Readonly<Record<string, string | undefined>>): bo
 
 /** The native call's arguments; null when env's own config decides. */
 function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs | null {
+  const root = rootOf(options);
   const env = options?.env ?? process.env;
   if (envConfigDecides(env)) {
     return null;
   }
   const indexFile = options?.indexFile;
   return [
-    rootOf(options),
+    root,
     gitEnv(env),
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
     options?.excludeStandard ?? true,
@@ -1560,13 +1567,14 @@ function gitConfigEnvEntries(
  * @returns The entries, or `null`.
  */
 export async function gitConfigEntries(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
+  const root = rootOf(options);
   const env = options?.env ?? process.env;
   const local = options?.local ?? false;
   const last = gitConfigEnvEntries(env, local);
   if (last === null) {
     return null;
   }
-  const entries = await nativeGitConfigEntries(rootOf(options), local, gitEnv(env));
+  const entries = await nativeGitConfigEntries(root, local, gitEnv(env));
   entries?.push(...last);
   return entries;
 }
@@ -1576,13 +1584,14 @@ export async function gitConfigEntries(options?: GitConfigOptions): Promise<GitC
  * @returns The entries, or `null` where git would fail or only git can tell.
  */
 export function gitConfigEntriesSync(options?: GitConfigOptions): GitConfigEntry[] | null {
+  const root = rootOf(options);
   const env = options?.env ?? process.env;
   const local = options?.local ?? false;
   const last = gitConfigEnvEntries(env, local);
   if (last === null) {
     return null;
   }
-  const entries = nativeGitConfigEntriesSync(rootOf(options), local, gitEnv(env));
+  const entries = nativeGitConfigEntriesSync(root, local, gitEnv(env));
   entries?.push(...last);
   return entries;
 }
