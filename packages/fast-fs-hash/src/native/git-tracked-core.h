@@ -96,6 +96,7 @@ namespace fast_fs_hash {
     if (
       !git_open_tree_(options.root, options.env, tree, config) ||
       !git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) ||
+      !git_takes_rules_config_(config.list, options.env.home) ||
       !folders.read(options.folders, tree.config.precomposeUnicode)
     ) {
       return false;

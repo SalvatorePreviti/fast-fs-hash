@@ -648,7 +648,8 @@ rules.clear(); // after a .gitignore, info/exclude, core.excludesFile or git's c
 
 Where `GIT_CEILING_DIRECTORIES` in `env` keeps git started in `root` from the work tree above it, that one's rules do
 not apply (a watcher does not follow the variable). A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
-(a watcher with `gitTracked` watches it).
+(a watcher with `gitTracked` watches it). A `core.excludesFile` that starts with `~user/` or `%(prefix)/`, a path only git
+resolves, gives no rules, here and in a watcher.
 
 ### Git status of named files
 
@@ -764,6 +765,8 @@ It is `null` where git would fail or only git can tell:
 - a config file cannot be read or parsed, or has an include only git can follow
   ([`gitConfigEntries`](#git-config-entries) names them);
 - only some versions of git know the repository's format or one of its extensions;
+- `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/` or, where `env` has no
+  home, with `~/`;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean, or it names
   a home or a config file by a relative path;
@@ -807,6 +810,13 @@ The answer is `null`, never a guess, where only git can tell:
   a `.gitignore` skip-worktree, or under `core.ignoreCase` holds two names that differ only in case;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean;
+- `root` lies in the `.git` folder, in a bare repository or below a `.git` that is no valid git directory, or (but on
+  Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
+- a config file cannot be read or parsed, or has an include only git can follow
+  ([`gitConfigEntries`](#git-config-entries) names them), or `env` names a home or a config file by a relative path;
+- only some versions of git know the repository's format or one of its extensions;
+- `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/`, with `~/` where `env` has
+  no home or, with `excludeStandard`, with `%(prefix)/`;
 - `ignored` without `excludeStandard`, which git refuses;
 - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
 - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled otherwise

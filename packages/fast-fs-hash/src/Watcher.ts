@@ -1272,7 +1272,8 @@ export async function getWatchEventsSince(
  * Queries what a tree watcher on `root` ignores, without watching: the same rules and git files, each git file read
  * once, as a query first needs it, and kept until {@link GitIgnore.clear}. Where `GIT_CEILING_DIRECTORIES` in
  * `options.env` keeps git started in `root` from the work tree above it, that one's rules do not apply (a watcher does
- * not follow the variable).
+ * not follow the variable). A `core.excludesFile` that starts with `~user/` or `%(prefix)/`, a path only git resolves,
+ * gives no rules, as in a watcher.
  *
  * @example
  * ```ts
@@ -1485,6 +1486,13 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  *   `.gitignore` skip-worktree, or under `core.ignoreCase` holds two names that differ only in case;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
  *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean;
+ * - `root` lies in the `.git` folder, in a bare repository or below a `.git` that is no valid git directory, or (but on
+ *   Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
+ * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
+ *   them), or `env` names a home or a config file by a relative path;
+ * - only some versions of git know the repository's format or one of its extensions;
+ * - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/`, with `~/` where `env`
+ *   has no home or, with `excludeStandard`, with `%(prefix)/`;
  * - `ignored` without `excludeStandard`, which git refuses;
  * - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
  * - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled
@@ -1551,6 +1559,8 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
  *   them);
  * - only some versions of git know the repository's format or one of its extensions;
+ * - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/` or, where `env` has no
+ *   home, with `~/`;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
  *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean, or it
  *   names a home or a config file by a relative path;
