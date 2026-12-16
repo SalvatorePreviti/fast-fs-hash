@@ -125,7 +125,8 @@ describe("paths past 260 units", () => {
       GIT_COMMITTER_NAME: "t",
       GIT_COMMITTER_EMAIL: "t@t",
     };
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: t.root, env });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd: t.root, env });
     git("init", "-q");
     git("config", "core.longpaths", "true"); // git for Windows' own reach past MAX_PATH
     const minuteAgo = Date.now() / 1000 - 60;

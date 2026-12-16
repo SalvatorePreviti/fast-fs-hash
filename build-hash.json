@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "01e83e97f1daa781227d8ea4b074334fa9e0c2afe38a34c19cbd539c2ace6988",
+      "sha256": "7a440d76a2c18cfcbc7c9d123364d0688f731591c761b3acc79be2f9d49273e0",
       "bytes": 89234,
       "lines": 2582
     },
@@ -429,9 +429,9 @@
         "lines": 1605
       },
       "watch/backends/FSEventsBackend.h": {
-        "sha256": "71d3097a59e28ad81f09612ba84101f3125ed06ae369bd501a53e1b0e3de6df1",
-        "bytes": 56098,
-        "lines": 1210
+        "sha256": "520f3682e11d34bcc02ca59d640a058e1b2e07daa4b5a798f3bdc44233533902",
+        "bytes": 56202,
+        "lines": 1211
       },
       "watch/backends/InotifyBackend.h": {
         "sha256": "ec5e6809e512a2c5d9750ff332a98a076a9de7526d03d71173377d7807a11eb8",
