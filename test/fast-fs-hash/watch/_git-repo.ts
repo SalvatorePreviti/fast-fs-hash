@@ -15,11 +15,17 @@ export const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
+/** Without the upkeep a commit leaves running in .git/objects, where a copy or a wipe of the work tree meets it. */
 export function git(cwd: string, ...args: (string | { input: string })[]): string {
   const last = args.at(-1);
   const input = typeof last === "object" ? last.input : undefined;
   const argv = args.filter((arg) => typeof arg === "string");
-  return execFileSync("git", argv, { cwd, env: GIT_ENV, encoding: "utf8", input }).trim();
+  return execFileSync("git", ["-c", "maintenance.auto=false", ...argv], {
+    cwd,
+    env: GIT_ENV,
+    encoding: "utf8",
+    input,
+  }).trim();
 }
 
 /** Builds a work tree with one commit of a.txt on branch main in dir. */

@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
@@ -48,8 +50,9 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
+/** Without the upkeep a commit leaves running in .git/objects, where the wipe of TMP_DIR meets it. */
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
 }
 
 const PAST = new Date(Date.now() - 60_000);
@@ -321,7 +324,8 @@ describe("gitStatus", () => {
     expect(statuses(racy, ["racy.txt", "trusted.txt", "ancient.txt", "smudged.txt"])).toEqual({
       "racy.txt": "modified",
       "trusted.txt": "clean",
-      "ancient.txt": "clean",
+      // where the disk keeps no such time (ext4 clamps it to 1901), it reads as newer than the index: compared
+      "ancient.txt": statSync(join(racy, "ancient.txt")).mtimeMs === ANCIENT.getTime() ? "clean" : "modified",
       "smudged.txt": "clean",
     });
   });
@@ -418,10 +422,12 @@ describe("gitStatus", () => {
     const folding = repo({ "Name.txt": "one\n", "B.txt": "one\n", "C.txt": "one\n", "a.txt": "one\n" });
     git(folding, "config", "core.ignoreCase", "true");
 
+    // tracked in any case; on a disk that tells cases apart, no file of that name
+    const found = existsSync(join(folding, "NAME.TXT")) ? "clean" : "deleted";
     expect(statuses(folding, ["NAME.TXT", "A.txt", "b.txt"])).toEqual({
-      "NAME.TXT": "clean",
-      "A.txt": "clean",
-      "b.txt": "clean",
+      "NAME.TXT": found,
+      "A.txt": found,
+      "b.txt": found,
     });
   });
 
@@ -538,7 +544,8 @@ describe("gitStatus", () => {
     git(caseful, "rm", "-q", "--cached", "a.txt");
     git(caseful, "update-index", "--add", "--cacheinfo", `100644,${blob},A.txt`);
 
-    expect(statuses(caseful, ["a.txt", "A.txt"])).toEqual({ "a.txt": "untracked", "A.txt": "clean" });
+    const found = existsSync(join(caseful, "A.txt")) ? "clean" : "deleted";
+    expect(statuses(caseful, ["a.txt", "A.txt"])).toEqual({ "a.txt": "untracked", "A.txt": found });
   });
 
   it("reads a symlink made again, and a file now a symlink", () => {

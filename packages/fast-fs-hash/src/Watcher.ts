@@ -66,6 +66,8 @@ const {
   ignoreCreate,
   ignoreTest,
   ignoreClear,
+  gitAttribute: nativeGitAttribute,
+  gitAttributeSync: nativeGitAttributeSync,
   gitStatus: nativeGitStatus,
   gitStatusSync: nativeGitStatusSync,
   gitUntracked: nativeGitUntracked,
@@ -1326,11 +1328,88 @@ export function gitStatusSync(paths: readonly string[], options?: GitStatusOptio
   );
 }
 
-function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs {
+/**
+ * The state of the git attribute `name` for each of `paths`, in the order given, as `git check-attr name` prints it,
+ * read without a git process: `"set"`, `"unset"`, `"unspecified"` or the value the attributes files give it. Macros
+ * (`binary`, a file's `[attr]` ones) are expanded. A path need not exist. Reads the files again at each call. Runs on
+ * the native thread pool.
+ *
+ * `null` where only git can tell: a path outside the work tree holding `options.root` (its top folder too), an
+ * attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk, a folder a sparse
+ * index collapses, an index that cannot be read, `attr.tree`, or a `core.attributesFile` starting with `~user/` or
+ * `%(prefix)/`. On Windows also where no line nearer than the system attributes file decides, unless
+ * `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there.
+ *
+ * @example
+ * ```ts
+ * const [a, b] = await gitAttribute(["/repo/logo.png", "/repo/src/b.ts"], "diff", { root: "/repo" });
+ * if (a === "unset") {
+ *   // `*.png binary` or `*.png -diff`: git diff shows no text for it
+ * }
+ * ```
+ * @param paths Files to ask about (relative: against the working directory).
+ * @param name The attribute: letters, digits, `-`, `.` and `_`, not starting with `-`.
+ * @returns One state per path.
+ * @throws TypeError when `name` is not an attribute name.
+ */
+export async function gitAttribute(
+  paths: readonly string[],
+  name: string,
+  options?: GitStatusOptions,
+): Promise<(string | null)[]> {
+  return nativeGitAttribute(
+    toAbsPosix(options?.root ?? "."),
+    paths.map(toAbsPosix),
+    name,
+    gitEnv(options?.env ?? process.env),
+  );
+}
+
+/**
+ * Synchronous variant of {@link gitAttribute}: blocks the JS thread for the reads.
+ * @param paths Files to ask about (relative: against the working directory).
+ * @param name The attribute: letters, digits, `-`, `.` and `_`, not starting with `-`.
+ * @returns One state per path.
+ * @throws TypeError when `name` is not an attribute name.
+ */
+export function gitAttributeSync(
+  paths: readonly string[],
+  name: string,
+  options?: GitStatusOptions,
+): (string | null)[] {
+  return nativeGitAttributeSync(
+    toAbsPosix(options?.root ?? "."),
+    paths.map(toAbsPosix),
+    name,
+    gitEnv(options?.env ?? process.env),
+  );
+}
+
+/** Whether env hands git config that can change which entries are untracked, or that git refuses: it is not read. */
+function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
+  const count = Number(env.GIT_CONFIG_COUNT || 0);
+  if (env.GIT_CONFIG_PARAMETERS || !Number.isInteger(count) || count < 0) {
+    return true;
+  }
+  for (let i = 0; i < count; ++i) {
+    const key = env[`GIT_CONFIG_KEY_${i}`];
+    if (key === undefined || /^(?:core|extensions|include|includeif)\./i.test(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The native call's arguments; null when env's own config decides. */
+function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs | null {
+  const env = options?.env ?? process.env;
+  if (envConfigDecides(env)) {
+    return null;
+  }
   const indexFile = options?.indexFile;
   return [
     toAbsPosix(options?.root ?? "."),
-    gitEnv(options?.env ?? process.env),
+    gitEnv(env),
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
     options?.excludeStandard ?? true,
     options?.ignored ?? false,
@@ -1345,6 +1424,19 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  * byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder) ending in `/`.
  * Reads the index, the rules and the folders again at each call. Runs on the native thread pool.
  *
+ * `null` where only git can tell:
+ * - no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
+ * - the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
+ *   two names that differ only in case;
+ * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+ *   `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+ * - `ignored` without `excludeStandard`, which git refuses;
+ * - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
+ * - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled
+ *   otherwise than on disk or in the index;
+ * - a name in `folders` lies in a nested repository that is ignored or holds tracked files or, with `ignored` and
+ *   `directory`, in an ignored folder: git may list that one whole.
+ *
  * @example
  * ```ts
  * const list = await gitUntracked({ root: "/repo" });
@@ -1353,12 +1445,11 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  * }
  * const names = list?.toString().split("\0").slice(0, -1);
  * ```
- * @returns The list, empty when nothing is untracked; `null` where only git can tell: no work tree, an index that
- *  cannot be read, split or sparse, a `.gitignore` marked skip-worktree, a folder that cannot be read, a name in
- *  `folders` that is not one from the top.
+ * @returns The list, empty when nothing is untracked, or `null` where only git can tell.
  */
-export function gitUntracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
-  return nativeGitUntracked(...gitUntrackedArgs(options));
+export async function gitUntracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
+  const args = gitUntrackedArgs(options);
+  return args && nativeGitUntracked(...args);
 }
 
 /**
@@ -1366,5 +1457,6 @@ export function gitUntracked(options?: GitUntrackedOptions): Promise<Buffer | nu
  * @returns The list, or `null` where only git can tell.
  */
 export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
-  return nativeGitUntrackedSync(...gitUntrackedArgs(options));
+  const args = gitUntrackedArgs(options);
+  return args && nativeGitUntrackedSync(...args);
 }

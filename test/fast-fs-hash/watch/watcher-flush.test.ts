@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,6 +25,7 @@ import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { foldLoadSplits } from "./_load-splits";
+import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot("watch-flush");
 // A debounce no test outlives: whatever these tests see came through flush(), not the timer.
@@ -2006,6 +2008,31 @@ describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", 
     await w.flush();
 
     expect(names(batches)).toEqual(["create a.txt"]);
+  });
+
+  it("waits for its cookie's removal, as its creation can be reported ahead of an earlier change", async () => {
+    const dir = freshDir();
+    const { w, batches } = await started({ ...HELD, paths: dir, debounceMs: 10, maxDebounceMs: 10 });
+    const cookies = newestCookieDir();
+    let flushed = false;
+
+    holdCookies(cookies);
+    const flush = w.flush().then(() => (flushed = true));
+    await waitFor(() => readdirSync(`${cookies}-unreported`).length > 0);
+    rmSync(cookies);
+    renameSync(`${cookies}-held`, cookies);
+    // The cookie as a folder: reported as made, and not removed by the watcher's unlink.
+    const cookie = join(cookies, readdirSync(`${cookies}-unreported`)[0]);
+    mkdirSync(cookie);
+    writeFileSync(join(dir, "a.txt"), "1");
+    await waitFor(() => batches.length > 0);
+    await new Promise((r) => setImmediate(r));
+    const beforeRemoval = flushed;
+    rmdirSync(cookie);
+    await flush;
+    rmSync(`${cookies}-unreported`, { recursive: true });
+
+    expect({ beforeRemoval, flushed }).toEqual({ beforeRemoval: false, flushed: true });
   });
 
   it("still delivers creates and deletes when the barrier directory is not writable", async () => {

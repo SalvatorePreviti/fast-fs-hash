@@ -19,6 +19,10 @@ const ENV = {
   XDG_CONFIG_HOME: join(TMP_DIR, "home"),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "1", // a key that changes no list
+  GIT_CONFIG_KEY_0: "color.ui",
+  GIT_CONFIG_VALUE_0: "never",
+  GIT_CONFIG_PARAMETERS: undefined, // set when a `git -c` command's hook runs the suite
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@t",
   GIT_COMMITTER_NAME: "t",
@@ -43,10 +47,10 @@ function listed(top: string, options: GitUntrackedOptions = {}): string[] {
   if (options.directory) {
     args.push("--directory");
   }
-  const folders = options.folders?.map((name) => name.replace(/\/$/, ""));
-  const spelled = folders?.flatMap((folder) => [folder, folder.normalize("NFC")]); // as listed under precomposeUnicode
-  return split(git(top, [...args, "--", ...(folders ?? [])])).filter(
-    (name) => !spelled || name === "" || spelled.some((folder) => `${name}/`.startsWith(`${folder}/`)),
+  const asked = options.folders?.map((name) => name.replace(/\/?$/, "/"));
+  const spelled = asked?.flatMap((folder) => [folder, folder.normalize("NFC")]); // as listed under precomposeUnicode
+  return split(git(top, [...args, "--", ...(options.folders ?? [])])).filter(
+    (name) => !spelled || name === "" || spelled.some((folder) => `${name}/`.startsWith(folder)),
   );
 }
 
@@ -122,7 +126,10 @@ describe("gitUntracked", () => {
     it.each(sets)("lists in folders what git lists there, with %o", (set) => {
       const pick = numbers(seed);
       const answered = (folders: string[]) => gitUntrackedSync({ ...set, folders, root: top, env: ENV });
-      const folders = names.filter((name) => pick(5) === 0 && answered([name]) !== null).slice(0, 8);
+      const folders = names
+        .filter((name) => pick(5) === 0 && answered([name]) !== null)
+        .slice(0, 8)
+        .map((name, i) => (i % 2 === 0 ? name : `${name}/`)); // a file's, git matches nothing
       expect(folders.length).toBeGreaterThan(2);
       expect(split(answered(folders))).toEqual(listed(top, { ...set, folders }));
     });
@@ -151,6 +158,7 @@ describe("gitUntracked", () => {
       { folders: ["n-x", "n/below/", "n", "gone/x"], directory: true },
     ],
     ["no folder", () => {}, { folders: ["gone"] }],
+    ["a file asked as a folder", () => {}, { folders: ["a/new.txt/", "b/new.log"] }],
     [
       "what looks like a repository and what is one",
       (top) => {
@@ -253,6 +261,53 @@ describe("gitUntracked", () => {
     expect(split(gitUntrackedSync({ root: join(top, "b"), env: ENV }))).toEqual(["a/new.txt", "b/new.log", ""]);
   });
 
+  it("answers for the work tree root leads to through a symlink, null for one that leads nowhere", () => {
+    const top = copy("commit");
+    const other = copy("commit");
+    writeFileSync(join(other, "a", "other.txt"), "");
+    const inside = join(top, "a", "link.log");
+    const outside = join(TMP_DIR, `w${seq++}`);
+    const nowhere = join(top, "a", "gone.log");
+    symlinkSync(join(other, "a"), inside, "junction");
+    symlinkSync(join(other, "a"), outside, "junction");
+    symlinkSync(join(other, "gone"), nowhere, "junction");
+    const list = ["a/new.txt", "a/other.txt", "b/new.log", ""];
+    expect(split(gitUntrackedSync({ root: inside, env: ENV }))).toEqual(list);
+    expect(split(gitUntrackedSync({ root: outside, env: ENV }))).toEqual(list);
+    expect(gitUntrackedSync({ root: nowhere, env: ENV })).toBeNull();
+  });
+
+  it.skipIf(isWindows)("finds a linked work tree's common directory through a .git that is a symlink", () => {
+    const top = copy("commit");
+    const linked = join(top, ".git", "worktrees", "w");
+    mkdirSync(linked, { recursive: true });
+    writeFileSync(join(linked, "HEAD"), "ref: refs/heads/w\n");
+    writeFileSync(join(linked, "commondir"), "../..\n");
+    const nested = join(top, "b", "nested");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "f"), "");
+    symlinkSync(linked, join(nested, ".git"));
+    expect(split(gitUntrackedSync({ root: top, env: ENV }))).toEqual(["a/new.txt", "b/nested/", "b/new.log", ""]);
+    expect(listed(top)).toContain("b/nested/");
+    expect(split(gitUntrackedSync({ root: nested, env: ENV }))).toEqual(["f", ""]);
+    expect(listed(nested)).toEqual(["f", ""]);
+  });
+
+  it("reads the index of a SHA-256 repository", () => {
+    const name = `w${seq++}`;
+    const top = join(TMP_DIR, name);
+    git(TMP_DIR, ["init", "-q", "--object-format=sha256", name]);
+    for (const file of ["in.txt", "new.txt"]) {
+      writeFileSync(join(top, file), "");
+    }
+    git(top, ["add", "in.txt"]);
+    expect(split(gitUntrackedSync({ root: top, env: ENV }))).toEqual(["new.txt", ""]);
+  });
+
+  it("lists nothing for no folders, where git given none lists everything", () => {
+    expect(split(gitUntrackedSync({ root: copy("commit"), env: ENV, folders: [] }))).toEqual([""]);
+  });
+
   it("reads indexFile in place of the work tree's index, one that does not exist as holding nothing", () => {
     const top = copy("commit");
     const indexFile = join(top, ".git", "other");
@@ -289,6 +344,29 @@ describe("gitUntracked", () => {
         git(top, ["update-index", "--add", "--index-info"], `100644 ${"1".repeat(40)}\tb/IN.txt\n`);
       },
     ],
+    [
+      "a folder the index also spells in another case",
+      (top) => {
+        configure("[core]\n\tignorecase = true\n")(top);
+        mkdirSync(join(top, "C", "in"), { recursive: true });
+        const entry = (name: string) => `100644 ${"1".repeat(40)}\t${name}\n`;
+        git(top, ["update-index", "--add", "--index-info"], entry("C/one") + entry("c/two"));
+      },
+      { folders: ["C/in"] },
+    ],
+    [
+      "config the environment counts",
+      () => {},
+      {
+        env: {
+          ...ENV,
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "core.excludesFile",
+          GIT_CONFIG_VALUE_0: join(TMP_DIR, "gone"),
+        },
+      },
+    ],
+    ["config git -c hands on", () => {}, { env: { ...ENV, GIT_CONFIG_PARAMETERS: "'core.ignorecase'='true'" } }],
     ["an absolute folder", () => {}, { folders: ["/gone"] }],
     ["a folder through ..", () => {}, { folders: ["a/../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
@@ -306,7 +384,7 @@ describe("gitUntracked", () => {
   }
   it.each(untellable)("answers null: %s", async (_name, change, set = {}) => {
     const top = copy("commit");
-    const options = { ...set, root: top, env: ENV };
+    const options = { env: ENV, ...set, root: top };
     expect(gitUntrackedSync({ root: top, env: ENV })).not.toBeNull();
     change(top);
     expect(gitUntrackedSync(options)).toBeNull();

@@ -308,6 +308,9 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** Names that are one where the repository folds case. */
+  using GitNameSet = std::unordered_set<std::string, GitStatusNameHash, GitStatusNameEqual>;
+
   /** The index as the walk asks it: each entry's name, and each folder above one. */
   class GitUntrackedIndex : NonCopyable {
    public:
@@ -318,9 +321,9 @@ namespace fast_fs_hash {
     explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}), fold_(fold) {}
 
     /** The index at `path` read; false where git's answer needs more than its entries' names: an index split, sparse
-     *  or unreadable, names only a fold makes one (an entry's, or a folder of `spelled`, each ending in `/`), or
+     *  or unreadable, names only a fold makes one (an entry's, or a folder of `spelled`), or
      *  (`rules`) a .gitignore git reads from the index. An absent index holds nothing, as git reads it. */
-    bool read(const std::string & path, size_t oidSize, bool rules, const std::vector<std::string> & spelled) {
+    bool read(const std::string & path, size_t oidSize, bool rules, const GitNameSet & spelled) {
       if (!git_stamp_(path, false).present) {
         return git_entry_kind_(path) == GitEntryKind::GONE;
       }
@@ -341,12 +344,6 @@ namespace fast_fs_hash {
         ) {
           return false;
         }
-        if (this->fold_ && std::ranges::any_of(spelled, [&name](const std::string & prefix) {
-              return name.size() >= prefix.size() && watch_equal_n(name.data(), prefix.data(), prefix.size(), true) &&
-                !name.starts_with(prefix);
-            })) {
-          return false;
-        }
         const uint8_t flags = type == GIT_MODE_TYPE_GITLINK ? ENTRY | GITLINK : ENTRY;
         const auto [it, added] = this->names_.try_emplace(name, flags);
         if (!added) {
@@ -357,6 +354,15 @@ namespace fast_fs_hash {
         }
         if (base != folder.size() || !name.starts_with(folder)) {
           folder.assign(name, 0, base);
+          // Each folder's spelling, where the loop below stops at a folder known in any.
+          for (size_t end = spelled.empty() ? 0 : slash; end != std::string::npos && end != 0;
+               end = name.rfind('/', end - 1)) {
+            const std::string_view above = std::string_view(name).substr(0, end);
+            const auto asked = spelled.find(above);
+            if (asked != spelled.end() && *asked != above) {
+              return false;
+            }
+          }
           for (size_t end = slash; end != std::string::npos && end != 0; end = name.rfind('/', end - 1)) {
             uint8_t & above = this->names_.try_emplace(name.substr(0, end), 0).first->second;
             if ((above & FOLDER) != 0) {
@@ -406,15 +412,16 @@ namespace fast_fs_hash {
       if (this->options_.ignored && !this->options_.excludeStandard) {
         return false;  // git refuses it
       }
-      const std::vector<std::string> tops = git_work_tree_tops({this->options_.root});
+      const std::string root = git_realpath_(this->options_.root);  // git climbs from the folder a symlink leads to
+      const std::vector<std::string> tops = root.empty() ? std::vector<std::string>() : git_work_tree_tops({root});
       if (tops.empty()) {
         return false;
       }
-      this->top_ = git_realpath_(tops.front());
-      if (this->top_.empty() || !this->readConfig_()) {
+      this->top_ = tops.front();
+      if (!this->readConfig_()) {
         return false;
       }
-      std::vector<std::string> spelled;
+      GitNameSet spelled(0, GitStatusNameHash{this->fold_}, GitStatusNameEqual{this->fold_});
       if (!this->options_.everything && !this->readFolders_(spelled)) {
         return false;
       }
@@ -513,11 +520,12 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** options_.folders as names_ git would match, sorted, each once; `spelled`: the folder holding each. False when
-     * one is no name from the top. */
-    bool readFolders_(std::vector<std::string> & spelled) {
+    /** options_.folders into asked_, as git would match them; `spelled`: the folder holding each. False when one is no
+     *  name from the top. */
+    bool readFolders_(GitNameSet & spelled) {
       GitNameComposer composer(this->precompose_);
       for (std::string folder : this->options_.folders) {
+        const bool slashed = folder.ends_with('/');
         while (folder.ends_with('/') && folder.size() > 1) {
           folder.pop_back();
         }
@@ -529,37 +537,52 @@ namespace fast_fs_hash {
         ) {
           return false;
         }
+        if (slashed) {
+          const GitEntryKind kind = git_entry_kind_(this->top_ + "/" + folder);
+          if (kind == GitEntryKind::FILE || kind == GitEntryKind::OTHER || kind == GitEntryKind::GONE) {
+            continue;  // a name ending in `/` is a folder's alone
+          }
+        }
         const size_t slash = folder.rfind('/');
         if (slash != std::string::npos) {
-          spelled.emplace_back(folder, 0, slash + 1);
+          const std::string above = folder.substr(0, slash);
+          if (*spelled.insert(above).first != above) {
+            return false;
+          }
+        }
+        if (slashed) {
+          folder += '/';
         }
         this->asked_.push_back(std::move(folder));
       }
       std::ranges::sort(this->asked_);
-      this->asked_.erase(std::unique(this->asked_.begin(), this->asked_.end()), this->asked_.end());
       return true;
     }
 
-    /** Whether one of the folders asked lies below `name`. */
+    /** Whether one of the folders asked lies below the folder `name`, itself not asked by `name/`, which git lists as
+     * one entry. */
     bool leads_(const char * name) const {
       if (this->asked_.size() < 2) [[likely]] {
         return false;
       }
       const std::string below = std::string(name) + "/";
       const auto it = std::ranges::lower_bound(this->asked_, below);
-      return it != this->asked_.end() && it->starts_with(below);
+      return it != this->asked_.end() && it->starts_with(below) && *it != below;
     }
 
     /** Each folder asked and under no other one judged as its parent's entry, an item of the first folder. */
     bool startFolders_() {
-      const std::unordered_set<std::string_view> asked(this->asked_.begin(), this->asked_.end());
-      for (const std::string & folder : this->asked_) {
+      std::unordered_set<std::string_view> asked;
+      for (const std::string_view folder : this->asked_) {
+        asked.insert(folder.substr(0, folder.size() - (folder.ends_with('/') ? 1 : 0)));
+      }
+      for (const std::string_view folder : asked) {
         bool under = false;
         for (size_t slash = folder.find('/'); !under && slash != std::string::npos;
              slash = folder.find('/', slash + 1)) {
-          under = asked.contains(std::string_view(folder).substr(0, slash));
+          under = asked.contains(folder.substr(0, slash));
         }
-        if (!under && !this->startFolder_(folder)) {
+        if (!under && !this->startFolder_(std::string(folder))) {
           return false;
         }
       }
@@ -892,7 +915,7 @@ namespace fast_fs_hash {
     size_t oidSize_ = 20;
     bool fold_ = false;  // core.ignoreCase
     bool precompose_ = false;
-    std::vector<std::string> asked_;  // options_.folders, composed and sorted
+    std::vector<std::string> asked_;  // options_.folders, composed and sorted, a trailing `/` kept
     std::unique_ptr<GitUntrackedIndex> index_;
     std::unique_ptr<GitIgnoreCache> ignore_;  // null: no rules
     IgnoreSet rules_;  // empty: git's frames alone judge
