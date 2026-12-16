@@ -1553,6 +1553,7 @@ function gitConfigEnvEntries(
  * - the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on
  *   `PATH`, the first one is a script or lies in `/nix/store`, or on Windows, where it is not looked for.
  *
+ * Files are read as git 2.45 and later read them: an older one gives a tab inside a value as a space.
  * The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with
  * another `sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
  *

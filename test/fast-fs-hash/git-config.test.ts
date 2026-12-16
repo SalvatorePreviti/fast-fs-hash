@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -10,6 +10,9 @@ import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-config");
 const isWindows = process.platform === "win32";
+/** Whether the git here reads files as the calls do: 2.45 keeps a tab inside a value, 2.44 knows refStorage. */
+const [major, minor] = execFileSync("git", ["version"], { encoding: "utf8" }).match(/\d+/g)!.map(Number);
+const asOurs = major! > 2 || (major === 2 && minor! >= 45);
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
@@ -143,38 +146,42 @@ function configText(next: (n: number) => number, rarity: number, includes: reado
 }
 
 describe("gitConfigEntries", () => {
-  it("lists what git config --list does over generated files, null where git fails", () => {
-    const seen = { lists: 0, refusals: 0 };
-    for (let seed = 1; seed <= 24; ++seed) {
-      const next = random(seed);
-      const rarity = seed % 2 === 0 ? 1e9 : 40;
-      const dir = tree(configText(next, rarity, ["inc", "missing", "../home/shared"]), {
-        ".git/inc": configText(next, rarity, ["../home/shared"]),
-        "home/shared": configText(next, rarity, []),
-        "home/.gitconfig": configText(next, rarity, ["shared", "~/shared"]),
-        "xdg/git/config": configText(next, rarity, []),
-      });
+  it.skipIf(!asOurs)(
+    "lists what git config --list does over generated files, null where git fails",
+    () => {
+      const seen = { lists: 0, refusals: 0 };
+      for (let seed = 1; seed <= 24; ++seed) {
+        const next = random(seed);
+        const rarity = seed % 2 === 0 ? 1e9 : 40;
+        const dir = tree(configText(next, rarity, ["inc", "missing", "../home/shared"]), {
+          ".git/inc": configText(next, rarity, ["../home/shared"]),
+          "home/shared": configText(next, rarity, []),
+          "home/.gitconfig": configText(next, rarity, ["shared", "~/shared"]),
+          "xdg/git/config": configText(next, rarity, []),
+        });
 
-      for (const local of [false, true]) {
-        const expected = gitSays(dir, envOf(dir), local);
-        ++seen[expected === null ? "refusals" : "lists"];
-        expect(ask(dir, envOf(dir), local), `seed ${seed}, local ${local}`).toEqual(expected);
+        for (const local of [false, true]) {
+          const expected = gitSays(dir, envOf(dir), local);
+          ++seen[expected === null ? "refusals" : "lists"];
+          expect(ask(dir, envOf(dir), local), `seed ${seed}, local ${local}`).toEqual(expected);
+        }
       }
-    }
-    expect(seen.lists).toBeGreaterThan(20);
-    expect(seen.refusals).toBeGreaterThan(5);
-  }, 120_000); // 48 git processes, over half a second each on a busy Windows machine
+      expect(seen.lists).toBeGreaterThan(20);
+      expect(seen.refusals).toBeGreaterThan(5);
+    },
+    120_000,
+  ); // 48 git processes, over half a second each on a busy Windows machine
 
   // One row a form: each starts a git, slow on Windows.
   it.each(
     Object.entries({
+      ...(asOurs && { "whitespace inside": "[a]\nb = x \t y \t\n" }),
       empty: "",
       "only a BOM": "\u{feff}",
       "no section": "foo = 1\n",
       "a comment at the end": "[a]\nb = 1 # \\",
       "a backslash at the end": "[a]\nb = x \\",
       "whitespace kept before a continuation": "[a]\nb = x \\\n\n",
-      "whitespace inside": "[a]\nb = x \t y \t\n",
       "a key alone at the end": "[a]\nb",
       "a key alone with CRLF": "[a]\r\nb \r\nc = 1\r\n",
       "duplicates and an empty value": "[a]\nb = 1\nb =\nb\nb = 1\n",
@@ -421,7 +428,7 @@ describe("gitConfigEntries", () => {
     expect(ask(join(away, "linked"), envOf(away))).toEqual(gitSays(join(away, "linked"), envOf(away)));
   });
 
-  it("answers null for a repository format or an extension only some versions of git open", () => {
+  it.skipIf(!asOurs)("answers null for a repository format or an extension only some versions of git open", () => {
     const format = (version: string, ...lines: string[]): string =>
       ["[core]", `repositoryformatversion = ${version}`, "[extensions]", ...lines, ""].join("\n");
     const opened = [
