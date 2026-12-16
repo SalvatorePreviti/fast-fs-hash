@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitUntrackedOptions } from "fast-fs-hash";
-import { gitUntracked, gitUntrackedSync } from "fast-fs-hash";
+import { gitTrackedSync, gitUntracked, gitUntrackedSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -29,6 +29,8 @@ const ENV = {
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@t",
 };
+
+const NO_HOME = { ...ENV, HOME: undefined, USERPROFILE: undefined, HOMEDRIVE: undefined, HOMEPATH: undefined };
 
 /** Without the upkeep a commit leaves running in .git/objects, where a copy of the work tree meets it. */
 function git(cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = ENV): Buffer {
@@ -258,7 +260,10 @@ describe("gitUntracked", () => {
     const linked = join(TMP_DIR, `w${seq++}`);
     git(top, ["worktree", "add", "-q", linked]);
     writeFileSync(join(linked, "a", "only.txt"), "");
+    appendFileSync(join(top, ".git", "info", "exclude"), "\n/left-out\n"); // read from the common git directory
+    writeFileSync(join(linked, "left-out"), "");
     expect(split(gitUntrackedSync({ root: join(linked, "a"), env: ENV }))).toEqual(["a/only.txt", ""]);
+    expect(listed(linked)).toEqual(["a/only.txt", ""]);
     expect(split(gitUntrackedSync({ root: join(top, "b"), env: ENV }))).toEqual(["a/new.txt", "b/new.log", ""]);
   });
 
@@ -398,6 +403,44 @@ describe("gitUntracked", () => {
   if (!isWindows) {
     untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);
   }
+  it.each<[string, (top: string) => void, { folder?: string; env?: NodeJS.ProcessEnv }?]>([
+    ["a config it cannot parse", configure("[core\n")],
+    ["a format it does not know", (top) => git(top, ["config", "core.repositoryformatversion", "2"])],
+    [
+      "an extension it does not know",
+      (top) => {
+        git(top, ["config", "core.repositoryformatversion", "1"]);
+        configure("[extensions]\n\tlater = true\n")(top);
+      },
+    ],
+    ["an include under an unknown user's home", configure("[include]\n\tpath = ~no-such-user/more\n")],
+    ["a root in the .git folder", () => {}, { folder: ".git" }],
+    ["a core.excludesFile with no value", configure("[core]\n\texcludesFile\n")],
+    ["a core.ignoreCase that is no boolean", configure("[core]\n\tignoreCase = maybe\n")],
+    [
+      "rules under an unknown user's home, set again later",
+      configure("[core]\n\texcludesFile = ~no-such-user/ignore\n\texcludesFile = /gone\n"),
+    ],
+    ["rules under the home, which is not set", configure("[core]\n\texcludesFile = ~/ignore\n"), { env: NO_HOME }],
+  ])("answers null, as gitTracked does, where git stops at %s", (_, prepare, { folder = "", env = ENV } = {}) => {
+    const top = copy("commit");
+    prepare(top);
+    const root = join(top, folder);
+    expect(spawnSync("git", ["ls-files", "--others"], { cwd: root, env }).status).toBe(128);
+    expect({
+      rules: gitUntrackedSync({ root, env }),
+      noRules: gitUntrackedSync({ root, env, excludeStandard: false }),
+      tracked: gitTrackedSync({ root, env }),
+    }).toEqual({ rules: null, noRules: null, tracked: null });
+  });
+
+  it("lists without the standard rules where only git can tell which file holds them", () => {
+    const top = copy("commit");
+    configure("[core]\n\texcludesFile = %(prefix)/ignore\n")(top);
+    const options = { excludeStandard: false };
+    expect(split(gitUntrackedSync({ root: top, env: ENV, ...options }))).toEqual(listed(top, options));
+  });
+
   const unversioned = (text: string) => (top: string) => {
     git(top, ["config", "--unset", "core.repositoryformatversion"]);
     configure(text)(top);

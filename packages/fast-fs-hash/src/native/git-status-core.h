@@ -362,13 +362,33 @@ namespace fast_fs_hash {
        git_realpath_(git_absolute_(*worktree) ? *worktree : gitDir + "/" + *worktree) == git_realpath_(top));
   }
 
+  /** Whether git takes every core.ignoreCase and core.excludesFile of `list`: it stops at one it refuses, even one set
+   *  again later. False too where only git can tell, as for another user's home. */
+  inline bool git_takes_rules_config_(const std::vector<GitConfigEntry> & list, const std::string & home) {
+    return std::ranges::all_of(list, [&home](const GitConfigEntry & entry) {
+      const auto & [key, value] = entry;
+      if (key == "core.ignorecase") {
+        return git_config_is_bool_(value);
+      }
+      if (key != "core.excludesfile") {
+        return true;
+      }
+      if (!value) {
+        return false;
+      }
+      constexpr std::string_view optional = ":(optional)";
+      const std::string_view file = std::string_view(*value).substr(value->starts_with(optional) ? optional.size() : 0);
+      return !file.starts_with('~') || (file.starts_with("~/") && !home.empty());
+    });
+  }
+
   /** What git's ignore rules say of a query's untracked files, each rule file read once, as a file first needs it. */
   class GitStatusRules : NonCopyable {
    public:
     /** `read`: what reading `tree` gave of its config. */
     GitStatusRules(const GitQueryTree & tree, const GitConfigEntries & read, const GitEnv & env) :
       cache_(env), base_(static_cast<uint32_t>(tree.top.size() + 1)) {
-      this->told_ = !read.failed && read.opens(tree.config.versioned) && taken_(read.list, env.home) &&
+      this->told_ = !read.failed && read.opens(tree.config.versioned) && git_takes_rules_config_(read.list, env.home) &&
         git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) &&
         this->cache_.takeTop(tree.top, tree.commonDir, tree.config);
     }
@@ -387,18 +407,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** Whether git takes every value the rules come from: it stops at one it refuses, even one set again later. */
-    static bool taken_(const std::vector<GitConfigEntry> & list, const std::string & home) {
-      return std::ranges::all_of(list, [&home](const GitConfigEntry & entry) {
-        const auto & [key, value] = entry;
-        if (key == "core.ignorecase") {
-          return git_config_is_bool_(value);
-        }
-        return key != "core.excludesfile" ||
-          (value && (!home.empty() || !(value->starts_with("~/") || value->starts_with(":(optional)~/"))));
-      });
-    }
-
     GitIgnoreCache cache_;
     IgnoreSet none_;  // no rules but git's
     const uint32_t base_;

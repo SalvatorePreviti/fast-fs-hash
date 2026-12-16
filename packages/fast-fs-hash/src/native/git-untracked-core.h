@@ -10,6 +10,7 @@
 #include "core/ListAhead.h"
 #include "core/NonCopyable.h"
 #include "core/ThreadPool.h"
+#include "git-config-core.h"
 #include "git-status-core.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/WatchGitState.h"
@@ -398,11 +399,12 @@ namespace fast_fs_hash {
       if (this->options_.ignored && !this->options_.excludeStandard) {
         return false;  // git refuses it
       }
-      const std::string root = git_realpath_(this->options_.root);  // git climbs from the folder a symlink leads to
       GitQueryTree & tree = this->tree_;
+      GitConfigEntries config;
       if (
-        root.empty() || !tree.read(root, this->options_.env) ||
-        !git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config)
+        !git_open_tree_(this->options_.root, this->options_.env, tree, config) ||
+        !git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) ||
+        !git_takes_rules_config_(config.list, this->options_.env.home)
       ) {
         return false;
       }
