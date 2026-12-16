@@ -706,7 +706,7 @@ file answers `"unknown"` where only git can tell its rules:
 - `env` sets `GIT_CONFIG_PARAMETERS`, or a `core.`, `extensions.` or `include` key by `GIT_CONFIG_COUNT`;
 - its name is not ASCII under `core.precomposeUnicode`;
 - git cannot parse or read a config file, `core.excludesFile` has no value or starts with `~/` with no home in `env`, or
-  `core.ignoreCase` is no boolean;
+  `core.ignoreCase` or `GIT_CONFIG_NOSYSTEM` is no boolean;
 - an include or an `includeIf` condition in git's config is one only git can tell, as
   [`gitConfigEntries`](#git-config-entries) lists them;
 - git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, or not every
