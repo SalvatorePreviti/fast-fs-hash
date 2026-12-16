@@ -14,6 +14,7 @@
 #include "clone-tree-binding.h"
 #include "git-attribute-binding.h"
 #include "git-config-binding.h"
+#include "git-refs-binding.h"
 #include "git-status-binding.h"
 #include "git-untracked-binding.h"
 #include "normalize-paths-binding.h"
@@ -154,6 +155,17 @@ namespace {
     // Git's config, every entry, no git process
     exports.Set("gitConfigEntries", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntries));
     exports.Set("gitConfigEntriesSync", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntriesSync));
+
+    // A repository's refs and work trees, no git process
+    {
+      using namespace fast_fs_hash;
+      exports.Set("gitRefs", Napi::Function::New(env, bindGitRefs<git_refs_call_>));
+      exports.Set("gitRefsSync", Napi::Function::New(env, bindGitRefsSync<git_refs_call_>));
+      exports.Set("gitRefList", Napi::Function::New(env, bindGitRefs<git_ref_list_call_>));
+      exports.Set("gitRefListSync", Napi::Function::New(env, bindGitRefsSync<git_ref_list_call_>));
+      exports.Set("gitWorktrees", Napi::Function::New(env, bindGitRefs<git_worktrees_call_>));
+      exports.Set("gitWorktreesSync", Napi::Function::New(env, bindGitRefsSync<git_worktrees_call_>));
+    }
 
     // A file, link or folder copied whole to a new path
     exports.Set("cloneTree", Napi::Function::New(env, fast_fs_hash::bindCloneTree));

@@ -1,6 +1,7 @@
 #ifndef _FAST_FS_HASH_WATCH_GIT_STATE_H
 #define _FAST_FS_HASH_WATCH_GIT_STATE_H
 
+#include "../git-packed-refs-core.h"
 #include "../io/FfshFile.h"
 #include "WatchGitIgnore.h"
 
@@ -20,25 +21,6 @@ namespace fast_fs_hash {
       text.remove_suffix(1);
     }
     return text;
-  }
-
-  /** The oid `packed-refs` gives `ref`, empty when it lists none: lines `<oid> <ref>`, a peeled `^<oid>` line and
-   *  the `#` header skipped. */
-  inline std::string git_packed_oid_(const std::string & packed, std::string_view ref) {
-    size_t start = 0;
-    while (start < packed.size()) {
-      size_t end = packed.find('\n', start);
-      if (end == std::string::npos) {
-        end = packed.size();
-      }
-      const std::string_view line = git_trim_line_(std::string_view(packed).substr(start, end - start));
-      const size_t space = line.find(' ');
-      if (space != std::string_view::npos && line.substr(space + 1) == ref) {
-        return std::string(line.substr(0, space));
-      }
-      start = end + 1;
-    }
-    return {};
   }
 
   /** Reads a file through one fixed buffer: `need(n)` makes the next `n` bytes contiguous at `at()`. */
@@ -489,8 +471,10 @@ namespace fast_fs_hash {
           if (git_read_file_(refPath, text, false)) {
             oid = git_trim_line_(text);
           }
-        } else if (packedStamp.present && git_read_file_(this->commonDir + "/packed-refs", text, false)) {
-          oid = git_packed_oid_(text, ref);
+        } else if (packedStamp.present) {
+          GitPackedRefs packed(this->commonDir + "/packed-refs");
+          packed.refresh(packedStamp);
+          oid = packed.find(ref);
         }
         if (tableStamp.present && git_read_file_(this->gitDir + "/reftable/tables.list", text, false)) {
           oid += '\n';

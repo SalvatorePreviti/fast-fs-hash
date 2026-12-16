@@ -4,10 +4,16 @@ import {
   gitAttributeSync,
   gitConfigEntries,
   gitConfigEntriesSync,
+  gitRefList,
+  gitRefListSync,
+  gitRefs,
+  gitRefsSync,
   gitStatus,
   gitStatusSync,
   gitUntracked,
   gitUntrackedSync,
+  gitWorktrees,
+  gitWorktreesSync,
   Watcher,
   watch,
 } from "fast-fs-hash";
@@ -33,6 +39,12 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => gitUntrackedSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => gitRefsSync(["HEAD"], path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => gitRefListSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => gitWorktreesSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     expect(() => new Watcher(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => watch(path)).toThrow(TypeError);
@@ -44,5 +56,11 @@ describe("a call whose options name the path", () => {
     await expect(gitStatus(["a"], path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(gitUntracked(path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitRefs(["HEAD"], path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitRefList(path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitWorktrees(path)).rejects.toThrow(TypeError);
   });
 });

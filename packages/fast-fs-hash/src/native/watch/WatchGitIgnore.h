@@ -510,11 +510,20 @@ namespace fast_fs_hash {
     bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool needsLaterGit = false;  // an extension only some versions of git know
+    bool unknown = false;  // an extension no version of git known here knows
+    bool reftable = false;  // extensions.refStorage is reftable
+    bool formatOnly = false;  // asked for the repository's format alone: no entry kept, no include followed
+    std::optional<bool> bare;  // core.bare in the files git opens the repository by
     std::optional<std::string> worktree;  // core.worktree in the files git opens the repository by
 
     /** Whether every git opens a repository of this format (`versioned`: it names one). */
     bool opens(bool versioned) const noexcept {
       return !versioned || (!this->needsLaterGit && (this->version1 || !this->needsVersion1));
+    }
+
+    /** Whether git reads the refs of a repository of this format: what a later git may know is left to it. */
+    bool opensRefs(bool versioned) const noexcept {
+      return !versioned || (this->version1 ? !this->unknown : !this->needsVersion1);
     }
 
     /** Takes an entry git opens the repository by, from its own config file or (`worktreeFile`) config.worktree: false
@@ -529,6 +538,7 @@ namespace fast_fs_hash {
         return value.has_value();
       }
       if (key == "core.bare") {
+        this->bare = git_config_bool_(value.value_or(std::string()), !value);
         return git_config_is_bool_(value);
       }
       if (worktreeFile) {
@@ -544,12 +554,19 @@ namespace fast_fs_hash {
       const bool objects = key == "extensions.objectformat";
       if (objects || key == "extensions.refstorage") {
         this->needsVersion1 = true;
+        this->reftable = objects ? this->reftable : isOneOf({"reftable"});
         return objects ? isOneOf({"sha1", "sha256"}) : isOneOf({"files", "reftable"});
+      }
+      const bool noop = key == "extensions.noop-v1";
+      if (noop || key == "extensions.relativeworktrees" || key == "extensions.submodulepathconfig") {
+        this->needsVersion1 = this->needsLaterGit = true;
+        return noop || git_config_is_bool_(value);
       }
       if (key == "extensions.partialclone") {
         return value.has_value();
       }
-      this->needsLaterGit = this->needsLaterGit || (key.starts_with("extensions.") && key != "extensions.noop");
+      this->unknown = this->unknown || (key.starts_with("extensions.") && key != "extensions.noop");
+      this->needsLaterGit = this->needsLaterGit || this->unknown;
       return true;
     }
   };
@@ -881,6 +898,12 @@ namespace fast_fs_hash {
         } else if (!sub && name == "include") {
           section = Section::INCLUDE;
         }
+        if (
+          scope.entries != nullptr && scope.entries->formatOnly && section != Section::CORE &&
+          section != Section::EXTENSIONS
+        ) {
+          section = Section::OTHER;
+        }
       } else {
         std::string key;
         for (; i < n && isName(text[i]); ++i) {
@@ -955,7 +978,7 @@ namespace fast_fs_hash {
             continue;
           }
         }
-        if (scope.entries != nullptr) {
+        if (scope.entries != nullptr && (!scope.entries->formatOnly || section != Section::OTHER)) {
           const GitConfigEntry & entry =
             scope.entries->list.emplace_back(prefix + key, bare ? std::nullopt : std::optional(value));
           if (role != GitConfigRole::OTHER && !scope.entries->takeFormat(entry, role == GitConfigRole::WORKTREE)) {
@@ -1045,12 +1068,12 @@ namespace fast_fs_hash {
     }
   }
 
-  /** A top's git directory (a worktree's `.git` file names it) and the common directory its commondir names, else
-   *  itself; the files read go to `files`. */
-  inline void git_top_dirs_(
-    const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
+  /** The git directory at `path` (the file a linked work tree or a submodule has there names it) and the common
+   *  directory its commondir names, else itself; the files read go to `files`, `path` first. */
+  inline void git_dirs_at_(
+    const std::string & path, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
   ) {
-    gitDir = top + "/.git";
+    gitDir = path;
     std::string text;
     if (
       git_read_file_(gitDir, text, false, &files.emplace_back(gitDir, GitFileStamp()).second) &&
@@ -1060,7 +1083,7 @@ namespace fast_fs_hash {
       while (!named.empty() && (named.back() == '\n' || named.back() == '\r' || named.back() == ' ')) {
         named.pop_back();
       }
-      gitDir = git_absolute_(named) ? named : top + "/" + named;
+      gitDir = git_absolute_(named) ? named : path.substr(0, path.rfind('/') + 1) + named;
     }
     commonDir = gitDir;
     const std::string common = gitDir + "/commondir";
@@ -1072,6 +1095,13 @@ namespace fast_fs_hash {
         commonDir = git_absolute_(text) ? text : gitDir + "/" + text;
       }
     }
+  }
+
+  /** git_dirs_at_ for a work tree's top. */
+  inline void git_top_dirs_(
+    const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
+  ) {
+    git_dirs_at_(top + "/.git", files, gitDir, commonDir);
   }
 
   /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */

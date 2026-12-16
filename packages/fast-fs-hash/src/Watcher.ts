@@ -141,7 +141,7 @@ function refusePath(options: object | undefined, key: string): void {
 }
 
 /** `options.root`, else the working directory. */
-function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+export function rootOf(options: { readonly root?: string | undefined } | undefined): string {
   refusePath(options, "root");
   return toAbsPosix(options?.root ?? ".");
 }
@@ -269,7 +269,7 @@ function nativeIgnore(options: GitIgnoreOptions | undefined): WatchNativeIgnore 
 
 /** What git finds its config by in env: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL,
  *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM, and PATH and DEVELOPER_DIR for the git it runs. */
-function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
+export function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
   return {
     home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
     xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
@@ -1395,8 +1395,8 @@ export function gitAttributeSync(
   return nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
 
-/** Whether env hands git config that can change which entries are untracked, or that git refuses: it is not read. */
-function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
+/** Whether env hands git config that can change what git lists, or that git refuses: it is not read. */
+export function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
   const count = Number(env.GIT_CONFIG_COUNT || 0);
   if (env.GIT_CONFIG_PARAMETERS || !Number.isInteger(count) || count < 0) {
     return true;
