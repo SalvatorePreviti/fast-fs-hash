@@ -923,10 +923,16 @@ describe("gitDiffTrees: where only git can tell", () => {
     expect(ask()).not.toBeNull();
   });
 
-  it.runIf(gitIs(45))("refs in reftables, unless no object may be replaced", () => {
-    const ask = made("--ref-format=reftable").ask;
+  it.runIf(gitIs(45))("replaced objects, by a ref in a reftable", () => {
+    const { dir, ask } = made("--ref-format=reftable");
+    expect(ask()).not.toBeNull();
+    git(dir, ["replace", "main", "main~1"]);
     expect(ask()).toBeNull();
     expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).not.toBeNull();
+    git(dir, ["replace", "-d", line(dir, "rev-parse", "main")]);
+    expect(ask()).not.toBeNull();
+    writeFileSync(join(dir, ".git/reftable/tables.list"), "gone.ref\n");
+    expect(ask()).toBeNull();
   });
 
   it("a partial clone without the objects", () => {

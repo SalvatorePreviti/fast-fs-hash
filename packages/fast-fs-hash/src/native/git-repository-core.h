@@ -9,6 +9,7 @@
 #include "git-config-core.h"
 #include "git-index-core.h"
 #include "git-objects-core.h"
+#include "git-reftable-core.h"
 #include "io/FileMap.h"
 #include "watch/WatchGitIgnore.h"
 
@@ -24,10 +25,18 @@
 
 namespace fast_fs_hash {
 
-  /** Whether refs/replace holds a ref, loose or packed: git then reads other objects than the ids name. */
-  inline bool git_has_replaced_(const std::string & commonDir) {
+  /** Whether refs/replace holds a ref, loose, packed or in a `reftable`, or cannot be read: git then reads other
+   * objects than the ids name. */
+  inline bool git_has_replaced_(const std::string & commonDir, bool reftable, size_t oidSize) {
     static constexpr std::string_view PREFIX = "refs/replace/";
     bool held = false;
+    if (reftable) {
+      GitRefStack stack;
+      const auto hold = [&](std::string_view, const GitRefValue &) {
+        held = true;
+      };
+      return !stack.open(commonDir + "/reftable", oidSize) || !stack.each(PREFIX, hold) || held;
+    }
     const bool listed = git_list_names_(commonDir + "/refs/replace", [&](std::string_view name) {
       held = held || (name != "." && name != "..");
     });
@@ -114,7 +123,7 @@ namespace fast_fs_hash {
       }
       if (
         !git_is_directory_(this->gitDir, this->commonDir) || !this->readFormat_(options.root, root, env) ||
-        (options.replaced && (this->reftable_ || git_has_replaced_(this->commonDir)))
+        (options.replaced && git_has_replaced_(this->commonDir, this->reftable_, this->oidSize))
       ) {
         return false;
       }

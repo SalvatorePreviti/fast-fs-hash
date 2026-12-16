@@ -2,19 +2,19 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "8a2bd17262a4a754c83d7ebf0cd77c64be44c4749e07fcb74e3da797285ea35c",
+      "sha256": "589bf0f493fbd0f5cc5149136ffe0b2ea958ea235503319e113ba5f2b1d0d0f7",
       "bytes": 101705,
       "lines": 2919
     },
     "index.d.cts": {
-      "sha256": "a3f02eedb1e15c1f116e2e1c0569a32a15a6c411e2b9b6071cc5299e004620a8",
-      "bytes": 183707,
-      "lines": 3179
+      "sha256": "26dcebb70f526bb4d3a405ae5715c94d70efa7bc9f41e416d67f79dc2a816f51",
+      "bytes": 183670,
+      "lines": 3178
     },
     "index.d.ts": {
-      "sha256": "a3f02eedb1e15c1f116e2e1c0569a32a15a6c411e2b9b6071cc5299e004620a8",
-      "bytes": 183707,
-      "lines": 3179
+      "sha256": "26dcebb70f526bb4d3a405ae5715c94d70efa7bc9f41e416d67f79dc2a816f51",
+      "bytes": 183670,
+      "lines": 3178
     },
     "index.mjs": {
       "sha256": "7a08eb2c13bbfc80d1ed6c214ba3c8da00b60d3ae9f22162bc8fd63df3f08774",
@@ -47,9 +47,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "7ed726f9f740648e1708e81496fee3442d954556c11c532eb31c1830de82d2f1",
-        "bytes": 79083,
-        "lines": 1914
+        "sha256": "f2214844809954ff8cf1f1cf7c36d510cb32d45729223c791d9144336b342fd6",
+        "bytes": 79046,
+        "lines": 1913
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
@@ -399,9 +399,9 @@
         "lines": 379
       },
       "git-repository-core.h": {
-        "sha256": "a8b3524db52262acd77a7c77b962f5288927fc69d516d4db7ac31a929030b790",
-        "bytes": 6501,
-        "lines": 161
+        "sha256": "c1f49eba54cee83e3336ec4815e032b339467c96bb246f678049078d1ef42f89",
+        "bytes": 6862,
+        "lines": 170
       },
       "git-short-id-core.h": {
         "sha256": "557f7da9ece44de23adbf299740e6de964325b67331ab02fd098957417aa2b6d",

@@ -1825,8 +1825,7 @@ function gitDiffTreesArgs(options: GitDiffTreesOptions): NativeGitDiffTreesArgs 
  * - no repository holds `root`, or its format or an extension it uses is not known;
  * - `from` or `to` is not a full object id (a branch's name, a short id), or names no commit, tag or tree;
  * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
- * - the repository replaces objects (`git replace`), or keeps its refs in reftables, unless `env` sets
- *   `GIT_NO_REPLACE_OBJECTS`;
+ * - the repository replaces objects (`git replace`), unless `env` sets `GIT_NO_REPLACE_OBJECTS`;
  * - `env` points git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like), or
  *   `GIT_OBJECT_DIRECTORY` is a relative path;
  * - `filter` holds letters of both cases, which git's versions read apart;

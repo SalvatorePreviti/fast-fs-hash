@@ -938,7 +938,7 @@ The answer is `null`, never a part of the list, where only git can tell:
 - no repository holds `root`, or its format or an extension it uses is not known;
 - `from` or `to` is no full object id (a branch's name, a short id), or names no commit, tag or tree;
 - an object is missing, as in a partial clone, or damaged, or one to be read, or the list itself, is over 512 MB;
-- `git replace` replaced an object, or the refs are in reftables, unless `GIT_NO_REPLACE_OBJECTS` is set;
+- `git replace` replaced an object, unless `GIT_NO_REPLACE_OBJECTS` is set;
 - `env` points git elsewhere: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like, or
   `GIT_OBJECT_DIRECTORY` is a relative path;
 - `filter` mixes letters of both cases, which git's versions read apart;
