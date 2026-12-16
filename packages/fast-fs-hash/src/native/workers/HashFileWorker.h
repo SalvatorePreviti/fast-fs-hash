@@ -65,6 +65,7 @@ class HashFileWorker final : public fast_fs_hash::AddonWorker {
     } else {
       // Large file — streaming. Prefetch the remainder to EOF while we hash buf 0.
       file.advise_read(static_cast<int64_t>(bytes), 0);
+      fast_fs_hash::ThreadPool::long_task();
       XXH3_state_t state;
       XXH3_128bits_reset(&state);
       XXH3_128bits_update(&state, rbuf, bytes);

@@ -4,6 +4,7 @@
 #ifdef _WIN32
 
 #  include "../includes.h"
+#  include "../core/ThreadPool.h"
 #  include "../file-hash-cache/file-hash-cache-format.h"
 #  include "hash-file-helpers.h"
 
@@ -889,6 +890,8 @@ namespace fast_fs_hash {
       if (LockFileEx(hFile, lockFlags, 0, 1, 0, &ov)) {
         locked = true;
       } else if (GetLastError() == ERROR_IO_PENDING) {
+        // The holder may be in this process, its write behind this wait in the pool's queue.
+        ThreadPool::long_wait();
         if (cancel) {
           cancel->set(hFile);
           // Check after set(): if fire() already ran before set(), fired_ is true

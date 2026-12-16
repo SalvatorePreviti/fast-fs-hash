@@ -29,6 +29,9 @@ namespace fast_fs_hash {
       const char * const path = this->path_.c_str();
       const char * const data = this->data_.data();
       const size_t len = this->data_.size();
+      if (len >= READ_BUFFER_SIZE) {
+        ThreadPool::long_walk();
+      }
       if (this->onlyIfChanged_ && fsh_file_content_equals(path, data, len)) {
         this->result_ = FshWriteFileResult::UNCHANGED;
         this->signal();

@@ -4,6 +4,7 @@
 #ifndef _WIN32
 
 #  include "../includes.h"
+#  include "../core/ThreadPool.h"
 #  include "../file-hash-cache/file-hash-cache-format.h"
 #  include "hash-file-helpers.h"
 
@@ -229,22 +230,11 @@ namespace fast_fs_hash {
           file.close();
           return file;
         }
-      } else if (cancel != nullptr) {
-        // Cancel present: poll with non-blocking flock + exponential backoff.
+      } else {
+        // Poll with non-blocking flock + exponential backoff.
         // cacheFireCancel (called from JS) sets fired_ flag; poll_lock_ checks
         // is_fired() between attempts and exits within one sleep interval (≤25ms).
         if (poll_lock_(file.fd, LOCK_EX, timeoutMs < 0 ? INT_MAX : timeoutMs, cancel) != 0) [[unlikely]] {
-          file.close();
-          return file;
-        }
-      } else if (timeoutMs < 0) {
-        if (flock_op_(file.fd, LOCK_EX) != 0) [[unlikely]] {
-          file.close();
-          return file;
-        }
-      } else {
-        // Finite timeout, no cancel: poll with backoff.
-        if (poll_lock_(file.fd, LOCK_EX, timeoutMs, nullptr) != 0) [[unlikely]] {
           file.close();
           return file;
         }
@@ -298,9 +288,7 @@ namespace fast_fs_hash {
     /**
      * Wait until the file is no longer exclusively locked, or timeout/cancellation.
      *
-     * Without cancel: blocking flock(LOCK_SH) blocks with zero CPU until the
-     * exclusive holder releases. With cancel or finite timeout: poll_lock_
-     * with non-blocking flock(LOCK_SH | LOCK_NB) + exponential backoff.
+     * poll_lock_: non-blocking flock(LOCK_SH | LOCK_NB) + exponential backoff.
      *
      * @param cachePath  File path.
      * @param timeoutMs  -1 = block forever, 0 = non-blocking, >0 = timeout in ms.
@@ -319,14 +307,8 @@ namespace fast_fs_hash {
       bool acquired = false;
       if (timeoutMs == 0) {
         acquired = flock_op_(fd, LOCK_SH | LOCK_NB) == 0;
-      } else if (cancel != nullptr) {
-        // Cancel present: poll with non-blocking flock + backoff.
-        // See open_locked comment — POSIX doesn't guarantee fd-close wakes blocked flock.
-        acquired = poll_lock_(fd, LOCK_SH, timeoutMs < 0 ? INT_MAX : timeoutMs, cancel) == 0;
-      } else if (timeoutMs < 0) {
-        acquired = flock_op_(fd, LOCK_SH) == 0;
       } else {
-        acquired = poll_lock_(fd, LOCK_SH, timeoutMs, nullptr) == 0;
+        acquired = poll_lock_(fd, LOCK_SH, timeoutMs < 0 ? INT_MAX : timeoutMs, cancel) == 0;
       }
 
       // close() releases the flock — no explicit LOCK_UN needed.
@@ -935,6 +917,8 @@ namespace fast_fs_hash {
         const int remainMs = static_cast<int>(static_cast<int64_t>(timeoutMs) - elapsedMs);
         int actualSleep = sleepMs < remainMs ? sleepMs : remainMs;
         actualSleep = std::max(actualSleep, 1);
+        // The holder may be in this process, its write behind this wait in the pool's queue.
+        ThreadPool::long_wait();
         poll_sleep_(actualSleep);
         // Advance the backoff interval (independent of clamping)
         if (sleepMs < 25) {

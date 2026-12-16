@@ -8,12 +8,16 @@
  *   3. Multiple Workers can hash concurrently without interference.
  */
 
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 
-import { digestFilesParallel, FileHashCache, XxHash128Stream } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { digestBuffer, digestFilesParallel, FileHashCache, XxHash128Stream } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
 
@@ -146,6 +150,72 @@ describe("Worker Threads", () => {
   //
   // This test would have silently passed against the old fcntl impl while
   // racing both holders into the same critical section.
+
+  // Each worker's pool is its own, so it starts with no thread: the first call has the one the next would wait for.
+  describe("a call made while another keeps its thread", () => {
+    const start = (mode: string, data: Record<string, unknown>) =>
+      new Worker(WORKER_SCRIPT, { workerData: { mode, ...data } });
+
+    it.each([
+      ["one waitUnlocked waits", 1],
+      ["a waitUnlocked for each CPU waits", Math.min(availableParallelism(), 31)], // the pool has at most 32 threads
+    ])(
+      "a cache's write frees the lock %s for",
+      async (_name, waits) => {
+        const cachePath = path.join(FIXTURES_DIR, `beside-lock-${waits}.cache`);
+        const worker = start("write-beside-wait", { cachePath, files: [fileA()], rootPath: FIXTURES_DIR, waits });
+        onTestFinished(() => void worker.terminate());
+        expect(await once(worker, "message")).toEqual([{ written: true, unlocked: true }]);
+      },
+      10_000,
+    );
+
+    const makeFifo = (name: string) => {
+      const fifo = path.join(FIXTURES_DIR, name);
+      execFileSync("mkfifo", [fifo]);
+      return fifo;
+    };
+
+    // A thread still reading its FIFO would keep a terminated worker from ending: each test ends the FIFO first.
+    it.skipIf(process.platform === "win32")(
+      "completes beside the digest of a large file still being read",
+      async () => {
+        const fifo = makeFifo("beside-digest.fifo");
+        const worker = start("find-beside", { held: "digest", fifo, find: "a.txt" });
+        const found = once(worker, "message");
+        const end = await open(fifo, "w");
+        onTestFinished(async () => {
+          await end.close();
+          await worker.terminate();
+        });
+        const content = Buffer.alloc(128 * 1024, 7);
+        await end.writeFile(content);
+        expect(await found).toEqual([{ found: fileA() }]);
+        const held = once(worker, "message");
+        await end.close();
+        expect(await held).toEqual([{ held: digestBuffer(content).toString("hex") }]);
+      },
+      10_000,
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "completes beside a walk whose snapshot is not there to read yet",
+      async () => {
+        const fifo = makeFifo("beside-walk.fifo");
+        const worker = start("find-beside", { held: "events", fifo, find: "a.txt" });
+        onTestFinished(async () => {
+          const end = await open(fifo, "r+");
+          await worker.terminate();
+          await end.close();
+        });
+        expect(await once(worker, "message")).toEqual([{ found: fileA() }]);
+        const held = once(worker, "message");
+        await using _end = await open(fifo, "w");
+        expect(await held).toEqual([{ held: ["a.txt"] }]);
+      },
+      10_000,
+    );
+  });
 
   describe("FileHashCache lock serialization across threads", () => {
     function lockInWorker(cachePath: string, files: string[], rootPath: string) {

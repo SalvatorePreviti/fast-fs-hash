@@ -1758,6 +1758,7 @@ namespace fast_fs_hash {
     struct ScanTask : AddonTask {
       PollBackend * b = nullptr;
       void run() noexcept override {
+        ThreadPool::long_walk();
         this->b->scan_();
         uv_async_send(&this->b->scanDoneAsync_);
       }

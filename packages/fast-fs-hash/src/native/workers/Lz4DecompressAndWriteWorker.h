@@ -41,6 +41,7 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
+      ThreadPool::long_bytes(this->uncompSize_);
       // Decompress first (before touching the file)
       uint8_t * outBuf = nullptr;
       if (this->uncompSize_ > 0) {

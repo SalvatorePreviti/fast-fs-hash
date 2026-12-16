@@ -1542,6 +1542,7 @@ namespace fast_fs_hash {
     struct StartTask : AddonTask {
       Watcher * w = nullptr;
       void run() noexcept override {
+        ThreadPool::long_walk();
         Watcher * watcher = this->w;
         // Until reportStart, which the backend calls once its baseline is read: no root was watched before.
         watcher->baselining_(std::make_shared<const std::vector<std::string>>());

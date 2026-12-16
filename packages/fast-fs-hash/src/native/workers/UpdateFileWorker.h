@@ -69,6 +69,7 @@ class UpdateFileWorker final : public fast_fs_hash::AddonWorker {
       if (n == 0) {
         break;
       }
+      fast_fs_hash::ThreadPool::long_bytes(static_cast<uint64_t>(n));
       XXH3_128bits_update(state, rbuf, static_cast<size_t>(n));
     }
     XXH3_copyState(instance, state);

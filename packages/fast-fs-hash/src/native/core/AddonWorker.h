@@ -51,6 +51,7 @@ namespace fast_fs_hash {
         delete this;
         return;
       }
+      ThreadPool::end_long_task();
 
       AddonWorker * head = addonData->head.load(std::memory_order_relaxed);
       for (;;) {

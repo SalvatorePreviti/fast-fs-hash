@@ -42,6 +42,7 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
+      ThreadPool::long_walk();
       git_attribute_run(this->root_, this->paths_, this->name_, this->gitEnv_, this->states_);
       this->signal();
     }

@@ -88,6 +88,28 @@ if (!isMainThread && parentPort && workerData) {
         .map((e) => path.relative(workerData.dir, e.path))
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     });
+  } else if (workerData.mode === "write-beside-wait") {
+    const { cachePath, files, rootPath, waits } = workerData;
+    const session = await new FileHashCache({ cachePath, files, rootPath, version: 1 }).open();
+    const unlocked = Array.from({ length: waits }, () => FileHashCache.waitUnlocked(cachePath));
+    const written = await session.write();
+    parentPort.postMessage({ written, unlocked: (await Promise.all(unlocked)).every(Boolean) });
+  } else if (workerData.mode === "find-beside") {
+    // `held` keeps its thread until the parent ends what it reads from `fifo`; the find is asked after it.
+    const { digestFile, findNearestFile, getWatchEventsSince } = await import("fast-fs-hash");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const { held, fifo, find } = workerData;
+    let keeping;
+    if (held === "digest") {
+      keeping = digestFile(fifo).then((digest) => digest.toString("hex"));
+    } else {
+      const root = `${fifo}.root`;
+      mkdirSync(root);
+      writeFileSync(path.join(root, "a.txt"), "1");
+      keeping = getWatchEventsSince(root, fifo).then((batch) => batch.events.map((e) => path.relative(root, e.path)));
+    }
+    parentPort.postMessage({ found: (await findNearestFile(fifo, find))?.path });
+    parentPort.postMessage({ held: await keeping });
   } else if (workerData.mode === "watch-teardown") {
     // A flush() still pending when the parent terminates us: the env tears down with the barrier open.
     // The first listener call never settles, and the flush asked after it waits on it, whatever the backend's speed.

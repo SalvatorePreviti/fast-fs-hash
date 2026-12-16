@@ -19,6 +19,7 @@ namespace fast_fs_hash {
    */
   FSH_NO_INLINE inline void hashLargeFile(unsigned char * rbuf, size_t initial_bytes, FfshFile & file, uint8_t * dest) {
     file.advise_read(static_cast<int64_t>(initial_bytes), 0);  // prefetch remainder to EOF
+    ThreadPool::long_task();
     XXH3_state_t state;
     XXH3_128bits_reset(&state);
     XXH3_128bits_update(&state, rbuf, initial_bytes);
@@ -88,6 +89,7 @@ namespace fast_fs_hash {
       void * onDoneArg;
 
       void forkWork() const noexcept {
+        ThreadPool::long_list(this->owner->fileCount);
         alignas(64) unsigned char rbuf[READ_BUFFER_SIZE];
         this->owner->processFiles(rbuf);
       }

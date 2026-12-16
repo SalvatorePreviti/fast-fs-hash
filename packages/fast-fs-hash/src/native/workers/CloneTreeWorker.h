@@ -39,6 +39,7 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
+      ThreadPool::long_walk();
       clone_tree_run(this->options_, this->addon->pool, this->result_);
       this->signal();
     }

@@ -11,6 +11,7 @@
 
 #include "../includes.h"
 #include "../core/Hash128.h"
+#include "../core/ThreadPool.h"
 
 namespace fast_fs_hash {
 
@@ -22,6 +23,7 @@ namespace fast_fs_hash {
   ) noexcept {
     // Readahead is issued by the caller (stat_and_hash_file) with the exact size
     // before the first read — don't re-issue a blind to-EOF hint here.
+    ThreadPool::long_task();
     XXH3_state_t state;
     XXH3_128bits_reset(&state);
     XXH3_128bits_update(&state, rbuf, initial_bytes);

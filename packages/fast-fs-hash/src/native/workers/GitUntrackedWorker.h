@@ -22,6 +22,7 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
+      ThreadPool::long_walk();
       this->told_ = git_untracked_run(this->options_, ThreadPool::current(), this->list_);
       this->signal();
     }

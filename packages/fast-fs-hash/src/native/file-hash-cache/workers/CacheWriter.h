@@ -174,7 +174,10 @@ namespace fast_fs_hash {
 
     struct Job : ForkJob<Job, MAX_CACHE_IO_THREADS> {
       CacheWriter * owner;
-      void forkWork() const noexcept { hashProc_(this->owner); }
+      void forkWork() const noexcept {
+        ThreadPool::long_list(this->owner->writerFc_);
+        hashProc_(this->owner);
+      }
       void forkDone() const noexcept { onHashDone_(this->owner); }
     };
     Job job_;

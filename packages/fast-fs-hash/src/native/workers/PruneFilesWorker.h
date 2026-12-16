@@ -46,6 +46,7 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
+      ThreadPool::long_walk();
       prune_files_run(this->dirs_, this->options_, this->result_);
       if (this->result_.error != nullptr) [[unlikely]] {
         this->signal(this->result_.error);

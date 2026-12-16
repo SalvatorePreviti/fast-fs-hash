@@ -66,6 +66,7 @@ namespace fast_fs_hash {
 
       const auto fsize = static_cast<size_t>(fileSize);
       this->fileSize_ = fsize;
+      ThreadPool::long_bytes(fsize);
 
       // Allocate file read buffer
       this->fileBuf_ = static_cast<uint8_t *>(malloc(fsize));

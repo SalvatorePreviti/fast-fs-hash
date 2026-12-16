@@ -71,7 +71,10 @@ namespace fast_fs_hash {
     struct Helper : AddonTask {
       WalkCrew * crew = nullptr;
       int thread = 0;
-      void run() noexcept override { this->crew->work_(this->thread); }
+      void run() noexcept override {
+        ThreadPool::long_task();
+        this->crew->work_(this->thread);
+      }
     };
 
     /** Wakes the caller, if it waits, to take an item or to leave. */

@@ -129,7 +129,10 @@ namespace fast_fs_hash {
     struct Helper : AddonTask {
       ListAhead * ahead = nullptr;
       bool busy = false;  // queued or running, under mu_
-      void run() noexcept override { this->ahead->help_(*this); }
+      void run() noexcept override {
+        ThreadPool::long_task();
+        this->ahead->help_(*this);
+      }
     };
 
     ListAhead(ThreadPool & pool, int helpers) : pool_(pool), helpers_(helpers) {

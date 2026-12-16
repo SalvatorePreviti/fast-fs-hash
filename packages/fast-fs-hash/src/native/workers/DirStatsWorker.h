@@ -60,6 +60,7 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
+      ThreadPool::long_walk();
       const CountFilesOptions opts{
         .globs = &globs_,
         .exts = &exts_,

@@ -28,6 +28,9 @@ namespace fast_fs_hash {
    *
    * Wakeup signaling uses an idle_count_ to avoid wasted semaphore posts:
    * only threads that are actually blocked in wait_for_ms() are woken.
+   *
+   * Short tasks share one thread. A task that will keep its thread says so (long_task), and the pool then has
+   * one thread more than those, so nothing queued waits for it until the cap is reached.
    */
   class ThreadPool : NonCopyable {
    public:
@@ -168,20 +171,13 @@ namespace fast_fs_hash {
       this->notify_one_();
     }
 
-    /** Enqueue `count` tasks to run beside the caller's: idle threads are woken and a thread is added for each task
-     *  beyond them, up to the pool's cap, past which the rest wait their turn in the queue. */
+    /** Enqueue `count` tasks, each to run on a thread of its own beside the caller's, up to the pool's cap. */
     void enqueue_beside(Task * const * tasks, int count) noexcept {
       for (int i = 0; i < count; ++i) {
         this->push_task_(tasks[i]);
       }
-      const int idle = this->idle_count_.load(std::memory_order_seq_cst);
-      const int woken = count < idle ? count : idle;
-      for (int i = 0; i < woken; ++i) {
-        this->wake_.post();
-      }
-      if (count > woken) {
-        this->grow_(this->thread_count_.load(std::memory_order_acquire) + count - woken);
-      }
+      this->ensure_threads_(count);
+      this->notify_n_(count);
     }
 
     /** Wake idle threads so they can self-terminate if no work is pending. */
@@ -238,7 +234,44 @@ namespace fast_fs_hash {
     }
 
     /** The pool running the calling thread's task, null on a thread no pool owns. */
-    static FSH_FORCE_INLINE ThreadPool * current() noexcept { return current_(); }
+    static FSH_FORCE_INLINE ThreadPool * current() noexcept {
+      const Worker * worker = current_();
+      return worker == nullptr ? nullptr : worker->pool;
+    }
+
+    /** Called by a running task once it knows it will keep its thread (a large file). Does nothing
+     *  on a thread no pool owns, nor the second time in one task. */
+    static void long_task() noexcept { keep_thread_(&ThreadPool::long_count_); }
+
+    /** long_task() for a task about to wait for a lock: it needs no CPU, so the pool may have a thread past its cap
+     *  for it, up to MAX_WORKERS. The call that frees the lock may be one of those queued. */
+    static void long_wait() noexcept { keep_thread_(&ThreadPool::wait_count_); }
+
+    /** long_task() for a buffer or file of `bytes`, when they fill a read buffer: a burst of such is then faster on
+     *  several threads. */
+    static FSH_FORCE_INLINE void long_bytes(uint64_t bytes) noexcept {
+      if (bytes >= READ_BUFFER_SIZE) {
+        long_task();
+      }
+    }
+
+    /** long_task() for one thread of a job on `files` files, enough of which keep it. */
+    static FSH_FORCE_INLINE void long_list(size_t files) noexcept {
+      if (files >= LONG_LIST_FILES) {
+        long_task();
+      }
+    }
+
+    /** long_task() for a call that changes or walks folders, of which MAX_LONG_WALKS count at once. */
+    static void long_walk() noexcept { keep_thread_(&ThreadPool::walk_count_); }
+
+    /** Called by a task before it tells its result: the call made on hearing it starts no thread beside this one. */
+    static FSH_FORCE_INLINE void end_long_task() noexcept {
+      Worker * worker = current_();
+      if (worker != nullptr) [[likely]] {
+        worker->uncount();
+      }
+    }
 
     /** Returns true if the pool has been shut down. Lock-free relaxed read. */
     FSH_FORCE_INLINE bool is_shutdown() const noexcept {
@@ -246,6 +279,31 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** One pool thread. */
+    struct Worker {
+      ThreadPool * pool;
+      std::atomic<int> * counted = nullptr;  // the pool's count its task is in: long, walk or wait
+
+      FSH_FORCE_INLINE void uncount() noexcept {
+        if (this->counted != nullptr) [[unlikely]] {
+          this->counted->fetch_sub(1, std::memory_order_relaxed);
+          this->counted = nullptr;
+        }
+      }
+
+      /** Runs `task`, which may free itself. */
+      FSH_FORCE_INLINE void run(Task * task) noexcept {
+        task->run();
+        this->uncount();
+      }
+    };
+
+    // Folders are read one at a time in the macOS kernel: on an M4 Max a burst of countFiles takes 0.4 to 0.7 of one
+    // thread's time on three, and twice that time on sixteen at 20 times the CPU.
+    static constexpr int MAX_LONG_WALKS = 2;
+    // A shorter list ends before a thread started beside it helps: bursts of 9 files took 4 times the CPU, no faster.
+    static constexpr size_t LONG_LIST_FILES = 256;
+
     static constexpr int SPIN_BEFORE_WAIT = 32;
 
     static constexpr uint32_t STATE_RUNNING = 0;
@@ -273,6 +331,9 @@ namespace fast_fs_hash {
     alignas(64) std::atomic<uint32_t> state_{STATE_RUNNING};
     std::atomic<uint32_t> trim_gen_{0};
     std::atomic<int> thread_count_{0};
+    std::atomic<int> long_count_{0};  // running tasks that called long_task()
+    std::atomic<int> walk_count_{0};  // running tasks that called long_walk()
+    std::atomic<int> wait_count_{0};  // running tasks that called long_wait()
 
     alignas(64) std::atomic<int> idle_count_{0};
 
@@ -362,10 +423,10 @@ namespace fast_fs_hash {
     }
 
     /** Drain and execute all remaining tasks in the queue. */
-    void drain_tasks_() noexcept {
+    void drain_tasks_(Worker & worker) noexcept {
       Task * task;
       while ((task = this->pop_task_()) != nullptr) {
-        task->run();
+        worker.run(task);
       }
     }
 
@@ -393,16 +454,37 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Ensure at least `needed` threads exist, spawning if necessary. */
+    static void keep_thread_(std::atomic<int> ThreadPool::* count) noexcept {
+      Worker * worker = current_();
+      if (worker == nullptr || worker->counted != nullptr) {
+        return;
+      }
+      ThreadPool & pool = *worker->pool;
+      worker->counted = &(pool.*count);
+      worker->counted->fetch_add(1, std::memory_order_relaxed);
+      // Under the queue's lock: a task pushed before this is seen here, one pushed after sees the count.
+      pool.q_acquire_();
+      const bool waiting = pool.q_head_ != nullptr;
+      pool.q_release_();
+      if (waiting) {
+        pool.ensure_threads_(1);
+      }
+    }
+
+    /** Ensure at least `needed` threads exist beside those long tasks keep, up to the cap, spawning if necessary. */
     FSH_FORCE_INLINE void ensure_threads_(int needed) noexcept {
+      const int waits = this->wait_count_.load(std::memory_order_relaxed);
+      needed += waits + this->long_count_.load(std::memory_order_relaxed) +
+        std::min(this->walk_count_.load(std::memory_order_relaxed), MAX_LONG_WALKS);
+      needed = std::min(needed, std::min(max_threads_() + waits, MAX_WORKERS));
       if (this->thread_count_.load(std::memory_order_acquire) >= needed) [[likely]] {
         return;
       }
       this->grow_(needed);
     }
 
-    /** Spawn threads up to `needed` (capped by max_threads_). Holds mu_. */
-    FSH_COLD void grow_(int needed) noexcept {
+    /** Spawn threads up to `target`. Holds mu_. */
+    FSH_COLD void grow_(int target) noexcept {
       if (this->state_.load(std::memory_order_acquire) == STATE_SHUTDOWN) {
         return;
       }
@@ -417,8 +499,6 @@ namespace fast_fs_hash {
         return;
       }
       const int current = this->thread_count_.load(std::memory_order_relaxed);
-      const int cap = max_threads_();
-      const int target = needed < cap ? needed : cap;
       if (current >= target) {
         return;
       }
@@ -535,9 +615,9 @@ namespace fast_fs_hash {
       return false;
     }
 
-    static FSH_FORCE_INLINE ThreadPool *& current_() noexcept {
-      thread_local ThreadPool * pool = nullptr;
-      return pool;
+    static FSH_FORCE_INLINE Worker *& current_() noexcept {
+      thread_local Worker * worker = nullptr;
+      return worker;
     }
 
     /**
@@ -548,18 +628,19 @@ namespace fast_fs_hash {
      * On shutdown, drain remaining tasks before exiting to avoid stranded promises.
      */
     static FSH_NO_INLINE void worker_loop_(ThreadPool * pool) noexcept {
-      current_() = pool;
+      Worker worker{.pool = pool};
+      current_() = &worker;
       uint32_t seen_trim_gen = pool->trim_gen_.load(std::memory_order_relaxed);
 
       for (;;) {
         Task * task = pool->try_pop_task_();
         if (task != nullptr) [[likely]] {
-          task->run();
+          worker.run(task);
           continue;
         }
 
         if (pool->state_.load(std::memory_order_acquire) == STATE_SHUTDOWN) [[unlikely]] {
-          pool->drain_tasks_();
+          pool->drain_tasks_(worker);
           return;
         }
 
@@ -571,7 +652,7 @@ namespace fast_fs_hash {
           }
         }
         if (task != nullptr) {
-          task->run();
+          worker.run(task);
           continue;
         }
 
@@ -585,7 +666,7 @@ namespace fast_fs_hash {
         Task * lateTask = pool->pop_task_();
         if (lateTask != nullptr) [[unlikely]] {
           pool->idle_count_.fetch_sub(1, std::memory_order_relaxed);
-          lateTask->run();
+          worker.run(lateTask);
           continue;
         }
         const bool woken = pool->wake_.wait_for_ms(idle_timeout_ms());
@@ -605,7 +686,7 @@ namespace fast_fs_hash {
           // Drain any remaining tasks before exiting — tasks may have been
           // pushed by expand() just before shutdown, and their forkDone()
           // callbacks must fire to avoid stranded promises.
-          pool->drain_tasks_();
+          pool->drain_tasks_(worker);
           return;
         }
 

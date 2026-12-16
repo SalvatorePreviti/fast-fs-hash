@@ -71,6 +71,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
     }
 
     const size_t fileCount = paths.count;
+    fast_fs_hash::ThreadPool::long_walk();
 
     // Hashed into a local state: fresh for static mode, a copy of the instance's committed only once every file went
     // in, so a rejected call leaves the instance's state as it was.
@@ -130,6 +131,7 @@ class HashSequentialWorker final : public fast_fs_hash::AddonWorker {
         if (!advised && std::cmp_equal(n, fast_fs_hash::READ_BUFFER_SIZE)) [[unlikely]] {
           // First read filled the buffer → large file: prefetch the remainder to EOF.
           file.advise_read(static_cast<int64_t>(fast_fs_hash::READ_BUFFER_SIZE), 0);
+          fast_fs_hash::ThreadPool::long_task();
           advised = true;
         }
         XXH3_128bits_update(state, rbuf.ptr, static_cast<size_t>(n));

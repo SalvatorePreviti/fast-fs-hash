@@ -58,6 +58,8 @@ namespace fast_fs_hash {
         return;
       }
 
+      ThreadPool::long_bytes(static_cast<uint64_t>(sizeA));
+
       // Split the stack buffer into two halves for interleaved reading
       alignas(64) uint8_t buf[READ_BUFFER_SIZE];
       static constexpr size_t HALF = READ_BUFFER_SIZE / 2;

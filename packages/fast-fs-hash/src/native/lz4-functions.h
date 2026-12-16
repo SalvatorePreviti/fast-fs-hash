@@ -298,6 +298,7 @@ namespace lz4_functions {
         this->signal("lz4CompressBlockAsync: input exceeds LZ4_MAX_INPUT_SIZE");
         return;
       }
+      fast_fs_hash::ThreadPool::long_bytes(this->len_);
       const int srcSize = static_cast<int>(this->len_);
       const int maxDst = LZ4_compressBound(srcSize);
       this->outBuf_ = static_cast<uint8_t *>(malloc(static_cast<size_t>(maxDst)));
@@ -378,6 +379,7 @@ namespace lz4_functions {
         this->signal("lz4DecompressBlockAsync: size exceeds INT_MAX");
         return;
       }
+      fast_fs_hash::ThreadPool::long_bytes(this->uncompSize_);
       this->outBuf_ = static_cast<uint8_t *>(malloc(this->uncompSize_));
       if (this->outBuf_ == nullptr) [[unlikely]] {
         this->signal("lz4DecompressBlockAsync: out of memory");
