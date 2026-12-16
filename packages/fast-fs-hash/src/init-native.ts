@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 
 import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import type {
-  DirStats,
+  DirStatsCounts,
   NearestFile,
   NearestProjectFiles,
   ProjectRoot,
@@ -305,7 +305,9 @@ export interface BindingExportNative {
     onlyFiles: boolean,
     skipHidden: boolean,
     exclude: readonly string[] | undefined,
-  ): Promise<DirStats>;
+    bytes: boolean,
+    diskBytes: boolean,
+  ): Promise<DirStatsCounts>;
   dirStatsSync(
     this: void,
     dir: string | readonly string[],
@@ -316,7 +318,9 @@ export interface BindingExportNative {
     onlyFiles: boolean,
     skipHidden: boolean,
     exclude: readonly string[] | undefined,
-  ): DirStats;
+    bytes: boolean,
+    diskBytes: boolean,
+  ): DirStatsCounts;
   pruneFiles(this: void, ...args: NativePruneArgs): Promise<PruneResult>;
   pruneFilesSync(this: void, ...args: NativePruneArgs): PruneResult;
   watchStart(

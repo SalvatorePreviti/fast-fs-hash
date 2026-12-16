@@ -2,19 +2,19 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "c71066a2cfe7cf9643e959781271468cc20646676b0c2e37dbf2c46f748bbfdf",
-      "bytes": 90928,
+      "sha256": "472813396260b910b0b68db2546710fad6d8c6500b6d9bd0f0633354a51cdc98",
+      "bytes": 91024,
       "lines": 2623
     },
     "index.d.cts": {
-      "sha256": "7a74a74aa03ad086b4cbee6d20184780913c1042589902d5d3cc4638508dda9c",
-      "bytes": 149724,
-      "lines": 2653
+      "sha256": "c70791ece86422616cae09cdb1fc7456b6b4397c196c69ce9c793648419b53a4",
+      "bytes": 152572,
+      "lines": 2703
     },
     "index.d.ts": {
-      "sha256": "7a74a74aa03ad086b4cbee6d20184780913c1042589902d5d3cc4638508dda9c",
-      "bytes": 149724,
-      "lines": 2653
+      "sha256": "c70791ece86422616cae09cdb1fc7456b6b4397c196c69ce9c793648419b53a4",
+      "bytes": 152572,
+      "lines": 2703
     },
     "index.mjs": {
       "sha256": "d6830ce5dc570406d8cf82ece42784f373808a6a0cb0b228b424892cee1c09dd",
@@ -24,7 +24,7 @@
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 124,
+    "files": 125,
     "ts": {
       "FileHashCache.ts": {
         "sha256": "b7806f180515305999c46c862c2e08d9d2737c9902756381b26ba38ac78d81a5",
@@ -82,14 +82,14 @@
         "lines": 209
       },
       "index.ts": {
-        "sha256": "4664f487cdbbcb39851e4de6d20300a1be6b510cc78e0c0d6b90e0f7ea009ac7",
-        "bytes": 43906,
-        "lines": 1079
+        "sha256": "8c1d8435d2899eea9ad0220e076c0bae21aa50f13fd518a61e304e0c0451fe49",
+        "bytes": 44910,
+        "lines": 1096
       },
       "init-native.ts": {
-        "sha256": "a1aff51475cac9a143217b4c85f34ba106eacb53d34b47bfcc7828a0527555f3",
-        "bytes": 22996,
-        "lines": 574
+        "sha256": "b94d599b1cc653338ab1b005493b1f2f67f1938285af21d18a24e39f97be856c",
+        "bytes": 23102,
+        "lines": 578
       },
       "lease.ts": {
         "sha256": "03f6f1c027f38e9f1f89c4a9d3f0088bafcc4876b1a978de0d4952857956091c",
@@ -97,9 +97,9 @@
         "lines": 100
       },
       "public-types.ts": {
-        "sha256": "730b52bfea2aaf27c68cacdbdc41ab43f7df1662941e8582d6a6f6d01ad68fe2",
-        "bytes": 24211,
-        "lines": 481
+        "sha256": "bfdb1f40140f75ed3214044271368375c01db6cf54748693b485133d008af014",
+        "bytes": 26399,
+        "lines": 529
       },
       "utils.ts": {
         "sha256": "b12e474985244051b9b40c7bf4b0161ced0c8ecc359cfa756c11786eecffd129",
@@ -159,9 +159,9 @@
         "lines": 79
       },
       "core/ListAhead.h": {
-        "sha256": "ad62d1d9dda8e96bbccdb0fc219fecd5760b80b62da91ef7c4db48016104b960",
-        "bytes": 9368,
-        "lines": 266
+        "sha256": "e03bc2f0c201b0087e10bb8d0584f5418cd7d3c0d59972e4487c0b23cb35c3c0",
+        "bytes": 7072,
+        "lines": 204
       },
       "core/NonCopyable.h": {
         "sha256": "bc7cf8fc2a6e43292aedcf57f1363117c754e7948443cf7ab00544ba7cfbea9d",
@@ -184,14 +184,14 @@
         "lines": 639
       },
       "count-files-binding.h": {
-        "sha256": "0f80ca5a559fb620a7cc13b340a0fc1c22ecaf449b498b4d9f53e69ac37aa94b",
-        "bytes": 6301,
-        "lines": 163
+        "sha256": "88f31df464743bd8d235c1d125f64e38d33d79dc525c9cda7dc7930a38c75460",
+        "bytes": 6487,
+        "lines": 166
       },
       "count-files-core.h": {
-        "sha256": "db76e6f508b56c27a735faa84ec598cd7762974e77349d7d118bd8e164f1d73d",
-        "bytes": 22409,
-        "lines": 647
+        "sha256": "134a0f9b6147ac4b189a9454ca4a8308ae60eb859a8eb285244b538df8a34431",
+        "bytes": 18696,
+        "lines": 530
       },
       "cpu-isa.h": {
         "sha256": "64196c903dc7630394e710edc45eb84fd80703b5b5e2e1a0bac1330139b6e773",
@@ -202,6 +202,11 @@
         "sha256": "844350849536db494499cc217e3e2863c3271c3956da21f3654adcbdb3acfb6e",
         "bytes": 8706,
         "lines": 238
+      },
+      "dir-stats-walk.h": {
+        "sha256": "c52540689621720c67c5fe15cd63643644c8cd0dafc107621ad0fcb86d2ddfb5",
+        "bytes": 17075,
+        "lines": 469
       },
       "file-hash-cache/ParsedPayloads.h": {
         "sha256": "d6c4b4cf9ca3f0db2f07e5e4fac6ee9c5be1c41d4c2af13cde93e04bc5deff2b",
@@ -359,9 +364,9 @@
         "lines": 196
       },
       "io/bulk-dir-scan.h": {
-        "sha256": "8ca6c64fb5f6d12834ab5e7385e9cbcefa4ae17818d1a3e1754d1992c236059f",
-        "bytes": 6516,
-        "lines": 159
+        "sha256": "020534d810e2f99be6efd7bdc5fb570239bf3740cce19f1f246ef33d41a2ae4f",
+        "bytes": 7857,
+        "lines": 185
       },
       "io/hash-file-helpers.h": {
         "sha256": "eebffd7490a97e76bd4d849695ccd0d13ee7da8bf52a17042bedc73bbaaef8b0",
@@ -404,9 +409,9 @@
         "lines": 99
       },
       "prune-files-core.h": {
-        "sha256": "54cccd3fb2b626020672e81583360ec4ab28ad311f187c1d4c6ab2564ee58dc8",
-        "bytes": 65515,
-        "lines": 1591
+        "sha256": "4e8c40b56286752f80c75078f5ff3d2de70ee76aa8c608aaac0866ba6ae5d053",
+        "bytes": 66679,
+        "lines": 1620
       },
       "stream-functions.h": {
         "sha256": "e2b2be9dafa8b01365c3f08435ffabd18d81ff6d5541a5e16ca4ab9a13adeeb3",
@@ -474,9 +479,9 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "f5097de812a4a4a64a308eb055de5b886f5ba442287b0673e406f2149df604af",
-        "bytes": 98101,
-        "lines": 2433
+        "sha256": "293c98f504f08e5bfd9561dee0d1738a712fa772eba30b1fea6e2326238decb6",
+        "bytes": 92754,
+        "lines": 2302
       },
       "watch/backends/SnapshotBackendBase.h": {
         "sha256": "f768c668ee2e6bebd9a1ffb5998b6e2a901b80e2226bce3ef0c7d459e94f3393",
@@ -499,9 +504,9 @@
         "lines": 73
       },
       "workers/DirStatsWorker.h": {
-        "sha256": "20db61fda6ccbae3a3d3f74e9a00154ed6388fa541121ad924989af70c6979db",
-        "bytes": 2528,
-        "lines": 82
+        "sha256": "f9f6d36b05dc4a3222b76a4e420739ff03cccef0fd9bb9e4ec8a9c6a7bc5133e",
+        "bytes": 3054,
+        "lines": 99
       },
       "workers/FilesEqualWorker.h": {
         "sha256": "43b2601f9a5b0fed304a8600dfce8dbf81c6c5687ffc160bbac29ac00ff9eaa1",

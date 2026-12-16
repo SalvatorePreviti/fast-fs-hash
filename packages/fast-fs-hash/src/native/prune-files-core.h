@@ -41,6 +41,7 @@
 // Reuses CountFilesOptions, count_name_matches_, the Win32 widen/narrow helpers,
 // and count_dir_entrycount_apple_ (the macOS O(1) entry count).
 #include "count-files-core.h"
+#include "io/bulk-dir-scan.h"  // IWYU pragma: keep
 #include "find-project-root-core.h"
 #include "io/FfshFile.h"
 #include "lease-registry.h"
@@ -1185,8 +1186,13 @@ namespace fast_fs_hash {
     return nullptr;
   }
 
+  /** More links than a path can go through (40 on Linux, 32 on macOS): what ends the walk of one that leads to itself.
+   */
+  static constexpr size_t PRUNE_MAX_LINKS = 64;
+
   /** The folders that exist on `moveTo`'s path, itself included: for each part of the path as given, the folder it
-   *  leads to and every one above that. A link that leads to another link shows its end, not the folder between. */
+   *  leads to and every one above that, then the same for where each link on it points. On Windows a link that leads to
+   *  another link shows its end, not the folder between. */
   inline std::vector<PruneFolderId> prune_target_path_(const std::string & moveTo) noexcept {
     std::vector<PruneFolderId> onPath;
     const auto up = [](char * path, size_t len) noexcept -> size_t {
@@ -1196,14 +1202,37 @@ namespace fast_fs_hash {
     char given[FSH_MAX_PATH];
     char real[FSH_MAX_PATH];
     bool isDir;
-    for (size_t g = find_project_root_detail::make_absolute(moveTo.c_str(), given); g != 0; g = up(given, g)) {
-      for (size_t r = find_project_root_detail::resolve_tolerant(given, real, isDir); r != 0; r = up(real, r)) {
-        PruneFolderId id;
-        if (prune_root_identity_(real, id.first, id.second)) {
-          if (std::ranges::find(onPath, id) != onPath.end()) {
-            break;  // those above it are in too
+    if (find_project_root_detail::make_absolute(moveTo.c_str(), given) == 0) {
+      return onPath;
+    }
+    std::vector<std::string> paths{given};
+    for (size_t i = 0; i < paths.size(); ++i) {
+      size_t g = paths[i].copy(given, sizeof(given) - 1);
+      given[g] = '\0';
+      for (; g != 0; g = up(given, g)) {
+#ifndef _WIN32
+        while (g > 1 && given[g - 1] == '/') {
+          given[--g] = '\0';  // `link/` is what the link leads to
+        }
+        const ssize_t n = ::readlink(given, real, sizeof(real));
+        if (n > 0 && paths.size() < PRUNE_MAX_LINKS) {
+          std::string to(real, static_cast<size_t>(n));
+          if (to[0] != '/') {
+            to.insert(0, given, std::string_view(given, g).rfind('/') + 1);  // never normalized: `..` is the kernel's
           }
-          onPath.push_back(id);
+          if (to.size() < sizeof(given) && std::ranges::find(paths, to) == paths.end()) {
+            paths.push_back(std::move(to));
+          }
+        }
+#endif
+        for (size_t r = find_project_root_detail::resolve_tolerant(given, real, isDir); r != 0; r = up(real, r)) {
+          PruneFolderId id;
+          if (prune_root_identity_(real, id.first, id.second)) {
+            if (std::ranges::find(onPath, id) != onPath.end()) {
+              break;  // those above it are in too
+            }
+            onPath.push_back(id);
+          }
         }
       }
     }

@@ -25,6 +25,9 @@ import { releaseLease, tryLease } from "./lease";
 import type {
   CountFilesOptions,
   DirStats,
+  DirStatsCounts,
+  DirStatsOptions,
+  DirStatsSizedOptions,
   FindNearestFileOptions,
   Lz4ReadAndCompressResult,
   NearestFile,
@@ -78,6 +81,9 @@ export { FileHashCache } from "./FileHashCache";
 export type {
   CountFilesOptions,
   DirStats,
+  DirStatsCounts,
+  DirStatsOptions,
+  DirStatsSizedOptions,
   FindNearestFileOptions,
   IXxHash128Functions,
   Lz4ReadAndCompressResult,
@@ -621,8 +627,9 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
  * Count directory entries — broken down into `files` / `dirs` / `others` — and
  * sum the files' sizes (as a `bigint`), in one native pass on the thread pool.
  * Beats a JS `readdir` + per-file `stat` loop (each `stat` a separate syscall /
- * async round-trip). On Windows the size comes free from the directory read; on
- * POSIX only regular files are `lstat`'d for their size.
+ * async round-trip). A tree of many directories is read by a few pool threads at once, unless `max` is set.
+ * Leave out the sizes with `bytes: false` when only the counts matter, and ask for the space on disk, as `du` counts
+ * it, with `diskBytes: true`.
  *
  * Same filtering/traversal options as {@link countFiles} — by default every
  * entry is tallied; `onlyFiles`/`skipHidden` narrow the set. `bytes` always sums
@@ -632,7 +639,10 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
  *   {@link countFiles} sums them.
  * @param options Filtering and traversal options.
  */
-export function dirStats(dir: string | readonly string[], options?: CountFilesOptions): Promise<DirStats> {
+export function dirStats(dir: string | readonly string[], options: DirStatsSizedOptions): Promise<DirStats>;
+export function dirStats(dir: string | readonly string[], options: DirStatsOptions): Promise<DirStatsCounts>;
+export function dirStats(dir: string | readonly string[], options?: DirStatsSizedOptions): Promise<DirStats>;
+export function dirStats(dir: string | readonly string[], options?: DirStatsOptions): Promise<DirStatsCounts> {
   return nativeDirStats(
     countDirs(dir),
     countGlobs(options?.match),
@@ -642,6 +652,8 @@ export function dirStats(dir: string | readonly string[], options?: CountFilesOp
     !!options?.onlyFiles,
     !!options?.skipHidden,
     countGlobs(options?.exclude),
+    options?.bytes !== false,
+    !!options?.diskBytes,
   );
 }
 
@@ -650,7 +662,10 @@ export function dirStats(dir: string | readonly string[], options?: CountFilesOp
  * @param dir Directory (or array of directories) to scan.
  * @param options Filtering and traversal options.
  */
-export function dirStatsSync(dir: string | readonly string[], options?: CountFilesOptions): DirStats {
+export function dirStatsSync(dir: string | readonly string[], options: DirStatsSizedOptions): DirStats;
+export function dirStatsSync(dir: string | readonly string[], options: DirStatsOptions): DirStatsCounts;
+export function dirStatsSync(dir: string | readonly string[], options?: DirStatsSizedOptions): DirStats;
+export function dirStatsSync(dir: string | readonly string[], options?: DirStatsOptions): DirStatsCounts {
   return nativeDirStatsSync(
     countDirs(dir),
     countGlobs(options?.match),
@@ -660,6 +675,8 @@ export function dirStatsSync(dir: string | readonly string[], options?: CountFil
     !!options?.onlyFiles,
     !!options?.skipHidden,
     countGlobs(options?.exclude),
+    options?.bytes !== false,
+    !!options?.diskBytes,
   );
 }
 
