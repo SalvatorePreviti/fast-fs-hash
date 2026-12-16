@@ -81,12 +81,12 @@ export function teardownCancel(signal: AbortSignal | null | undefined, cb: (() =
   }
 }
 
-/** Offset of the body start in a dataBuf (past header + uncompressed section).
- *  The single source of truth for TS-side entry addressing — mirrors C++ `entriesOf`. */
+/** Offset of the body start in a dataBuf (past header + uncompressed section, rounded up to 8 bytes).
+ *  The single source of truth for TS-side entry addressing — mirrors C++ `CacheHeader::bodyOffset`. */
 export function bodyStart(buf: Buffer): number {
   const uic = buf.readUInt32LE(H_UNCOMPRESSED_PAYLOAD_ITEM_COUNT);
   const upl = buf.readUInt32LE(H_UNCOMPRESSED_PAYLOADS_LEN);
-  return HEADER_SIZE + uic * 4 + upl;
+  return (HEADER_SIZE + uic * 4 + upl + 7) & ~7;
 }
 
 /** Decode relative file paths from a dataBuf. */

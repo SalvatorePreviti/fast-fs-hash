@@ -25,7 +25,7 @@
  * [compressed payload bytes]
  * ```
  *
- * In-memory dataBuf is the disk layout with the body decompressed and no trailer.
+ * In-memory dataBuf is the disk layout with the body decompressed, starting at the next multiple of 8, and no trailer.
  *
  * ### CacheStateBuf
  *
@@ -98,7 +98,7 @@ export const H_UNCOMPRESSED_PAYLOAD_ITEM_COUNT = 72;
 /** Header byte 76: Total byte length of uncompressed payloads (u32). */
 export const H_UNCOMPRESSED_PAYLOADS_LEN = 76;
 
-/** Fixed byte size of each file entry (48 bytes, 16-byte aligned). */
+/** Fixed byte size of each file entry (48 bytes, 8-byte aligned). */
 export const ENTRY_STRIDE = 48;
 
 /** Maximum total compressed payload size (128 MiB, matches C++ CACHE_MAX_COMPRESSED_PAYLOADS). */
@@ -114,7 +114,7 @@ export const STATE_HEADER_SIZE = 112;
 
 /** Must match the native `CACHE_ABI_VERSION`; asserted at load so a stale binary
  *  can't silently misread the layout. Bump alongside any layout change here. */
-export const CACHE_ABI_VERSION = 4;
+export const CACHE_ABI_VERSION = 5;
 
 /** State byte 0: fingerprint (16 bytes, JS→C++). */
 export const S_FINGERPRINT = 0;

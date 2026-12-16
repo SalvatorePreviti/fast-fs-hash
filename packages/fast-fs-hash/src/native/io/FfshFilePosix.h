@@ -667,17 +667,22 @@ namespace fast_fs_hash {
           // Field order matches ATTR_CMN_* bit order — NAME (bit 0), OBJTYPE
           // (bit 3), MODTIME (bit 10), CHGTIME (bit 11), FILEID (bit 25),
           // then file-attrs (DATALENGTH). The kernel packs them tightly with
-          // no inter-field padding on macOS (verified via raw record dumps).
-          const struct timespec mtime = *reinterpret_cast<struct timespec *>(fieldCursor);
-          fieldCursor += sizeof(struct timespec);
+          // no inter-field padding on macOS (verified via raw record dumps),
+          // so the 8-byte fields sit on 4-byte boundaries: memcpy, not a cast.
+          struct timespec mtime;
+          memcpy(&mtime, fieldCursor, sizeof(mtime));
+          fieldCursor += sizeof(mtime);
 
-          const struct timespec ctime = *reinterpret_cast<struct timespec *>(fieldCursor);
-          fieldCursor += sizeof(struct timespec);
+          struct timespec ctime;
+          memcpy(&ctime, fieldCursor, sizeof(ctime));
+          fieldCursor += sizeof(ctime);
 
-          const uint64_t file_id = *reinterpret_cast<uint64_t *>(fieldCursor);
-          fieldCursor += sizeof(uint64_t);
+          uint64_t file_id;
+          memcpy(&file_id, fieldCursor, sizeof(file_id));
+          fieldCursor += sizeof(file_id);
 
-          const off_t data_length = *reinterpret_cast<off_t *>(fieldCursor);
+          off_t data_length;
+          memcpy(&data_length, fieldCursor, sizeof(data_length));
 
           const uint64_t mtime_ns =
             (static_cast<uint64_t>(mtime.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(mtime.tv_nsec);
