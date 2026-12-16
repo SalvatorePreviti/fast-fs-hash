@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "2833aed54c936ca2c056ea7bfd7a9a090dd460e5b2ff3a005ce06c98cdd9ba40",
+      "sha256": "2b8e5e454753ed5c2b02d50e6572cb7e0cf14f7bb88325a9b8990d82a0ea9885",
       "bytes": 98265,
       "lines": 2817
     },
@@ -524,14 +524,14 @@
         "lines": 1211
       },
       "watch/backends/InotifyBackend.h": {
-        "sha256": "ec5e6809e512a2c5d9750ff332a98a076a9de7526d03d71173377d7807a11eb8",
-        "bytes": 25583,
-        "lines": 578
+        "sha256": "d6142141e57f70d5819429285e3defe8ed44c3733745a895e48a68fcc7a292bd",
+        "bytes": 26208,
+        "lines": 592
       },
       "watch/backends/KqueueBackend.h": {
-        "sha256": "1612ab5f7b6cce87ecbe191d9f92b301dde8dca57801f3b0191280860b530c2d",
-        "bytes": 42477,
-        "lines": 939
+        "sha256": "4905b748ee5754e9f32a756239ad1ccb3d6bb97f6ca4cd165bcb31e40ae11e84",
+        "bytes": 42799,
+        "lines": 946
       },
       "watch/backends/LoopFdBackend.h": {
         "sha256": "89bf3e9d5cbf4a32559114da49bc3a55e2f7018196a23815552b2dbb8924603b",
@@ -539,14 +539,14 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "e0dcd83754390e40fc38f0d99aef174e7ca8c1786773195055cc0ebdcd5edc6d",
-        "bytes": 99072,
-        "lines": 2443
+        "sha256": "fd28edabf6c6f0866f0562718e2313d2d6bf41a5fc999c3ef64e11e4c2b06a20",
+        "bytes": 99277,
+        "lines": 2447
       },
       "watch/backends/SnapshotBackendBase.h": {
-        "sha256": "f768c668ee2e6bebd9a1ffb5998b6e2a901b80e2226bce3ef0c7d459e94f3393",
-        "bytes": 73887,
-        "lines": 1696
+        "sha256": "98d8fb7714118153ceb7ae989bb992ddd6c9fa05ca1141eafcb73cd9233785c0",
+        "bytes": 76964,
+        "lines": 1764
       },
       "watch/backends/WatchBackendBase.h": {
         "sha256": "58d978ef897e46f7708f924f23f7553349cad327a4dcd903c4cc0c17ad2b3bcc",
@@ -554,9 +554,9 @@
         "lines": 206
       },
       "watch/backends/Win32Backend.h": {
-        "sha256": "56699f91189f13ac46b8901e9b3d12548a860b711f9f416247fc7eece03dc3ef",
-        "bytes": 53205,
-        "lines": 1194
+        "sha256": "f6e16d2487fd64e0992adab047a5ccb2174ecae4503cd9ffd8dd12f0eda94f11",
+        "bytes": 53619,
+        "lines": 1205
       },
       "workers/CloneTreeWorker.h": {
         "sha256": "b0a0846f5a2177ca04b4104403633312c9c7051a1e64b7ae0514408a10452b2a",

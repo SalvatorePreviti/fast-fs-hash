@@ -967,7 +967,7 @@ namespace fast_fs_hash {
       const bool knownFile = known != this->known_.end() && !known->second.isDir;
       if (action == FILE_ACTION_REMOVED) {
         if (knownFile) {
-          this->classifyPath_(path, out);
+          this->classifyStat_(path, out);  // judged as a file: a folder there since has its own record
         } else if (std::find(gone.begin(), gone.end(), path) == gone.end()) {
           structural.push_back(path);
         }
@@ -976,9 +976,14 @@ namespace fast_fs_hash {
       FileMeta fm;
       bool spelled = true;
       bool link = false;
-      const bool present = action == FILE_ACTION_RENAMED_OLD_NAME
-        ? statSpelled_(path, follows, fm, spelled, &link)
-        : poll_stat_(path.c_str(), follows, fm, nullptr, &link);
+      const auto read = [&] {
+        const bool found = action == FILE_ACTION_RENAMED_OLD_NAME
+          ? statSpelled_(path, follows, fm, spelled, &link)
+          : poll_stat_(path.c_str(), follows, fm, nullptr, &link);
+        fm.listedOnly = listed;  // as statWatchedFile_
+        return found;
+      };
+      const bool present = read();
       // A followed link made, re-pointed, or completed: Windows makes a folder link as a plain folder, then sets its
       // reparse point (a MODIFIED record), so the added record may read a plain folder.
       const bool newLink = link && follows && (action != FILE_ACTION_MODIFIED || !this->knownLink_(path));
@@ -993,8 +998,14 @@ namespace fast_fs_hash {
         return;
       }
       if (present || knownFile || action == FILE_ACTION_MODIFIED) {
-        fm.listedOnly = listed;  // as statWatchedFile_
-        this->classifyRead_(path, present, fm, out);
+        const auto again = [&] {
+          return read() && (!fm.isDir || action == FILE_ACTION_MODIFIED);  // a folder added has its own record
+        };
+        if (present) {
+          this->classifyRead_(path, fm, out);
+        } else {
+          this->classifyGone_(path, fm, again, out);
+        }
       } else if (!spelled) {
         this->forgetSpelling_(path, out);  // a folder renamed only in case: what its old spelling held
       } else if (action != FILE_ACTION_RENAMED_OLD_NAME) {

@@ -269,7 +269,7 @@ namespace fast_fs_hash {
         this->known_[path] = *old;
       }
       if (watched) [[likely]] {
-        this->classifyRead_(path, true, now, out);
+        this->classifyRead_(path, now, out);
       } else {
         this->classifyFile_(path, out);  // gone again, or not ours to open
       }
@@ -319,7 +319,7 @@ namespace fast_fs_hash {
           if (S_ISLNK(st.st_mode) && this->isRoot_(child)) [[unlikely]] {
             // A root at the link, as add_ lists it: no node of this folder's; a file in known_ but where a tree root.
             if (!std::ranges::binary_search(*this->treeRoots_, child)) {
-              this->classifyRead_(child, true, poll_meta_from_stat_(st), out);
+              this->classifyRead_(child, poll_meta_from_stat_(st), out);
             }
             continue;
           }
@@ -487,7 +487,7 @@ namespace fast_fs_hash {
           };
           read();
           // A root not resolving is walked again at the next check if it is back; one back since the read, read again.
-          if (info.kind == PollListed::Kind::NONE && !this->rootGone_(path, false)) {
+          if (info.kind == PollListed::Kind::NONE && this->askRoot_(path, false) == RootAnswer::Back) {
             read();
           }
         }
@@ -530,7 +530,7 @@ namespace fast_fs_hash {
         if (!isDir) {
           info.meta.listedOnly = this->isListedMember_(path);  // as statWatchedFile_: a listed path's meta
           if (out != nullptr) {
-            this->classifyRead_(path, true, info.meta, *out);
+            this->classifyRead_(path, info.meta, *out);
           } else {
             into[path] = info.meta;
           }
@@ -538,7 +538,7 @@ namespace fast_fs_hash {
         }
         if (this->directories_ && (!shallow || this->isListedMember_(path))) {  // there a folder only as a member
           if (out != nullptr) {
-            this->classifyRead_(path, true, info.meta, *out);
+            this->classifyRead_(path, info.meta, *out);
           } else {
             into[path] = info.meta;  // the baseline a rebuild's diff reads
           }
@@ -816,6 +816,10 @@ namespace fast_fs_hash {
     bool watchScan_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {
       this->add_(path, nullptr, fresh);
       return this->byPath_.contains(path);
+    }
+    /** A listed file opens a node of its own. */
+    void readMember_(const std::string & member, std::unordered_map<std::string, FileMeta> & out) override {
+      this->add_(member, nullptr, out);
     }
     /** A link a walk lists as a file: its own node, as add_ opens one for a link it meets. */
     void watchScanLink_(const std::string & path, std::unordered_map<std::string, FileMeta> & fresh) override {

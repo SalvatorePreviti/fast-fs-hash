@@ -16,6 +16,7 @@ import {
   collect,
   startCollect,
   has,
+  seenIn,
   netIn,
   backendKit,
   useWatchFolders,
@@ -1226,6 +1227,22 @@ for (const backend of WATCH_BACKENDS) {
       await written(dir, { "gen/a.js": "x", "gen/deep/b.js": "x", "kept.txt": "k" });
 
       expect(relEvents(batches, dir)).toEqual(["create kept.txt"]);
+    });
+
+    it("reports only the delete of a file swapped for a folder a folder-only rule ignores (directories: true)", async () => {
+      const dir = freshDir();
+      const names = ["a.d", "b.d", "c.d", "e.d"];
+      files(dir, Object.fromEntries(names.map((name) => [name, "1"])));
+      const batches = await startCollect(opts({ paths: dir, directories: true, ignoreRules: ["*.d/"] }));
+      const w = watchers[watchers.length - 1];
+
+      for (const name of names) {
+        rmSync(join(dir, name));
+        mkdirSync(join(dir, name));
+        await w.flush(); // a batch each: the first path a batch finds gone is the one read again
+      }
+
+      expect(seenIn(dir, batches)).toEqual(names.map((name) => `delete ${name}`));
     });
 
     it("ignores a folder, not a file, by a .gitignore's folder-only line", async () => {

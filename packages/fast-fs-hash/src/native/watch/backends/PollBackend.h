@@ -1383,7 +1383,7 @@ namespace fast_fs_hash {
     );
   }
 
-  /** Scan every root into abs-path → FileMeta (the OS backends' baseline). */
+  /** Scan every root into abs-path → FileMeta (the OS backends' baseline); `missing`: the roots not resolving. */
   inline void watch_scan_roots(
     const std::vector<std::string> & roots,
     const IgnoreSet & ign,
@@ -1392,14 +1392,18 @@ namespace fast_fs_hash {
     bool dirs = false,
     bool shallow = false,
     WalkLinks * links = nullptr,
-    const std::atomic<bool> * stop = nullptr
+    const std::atomic<bool> * stop = nullptr,
+    std::vector<std::string> * missing = nullptr
   ) {
     std::vector<WatchWalkScope> scopes;
     std::vector<char> reached;
     watch_walk_scopes(roots, stop, scopes, reached);
     for (size_t i = 0; i < roots.size(); ++i) {
       if (reached[i] == 0) [[likely]] {  // a root another walk entered has its entries read
-        watch_scan_root(roots[i], ign, follow, out, dirs, scopes[i], shallow, links);
+        const bool resolved = watch_scan_root(roots[i], ign, follow, out, dirs, scopes[i], shallow, links);
+        if (!resolved && missing != nullptr) {
+          missing->push_back(roots[i]);
+        }
       }
     }
   }

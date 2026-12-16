@@ -260,7 +260,7 @@ namespace fast_fs_hash {
 
     /** Files mode: a member read into `out` as poll_stat_member reads it, one lstat when it is no link; a member
      *  link (not a root) watched through its path, or noted dangling. */
-    void watchAndStatMember_(const std::string & member, std::unordered_map<std::string, FileMeta> & out) {
+    void readMember_(const std::string & member, std::unordered_map<std::string, FileMeta> & out) override {
       struct stat st;
       if (::lstat(member.c_str(), &st) != 0) {
         return;
@@ -398,7 +398,7 @@ namespace fast_fs_hash {
       };
       // A root's own start is the presence check's. Below one not resolving: that root is walked again at the next
       // check if it is back; below one back since the read: read again.
-      if (!walk() && !isRoot && !this->rootGone_(path, true)) {
+      if (!walk() && !isRoot && this->askRoot_(path, true) == RootAnswer::Back) {
         walk();
       }
       if (listsMembers && !this->walksStopped_.load(std::memory_order_relaxed)) {
@@ -408,7 +408,7 @@ namespace fast_fs_hash {
           // a listed member under the folder walked
           // NOLINTNEXTLINE(readability-suspicious-call-argument)
           if (member != path && watch_root_covers(path, member) && !reachedMembers.contains(member)) {
-            this->watchAndStatMember_(member, listed);
+            this->readMember_(member, listed);
           }
         }
         for (const auto & kv : listed) {
@@ -438,11 +438,11 @@ namespace fast_fs_hash {
         },
         [&](const std::string & found, const FileMeta & meta) {
           if (!shallow) {
-            this->classifyRead_(found, true, meta, out);
+            this->classifyRead_(found, meta, out);
           } else if (this->isListedMember_(found)) {
             FileMeta listed = meta;
             listed.listedOnly = true;  // no tree walks a member's folder: read as a listed file's stat is
-            this->classifyRead_(found, true, listed, out);
+            this->classifyRead_(found, listed, out);
           }
         }
       );
@@ -470,18 +470,29 @@ namespace fast_fs_hash {
       this->resolveRootReal_();
 
       std::unordered_map<std::string, FileMeta> fresh;
+      RootsSeen seen;
+      // A root an overflow's walk could not watch, as removeSubtree_ leaves it. A rebuild's was just stat'ed by the
+      // presence check, and one lost again at each rebuild would rebuild for ever.
+      const auto settle = [&](const std::string & root) {
+        if (out != nullptr && !this->dirToWd_.contains(root)) [[unlikely]] {
+          this->w_->rootLost(root);
+          this->rootMissing_(root, seen);
+        }
+      };
       for (const auto & root : *this->treeRoots_) {
         this->silentWalk_(root, fresh);
+        settle(root);
       }
       if (this->members_) {
         for (const auto & root : *this->roots_) {
           if (!std::binary_search(this->treeRoots_->begin(), this->treeRoots_->end(), root)) {
             this->watchPath_(root);  // a member's folder: its own watch reports its members
+            settle(root);
           }
         }
         for (const std::string & member : *this->members_) {
           if (!fresh.contains(member)) {  // one a tree walk mapped keeps the walk's meta
-            this->watchAndStatMember_(member, fresh);
+            this->readMember_(member, fresh);
           }
         }
       }
@@ -495,7 +506,6 @@ namespace fast_fs_hash {
         this->known_ = std::move(fresh);
         return;
       }
-      RootsSeen seen;
       this->adoptKeeping_(std::exchange(this->known_, {}), fresh, *out, seen);
     }
 
@@ -526,7 +536,7 @@ namespace fast_fs_hash {
       }
       if (this->members_ && !this->treeWalks_(path)) {
         // Files mode, as reArm_: a root's folder (or a listed member link) watched, each member in it read and its
-        // links watched by watchAndStatMember_; a member's folder is always a root, walked on its own.
+        // links watched by readMember_; a member's folder is always a root, walked on its own.
         if (!this->isRoot_(path) && this->followedLink_(path)) {
           this->watchLink_(path);
         } else {
@@ -543,7 +553,7 @@ namespace fast_fs_hash {
             child.resize(prefix);
             child += entry->d_name;
             if (this->members_->contains(child)) {
-              this->watchAndStatMember_(child, fresh);
+              this->readMember_(child, fresh);
             }
           }
           ::closedir(dirStream);

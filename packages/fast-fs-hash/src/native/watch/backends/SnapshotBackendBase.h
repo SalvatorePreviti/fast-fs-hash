@@ -379,7 +379,7 @@ namespace fast_fs_hash {
 
     /** `dir` is gone: a delete for each known_ entry at or under it, and its watches dropped. A watcher root below it
      *  is its own walk, which dir's may not reach (a link root): it is watched and walked again instead, reporting only
-     *  what changed; so is `dir` itself when `rewatch`. What a root not resolving held stays known (rootGone_). */
+     *  what changed; so is `dir` itself when `rewatch`. What keepGone_ keeps stays known. */
     void removeSubtree_(const std::string & dir, std::vector<RawEvent> & out, bool rewatch = false) {
       const std::string prefix = watch_below_prefix(dir);
       std::vector<std::string> below = this->rootsUnder_(prefix);
@@ -498,12 +498,16 @@ namespace fast_fs_hash {
       const auto & roots = *this->roots_;
       std::unordered_map<std::string, FileMeta> fresh;
       const auto scan = [&](const std::string & path) {
-        if (links == nullptr) {
-          this->watchScan_(path, fresh);
-        } else {
-          watch_scan_root(
-            path, ign, this->follow_, fresh, this->directories_, this->walkScope_(roots, path), false, links
-          );
+        const auto read = [&] {
+          return links == nullptr
+            ? this->watchScan_(path, fresh)
+            : watch_scan_root(
+                path, ign, this->follow_, fresh, this->directories_, this->walkScope_(roots, path), false, links
+              );
+        };
+        // What a root gone held is deleted below, as the caller knows it moved; back by the next check, it is walked.
+        if (!read() && this->askRoot_(path, true) == RootAnswer::Back) {
+          read();
         }
       };
       for (const auto & prefix : outer) {
@@ -596,8 +600,11 @@ namespace fast_fs_hash {
     /** classifyFile_ for a path known to be classifiable_. */
     bool classifyStat_(const std::string & path, std::vector<RawEvent> & out, bool written = false) {
       FileMeta meta;
-      const bool exists = this->statWatchedFile_(path, meta);
-      return this->classifyRead_(path, exists, meta, out, written);
+      const auto read = [&] {
+        return this->statWatchedFile_(path, meta);
+      };
+      return read() ? this->classifyRead_(path, meta, out, written)
+                    : this->classifyGone_(path, meta, read, out, written);
     }
 
     /** classifyFile_ for a path that may be a folder: one reported only with `directories`. */
@@ -609,41 +616,49 @@ namespace fast_fs_hash {
         return false;
       }
       FileMeta meta;
-      const bool present = this->statWatchedPath_(path, meta);
-      return this->classifyRead_(path, present, meta, out);
+      const auto read = [&] {
+        return this->statWatchedPath_(path, meta);
+      };
+      return read() ? this->classifyRead_(path, meta, out) : this->classifyGone_(path, meta, read, out);
     }
 
-    /** The one per-path rule: create/update/delete of `path` against `known_` from a read already made (`present`
-     *  with `meta`, its listedOnly set), gated by meta and `written` (watch_emit_present), a folder's only with
-     *  `directories`. A gone path whose root does not resolve is kept for the root check. True when gone and not kept.
-     */
-    bool classifyRead_(
-      const std::string & path, bool present, const FileMeta & meta, std::vector<RawEvent> & out, bool written = false
+    /** The per-path rule for `path` gone at `read`: its delete against `known_`, unless its root does not resolve (kept
+     *  for the root check) or may be back only since: `read`, the caller's own, is then made again into `meta`, and
+     * what it finds classified. True when gone and not kept. */
+    template <typename Read>
+    bool classifyGone_(
+      const std::string & path,
+      const FileMeta & meta,
+      const Read & read,
+      std::vector<RawEvent> & out,
+      bool written = false
     ) {
-      if (!present) [[unlikely]] {
-        const auto known = this->known_.find(path);
-        const bool isKnown = known != this->known_.end();
-        const size_t stated = this->presentRoots_.size();
-        if (this->eventRootGone_(path, isKnown && known->second.isDir)) {
-          return !isKnown;  // read through a root not resolving: walked again at the next check if it is back
-        }
-        FileMeta again;
-        if (
-          this->presentRoots_.size() != stated &&
-          (this->directories_ ? this->statWatchedPath_(path, again) : this->statWatchedFile_(path, again))
-        ) [[unlikely]] {
-          return this->classifyRead_(path, true, again, out, written);  // its root came back since the read
-        }
-        if (!isKnown) {
-          return true;
-        }
-        out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = known->second.isDir});
-        this->known_.erase(known);
-        if (this->racy_) [[unlikely]] {
-          this->racy_->forget(path);
-        }
+      const auto known = this->known_.find(path);
+      const bool isKnown = known != this->known_.end();
+      const RootAnswer root = this->askEventRoot_(path, isKnown && known->second.isDir);
+      if (root == RootAnswer::Gone) {
+        return !isKnown;
+      }
+      if (root == RootAnswer::Back && read()) [[unlikely]] {
+        return this->classifyRead_(path, meta, out, written);
+      }
+      if (!isKnown) {
         return true;
       }
+      out.push_back(RawEvent{.path = path, .type = WatchEventType::Delete, .isDir = known->second.isDir});
+      this->known_.erase(known);
+      if (this->racy_) [[unlikely]] {
+        this->racy_->forget(path);
+      }
+      return true;
+    }
+
+    /** The one per-path rule: create/update of `path` against `known_` from a read that found it (`meta`, its
+     * listedOnly set), gated by meta and `written` (watch_emit_present), a folder's only with `directories`. False: not
+     * gone (classifyGone_). */
+    bool classifyRead_(
+      const std::string & path, const FileMeta & meta, std::vector<RawEvent> & out, bool written = false
+    ) {
       if (this->racy_) [[unlikely]] {
         const auto known = this->known_.find(path);
         this->racy_->judge(path, known == this->known_.end() ? nullptr : &known->second, meta, out);
@@ -773,45 +788,61 @@ namespace fast_fs_hash {
       return SIZE_MAX;
     }
 
-    /** Whether the root holding `path`'s entry (holdingRoot_) does not resolve: an entry an event's stat or walk finds
-     *  gone there stays known, for the root check (each root twice a second and at each flush()) to report if the root
-     *  is still gone or moved. `seen`: the pass's answers, each root stat'ed once, a walk's start among them. */
-    bool rootGone_(const std::string & path, bool isDir, RootsSeen * seen = nullptr) {
+    /** What a read finding nothing below a root learns of that root. Gone: it does not resolve. Back: it does at a stat
+     *  made now, maybe only since that read, which its maker then makes again. Held: nothing new, as it was asked
+     * earlier in the batch or pass, or no root holds the path. */
+    enum class RootAnswer : uint8_t { Held, Back, Gone };
+
+    /** Asks the root holding `path`'s entry (holdingRoot_): an entry an event's stat or walk finds gone below one Gone
+     *  stays known, for the root check (each root twice a second and at each flush()) to report if the root is still
+     *  gone or moved. `seen`: the pass's answers, each root stat'ed once, a walk's start among them. */
+    RootAnswer askRoot_(const std::string & path, bool isDir, RootsSeen * seen = nullptr) {
       const size_t root = this->holdingRoot_(path, isDir);
       if (root == SIZE_MAX) {
-        return false;
+        return RootAnswer::Held;
       }
       const auto known =
         seen != nullptr ? std::ranges::find(*seen, root, &std::pair<size_t, bool>::first) : RootsSeen::iterator();
-      bool gone;
-      if (seen != nullptr && known != seen->end()) {
-        gone = known->second;
-      } else {
-        gone = !watch_resolves((*this->roots_)[root].c_str());
-        if (seen != nullptr) {
-          seen->emplace_back(root, gone);
-        }
+      const bool asked = seen != nullptr && known != seen->end();
+      const bool gone = asked ? known->second : !watch_resolves((*this->roots_)[root].c_str());
+      if (seen != nullptr && !asked) {
+        seen->emplace_back(root, gone);
       }
       if (gone) {
         this->keepRoot_((*this->roots_)[root]);
+        return RootAnswer::Gone;
       }
-      return gone;
+      return asked ? RootAnswer::Held : RootAnswer::Back;
     }
 
-    /** A pass's read found the known entry at `path` gone, `meta` its record: whether it stays known, its root not
-     *  resolving (rootGone_). A listed file is read again once its root does, as that may be back only since the
-     *  read: its change into `out`, its new record into `meta`. */
+    /** A pass's read found the known entry at `path` gone, `meta` its record: whether it stays known, its root Gone.
+     *  A listed file is read again (readMember_) below a root that resolves, as all the pass's reads came before that
+     *  answer: its change into `out`, its new record into `meta`. */
     bool keepGone_(const std::string & path, FileMeta & meta, std::vector<RawEvent> & out, RootsSeen & seen) {
-      if (this->rootGone_(path, meta.isDir, &seen)) {
+      if (this->askRoot_(path, meta.isDir, &seen) == RootAnswer::Gone) {
         return true;
       }
-      FileMeta now;
-      if (!this->isListedMember_(path) || !poll_stat_member(path, this->directories_, now)) {
+      if (!this->isListedMember_(path)) {
         return false;
       }
-      watch_emit_present(path, meta, now, out);
-      meta = now;
+      std::unordered_map<std::string, FileMeta> found;
+      this->readMember_(path, found);
+      const auto now = found.find(path);
+      if (now == found.end()) {
+        return false;
+      }
+      if (this->racy_) [[unlikely]] {
+        this->racy_->judge(path, &meta, now->second, out);
+      }
+      watch_emit_present(path, meta, now->second, out);
+      meta = now->second;
       return true;
+    }
+
+    /** Listed file `member` into `out` as a walk reads it, with the watch the backend's walk makes for one: none by
+     *  default. */
+    virtual void readMember_(const std::string & member, std::unordered_map<std::string, FileMeta> & out) {
+      this->statMemberUnwalked_(member, out);
     }
 
     /** The roots a read found not resolving (keepRoot_), walked again and diffed where they resolve at this check: one
@@ -852,18 +883,20 @@ namespace fast_fs_hash {
       return outer;
     }
 
-    /** rootGone_ for an event's own stat: a root found resolving is not stat'ed again until the batch's hand-off. */
-    bool eventRootGone_(const std::string & path, bool isDir) {
+    /** askRoot_ for an event's own stat: a root found resolving is not stat'ed again until the batch's hand-off, its
+     *  answer the batch's (one leaving after it and back before the next check is missed: a stat per gone path less).
+     */
+    RootAnswer askEventRoot_(const std::string & path, bool isDir) {
       const size_t root = this->holdingRoot_(path, isDir);
       if (root == SIZE_MAX || std::ranges::find(this->presentRoots_, root) != this->presentRoots_.end()) {
-        return false;
+        return RootAnswer::Held;
       }
       if (!watch_resolves((*this->roots_)[root].c_str())) {
         this->keepRoot_((*this->roots_)[root]);
-        return true;
+        return RootAnswer::Gone;
       }
       this->presentRoots_.push_back(root);
-      return false;
+      return RootAnswer::Back;
     }
 
     /** A walk found root `root` missing at its start: missing for the rest of the pass, though back before its diff. */
@@ -876,10 +909,12 @@ namespace fast_fs_hash {
 
     /** Re-scan, diff against `known_` into `out`, then adopt the fresh set —
      *  recovers events dropped by an OS overflow or a structural dir change. What it finds gone under a root that does
-     *  not resolve stays known (rootGone_). */
+     *  not resolve stays known (askRoot_). */
     void rescanAllAndDiff_(std::vector<RawEvent> & out, WalkLinks * links = nullptr) {
       std::unordered_map<std::string, FileMeta> fresh;
+      RootsSeen seen;
       if (this->treeRoots_ && !this->treeRoots_->empty()) {
+        std::vector<std::string> missing;
         watch_scan_roots(
           *this->treeRoots_,
           this->ignoreOrEmpty(),
@@ -888,18 +923,22 @@ namespace fast_fs_hash {
           this->directories_,
           false,
           links,
-          &this->walksStopped_
+          &this->walksStopped_,
+          &missing
         );
+        for (const std::string & root : missing) {
+          this->rootMissing_(root, seen);
+          this->keepRoot_(root);  // one holding nothing known too: what came there since is in no event
+        }
       }
       if (this->members_) {
         this->scanMembers_(fresh);
       }
-      RootsSeen seen;
       this->adoptKeeping_(std::exchange(this->known_, {}), fresh, out, seen);
     }
 
-    /** `before` (taken out of known_) diffed to `fresh` into `out`, then `fresh` into known_ with what a root not
-     *  resolving held kept (rootGone_; `seen`: the pass's answers). */
+    /** `before` (taken out of known_) diffed to `fresh` into `out`, then `fresh` into known_ with what keepGone_ keeps:
+     *  what a root not resolving held, a listed file found again (`seen`: the pass's answers). */
     void adoptKeeping_(
       const std::unordered_map<std::string, FileMeta> & before,
       std::unordered_map<std::string, FileMeta> & fresh,
@@ -1013,11 +1052,10 @@ namespace fast_fs_hash {
           return false;
         };
         if (!read()) {
-          const size_t stated = seen.size();
           if (treeRoot) {
             this->rootMissing_(dir, seen);
-          } else if (!this->rootGone_(dir, true, &seen) && seen.size() != stated) {
-            read();  // its root may be back only since the read; one still gone is walked again at the next check
+          } else if (this->askRoot_(dir, true, &seen) == RootAnswer::Back) {
+            read();
           }
         }
         if (!rootsBelow) [[likely]] {
@@ -1709,7 +1747,7 @@ namespace fast_fs_hash {
     // A backend whose write flag may name a write before its read (FSEvents, Windows) judges a racy record by content.
     std::optional<RacyContent> racy_;
     std::vector<std::string> keptRoots_;  // keepRoot_'s, for rewalkKeptRoots_
-    std::vector<size_t> presentRoots_;  // eventRootGone_'s roots found resolving, by index in roots_, until a hand-off
+    std::vector<size_t> presentRoots_;  // askEventRoot_'s roots found resolving, by index in roots_, until a hand-off
     std::vector<std::string> rootReal_;  // each root's realpath as `roots_` lists them, empty when missing
     std::set<std::string> dangling_;  // followSymlinks: links a walk met with no target, until one resolves
     // Folders judged again at the next hand-off: a work tree started or ended (gitFolderSeen_), a rule file changed.
