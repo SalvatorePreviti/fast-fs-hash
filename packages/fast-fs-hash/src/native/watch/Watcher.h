@@ -21,11 +21,11 @@
  * are unref'd unless the caller asked `ref()` or a `flush()` is pending.
  */
 
-#include "../core/AddonData.h"
-#include "WatchGitIgnore.h"
-#include "WatchGitState.h"
-#include "WatchGlob.h"
-#include "WatchTypes.h"
+#include "core/AddonData.h"
+#include "watch/WatchGitIgnore.h"
+#include "watch/WatchGitState.h"
+#include "watch/WatchGlob.h"
+#include "watch/WatchTypes.h"
 
 #include <algorithm>
 #include <atomic>

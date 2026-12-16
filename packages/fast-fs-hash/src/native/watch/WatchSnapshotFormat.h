@@ -6,8 +6,8 @@
  * shaping its baseline and every baseline entry, in host byte order (inodes tie it to its machine anyway).
  */
 
-#include "WatchTypes.h"
-#include "Watcher.h"
+#include "watch/WatchTypes.h"
+#include "watch/Watcher.h"
 
 #include <algorithm>
 #include <cstdint>

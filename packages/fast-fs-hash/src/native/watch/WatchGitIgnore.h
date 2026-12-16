@@ -1,9 +1,9 @@
 #ifndef _FAST_FS_HASH_WATCH_GIT_IGNORE_H
 #define _FAST_FS_HASH_WATCH_GIT_IGNORE_H
 
-#include "../includes.h"
-#include "WatchGlob.h"
-#include "WatchTypes.h"
+#include "core/includes.h"
+#include "watch/WatchGlob.h"
+#include "watch/WatchTypes.h"
 
 #include <algorithm>
 #include <atomic>

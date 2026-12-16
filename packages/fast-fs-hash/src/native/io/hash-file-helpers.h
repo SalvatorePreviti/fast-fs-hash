@@ -9,9 +9,9 @@
 #ifndef _FAST_FS_HASH_HASH_FILE_HELPERS_H
 #define _FAST_FS_HASH_HASH_FILE_HELPERS_H
 
-#include "../includes.h"
-#include "../core/Hash128.h"
-#include "../core/ThreadPool.h"
+#include "core/includes.h"
+#include "core/Hash128.h"
+#include "core/ThreadPool.h"
 
 namespace fast_fs_hash {
 

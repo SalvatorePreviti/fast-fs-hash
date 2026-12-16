@@ -115,13 +115,6 @@ include_directories(${NODE_ADDON_API_DIR})
 include_directories(${NATIVE_SRC_DIR})
 # fsh_build_id.h: the native sources' hash scripts/build-native.js writes, checked against the dist's at load.
 include_directories("${CMAKE_BINARY_DIR}/generated")
-include_directories(${NATIVE_SRC_DIR}/core)
-include_directories(${NATIVE_SRC_DIR}/io)
-include_directories(${NATIVE_SRC_DIR}/workers)
-include_directories(${NATIVE_SRC_DIR}/file-hash-cache)
-include_directories(${NATIVE_SRC_DIR}/file-hash-cache/workers)
-include_directories(${NATIVE_SRC_DIR}/watch)
-include_directories(${NATIVE_SRC_DIR}/watch/backends)
 
 # Addon build function
 # Creates a .node shared library target with the given suffix and arch flags.

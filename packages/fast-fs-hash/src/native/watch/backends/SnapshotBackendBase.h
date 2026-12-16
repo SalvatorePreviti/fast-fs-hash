@@ -10,8 +10,8 @@
  * only members. kqueue fills it from its fd-per-node walk instead of `baselineKnown_`.
  */
 
-#include "PollBackend.h"  // watch_scan_roots / watch_classify_meta / watch_diff
-#include "WatchBackendBase.h"
+#include "watch/backends/PollBackend.h"  // watch_scan_roots / watch_classify_meta / watch_diff
+#include "watch/backends/WatchBackendBase.h"
 
 #ifndef _WIN32
 #  include <sys/stat.h>

@@ -11,9 +11,9 @@
  * backend does not derive from this at all — it reads the config snapshot directly.
  */
 
-#include "../Watcher.h"
-#include "../WatchGitIgnore.h"
-#include "../WatchGlob.h"
+#include "watch/Watcher.h"
+#include "watch/WatchGitIgnore.h"
+#include "watch/WatchGlob.h"
 
 #include <algorithm>
 #include <cerrno>

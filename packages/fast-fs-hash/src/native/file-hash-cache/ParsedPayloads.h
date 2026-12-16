@@ -1,8 +1,8 @@
 #ifndef _FAST_FS_HASH_PARSED_PAYLOADS_H
 #define _FAST_FS_HASH_PARSED_PAYLOADS_H
 
-#include "file-hash-cache-format.h"
-#include "../core/OwnedBuf.h"
+#include "file-hash-cache/file-hash-cache-format.h"
+#include "core/OwnedBuf.h"
 
 #include <vector>
 

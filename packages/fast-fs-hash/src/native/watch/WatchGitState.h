@@ -1,9 +1,9 @@
 #ifndef _FAST_FS_HASH_WATCH_GIT_STATE_H
 #define _FAST_FS_HASH_WATCH_GIT_STATE_H
 
-#include "../git-packed-refs-core.h"
-#include "../io/FfshFile.h"
-#include "WatchGitIgnore.h"
+#include "git/git-packed-refs-core.h"
+#include "io/FfshFile.h"
+#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <cctype>

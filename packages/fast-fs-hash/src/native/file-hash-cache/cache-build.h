@@ -6,8 +6,8 @@
 #ifndef _FAST_FS_HASH_CACHE_BUILD_H
 #define _FAST_FS_HASH_CACHE_BUILD_H
 
-#include "file-hash-cache-format.h"
-#include "OwnedBuf.h"
+#include "file-hash-cache/file-hash-cache-format.h"
+#include "core/OwnedBuf.h"
 
 namespace fast_fs_hash {
 

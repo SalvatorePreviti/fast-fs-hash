@@ -1,11 +1,11 @@
 #ifndef _FAST_FS_HASH_FILE_CACHE_BINDING_H
 #define _FAST_FS_HASH_FILE_CACHE_BINDING_H
 
-#include "CacheOpen.h"
-#include "CacheOpenLockOnly.h"
-#include "CacheWriter.h"
-#include "CacheWriteNew.h"
-#include "CacheWaitUnlocked.h"
+#include "file-hash-cache/CacheOpen.h"
+#include "file-hash-cache/CacheOpenLockOnly.h"
+#include "file-hash-cache/CacheWriter.h"
+#include "file-hash-cache/CacheWriteNew.h"
+#include "file-hash-cache/CacheWaitUnlocked.h"
 
 namespace fast_fs_hash {
 

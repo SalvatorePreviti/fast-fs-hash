@@ -1,7 +1,7 @@
 #ifndef _FAST_FS_HASH_SEMAPHORE_H
 #define _FAST_FS_HASH_SEMAPHORE_H
 
-#include "includes.h"
+#include "core/includes.h"
 
 #ifdef __APPLE__
 #  include <dispatch/dispatch.h>

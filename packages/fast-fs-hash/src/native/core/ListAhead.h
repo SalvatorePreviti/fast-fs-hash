@@ -1,11 +1,11 @@
 #ifndef _FAST_FS_HASH_LIST_AHEAD_H
 #define _FAST_FS_HASH_LIST_AHEAD_H
 
-#include "../includes.h"
-#include "AddonTask.h"
-#include "FshSemaphore.h"
-#include "NonCopyable.h"
-#include "ThreadPool.h"
+#include "core/includes.h"
+#include "core/AddonTask.h"
+#include "core/FshSemaphore.h"
+#include "core/NonCopyable.h"
+#include "core/ThreadPool.h"
 
 #include <atomic>
 #include <chrono>

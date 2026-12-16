@@ -23,7 +23,7 @@
  * streamed: checkResolutions walks it once it resolves.
  */
 
-#include "SnapshotBackendBase.h"  // known_ + classifyFile_ / baselineKnown_ / rescanAllAndDiff_
+#include "watch/backends/SnapshotBackendBase.h"  // known_ + classifyFile_ / baselineKnown_ / rescanAllAndDiff_
 
 #ifdef __APPLE__
 

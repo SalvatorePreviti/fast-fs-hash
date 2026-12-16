@@ -11,11 +11,11 @@
  * poll/FSEvents backends use, more accurate than mtime-only.
  */
 
-#include "../core/AddonWorker.h"
-#include "../io/FfshFile.h"
-#include "WatchGlob.h"
-#include "WatchTypes.h"
-#include "backends/PollBackend.h"
+#include "core/AddonWorker.h"
+#include "io/FfshFile.h"
+#include "watch/WatchGlob.h"
+#include "watch/WatchTypes.h"
+#include "watch/backends/PollBackend.h"
 
 #include <string>
 #include <unordered_map>

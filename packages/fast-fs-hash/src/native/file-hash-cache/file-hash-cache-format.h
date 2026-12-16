@@ -74,9 +74,9 @@
  *   104      8    racyWrittenNs (u64, likewise)
  */
 
-#include "cache-constants.h"
-#include "Hash128.h"
-#include "../io/PathIndex.h"
+#include "file-hash-cache/cache-constants.h"
+#include "core/Hash128.h"
+#include "io/PathIndex.h"
 
 namespace fast_fs_hash {
 

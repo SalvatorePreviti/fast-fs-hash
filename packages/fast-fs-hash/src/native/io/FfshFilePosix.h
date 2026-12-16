@@ -3,10 +3,10 @@
 
 #ifndef _WIN32
 
-#  include "../includes.h"
-#  include "../core/ThreadPool.h"
-#  include "../file-hash-cache/file-hash-cache-format.h"
-#  include "hash-file-helpers.h"
+#  include "core/includes.h"
+#  include "core/ThreadPool.h"
+#  include "file-hash-cache/file-hash-cache-format.h"
+#  include "io/hash-file-helpers.h"
 
 #  include <sys/file.h>  // IWYU pragma: keep (flock: macOS declares it in fcntl.h, Linux only here)
 #  include <sys/uio.h>

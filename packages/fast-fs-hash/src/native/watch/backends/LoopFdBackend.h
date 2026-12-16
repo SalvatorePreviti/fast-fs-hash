@@ -8,7 +8,7 @@
 
 #ifndef _WIN32
 
-#  include "SnapshotBackendBase.h"
+#  include "watch/backends/SnapshotBackendBase.h"
 
 #  include <unistd.h>
 

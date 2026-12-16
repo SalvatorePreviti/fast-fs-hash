@@ -19,7 +19,7 @@
 #ifndef _FAST_FS_HASH_BULK_DIR_SCAN_H
 #define _FAST_FS_HASH_BULK_DIR_SCAN_H
 
-#include "../includes.h"
+#include "core/includes.h"
 
 #ifdef __APPLE__
 
