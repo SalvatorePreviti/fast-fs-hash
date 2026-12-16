@@ -143,6 +143,54 @@ describe("gitTracked", () => {
     expect(answered(top, { stage: true })).toBe(list);
   });
 
+  /** The names git tags as ones its status does not check: in lower case assumed unchanged, `S` skip-worktree. */
+  const unchecked = (top: string) =>
+    git(top, ["ls-files", "-v", "-z"])
+      .toString("latin1")
+      .split("\0")
+      .filter((line) => /^[a-zS] /.test(line))
+      .map((line) => `${line.slice(2)}\0`)
+      .join("");
+
+  it("lists with unchecked the entries assumed unchanged or marked skip-worktree alone", () => {
+    const top = copy();
+    writeFileSync(join(top, "later"), "");
+    git(top, ["add", "-N", "later"]);
+    expect(answered(top, { unchecked: true })).toBe("");
+    git(top, ["update-index", "--skip-worktree", "a/run"]);
+    git(top, ["update-index", "--assume-unchanged", "top"]);
+    expect(unchecked(top)).toBe("a/run\0top\0");
+    expect(answered(top, { unchecked: true })).toBe("a/run\0top\0");
+    expect(answered(top, { unchecked: true, folders: ["a"], stage: true })).toBe(
+      listed(top, { folders: ["a/run"], stage: true }),
+    );
+  });
+
+  it("leaves out of unchecked what is on disk outside a sparse checkout, unless git is told to expect files there", () => {
+    const top = join(TMP_DIR, "sparse");
+    git(TMP_DIR, ["init", "-q", "sparse"]);
+    for (const name of ["in/f", "out/back", "out/deep/er/f", "out/deep/er/g", "out/gone", "out/now-folder", "z/f"]) {
+      mkdirSync(join(top, name, ".."), { recursive: true });
+      writeFileSync(join(top, name), name);
+    }
+    git(top, ["add", "-A"]);
+    git(top, ["commit", "-qm", "files"]);
+    git(top, ["sparse-checkout", "set", "--cone", "--no-sparse-index", "in"]);
+    const all = "out/back\0out/deep/er/f\0out/deep/er/g\0out/gone\0out/now-folder\0z/f\0";
+    expect(unchecked(top)).toBe(all);
+    expect(answered(top, { unchecked: true })).toBe(all);
+
+    mkdirSync(join(top, "out", "now-folder"), { recursive: true });
+    writeFileSync(join(top, "out", "back"), "changed");
+    const left = "out/deep/er/f\0out/deep/er/g\0out/gone\0z/f\0";
+    expect(unchecked(top)).toBe(left);
+    expect(answered(top, { unchecked: true })).toBe(left);
+
+    git(top, ["config", "sparse.expectFilesOutsideOfPatterns", "true"]);
+    expect(unchecked(top)).toBe(all);
+    expect(answered(top, { unchecked: true })).toBe(all);
+  });
+
   it("lists SHA-256 object ids whole", () => {
     const top = join(TMP_DIR, "sha256");
     git(TMP_DIR, ["init", "-q", "--object-format=sha256", "sha256"]);

@@ -1541,13 +1541,14 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
     folders,
     options?.stage ?? false,
+    options?.unchecked ?? false,
   ];
 }
 
 /**
  * The files in the index of the work tree holding `options.root`, byte for byte as `git ls-files -z` (with `stage`,
  * `git ls-files -s -z`) prints them at its top, without a git process: names from the top in byte order, each ended by
- * a NUL, an unmerged one once per stage, a submodule as one name. Reads the index again at each call, never the files.
+ * a NUL, an unmerged one once per stage, a submodule as one name. Reads the index again at each call, never a file.
  * Runs on the native thread pool.
  *
  * `null` where git would fail or only git can tell:
@@ -1577,7 +1578,7 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * }
  * const names = list?.toString().split("\0").slice(0, -1);
  * ```
- * @returns The list, empty when the index holds nothing or there is none yet, or `null`.
+ * @returns The list, empty when no entry is one asked for or there is no index yet, or `null`.
  * @throws TypeError when `folders` is no array, or a path is given in place of the options.
  */
 export async function gitTracked(options?: GitTrackedOptions): Promise<Buffer | null> {

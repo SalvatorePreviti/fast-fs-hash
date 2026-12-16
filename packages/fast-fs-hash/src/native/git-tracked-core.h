@@ -24,6 +24,7 @@ namespace fast_fs_hash {
     GitEnv env;
     std::string indexFile;  // empty: the work tree's own
     bool stage = false;
+    bool unchecked = false;  // only those git status compares with nothing on disk
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
   };
@@ -107,6 +108,7 @@ namespace fast_fs_hash {
     }
     const size_t oidSize = tree.oidSize();
     GitIndexEntries entries(index, oidSize);
+    GitUncheckedEntries unchecked(tree.top, tree.config);
     if (entries.valid()) {
       out.reserve(static_cast<size_t>(entries.reader().size()));  // more than versions 2 and 3 list
     }
@@ -119,6 +121,9 @@ namespace fast_fs_hash {
         return false;
       }
       if (!options.everything && !folders.hold(name, type == GIT_MODE_TYPE_GITLINK)) {
+        continue;
+      }
+      if (options.unchecked && !unchecked.holds(name, entry)) {
         continue;
       }
       if (options.stage) {

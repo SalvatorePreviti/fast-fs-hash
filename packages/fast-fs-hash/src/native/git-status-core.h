@@ -382,6 +382,57 @@ namespace fast_fs_hash {
     });
   }
 
+  /** The entries of the work tree at `top` git compares with nothing on disk: those marked assume-unchanged, and those
+   *  marked skip-worktree but, in a sparse checkout, for what is on disk all the same: there git drops the mark. */
+  class GitUncheckedEntries : NonCopyable {
+   public:
+    GitUncheckedEntries(const std::string & top, const GitConfig & config) :
+      top_(top), drops_(config.sparseCheckout && !config.sparseExpectsFiles) {}
+
+    /** Fastest asked in the index's order: a folder not on disk is looked for once. */
+    bool holds(const std::string & name, const GitIndexEntry & entry) {
+      return (entry.flags & 0x8000) != 0 || ((entry.extended & 0x4000) != 0 && !(this->drops_ && this->onDisk_(name)));
+    }
+
+   private:
+    bool onDisk_(const std::string & name) {
+      if (!this->gone_.empty() && name.starts_with(this->gone_)) {
+        return false;
+      }
+      if (this->there_(name, name.size())) {
+        return true;
+      }
+      for (size_t end = name.rfind('/'); end != std::string::npos && end != 0; end = name.rfind('/', end - 1)) {
+        if (name.compare(0, end + 1, this->found_) == 0) {
+          break;
+        }
+        if (this->there_(name, end)) {
+          this->found_.assign(name, 0, end + 1);
+          break;
+        }
+        this->gone_.assign(name, 0, end + 1);
+      }
+      return false;
+    }
+
+    bool there_(const std::string & name, size_t length) {
+      this->path_.assign(this->top_).append(1, '/').append(name, 0, length);
+#ifdef _WIN32
+      std::wstring w;
+      return git_wide_(this->path_, w) && ::GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+      struct stat st;
+      return ::lstat(this->path_.c_str(), &st) == 0;
+#endif
+    }
+
+    const std::string & top_;
+    const bool drops_;
+    std::string path_;
+    std::string gone_;  // the last folder found missing, with its `/`
+    std::string found_;  // the last one found there
+  };
+
   /** What git's ignore rules say of a query's untracked files, each rule file read once, as a file first needs it. */
   class GitStatusRules : NonCopyable {
    public:
@@ -513,6 +564,7 @@ namespace fast_fs_hash {
       );
     };
 
+    GitUncheckedEntries unchecked(top, config);
     std::optional<GitConversions> conversions;  // once a file's content must tell
     std::optional<GitStatusRules> rules;  // once an untracked file must be judged
     // A skip-worktree .gitignore's rules are in the index's blob: git reads them there when no file holds them.
@@ -588,8 +640,8 @@ namespace fast_fs_hash {
       if (type == GIT_MODE_TYPE_GITLINK) {
         continue;  // a submodule: its commit, git's to compare
       }
-      if ((entry.flags & 0x8000) != 0 || (entry.extended & 0x4000) != 0) {
-        out[i] = GIT_STATUS_CLEAN;  // assume-unchanged, skip-worktree: git does not look
+      if (unchecked.holds(found.front().name, entry)) {
+        out[i] = GIT_STATUS_CLEAN;
         continue;
       }
       if ((entry.extended & 0x2000) != 0) {
