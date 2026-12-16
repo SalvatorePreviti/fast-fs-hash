@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { GitStatusOptions } from "fast-fs-hash";
 import { gitAttributeSync, gitStatus, gitStatusSync } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -85,10 +86,10 @@ function changed(files: Record<string, string> = {}): string {
 }
 
 /** Each path's status (sync), the names given relative to `dir`. */
-function statuses(dir: string, names: string[]): Record<string, string> {
+function statuses(dir: string, names: string[], options: GitStatusOptions = {}): Record<string, string> {
   const answers = gitStatusSync(
     names.map((name) => join(dir, name)),
-    { root: dir, env: GIT_ENV },
+    { root: dir, env: GIT_ENV, ...options },
   );
   return Object.fromEntries(names.map((name, i) => [name, answers[i]!]));
 }
@@ -138,6 +139,104 @@ function gitSays(dir: string, names: string[], env: Record<string, string | unde
     return [name, converted && !name.includes("kept.") ? "unknown" : modified.has(name) ? "modified" : "clean"];
   });
   return Object.fromEntries(says);
+}
+
+/** Each of `names` git lists as untracked or ignored, git ls-files, status --ignored and check-ignore telling alike. */
+function gitRules(dir: string, names: string[], env: NodeJS.ProcessEnv = GIT_ENV): Record<string, string> {
+  const run = (...args: string[]) =>
+    spawnSync("git", args, { cwd: dir, env, encoding: "utf8", input: names.join("\0") }).stdout.split("\0");
+  const listed = run("ls-files", "-z", "--others", "--exclude-standard");
+  const left = run("ls-files", "-z", "--others", "--ignored", "--exclude-standard");
+  const checked = run("check-ignore", "-z", "--stdin");
+  const status = run("--no-optional-locks", "status", "--porcelain", "-z", "-uall", "--ignored=matching");
+  const marked = (mark: string, name: string) =>
+    status.some((line) => line === `${mark} ${name}` || (line.endsWith("/") && `${mark} ${name}`.startsWith(line)));
+  const says = names.flatMap((name): [string, string][] => {
+    const ignored = left.includes(name);
+    if (!ignored && !listed.includes(name)) {
+      return [];
+    }
+    expect([name, checked.includes(name), marked("!!", name), marked("??", name)]).toEqual([
+      name,
+      ignored,
+      ignored,
+      !ignored,
+    ]);
+    return [[name, ignored ? "ignored" : "untracked"]];
+  });
+  return Object.fromEntries(says);
+}
+
+const RULES = `*.log
+!keep.log
+out/
+!out/back.js
+/anchored.txt
+folder-only/
+deep/**/x.txt
+!by-exclude-kept.txt
+`;
+
+/** Rules of every file git reads, and what they judge, laid over the work tree `dir`; each name to ask. */
+function layRules(dir: string): string[] {
+  const texts: Record<string, string> = {
+    "t.log": "1",
+    "changed.log": "1",
+    "out/t.js": "1",
+    ".gitignore": RULES,
+    "src/.gitignore": "!again.log\n*.gen\n/only.txt\n",
+    "out/.gitignore": "!again.js\n",
+    "linked/rules": "*.skip\n",
+    "global-rules": "by-global.txt\n",
+  };
+  const untracked = [
+    "a.log",
+    "keep.log",
+    "UPPER.LOG",
+    "a.txt",
+    "anchored.txt",
+    "folder-only",
+    "deep/x.txt",
+    "deep/1/2/x.txt",
+    "by-global.txt",
+    "by-exclude.txt",
+    "by-exclude-kept.txt",
+    "out/new.js",
+    "out/back.js",
+    "out/again.js",
+    "out/sub/x.ts",
+    "src/a.log",
+    "src/again.log",
+    "src/b.gen",
+    "src/only.txt",
+    "src/anchored.txt",
+    "src/sub/again.log",
+    "src/sub/only.txt",
+    "src/folder-only/in.txt",
+    "linked/a.skip",
+  ];
+  for (const [name, text] of [...Object.entries(texts), ...untracked.map((name) => [name, "1"] as const)]) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  git(dir, "add", "-f", "t.log", "changed.log", "out/t.js");
+  writeFileSync(join(dir, "changed.log"), "two");
+  symlinkSync("rules", join(dir, "linked/.gitignore"));
+  symlinkSync("../src", join(dir, "linked/folder-only"), "dir");
+  symlinkSync("a.txt", join(dir, "link.log"));
+  const exclude = git(dir, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude");
+  mkdirSync(join(exclude, ".."), { recursive: true });
+  writeFileSync(exclude, "by-exclude*.txt\n");
+  git(dir, "config", "core.excludesFile", join(dir, "global-rules"));
+  return [
+    ...Object.keys(texts),
+    ...untracked,
+    "linked/.gitignore",
+    "linked/folder-only",
+    "link.log",
+    "out/sub",
+    "none.log",
+  ];
 }
 
 /** An executable `git` at `path` (its content never runs): the git on PATH whose system files are read. */
@@ -1079,5 +1178,244 @@ describe("gitStatus", () => {
     } finally {
       chmodSync(join(dir, "locked"), 0o755);
     }
+  });
+
+  it("answers ignored, when asked, for an untracked file the rules leave out, as git status --ignored and check-ignore", async () => {
+    const dir = repo({ "kept.txt": "1" });
+    const names = layRules(dir);
+    git(dir, "config", "core.ignoreCase", "false");
+    const plain = statuses(dir, names);
+    const answers = statuses(dir, names, { ignored: true });
+    const paths = [...names, "a.log"].map((name) => join(dir, name));
+
+    expect({
+      answers,
+      async: await gitStatus(paths, { root: join(dir, "src"), env: GIT_ENV, ignored: true }),
+      git: gitRules(dir, names),
+      off: statuses(dir, names, { ignored: false }),
+    }).toEqual({
+      answers: {
+        "t.log": "clean",
+        "changed.log": "modified",
+        "out/t.js": "clean",
+        ".gitignore": "untracked",
+        "src/.gitignore": "untracked",
+        "out/.gitignore": "ignored",
+        "linked/rules": "untracked",
+        "global-rules": "untracked",
+        "a.log": "ignored",
+        "keep.log": "untracked",
+        "UPPER.LOG": "untracked",
+        "a.txt": "untracked",
+        "anchored.txt": "ignored",
+        "folder-only": "untracked",
+        "deep/x.txt": "ignored",
+        "deep/1/2/x.txt": "ignored",
+        "by-global.txt": "ignored",
+        "by-exclude.txt": "ignored",
+        "by-exclude-kept.txt": "untracked",
+        "out/new.js": "ignored",
+        "out/back.js": "ignored",
+        "out/again.js": "ignored",
+        "out/sub/x.ts": "ignored",
+        "src/a.log": "ignored",
+        "src/again.log": "untracked",
+        "src/b.gen": "ignored",
+        "src/only.txt": "ignored",
+        "src/anchored.txt": "untracked",
+        "src/sub/again.log": "untracked",
+        "src/sub/only.txt": "untracked",
+        "src/folder-only/in.txt": "ignored",
+        "linked/a.skip": "untracked",
+        "linked/.gitignore": "untracked",
+        "linked/folder-only": "untracked",
+        "link.log": "ignored",
+        "out/sub": "unknown",
+        "none.log": "unknown",
+      },
+      async: [...Object.values(answers), "ignored"],
+      git: Object.fromEntries(Object.entries(answers).filter(([, state]) => /^(?:ignored|untracked)$/.test(state))),
+      off: plain,
+    });
+    expect(plain).toEqual(
+      Object.fromEntries(names.map((name) => [name, answers[name] === "ignored" ? "untracked" : answers[name]])),
+    );
+  });
+
+  it.each<[string, () => string]>([
+    ["a SHA-256 repository", () => repo({ "kept.txt": "1" }, ["--object-format=sha256"])],
+    [
+      "a linked worktree",
+      () => {
+        git(repo({ "kept.txt": "1" }), "worktree", "add", "-q", join(TMP_DIR, "linked"));
+        return realpathSync(join(TMP_DIR, "linked"));
+      },
+    ],
+    [
+      "a bare repository's worktree",
+      () => {
+        git(TMP_DIR, "clone", "-q", "--bare", repo({ "kept.txt": "1" }), "bare.git");
+        git(join(TMP_DIR, "bare.git"), "worktree", "add", "-q", join(TMP_DIR, "of-bare"), "main");
+        return realpathSync(join(TMP_DIR, "of-bare"));
+      },
+    ],
+    [
+      "a submodule",
+      () => {
+        const outer = repo({ "a.txt": "1" });
+        writeFileSync(join(outer, ".gitignore"), "*\n"); // the outer repository's rules judge no file of it
+        git(
+          outer,
+          "-c",
+          "protocol.file.allow=always",
+          "submodule",
+          "--quiet",
+          "add",
+          "-f",
+          repo({ "kept.txt": "1" }),
+          "sub",
+        );
+        return join(outer, "sub");
+      },
+    ],
+    [
+      "a repository with no index",
+      () => {
+        const dir = repo({ "kept.txt": "1" });
+        rmSync(join(dir, ".git", "index"));
+        return dir;
+      },
+    ],
+    [
+      "a case-folding repository",
+      () => {
+        const dir = repo({ "kept.txt": "1" });
+        git(dir, "config", "core.ignoreCase", "true");
+        return dir;
+      },
+    ],
+  ])("tells ignored from untracked as git does in %s", (_, make) => {
+    const dir = make();
+    const names = layRules(dir);
+    const says = gitRules(dir, names);
+    const answers = statuses(dir, names, { ignored: true });
+
+    expect(Object.values(says)).toContain("ignored");
+    expect(answers).toEqual({ ...statuses(dir, names), ...says });
+  });
+
+  it("tells ignored from untracked as git does over a split index and one of version 4", () => {
+    const dir = repo({ "kept.txt": "1" });
+    const names = layRules(dir);
+    const says = gitRules(dir, names);
+    const tracked = statuses(dir, names);
+
+    for (const to of ["--split-index", "--index-version=4"]) {
+      git(dir, "update-index", to);
+      expect([to, statuses(dir, names, { ignored: true })]).toEqual([to, { ...tracked, ...says }]);
+    }
+  });
+
+  it("answers unknown, asked for ignored, only below a folder whose .gitignore git reads from the index", () => {
+    const dir = repo({ "in/a.txt": "1", "out/.gitignore": "*.gen\n", "out/sub/a.txt": "1" });
+    git(dir, "update-index", "--skip-worktree", "out/.gitignore");
+    rmSync(join(dir, "out", ".gitignore"));
+    const names = ["in/b.gen", "out/b.gen", "out/sub/b.gen", "out/sub/b.txt"];
+    for (const name of names) {
+      writeFileSync(join(dir, name), "1");
+    }
+
+    expect({
+      git: gitRules(dir, names),
+      answers: statuses(dir, [...names, "out/.gitignore", "out/sub/a.txt"], { ignored: true }),
+    }).toEqual({
+      git: {
+        "in/b.gen": "untracked",
+        "out/b.gen": "ignored",
+        "out/sub/b.gen": "ignored",
+        "out/sub/b.txt": "untracked",
+      },
+      answers: {
+        "in/b.gen": "untracked",
+        "out/b.gen": "unknown",
+        "out/sub/b.gen": "unknown",
+        "out/sub/b.txt": "unknown",
+        "out/.gitignore": "clean",
+        "out/sub/a.txt": "clean",
+      },
+    });
+  });
+
+  it("answers unknown for an untracked file, asked for ignored, where only git can tell the rules", () => {
+    const names = ["a.log", "a.txt", "t.log"];
+    const make = (...config: string[][]) => {
+      const dir = repo({ "t.log": "1", "a.txt": "1" });
+      git(dir, "rm", "-q", "--cached", "a.txt");
+      writeFileSync(join(dir, "a.log"), "1");
+      writeFileSync(join(dir, ".git", "info", "exclude"), "*.log\n");
+      for (const each of config) {
+        git(dir, "config", ...each);
+      }
+      return dir;
+    };
+    writeFileSync(join(TMP_DIR, "by-env"), "*.txt\n");
+    const env = (...pairs: [key: string, value: string][]) => ({
+      ...GIT_ENV,
+      GIT_CONFIG_COUNT: `${pairs.length}`,
+      ...Object.fromEntries(
+        pairs.flatMap(([key, value], i) => [
+          [`GIT_CONFIG_KEY_${i}`, key],
+          [`GIT_CONFIG_VALUE_${i}`, value],
+        ]),
+      ),
+    });
+    const told = { "a.log": "ignored", "a.txt": "untracked", "t.log": "clean" };
+    const untold = { "a.log": "unknown", "a.txt": "unknown", "t.log": "clean" };
+    const ask = (dir: string, options: GitStatusOptions = {}) => {
+      expect(statuses(dir, names, options)).toEqual({ ...told, "a.log": "untracked" });
+      return statuses(dir, names, { ...options, ignored: true });
+    };
+    const headless = make();
+    rmSync(join(headless, ".git", "HEAD")); // no git directory now: git looks further up
+    const byEnv = env(["color.ui", "never"], ["Core.excludesFile", join(TMP_DIR, "by-env")]);
+
+    expect(gitRules(make(), names, byEnv)).toEqual({ "a.log": "ignored", "a.txt": "ignored" });
+    expect({
+      told: ask(make()),
+      otherEnv: ask(make(), { env: env(["color.ui", "never"]) }),
+      byEnv: ask(make(), { env: byEnv }),
+      byCommandLine: ask(make(), { env: { ...GIT_ENV, GIT_CONFIG_PARAMETERS: "'core.excludesFile'='/x'" } }),
+      otherHome: ask(make(["core.excludesFile", "~nobody/rules"])),
+      laterFormat: ask(make(["core.repositoryFormatVersion", "1"], ["extensions.later", "true"])),
+      bare: ask(make(["core.bare", "true"])),
+      elsewhere: ask(make(["core.worktree", "../.."])),
+      headless: ask(headless),
+    }).toEqual({
+      told,
+      otherEnv: told,
+      byEnv: untold,
+      byCommandLine: untold,
+      otherHome: untold,
+      laterFormat: untold,
+      bare: untold,
+      elsewhere: untold,
+      headless: untold,
+    });
+  });
+
+  it("answers unknown, asked for ignored, for a non-ASCII name under core.precomposeUnicode with no index", () => {
+    const dir = join(TMP_DIR, `r${dirSeq++}`);
+    mkdirSync(dir);
+    git(dir, "init", "-q");
+    git(dir, "config", "core.precomposeUnicode", "true");
+    const composed = `${String.fromCharCode(0xe9)}.txt`;
+    const decomposed = composed.normalize("NFD"); // the rule names it only once git composes it
+    writeFileSync(join(dir, ".gitignore"), `${composed}\n`);
+    writeFileSync(join(dir, decomposed), "1");
+
+    expect(statuses(realpathSync(dir), [decomposed, ".gitignore"], { ignored: true })).toEqual({
+      [decomposed]: "unknown",
+      ".gitignore": "untracked",
+    });
   });
 });

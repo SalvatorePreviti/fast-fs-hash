@@ -5,7 +5,8 @@
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
  * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
- * - `"untracked"`: not in the index, ignored or not ({@link GitIgnore} tells which).
+ * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
+ * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
@@ -16,7 +17,8 @@
  *   not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf`. Where
  *   only git can read the attributes (`attr.tree`, a `core.attributesFile` starting with `~user/` or `%(prefix)/`, a
  *   `.gitattributes` in the index and not on disk), each such file. Or the path, with non-ASCII bytes, is not in the
- *   index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
+ *   index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink. With
+ *   {@link GitStatusOptions.ignored}, also an untracked file whose rules only git can tell, as that option says.
  */
 export type GitFileStatus =
   | "clean"
@@ -24,12 +26,14 @@ export type GitFileStatus =
   | "added"
   | "deleted"
   | "untracked"
+  | "ignored"
   | "unmerged"
   | "tracked"
   | "unknown";
 
-/** Options for {@link gitStatus} / {@link gitStatusSync} and {@link gitAttribute} / {@link gitAttributeSync}. */
-export interface GitStatusOptions {
+/** The work tree a git query asks, and how its config is found: {@link gitAttribute} / {@link gitAttributeSync} take
+ *  these alone. */
+export interface GitTreeOptions {
   /** A folder in the work tree to ask (relative: against the working directory): the innermost one holding a
    *  `.git` at or above it. Default the working directory. */
   root?: string | undefined;
@@ -37,8 +41,24 @@ export interface GitStatusOptions {
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
+/** Options for {@link gitStatus} / {@link gitStatusSync}. */
+export interface GitStatusOptions extends GitTreeOptions {
+  /**
+   * Answer `"ignored"`, not `"untracked"`, for an untracked file the rules of `.gitignore`, `info/exclude` and
+   * `core.excludesFile` leave out, as `git status --ignored` marks it. One below an ignored folder is ignored too; a
+   * tracked file keeps its own state, whatever the rules say. Default `false`.
+   *
+   * An untracked file answers `"unknown"` where only git can tell its rules: a `.gitignore` above it is marked
+   * skip-worktree; `core.excludesFile` starts with `~user/` or `%(prefix)/`; `env` sets `GIT_CONFIG_PARAMETERS`, or a
+   * `core.`, `extensions.` or `include` key by `GIT_CONFIG_COUNT`; its name is not ASCII under
+   * `core.precomposeUnicode`; or git would not open the repository with its work tree there (bare, `core.worktree`
+   * elsewhere, a config it refuses, a format or extension not every git knows).
+   */
+  ignored?: boolean | undefined;
+}
+
 /** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
-export interface GitUntrackedOptions extends GitStatusOptions {
+export interface GitUntrackedOptions extends GitTreeOptions {
   /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
    *  or above its real path. Default the working directory. */
   root?: string | undefined;
@@ -59,7 +79,7 @@ export interface GitUntrackedOptions extends GitStatusOptions {
 }
 
 /** Options for {@link gitConfigEntries} / {@link gitConfigEntriesSync}. */
-export interface GitConfigOptions extends GitStatusOptions {
+export interface GitConfigOptions extends GitTreeOptions {
   /** A folder in the work tree (relative: against the working directory): the innermost one holding a `.git` at or
    *  above its real path. Default the working directory. */
   root?: string | undefined;

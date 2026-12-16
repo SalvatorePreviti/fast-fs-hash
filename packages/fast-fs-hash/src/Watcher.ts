@@ -10,6 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
+  NativeGitStatusArgs,
   NativeGitUntrackedArgs,
   WatchNativeBatch,
   WatchNativeConfig,
@@ -25,6 +26,7 @@ import type {
   GitConfigEntry,
   GitConfigOptions,
   GitStatusOptions,
+  GitTreeOptions,
   GitUntrackedOptions,
   WatchBackend,
   WatchBackendName,
@@ -1305,12 +1307,25 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "unmerged",
   "unknown",
   "tracked",
+  "ignored",
 ];
 
-function gitStatusNames(codes: Uint8Array): GitFileStatus[] {
+/** The native call's arguments. */
+function gitStatusArgs(paths: readonly string[], options: GitStatusOptions | undefined): NativeGitStatusArgs {
+  return [rootOf(options), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env), options?.ignored ?? false];
+}
+
+/** Whether the ignored are asked for and env's own config, which is not read, may change them. */
+function gitIgnoredUntold(options: GitStatusOptions | undefined): boolean {
+  return (options?.ignored ?? false) && envConfigDecides(options?.env ?? process.env);
+}
+
+/** `untold`: an untracked file's answer is git's to give. */
+function gitStatusNames(codes: Uint8Array, untold: boolean): GitFileStatus[] {
   const out = new Array<GitFileStatus>(codes.length);
   for (let i = 0; i < codes.length; ++i) {
-    out[i] = GIT_STATUS_NAMES[codes[i]!]!;
+    const name = GIT_STATUS_NAMES[codes[i]!]!;
+    out[i] = untold && (name === "untracked" || name === "ignored") ? "unknown" : name;
   }
   return out;
 }
@@ -1320,6 +1335,9 @@ function gitStatusNames(codes: Uint8Array): GitFileStatus[] {
  * without a git process: the index, git's config and the file's stat; its attributes only when git does not trust
  * that stat, its content only when the size does not tell. Reads them again at each call. Runs on the native thread
  * pool.
+ *
+ * With `options.ignored`, an untracked file git's ignore rules leave out answers `"ignored"`, the ignore files of the
+ * folders above such files read too, each once.
  *
  * @example
  * ```ts
@@ -1332,9 +1350,8 @@ function gitStatusNames(codes: Uint8Array): GitFileStatus[] {
  * @returns One {@link GitFileStatus} per path.
  */
 export async function gitStatus(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
-  return gitStatusNames(
-    await nativeGitStatus(rootOf(options), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
-  );
+  const untold = gitIgnoredUntold(options);
+  return gitStatusNames(await nativeGitStatus(...gitStatusArgs(paths, options)), untold);
 }
 
 /**
@@ -1343,9 +1360,7 @@ export async function gitStatus(paths: readonly string[], options?: GitStatusOpt
  * @returns One {@link GitFileStatus} per path.
  */
 export function gitStatusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
-  return gitStatusNames(
-    nativeGitStatusSync(rootOf(options), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
-  );
+  return gitStatusNames(nativeGitStatusSync(...gitStatusArgs(paths, options)), gitIgnoredUntold(options));
 }
 
 /**
@@ -1375,7 +1390,7 @@ export function gitStatusSync(paths: readonly string[], options?: GitStatusOptio
 export async function gitAttribute(
   paths: readonly string[],
   name: string,
-  options?: GitStatusOptions,
+  options?: GitTreeOptions,
 ): Promise<(string | null)[]> {
   return nativeGitAttribute(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
@@ -1387,11 +1402,7 @@ export async function gitAttribute(
  * @returns One state per path.
  * @throws TypeError when `name` is not an attribute name, or a path is given in place of the options.
  */
-export function gitAttributeSync(
-  paths: readonly string[],
-  name: string,
-  options?: GitStatusOptions,
-): (string | null)[] {
+export function gitAttributeSync(paths: readonly string[], name: string, options?: GitTreeOptions): (string | null)[] {
   return nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
 

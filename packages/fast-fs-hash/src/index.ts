@@ -125,6 +125,7 @@ export type {
   GitFileStatus,
   GitIgnoreOptions,
   GitStatusOptions,
+  GitTreeOptions,
   GitUntrackedOptions,
   WatchBackend,
   WatchBackendName,

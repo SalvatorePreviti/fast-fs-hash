@@ -1351,6 +1351,19 @@ namespace fast_fs_hash {
       return top;
     }
 
+    /** Takes work tree `top`'s config as its caller read it, before any query under it, so that it is read once; false
+     *  where only git resolves its core.excludesFile (no rule is then read from it). */
+    bool takeTop(const std::string & top, const std::string & commonDir, const GitConfig & config) {
+      const std::scoped_lock lk(this->mu_);
+      Folder & state = this->folders_[top];
+      this->setTop_(state, top, true, true);
+      state.topRead = true;
+      readExclude_(commonDir, state);
+      const bool told = this->takeConfig_(top, config, state.config, state.topFiles);
+      this->readExcludesFile_(state);
+      return told;
+    }
+
     /** The frames judging the entries of `folder`, its own `.gitignore` included: its innermost work tree's only,
      *  as a walk reaching it from its root needs them. */
     void folderFrames(const std::string & folder, std::vector<GitFrame> & out) {
@@ -1726,12 +1739,40 @@ namespace fast_fs_hash {
       }
       git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, files, gitDir, commonDir);
       TopConfig topConfig;
-      topConfig.ignoreCase = config.ignoreCase == 1;
-      topConfig.worktreeConfig = config.worktreeConfig;
-      const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
-      topConfig.excludesPath =
-        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, files).value_or(std::string());
+      this->takeConfig_(top, config, topConfig, files);
       return topConfig;
+    }
+
+    /** `config`, read for `top`, as the rules need it; false where only git resolves core.excludesFile. */
+    bool takeConfig_(
+      const std::string & top, const GitConfig & config, TopConfig & out, GitStampedFiles & files
+    ) const {
+      out.ignoreCase = config.ignoreCase == 1;
+      out.worktreeConfig = config.worktreeConfig;
+      const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
+      const std::optional<std::string> file =
+        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, files);
+      out.excludesPath = file.value_or(std::string());
+      return file.has_value();
+    }
+
+    static void readExclude_(const std::string & commonDir, Folder & state) {
+      const std::string exclude = commonDir + "/info/exclude";
+      state.exclude = readRules_(exclude, false, state.topFiles.emplace_back(exclude, GitFileStamp()).second);
+    }
+
+    /** The excludes file a top's config names, read once for every top naming it. */
+    void readExcludesFile_(Folder & state) {
+      if (state.config.excludesPath.empty()) {
+        return;
+      }
+      auto it = this->excludesFiles_.find(state.config.excludesPath);
+      if (it == this->excludesFiles_.end()) {
+        ExcludesFile read;
+        read.rules = readRules_(state.config.excludesPath, false, read.stamp);
+        it = this->excludesFiles_.emplace(state.config.excludesPath, std::move(read)).first;
+      }
+      state.excludesFile = it->second.rules;
     }
 
     /** A top's git directory read: info/exclude, its config, the excludes file it names. */
@@ -1741,18 +1782,9 @@ namespace fast_fs_hash {
       std::string gitDir;
       std::string commonDir;
       git_top_dirs_(top, state.topFiles, gitDir, commonDir);
-      const std::string exclude = commonDir + "/info/exclude";
-      state.exclude = readRules_(exclude, false, state.topFiles.emplace_back(exclude, GitFileStamp()).second);
+      readExclude_(commonDir, state);
       state.config = this->topConfig_(top, gitDir, commonDir, state.topFiles);
-      if (!state.config.excludesPath.empty()) {
-        auto it = this->excludesFiles_.find(state.config.excludesPath);
-        if (it == this->excludesFiles_.end()) {
-          ExcludesFile read;
-          read.rules = readRules_(state.config.excludesPath, false, read.stamp);
-          it = this->excludesFiles_.emplace(state.config.excludesPath, std::move(read)).first;
-        }
-        state.excludesFile = it->second.rules;
-      }
+      this->readExcludesFile_(state);
     }
 
     /** `files` takes `fresh`'s stamps when it holds every file `fresh` read and `changed` is one of them (a re-read
