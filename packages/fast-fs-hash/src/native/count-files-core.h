@@ -18,9 +18,8 @@
  * getattrlist(ATTR_DIR_ENTRYCOUNT) — an O(1) read, no enumeration. Falls back to
  * the walk when the attribute is unavailable (network / FAT / missing dir).
  *
- * `dir_stats_run` additionally breaks the count into files/dirs/others and sums
- * regular-file sizes (a BigInt on the JS side). It stats only regular files for
- * their size (POSIX, relative to the open folder); on Win32 the size is already in WIN32_FIND_DATAW.
+ * `dir_stats_run` (POSIX: dir-stats-walk.h) additionally breaks the count into files/dirs/others and sums
+ * regular-file sizes (a BigInt on the JS side), which Win32 has in WIN32_FIND_DATAW.
  *
  * A subdirectory is opened by name under its parent's open folder, without following a link (POSIX), so neither it nor
  * a folder above it swapped for a link after the listing is walked; a root that is a link is followed.
@@ -40,7 +39,6 @@
 #include <vector>
 
 // Vendored git/rsync-style glob matcher (deps/wildmatch), same as the watcher.
-#include "io/bulk-dir-scan.h"
 #include "wildmatch.h"
 
 #ifndef _WIN32
@@ -51,6 +49,9 @@
 #endif
 #ifdef __APPLE__
 #  include <sys/attr.h>
+#endif
+#ifdef _WIN32
+#  include "core/ThreadPool.h"
 #endif
 
 namespace fast_fs_hash {
@@ -67,10 +68,20 @@ namespace fast_fs_hash {
     bool recursive;  // descend into subdirectories
     bool onlyFiles;  // count only regular files (exclude dirs / symlinks / …)
     bool skipHidden;  // drop dot-prefixed names (and don't descend dotdirs)
+    // dir_stats_run's alone.
+    bool bytes = true;  // sum the sizes
+    bool diskBytes = false;  // measure the disk space (POSIX)
   };
 
   struct CountFilesResult {
     uint64_t count = 0;
+  };
+
+  /** A file of several hard links, as one of them showed it. */
+  struct DirStatsLinked {
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t diskBytes;
   };
 
   struct DirStatsResult {
@@ -79,6 +90,29 @@ namespace fast_fs_hash {
     uint64_t dirs = 0;  // directories
     uint64_t others = 0;  // symlinks / fifos / sockets / …
     uint64_t bytes = 0;  // sum of regular-file sizes; returned to JS as a BigInt
+    bool measured = false;  // whether the two below are given
+    uint64_t diskBytes = 0;  // without the files in `linked`, each added once when the scan ends
+    uint64_t unreadable = 0;  // entries gone or not readable
+    std::vector<DirStatsLinked> linked;  // one per link met
+
+    void addDisk(uint64_t dev, uint64_t ino, uint64_t links, uint64_t space) noexcept {
+      if (links > 1) {
+        this->linked.push_back({.dev = dev, .ino = ino, .diskBytes = space});
+      } else {
+        this->diskBytes += space;
+      }
+    }
+
+    void add(const DirStatsResult & other) noexcept {
+      this->count += other.count;
+      this->files += other.files;
+      this->dirs += other.dirs;
+      this->others += other.others;
+      this->bytes += other.bytes;
+      this->diskBytes += other.diskBytes;
+      this->unreadable += other.unreadable;
+      this->linked.insert(this->linked.end(), other.linked.begin(), other.linked.end());
+    }
   };
 
   /** True when any filter is configured. Hoisted out of scan loops: with no
@@ -191,6 +225,7 @@ namespace fast_fs_hash {
   struct CountQueued {
     std::shared_ptr<CountOpenDir> parent;
     std::string name;
+    bool measured = false;  // dir_stats_run only: its entries' disk space counts
   };
 
   /** `queued`'s folder opened; its hold on the parent dropped. */
@@ -316,158 +351,6 @@ namespace fast_fs_hash {
     }
   }
 
-  /** Like count_files_run but also breaks the count into files/dirs/others and
-   *  sums regular-file sizes. Only regular files are stat'd for their size. */
-  inline void dir_stats_run(
-    const std::vector<std::string> & roots, const CountFilesOptions & opts, DirStatsResult & res
-  ) noexcept {
-    const bool hasFilter = count_has_filter_(opts);
-    const bool hasExclude = !opts.excludeGlobs->empty();
-    std::vector<CountQueued> stack = count_queue_roots_(roots);
-
-    while (!stack.empty()) {
-      CountQueued queued = std::move(stack.back());
-      stack.pop_back();
-      const int fd = count_open_queued_(queued);
-      if (fd < 0) {
-        continue;
-      }
-
-#  ifdef __APPLE__
-      // Bulk enumeration replaces one lstat per file with a shared syscall, stopping at `max`. Accumulate locally so
-      // a mid-iteration failure can be discarded, the folder then read again by readdir from its start.
-      const uint64_t budget = opts.max == 0 ? 0 : opts.max - res.count;  // res.count < opts.max while the walk runs
-      DirStatsResult bulk;
-      std::vector<std::string> subdirs;
-      const bool ok = fsh_bulk_scan_fd(fd, [&](const BulkDirEntry & entry) -> bool {
-        const char * name = entry.name;
-        const size_t nlen = entry.nameLen;
-        const int kind = entry.kind;
-        if (opts.skipHidden && name[0] == '.') {
-          return true;
-        }
-        if (kind == 1 && opts.recursive && !(hasExclude && count_name_excluded_(name, opts))) {
-          subdirs.emplace_back(name, nlen);
-        }
-        if (opts.onlyFiles && kind != 2) {
-          return true;
-        }
-        if (hasFilter && !count_name_matches_(name, nlen, opts)) {
-          return true;
-        }
-        if (kind == 2) {
-          ++bulk.files;
-          bulk.bytes += entry.size;
-        } else if (kind == 1) {
-          ++bulk.dirs;
-        } else {
-          ++bulk.others;
-        }
-        ++bulk.count;
-        return budget == 0 || bulk.count < budget;
-      });
-      if (ok) {
-        res.count += bulk.count;
-        res.files += bulk.files;
-        res.dirs += bulk.dirs;
-        res.others += bulk.others;
-        res.bytes += bulk.bytes;
-        if (budget != 0 && bulk.count >= budget) {
-          ::close(fd);
-          return;
-        }
-        if (subdirs.empty()) {
-          ::close(fd);
-          continue;
-        }
-        const auto self = std::make_shared<CountOpenDir>(fd);
-        for (auto & subdir : subdirs) {
-          stack.push_back(CountQueued{.parent = self, .name = std::move(subdir)});
-        }
-        continue;
-      }
-#  endif
-
-      DIR * dirStream = ::fdopendir(fd);
-      if (dirStream == nullptr) {
-        ::close(fd);
-        continue;
-      }
-#  ifdef __APPLE__
-      ::rewinddir(dirStream);  // the failed bulk read moved the offset
-#  endif
-      std::shared_ptr<CountOpenDir> self;  // made at the first subfolder queued, which it outlives this listing for
-
-      struct dirent * entry;
-      while ((entry = ::readdir(dirStream)) != nullptr) {
-        const char * name = entry->d_name;
-        if (name[0] == '.') {
-          if (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')) {
-            continue;  // "." / ".."
-          }
-          if (opts.skipHidden) {
-            continue;
-          }
-        }
-
-        int kind = 0;
-#  ifdef DT_DIR
-        switch (entry->d_type) {
-          case DT_DIR: kind = 1; break;
-          case DT_REG: kind = 2; break;
-          case DT_UNKNOWN: kind = 0; break;
-          default: kind = 3; break;
-        }
-#  endif
-        struct stat st;
-        bool haveStat = false;
-        if (kind == 0) {
-          if (::fstatat(::dirfd(dirStream), name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-            continue;
-          }
-          haveStat = true;
-          kind = S_ISDIR(st.st_mode) ? 1 : (S_ISREG(st.st_mode) ? 2 : 3);
-        }
-
-        if (kind == 1 && opts.recursive && !(hasExclude && count_name_excluded_(name, opts))) {
-          if (!self) {
-            self = std::make_shared<CountOpenDir>(fd);
-            self->dir = dirStream;
-          }
-          stack.push_back(CountQueued{.parent = self, .name = name});  // descend real dirs only
-        }
-        if (opts.onlyFiles && kind != 2) {
-          continue;
-        }
-        if (hasFilter && !count_name_matches_(name, count_dirent_namlen_(entry), opts)) {
-          continue;
-        }
-
-        if (kind == 2) {
-          if (!haveStat && ::fstatat(::dirfd(dirStream), name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-            continue;  // vanished mid-scan → skip (tolerant)
-          }
-          ++res.files;
-          res.bytes += static_cast<uint64_t>(st.st_size);
-        } else if (kind == 1) {
-          ++res.dirs;
-        } else {
-          ++res.others;
-        }
-        ++res.count;
-        if (opts.max != 0 && res.count >= opts.max) {
-          if (!self) {
-            ::closedir(dirStream);
-          }
-          return;
-        }
-      }
-      if (!self) {
-        ::closedir(dirStream);
-      }
-    }
-  }
-
 #else  // _WIN32
 
   /** UTF-16 → UTF-8. */
@@ -568,7 +451,7 @@ namespace fast_fs_hash {
   /** Like count_files_run but also breaks the count into files/dirs/others and
    *  sums regular-file sizes — free from WIN32_FIND_DATAW, no extra stat. */
   inline void dir_stats_run(
-    const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
+    ThreadPool & /*pool*/, const std::vector<std::string> & roots, const CountFilesOptions & o, DirStatsResult & res
   ) noexcept {
     const bool hasFilter = count_has_filter_(o);
     const bool hasExclude = !o.excludeGlobs->empty();

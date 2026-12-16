@@ -43,8 +43,8 @@ export interface PruneResult {
   deletedPaths?: string[];
 }
 
-/** Result of {@link dirStats} / {@link dirStatsSync}. */
-export interface DirStats {
+/** Result of {@link dirStats} / {@link dirStatsSync} where `bytes` may be turned off. */
+export interface DirStatsCounts {
   /** Total matched entries (`files + dirs + others`). */
   count: number;
   /** Number of regular files among the matches. */
@@ -53,7 +53,25 @@ export interface DirStats {
   dirs: number;
   /** Number of other entries (symlinks, fifos, sockets, …) among the matches. */
   others: number;
-  /** Sum of the matched regular files' sizes in bytes, as a `bigint` (handles multi-TB totals). */
+  /**
+   * Sum of the matched regular files' sizes in bytes, as a `bigint` (handles multi-TB totals). Absent with
+   * {@link DirStatsOptions.bytes} `false`.
+   */
+  bytes?: bigint;
+  /**
+   * With {@link DirStatsOptions.diskBytes}: the bytes the matched entries and each path given take on disk, as a
+   * `bigint`. Absent unless asked, and on Windows.
+   */
+  diskBytes?: bigint;
+  /**
+   * With {@link DirStatsOptions.diskBytes}: how many entries `diskBytes` lacks, as they were gone or could not be read,
+   * a directory that could not be listed and a path given that does not exist included. Absent when `diskBytes` is.
+   */
+  unreadable?: number;
+}
+
+/** Result of {@link dirStats} / {@link dirStatsSync}. */
+export interface DirStats extends DirStatsCounts {
   bytes: bigint;
 }
 
@@ -89,6 +107,34 @@ export interface CountFilesOptions {
    * macOS O(1) fast path.
    */
   skipHidden?: boolean;
+}
+
+/** Options for {@link dirStats} / {@link dirStatsSync}. */
+export interface DirStatsOptions extends CountFilesOptions {
+  /**
+   * Sum the files' sizes in {@link DirStats.bytes}. Default `true`. `false` leaves `bytes` out: on Linux and macOS that
+   * saves reading each file's size, the main cost of the scan. On Windows sizes cost nothing.
+   */
+  bytes?: boolean;
+  /**
+   * Give the space on disk too, in {@link DirStats.diskBytes}, as `du` counts it: what each matched entry is allocated,
+   * a directory and a link itself included, so a sparse or compressed file counts less than its size. Default `false`.
+   * On macOS it adds next to nothing to `bytes`; on Linux, one read more for each directory and each link.
+   *
+   * - Everything counts once over all the paths given: a file of several hard links, a directory given twice or inside
+   *   another one given.
+   * - Each path given counts itself too, whatever the filters: a directory, a file, or a link, whose target's entries
+   *   then count in the other figures only.
+   * - An entry that is gone or cannot be read never throws: it counts in {@link DirStats.unreadable}.
+   *
+   * Not on Windows, where both figures are absent.
+   */
+  diskBytes?: boolean;
+}
+
+/** {@link DirStatsOptions} that keep {@link DirStats.bytes} in the result. */
+export interface DirStatsSizedOptions extends DirStatsOptions {
+  bytes?: true;
 }
 
 /**

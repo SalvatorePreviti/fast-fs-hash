@@ -1749,6 +1749,12 @@ console.log(`${count} entries (${files} files, ${dirs} dirs), ${bytes} bytes`); 
 const js = await dirStats("dist", { recursive: true, extensions: "js" });
 console.log(`${(Number(js.bytes) / 1e6).toFixed(1)} MB across ${js.files} files`);
 
+// What it takes on disk, as `du -sk` counts it: `diskBytes` is a bigint too, absent on Windows
+const { diskBytes, unreadable } = await dirStats(["dist", "node_modules"], { recursive: true, diskBytes: true });
+
+// Counts alone, with no size read
+const counts = await dirStats("src", { recursive: true, bytes: false });
+
 // Sync variant
 const here = dirStatsSync(".");
 ```
@@ -1758,7 +1764,24 @@ const here = dirStatsSync(".");
 | `dirStats(dir, options?)`     | Breakdown + summed size on the pool thread → `Promise<DirStats>` |
 | `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`               |
 
-`DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`.
+`DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`. Beside the options of
+[`countFiles`](#count-files), two choose the figures that cost something; the counts come free with the listing:
+
+| Option      | Type      | Default | Description                                                                                                        |
+| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
+| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size, most of the time on Linux and macOS. |
+| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Next to free on macOS; a read more per folder and link on Linux. |
+
+`diskBytes` is what the matched entries are allocated, as `du` counts it:
+
+- Folders and links count themselves; a link is never followed. A sparse or compressed file counts less than its size.
+- Everything counts once over all the paths given: a file of several hard links, a path given twice or inside another.
+- Each path given counts itself too, whatever the filters: a folder, a file or a link. The entries of a link's target
+  then count in the other figures only.
+- An entry that is gone or cannot be read never throws: `unreadable` counts it, as it does a path that does not exist.
+- On Windows both figures are absent.
+
+A tree of many folders is read by a few pool threads at once, unless `max` is set.
 
 ---
 

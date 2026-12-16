@@ -278,6 +278,52 @@ describe("pruneFiles moveTo", () => {
       }
     });
 
+    it.skipIf(process.platform === "win32")(
+      "is no candidate when it holds a link of the chain moveTo goes through, its first, middle or last part a link",
+      async () => {
+        const seen = new Map<string, unknown>();
+        for (const [name, spell] of Object.entries({
+          "to the next by its path": (held: string, first: string) => (symlinkSync(held, first), first),
+          "to the next two by relative paths": (held: string, first: string) => (
+            symlinkSync(`./${relative(join(first, ".."), held)}`, `${first}-mid`),
+            symlinkSync("./first-mid//", first),
+            first
+          ),
+          "above the folder": (held: string, first: string) => (symlinkSync(held, first), join(first, "day")),
+          "through a link's own parent": (held: string, first: string) => (
+            symlinkSync(join(held, "..", "x"), `${first}-x`),
+            symlinkSync(`${first}-x/../link`, first),
+            first
+          ),
+        })) {
+          const dir = files(freshDir(), { "holder/x/y": "h", "a/x": "a", "b/x": "b" });
+          const outside = freshDir();
+          symlinkSync(outside, join(dir, "holder", "link"));
+          utimesSync(join(dir, "holder"), 1, 1); // the stalest: the first to go
+          const moveTo = spell(join(dir, "holder", "link"), join(freshDir(), "first"));
+
+          const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo });
+
+          seen.set(name, [r, readdirSync(dir).sort(), Object.values(tree(outside))]);
+        }
+        const moved = [{ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 }, ["b", "holder"], ["a"]];
+        expect(Object.fromEntries(seen)).toEqual({
+          "to the next by its path": moved,
+          "to the next two by relative paths": moved,
+          "above the folder": moved,
+          "through a link's own parent": moved,
+        });
+      },
+    );
+
+    it.skipIf(process.platform === "win32")("ends on a moveTo that is a link to itself", async () => {
+      const dir = files(freshDir(), { "a/x": "a", "b/x": "b" });
+      const loop = join(freshDir(), "loop");
+      symlinkSync("./loop", loop);
+      const r = await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo: loop, dryRun: true });
+      expect(r).toEqual({ scanned: 2, deleted: 1, deletedBytes: 1n, errors: 0, kept: 1 });
+    });
+
     it("is no candidate for a sweep it is made under by another one", async () => {
       // Empty folders listed before it, for the other sweep to make the folder while this one is still at them.
       const empty = Array.from({ length: 50 }, freshDir);
