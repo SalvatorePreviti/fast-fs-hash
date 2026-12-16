@@ -48,8 +48,9 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
+/** Without the upkeep a commit leaves running in .git/objects, where the wipe of TMP_DIR meets it. */
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
 }
 
 const PAST = new Date(Date.now() - 60_000);

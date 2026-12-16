@@ -3,11 +3,11 @@
 /**
  * Generates build-hash.json with SHA-256 hashes, sizes and line counts of:
  *   - JS/TS build artifacts (dist/)
- *   - Source code in 3 categories: ts, native (C++), cmake (xxHash dependency)
+ *   - Source code by category: ts, native (C++), deps (the vendored C libraries), cmake
  *   - package.json dependency/security info
  *
  * Uses glob to discover files dynamically — no hardcoded file lists.
- * Runs automatically at the end of `npm run build:ts`.
+ * Runs automatically at the end of `npm run build:ts`. Holds no build time: the same sources give the same file.
  * The file is committed to the repo for supply-chain verification.
  */
 
@@ -31,7 +31,7 @@ import {
 const { dir: PKG_DIR, srcDir: SRC_DIR, distDir: DIST_DIR } = getPackage("fast-fs-hash");
 
 const NATIVE_DIR = path.resolve(SRC_DIR, "native");
-const XXHASH_SRC_DIR = path.resolve(ROOT_DIR, "deps/xxHash");
+const DEPS_DIR = path.resolve(ROOT_DIR, "deps");
 const BUILD_HASH_PATH = path.resolve(ROOT_DIR, "build-hash.json");
 
 /** package.json dependency fields to track for supply-chain security. */
@@ -195,20 +195,20 @@ export async function writeBuildHash() {
   const t0 = performance.now();
 
   // Discover files via glob
-  const [distPaths, tsPaths, nativePaths, xxhashPaths, cmakePaths] = await Promise.all([
+  const [distPaths, tsPaths, nativePaths, depsPaths, cmakePaths] = await Promise.all([
     findFiles(DIST_DIR, "*.{cjs,mjs,d.ts,d.cts,wasm}"),
     findFiles(SRC_DIR, "**/*.{ts,wasm}").then((ps) => ps.filter((p) => !p.startsWith("native/"))),
-    findFiles(NATIVE_DIR, "*.{cpp,h}"),
-    findFiles(XXHASH_SRC_DIR, "*.{c,h}"),
+    findFiles(NATIVE_DIR, "**/*.{cpp,h}"),
+    findFiles(DEPS_DIR, "*/*.{c,h}"),
     findFiles(ROOT_DIR, "CMakeLists.txt"),
   ]);
 
   // Hash all categories in parallel
-  const [distFiles, tsFiles, nativeFiles, xxhashFiles, cmakeFiles] = await Promise.all([
+  const [distFiles, tsFiles, nativeFiles, depsFiles, cmakeFiles] = await Promise.all([
     hashFiles(DIST_DIR, distPaths),
     hashFiles(SRC_DIR, tsPaths),
     hashFiles(NATIVE_DIR, nativePaths),
-    hashFiles(XXHASH_SRC_DIR, xxhashPaths),
+    hashFiles(DEPS_DIR, depsPaths),
     hashFiles(ROOT_DIR, cmakePaths),
   ]);
 
@@ -217,19 +217,18 @@ export async function writeBuildHash() {
   const totalSourceFiles =
     Object.keys(tsFiles).length +
     Object.keys(nativeFiles).length +
-    Object.keys(xxhashFiles).length +
+    Object.keys(depsFiles).length +
     Object.keys(cmakeFiles).length;
 
   const obj = {
     _description: "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
-    generatedAt: new Date().toISOString(),
     distArtifacts: distFiles,
     source: {
       _description: "Source files by category. Discovered via glob, sorted alphabetically.",
       files: totalSourceFiles,
       ts: tsFiles,
       native: nativeFiles,
-      xxhash: xxhashFiles,
+      deps: depsFiles,
       cmake: cmakeFiles,
     },
     packageSecurity: {
@@ -247,24 +246,17 @@ export async function writeBuildHash() {
     existing = await fs.promises.readFile(BUILD_HASH_PATH, "utf8");
   } catch {}
 
-  // Compare ignoring the generatedAt timestamp
-  let changed = false;
   let prev = null;
   let parseError = false;
   try {
     prev = JSON.parse(existing);
-    changed =
-      JSON.stringify(prev.distArtifacts) !== JSON.stringify(obj.distArtifacts) ||
-      JSON.stringify(prev.source) !== JSON.stringify(obj.source) ||
-      JSON.stringify(prev.packageSecurity) !== JSON.stringify(obj.packageSecurity);
   } catch {
-    changed = true;
     parseError = !existing ? "file not found" : "JSON parse error";
   }
 
   const sync = new SyncTracker();
 
-  if (changed) {
+  if (nextText !== existing) {
     // Print detailed diagnostics about what changed
     if (parseError) {
       logInfo(`build-hash.json: ${parseError}`);
@@ -273,7 +265,7 @@ export async function writeBuildHash() {
         ...diffHashMaps("distArtifacts", distFiles, prev?.distArtifacts),
         ...diffHashMaps("source/ts", tsFiles, prev?.source?.ts),
         ...diffHashMaps("source/native", nativeFiles, prev?.source?.native),
-        ...diffHashMaps("source/xxhash", xxhashFiles, prev?.source?.xxhash),
+        ...diffHashMaps("source/deps", depsFiles, prev?.source?.deps),
         ...diffHashMaps("source/cmake", cmakeFiles, prev?.source?.cmake),
       ];
 

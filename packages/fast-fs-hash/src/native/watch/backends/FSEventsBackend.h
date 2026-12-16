@@ -13,8 +13,8 @@
  * membership filter + debounce do the rest.
  *
  * Start and every target or presence change switch inside one block on the queue: a
- * new stream starts beside the running one, which retires once it reports a cookie
- * written after the new one started; then only what changed is scanned (an added or
+ * new stream starts beside the running one, which retires once it reports the removal
+ * of a cookie written after the new one started; then only what changed is scanned (an added or
  * moved root's tree, an added member), so a write is in the scan or in a stream. A
  * stream is stopped, invalidated and released only on the queue, so no callback
  * runs beside a switch or after teardown — no mutex needed. With followSymlinks the
@@ -107,10 +107,9 @@ namespace fast_fs_hash {
       this->switch_(&moved);
     }
 
-    /** A cookie file in the folder only this backend's streams watch: one stream's events arrive in order,
-     *  so its event follows every change made before it; met once the current stream passed it and every
-     *  older one retired. A root on another volume has no proven order against it: a rescan answers instead.
-     *  Decided on the queue, which owns the streams: a callback may replace them. */
+    /** A cookie file only this backend's streams see, removed at its first report and passed at the removal's: FSEvents
+     *  promises no order between folders, and a cookie's own report was seen ahead of an earlier change, its removal's
+     *  never. Met once every older stream retired too; a root on another volume is rescanned instead. */
     void requestBarrier(uint64_t /*seq*/) override { dispatch_async_f(this->queue_, this, &barrier_cb_); }
 
     /** Queued ahead of a barrier's cookie, so what a resolved link holds is reported before the barrier is met. */
@@ -174,8 +173,10 @@ namespace fast_fs_hash {
         ) {
           char * end = nullptr;
           const uint64_t seq = eventPath[cookieLen] == '/' ? std::strtoull(eventPath + cookieLen + 1, &end, 10) : 0;
-          if ((end != nullptr) && *end == '-') {  // `<seq>-<n>`: anything else in the folder is not a cookie
+          const bool cookie = (end != nullptr) && *end == '-';  // `<seq>-<n>`: nothing else in the folder is one
+          if (cookie && (flags[i] & kFSEventStreamEventFlagItemRemoved) == 0U) {
             ::unlink(eventPath);
+          } else if (cookie) {
             met = seq > met ? seq : met;
             // What follows the cookie, the newer stream holds: a retiring stream stops at it.
             retired = !current && std::strtoull(end + 1, nullptr, 10) >= retireAt;
@@ -233,7 +234,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** A retiring stream reported its cookie: everything after it the newer stream holds. The
+    /** A retiring stream reported its cookie's removal: everything after it the newer stream holds. The
      *  barriers the current stream saw meanwhile are met once no older stream is left. */
     void retire_(ConstFSEventStreamRef stream) {
       for (auto it = this->retiring_.begin(); it != this->retiring_.end(); ++it) {
@@ -317,7 +318,7 @@ namespace fast_fs_hash {
     static void barrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->askBarrier_(); }
 
     /** Barrier `seq` met (on the queue): the stall clock stops once no barrier waits on a cookie, else restarts when
-     *  this met a newer barrier (a cookie reported again, as its unlink is, is no progress). */
+     *  this met a newer barrier (a cookie reported again is no progress). */
     void meet_(uint64_t seq) {
       const bool progress = seq > this->metSeq_;
       this->metSeq_ = progress ? seq : this->metSeq_;
@@ -598,7 +599,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** A new stream beside the current one, which retires at a cookie named after the new one started. */
+    /** A new stream beside the current one, which retires at the removal of a cookie named after the new one started. */
     void restream_() {
       this->answeredSeq_ = UNANSWERED;  // the stream replaced retires only at a cookie written from now on
       if (this->stream_ != nullptr) {
@@ -990,8 +991,8 @@ namespace fast_fs_hash {
       bool retiring;  // out: an older stream still runs beside the new one
     };
 
-    /** On the queue, so the streams' callbacks wait it out. After a new stream, a cookie written after it
-     *  started retires the older one and re-asks an outstanding barrier the new stream never saw (met at
+    /** On the queue, so the streams' callbacks wait it out. After a new stream, the removal of a cookie written
+     *  after it started retires the older one and re-asks an outstanding barrier the new stream never saw (met at
      *  once with nothing watched). */
     void switch_(const std::vector<std::string> * moved) {
       SwitchCall call{.self = this, .moved = moved, .newStream = false, .retiring = false};
@@ -1167,14 +1168,14 @@ namespace fast_fs_hash {
 
     struct RetiringStream {
       FSEventStreamRef stream;
-      uint64_t retireAt;  // the cookie number from which a cookie it reports retires it
+      uint64_t retireAt;  // the cookie number from which a removal it reports retires it
     };
 
     dispatch_queue_t queue_ = nullptr;
     FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue
     bool stopped_ = false;  // the teardown ran (on the queue, which alone reads it: serial, so no atomic)
     std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
-    uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported, met once none retires (queue)
+    uint64_t seenSeq_ = 0;  // the highest cookie whose removal the current stream reported, met once none retires (queue)
     static constexpr size_t MAX_EXCLUSIONS = 8;  // FSEventStreamSetExclusionPaths refuses more
     std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root

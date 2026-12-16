@@ -498,6 +498,9 @@ namespace fast_fs_hash {
     /** Close a raw fd. */
     static void close_fd(int fdToClose) noexcept { ::close(fdToClose); }
 
+    /** Makes the folder `path` and its missing parents; one already there is the wanted state. */
+    static bool make_dirs(const char * path) noexcept { return mkdir_p(path, strlen(path)) == 0; }
+
     /** Atomic replace. Only atomic within a filesystem — a temp file beside its target always is. */
     static bool rename_file(const char * from, const char * toPath) noexcept { return ::rename(from, toPath) == 0; }
 

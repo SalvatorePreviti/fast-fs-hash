@@ -246,7 +246,11 @@ if (args.mode === "watch-limit-tracked") {
   const { join, relative } = await import("node:path");
   const writeFileSync = fs.writeFileSync;
   const git = (...a) =>
-    childProcess.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: args.dir });
+    childProcess.execFileSync(
+      "git",
+      ["-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a],
+      { cwd: args.dir },
+    );
   git("init", "-q");
   writeFileSync(join(args.dir, "x.txt"), "1");
   writeFileSync(join(args.dir, ".gitignore"), "");

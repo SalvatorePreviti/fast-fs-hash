@@ -133,6 +133,8 @@ export type NativePruneArgs = [
   dirUnits: boolean,
   keepNewest: boolean,
   listDeleted: boolean,
+  /** Absolute folder the evicted are moved into; `undefined` = they are deleted. */
+  moveTo: string | undefined,
 ];
 
 /** Shape of the native binding export. */
