@@ -15,10 +15,7 @@
 #  include <algorithm>
 #  include <atomic>
 #  include <cerrno>
-#  include <condition_variable>
-#  include <iterator>
 #  include <memory>
-#  include <mutex>
 #  include <string>
 #  include <utility>
 #  include <vector>
@@ -29,37 +26,40 @@
 #  include <unistd.h>
 
 #  include "core/ThreadPool.h"
+#  include "core/WalkCrew.h"
 #  include "io/bulk-dir-scan.h"
 
 namespace fast_fs_hash {
 
-  /**
-   * Folders to list, the last found first, so the open ones stay few. The caller lists until none is left, helpers
-   * beside it from when several wait; a thread waits only on one that is listing, never on a helper not started.
-   * Freed by the last of them.
-   */
+  /** The folders of a walk, listed by its crew, each thread counting for itself. */
   class DirStatsWalk : NonCopyable {
    public:
     using FileId = std::pair<uint64_t, uint64_t>;  // device and inode
 
     /** `given`, sorted, each once: the roots whose own space the caller counts. */
-    static void run(
-      ThreadPool & pool,
-      std::vector<CountQueued> roots,
-      const std::vector<FileId> & given,
-      const CountFilesOptions & opts,
-      DirStatsResult & res
-    ) noexcept {
-      auto * walk = new DirStatsWalk(pool, std::move(roots), given, opts);
-      walk->work_();
-      {
-        std::unique_lock lock(walk->mu_);
-        while (walk->working_ != 0) {
-          walk->changed_.wait(lock);
-        }
-        res.add(walk->res_);
+    DirStatsWalk(const std::vector<FileId> & given, const CountFilesOptions & opts) noexcept :
+      opts_(opts), given_(given) {}
+
+    void run(ThreadPool & pool, std::vector<CountQueued> roots, DirStatsResult & res) noexcept {
+      // Which entries `max` leaves out is the order's: one thread keeps it.
+      this->crew_ = new Crew(pool, *this, this->opts_.max != 0);
+      this->crew_->run(std::move(roots));
+      for (const Own & own : this->own_) {
+        res.add(own.res);
       }
-      walk->unref_();
+    }
+
+    void visit(CountQueued & folder, int thread) noexcept {
+      if (this->full_) [[unlikely]] {
+        return;
+      }
+      auto & [res, found] = this->own_[thread];
+      if (!this->list_(folder, res, found)) [[unlikely]] {
+        this->full_ = true;
+      } else if (!found.empty()) {
+        this->crew_->push(found, res.count >= START_ENTRIES ? 2 : START_FOLDERS);
+      }
+      found.clear();
     }
 
     static FileId idOf(const struct stat & st) noexcept {
@@ -82,104 +82,12 @@ namespace fast_fs_hash {
     static constexpr size_t START_FOLDERS = 8;
     static constexpr uint64_t START_ENTRIES = 1000;
 
-    struct Helper : AddonTask {
-      DirStatsWalk * walk = nullptr;
-      void run() noexcept override {
-        this->walk->work_();
-        this->walk->unref_();
-      }
-    };
+    using Crew = WalkCrew<DirStatsWalk, CountQueued, MAX_HELPERS>;
 
-    DirStatsWalk(
-      ThreadPool & pool,
-      std::vector<CountQueued> roots,
-      const std::vector<FileId> & given,
-      const CountFilesOptions & opts
-    ) noexcept :
-      pool_(pool),
-      opts_(opts),
-      given_(given),
-      // Which entries `max` leaves out is the order's: one thread keeps it.
-      maxHelpers_(
-        opts.max != 0 ? 0 : std::min<int>(MAX_HELPERS, static_cast<int>(ThreadPool::hardware_concurrency()) - 1)
-      ),
-      stack_(std::move(roots)) {
-      for (Helper & helper : this->helpers_) {
-        helper.walk = this;
-      }
-    }
-
-    void unref_() noexcept {
-      if (this->refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        delete this;
-      }
-    }
-
-    /** Lists folders until none is left nor being listed. `opts_` and `given_` are the caller's: read only with a
-     * folder. */
-    void work_() noexcept {
-      DirStatsResult own;
+    struct alignas(128) Own {  // a thread's, on cache lines of its own
+      DirStatsResult res;
       std::vector<CountQueued> found;
-      std::unique_lock lock(this->mu_);
-      ++this->working_;
-      for (;;) {
-        if (this->stack_.empty()) {
-          if (this->listing_ == 0) {
-            break;
-          }
-          ++this->waiting_;
-          this->changed_.wait(lock);
-          --this->waiting_;
-          continue;
-        }
-        CountQueued folder = std::move(this->stack_.back());
-        this->stack_.pop_back();
-        ++this->listing_;
-        lock.unlock();
-
-        const bool more = this->list_(folder, own, found);
-
-        lock.lock();
-        --this->listing_;
-        if (!more) [[unlikely]] {
-          this->stack_.clear();
-          found.clear();
-        }
-        std::ranges::move(found, std::back_inserter(this->stack_));
-        // This thread takes one itself.
-        for (int wake = std::min<int>(this->waiting_, static_cast<int>(found.size()) - 1); wake > 0; --wake) {
-          this->changed_.notify_one();
-        }
-        found.clear();
-        const size_t queued = this->stack_.size();
-        if (
-          this->started_ < this->maxHelpers_ && queued > static_cast<size_t>(this->started_) + 1 &&
-          (queued >= START_FOLDERS || own.count >= START_ENTRIES)
-        ) [[unlikely]] {
-          this->startHelpers_(lock);
-        }
-      }
-      this->res_.add(own);
-      --this->working_;
-      this->changed_.notify_all();
-    }
-
-    /** A helper for each folder waiting but the one this thread takes next; `lock` is released meanwhile. */
-    void startHelpers_(std::unique_lock<std::mutex> & lock) noexcept {
-      const int from = this->started_;
-      this->started_ = static_cast<int>(std::min<size_t>(this->maxHelpers_, this->stack_.size() - 1));
-      const int count = this->started_ - from;
-      lock.unlock();
-      if (!this->pool_.is_shutdown()) [[likely]] {
-        AddonTask * tasks[MAX_HELPERS];
-        for (int i = 0; i < count; ++i) {
-          tasks[i] = &this->helpers_[from + i];
-        }
-        this->refs_.fetch_add(count, std::memory_order_relaxed);
-        this->pool_.enqueue_beside(tasks, count);
-      }
-      lock.lock();
-    }
+    };
 
     /** Lists `folder` into `res`, its subfolders to walk into `found`; false once `max` entries match. */
     bool list_(CountQueued & folder, DirStatsResult & res, std::vector<CountQueued> & found) const noexcept {
@@ -392,25 +300,14 @@ namespace fast_fs_hash {
       }
     }
 
-    ThreadPool & pool_;
     const CountFilesOptions & opts_;
     const std::vector<FileId> & given_;
     mutable std::vector<std::atomic<bool>> walked_ = std::vector<std::atomic<bool>>(given_.size());  // beside `given_`
     const bool hasFilter_ = count_has_filter_(opts_);
     const bool hasExclude_ = !opts_.excludeGlobs->empty();
-    const int maxHelpers_;
-    std::atomic<int> refs_{1};
-    Helper helpers_[MAX_HELPERS];
-
-    std::mutex mu_;
-    std::condition_variable changed_;  // folders queued, or the walk's end
-    // Under mu_.
-    std::vector<CountQueued> stack_;
-    int listing_ = 0;  // folders being listed
-    int waiting_ = 0;  // threads waiting for one
-    int working_ = 0;  // threads in work_
-    int started_ = 0;  // helpers given to the pool
-    DirStatsResult res_;
+    Crew * crew_ = nullptr;
+    bool full_ = false;  // `max` is reached: set by the one thread such a walk has
+    Own own_[Crew::THREADS];
   };
 
   /** Like count_files_run but also breaks the count into files/dirs/others and sums regular-file sizes; with
@@ -449,7 +346,7 @@ namespace fast_fs_hash {
         res.addDisk(root.id.first, root.id.second, root.links, root.space);
       }
     }
-    DirStatsWalk::run(pool, std::move(stack), given, opts, res);
+    DirStatsWalk(given, opts).run(pool, std::move(stack), res);
 
     const auto id = [](const DirStatsLinked & file) noexcept {
       return std::pair(file.dev, file.ino);

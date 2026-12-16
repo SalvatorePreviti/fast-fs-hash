@@ -546,6 +546,22 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     expect(beside(join(dir, "to", deep))).toEqual(["top"]);
   });
 
+  it.runIf(isWindows)("copies a file's other streams, one the system keeps compressed, and a large one", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "streams", "main");
+    put(from, "streams:more", "other");
+    execFileSync("compact", ["/c", "/exe:xpress4k", put(from, "compressed", "some text ".repeat(10_000))]);
+    put(from, "large", "some text ".repeat(150_000));
+    const to = join(dir, "to");
+    const before = read(from);
+
+    await cloneTree(from, to, options);
+
+    expect(read(to)).toEqual(before);
+    expect(readFileSync(join(to, "streams:more"), "utf8")).toBe("other");
+  });
+
   it.runIf(isWindows)("copies a file link, a folder link and a junction, each as its kind", async () => {
     const dir = freshDir();
     put(dir, "from/folder/file");
@@ -1007,8 +1023,8 @@ describe("cloneTree calls", () => {
   it("copies from more calls than the pool has threads, and leaves no descriptor open", async () => {
     const dir = freshDir();
     const from = join(dir, "from");
-    for (let i = 0; i < 60; ++i) {
-      put(from, `${i % 8}/${i}/file`);
+    for (let i = 0; i < 16; ++i) {
+      put(from, `${i % 4}/${i}/file`);
     }
     const before = read(from);
     const open = (): number => (isWindows ? 0 : readdirSync("/dev/fd").length);

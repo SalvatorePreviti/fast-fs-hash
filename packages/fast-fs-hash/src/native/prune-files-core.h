@@ -53,7 +53,9 @@
 #include <utility>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#  include <uv.h>
+#else
 #  include <cerrno>
 #  include <cstdio>
 #  include <dirent.h>
@@ -1292,9 +1294,40 @@ namespace fast_fs_hash {
    */
   static constexpr size_t PRUNE_MAX_LINKS = 64;
 
+  /** Where the link `path` points, absolute as the system reads it from there; "" for an entry that is no link. */
+  inline std::string prune_link_target_(const std::string & path) noexcept {
+    char buf[FSH_MAX_PATH];
+#ifdef _WIN32
+    const std::wstring link = fsh_win_file_path(path);
+    if (find_project_root_detail::win_narrow(link.c_str(), static_cast<DWORD>(link.size()), buf) == 0) {
+      return {};
+    }
+    uv_fs_t request;
+    std::string to;
+    if (::uv_fs_readlink(nullptr, &request, buf, nullptr) == 0) {
+      to = static_cast<const char *>(request.ptr);
+    }
+    ::uv_fs_req_cleanup(&request);
+    bool isDir;
+    if (!to.empty() && !find_project_root_detail::is_absolute_input(to.c_str())) {
+      // From the link's real folder, or the root of its drive.
+      const size_t folder =
+        find_project_root_detail::resolve_tolerant(path.substr(0, path.rfind('\\') + 1).c_str(), buf, isDir);
+      to = std::string(buf, to[0] == '\\' ? 2 : folder) + '\\' + to;
+    }
+    return std::string(buf, to.empty() ? 0 : find_project_root_detail::make_absolute(to.c_str(), buf));
+#else
+    const ssize_t n = ::readlink(path.c_str(), buf, sizeof(buf));
+    std::string to(buf, n > 0 ? static_cast<size_t>(n) : 0);
+    if (n > 0 && to[0] != '/') {
+      to.insert(0, path, 0, path.rfind('/') + 1);  // never normalized: `..` is the kernel's
+    }
+    return to;
+#endif
+  }
+
   /** The folders that exist on `moveTo`'s path, itself included: for each part of the path as given, the folder it
-   *  leads to and every one above that, then the same for where each link on it points. On Windows a link that leads to
-   *  another link shows its end, not the folder between. */
+   *  leads to and every one above that, then the same for where each link on it points. */
   inline std::vector<PruneFolderId> prune_target_path_(const std::string & moveTo) noexcept {
     std::vector<PruneFolderId> onPath;
     const auto up = [](char * path, size_t len) noexcept -> size_t {
@@ -1307,26 +1340,25 @@ namespace fast_fs_hash {
     if (find_project_root_detail::make_absolute(moveTo.c_str(), given) == 0) {
       return onPath;
     }
+#ifdef _WIN32
+    constexpr char SEPARATOR = '\\';
+    constexpr size_t ROOT = 3;  // `X:\`
+#else
+    constexpr char SEPARATOR = '/';
+    constexpr size_t ROOT = 1;
+#endif
     std::vector<std::string> paths{given};
     for (size_t i = 0; i < paths.size(); ++i) {
       size_t g = paths[i].copy(given, sizeof(given) - 1);
       given[g] = '\0';
       for (; g != 0; g = up(given, g)) {
-#ifndef _WIN32
-        while (g > 1 && given[g - 1] == '/') {
+        while (g > ROOT && given[g - 1] == SEPARATOR) {
           given[--g] = '\0';  // `link/` is what the link leads to
         }
-        const ssize_t n = ::readlink(given, real, sizeof(real));
-        if (n > 0 && paths.size() < PRUNE_MAX_LINKS) {
-          std::string to(real, static_cast<size_t>(n));
-          if (to[0] != '/') {
-            to.insert(0, given, std::string_view(given, g).rfind('/') + 1);  // never normalized: `..` is the kernel's
-          }
-          if (to.size() < sizeof(given) && std::ranges::find(paths, to) == paths.end()) {
-            paths.push_back(std::move(to));
-          }
+        std::string to = paths.size() < PRUNE_MAX_LINKS ? prune_link_target_(given) : std::string();
+        if (!to.empty() && to.size() < sizeof(given) && std::ranges::find(paths, to) == paths.end()) {
+          paths.push_back(std::move(to));
         }
-#endif
         for (size_t r = find_project_root_detail::resolve_tolerant(given, real, isDir); r != 0; r = up(real, r)) {
           PruneFolderId id;
           if (prune_root_identity_(real, id.first, id.second)) {
