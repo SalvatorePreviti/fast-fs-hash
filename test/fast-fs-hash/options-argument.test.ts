@@ -4,12 +4,18 @@ import {
   gitAttributeSync,
   gitConfigEntries,
   gitConfigEntriesSync,
+  gitRefList,
+  gitRefListSync,
+  gitRefs,
+  gitRefsSync,
   gitStatus,
   gitStatusSync,
   gitTracked,
   gitTrackedSync,
   gitUntracked,
   gitUntrackedSync,
+  gitWorktrees,
+  gitWorktreesSync,
   Watcher,
   watch,
 } from "fast-fs-hash";
@@ -37,6 +43,12 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => gitUntrackedSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => gitRefsSync(["HEAD"], path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => gitRefListSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => gitWorktreesSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     expect(() => new Watcher(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => watch(path)).toThrow(TypeError);
@@ -50,6 +62,12 @@ describe("a call whose options name the path", () => {
     await expect(gitTracked(path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(gitUntracked(path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitRefs(["HEAD"], path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitRefList(path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitWorktrees(path)).rejects.toThrow(TypeError);
   });
 
   it.each(["a", null])("throws a TypeError for folders that is %j, never listing everything", async (folders) => {
@@ -61,5 +79,12 @@ describe("a call whose options name the path", () => {
     await expect(gitTracked({ folders })).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(gitUntracked({ folders })).rejects.toThrow(TypeError);
+  });
+
+  it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {
+    // @ts-expect-error deliberate wrong type
+    expect(() => gitRefsSync(names)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitRefs(names)).rejects.toThrow(TypeError);
   });
 });
