@@ -379,6 +379,19 @@ export interface BindingExportNative {
     name: string,
     env: WatchNativeGitEnv,
   ): (string | null)[];
+  /** Git's config entries for the work tree holding `root`, null where git fails or only git can tell. */
+  gitConfigEntries(
+    this: void,
+    root: string,
+    local: boolean,
+    env: WatchNativeGitEnv,
+  ): Promise<[key: string, value: string | null][] | null>;
+  gitConfigEntriesSync(
+    this: void,
+    root: string,
+    local: boolean,
+    env: WatchNativeGitEnv,
+  ): [key: string, value: string | null][] | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

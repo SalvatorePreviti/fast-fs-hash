@@ -187,6 +187,8 @@ describe("gitAttribute", () => {
         " ",
       ),
       ..."[ a[ [a [] [[:alpha:]]b [[:foo:]] [[:a [[a] [\\]a] [a\\-c] \\a \\[a] a\\ a\\/ \\*".split(" "),
+      // A range with an end among the letters, a capital alone: git folds the name, and tries both cases in a range
+      ..."[--a] [!--a] [@-A] [A-_] [A-A] [Z-A] [Z-a] [Y-^] [_-b] [b-~] [A-Z] \\A \\Ab".split(" "),
       '"[a-\\303\\251]"',
       '"[\\001-\\377]b"',
     ];
@@ -196,7 +198,7 @@ describe("gitAttribute", () => {
       `\tignorecase = ${ignoreCase}\n`,
     );
     const names =
-      "a b c z A B ab aB xb f] 0 x0b ba a.b .b a] [a] [ a[ [a - a/b a/a a/b/b a/x/b a/x/y/b x/a x/a/b ab/b axb/y/b a/xb a/x/yb".split(
+      "a b c z A B Z _ ^ @ ~ Ab ab aB xb f] 0 x0b ba a.b .b a] [a] [ a[ [a - a/b a/a a/b/b a/x/b a/x/y/b x/a x/a/b ab/b axb/y/b a/xb a/x/yb".split(
         " ",
       );
 

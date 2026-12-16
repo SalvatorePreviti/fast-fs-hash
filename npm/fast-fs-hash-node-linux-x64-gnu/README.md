@@ -69,6 +69,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
 | **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
 | **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
+| **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -90,7 +91,7 @@ Every export, grouped by the job it does. Each links to its section.
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`).
+`gitAttributeSync`, `gitConfigEntriesSync`).
 
 ---
 
@@ -710,6 +711,46 @@ The answer is `null` where only git can tell:
   looked for there;
 - `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
 - git computes the attribute (`builtin_…`).
+
+### Git config entries
+
+`gitConfigEntries(options?)` lists every entry of git's config for a work tree, as `git config --list` prints them,
+without running git.
+
+```ts
+import { gitConfigEntries, gitConfigEntriesSync } from "fast-fs-hash";
+
+const entries = await gitConfigEntries({ root: "/repo" });
+// e.g. [["user.name", "Ada"], ["core.bare", "false"], ["branch.Main.remote", "origin"], ["alias.x", null]]
+const name = entries?.findLast(([key]) => key === "user.name")?.[1];
+const own = gitConfigEntriesSync({ root: "/repo", local: true });
+```
+
+- The order is git's: the system's file, the user's, the repository's, `config.worktree` under
+  `extensions.worktreeConfig`, then the entries of `GIT_CONFIG_COUNT`. Each `include.path`, and each `includeIf` whose
+  condition holds, is read where it stands; a missing one is skipped. A key set several times is listed each time, and
+  the last one is the one git takes for a single value.
+- A key has its section and its name in lower case and its subsection as written. The value is unquoted, and `null` for a
+  key written with no `=`, which git takes for true.
+- The options are `gitStatus`'s, and `local`: only the repository's own file and what it includes, as
+  `git config --local --includes --list`.
+
+The answer is `null`, never a part of the list, where git would fail or only git can tell:
+
+- git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest past
+  git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
+- no work tree holds `root`, or `root` is in a bare repository or in the `.git` folder; with `local`, the repository has
+  no config file;
+- only some versions of git know the repository's format, one of its extensions or an `includeIf` condition;
+- an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or an `onbranch:` condition meets a
+  reftable repository;
+- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is set, or without `local`
+  `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts); a `GIT_CONFIG_COUNT` entry is one git
+  refuses, includes a file or sets a remote's URL; or the environment names a home or a config file by a relative path;
+- the system's file cannot be found, as no `git` is on `PATH` or on Windows, where it is not looked for, unless
+  `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set.
+
+The repository's files are read even where git refuses them for their owner (`safe.directory`).
 
 ### Dispose
 

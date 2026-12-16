@@ -12,6 +12,7 @@
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
 #include "git-attribute-binding.h"
+#include "git-config-binding.h"
 #include "git-status-binding.h"
 #include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
@@ -143,6 +144,10 @@ namespace {
     // One git attribute's state for each path, no git process
     exports.Set("gitAttribute", Napi::Function::New(env, fast_fs_hash::bindGitAttribute));
     exports.Set("gitAttributeSync", Napi::Function::New(env, fast_fs_hash::bindGitAttributeSync));
+
+    // Git's config, every entry, no git process
+    exports.Set("gitConfigEntries", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntries));
+    exports.Set("gitConfigEntriesSync", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntriesSync));
 
     // Directory pruning: delete surplus files by count/age/size/free-space policy
     exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));

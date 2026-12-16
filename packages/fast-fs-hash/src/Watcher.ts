@@ -21,6 +21,8 @@ import { toComparablePath } from "./utils";
 import type {
   GitFileStatus,
   GitIgnoreOptions,
+  GitConfigEntry,
+  GitConfigOptions,
   GitStatusOptions,
   WatchBackend,
   WatchBackendName,
@@ -66,6 +68,8 @@ const {
   ignoreClear,
   gitAttribute: nativeGitAttribute,
   gitAttributeSync: nativeGitAttributeSync,
+  gitConfigEntries: nativeGitConfigEntries,
+  gitConfigEntriesSync: nativeGitConfigEntriesSync,
   gitStatus: nativeGitStatus,
   gitStatusSync: nativeGitStatusSync,
 } = binding;
@@ -1379,4 +1383,98 @@ export function gitAttributeSync(
     name,
     gitEnv(options?.env ?? process.env),
   );
+}
+
+/** Variables that make git read another repository or file than the ones found here. */
+const GIT_CONFIG_ELSEWHERE = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_CONFIG"];
+
+/** The entries of GIT_CONFIG_COUNT, which git lists last; null where git fails or only git can tell: one may include a
+ *  file, or be a URL a file's `hasconfig:` condition asks for. */
+function gitConfigEnvEntries(
+  env: Readonly<Record<string, string | undefined>>,
+  local: boolean,
+): GitConfigEntry[] | null {
+  const count = env.GIT_CONFIG_COUNT ?? "";
+  if (
+    GIT_CONFIG_ELSEWHERE.some((name) => env[name] !== undefined) ||
+    (!local && env.GIT_CONFIG_PARAMETERS !== undefined) ||
+    !/^\d*$/.test(count)
+  ) {
+    return null;
+  }
+  const entries: GitConfigEntry[] = [];
+  for (let i = 0; i < Number(count); ++i) {
+    const key = /^([a-z\d-]+)(\.[^\n]*)?\.([a-z][a-z\d-]*)$/i.exec(env[`GIT_CONFIG_KEY_${i}`] ?? "");
+    const value = env[`GIT_CONFIG_VALUE_${i}`];
+    if (key === null || value === undefined) {
+      return null;
+    }
+    const name = `${key[1]!.toLowerCase()}${key[2] ?? ""}.${key[3]!.toLowerCase()}`;
+    if (/^include(?:if)?\.|^remote\..*\.url$/.test(name)) {
+      return null;
+    }
+    entries.push([name, value]);
+  }
+  return local ? [] : entries;
+}
+
+/**
+ * Every entry of git's config for the work tree holding `options.root`, in the order git reads them, as
+ * `git config --list` prints them, read without a git process: the system's, the user's and the repository's files,
+ * each `include.path` and each `includeIf` whose condition holds read where it stands, then the entries of
+ * `GIT_CONFIG_COUNT`. A key set several times is listed each time: git takes the last one of a single value. Reads the
+ * files again at each call. Runs on the native thread pool.
+ *
+ * `null`, never a part of the list, where git would fail or only git can tell:
+ * - a file that git cannot parse, or cannot read (git skips one of the user's own that it may not read), an include
+ *   nested past git's limit of 10, or a file holding a NUL character: any of the files, with `local` too;
+ * - no work tree holds `root`, or it lies in a bare repository or in the `.git` folder;
+ * - `local`, and the repository has no config file;
+ * - a repository format, an extension or an `includeIf` condition that only some versions of git know;
+ * - an include path or a `gitdir:` condition starting with `~user/` or `%(prefix)/`, an `onbranch:` condition in a
+ *   repository whose refs are a reftable;
+ * - `env` sets `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG`, a `GIT_CONFIG_COUNT` entry
+ *   that git refuses, that includes a file or that sets a remote's URL, or (but with `local`) `GIT_CONFIG_PARAMETERS`,
+ *   as `git -c` does for the processes it starts; or it names a config file or a home by a relative path;
+ * - the system's file cannot be found, as no `git` is on `PATH` or on Windows, where it is not looked for, unless
+ *   `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set.
+ *
+ * The repository's files are read even where git refuses them for their owner (`safe.directory`).
+ *
+ * @example
+ * ```ts
+ * const entries = await gitConfigEntries({ root: "/repo" });
+ * const email = entries?.findLast(([key]) => key === "user.email")?.[1];
+ * if (entries === null) {
+ *   // ask git: `git config --get user.email`
+ * }
+ * ```
+ * @returns The entries, or `null`.
+ */
+export async function gitConfigEntries(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
+  const env = options?.env ?? process.env;
+  const local = options?.local ?? false;
+  const last = gitConfigEnvEntries(env, local);
+  if (last === null) {
+    return null;
+  }
+  const entries = await nativeGitConfigEntries(toAbsPosix(options?.root ?? "."), local, gitEnv(env));
+  entries?.push(...last);
+  return entries;
+}
+
+/**
+ * Synchronous variant of {@link gitConfigEntries}: blocks the JS thread for the reads.
+ * @returns The entries, or `null` where git would fail or only git can tell.
+ */
+export function gitConfigEntriesSync(options?: GitConfigOptions): GitConfigEntry[] | null {
+  const env = options?.env ?? process.env;
+  const local = options?.local ?? false;
+  const last = gitConfigEnvEntries(env, local);
+  if (last === null) {
+    return null;
+  }
+  const entries = nativeGitConfigEntriesSync(toAbsPosix(options?.root ?? "."), local, gitEnv(env));
+  entries?.push(...last);
+  return entries;
 }
