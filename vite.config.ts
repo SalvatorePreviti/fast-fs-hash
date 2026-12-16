@@ -49,9 +49,8 @@ export default defineConfig({
           // happened to be running beside them. Measured at no cost here (65 files, same 11s).
           // Cross-thread sharing is still covered: lease.test.ts spawns real Workers itself.
           pool: "forks",
-          // It only stops a hung test. On Windows starting a process costs 150-450 ms, so on a busy machine a test that
-          // starts several passes vitest's default.
-          testTimeout: process.platform === "win32" ? 30_000 : 5_000,
+          // It only stops a hung test: above the 20 s a test gives its child process, as a busy machine runs one late.
+          testTimeout: 30_000,
           // Watchers read git's global config: the machine's own never reaches a test (both paths are absent).
           env: {
             GIT_CONFIG_GLOBAL: path.resolve(root, "test/fast-fs-hash/no-git-config"),

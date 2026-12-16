@@ -197,8 +197,8 @@ describe("the build id the build scripts compare", () => {
       const { buildId } = (await import("node:module")).createRequire(import.meta.url)(addon);
       console.log(JSON.stringify({
         own: holdsOtherBuildId(addon, buildId),
-        other: holdsOtherBuildId(addon, "0123456789abcdef"),
-        absent: holdsOtherBuildId(addon + ".absent", "0123456789abcdef"),
+        other: holdsOtherBuildId(addon, "0f1e2d3c4b5a6978"),
+        absent: holdsOtherBuildId(addon + ".absent", "0f1e2d3c4b5a6978"),
       }));
     `;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });

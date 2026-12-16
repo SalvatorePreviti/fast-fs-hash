@@ -16,6 +16,7 @@
  * GetFileInformationByHandleEx (Win32), no coupling to the cache's CacheEntry layout.
  */
 
+#include "../../core/ListAhead.h"
 #include "../../io/FfshFile.h"
 #include "../../io/bulk-dir-scan.h"
 #include "../WatchGitIgnore.h"
@@ -536,11 +537,7 @@ namespace fast_fs_hash {
   /** One folder's bulk listing: its folders and regular files, each by its path below the walk's root, and whether
    *  `.git` and `.gitignore` are among its names. `opened` false: the folder could not be opened; `ok` false: the
    * volume refused the bulk read, the entries are to be discarded. */
-  struct PollBulkListing {
-    static constexpr uint8_t OFFERED = 0;
-    static constexpr uint8_t CLAIMED = 1;
-    static constexpr uint8_t LISTED = 2;
-
+  struct PollBulkListing : ListAheadSlot {
     std::string rel;
     std::string abs;
     std::vector<std::pair<std::string, FileMeta>> staged;
@@ -548,7 +545,9 @@ namespace fast_fs_hash {
     bool ok = false;
     bool hasGit = false;
     bool hasGitignore = false;
-    std::atomic<uint8_t> state{OFFERED};  // a listing ahead of the walk: who lists it, and when it is read
+
+    /** The folder `rel` and `abs` name listed, as ListAhead asks. */
+    void list();
   };
 
   /** List folder `abs`, `rel` below the walk's root, into `out`, opened through a link there only when `follows`. */
@@ -592,178 +591,9 @@ namespace fast_fs_hash {
     ::close(fd);
   }
 
-  /**
-   * The next folders a walk will read, listed ahead of it by pool threads in the order it reads them: each is read in
-   * bulk once, by whoever claims it first, the walk when it reaches one no helper has. Every judgment stays the walk's.
-   * Freed by the last of the walk and its queued helpers, so a walk ending never waits on a helper not started.
-   */
-  class PollListAhead {
-   public:
-    // ag-grid's walk on 16 cores at load 5, against one thread: 2 helpers 1.8x faster, 3 2.5x, 4 2.1x.
-    static constexpr int MAX_HELPERS = 3;
-    static constexpr int TAKE_SPINS = 256;  // a listing in progress mostly ends within these: no sleep and wake
-    // The folders offered at once, so at most these listings are held ahead of the walk: on ag-grid 8 lists as fast as
-    // 16 to 64.
-    static constexpr size_t WINDOW = 8;
+  inline void PollBulkListing::list() { poll_bulk_list_(this->rel, this->abs, false, *this); }
 
-    static PollListAhead * create(ThreadPool & pool) {
-      const int hardware = static_cast<int>(ThreadPool::hardware_concurrency()) - 1;
-      return new PollListAhead(pool, hardware < MAX_HELPERS ? hardware : MAX_HELPERS);
-    }
-
-    /** A folder offered to the helpers; its listing is read through take(). */
-    PollBulkListing * offer(const std::string & rel, const std::string & abs) {
-      PollBulkListing * listing;
-      if (this->free_.empty()) {
-        listing = &this->slots_.emplace_back();
-      } else {
-        listing = this->free_.back();
-        this->free_.pop_back();
-      }
-      listing->rel = rel;
-      listing->abs = abs;
-      listing->state.store(PollBulkListing::OFFERED, std::memory_order_release);  // publishes rel and abs to a claim
-      const std::scoped_lock lock(this->mu_);
-      this->offered_.push_back(listing);
-      return listing;
-    }
-
-    /** Start helpers for the folders offered beyond the one the walk lists next. */
-    void kick() {
-      if (this->pool_.is_shutdown()) [[unlikely]] {
-        return;
-      }
-      AddonTask * started[MAX_HELPERS];
-      int count = 0;
-      {
-        const std::scoped_lock lock(this->mu_);
-        const size_t ahead = this->offered_.size() - this->head_;
-        for (int i = 0; i < this->helpers_ && static_cast<size_t>(this->running_) + 1 < ahead; ++i) {
-          Helper & helper = this->tasks_[i];
-          if (!helper.busy) {
-            helper.busy = true;
-            ++this->running_;
-            started[count++] = &helper;
-          }
-        }
-      }
-      if (count > 0) {
-        this->refs_.fetch_add(count, std::memory_order_relaxed);
-        this->pool_.enqueue_beside(started, count);
-      }
-    }
-
-    /** `listing` listed, by the walk now unless a helper claimed it, then once that helper is done. */
-    void take(PollBulkListing & listing) {
-      uint8_t state = PollBulkListing::OFFERED;
-      if (listing.state.compare_exchange_strong(state, PollBulkListing::CLAIMED, std::memory_order_acquire))
-        [[likely]] {
-        poll_bulk_list_(listing.rel, listing.abs, false, listing);
-        return;
-      }
-      for (int spin = 0; spin < TAKE_SPINS; ++spin) {
-        if (listing.state.load(std::memory_order_acquire) == PollBulkListing::LISTED) {
-          return;
-        }
-        cpu_pause();
-      }
-      // Paired with the helper's store of LISTED then load of waitingFor_: one of the two sees the other's store.
-      this->waitingFor_.store(&listing, std::memory_order_seq_cst);
-      while (listing.state.load(std::memory_order_seq_cst) != PollBulkListing::LISTED) {
-        this->listed_.wait_for_ms(1000);
-      }
-      this->waitingFor_.store(nullptr, std::memory_order_relaxed);
-    }
-
-    /** `listing` read: its storage is reused for a later folder. */
-    void done(PollBulkListing & listing) { this->free_.push_back(&listing); }
-
-    /** The walk's deleter: close(). */
-    struct Close {
-      void operator()(PollListAhead * ahead) const noexcept { ahead->close(); }
-    };
-
-    /** The walk ends: helpers stop at their next claim. */
-    void close() noexcept {
-      {
-        const std::scoped_lock lock(this->mu_);
-        this->closed_ = true;
-      }
-      this->unref_();
-    }
-
-   private:
-    struct Helper : AddonTask {
-      PollListAhead * ahead = nullptr;
-      bool busy = false;  // queued or running, under mu_
-      void run() noexcept override { this->ahead->help_(*this); }
-    };
-
-    PollListAhead(ThreadPool & pool, int helpers) : pool_(pool), helpers_(helpers) {
-      for (Helper & helper : this->tasks_) {
-        helper.ahead = this;
-      }
-    }
-
-    void help_(Helper & self) noexcept {
-      for (;;) {
-        PollBulkListing * listing = nullptr;
-        {
-          const std::scoped_lock lock(this->mu_);
-          if (!this->closed_) [[likely]] {
-            while (this->head_ < this->offered_.size()) {
-              PollBulkListing * next = this->offered_[this->head_++];
-              if (next->state.load(std::memory_order_relaxed) == PollBulkListing::OFFERED) {
-                listing = next;
-                break;
-              }
-            }
-            if (this->head_ == this->offered_.size()) {
-              this->offered_.clear();
-              this->head_ = 0;
-            }
-          }
-          if (listing == nullptr) {
-            self.busy = false;  // `self` may be queued again from here on: touched no more
-            --this->running_;
-          }
-        }
-        if (listing == nullptr) {
-          this->unref_();
-          return;
-        }
-        uint8_t state = PollBulkListing::OFFERED;
-        if (!listing->state.compare_exchange_strong(state, PollBulkListing::CLAIMED, std::memory_order_acquire)) {
-          continue;  // the walk took it first
-        }
-        poll_bulk_list_(listing->rel, listing->abs, false, *listing);
-        listing->state.store(PollBulkListing::LISTED, std::memory_order_seq_cst);
-        if (this->waitingFor_.load(std::memory_order_seq_cst) == listing) {
-          this->listed_.post();
-        }
-      }
-    }
-
-    void unref_() noexcept {
-      if (this->refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        delete this;
-      }
-    }
-
-    ThreadPool & pool_;
-    const int helpers_;
-    std::deque<PollBulkListing> slots_;  // the walk's: stable addresses
-    std::vector<PollBulkListing *> free_;  // the walk's: slots read, to reuse
-    std::mutex mu_;
-    std::vector<PollBulkListing *> offered_;  // under mu_, from head_ not yet looked at by a helper
-    size_t head_ = 0;
-    int running_ = 0;
-    bool closed_ = false;
-    Helper tasks_[MAX_HELPERS];
-    std::atomic<int> refs_{1};
-    std::atomic<PollBulkListing *> waitingFor_{nullptr};
-    Semaphore listed_;
-  };
+  using PollListAhead = ListAhead<PollBulkListing>;
 
 #  endif
 
@@ -781,14 +611,15 @@ namespace fast_fs_hash {
 
   /** The entries of `dirAbs` ("." and ".." left out) read through a handle on it into `out`, `buf` the records'
    *  scratch; `.git` and `.gitignore` noted. False when the folder cannot be opened. Unless `follow`, a link at
-   *  `dirAbs` is not followed: it lists nothing. */
+   *  `dirAbs` is not followed: it lists nothing. `whole`: whether no read failed midway. */
   inline bool poll_list_dir_(
     const std::string & dirAbs,
     bool follow,
     std::vector<uint64_t> & buf,
     std::vector<PollDirEntry> & out,
     bool & hasGit,
-    bool & hasGitignore
+    bool & hasGitignore,
+    bool * whole = nullptr
   ) {
     out.clear();
     hasGit = false;
@@ -849,6 +680,9 @@ namespace fast_fs_hash {
         if (first && ids && ::GetLastError() != ERROR_NO_MORE_FILES) [[unlikely]] {
           ids = false;
           continue;
+        }
+        if (whole != nullptr) {
+          *whole = ::GetLastError() == ERROR_NO_MORE_FILES;
         }
         break;  // ERROR_NO_MORE_FILES, or a read failing midway, as FindNextFileW ends
       }
@@ -1074,7 +908,10 @@ namespace fast_fs_hash {
             }
             for (; offeredFound < found.size() && offeredFound < PollListAhead::WINDOW; ++offeredFound) {
               PollFound & next = found[offeredFound];
-              next.listing = ahead->offer(next.rel, below + next.rel);
+              next.listing = &ahead->slot();
+              next.listing->rel = next.rel;
+              next.listing->abs = below + next.rel;
+              ahead->offer(*next.listing);
             }
             ahead->kick();
           }

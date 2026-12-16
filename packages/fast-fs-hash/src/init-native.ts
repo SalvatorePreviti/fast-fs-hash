@@ -86,6 +86,19 @@ export interface WatchNativeConfig {
   snapshotKey: string;
 }
 
+/** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
+export type NativeGitUntrackedArgs = [
+  root: string,
+  env: WatchNativeGitEnv,
+  /** `undefined` = the work tree's own. */
+  indexFile: string | undefined,
+  excludeStandard: boolean,
+  ignored: boolean,
+  directory: boolean,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+];
+
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
  *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete, 4=git). */
@@ -379,6 +392,8 @@ export interface BindingExportNative {
     name: string,
     env: WatchNativeGitEnv,
   ): (string | null)[];
+  gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
+  gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
   /** Git's config entries for the work tree holding `root`, null where git fails or only git can tell. */
   gitConfigEntries(
     this: void,

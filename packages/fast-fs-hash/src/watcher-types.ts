@@ -36,6 +36,27 @@ export interface GitStatusOptions {
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
+/** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
+export interface GitUntrackedOptions extends GitStatusOptions {
+  /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
+   *  or above its real path. Default the working directory. */
+  root?: string | undefined;
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out.
+   *  Default `true`. */
+  excludeStandard?: boolean | undefined;
+  /** `--ignored`: the entries those rules leave out, in place of the others. Default `false`. */
+  ignored?: boolean | undefined;
+  /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
+  directory?: boolean | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated): no folder elsewhere is
+   *  read. A name that is an untracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
+   *  everything. */
+  folders?: readonly string[] | undefined;
+}
+
 /** Options for {@link gitConfigEntries} / {@link gitConfigEntriesSync}. */
 export interface GitConfigOptions extends GitStatusOptions {
   /** Only the entries of the repository's own config file (a linked worktree's main repository's) and of the files it

@@ -371,6 +371,8 @@ namespace fast_fs_hash {
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
+    bool bare = false;  // core.bare
+    std::string worktree;  // core.worktree as written; empty: unset
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
@@ -840,6 +842,10 @@ namespace fast_fs_hash {
           config.autocrlf = static_cast<int8_t>(value == "input" || git_config_bool_(value, bare) ? 1 : 0);
         } else if (section == Section::CORE && key == "precomposeunicode") {
           config.precomposeUnicode = git_config_bool_(value, bare);
+        } else if (section == Section::CORE && key == "bare") {
+          config.bare = git_config_bool_(value, bare);
+        } else if (section == Section::CORE && key == "worktree") {
+          config.worktree = std::move(value);
         } else if (section == Section::CORE && key == "attributesfile" && !bare) {
           config.hasAttributesFile = true;
           config.attributesFile = std::move(value);
@@ -888,13 +894,12 @@ namespace fast_fs_hash {
     }
   }
 
-  /** A top's git directory (a worktree's `.git` file names it) and its common directory; the files read go to
-   *  `files`. */
+  /** A top's git directory (a worktree's `.git` file names it) and the common directory its commondir names, else
+   *  itself; the files read go to `files`. */
   inline void git_top_dirs_(
     const std::string & top, GitStampedFiles & files, std::string & gitDir, std::string & commonDir
   ) {
     gitDir = top + "/.git";
-    commonDir = gitDir;
     std::string text;
     if (
       git_read_file_(gitDir, text, false, &files.emplace_back(gitDir, GitFileStamp()).second) &&
@@ -905,15 +910,15 @@ namespace fast_fs_hash {
         named.pop_back();
       }
       gitDir = git_absolute_(named) ? named : top + "/" + named;
-      commonDir = gitDir;
-      const std::string common = gitDir + "/commondir";
-      if (git_read_file_(common, text, false, &files.emplace_back(common, GitFileStamp()).second)) {
-        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-          text.pop_back();
-        }
-        if (!text.empty()) {
-          commonDir = git_absolute_(text) ? text : gitDir + "/" + text;
-        }
+    }
+    commonDir = gitDir;
+    const std::string common = gitDir + "/commondir";
+    if (git_read_file_(common, text, false, &files.emplace_back(common, GitFileStamp()).second)) {
+      while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+        text.pop_back();
+      }
+      if (!text.empty()) {
+        commonDir = git_absolute_(text) ? text : gitDir + "/" + text;
       }
     }
   }

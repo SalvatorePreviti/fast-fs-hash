@@ -599,7 +599,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** A new stream beside the current one, which retires at the removal of a cookie named after the new one started. */
+    /** A new stream beside the current one, which retires at the removal of a cookie named after the new one began. */
     void restream_() {
       this->answeredSeq_ = UNANSWERED;  // the stream replaced retires only at a cookie written from now on
       if (this->stream_ != nullptr) {
@@ -1175,7 +1175,7 @@ namespace fast_fs_hash {
     FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue
     bool stopped_ = false;  // the teardown ran (on the queue, which alone reads it: serial, so no atomic)
     std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
-    uint64_t seenSeq_ = 0;  // the highest cookie whose removal the current stream reported, met once none retires (queue)
+    uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported removed, met once none retires (queue)
     static constexpr size_t MAX_EXCLUSIONS = 8;  // FSEventStreamSetExclusionPaths refuses more
     std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root

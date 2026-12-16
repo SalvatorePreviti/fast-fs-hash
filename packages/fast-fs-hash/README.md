@@ -57,6 +57,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
 | **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
 | **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
+| **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
@@ -79,7 +80,7 @@ Every export, grouped by the job it does. Each links to its section.
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`, `gitConfigEntriesSync`).
+`gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
 
 ---
 
@@ -699,6 +700,47 @@ The answer is `null` where only git can tell:
   looked for there;
 - `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
 - git computes the attribute (`builtin_…`).
+
+### Git untracked files
+
+`gitUntracked(options?)` lists a work tree's untracked entries, byte for byte as `git ls-files -z --others
+--exclude-standard` prints them at its top, without running git: it walks the folders on native threads against the
+index and the ignore rules, all read again at each call.
+
+```ts
+import { gitUntracked, gitUntrackedSync } from "fast-fs-hash";
+
+const list = await gitUntracked({ root: "/repo" });
+const names = list?.toString().split("\0").slice(0, -1); // e.g. ["notes.txt", "vendor/lib/"]
+const ignored = gitUntrackedSync({ root: "/repo", ignored: true, directory: true, folders: ["packages/a"] });
+```
+
+The answer is a `Buffer`: names from the top in byte order, each ended by a NUL; a nested repository, and with
+`directory` an untracked folder, ends in `/`.
+
+| Option            | Default               | Meaning                                                                                                                                                     |
+| ----------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`            | the working directory | a folder in the work tree, symlinks followed                                                                                                                |
+| `env`             | `process.env`         | the environment git's config is found by                                                                                                                    |
+| `indexFile`       | the work tree's own   | the index to read, as `GIT_INDEX_FILE` names one                                                                                                            |
+| `excludeStandard` | `true`                | `--exclude-standard`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                |
+| `ignored`         | `false`               | `--ignored`: the entries left out, in place of the others                                                                                                   |
+| `directory`       | `false`               | `--directory`: an untracked folder is one entry                                                                                                             |
+| `folders`         | everything            | literal names from the top: only entries at or under one are listed, no folder elsewhere is read; one ending in `/` is a folder's alone; `[]` lists nothing |
+
+The answer is `null`, never a guess, where only git can tell:
+
+- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
+- the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
+  two names that differ only in case;
+- `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+  `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+- `ignored` without `excludeStandard`, which git refuses;
+- a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
+- a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled otherwise
+  than on disk or in the index;
+- a name in `folders` lies in a nested repository that is ignored or holds tracked files or, with `ignored` and
+  `directory`, in an ignored folder: git may list that one whole.
 
 ### Git config entries
 

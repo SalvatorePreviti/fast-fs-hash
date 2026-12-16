@@ -182,7 +182,7 @@ describe("gitAttribute", () => {
 
   it.each([false, true])("matches a pattern as git does, brackets and stars too, core.ignoreCase %s", (ignoreCase) => {
     const patterns = [
-      ..."a A *.b a* *b /a a/b /a/b a/ ** /** a/** **/b **/a/b a/**/b a**/b a/**b **a *** ?".split(" "),
+      ..."a A *.b a* *b /a a/b /a/b a/ ** /** a/** **/b **/a/b a/**/b a/**b **a *** ?".split(" "),
       ..."a? [ab] [!a] [^a] [a-c] [c-a] [b-a]b [A] [a/b] [/] [!/] x[/]b [/-9] [.-9] [--9] [a-] [!-a] []a] [!]a]".split(
         " ",
       ),
@@ -243,6 +243,11 @@ describe("gitAttribute", () => {
     });
   });
 
+  it("reads ** beside a letter as *, as git does now and older versions (2.47) did not", () => {
+    const dir = tree({ ".gitattributes": "a**/b x\n" });
+    expect(ask(dir, ["ab/b", "a/b", "a/x/b", "ab"], "x")).toEqual(["set", "set", "unspecified", "unspecified"]);
+  });
+
   it("follows macros defined in any order, the last definition of a file, a line up to a NUL, none naming a reserved attribute", () => {
     const dir = tree({
       ".gitattributes":
@@ -251,7 +256,8 @@ describe("gitAttribute", () => {
     const names = ["a", "b", "c"];
 
     expect(ask(dir, names, "x")).toEqual(["new", "set", "unspecified"]);
-    expect(checkAttr(dir, names, ["x"])).toEqual({ x: ["new", "set", "unspecified"] });
+    // without c: older gits (2.39) set a name they do not yet reserve
+    expect(checkAttr(dir, ["a", "b"], ["x"])).toEqual({ x: ["new", "set"] });
   });
 
   it("finds core.attributesFile from the home, the top or the root, and the default one under XDG_CONFIG_HOME or .config", () => {

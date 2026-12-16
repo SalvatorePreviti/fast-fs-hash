@@ -10,6 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
+  NativeGitUntrackedArgs,
   WatchNativeBatch,
   WatchNativeConfig,
   WatchNativeGitEnv,
@@ -24,6 +25,7 @@ import type {
   GitConfigEntry,
   GitConfigOptions,
   GitStatusOptions,
+  GitUntrackedOptions,
   WatchBackend,
   WatchBackendName,
   WatchBatch,
@@ -72,6 +74,8 @@ const {
   gitConfigEntriesSync: nativeGitConfigEntriesSync,
   gitStatus: nativeGitStatus,
   gitStatusSync: nativeGitStatusSync,
+  gitUntracked: nativeGitUntracked,
+  gitUntrackedSync: nativeGitUntrackedSync,
 } = binding;
 
 /** This build's backends on this OS, the platform's default first; read at the first watcher, never at import. */
@@ -1383,6 +1387,82 @@ export function gitAttributeSync(
     name,
     gitEnv(options?.env ?? process.env),
   );
+}
+
+/** Whether env hands git config that can change which entries are untracked, or that git refuses: it is not read. */
+function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
+  const count = Number(env.GIT_CONFIG_COUNT || 0);
+  if (env.GIT_CONFIG_PARAMETERS || !Number.isInteger(count) || count < 0) {
+    return true;
+  }
+  for (let i = 0; i < count; ++i) {
+    const key = env[`GIT_CONFIG_KEY_${i}`];
+    if (key === undefined || /^(?:core|extensions|include|includeif)\./i.test(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The native call's arguments; null when env's own config decides. */
+function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs | null {
+  const env = options?.env ?? process.env;
+  if (envConfigDecides(env)) {
+    return null;
+  }
+  const indexFile = options?.indexFile;
+  return [
+    toAbsPosix(options?.root ?? "."),
+    gitEnv(env),
+    indexFile === undefined ? undefined : toAbsPosix(indexFile),
+    options?.excludeStandard ?? true,
+    options?.ignored ?? false,
+    options?.directory ?? false,
+    options?.folders,
+  ];
+}
+
+/**
+ * The untracked entries of the work tree holding `options.root`, byte for byte as
+ * `git ls-files -z --others --exclude-standard` prints them at its top, without a git process: names from the top in
+ * byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder) ending in `/`.
+ * Reads the index, the rules and the folders again at each call. Runs on the native thread pool.
+ *
+ * `null` where only git can tell:
+ * - no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
+ * - the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
+ *   two names that differ only in case;
+ * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+ *   `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+ * - `ignored` without `excludeStandard`, which git refuses;
+ * - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
+ * - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled
+ *   otherwise than on disk or in the index;
+ * - a name in `folders` lies in a nested repository that is ignored or holds tracked files or, with `ignored` and
+ *   `directory`, in an ignored folder: git may list that one whole.
+ *
+ * @example
+ * ```ts
+ * const list = await gitUntracked({ root: "/repo" });
+ * if (list === null) {
+ *   // ask git: `git ls-files -z --others --exclude-standard`
+ * }
+ * const names = list?.toString().split("\0").slice(0, -1);
+ * ```
+ * @returns The list, empty when nothing is untracked, or `null` where only git can tell.
+ */
+export async function gitUntracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
+  const args = gitUntrackedArgs(options);
+  return args && nativeGitUntracked(...args);
+}
+
+/**
+ * Synchronous variant of {@link gitUntracked}: blocks the JS thread for the walk.
+ * @returns The list, or `null` where only git can tell.
+ */
+export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
+  const args = gitUntrackedArgs(options);
+  return args && nativeGitUntrackedSync(...args);
 }
 
 /** Variables that make git read another repository or file than the ones found here. */
