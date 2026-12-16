@@ -61,6 +61,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Tracked files, no git process**             | [`gitTracked`](#git-tracked-files)                                                                                     |
 | **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
+| **Refs and work trees, no git process**       | [`gitRefs`, `gitRefList`, `gitWorktrees`](#git-refs-and-work-trees)                                                    |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -83,7 +84,8 @@ Every export, grouped by the job it does. Each links to its section.
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`, `gitTrackedSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
+`gitAttributeSync`, `gitTrackedSync`, `gitUntrackedSync`, `gitConfigEntriesSync`, `gitRefsSync`, `gitRefListSync`,
+`gitWorktreesSync`).
 
 ---
 
@@ -863,6 +865,43 @@ The answer is `null`, never a part of the list, where git would fail or only git
 
 The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with another
 `sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
+
+### Git refs and work trees
+
+Three functions read a repository's refs without running git, from loose and packed refs or a reftable, with SHA-1 or
+SHA-256 ids: `gitRefs(names, options?)` looks names up as `git rev-parse` does, `gitRefList(options?)` lists refs as
+`git for-each-ref` does, `gitWorktrees(options?)` lists work trees as `git worktree list --porcelain` does.
+
+```ts
+import { gitRefList, gitRefs, gitWorktrees } from "fast-fs-hash";
+
+const [head, tag] = (await gitRefs(["HEAD", "v1"], { root: "/repo" })) ?? [];
+// head: { name: "HEAD", oid: "5f1c…", target: "refs/heads/main" }; tag: { name: "refs/tags/v1", oid: "9ab0…", target: null }
+const branches = await gitRefList({ root: "/repo", prefix: "refs/heads/" });
+const trees = await gitWorktrees({ root: "/repo" });
+// [{ path: "/repo", head: "5f1c…", branch: "refs/heads/main", bare: false, detached: false, locked: null, prunable: false }]
+```
+
+- A ref is its whole `name`, its `oid` (an annotated tag's own, not the commit's) and, for a symbolic one, the `target` it
+  leads to in the end. `HEAD` on a branch has that branch as `target`; detached, `target` is `null`; on a branch with no
+  commit yet, `oid` is `null`.
+- `gitRefs` answers `null` for a name that is no ref: object ids and expressions (`main~2`, `v1^{commit}`) too. A name that
+  starts with `refs/` is looked up as it stands alone.
+- `prefix` (default `refs/`) is a literal name: that ref and those below it, or with a `/` at its end those below it alone.
+- `root` (default the working directory) may be in a main or linked work tree, a submodule, a git directory or a bare
+  repository; `env` (default `process.env`) may name another by `GIT_DIR` and `GIT_COMMON_DIR`.
+- Each call reads the files as they are then, also while git packs or compacts them.
+
+The whole answer is `null`, never a guess, where git would fail or only git can tell:
+
+- `root` is in no repository, its `.git` file leads to none, or `GIT_DIR` names none;
+- the repository has a format, an extension or a ref storage only a later git may know, or a config that cannot be
+  parsed, or `GIT_REFERENCE_BACKEND` is set;
+- `packed-refs` or a reftable is damaged, a file cannot be read, or a name is not valid UTF-8;
+- for `gitWorktrees`, two paths whose order hangs on `core.ignoreCase` where the environment may set it.
+
+The repository is read even where git refuses it for its owner (`safe.directory`) or for being bare
+(`safe.bareRepository`).
 
 ### Dispose
 
