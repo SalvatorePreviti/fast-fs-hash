@@ -1485,6 +1485,7 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  *   `.gitignore` skip-worktree, or under `core.ignoreCase` holds two names that differ only in case;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
  *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean;
+ * - with `excludeStandard`, `core.excludesFile` starts with `~user/` or `%(prefix)/`;
  * - `ignored` without `excludeStandard`, which git refuses;
  * - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
  * - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled
