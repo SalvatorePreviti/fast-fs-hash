@@ -68,6 +68,8 @@ Every export, grouped by the job it does. Each links to its section.
 | **Cache a build on a file set**               | [`FileHashCache`](#filehashcache--binary-cache-invalidation)                                                           |
 | **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
 | **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
+| **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
+| **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -88,7 +90,8 @@ Every export, grouped by the job it does. Each links to its section.
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
-`pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`).
+`pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
+`gitAttributeSync`, `gitUntrackedSync`).
 
 ---
 
@@ -585,8 +588,8 @@ watches again what it names:
 holding `.git`, a folder or a worktree's file): each folder's `.gitignore`, relative to its folder, deeper files
 first, those of a root's parent folders up to the work tree's top included; then `.git/info/exclude` (a worktree's
 from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HOME/git/ignore`, else
-`~/.config/git/ignore`; `~/` is the home, a relative path is relative to the work tree's top). A nested repository
-reads its own files only; a `.gitignore` that is not a regular file (a symlink, a FIFO) is not read. Under
+`~/.config/git/ignore`; `~/` is the home, a relative path is relative to the work tree's top, a missing file behind
+`:(optional)` counts as unset). A nested repository reads its own files only; a `.gitignore` that is not a regular file (a symlink, a FIFO) is not read. Under
 `core.ignoreCase` (git sets it in a repository it makes on a case-insensitive file system, as on macOS and Windows by
 default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from the
 system config of the first `git` on `PATH`: Apple's `/usr/bin/git` first reads its developer folder's
@@ -665,21 +668,90 @@ const states = await gitStatus(["/repo/src/a.ts", "/repo/src/b.ts", "/repo/notes
 const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 ```
 
-| Answer        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | the index's content and mode (an assume-unchanged or skip-worktree entry too)                                                                                                                                                                                                                                                                                                                                                      |
-| `"modified"`  | other content, another type, or (with `core.fileMode`) another executable bit                                                                                                                                                                                                                                                                                                                                                      |
-| `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `"deleted"`   | in the index, gone from disk (a folder there now, or behind a folder that is now a symlink, too)                                                                                                                                                                                                                                                                                                                                   |
-| `"untracked"` | not in the index, ignored or not (`GitIgnore` tells which)                                                                                                                                                                                                                                                                                                                                                                         |
-| `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `"tracked"`   | anything but a file (a folder, a symlink, a FIFO or socket) or a path gone, with index entries below it, as `git ls-files` lists them (under `core.ignoreCase` names fold, as for a file); a file there answers as a file                                                                                                                                                                                                          |
-| `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, in a `.git` folder, not in the index and behind a symlinked folder, a folder with no entry below, on neither disk nor index, an unreadable index or file, a FIFO or socket with no entry below, a non-ASCII name not in the index under `core.precomposeUnicode`, or content git would convert (a filter, an encoding, a CR under a line-ending rule) |
+| Answer        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | the index's content and mode (an assume-unchanged or skip-worktree entry too)                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `"modified"`  | other content, another type, or (with `core.fileMode`) another executable bit                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `"deleted"`   | in the index, gone from disk (a folder there now, or behind a folder that is now a symlink, too)                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `"untracked"` | not in the index, ignored or not (`GitIgnore` tells which)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `"tracked"`   | anything but a file (a folder, a symlink, a FIFO or socket) or a path gone, with index entries below it, as `git ls-files` lists them (under `core.ignoreCase` names fold, as for a file); a file there answers as a file                                                                                                                                                                                                                                                                               |
+| `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, in a `.git` folder, not in the index and behind a symlinked folder, a folder with no entry below, on neither disk nor index, an unreadable index or file, a FIFO or socket with no entry below, a non-ASCII name not in the index under `core.precomposeUnicode`, or content git would convert (`attr.tree`, a `core.attributesFile` under `~user/` or `%(prefix)/`, a filter, an encoding, a CR under a line-ending rule) |
 
 `options.root` names the work tree (the innermost folder holding a `.git` at or above it; default the working
 directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
 for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink still a symlink there
 answers `"unknown"`.
+
+### Git attributes of named files
+
+`gitAttribute(paths, name, options?)` tells the state of one git attribute for each path, as `git check-attr name` prints
+it, without running git: `"set"`, `"unset"`, `"unspecified"`, or the value the attributes files give it.
+
+```ts
+import { gitAttribute, gitAttributeSync } from "fast-fs-hash";
+
+// /repo/.gitattributes holds: *.png binary
+const states = await gitAttribute(["/repo/logo.png", "/repo/src/a.ts"], "diff", { root: "/repo" });
+// ["unset", "unspecified"], in the order asked
+const [eol] = gitAttributeSync(["/repo/src/a.ts"], "eol", { root: "/repo" });
+```
+
+It reads, at each call, every file git does: `info/attributes`, the `.gitattributes` from the path's folder up to the
+top, `core.attributesFile` and the system file, with their `[attr]` macros. A path need not exist. The options are
+`gitStatus`'s. A `name` that is no attribute name is a `TypeError`.
+
+The answer is `null` where only git can tell:
+
+- the path is outside the work tree, or its top folder;
+- a `.gitattributes` it depends on is in the index and not on disk, its folder is one a sparse index collapses, or the
+  index cannot be read;
+- on Windows, no line nearer than the system attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
+  looked for there;
+- `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
+- git computes the attribute (`builtin_…`).
+
+### Git untracked files
+
+`gitUntracked(options?)` lists a work tree's untracked entries, byte for byte as `git ls-files -z --others
+--exclude-standard` prints them at its top, without running git: it walks the folders on native threads against the
+index and the ignore rules, all read again at each call.
+
+```ts
+import { gitUntracked, gitUntrackedSync } from "fast-fs-hash";
+
+const list = await gitUntracked({ root: "/repo" });
+const names = list?.toString().split("\0").slice(0, -1); // e.g. ["notes.txt", "vendor/lib/"]
+const ignored = gitUntrackedSync({ root: "/repo", ignored: true, directory: true, folders: ["packages/a"] });
+```
+
+The answer is a `Buffer`: names from the top in byte order, each ended by a NUL; a nested repository, and with
+`directory` an untracked folder, ends in `/`.
+
+| Option            | Default               | Meaning                                                                                                                                                     |
+| ----------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`            | the working directory | a folder in the work tree, symlinks followed                                                                                                                |
+| `env`             | `process.env`         | the environment git's config is found by                                                                                                                    |
+| `indexFile`       | the work tree's own   | the index to read, as `GIT_INDEX_FILE` names one                                                                                                            |
+| `excludeStandard` | `true`                | `--exclude-standard`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                |
+| `ignored`         | `false`               | `--ignored`: the entries left out, in place of the others                                                                                                   |
+| `directory`       | `false`               | `--directory`: an untracked folder is one entry                                                                                                             |
+| `folders`         | everything            | literal names from the top: only entries at or under one are listed, no folder elsewhere is read; one ending in `/` is a folder's alone; `[]` lists nothing |
+
+The answer is `null`, never a guess, where only git can tell:
+
+- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
+- the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
+  two names that differ only in case;
+- `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+  `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+- `ignored` without `excludeStandard`, which git refuses;
+- a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
+- a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled otherwise
+  than on disk or in the index;
+- a name in `folders` lies in a nested repository that is ignored or holds tracked files or, with `ignored` and
+  `directory`, in an ignored folder: git may list that one whole.
 
 ### Dispose
 
@@ -1779,10 +1851,10 @@ const here = dirStatsSync(".");
 `DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`. Beside the options of
 [`countFiles`](#count-files), two choose the figures that cost something; the counts come free with the listing:
 
-| Option      | Type      | Default | Description                                                                                                        |
-| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
-| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size, most of the time on Linux and macOS. |
-| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Next to free on macOS; a read more per folder and link on Linux. |
+| Option      | Type      | Default | Description                                                                                                                 |
+| ----------- | --------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size, most of the time on Linux and macOS.          |
+| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link. |
 
 `diskBytes` is what the matched entries are allocated, as `du` counts it:
 

@@ -8,6 +8,7 @@
 #define _FAST_FS_HASH_GIT_STATUS_CORE_H
 
 #include "core/Sha.h"
+#include "git-attribute-core.h"
 #include "io/FfshFile.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/WatchGitState.h"
@@ -37,20 +38,10 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_UNKNOWN = 6;
   inline constexpr uint8_t GIT_STATUS_TRACKED = 7;  // no entry of its own, entries below it: git ls-files lists them
 
-  // What git's add may do to a file's bytes: nothing, only CRLF into LF, or more (a filter, an encoding, ident).
-  inline constexpr uint8_t GIT_CONVERTS_NONE = 0;
-  inline constexpr uint8_t GIT_CONVERTS_EOL = 1;
-  inline constexpr uint8_t GIT_CONVERTS_MORE = 2;
-
   // git_status_blob_id_'s outcomes.
   inline constexpr uint8_t GIT_BLOB_READ = 0;
   inline constexpr uint8_t GIT_BLOB_FAILED = 1;
   inline constexpr uint8_t GIT_BLOB_CR = 2;
-
-  inline constexpr uint32_t GIT_MODE_TYPE_FILE = 0x8;
-  inline constexpr uint32_t GIT_MODE_TYPE_LINK = 0xA;
-  inline constexpr uint32_t GIT_MODE_TYPE_GITLINK = 0xE;
-  inline constexpr uint32_t GIT_MODE_TYPE_FOLDER = 0x4;  // a sparse index's folder entry
 
   struct GitStatusEntry {
     std::string name;
@@ -356,20 +347,14 @@ namespace fast_fs_hash {
     const std::string & root, const std::vector<std::string> & paths, const GitEnv & env, std::vector<uint8_t> & out
   ) {
     out.assign(paths.size(), GIT_STATUS_UNKNOWN);
-    const std::vector<std::string> tops = git_work_tree_tops({root});
-    if (tops.empty() || paths.empty()) {
+    GitQueryTree tree;
+    if (paths.empty() || !tree.read(root, env)) {
       return;
     }
-    const std::string & top = tops.front();
-    GitStampedFiles files;
-    std::string gitDir;
-    std::string commonDir;
-    git_top_dirs_(top, files, gitDir, commonDir);
-    GitConfig config;
-    const std::string xdgGit = git_xdg_dir_(env);
-    const GitSystemFiles system = git_system_files_(env);  // on the thread running the query: a worker's for gitStatus
-    git_read_configs_(env, system, xdgGit, config, files, gitDir, commonDir);
-    const size_t oidSize = config.sha256 ? 32 : 20;
+    const std::string & top = tree.top;
+    const std::string & gitDir = tree.gitDir;
+    const GitConfig & config = tree.config;
+    const size_t oidSize = tree.oidSize();
     const bool fold = config.ignoreCase == 1;
 
     // Each path's name under top (empty: outside), and every index name its answer reads: itself, each folder above
@@ -385,7 +370,7 @@ namespace fast_fs_hash {
     wanted.emplace(".gitattributes");
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
-      if (path.size() <= top.size() + 1 || path[top.size()] != '/' || path.compare(0, top.size(), top) != 0) {
+      if (!tree.holds(path)) {
         continue;
       }
       std::string & rel = rels[i];
@@ -438,63 +423,11 @@ namespace fast_fs_hash {
       );
     };
 
-    // What git's add may do to the bytes (convert_to_git): nothing; CRLF to LF only, a no-op on bytes with no CR; or
-    // more (filter, working-tree-encoding, ident, a macro), which only git can tell.
-    std::unordered_map<std::string, uint8_t> attributeFiles;  // a file read: its level, GIT_CONVERTS_*
-    const auto fileLevel = [&](const std::string & file) {
-      auto [it, added] = attributeFiles.try_emplace(file, GIT_CONVERTS_NONE);
-      if (added) {
-        std::string text;
-        if (git_read_file_(file, text, false, nullptr)) {
-          const auto names = [&](std::string_view word) {
-            return text.find(word) != std::string::npos;
-          };
-          const bool more = names("filter") || names("ident") || names("working-tree-encoding") || names("[attr]");
-          // A line-ending rule converts CRLF; a file naming none (diff=, merge=, export-ignore, binary) converts
-          // nothing.
-          const bool eol = names("text") || names("eol") || names("crlf");  // -text: no conversion, erring safe
-          if (more) {
-            it->second = GIT_CONVERTS_MORE;
-          } else if (eol) {
-            it->second = GIT_CONVERTS_EOL;
-          }
-        } else if (file.starts_with(top) && !range(file.substr(top.size() + 1)).empty()) {
-          it->second = GIT_CONVERTS_MORE;  // in the index, not on disk: git reads the index's copy
-        }
-      }
-      return it->second;
-    };
-    uint8_t baseLevel = config.autocrlf == 1 ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
-#ifdef _WIN32
-    if (config.autocrlf == -1) {
-      baseLevel = GIT_CONVERTS_EOL;  // Git for Windows' system config sets core.autocrlf
-    }
-#endif
-    {
-      std::string global;
-      if (!config.hasAttributesFile) {
-        global = xdgGit.empty() ? std::string() : xdgGit + "/attributes";
-      } else if (config.attributesFile.starts_with("~/")) {
-        global = env.home.empty() ? std::string() : env.home + config.attributesFile.substr(1);
-      } else {
-        global = git_absolute_(config.attributesFile) ? config.attributesFile : top + "/" + config.attributesFile;
-      }
-      for (const std::string & file : system.attributes) {
-        baseLevel = std::max(baseLevel, fileLevel(file));
-      }
-      if (!global.empty()) {
-        baseLevel = std::max(baseLevel, fileLevel(global));
-      }
-      baseLevel = std::max(baseLevel, fileLevel(commonDir + "/info/attributes"));
-    }
-    const auto converts = [&](const std::string & path) {
-      uint8_t level = baseLevel;
-      for (size_t slash = top.size(); level != GIT_CONVERTS_MORE && slash != std::string::npos;
-           slash = path.find('/', slash + 1)) {
-        level = std::max(level, fileLevel(path.substr(0, slash) + "/.gitattributes"));
-      }
-      return level;
-    };
+    GitConversions conversions(tree, env, [&](const std::string & name) {
+      return std::ranges::any_of(range(name), [](const GitStatusEntry & named) {
+        return (named.entry.mode() >> 12) == GIT_MODE_TYPE_FILE;
+      });
+    });
 
     GitStatusFolders folders(top);
     std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
@@ -581,7 +514,7 @@ namespace fast_fs_hash {
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
-      const uint8_t level = st.link ? GIT_CONVERTS_NONE : converts(path);
+      const uint8_t level = st.link ? GIT_CONVERTS_NONE : conversions.of(path);
       if (level == GIT_CONVERTS_MORE) {
         continue;  // the content git compares is what a filter or an encoding makes of it: unknown
       }

@@ -3,10 +3,12 @@
 
 #include "../includes.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -48,6 +50,11 @@ namespace fast_fs_hash {
     Glob,  // wildmatch
   };
 
+  /** The names git takes in `[:name:]`; a pattern with another matches nothing. */
+  inline constexpr std::array<std::string_view, 12> IGNORE_CLASSES{
+    "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"
+  };
+
   /** One gitignore(5) pattern, parsed. */
   struct IgnorePattern {
     std::string glob;  // matched against the path relative to the rules' base folder
@@ -56,6 +63,72 @@ namespace fast_fs_hash {
     bool negated = false;  // `!`: a path it matches is kept
     bool dirOnly = false;  // a trailing `/`: matches folders only
     bool anchored = false;  // a `/` before the end: matched against the whole relative path, else its last name
+
+    /** Reads the glob of a gitignore or gitattributes pattern, its `!` and trailing `/` taken off: a `**` not between
+     *  slashes is a plain `*`. False when it never matches: empty, or brackets no character matches. */
+    bool parse(std::string_view text) {
+      const size_t n = text.size();
+      if (n == 0) {
+        return false;
+      }
+      std::string norm;
+      norm.reserve(n);
+      for (size_t i = 0; i < n;) {
+        const char cur = text[i];
+        if (cur == '\\' && i + 1 < n) {
+          norm.append(text, i, 2);
+          i += 2;
+        } else if (cur == '*') {
+          size_t j = i;
+          while (j < n && text[j] == '*') {
+            ++j;
+          }
+          const bool bounded = (i == 0 || text[i - 1] == '/') && (j == n || text[j] == '/');
+          norm.append(j - i >= 2 && bounded ? "**" : "*");
+          i = j;
+        } else if (cur == '[') {
+          const size_t len = bracket_(text.substr(i), norm);
+          if (len == 0) {
+            return false;
+          }
+          i += len;
+        } else {
+          norm.push_back(cur);
+          ++i;
+        }
+      }
+      this->anchored = text.find('/') != std::string_view::npos;  // git counts one in brackets too
+      if (norm[0] == '/') {
+        norm.erase(0, 1);
+      }
+      // `**/x`, x holding no `/`, is x matched against the last name: a `*`, `?` or `[` never matches a `/`.
+      if (norm.starts_with("**/") && norm.find('/', 3) == std::string::npos) {
+        norm.erase(0, 3);
+        this->anchored = false;
+      }
+      size_t stars = 0;
+      size_t lastStar = 0;
+      bool plain = true;  // no `?`, `[` nor escape
+      for (size_t i = 0; i < norm.size(); ++i) {
+        if (norm[i] == '*') {
+          ++stars;
+          lastStar = i;
+        } else if (norm[i] == '?' || norm[i] == '[' || norm[i] == '\\') {
+          plain = false;
+        }
+      }
+      if (plain && stars == 0) {
+        this->kind = IgnoreKind::Literal;
+      } else if (plain && stars == 1) {
+        this->kind = IgnoreKind::Affix;
+        this->star = static_cast<uint32_t>(lastStar);
+      } else if (plain && stars == 2 && norm.starts_with("**/")) {
+        this->kind = IgnoreKind::PathSuffix;  // the rest holds a `/`, else it lost its `**/` above
+        norm.erase(0, 3);
+      }
+      this->glob = std::move(norm);
+      return true;
+    }
 
     /** Whether `subject` (`len` bytes, NUL-terminated) matches; `fold`: ignoring ASCII case. */
     bool matches(const char * subject, size_t len, bool fold) const noexcept {
@@ -79,6 +152,77 @@ namespace fast_fs_hash {
       // NOLINTNEXTLINE(bugprone-signed-bitwise)
       const int flags = fold ? WATCH_GLOB_FLAGS | WM_CASEFOLD : WATCH_GLOB_FLAGS;
       return ::wildmatch(text, subject, flags) == WM_MATCH;
+    }
+
+   private:
+    /** The bracket expression starting `text` onto `out`, rewritten where wildmatch and git read it apart: no `/`
+     *  among its members (git never matches one), a reversed range as its first character, one across 0x80 in two. Its
+     *  length in `text`; 0 when nothing matches it: unclosed, an unknown class, or left with no member. */
+    static size_t bracket_(std::string_view text, std::string & out) {
+      const size_t n = text.size();
+      const bool negated = n > 1 && (text[1] == '!' || text[1] == '^');
+      const size_t start = out.size();
+      out.append(negated ? "[!" : "[");
+      const size_t members = out.size();
+      const size_t first = negated ? 2 : 1;  // a `]` here is a member
+      size_t i = first;
+      const auto take = [&](char & member) {
+        i += i < n && text[i] == '\\' ? 1 : 0;
+        member = i < n ? text[i] : '\0';
+        return i++ < n;
+      };
+      const auto range = [&](char from, char to) {
+        out.append({'\\', from});
+        if (to != from) {
+          out.append({'-', '\\', to});
+        }
+      };
+      while (i >= n || text[i] != ']' || i == first) {
+        if (text.substr(std::min(i, n)).starts_with("[:")) {
+          const size_t close = text.find(']', i + 2);
+          if (close != std::string_view::npos && close > i + 2 && text[close - 1] == ':') {
+            if (std::ranges::find(IGNORE_CLASSES, text.substr(i + 2, close - i - 3)) == IGNORE_CLASSES.end()) {
+              return 0;
+            }
+            out.append(text, i, close + 1 - i);  // a class, as [:alpha:]
+            i = close + 1;
+            continue;
+          }
+        }
+        char low;
+        char high;
+        if (!take(low)) {
+          return 0;
+        }
+        high = low;
+        if (i + 1 < n && text[i] == '-' && text[i + 1] != ']') {
+          ++i;
+          if (!take(high)) {
+            return 0;
+          }
+          high = static_cast<unsigned char>(high) < static_cast<unsigned char>(low) ? low : high;
+        }
+        if (low == '/') {
+          if (high == '/') {
+            continue;
+          }
+          ++low;
+        }
+        if (static_cast<unsigned char>(low) < 0x80 && static_cast<unsigned char>(high) >= 0x80) {
+          range(low, '\x7f');  // wildmatch's char may be signed, where 0x80 sorts below it
+          low = '\x80';
+        }
+        range(low, high);
+      }
+      if (out.size() == members) {
+        if (!negated) {
+          return 0;
+        }
+        out.replace(start, std::string::npos, "?");  // all but `/`
+      } else {
+        out.push_back(']');
+      }
+      return i + 1;
     }
   };
 
@@ -116,63 +260,9 @@ namespace fast_fs_hash {
         pattern.dirOnly = true;
         --end;
       }
-      if (end <= pos) {
+      if (end <= pos || !pattern.parse(std::string_view(line).substr(pos, end - pos))) {
         return;
       }
-      const char * text = line.data() + pos;
-      const size_t n = end - pos;
-      std::string norm;
-      norm.reserve(n);
-      for (size_t i = 0; i < n;) {
-        const char cur = text[i];
-        if (cur == '\\' && i + 1 < n) {
-          norm.append(text + i, 2);
-          i += 2;
-        } else if (cur == '*') {
-          size_t j = i;
-          while (j < n && text[j] == '*') {
-            ++j;
-          }
-          const bool bounded = (i == 0 || text[i - 1] == '/') && (j == n || text[j] == '/');
-          norm.append(j - i >= 2 && bounded ? "**" : "*");
-          i = j;
-        } else {
-          norm.push_back(cur);
-          ++i;
-        }
-      }
-      if (norm[0] == '/') {
-        norm.erase(0, 1);
-        pattern.anchored = true;
-      } else {
-        pattern.anchored = norm.find('/') != std::string::npos;
-      }
-      // `**/x`, x holding no `/`, is x matched against the last name: a `*`, `?` or `[` never matches a `/`.
-      if (norm.starts_with("**/") && norm.find('/', 3) == std::string::npos) {
-        norm.erase(0, 3);
-        pattern.anchored = false;
-      }
-      size_t stars = 0;
-      size_t star = 0;
-      bool plain = true;  // no `?`, `[` nor escape
-      for (size_t i = 0; i < norm.size(); ++i) {
-        if (norm[i] == '*') {
-          ++stars;
-          star = i;
-        } else if (norm[i] == '?' || norm[i] == '[' || norm[i] == '\\') {
-          plain = false;
-        }
-      }
-      if (plain && stars == 0) {
-        pattern.kind = IgnoreKind::Literal;
-      } else if (plain && stars == 1) {
-        pattern.kind = IgnoreKind::Affix;
-        pattern.star = static_cast<uint32_t>(star);
-      } else if (plain && stars == 2 && norm.starts_with("**/")) {
-        pattern.kind = IgnoreKind::PathSuffix;  // the rest holds a `/`, else it lost its `**/` above
-        norm.erase(0, 3);
-      }
-      pattern.glob = std::move(norm);
       this->hasDirOnly = this->hasDirOnly || pattern.dirOnly;
       this->hasAnchored = this->hasAnchored || pattern.anchored;
       this->patterns.push_back(std::move(pattern));

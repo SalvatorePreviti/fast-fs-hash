@@ -12,9 +12,10 @@
  *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
  *   disk or index.
  *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
- *   symlink (a FIFO), or holds bytes git would convert first (any byte under a filter, `ident` or
- *   `working-tree-encoding` attribute; a CR under `core.autocrlf` or a line-ending attribute). Or the path, with
- *   non-ASCII bytes, is not in the index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
+ *   symlink (a FIFO), or holds bytes git would convert first (any byte under `attr.tree`, a `core.attributesFile`
+ *   starting with `~user/` or `%(prefix)/`, or a filter, `ident` or `working-tree-encoding` attribute; a CR under
+ *   `core.autocrlf` or a line-ending attribute). Or the path, with non-ASCII bytes, is not in the index under
+ *   `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
  */
 export type GitFileStatus =
   | "clean"
@@ -26,13 +27,34 @@ export type GitFileStatus =
   | "tracked"
   | "unknown";
 
-/** Options for {@link gitStatus} / {@link gitStatusSync}. */
+/** Options for {@link gitStatus} / {@link gitStatusSync} and {@link gitAttribute} / {@link gitAttributeSync}. */
 export interface GitStatusOptions {
   /** A folder in the work tree to ask (relative: against the working directory): the innermost one holding a
    *  `.git` at or above it. Default the working directory. */
   root?: string | undefined;
   /** The environment git's config is found by, as {@link WatchOptions.env} reads it. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+/** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
+export interface GitUntrackedOptions extends GitStatusOptions {
+  /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
+   *  or above its real path. Default the working directory. */
+  root?: string | undefined;
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out.
+   *  Default `true`. */
+  excludeStandard?: boolean | undefined;
+  /** `--ignored`: the entries those rules leave out, in place of the others. Default `false`. */
+  ignored?: boolean | undefined;
+  /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
+  directory?: boolean | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated): no folder elsewhere is
+   *  read. A name that is an untracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
+   *  everything. */
+  folders?: readonly string[] | undefined;
 }
 
 /**

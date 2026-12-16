@@ -11,7 +11,9 @@
 #include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
+#include "git-attribute-binding.h"
 #include "git-status-binding.h"
+#include "git-untracked-binding.h"
 #include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
 #include "InstanceHashWorker_impl.h"  // IWYU pragma: keep
@@ -138,6 +140,14 @@ namespace {
     // Each named file's git status against its work tree's index, no git process
     exports.Set("gitStatus", Napi::Function::New(env, fast_fs_hash::bindGitStatus));
     exports.Set("gitStatusSync", Napi::Function::New(env, fast_fs_hash::bindGitStatusSync));
+
+    // One git attribute's state for each path, no git process
+    exports.Set("gitAttribute", Napi::Function::New(env, fast_fs_hash::bindGitAttribute));
+    exports.Set("gitAttributeSync", Napi::Function::New(env, fast_fs_hash::bindGitAttributeSync));
+
+    // A work tree's untracked or ignored entries as git ls-files --others lists them, no git process
+    exports.Set("gitUntracked", Napi::Function::New(env, fast_fs_hash::bindGitUntracked));
+    exports.Set("gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitUntrackedSync));
 
     // Directory pruning: delete surplus files by count/age/size/free-space policy
     exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));

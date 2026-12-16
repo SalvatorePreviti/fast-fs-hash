@@ -86,6 +86,19 @@ export interface WatchNativeConfig {
   snapshotKey: string;
 }
 
+/** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
+export type NativeGitUntrackedArgs = [
+  root: string,
+  env: WatchNativeGitEnv,
+  /** `undefined` = the work tree's own. */
+  indexFile: string | undefined,
+  excludeStandard: boolean,
+  ignored: boolean,
+  directory: boolean,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+];
+
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
  *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete, 4=git). */
@@ -368,6 +381,23 @@ export interface BindingExportNative {
   /** Each path's status code (an index into GIT_STATUS_NAMES); `root` and the paths absolute, `/`-separated. */
   gitStatus(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Promise<Uint8Array>;
   gitStatusSync(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Uint8Array;
+  /** The attribute `name`'s state for each path, null where only git can tell; `root` and the paths as gitStatus. */
+  gitAttribute(
+    this: void,
+    root: string,
+    paths: readonly string[],
+    name: string,
+    env: WatchNativeGitEnv,
+  ): Promise<(string | null)[]>;
+  gitAttributeSync(
+    this: void,
+    root: string,
+    paths: readonly string[],
+    name: string,
+    env: WatchNativeGitEnv,
+  ): (string | null)[];
+  gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
+  gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

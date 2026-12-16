@@ -119,7 +119,7 @@ export interface DirStatsOptions extends CountFilesOptions {
   /**
    * Give the space on disk too, in {@link DirStats.diskBytes}, as `du` counts it: what each matched entry is allocated,
    * a directory and a link itself included, so a sparse or compressed file counts less than its size. Default `false`.
-   * On macOS it adds next to nothing to `bytes`; on Linux, one read more for each directory and each link.
+   * On macOS a tree of many directories takes up to a third longer; on Linux, one read more per directory and link.
    *
    * - Everything counts once over all the paths given: a file of several hard links, a directory given twice or inside
    *   another one given.
