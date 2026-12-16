@@ -24,13 +24,17 @@ const OUT_DIR = path.resolve(PKG_DIR, "build");
 const isDebug = process.argv.includes("--debug");
 const wantType = isDebug ? "Debug" : "Release";
 
-// cmake caches CMAKE_BUILD_TYPE and won't switch it on an existing build tree, so
-// wipe the build dir when the cached type differs from the requested one.
+// cmake caches CMAKE_BUILD_TYPE and won't switch it on an existing build tree, and the tree of a copied checkout builds
+// the original's sources: wipe the build dir for either.
 try {
   const cache = readFileSync(path.resolve(OUT_DIR, "CMakeCache.txt"), "utf8");
   const cached = /CMAKE_BUILD_TYPE:\w+=(\w+)/.exec(cache)?.[1];
-  if (cached && cached !== wantType) {
-    logInfo(`Switching native build ${cached} → ${wantType}; clearing ${OUT_DIR}`);
+  const madeIn = /^CMAKE_HOME_DIRECTORY:\w+=(.+?)\r?$/m.exec(cache)?.[1];
+  const switched = cached && cached !== wantType;
+  if (switched || (madeIn && path.resolve(madeIn) !== ROOT_DIR)) {
+    logInfo(
+      `${switched ? `Switching native build ${cached} → ${wantType}` : `Build tree made in ${madeIn}`}; clearing ${OUT_DIR}`,
+    );
     rmSync(OUT_DIR, { recursive: true, force: true });
   }
 } catch {

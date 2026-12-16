@@ -414,6 +414,7 @@ namespace fast_fs_hash {
    */
   struct GitConfig {
     int8_t ignoreCase = -1;  // core.ignoreCase; -1 unset
+    bool versioned = false;  // core.repositoryformatversion is set: git takes extensions.*, bare, worktree only then
     bool worktreeConfig = false;  // extensions.worktreeConfig: config.worktree is read too
     bool hasExcludesFile = false;
     std::string excludesFile;  // core.excludesFile as written
@@ -423,8 +424,8 @@ namespace fast_fs_hash {
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
-    bool bare = false;  // core.bare
-    std::string worktree;  // core.worktree as written; empty: unset
+    bool bare = false;  // core.bare in the repository's own files
+    std::string worktree;  // core.worktree as written there; empty: unset
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
@@ -506,15 +507,14 @@ namespace fast_fs_hash {
     std::vector<GitConfigEntry> list;
     bool local = false;  // the repository's own file alone, with what it includes
     bool failed = false;
-    bool versioned = false;  // core.repositoryformatversion is set: git takes extensions.* only then
-    bool version1 = false;  // it is 1
+    bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool needsLaterGit = false;  // an extension only some versions of git know
     std::optional<std::string> worktree;  // core.worktree in the files git opens the repository by
 
-    /** Whether every git opens a repository of this format. */
-    bool opens() const noexcept {
-      return !this->versioned || (!this->needsLaterGit && (this->version1 || !this->needsVersion1));
+    /** Whether every git opens a repository of this format (`versioned`: it names one). */
+    bool opens(bool versioned) const noexcept {
+      return !versioned || (!this->needsLaterGit && (this->version1 || !this->needsVersion1));
     }
 
     /** Takes an entry git opens the repository by, from its own config file or (`worktreeFile`) config.worktree: false
@@ -535,7 +535,6 @@ namespace fast_fs_hash {
         return true;
       }
       if (key == "core.repositoryformatversion") {
-        this->versioned = true;
         this->version1 = isOneOf({"1"});
         return this->version1 || isOneOf({"0"});
       }
@@ -981,15 +980,17 @@ namespace fast_fs_hash {
           config.autocrlf = static_cast<int8_t>(value == "input" || git_config_bool_(value, bare) ? 1 : 0);
         } else if (section == Section::CORE && key == "precomposeunicode") {
           config.precomposeUnicode = git_config_bool_(value, bare);
-        } else if (section == Section::CORE && key == "bare") {
+        } else if (section == Section::CORE && key == "bare" && role != GitConfigRole::OTHER) {
           config.bare = git_config_bool_(value, bare);
-        } else if (section == Section::CORE && key == "worktree") {
+        } else if (section == Section::CORE && key == "worktree" && role != GitConfigRole::OTHER) {
           config.worktree = std::move(value);
         } else if (section == Section::CORE && key == "attributesfile" && !bare) {
           config.hasAttributesFile = true;
           config.attributesFile = std::move(value);
         } else if (section == Section::ATTR && key == "tree") {
           config.attrTree = true;
+        } else if (section == Section::CORE && key == "repositoryformatversion" && role == GitConfigRole::REPOSITORY) {
+          config.versioned = true;
         } else if (section == Section::EXTENSIONS && key == "objectformat" && !bare) {
           config.sha256 = value == "sha256";
         } else if (section == Section::EXTENSIONS && key == "worktreeconfig") {
@@ -1035,6 +1036,12 @@ namespace fast_fs_hash {
           }
         }
       }
+    }
+    if (role == GitConfigRole::REPOSITORY && !config.versioned) {  // known only now: the version may come last
+      config.worktreeConfig = false;
+      config.sha256 = false;
+      config.bare = false;
+      config.worktree.clear();
     }
   }
 
@@ -1110,7 +1117,7 @@ namespace fast_fs_hash {
     }
     scope.userFile = false;
     git_config_read_(commonDir + "/config", config, files, scope, GitConfigRole::REPOSITORY);
-    if (config.worktreeConfig && (scope.entries == nullptr || scope.entries->versioned)) {
+    if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, files, scope, GitConfigRole::WORKTREE);
     }
   }

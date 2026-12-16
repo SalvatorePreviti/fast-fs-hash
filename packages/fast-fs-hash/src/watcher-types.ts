@@ -11,11 +11,12 @@
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
  *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
  *   disk or index.
- *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
- *   symlink (a FIFO), or holds bytes git would convert first (any byte under `attr.tree`, a `core.attributesFile`
- *   starting with `~user/` or `%(prefix)/`, or a filter, `ident` or `working-tree-encoding` attribute; a CR under
- *   `core.autocrlf` or a line-ending attribute). Or the path, with non-ASCII bytes, is not in the index under
- *   `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
+ *   Or the index cannot be read; or a tracked file whose stat git does not trust cannot be read, is no file or symlink
+ *   (a FIFO), or is one whose attributes may have git convert it first: a named `filter`, its driver configured or
+ *   not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf`. Where
+ *   only git can read the attributes (`attr.tree`, a `core.attributesFile` starting with `~user/` or `%(prefix)/`, a
+ *   `.gitattributes` in the index and not on disk), each such file. Or the path, with non-ASCII bytes, is not in the
+ *   index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
  */
 export type GitFileStatus =
   | "clean"
@@ -238,9 +239,10 @@ export interface WatchOptions {
    * is not a regular file is not read. Under `core.ignoreCase` that tree's git files and `ignoreRules` match ignoring
    * case. Git's config, found by {@link WatchOptions.env} as the watcher is made: the system config of the `git` on
    * `PATH`, or `GIT_CONFIG_SYSTEM` in its place (none under `GIT_CONFIG_NOSYSTEM`), `GIT_CONFIG_GLOBAL` else the XDG
-   * `git/config` then `~/.gitconfig`, then the repository's `config` and, under its `extensions.worktreeConfig`,
-   * `config.worktree`, later files winning, each `include.path` read where it stands and each `includeIf` whose
-   * `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds (`HEAD` checked as the config is). Each file is read as the watcher first needs it; a `.gitignore`
+   * `git/config` then `~/.gitconfig`, then the repository's `config` and, under its `extensions.worktreeConfig` with a
+   * `core.repositoryformatversion`, `config.worktree`, later files winning, each `include.path` read where it stands
+   * and each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds
+   * (`HEAD` checked as the config is). Each file is read as the watcher first needs it; a `.gitignore`
    * in a watched tree is read again when it changes, what it now ignores reported deleted and what it lets in created
    * and watched, and so is a `.git` made or removed in a watched folder; the files no event of the trees reaches (a
    * `.gitignore` a rule ignores, a root's parent folders, the git directory, `core.excludesFile`, git's config) are
