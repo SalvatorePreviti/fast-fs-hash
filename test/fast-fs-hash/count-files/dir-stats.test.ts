@@ -319,6 +319,9 @@ describe("dirStats", () => {
       const link = join(ROOT, "du", "link");
       symlinkSync(one, link, "dir");
       const roots = [one, two, put(join(ROOT, "du", "file"), 30_000), link];
+      const shown = [one, join(one, "nested"), join(one, "nested", "deeper"), shared, join(one, "small"), shut, two];
+      const each = blocks(...shown, join(two, "own"), join(two, "sparse"), join(two, "link"), roots[2]!, link);
+      const hidden = isRoot ? blocks(join(shut, "hidden")) : 0n;
       chmodSync(shut, 0);
       try {
         const r = await stats(roots, { recursive: true, diskBytes: true });
@@ -328,8 +331,8 @@ describe("dirStats", () => {
         // FreeBSD's du leaves out the folder it cannot read
         const left = process.platform === "freebsd" && !isRoot ? blocks(shut) : 0n;
         expect([r.diskBytes, r.unreadable]).toEqual([BigInt(kilobytes) * 1024n + left, isRoot ? 0 : 1]);
-        expect(Number(r.diskBytes)).toBeGreaterThan(50_000 + 20_000 + 30_000);
-        expect(Number(r.diskBytes)).toBeLessThan(2 * 50_000 + 20_000 + 30_000); // neither link again, nor the hole
+        expect(r.diskBytes).toBe(each + hidden);
+        expect(blocks(join(two, "sparse"))).toBeLessThan(1024n * 1024n); // the volume keeps the hole
       } finally {
         chmodSync(shut, 0o700);
       }

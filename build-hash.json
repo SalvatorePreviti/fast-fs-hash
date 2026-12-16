@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "597975ed079463baf0d65aa7d51440fa32533a9912682968d19f68225d1fedd4",
+      "sha256": "60b866b6f7d3d12fdb07a3b0efae8b7a9f953f239ea7bd3a3e813c0f8570ea2a",
       "bytes": 93684,
       "lines": 2686
     },
@@ -434,9 +434,9 @@
         "lines": 99
       },
       "prune-files-core.h": {
-        "sha256": "ae9918e9e3936069ec956a6171c968b13d8e3e9f2837dc7f0d7e68ff92f99375",
-        "bytes": 73427,
-        "lines": 1796
+        "sha256": "dba08afedfa810def2f5231d620df668c4107c6c43b8c0373c26873b3c114105",
+        "bytes": 74687,
+        "lines": 1825
       },
       "stream-functions.h": {
         "sha256": "e2b2be9dafa8b01365c3f08435ffabd18d81ff6d5541a5e16ca4ab9a13adeeb3",
