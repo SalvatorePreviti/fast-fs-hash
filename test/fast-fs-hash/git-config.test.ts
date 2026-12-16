@@ -163,7 +163,7 @@ describe("gitConfigEntries", () => {
     }
     expect(seen.lists).toBeGreaterThan(20);
     expect(seen.refusals).toBeGreaterThan(5);
-  });
+  }, 120_000); // 48 git processes, over half a second each on a busy Windows machine
 
   // One row a form: each starts a git, slow on Windows.
   it.each(

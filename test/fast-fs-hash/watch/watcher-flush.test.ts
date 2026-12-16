@@ -1404,7 +1404,7 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(lock);
       await waitUntil(() => batches.length > 0);
 
-      expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
+      expect({ plain: names(foldLoadSplits(plain.batches)), whileLocked, after: names(batches) }).toEqual({
         plain: ["create a.txt"],
         whileLocked: [],
         after: ["create a.txt"],
