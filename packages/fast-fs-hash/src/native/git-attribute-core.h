@@ -187,7 +187,8 @@ namespace fast_fs_hash {
    *  to the top, then `outer_` from its last to its first. */
   class GitAttributeFiles : NonCopyable {
    public:
-    /** Whether the index holds a file (a symlink's blob, its target, sets no attribute) of this name from the top. */
+    /** Whether the index holds, or may hold, a file (a symlink's blob, its target, sets no attribute) of this name
+     *  from the top. */
     using InIndex = std::function<bool(const std::string & name)>;
 
    protected:
@@ -196,19 +197,17 @@ namespace fast_fs_hash {
       for (const std::string & file : tree.system.attributes) {
         this->addOuter_(file);
       }
-      const std::string & named = tree.config.attributesFile;
-      if (!tree.config.hasAttributesFile) {
-        if (!tree.xdgGit.empty()) {
-          this->addOuter_(tree.xdgGit + "/attributes");
-        }
-      } else if (named.starts_with("~/")) {
-        if (!env.home.empty()) {
-          this->addOuter_(env.home + named.substr(1));
-        }
-      } else if (named.starts_with('~') || named.starts_with("%(prefix)/")) {
-        this->onlyGit_ = true;  // another user's home, or where git is installed
-      } else {
-        this->addOuter_(git_absolute_(named) ? named : tree.top + "/" + named);
+      GitStampedFiles stamps;
+      const std::optional<std::string> file = git_core_file_(
+        tree.config.hasAttributesFile ? &tree.config.attributesFile : nullptr,
+        tree.xdgGit.empty() ? std::string() : tree.xdgGit + "/attributes",
+        env.home,
+        tree.top,
+        stamps
+      );
+      this->onlyGit_ = this->onlyGit_ || !file;
+      if (file && !file->empty()) {
+        this->addOuter_(*file);
       }
       git_read_file_(tree.commonDir + "/info/attributes", this->info_.text);
     }
@@ -291,7 +290,7 @@ namespace fast_fs_hash {
   class GitAttributeValues : GitAttributeFiles {
    public:
     GitAttributeValues(const GitQueryTree & tree, const GitEnv & env, InIndex inIndex, const std::string & name) :
-      GitAttributeFiles(tree, env, std::move(inIndex)), slots_{Slot{.name = name}} {
+      GitAttributeFiles(tree, env, std::move(inIndex)) {
       GitAttributeFile & top = this->folder_(tree.top, tree.top.size()).first;
       this->onlyGit_ = this->onlyGit_ || top.onlyGit;  // it may define a macro any line sets
       if (this->onlyGit_) {
@@ -299,18 +298,19 @@ namespace fast_fs_hash {
       }
       // A macro's definition is the first in git's order, in one file the last.
       std::vector<GitAttributeLine> macros;
+      std::unordered_map<std::string, size_t> defined;  // a macro's name: its index in `macros`
       GitAttributeLine line;
       const auto define = [&](std::string_view text) {
-        const auto stronger = static_cast<std::ptrdiff_t>(macros.size());
+        const size_t stronger = macros.size();
         git_each_line_(text, [&](std::string_view each) {
           if (!git_attribute_line_(each, line) || !line.macro) {
             return;
           }
-          const auto at = std::ranges::find(macros, line.name, &GitAttributeLine::name);
-          if (at == macros.end()) {
+          const auto [at, added] = defined.try_emplace(line.name, macros.size());
+          if (added) {
             macros.push_back(line);
-          } else if (at - macros.begin() >= stronger) {
-            *at = line;
+          } else if (at->second >= stronger) {
+            macros[at->second] = line;
           }
         });
       };
@@ -320,18 +320,29 @@ namespace fast_fs_hash {
         define(this->outer_[i].text);
       }
       define(GIT_ATTRIBUTE_BUILTIN);
-      // A slot for each macro whose expansion reaches the attribute: no other name's state can change the answer.
-      for (size_t known = 0; known != this->slots_.size();) {
-        known = this->slots_.size();
-        for (const GitAttributeLine & macro : macros) {
-          if (this->slot_(macro.name) == this->slots_.size() && !this->sets_(macro).empty()) {
-            this->slots_.push_back(Slot{.name = macro.name});
+      // A slot for the attribute, then each macro whose expansion reaches it: no other name's state can change the
+      // answer.
+      std::unordered_map<std::string_view, std::vector<size_t>> setters;  // a name: the macros that set it
+      for (size_t i = 0; i < macros.size(); ++i) {
+        for (const auto & state : macros[i].states) {
+          setters[state.first].push_back(i);
+        }
+      }
+      std::vector<std::string_view> names{name};
+      this->slotOf_.emplace(name, 0);
+      for (size_t slot = 0; slot < names.size(); ++slot) {
+        if (const auto found = setters.find(names[slot]); found != setters.end()) {
+          for (const size_t macro : found->second) {
+            if (this->slotOf_.try_emplace(macros[macro].name, names.size()).second) {
+              names.push_back(macros[macro].name);
+            }
           }
         }
       }
-      for (const GitAttributeLine & macro : macros) {
-        if (const size_t slot = this->slot_(macro.name); slot != this->slots_.size()) {
-          this->slots_[slot].expansion = this->sets_(macro);
+      this->slots_.resize(names.size());
+      for (size_t slot = 0; slot < names.size(); ++slot) {
+        if (const auto at = defined.find(std::string(names[slot])); at != defined.end()) {
+          this->slots_[slot].expansion = this->sets_(macros[at->second]);
         }
       }
       this->parse_(top);
@@ -374,27 +385,21 @@ namespace fast_fs_hash {
           return this->slots_[0].state;
         }
       }
-      return GIT_ATTRIBUTE_UNSPECIFIED;
+      return this->tree_.system.attributesUnknown ? std::string_view() : GIT_ATTRIBUTE_UNSPECIFIED;
     }
 
    private:
     /** The attribute asked (the first), or a macro that may set it. */
     struct Slot {
-      std::string name;
-      std::vector<GitAttributeSet> expansion{};
-      std::string_view state{};  // the path's, null while no line set it
+      std::vector<GitAttributeSet> expansion;
+      std::string_view state;  // the path's, null while no line set it
     };
-
-    /** `name`'s slot, else their count. */
-    size_t slot_(std::string_view name) const noexcept {
-      return static_cast<size_t>(std::ranges::find(this->slots_, name, &Slot::name) - this->slots_.begin());
-    }
 
     std::vector<GitAttributeSet> sets_(const GitAttributeLine & line) const {
       std::vector<GitAttributeSet> sets;
       for (const auto & [name, state] : line.states) {
-        if (const size_t slot = this->slot_(name); slot != this->slots_.size()) {
-          sets.emplace_back(slot, state);
+        if (const auto slot = this->slotOf_.find(std::string(name)); slot != this->slotOf_.end()) {
+          sets.emplace_back(slot->second, state);
         }
       }
       return sets;
@@ -432,20 +437,26 @@ namespace fast_fs_hash {
       return false;
     }
 
-    // NOLINTNEXTLINE(misc-no-recursion): each slot is set once, so it ends
+    /** Sets each slot of `sets` not set yet, the last first, a macro's expansion right after it: by a list, as a chain
+     *  of macros may be longer than the stack. */
     void apply_(const std::vector<GitAttributeSet> & sets) {
-      for (size_t i = sets.size(); i-- > 0;) {
-        Slot & slot = this->slots_[sets[i].first];
+      this->pending_.assign(sets.begin(), sets.end());
+      while (!this->pending_.empty()) {
+        const auto [index, state] = this->pending_.back();
+        this->pending_.pop_back();
+        Slot & slot = this->slots_[index];
         if (slot.state.data() == nullptr) {
-          slot.state = sets[i].second;
-          if (slot.state.data() == GIT_ATTRIBUTE_SET.data()) {
-            this->apply_(slot.expansion);
+          slot.state = state;
+          if (state.data() == GIT_ATTRIBUTE_SET.data()) {
+            this->pending_.insert(this->pending_.end(), slot.expansion.begin(), slot.expansion.end());
           }
         }
       }
     }
 
+    std::unordered_map<std::string, size_t> slotOf_;  // by name
     std::vector<Slot> slots_;
+    std::vector<GitAttributeSet> pending_;  // apply_'s
     GitAttributeLine line_;
   };
 
@@ -464,6 +475,7 @@ namespace fast_fs_hash {
       return;
     }
     std::unordered_set<std::string> indexed;
+    std::unordered_set<std::string> sparse;  // a sparse index's folders, `/` at the end: what they hold it does not say
     if (
       !git_index_each_(
         tree.gitDir,
@@ -471,6 +483,8 @@ namespace fast_fs_hash {
         [&](const std::string & entryName, const GitIndexEntry & entry) {
           if (entryName.ends_with(".gitattributes") && (entry.mode() >> 12) == GIT_MODE_TYPE_FILE) {
             indexed.insert(entryName);
+          } else if ((entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
+            sparse.insert(entryName);
           }
         }
       ) &&
@@ -482,7 +496,12 @@ namespace fast_fs_hash {
       tree,
       env,
       [&](const std::string & file) {
-        return indexed.contains(file);
+        bool found = indexed.contains(file);
+        for (size_t slash = file.find('/'); !found && !sparse.empty() && slash != std::string::npos;
+             slash = file.find('/', slash + 1)) {
+          found = sparse.contains(file.substr(0, slash + 1));
+        }
+        return found;
       },
       name
     );

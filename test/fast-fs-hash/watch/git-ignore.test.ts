@@ -201,6 +201,18 @@ describe("GitIgnore", () => {
     expect(leftOut(dir, ["a.tmp", "b.txt"], (p) => rules.isIgnored(p))).toEqual(["a.tmp"]);
   });
 
+  it("reads core.excludesFile behind :(optional), a missing one as unset", () => {
+    const dir = tree({ ".git/": "", ign: "*.tmp\n", "xdg/git/ignore": "*.bak\n" });
+    const ignored = (file: string): string[] => {
+      writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = :(optional)${file}\n`);
+      const env = { GIT_CONFIG_GLOBAL: join(dir, "cfg"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      const rules = new GitIgnore({ root: dir, env });
+      return leftOut(dir, ["a.tmp", "a.bak"], (p) => rules.isIgnored(p));
+    };
+
+    expect([ignored("ign"), ignored("absent")]).toEqual([["a.tmp"], ["a.bak"]]);
+  });
+
   it("follows include.path as git does: from the including file's folder or HOME, nested, in place of the line", () => {
     const dir = tree({ "repo/.git/": "", "home/": "", "home/sub/": "", tmp: "*.tmp\n", bak: "*.bak\n" });
     const repo = join(dir, "repo");

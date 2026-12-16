@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { gitAttribute, gitAttributeSync, gitStatusSync } from "fast-fs-hash";
@@ -186,7 +186,9 @@ describe("gitAttribute", () => {
       ..."a? [ab] [!a] [^a] [a-c] [c-a] [b-a]b [A] [a/b] [/] [!/] x[/]b [/-9] [.-9] [--9] [a-] [!-a] []a] [!]a]".split(
         " ",
       ),
-      ..."[ a[ [a [] [[:alpha:]]b [[:a [[a] [\\]a] [a\\-c] \\a \\[a] a\\ a\\/ \\*".split(" "),
+      ..."[ a[ [a [] [[:alpha:]]b [[:foo:]] [[:a [[a] [\\]a] [a\\-c] \\a \\[a] a\\ a\\/ \\*".split(" "),
+      '"[a-\\303\\251]"',
+      '"[\\001-\\377]b"',
     ];
     const attributes = patterns.map((_, i) => `p${i}`);
     const dir = tree(
@@ -194,7 +196,7 @@ describe("gitAttribute", () => {
       `\tignorecase = ${ignoreCase}\n`,
     );
     const names =
-      "a b c A B ab aB xb 0 x0b ba a.b .b a] [a] [ a[ [a - a/b a/a a/b/b a/x/b a/x/y/b x/a x/a/b ab/b axb/y/b a/xb a/x/yb".split(
+      "a b c z A B ab aB xb f] 0 x0b ba a.b .b a] [a] [ a[ [a - a/b a/a a/b/b a/x/b a/x/y/b x/a x/a/b ab/b axb/y/b a/xb a/x/yb".split(
         " ",
       );
 
@@ -256,12 +258,16 @@ describe("gitAttribute", () => {
     const relative = tree({ "conf/attrs": "* x=top\n" }, named("conf/attrs"));
     const absolute = tree({}, named(join(home, "home", "attrs").replaceAll("\\", "/")));
     const config = tree({ "home/.config/git/attributes": "* x=config\n" });
+    const optional = tree({ attrs: "* x=optional\n" }, named(":(optional)attrs"));
+    const missing = tree({ "xdg/git/attributes": "* x=default\n" }, named(":(optional)attrs")); // as if unset
 
     expect({
       home: ask(home, ["a"], "x"),
       relative: ask(relative, ["a"], "x"),
       absolute: ask(absolute, ["a"], "x"),
       config: ask(config, ["a"], "x", { ...envOf(config), XDG_CONFIG_HOME: undefined }),
+      optional: ask(optional, ["a"], "x"),
+      missing: ask(missing, ["a"], "x"),
       user: ask(tree({}, named("~someone/attrs")), ["a"], "x"),
       prefix: ask(tree({}, named("%(prefix)/attrs")), ["a"], "x"),
     }).toEqual({
@@ -269,6 +275,8 @@ describe("gitAttribute", () => {
       relative: ["top"],
       absolute: ["home"],
       config: ["config"],
+      optional: ["optional"],
+      missing: ["default"],
       user: [null],
       prefix: [null],
     });
@@ -287,6 +295,16 @@ describe("gitAttribute", () => {
     expect(ask(dir, ["a", "b"], "x", env)).toEqual(["unspecified", "top"]);
   });
 
+  it.runIf(isWindows)(
+    "answers null where only Git for Windows' system file may decide, unless GIT_ATTR_NOSYSTEM",
+    () => {
+      const dir = tree({ ".gitattributes": "near x=top\n" });
+
+      expect(ask(dir, ["near", "far"], "x", { ...envOf(dir), GIT_ATTR_NOSYSTEM: undefined })).toEqual(["top", null]);
+      expect(ask(dir, ["near", "far"], "x")).toEqual(["top", "unspecified"]);
+    },
+  );
+
   it("answers null only where git would read a .gitattributes from the index", () => {
     const dir = tree({
       "a/.gitattributes": "* x=index\n",
@@ -300,6 +318,37 @@ describe("gitAttribute", () => {
 
     expect(before).toEqual(["info", "disk", "index", "index", "unspecified"]);
     expect(ask(dir, names, "x")).toEqual(["info", "disk", null, null, "unspecified"]);
+  });
+
+  it("answers null in a folder a sparse index collapses, unless info/attributes decides", () => {
+    const dir = tree({
+      "in/a": "",
+      "out/b": "",
+      "out/sub/c": "",
+      "out/.gitattributes": "* x=tree\n",
+      ".git/info/attributes": "info x=info\n",
+    });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd: dir,
+        env: envOf(dir),
+        stdio: "ignore",
+      });
+    git("add", "in", "out");
+    git("commit", "-qm", "c");
+    git("sparse-checkout", "set", "--cone", "--sparse-index", "in");
+
+    const names = ["in/a", "out/b", "out/sub/c", "out/info"];
+    expect(ask(dir, names, "x")).toEqual(["unspecified", null, null, "info"]);
+  });
+
+  it.each(["~someone/attrs", "%(prefix)/attrs"])("leaves gitStatus unknown under core.attributesFile %s", (file) => {
+    const dir = tree({ "a.txt": "one\n" });
+    gitAdd(dir, "a.txt"); // before the config: git stops at a home it cannot find
+    appendFileSync(join(dir, ".git/config"), `\tattributesFile = ${file}\n`);
+    writeFileSync(join(dir, "a.txt"), "two more\n");
+
+    expect(gitStatusSync([join(dir, "a.txt")], { root: dir, env: envOf(dir) })).toEqual(["unknown"]);
   });
 
   it("answers null for every path when the top's .gitattributes, which may define macros, is only in the index", () => {

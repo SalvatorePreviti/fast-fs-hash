@@ -3,6 +3,7 @@
 
 #include "../includes.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -47,6 +48,11 @@ namespace fast_fs_hash {
     Affix,  // one `*`, no other wildcard nor escape: the subject starts and ends as `glob` does, no `/` between
     PathSuffix,  // `**/` and a literal holding a `/` (`glob` without the `**/`): the whole path, or its end after a `/`
     Glob,  // wildmatch
+  };
+
+  /** The names git takes in `[:name:]`; a pattern with another matches nothing. */
+  inline constexpr std::array<std::string_view, 12> IGNORE_CLASSES{
+    "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"
   };
 
   /** One gitignore(5) pattern, parsed. */
@@ -150,8 +156,8 @@ namespace fast_fs_hash {
 
    private:
     /** The bracket expression starting `text` onto `out`, rewritten where wildmatch and git read it apart: no `/`
-     *  among its members (git never matches one), a reversed range as its first character. Its length in `text`; 0
-     *  when nothing matches it: unclosed, or left with no member. */
+     *  among its members (git never matches one), a reversed range as its first character, one across 0x80 in two. Its
+     *  length in `text`; 0 when nothing matches it: unclosed, an unknown class, or left with no member. */
     static size_t bracket_(std::string_view text, std::string & out) {
       const size_t n = text.size();
       const bool negated = n > 1 && (text[1] == '!' || text[1] == '^');
@@ -165,10 +171,19 @@ namespace fast_fs_hash {
         member = i < n ? text[i] : '\0';
         return i++ < n;
       };
+      const auto range = [&](char from, char to) {
+        out.append({'\\', from});
+        if (to != from) {
+          out.append({'-', '\\', to});
+        }
+      };
       while (i >= n || text[i] != ']' || i == first) {
         if (text.substr(std::min(i, n)).starts_with("[:")) {
           const size_t close = text.find(']', i + 2);
           if (close != std::string_view::npos && close > i + 2 && text[close - 1] == ':') {
+            if (std::ranges::find(IGNORE_CLASSES, text.substr(i + 2, close - i - 3)) == IGNORE_CLASSES.end()) {
+              return 0;
+            }
             out.append(text, i, close + 1 - i);  // a class, as [:alpha:]
             i = close + 1;
             continue;
@@ -193,10 +208,11 @@ namespace fast_fs_hash {
           }
           ++low;
         }
-        out.append({'\\', low});
-        if (high != low) {
-          out.append({'-', '\\', high});
+        if (static_cast<unsigned char>(low) < 0x80 && static_cast<unsigned char>(high) >= 0x80) {
+          range(low, '\x7f');  // wildmatch's char may be signed, where 0x80 sorts below it
+          low = '\x80';
         }
+        range(low, high);
       }
       if (out.size() == members) {
         if (!negated) {

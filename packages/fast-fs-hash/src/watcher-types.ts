@@ -12,9 +12,10 @@
  *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
  *   disk or index.
  *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
- *   symlink (a FIFO), or holds bytes git would convert first (any byte under `attr.tree` or a filter, `ident` or
- *   `working-tree-encoding` attribute; a CR under `core.autocrlf` or a line-ending attribute). Or the path, with
- *   non-ASCII bytes, is not in the index under `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
+ *   symlink (a FIFO), or holds bytes git would convert first (any byte under `attr.tree`, a `core.attributesFile`
+ *   starting with `~user/` or `%(prefix)/`, or a filter, `ident` or `working-tree-encoding` attribute; a CR under
+ *   `core.autocrlf` or a line-ending attribute). Or the path, with non-ASCII bytes, is not in the index under
+ *   `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
  */
 export type GitFileStatus =
   | "clean"

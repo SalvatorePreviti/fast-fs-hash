@@ -1331,8 +1331,10 @@ export function gitStatusSync(paths: readonly string[], options?: GitStatusOptio
  * the native thread pool.
  *
  * `null` where only git can tell: a path outside the work tree holding `options.root` (its top folder too), an
- * attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk, an index that cannot
- * be read, `attr.tree`, or a `core.attributesFile` starting with `~user/` or `%(prefix)/`.
+ * attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk, a folder a sparse
+ * index collapses, an index that cannot be read, `attr.tree`, or a `core.attributesFile` starting with `~user/` or
+ * `%(prefix)/`. On Windows also where no line nearer than the system attributes file decides, unless
+ * `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there.
  *
  * @example
  * ```ts
