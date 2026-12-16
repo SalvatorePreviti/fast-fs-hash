@@ -1303,8 +1303,9 @@ function gitStatusNames(codes: Uint8Array): GitFileStatus[] {
 
 /**
  * Each of `paths`' state against the git index of the work tree holding `options.root`, in the order given, read
- * without a git process: the index, git's config and the file's stat, its content hashed only when the stat
- * cannot tell (the same size, another mtime). Reads them again at each call. Runs on the native thread pool.
+ * without a git process: the index, git's config and the file's stat; its attributes only when that stat is not the
+ * index's, its content only when the size does not tell. Reads them again at each call. Runs on the native thread
+ * pool.
  *
  * @example
  * ```ts

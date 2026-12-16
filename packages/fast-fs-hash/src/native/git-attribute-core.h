@@ -162,11 +162,6 @@ namespace fast_fs_hash {
     }
   }
 
-  // What git's add may do to a file's bytes: nothing, only CRLF into LF, or more (a filter, an encoding, ident).
-  inline constexpr uint8_t GIT_CONVERTS_NONE = 0;
-  inline constexpr uint8_t GIT_CONVERTS_EOL = 1;
-  inline constexpr uint8_t GIT_CONVERTS_MORE = 2;
-
   /** A state an attribute takes: its slot in GitAttributeValues, the state. */
   using GitAttributeSet = std::pair<size_t, std::string_view>;
 
@@ -175,25 +170,25 @@ namespace fast_fs_hash {
     std::vector<GitAttributeSet> sets;
   };
 
-  /** An attributes file read: its text (empty when it has none), and what the query asking derives from it once. */
+  /** An attributes file read: its text (empty when it has none), and its lines that may set an attribute asked. */
   struct GitAttributeFile {
     std::string text;
     bool onlyGit = false;  // git reads another copy, from the index
-    uint8_t converts = GIT_CONVERTS_NONE;  // GitConversions
-    std::vector<GitAttributeRule> rules;  // GitAttributeValues
+    std::vector<GitAttributeRule> rules;
   };
 
-  /** Where git reads a work tree's attributes: `info_` decides first, then each folder's file from the path's folder up
-   *  to the top, then `outer_` from its last to its first. */
-  class GitAttributeFiles : NonCopyable {
+  /** Some attributes' states for each path asked (attr.c's collect_some_attrs): `info/attributes` decides first, then
+   * each folder's file from the path's folder up to the top, then `outer_` from its last to its first. */
+  class GitAttributeValues : NonCopyable {
    public:
     /** Whether the index holds, or may hold, a file (a symlink's blob, its target, sets no attribute) of this name
      *  from the top. */
     using InIndex = std::function<bool(const std::string & name)>;
 
-   protected:
-    GitAttributeFiles(const GitQueryTree & tree, const GitEnv & env, InIndex inIndex) :
-      tree_(tree), inIndex_(std::move(inIndex)), onlyGit_(tree.config.attrTree) {
+    GitAttributeValues(
+      const GitQueryTree & tree, const GitEnv & env, InIndex inIndex, std::vector<std::string_view> names
+    ) :
+      tree_(tree), inIndex_(std::move(inIndex)), asked_(names.size()), onlyGit_(tree.config.attrTree) {
       for (const std::string & file : tree.system.attributes) {
         this->addOuter_(file);
       }
@@ -205,97 +200,15 @@ namespace fast_fs_hash {
         tree.top,
         stamps
       );
-      this->onlyGit_ = this->onlyGit_ || !file;
-      if (file && !file->empty()) {
-        this->addOuter_(*file);
-      }
-      git_read_file_(tree.commonDir + "/info/attributes", this->info_.text);
-    }
-
-    /** The file of the folder named by `path`'s first `len` bytes; second: read by this call. */
-    std::pair<GitAttributeFile &, bool> folder_(const std::string & path, size_t len) {
-      this->key_.assign(path, 0, len).append("/.gitattributes");
-      const auto [it, added] = this->folders_.try_emplace(this->key_);
-      if (added && !git_read_file_(this->key_, it->second.text, true)) {
-        it->second.text.clear();
-        it->second.onlyGit = this->inIndex_(this->key_.substr(this->tree_.top.size() + 1));
-      }
-      return {it->second, added};
-    }
-
-    // NOLINTBEGIN(cppcoreguidelines-non-private-member-variables-in-classes)
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its query's stack only
-    const GitQueryTree & tree_;
-    InIndex inIndex_;
-    std::vector<GitAttributeFile> outer_;  // the system files, then core.attributesFile
-    GitAttributeFile info_;
-    bool onlyGit_;  // git reads a file this cannot find, for every path
-    // NOLINTEND(cppcoreguidelines-non-private-member-variables-in-classes)
-
-   private:
-    void addOuter_(const std::string & path) { git_read_file_(path, this->outer_.emplace_back().text); }
-
-    std::unordered_map<std::string, GitAttributeFile> folders_;  // by path
-    std::string key_;
-  };
-
-  /** What git's add may do to a path's bytes (convert_to_git), told from the attribute names its files hold and never
-   *  from their patterns: it errs on the side of a conversion, at no cost per line and path. */
-  class GitConversions : GitAttributeFiles {
-   public:
-    GitConversions(const GitQueryTree & tree, const GitEnv & env, InIndex inIndex) :
-      GitAttributeFiles(tree, env, std::move(inIndex)) {
-      int8_t autocrlf = tree.config.autocrlf;
-#ifdef _WIN32
-      autocrlf = autocrlf == -1 ? 1 : autocrlf;  // Git for Windows' system config sets core.autocrlf
-#endif
-      this->base_ = autocrlf == 1 ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
-      for (const GitAttributeFile & file : this->outer_) {
-        this->base_ = std::max(this->base_, level_(file));
-      }
-      this->base_ = this->onlyGit_ ? GIT_CONVERTS_MORE : std::max(this->base_, level_(this->info_));
-    }
-
-    /** GIT_CONVERTS_* for `path`, below the top. */
-    uint8_t of(const std::string & path) {
-      uint8_t level = this->base_;
-      for (size_t slash = this->tree_.top.size(); level != GIT_CONVERTS_MORE && slash != std::string::npos;
-           slash = path.find('/', slash + 1)) {
-        const auto [file, added] = this->folder_(path, slash);
-        if (added) {
-          file.converts = level_(file);
-        }
-        level = std::max(level, file.converts);
-      }
-      return level;
-    }
-
-   private:
-    static uint8_t level_(const GitAttributeFile & file) {
-      const auto names = [&](std::string_view word) {
-        return file.text.find(word) != std::string::npos;
-      };
-      if (file.onlyGit || names("filter") || names("ident") || names("working-tree-encoding") || names("[attr]")) {
-        return GIT_CONVERTS_MORE;
-      }
-      // A line-ending rule converts CRLF; a file naming none (diff=, merge=, export-ignore, binary) converts nothing.
-      // -text: no conversion, erring safe.
-      return names("text") || names("eol") || names("crlf") ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
-    }
-
-    uint8_t base_;
-  };
-
-  /** One attribute's state for each path asked (attr.c's collect_some_attrs). */
-  class GitAttributeValues : GitAttributeFiles {
-   public:
-    GitAttributeValues(const GitQueryTree & tree, const GitEnv & env, InIndex inIndex, const std::string & name) :
-      GitAttributeFiles(tree, env, std::move(inIndex)) {
       GitAttributeFile & top = this->folder_(tree.top, tree.top.size()).first;
-      this->onlyGit_ = this->onlyGit_ || top.onlyGit;  // it may define a macro any line sets
+      this->onlyGit_ = this->onlyGit_ || !file || top.onlyGit;  // the top's may define a macro any line sets
       if (this->onlyGit_) {
         return;
       }
+      if (!file->empty()) {
+        this->addOuter_(*file);
+      }
+      git_read_file_(tree.commonDir + "/info/attributes", this->info_.text);
       // A macro's definition is the first in git's order, in one file the last.
       std::vector<GitAttributeLine> macros;
       std::unordered_map<std::string, size_t> defined;  // a macro's name: its index in `macros`
@@ -320,16 +233,17 @@ namespace fast_fs_hash {
         define(this->outer_[i].text);
       }
       define(GIT_ATTRIBUTE_BUILTIN);
-      // A slot for the attribute, then each macro whose expansion reaches it: no other name's state can change the
-      // answer.
+      // A slot for each attribute asked, then each macro whose expansion reaches one: no other name's state can change
+      // an answer.
       std::unordered_map<std::string_view, std::vector<size_t>> setters;  // a name: the macros that set it
       for (size_t i = 0; i < macros.size(); ++i) {
         for (const auto & state : macros[i].states) {
           setters[state.first].push_back(i);
         }
       }
-      std::vector<std::string_view> names{name};
-      this->slotOf_.emplace(name, 0);
+      for (size_t slot = 0; slot < names.size(); ++slot) {
+        this->slotOf_.emplace(names[slot], slot);
+      }
       for (size_t slot = 0; slot < names.size(); ++slot) {
         if (const auto found = setters.find(names[slot]); found != setters.end()) {
           for (const size_t macro : found->second) {
@@ -352,29 +266,30 @@ namespace fast_fs_hash {
       }
     }
 
-    /** `path`'s state (below the top), valid while this lives; a null view when only git can tell. */
-    std::string_view of(const std::string & path) {
+    /** Finds the states of `path`, below the top; false when only git can tell them. */
+    bool resolve(const std::string & path) {
       if (this->onlyGit_) {
-        return {};
+        return false;
       }
       for (Slot & slot : this->slots_) {
         slot.state = {};
       }
+      this->undecided_ = this->asked_;
       const size_t top = this->tree_.top.size();
       const size_t name = path.rfind('/') + 1;
       if (this->decide_(this->info_, path, top + 1, name)) {
-        return this->slots_[0].state;
+        return true;
       }
       for (size_t slash = name - 1;; slash = path.rfind('/', slash - 1)) {
         const auto [file, added] = this->folder_(path, slash);
         if (file.onlyGit) {
-          return {};
+          return false;
         }
         if (added) {
           this->parse_(file);
         }
         if (this->decide_(file, path, slash + 1, name)) {
-          return this->slots_[0].state;
+          return true;
         }
         if (slash == top) {
           break;
@@ -382,18 +297,35 @@ namespace fast_fs_hash {
       }
       for (size_t i = this->outer_.size(); i-- > 0;) {
         if (this->decide_(this->outer_[i], path, top + 1, name)) {
-          return this->slots_[0].state;
+          return true;
         }
       }
-      return this->tree_.system.attributesUnknown ? std::string_view() : GIT_ATTRIBUTE_UNSPECIFIED;
+      return true;
     }
 
+    /** The state of the `i`th name asked for the path last resolved, valid while this lives; a null view where no line
+     *  sets it. */
+    std::string_view state(size_t i) const noexcept { return this->slots_[i].state; }
+
    private:
-    /** The attribute asked (the first), or a macro that may set it. */
+    /** An attribute asked (the first ones), or a macro that may set one. */
     struct Slot {
       std::vector<GitAttributeSet> expansion;
       std::string_view state;  // the path's, null while no line set it
     };
+
+    void addOuter_(const std::string & path) { git_read_file_(path, this->outer_.emplace_back().text); }
+
+    /** The file of the folder named by `path`'s first `len` bytes; second: read by this call. */
+    std::pair<GitAttributeFile &, bool> folder_(const std::string & path, size_t len) {
+      this->key_.assign(path, 0, len).append("/.gitattributes");
+      const auto [it, added] = this->folders_.try_emplace(this->key_);
+      if (added && !git_read_file_(this->key_, it->second.text, true)) {
+        it->second.text.clear();
+        it->second.onlyGit = this->inIndex_(this->key_.substr(this->tree_.top.size() + 1));
+      }
+      return {it->second, added};
+    }
 
     std::vector<GitAttributeSet> sets_(const GitAttributeLine & line) const {
       std::vector<GitAttributeSet> sets;
@@ -421,7 +353,7 @@ namespace fast_fs_hash {
     }
 
     /** Applies `file`'s rules to `path`, its names from the file's folder starting at `base`, its last one at `name`;
-     *  whether the attribute is decided. */
+     *  whether every attribute asked is decided. */
     bool decide_(const GitAttributeFile & file, const std::string & path, size_t base, size_t name) {
       const bool fold = this->tree_.config.ignoreCase == 1;
       for (size_t i = file.rules.size(); i-- > 0;) {
@@ -429,7 +361,7 @@ namespace fast_fs_hash {
         const size_t from = rule.pattern.anchored ? base : name;
         if (rule.pattern.matches(path.c_str() + from, path.size() - from, fold)) {
           this->apply_(rule.sets);
-          if (this->slots_[0].state.data() != nullptr) {
+          if (this->undecided_ == 0) {
             return true;
           }
         }
@@ -447,6 +379,7 @@ namespace fast_fs_hash {
         Slot & slot = this->slots_[index];
         if (slot.state.data() == nullptr) {
           slot.state = state;
+          this->undecided_ -= index < this->asked_ ? 1 : 0;
           if (state.data() == GIT_ATTRIBUTE_SET.data()) {
             this->pending_.insert(this->pending_.end(), slot.expansion.begin(), slot.expansion.end());
           }
@@ -454,10 +387,79 @@ namespace fast_fs_hash {
       }
     }
 
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its query's stack only
+    const GitQueryTree & tree_;
+    InIndex inIndex_;
+    size_t asked_;  // the first slots
+    size_t undecided_ = 0;  // of them, for the path being resolved
+    bool onlyGit_;  // git reads a file this cannot find, for every path
+    std::vector<GitAttributeFile> outer_;  // the system files, then core.attributesFile
+    GitAttributeFile info_;
+    std::unordered_map<std::string, GitAttributeFile> folders_;  // by path
+    std::string key_;
     std::unordered_map<std::string, size_t> slotOf_;  // by name
     std::vector<Slot> slots_;
     std::vector<GitAttributeSet> pending_;  // apply_'s
     GitAttributeLine line_;
+  };
+
+  // What git's add may do to a file's bytes: nothing, only CRLF into LF, or more (a filter, an encoding, ident).
+  inline constexpr uint8_t GIT_CONVERTS_NONE = 0;
+  inline constexpr uint8_t GIT_CONVERTS_EOL = 1;
+  inline constexpr uint8_t GIT_CONVERTS_MORE = 2;
+
+  /** What git's add may do to a path's bytes, by its attributes and core.autocrlf (convert.c's convert_attrs). */
+  class GitConversions {
+   public:
+    GitConversions(const GitQueryTree & tree, const GitEnv & env, GitAttributeValues::InIndex inIndex) :
+      values_(tree, env, std::move(inIndex), {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}),
+#ifdef _WIN32
+      autocrlf_(tree.config.autocrlf != 0) {  // Git for Windows' system config sets it
+#else
+      autocrlf_(tree.config.autocrlf == 1) {
+#endif
+    }
+
+    /** GIT_CONVERTS_* for `path`, below the top. */
+    uint8_t of(const std::string & path) {
+      if (!this->values_.resolve(path)) {
+        return GIT_CONVERTS_MORE;
+      }
+      const std::string_view encoding = this->values_.state(2);
+      if (
+        isValue_(this->values_.state(0)) || is_(this->values_.state(1), GIT_ATTRIBUTE_SET) ||
+        (encoding.data() != nullptr && !is_(encoding, GIT_ATTRIBUTE_UNSPECIFIED))
+      ) {
+        return GIT_CONVERTS_MORE;
+      }
+      int8_t text = text_(this->values_.state(3));
+      text = text < 0 ? text_(this->values_.state(4)) : text;
+      const std::string_view eol = this->values_.state(5);
+      if (text < 0 && isValue_(eol) && (eol == "lf" || eol == "crlf")) {
+        text = 1;
+      }
+      return text > 0 || (text < 0 && this->autocrlf_) ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
+    }
+
+   private:
+    /** Whether `state` is that one of git's three, and no value spelled alike. */
+    static bool is_(std::string_view state, std::string_view which) noexcept { return state.data() == which.data(); }
+
+    static bool isValue_(std::string_view state) noexcept {
+      return state.data() != nullptr && !is_(state, GIT_ATTRIBUTE_SET) && !is_(state, GIT_ATTRIBUTE_UNSET) &&
+        !is_(state, GIT_ATTRIBUTE_UNSPECIFIED);
+    }
+
+    /** `text` or its old name `crlf`: 1 a text file, or one git tells by its content, 0 none, -1 not said. */
+    static int8_t text_(std::string_view state) noexcept {
+      if (is_(state, GIT_ATTRIBUTE_UNSET)) {
+        return 0;
+      }
+      return is_(state, GIT_ATTRIBUTE_SET) || (isValue_(state) && (state == "auto" || state == "input")) ? 1 : -1;
+    }
+
+    GitAttributeValues values_;
+    bool autocrlf_;  // core.autocrlf true or input
   };
 
   /** The state of the attribute `name` for each of `paths` (absolute, `/`-separated) into `out`, in order, in the work
@@ -503,14 +505,16 @@ namespace fast_fs_hash {
         }
         return found;
       },
-      name
+      {name}
     );
     for (size_t i = 0; i < paths.size(); ++i) {
-      if (!tree.holds(paths[i])) {
+      if (!tree.holds(paths[i]) || !values.resolve(paths[i])) {
         continue;
       }
-      if (const std::string_view state = values.of(paths[i]); state.data() != nullptr) {
+      if (const std::string_view state = values.state(0); state.data() != nullptr) {
         out[i] = state;
+      } else if (!tree.system.attributesUnknown) {
+        out[i] = GIT_ATTRIBUTE_UNSPECIFIED;
       }
     }
   }

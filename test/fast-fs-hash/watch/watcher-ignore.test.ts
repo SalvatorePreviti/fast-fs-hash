@@ -1399,10 +1399,17 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["create ci/c.txt", "create cs/d.log"]);
     });
 
-    it("reads config.worktree under extensions.worktreeConfig", async () => {
+    it.each([
+      [
+        "reads config.worktree under extensions.worktreeConfig",
+        "[core]\n\trepositoryformatversion = 0\n",
+        ["create b.txt"],
+      ],
+      ["reads no config.worktree with no core.repositoryformatversion, as git", "", ["create a.tmp", "create b.txt"]],
+    ])("%s", async (_, version, events) => {
       const dir = freshDir();
       files(dir, {
-        ".git/config": "[extensions]\n\tworktreeConfig = true\n",
+        ".git/config": `[extensions]\n\tworktreeConfig = true\n${version}`,
         ".git/config.worktree": "[core]\n\texcludesFile = w.ign\n",
         "w.ign": "*.tmp\n",
       });
@@ -1410,7 +1417,7 @@ for (const backend of WATCH_BACKENDS) {
 
       await written(dir, { "a.tmp": "x", "b.txt": "b" });
 
-      expect(relEvents(batches, dir)).toEqual(["create b.txt"]);
+      expect(relEvents(batches, dir)).toEqual(events);
     });
 
     it("never reads a .gitignore that is a symlink, as git", async () => {

@@ -94,7 +94,7 @@ namespace fast_fs_hash {
     GitConfigEntries entries{.asked = asked, .root = root};
     GitQueryTree tree;
     if (
-      !tree.read(root, env, &entries) || entries.failed || !entries.opens() ||
+      !tree.read(root, env, &entries) || entries.failed || !entries.opens(tree.config.versioned) ||
       !git_is_directory_(tree.gitDir, tree.commonDir) || !git_climbs_to_(root, tree.top, env.acrossFilesystem)
     ) {
       return std::nullopt;
@@ -103,7 +103,7 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     // A linked worktree takes core.worktree from its own config.worktree alone, and none without a format version.
-    if (entries.worktree && entries.versioned && (tree.gitDir == tree.commonDir || tree.config.worktreeConfig)) {
+    if (entries.worktree && tree.config.versioned && (tree.gitDir == tree.commonDir || tree.config.worktreeConfig)) {
       const std::string & worktree = *entries.worktree;
       if (
         worktree.empty() || git_real_folder_(git_absolute_(worktree) ? worktree : tree.gitDir + "/" + worktree).empty()

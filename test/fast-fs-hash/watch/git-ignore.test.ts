@@ -444,6 +444,28 @@ describe("GitIgnore", () => {
     expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual(ignored);
   });
 
+  it("takes extensions.worktreeConfig only under a core.repositoryformatversion, as git", () => {
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+    const ignored = ["", "[core]\nrepositoryformatversion = 0\n"].map((version) => {
+      const dir = tree({
+        ".git/objects/": "",
+        ".git/refs/": "",
+        ".git/HEAD": "ref: refs/heads/main\n",
+        ".git/config": `[extensions]\nworktreeConfig = true\n${version}`,
+        ".git/config.worktree": "[core]\nexcludesFile = w.ign\n",
+        "w.ign": "*.tmp\n",
+      });
+      const said = spawnSync("git", ["check-ignore", "a.tmp", "b.txt"], { cwd: dir, env, encoding: "utf8" });
+      const own = leftOut(dir, ["a.tmp", "b.txt"], (p) => new GitIgnore({ root: dir, env }).isIgnored(p, false));
+      return { git: said.stdout.trim(), own };
+    });
+
+    expect(ignored).toEqual([
+      { git: "", own: [] },
+      { git: "a.tmp", own: ["a.tmp"] },
+    ]);
+  });
+
   it("reads brackets as git does: a reversed range is its first character, a '/' no member, an unclosed one never matches", () => {
     const dir = tree({ ".git/": "", ".gitignore": "x[c-a]\nt/y[a/b]\nz[\n" });
     const query = new GitIgnore({ root: dir });

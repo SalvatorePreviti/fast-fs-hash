@@ -11,10 +11,11 @@
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
  *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
  *   disk or index.
- *   Or the index cannot be read; or a tracked file whose content must be compared cannot be read, is no file or
- *   symlink (a FIFO), or holds bytes git would convert first (any byte under `attr.tree`, a `core.attributesFile`
- *   starting with `~user/` or `%(prefix)/`, or a filter, `ident` or `working-tree-encoding` attribute; a CR under
- *   `core.autocrlf` or a line-ending attribute). Or the path, with non-ASCII bytes, is not in the index under
+ *   Or the index cannot be read; or a tracked file whose stat git does not trust cannot be read, is no file or symlink
+ *   (a FIFO), or is one git converts before it compares, by the attributes that file has: a named `filter`, `ident`, a
+ *   `working-tree-encoding`, or a CR under `text`, `eol`, `crlf` or `core.autocrlf`. Where only git can read the
+ *   attributes (`attr.tree`, a `core.attributesFile` starting with `~user/` or `%(prefix)/`, a `.gitattributes` in the
+ *   index and not on disk), each such file. Or the path, with non-ASCII bytes, is not in the index under
  *   `core.precomposeUnicode`. On Windows, a tracked symlink still a symlink.
  */
 export type GitFileStatus =
