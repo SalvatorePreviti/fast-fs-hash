@@ -10,6 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
+  NativeGitUntrackedArgs,
   WatchNativeBatch,
   WatchNativeConfig,
   WatchNativeGitEnv,
@@ -22,6 +23,7 @@ import type {
   GitFileStatus,
   GitIgnoreOptions,
   GitStatusOptions,
+  GitUntrackedOptions,
   WatchBackend,
   WatchBackendName,
   WatchBatch,
@@ -66,6 +68,8 @@ const {
   ignoreClear,
   gitStatus: nativeGitStatus,
   gitStatusSync: nativeGitStatusSync,
+  gitUntracked: nativeGitUntracked,
+  gitUntrackedSync: nativeGitUntrackedSync,
 } = binding;
 
 /** This build's backends on this OS, the platform's default first; read at the first watcher, never at import. */
@@ -1320,4 +1324,47 @@ export function gitStatusSync(paths: readonly string[], options?: GitStatusOptio
   return gitStatusNames(
     nativeGitStatusSync(toAbsPosix(options?.root ?? "."), paths.map(toAbsPosix), gitEnv(options?.env ?? process.env)),
   );
+}
+
+function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs {
+  const indexFile = options?.indexFile;
+  return [
+    toAbsPosix(options?.root ?? "."),
+    gitEnv(options?.env ?? process.env),
+    indexFile === undefined ? undefined : toAbsPosix(indexFile),
+    options?.excludeStandard ?? true,
+    options?.ignored ?? false,
+    options?.directory ?? false,
+    options?.folders,
+  ];
+}
+
+/**
+ * The untracked entries of the work tree holding `options.root`, byte for byte as
+ * `git ls-files -z --others --exclude-standard` prints them at its top, without a git process: names from the top in
+ * byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder) ending in `/`.
+ * Reads the index, the rules and the folders again at each call. Runs on the native thread pool.
+ *
+ * @example
+ * ```ts
+ * const list = await gitUntracked({ root: "/repo" });
+ * if (list === null) {
+ *   // ask git: `git ls-files -z --others --exclude-standard`
+ * }
+ * const names = list?.toString().split("\0").slice(0, -1);
+ * ```
+ * @returns The list, empty when nothing is untracked; `null` where only git can tell: no work tree, an index that
+ *  cannot be read, split or sparse, a `.gitignore` marked skip-worktree, a folder that cannot be read, a name in
+ *  `folders` that is not one from the top.
+ */
+export function gitUntracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
+  return nativeGitUntracked(...gitUntrackedArgs(options));
+}
+
+/**
+ * Synchronous variant of {@link gitUntracked}: blocks the JS thread for the walk.
+ * @returns The list, or `null` where only git can tell.
+ */
+export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
+  return nativeGitUntrackedSync(...gitUntrackedArgs(options));
 }

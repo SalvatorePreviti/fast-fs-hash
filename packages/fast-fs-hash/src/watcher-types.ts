@@ -35,6 +35,23 @@ export interface GitStatusOptions {
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
+/** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
+export interface GitUntrackedOptions extends GitStatusOptions {
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out.
+   *  Default `true`. */
+  excludeStandard?: boolean | undefined;
+  /** `--ignored`: the entries those rules leave out, in place of the others. Default `false`. */
+  ignored?: boolean | undefined;
+  /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
+  directory?: boolean | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated): no folder elsewhere is
+   *  read. A name that is an untracked file is listed too. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
 /**
  * Public types for the fast-fs-hash file watcher.
  *

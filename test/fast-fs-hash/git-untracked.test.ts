@@ -1,0 +1,338 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import type { GitUntrackedOptions } from "fast-fs-hash";
+import { gitUntracked, gitUntrackedSync } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
+import { emptyTree, fillTree, numbers } from "./_git-untracked-tree";
+import { tmpRoot } from "./_tmp-root";
+
+const TMP_DIR = tmpRoot("git-untracked");
+const isWindows = process.platform === "win32";
+
+/** git with no user or system config, a fixed identity; the calls read config by the same environment. */
+const ENV = {
+  ...process.env,
+  HOME: join(TMP_DIR, "home"),
+  XDG_CONFIG_HOME: join(TMP_DIR, "home"),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@t",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@t",
+};
+
+/** Without the upkeep a commit leaves running in .git/objects, where a copy of the work tree meets it. */
+function git(cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = ENV): Buffer {
+  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env, input });
+}
+
+/** The list git gives for the same options, at the work tree's top, less what git adds beside the folders asked (an
+ *  entry left out whose name starts as a folder's does). */
+function listed(top: string, options: GitUntrackedOptions = {}): string[] {
+  const args = ["--literal-pathspecs", "ls-files", "-z", "--others"];
+  if (options.excludeStandard !== false) {
+    args.push("--exclude-standard");
+  }
+  if (options.ignored) {
+    args.push("--ignored");
+  }
+  if (options.directory) {
+    args.push("--directory");
+  }
+  const folders = options.folders?.map((name) => name.replace(/\/$/, ""));
+  const spelled = folders?.flatMap((folder) => [folder, folder.normalize("NFC")]); // as listed under precomposeUnicode
+  return split(git(top, [...args, "--", ...(folders ?? [])])).filter(
+    (name) => !spelled || name === "" || spelled.some((folder) => `${name}/`.startsWith(`${folder}/`)),
+  );
+}
+
+function split(list: Buffer | null): string[] {
+  expect(list).not.toBeNull();
+  return list!.toString().split("\0");
+}
+
+let seq = 0;
+
+/** A copy of the template `name`. */
+function copy(name: string): string {
+  const top = join(TMP_DIR, `w${seq++}`);
+  cpSync(join(TMP_DIR, name), top, { recursive: true });
+  return top;
+}
+
+beforeAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(join(TMP_DIR, "home"), { recursive: true });
+  const top = join(TMP_DIR, "empty");
+  git(TMP_DIR, ["init", "-q", "empty"]);
+  cpSync(top, join(TMP_DIR, "commit"), { recursive: true });
+  const commit = join(TMP_DIR, "commit");
+  for (const name of ["a/.gitignore", "a/in.txt", "b/in.txt"]) {
+    mkdirSync(join(commit, name, ".."), { recursive: true });
+    writeFileSync(join(commit, name), "*.log\n");
+  }
+  git(commit, ["add", "-A"]);
+  git(commit, ["commit", "-qm", "c"]);
+  for (const name of ["a/new.txt", "a/new.log", "b/new.log"]) {
+    writeFileSync(join(commit, name), "");
+  }
+});
+
+afterAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+describe("gitUntracked", () => {
+  const sets: GitUntrackedOptions[] = [
+    {},
+    { excludeStandard: false },
+    { directory: true },
+    { ignored: true },
+    { ignored: true, directory: true },
+  ];
+  const config = (fold: boolean, compose: boolean) => `\tignorecase = ${fold}\n\tprecomposeunicode = ${compose}\n`;
+
+  describe.each([
+    [2, config(true, false)],
+    [9, config(true, true)],
+    [10, config(false, true)],
+    [15, config(false, false)],
+  ])("in generated tree %i", (seed, core) => {
+    let top = "";
+    let names: string[] = [];
+    beforeAll(() => {
+      top = join(TMP_DIR, `seed${seed}`);
+      emptyTree(join(TMP_DIR, "empty"), top, seed, core);
+      const tree = fillTree(top, seed);
+      names = tree.names;
+      git(top, ["update-index", "-z", "--add", "--replace", "--index-info"], tree.index);
+    });
+
+    it.each(sets)("lists what git lists, with %o", async (set) => {
+      const options = { ...set, root: top, env: ENV };
+      const list = split(gitUntrackedSync(options));
+      expect(list).toEqual(listed(top, set));
+      expect(split(await gitUntracked(options))).toEqual(list);
+    });
+
+    it.each(sets)("lists in folders what git lists there, with %o", (set) => {
+      const pick = numbers(seed);
+      const answered = (folders: string[]) => gitUntrackedSync({ ...set, folders, root: top, env: ENV });
+      const folders = names.filter((name) => pick(5) === 0 && answered([name]) !== null).slice(0, 8);
+      expect(folders.length).toBeGreaterThan(2);
+      expect(split(answered(folders))).toEqual(listed(top, { ...set, folders }));
+    });
+  });
+
+  /** Work trees git's walk is asked about alone: what each holds, and the options. */
+  const walks: [string, (top: string) => void, GitUntrackedOptions?][] = [
+    ["a file core.excludesFile leaves out", () => writeFileSync(join(ENV.HOME, "git", "ignore"), "a/new.txt\n")],
+    [
+      "more folders than are listed ahead at once",
+      (top) => {
+        for (let i = 0; i < 60; ++i) {
+          mkdirSync(join(top, "many", `f${i % 8}`, `g${i}`), { recursive: true });
+          writeFileSync(join(top, "many", `f${i % 8}`, `g${i}`, i % 5 === 0 ? "x.log" : "x"), "");
+        }
+      },
+    ],
+    [
+      "folders asked by names one of which starts another, one in it, one gone",
+      (top) => {
+        for (const name of ["n", "n-x", "n/below/deep", "other"]) {
+          mkdirSync(join(top, name), { recursive: true });
+          writeFileSync(join(top, name, "f"), "");
+        }
+      },
+      { folders: ["n-x", "n/below/", "n", "gone/x"], directory: true },
+    ],
+    ["no folder", () => {}, { folders: ["gone"] }],
+    [
+      "what looks like a repository and what is one",
+      (top) => {
+        const made: [string, string[], string?][] = [
+          ["own", [], `gitdir: ${join(top, ".git")}\n`],
+          ["text", [], "some text\n"],
+          ["empty", [""]],
+          ["bare", ["objects"]],
+          ["whole", ["objects", "refs"]],
+        ];
+        for (const [name, folders, text] of made) {
+          const marker = join(top, "r", name, ".git");
+          mkdirSync(join(marker, ".."), { recursive: true });
+          writeFileSync(join(top, "r", name, "f"), "");
+          if (text !== undefined) {
+            writeFileSync(marker, text);
+          }
+          for (const folder of folders) {
+            mkdirSync(join(marker, folder), { recursive: true });
+            writeFileSync(join(marker, "HEAD"), "ref: refs/heads/main\n");
+          }
+        }
+      },
+    ],
+    [
+      "folders of left out entries alone, one beside an empty folder, one whose name the index holds",
+      (top) => {
+        for (const name of ["a/all", "a/some", "a/some/empty", "a/held"]) {
+          mkdirSync(join(top, name), { recursive: true });
+          if (name !== "a/some/empty") {
+            writeFileSync(join(top, name, "x.log"), "");
+          }
+        }
+        git(top, ["update-index", "--add", "--cacheinfo", `100644,${"1".repeat(40)},a/held`]);
+      },
+      { ignored: true, directory: true },
+    ],
+    [
+      "a .GIT folder under core.ignoreCase",
+      (top) => {
+        appendFileSync(join(top, ".git", "config"), "[core]\n\tignorecase = true\n");
+        mkdirSync(join(top, "b", ".GIT"));
+        writeFileSync(join(top, "b", ".GIT", "f"), "");
+      },
+    ],
+    [
+      "a folder asked below one left out",
+      (top) => {
+        mkdirSync(join(top, "a", "x.log", "in"), { recursive: true });
+        writeFileSync(join(top, "a", "x.log", "in", "f"), "");
+      },
+      { folders: ["a/x.log/in"], directory: true },
+    ],
+  ];
+  if (!isWindows) {
+    walks.push(
+      [
+        "a FIFO, a symlink to a folder and a dangling one",
+        (top) => {
+          execFileSync("mkfifo", [join(top, "b", "fifo")]);
+          symlinkSync("../a", join(top, "b", "folder"));
+          symlinkSync("gone", join(top, "b", "gone"));
+        },
+      ],
+      [
+        "a .git that is a symlink to the work tree's own",
+        (top) => {
+          mkdirSync(join(top, "b", "own"));
+          writeFileSync(join(top, "b", "own", "f"), "");
+          symlinkSync("../../.git", join(top, "b", "own", ".git"));
+        },
+      ],
+      [
+        "a FIFO asked for",
+        (top) => execFileSync("mkfifo", [join(top, "b", "fifo")]),
+        { folders: ["b/fifo"], directory: true },
+      ],
+      ["a name git quotes without -z", (top) => writeFileSync(join(top, "b", "line\nbreak\ttab"), "")],
+    );
+  }
+
+  it.each(walks)("lists what git lists: %s", (_name, fill, set = {}) => {
+    const top = copy("commit");
+    mkdirSync(join(ENV.HOME, "git"), { recursive: true });
+    try {
+      fill(top);
+      const list = split(gitUntrackedSync({ ...set, root: top, env: ENV }));
+      expect(list).toEqual(listed(top, set));
+    } finally {
+      rmSync(join(ENV.HOME, "git"), { recursive: true });
+    }
+  });
+
+  it("answers for the work tree holding root, a linked one by its own index", () => {
+    const top = copy("commit");
+    const linked = join(TMP_DIR, `w${seq++}`);
+    git(top, ["worktree", "add", "-q", linked]);
+    writeFileSync(join(linked, "a", "only.txt"), "");
+    expect(split(gitUntrackedSync({ root: join(linked, "a"), env: ENV }))).toEqual(["a/only.txt", ""]);
+    expect(split(gitUntrackedSync({ root: join(top, "b"), env: ENV }))).toEqual(["a/new.txt", "b/new.log", ""]);
+  });
+
+  it("reads indexFile in place of the work tree's index, one that does not exist as holding nothing", () => {
+    const top = copy("commit");
+    const indexFile = join(top, ".git", "other");
+    const all = ["a/.gitignore", "a/in.txt", "a/new.txt", "b/in.txt", "b/new.log", ""];
+    expect(split(gitUntrackedSync({ root: top, env: ENV, indexFile }))).toEqual(all);
+    git(top, ["update-index", "--add", "a/new.txt"], "", { ...ENV, GIT_INDEX_FILE: indexFile });
+    expect(split(gitUntrackedSync({ root: top, env: ENV, indexFile }))).toEqual(all.filter((n) => n !== "a/new.txt"));
+  });
+
+  const update =
+    (...args: string[]) =>
+    (top: string) =>
+      void git(top, ["update-index", ...args]);
+  const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
+  const untellable: [string, (top: string) => void, GitUntrackedOptions?][] = [
+    ["a split index", update("--split-index")],
+    [
+      "a sparse index",
+      (top) => {
+        git(top, ["reset", "-q", "--hard"]);
+        git(top, ["sparse-checkout", "set", "--cone", "--sparse-index", "a"]);
+      },
+    ],
+    ["a .gitignore read from the index", update("--skip-worktree", "a/.gitignore")],
+    ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],
+    ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
+    ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
+    ["a bare repository", configure("[core]\n\tbare = true\n")],
+    ["ignored entries with no rules", () => {}, { ignored: true, excludeStandard: false }],
+    [
+      "names one only by core.ignoreCase",
+      (top) => {
+        configure("[core]\n\tignorecase = true\n")(top);
+        git(top, ["update-index", "--add", "--index-info"], `100644 ${"1".repeat(40)}\tb/IN.txt\n`);
+      },
+    ],
+    ["an absolute folder", () => {}, { folders: ["/gone"] }],
+    ["a folder through ..", () => {}, { folders: ["a/../gone"] }],
+    ["an empty folder name", () => {}, { folders: [""] }],
+    [
+      "a folder in a submodule",
+      (top) => {
+        mkdirSync(join(top, "sub", "in"), { recursive: true });
+        git(top, ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`]);
+      },
+      { folders: ["sub/in"] },
+    ],
+  ];
+  if (!isWindows) {
+    untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);
+  }
+  it.each(untellable)("answers null: %s", async (_name, change, set = {}) => {
+    const top = copy("commit");
+    const options = { ...set, root: top, env: ENV };
+    expect(gitUntrackedSync({ root: top, env: ENV })).not.toBeNull();
+    change(top);
+    expect(gitUntrackedSync(options)).toBeNull();
+    expect(await gitUntracked(options)).toBeNull();
+  });
+
+  it("reads past a .gitignore marked skip-worktree without the standard rules", () => {
+    const top = copy("commit");
+    update("--skip-worktree", "a/.gitignore")(top);
+    const options = { excludeStandard: false };
+    expect(split(gitUntrackedSync({ ...options, root: top, env: ENV }))).toEqual(listed(top, options));
+  });
+
+  it.skipIf(isWindows || process.getuid?.() === 0)(
+    "answers null for a folder it cannot read, not one it need not",
+    () => {
+      const top = copy("commit");
+      const closed = join(top, "b", "closed");
+      mkdirSync(closed);
+      chmodSync(closed, 0);
+      try {
+        expect(gitUntrackedSync({ root: top, env: ENV })).toBeNull();
+        expect(split(gitUntrackedSync({ root: top, env: ENV, folders: ["a"] }))).toEqual(["a/new.txt", ""]);
+      } finally {
+        chmodSync(closed, 0o755);
+      }
+    },
+  );
+});
