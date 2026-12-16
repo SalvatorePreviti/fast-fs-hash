@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import type { WatchBackend, WatchBatch, WatchEvent, WatchOptions } from "fast-fs-hash";
@@ -7,6 +7,7 @@ import { toComparablePath, WatchError, Watcher, watch } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { foldLoadSplits } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 import {

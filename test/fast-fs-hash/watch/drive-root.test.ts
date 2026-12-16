@@ -1,14 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { WatchOptions } from "fast-fs-hash";
@@ -17,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { writeWhole } from "./_fs-steps";
 
 // A tree at a volume root: on Windows a `subst` drive over a fresh folder; on POSIX `/` itself, its rules keeping
 // only one fresh folder.
@@ -64,13 +56,8 @@ function substDrive(): { drive: string; dir: string } {
   throw new Error("no free drive letter");
 }
 
-/** `content` written to `path` (in a drive's folder, not through the drive) whole: made outside the folder, then
- *  renamed in (a write in place can be seen half done). */
-function writeWhole(path: string, content: string): void {
-  const staged = join(TMP_DIR, `staged-${dirSeq++}`);
-  writeFileSync(staged, content);
-  renameSync(staged, path);
-}
+/** Through the drive's folder, not the drive. */
+const write = (path: string, content: string): void => writeWhole(path, content, TMP_DIR);
 
 /** A started watcher (closed after the test) and the events of each `step`, as `type path`, sorted. */
 async function eventsPerStep(options: WatchOptions, steps: (() => void)[]): Promise<string[][]> {
@@ -98,9 +85,9 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
       const d = drive.slice(0, 2);
       expect(
         await eventsPerStep(opts({ paths: drive }), [
-          () => writeWhole(join(dir, "a.txt"), "22"),
-          () => writeWhole(join(dir, "sub", "b.txt"), "22"),
-          () => writeWhole(join(dir, "c.txt"), "1"),
+          () => write(join(dir, "a.txt"), "22"),
+          () => write(join(dir, "sub", "b.txt"), "22"),
+          () => write(join(dir, "c.txt"), "1"),
           () => unlinkSync(join(dir, "a.txt")),
         ]),
       ).toEqual([[`update ${d}/a.txt`], [`update ${d}/sub/b.txt`], [`create ${d}/c.txt`], [`delete ${d}/a.txt`]]);
@@ -111,8 +98,8 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
       const d = drive.slice(0, 2);
       expect(
         await eventsPerStep(opts({ paths: drive, files: [`${drive}sub\\b.txt`] }), [
-          () => writeWhole(join(dir, "sub", "b.txt"), "22"),
-          () => writeWhole(join(dir, "a.txt"), "22"),
+          () => write(join(dir, "sub", "b.txt"), "22"),
+          () => write(join(dir, "a.txt"), "22"),
         ]),
       ).toEqual([[`update ${d}/sub/b.txt`], [`update ${d}/a.txt`]]);
     });
@@ -120,12 +107,12 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
     it(`[${backend}] reports a file listed directly in a drive root, and a file root there`, async () => {
       const { drive, dir } = substDrive();
       const d = drive.slice(0, 2);
-      expect(
-        await eventsPerStep(opts({ files: [`${drive}a.txt`] }), [() => writeWhole(join(dir, "a.txt"), "22")]),
-      ).toEqual([[`update ${d}/a.txt`]]);
-      expect(
-        await eventsPerStep(opts({ paths: `${drive}a.txt` }), [() => writeWhole(join(dir, "a.txt"), "333")]),
-      ).toEqual([[`update ${d}/a.txt`]]);
+      expect(await eventsPerStep(opts({ files: [`${drive}a.txt`] }), [() => write(join(dir, "a.txt"), "22")])).toEqual([
+        [`update ${d}/a.txt`],
+      ]);
+      expect(await eventsPerStep(opts({ paths: `${drive}a.txt` }), [() => write(join(dir, "a.txt"), "333")])).toEqual([
+        [`update ${d}/a.txt`],
+      ]);
     });
 
     it(`[${backend}] applies the .gitignore of a work tree whose top is a drive root, and its changes`, async () => {
@@ -144,10 +131,10 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
       });
       expect(
         await eventsPerStep(opts({ paths: drive, gitignore: true }), [
-          () => writeWhole(join(dir, "x.log"), "1"),
-          () => writeWhole(join(dir, "sub", "y.log"), "1"),
-          () => writeWhole(join(dir, "a.txt"), "22"),
-          () => writeWhole(join(dir, ".gitignore"), "/*.txt\n"), // another length: a rewrite can share its mtime
+          () => write(join(dir, "x.log"), "1"),
+          () => write(join(dir, "sub", "y.log"), "1"),
+          () => write(join(dir, "a.txt"), "22"),
+          () => write(join(dir, ".gitignore"), "/*.txt\n"), // another length: a rewrite can share its mtime
         ]),
       ).toEqual([
         [],
@@ -162,8 +149,8 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
       const d = drive.slice(0, 2);
       expect(
         await eventsPerStep(opts({ paths: drive, ignore: [`${drive}sub`] }), [
-          () => writeWhole(join(dir, "sub", "b.txt"), "22"),
-          () => writeWhole(join(dir, "a.txt"), "22"),
+          () => write(join(dir, "sub", "b.txt"), "22"),
+          () => write(join(dir, "a.txt"), "22"),
         ]),
       ).toEqual([[], [`update ${d}/a.txt`]]);
     });
@@ -190,7 +177,7 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
         process.chdir(drive); // the letter's next mapping starts at its root
         process.chdir(cwd);
       });
-      expect(await eventsPerStep(opts({ paths: drive }), [() => writeWhole(join(dir, "a.txt"), "22")])).toEqual([
+      expect(await eventsPerStep(opts({ paths: drive }), [() => write(join(dir, "a.txt"), "22")])).toEqual([
         [`update ${d}/a.txt`],
       ]);
     });
@@ -215,8 +202,8 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
     const snap = join(TMP_DIR, `snap-${dirSeq++}.bin`);
     cleanups.push(() => rmSync(snap, { force: true }));
     await writeWatchSnapshot(drive, snap);
-    writeWhole(join(dir, "a.txt"), "22");
-    writeWhole(join(dir, "sub", "c.txt"), "1");
+    write(join(dir, "a.txt"), "22");
+    write(join(dir, "sub", "c.txt"), "1");
     const batch = await getWatchEventsSince(drive, snap);
     expect(batch.events.map((e) => `${e.type} ${e.path}`).sort()).toEqual([
       `create ${d}/sub/c.txt`,
@@ -257,9 +244,9 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
       const dir = freshFolder();
       expect(
         await eventsPerStep(opts({ paths: "/", ignoreRules: keepOnly(dir), ignore: [`${dir.slice(1)}/*.lo?`] }), [
-          () => writeWhole(join(dir, "a.txt"), "22"),
-          () => writeWhole(join(dir, "x.log"), "1"),
-          () => writeWhole(join(dir, "sub", "c.txt"), "1"),
+          () => write(join(dir, "a.txt"), "22"),
+          () => write(join(dir, "x.log"), "1"),
+          () => write(join(dir, "sub", "c.txt"), "1"),
         ]),
       ).toEqual([[`update ${dir}/a.txt`], [], [`create ${dir}/sub/c.txt`]]);
     });
@@ -275,9 +262,9 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
             ignore: ["*.lo?", `${dir.slice(1)}/*.tx?`],
           }),
           [
-            () => writeWhole(join(dir, "x.log"), "1"),
-            () => writeWhole(join(dir, "y.txt"), "1"),
-            () => writeWhole(join(dir, "z.md"), "1"),
+            () => write(join(dir, "x.log"), "1"),
+            () => write(join(dir, "y.txt"), "1"),
+            () => write(join(dir, "z.md"), "1"),
           ],
         ),
       ).toEqual([[], [], [`create ${dir}/z.md`]]);
@@ -287,8 +274,8 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
       const dir = freshFolder();
       expect(
         await eventsPerStep(opts({ paths: "/", ignoreRules: keepOnly(dir), files: [join(dir, "sub", "b.txt")] }), [
-          () => writeWhole(join(dir, "sub", "b.txt"), "22"),
-          () => writeWhole(join(dir, "sub", "c.txt"), "1"),
+          () => write(join(dir, "sub", "b.txt"), "22"),
+          () => write(join(dir, "sub", "c.txt"), "1"),
         ]),
       ).toEqual([[`update ${dir}/sub/b.txt`], [`create ${dir}/sub/c.txt`]]);
     });
@@ -303,7 +290,7 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
             followSymlinks: true,
             ignoreRules: [...keepOnly(dir), "!/sub", "!/l"],
           }),
-          [() => writeWhole(join(dir, "sub", "c.txt"), "1")],
+          [() => write(join(dir, "sub", "c.txt"), "1")],
         ),
       ).toEqual([[`create ${dir}/l/c.txt`, `create ${dir}/sub/c.txt`]]);
     });
@@ -315,7 +302,7 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
       cleanups.push(() => unlinkSync(link));
       expect(
         await eventsPerStep(opts({ paths: ["/", link], ignoreRules: [...keepOnly(dir), "!/a.txt"] }), [
-          () => writeWhole(join(dir, "a.txt"), "22"),
+          () => write(join(dir, "a.txt"), "22"),
         ]),
       ).toEqual([[`update ${dir}/a.txt`, `update ${link}/a.txt`].sort()]);
     });
@@ -337,7 +324,7 @@ describe.runIf(process.platform !== "win32")("POSIX /", () => {
       seen.length = 0;
       w.setPaths(["/", dir]);
       await w.flush();
-      writeWhole(join(dir, "sub", "c.txt"), "1");
+      write(join(dir, "sub", "c.txt"), "1");
       await w.flush();
       expect(seen.sort()).toEqual([`create ${dir}/sub/c.txt`]);
     });
