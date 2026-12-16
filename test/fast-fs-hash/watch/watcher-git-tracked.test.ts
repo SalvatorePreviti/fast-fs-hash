@@ -4,7 +4,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -18,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { renameSync, writeWhole } from "./_fs-steps";
 import { buildRepo, git, gitTemplates } from "./_git-repo";
 import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
@@ -169,11 +169,11 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
     s.w.setPaths(dir); // the same targets, set again: rule changes after a target change are judged alike
 
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\nf/\n", TMP_DIR);
     const ruled = [...(await s.events()), ...(await s.events())].filter((e) => e !== "update .gitignore").sort();
     writeFileSync(join(dir, "f", "t.ts"), "2");
     const ignored = await s.events();
-    writeFileSync(join(dir, ".gitignore"), "*.log\nf/\n");
+    writeWhole(join(dir, ".gitignore"), "*.log\nf/\n", TMP_DIR);
     const unruled = [...(await s.events()), ...(await s.events())];
     writeFileSync(join(dir, "gen", "t.ts"), "2");
     expect({
@@ -213,14 +213,14 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
         .sort();
     const delivered = (name: string) => () => batches.some((b) => b.events.some((e) => e.path.endsWith(name)));
 
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n"); // f/t.ts: from the tree to the tracked files
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\nf/\n", TMP_DIR); // f/t.ts: from the tree to the tracked files
     writeFileSync(join(dir, "b.txt"), "1");
     git(dir, "add", "b.txt"); // the index moves in the same check
     await waitFor(delivered(".gitignore")); // the backend's batch first, before a presence check reads the index
     await w.flush();
     const held = events();
     git(dir, "add", "-f", "gen/new.ts");
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n*.tmp\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\nf/\n*.tmp\n", TMP_DIR);
     await waitFor(delivered("new.ts")); // unasked: no flush() decides it
     await waitFor(delivered(".gitignore"));
     expect({ held, forced: events() }).toEqual({
@@ -245,7 +245,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     w.pause();
 
     git(dir, "add", "-f", "gen/new.ts");
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n", TMP_DIR);
     // The core's own barrier decides the gain, and must not deliver through the pause: nothing comes unasked.
     await expect(waitFor(() => batches.length !== 0, 1000)).rejects.toThrow("timeout");
     await w.flush();
@@ -271,7 +271,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     w.pause();
 
     git(dir, "add", "-f", "gen/new.ts");
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n", TMP_DIR);
     await waitFor(() => !w.isIgnored(file)); // its member watch's own write event comes before the gain is settled
     writeFileSync(file, "2");
     await w.flush();
@@ -299,7 +299,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
     rmSync(join(dir, "f", "t.ts"));
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\nf/\n", TMP_DIR);
     expect([...(await s.events()), ...(await s.events())].sort()).toEqual([
       "delete f/t.ts",
       "delete f/u.ts",
@@ -317,7 +317,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     git(dir, "commit", "-qm", "f");
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\nf/\n", TMP_DIR);
     s.w.setPaths([dir, other]); // before the backend's batch for the rule reaches the core
     const ruled = [...(await s.events()), ...(await s.events())];
     writeFileSync(join(dir, "f", "t.ts"), "2");
@@ -338,7 +338,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       git(dir, "commit", "-qm", "f");
       const s = await started(dir, { backend, paths: dir, gitTracked: true });
 
-      writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\nf/\n");
+      writeWhole(join(dir, ".gitignore"), "gen/\n*.log\nf/\n", TMP_DIR);
       const flushed = s.w.flush(); // poll: a scan on the pool, its result handed over at the next loop turn
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); // the scan ends, its turn not yet run
       change(s.w, dir); // must return: the core re-targets from the scan's batch
@@ -465,7 +465,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     async ({ options, moved }) => {
       const dir = repo();
       mkdirSync(join(dir, "gen"));
-      writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n");
+      writeWhole(join(dir, ".gitignore"), "gen/\n*.log\n", TMP_DIR);
       writeFileSync(join(dir, "gen", "u.ts"), "1");
       writeFileSync(join(dir, "w.log"), "1");
       const s = await started(dir, { backend, paths: dir, ...options });
@@ -484,7 +484,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const dir = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(dir, { recursive: true });
     mkdirSync(join(dir, "gen"));
-    writeFileSync(join(dir, ".gitignore"), "gen/\n*.log\n");
+    writeWhole(join(dir, ".gitignore"), "gen/\n*.log\n", TMP_DIR);
     writeFileSync(join(dir, "a.txt"), "1");
     writeFileSync(join(dir, "gen", "t.ts"), "1");
     writeFileSync(join(dir, "gen", "u.ts"), "1");

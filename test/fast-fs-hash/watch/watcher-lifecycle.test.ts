@@ -1,14 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -16,6 +7,7 @@ import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
 import {
   watchers,
@@ -343,3 +335,24 @@ for (const backend of WATCH_BACKENDS) {
     );
   });
 }
+
+describe("Watcher.close() [poll] — its walk's listings", () => {
+  it("waits for the folders other threads are listing for the walk it ends", () => {
+    const dir = freshDir();
+    for (let i = 0; i < 400; ++i) {
+      mkdirSync(join(dir, `folder${i}`));
+      writeFileSync(join(dir, `folder${i}`, "f.txt"), "1");
+    }
+    const args = { mode: "poll-close-early", dir, rounds: 300 };
+    // What a listing reads once its walk is gone holds no valid pointer: malloc fills the memory it frees.
+    const env = { ...process.env, MallocScribble: "1", MALLOC_PERTURB_: "165" };
+
+    const r = spawnSync(process.execPath, [CHILD_SCRIPT, JSON.stringify(args)], {
+      env,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+
+    expect({ status: r.status, signal: r.signal }).toEqual({ status: 0, signal: null });
+  });
+});

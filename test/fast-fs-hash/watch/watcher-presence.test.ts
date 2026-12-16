@@ -1,10 +1,11 @@
-import { lutimesSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
 import { WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
 import {
   WINDOWS,

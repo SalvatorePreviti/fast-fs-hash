@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -158,6 +159,13 @@ namespace fast_fs_hash {
 
   /** One folder's entries, as ListAhead's threads read them. */
   struct GitUntrackedListing : ListAheadSlot {
+#ifdef __linux__
+    static constexpr std::chrono::microseconds AWAKE{50};  // 1.4-2.5x faster than none, with 0.7x its CPU
+#else
+    // 50 us: 1.1-1.4x the CPU in the same time on macOS, 1.1-1.7x in 1.1x the time on Windows. There listing ahead is
+    // 1.4-1.9x faster than alone.
+    static constexpr std::chrono::microseconds AWAKE{0};
+#endif
     enum class Outcome : uint8_t { READ, GONE, UNREADABLE };
     struct Entry {
       size_t name;  // in `names`

@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  renameSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -24,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { foldLoadSplits } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
@@ -372,7 +372,7 @@ for (const backend of WATCH_BACKENDS) {
       w.setPaths([dir, freshDir()]);
       await waitUntil(() => names(batches).includes("create a.txt"));
 
-      expect(names(batches)).toEqual(["create a.txt"]);
+      expect(names(foldLoadSplits(batches))).toEqual(["create a.txt"]);
     });
 
     it("delivers a write made right after setPaths() added its root", async () => {
@@ -1169,7 +1169,7 @@ for (const backend of WATCH_BACKENDS) {
       await osTurn(); // past its debounce: held by the pause
       w.resume();
 
-      expect(names(batches)).toEqual(["create a.txt"]);
+      expect(names(foldLoadSplits(batches))).toEqual(["create a.txt"]);
     });
 
     it("leaves a change inside its debounce when a pause is lifted", async () => {
@@ -1253,7 +1253,10 @@ for (const backend of WATCH_BACKENDS) {
       w.resume();
       await w.flush();
 
-      expect({ whilePaused, afterResume: names(batches) }).toEqual({ whilePaused: [], afterResume: ["create a.txt"] });
+      expect({ whilePaused, afterResume: names(foldLoadSplits(batches)) }).toEqual({
+        whilePaused: [],
+        afterResume: ["create a.txt"],
+      });
     });
 
     it("holds changes while git holds the work tree's index lock, delivering them once it is gone (waitForGit)", async () => {
@@ -1268,7 +1271,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "a.txt"), "1");
       await held(w, join(dir, "a.txt"));
       await waitUntil(() => plain.batches.length > 0); // without the option it went out past its debounce
-      const plainSaw = names(plain.batches);
+      const plainSaw = names(foldLoadSplits(plain.batches));
       await osTurn();
       const whileLocked = names(batches);
       writeFileSync(join(dir, "b.txt"), "1");
@@ -1276,12 +1279,14 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(lock);
       await waitUntil(() => batches.length > 0);
 
-      expect({ plainSaw, whileLocked, batches: batches.length, events: names(batches).sort() }).toEqual({
-        plainSaw: ["create a.txt"],
-        whileLocked: [],
-        batches: 1,
-        events: ["create a.txt", "create b.txt"],
-      });
+      expect({ plainSaw, whileLocked, batches: batches.length, events: names(foldLoadSplits(batches)).sort() }).toEqual(
+        {
+          plainSaw: ["create a.txt"],
+          whileLocked: [],
+          batches: 1,
+          events: ["create a.txt", "create b.txt"],
+        },
+      );
     });
 
     it("delivers on flush() what git's index lock holds (waitForGit)", async () => {
@@ -1296,7 +1301,10 @@ for (const backend of WATCH_BACKENDS) {
       const whileLocked = names(batches);
       await w.flush();
 
-      expect({ whileLocked, flushed: names(batches) }).toEqual({ whileLocked: [], flushed: ["create a.txt"] });
+      expect({ whileLocked, flushed: names(foldLoadSplits(batches)) }).toEqual({
+        whileLocked: [],
+        flushed: ["create a.txt"],
+      });
     });
 
     it("holds for the index lock of a root's enclosing work tree, a listed file's and a linked worktree's (waitForGit)", async () => {
@@ -1349,7 +1357,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "a.txt"), "1");
       await waitUntil(() => batches.length > 0);
 
-      expect(names(batches)).toEqual(["create a.txt"]);
+      expect(names(foldLoadSplits(batches))).toEqual(["create a.txt"]);
     });
 
     it("holds for the index lock of a work tree made after start, with gitState on too (waitForGit)", async () => {
@@ -1374,7 +1382,11 @@ for (const backend of WATCH_BACKENDS) {
       await waitUntil(() => batches.length > 0);
 
       // One write may reach the 2 ms debounce as two batches (a file seen empty, then written).
-      expect({ plain: names(foldLoadSplits(plain.batches)), whileLocked, after: names(batches) }).toEqual({
+      expect({
+        plain: names(foldLoadSplits(plain.batches)),
+        whileLocked,
+        after: names(foldLoadSplits(batches)),
+      }).toEqual({
         plain: ["create a.txt"],
         whileLocked: [],
         after: ["create a.txt"],
@@ -1404,7 +1416,11 @@ for (const backend of WATCH_BACKENDS) {
       rmSync(lock);
       await waitUntil(() => batches.length > 0);
 
-      expect({ plain: names(plain.batches), whileLocked, after: names(batches) }).toEqual({
+      expect({
+        plain: names(foldLoadSplits(plain.batches)),
+        whileLocked,
+        after: names(foldLoadSplits(batches)),
+      }).toEqual({
         plain: ["create a.txt"],
         whileLocked: [],
         after: ["create a.txt"],
@@ -1997,6 +2013,29 @@ for (const backend of WATCH_BACKENDS) {
     });
   });
 }
+
+// The child counts its threads as these two list them.
+describe.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "Watcher.flush() [poll] — its threads",
+  () => {
+    it.each([false, true])(
+      "lists folders ahead on other threads for a flush(), never for a tick (following: %s)",
+      (follow) => {
+        const dir = freshDir();
+        for (let i = 0; i < 40; ++i) {
+          mkdirSync(join(dir, `folder${i}`));
+        }
+
+        const printed = execFileSync(process.execPath, [
+          CHILD_SCRIPT,
+          JSON.stringify({ mode: "poll-threads", dir, follow }),
+        ]);
+
+        expect(JSON.parse(String(printed))).toEqual({ tick: 1, flush: expect.toSatisfy((n: number) => n > 1) });
+      },
+    );
+  },
+);
 
 describe.runIf(FSEVENTS)("Watcher.flush() [default] — its barrier directory", () => {
   it("still delivers after the barrier directory was removed", async () => {

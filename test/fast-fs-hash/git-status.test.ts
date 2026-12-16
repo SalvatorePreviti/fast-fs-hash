@@ -445,7 +445,7 @@ describe("gitStatus", () => {
       "": "",
       "core.autocrlf true": "autocrlf = true",
       "core.autocrlf input": "autocrlf = input",
-      "core.eol": "eol = crlf",
+      "core.eol": "eol = crlf\nautocrlf = false",
     };
     const seen = new Set<string>();
     for (const [set, line] of Object.entries(configs)) {
@@ -469,7 +469,7 @@ describe("gitStatus", () => {
       }
     }
     expect([...seen].sort()).toEqual(["clean", "modified", "unknown"]);
-  });
+  }, 120_000); // two git processes for each set and config: over half a second each on a busy Windows machine
 
   it("answers unknown only for an encoding git hash-object converts from", () => {
     const states = ["-", "!", ...["", "UTF-8", "Utf8", "UTF-16LE"].map((name) => `=${name}`)];
