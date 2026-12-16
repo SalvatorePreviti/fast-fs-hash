@@ -35,6 +35,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
+  - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
   - [Find Nearest File](#find-nearest-file) — walk up for a named file, optionally reading it in the same pass
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
@@ -66,6 +67,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                                   |
+| **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                                |
 | **Count / measure a directory**               | [`countFiles`, `dirStats`](#count-files)                                                                               |
@@ -77,7 +79,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
-(`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `pruneFilesSync`, `removeFilesSync`,
+(`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
 `gitAttributeSync`, `gitUntrackedSync`).
 
@@ -1465,6 +1467,57 @@ if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
 `data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an
 `ArrayBuffer`. It is copied before the write is queued, so the caller may reuse the buffer
 immediately.
+
+---
+
+## Clone a Tree
+
+Copy a file, a symbolic link or a folder with all it holds to a path that does not exist yet. The copy
+appears there at once, complete; when anything fails, nothing does.
+
+```ts
+import { cloneTree } from "fast-fs-hash";
+
+const { skipped } = await cloneTree("project", "backup/project");
+
+// without the folders of that name, at every depth
+await cloneTree("project", "backup/sources", { exclude: "node_modules" });
+```
+
+| Function                            | Description                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `cloneTree(from, to, options?)`     | Copy on the pool threads → `Promise<CloneTreeResult>`                     |
+| `cloneTreeSync(from, to, options?)` | The same, blocking the JS thread; throws what the other form rejects with |
+
+| Option        | Default | Description                                                                                                                                                                                                                                                  |
+| ------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exclude`     | —       | Glob(s) of names left out at every depth, with all they hold. `from` itself is never matched                                                                                                                                                                 |
+| `copyOnWrite` | —       | Unset: files share their disk blocks with the source until one is written, where the file system can (APFS, Btrfs, XFS, ReFS), else their bytes are copied. `true`: required, the call fails where a file cannot. `false`: never, every byte is written anew |
+
+- **Kept:** permissions, access and modification times, symbolic links as links with their exact text, hard links between
+  names of the tree, extended attributes and access control lists (macOS, Linux).
+- **Not kept:** the owner (the copy is yours), so nor a file's set-user-id and set-group-id bits; macOS's locked flags.
+- **No link is followed,** `from` itself included: what it leads to is neither read nor changed.
+- **Sockets, pipes and devices** are left out; `skipped` lists their absolute paths.
+- A file system mounted inside `from` is copied too. Missing parent folders of `to` are made.
+
+A failure has the `code`, `path` (what failed) and `dest` of node's `fs` errors:
+
+| `code`             | When                                                                                                                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EEXIST`           | `to` exists, if only as a dangling link. It is left as it is, also when it came during the copy                                                                                                           |
+| `EINVAL`           | `to` is inside `from`, or `from` is a socket, a pipe or a device                                                                                                                                          |
+| `EBUSY`            | a file or folder of `from` was changed during its copy                                                                                                                                                    |
+| `EACCES`           | something in `from` cannot be read, or the folder of `to` takes no new entry (`EPERM` on Windows)                                                                                                         |
+| `EXDEV`, `ENOTSUP` | `copyOnWrite: true` on files that cannot share blocks; always on Windows and FreeBSD, which do not tell. On Windows also `copyOnWrite: false` on a volume that may share them unasked (ReFS, a Dev Drive) |
+
+On APFS a folder is cloned in one system call: 20,000 small files took 0.34 s, against 3.3 s for `cp -Rc` and 4.3 s for
+`fs.cpSync`. With `exclude` or `copyOnWrite: false`, and for a folder holding a socket, a pipe, a mounted file system, a
+locked entry or an access control list, it is copied entry by entry on several threads: 2.1 s on the same files, 3.6 s by
+their bytes.
+
+Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), a file made at `to` at the very moment the copy
+is put there can still be replaced.
 
 ---
 

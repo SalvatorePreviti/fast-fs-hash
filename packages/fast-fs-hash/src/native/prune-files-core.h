@@ -62,6 +62,9 @@
 #  include <sys/statvfs.h>
 #  include <unistd.h>
 #endif
+#ifdef __APPLE__
+#  include <sys/acl.h>
+#endif
 #ifdef __linux__
 #  include <sys/syscall.h>
 #  include <sys/sysmacros.h>
@@ -290,26 +293,34 @@ namespace fast_fs_hash {
     }
   };
 
-  /** Renames the entry into `target` under its own name, never over one there: 1 moved, 0 already gone, -1 failed. */
-  inline int prune_move_(const PruneEntry & entry, const PruneTarget & target) noexcept {
-    const char * const name = entry.path.c_str() + entry.nameOff;
+  /** Renames, never over an entry there; false with errno. */
+  inline bool prune_rename_new_(int fromDir, const char * from, int toDir, const char * to) noexcept {
 #  if defined(__APPLE__)
-    bool moved = ::renameatx_np(entry.dirFd, name, target.fd, name, RENAME_EXCL) == 0;
+    const bool moved = ::renameatx_np(fromDir, from, toDir, to, RENAME_EXCL) == 0;
 #  elif defined(__linux__) && defined(SYS_renameat2)
     constexpr unsigned int noReplace = 1;  // RENAME_NOREPLACE: older C libraries declare neither it nor renameat2
-    bool moved = ::syscall(SYS_renameat2, entry.dirFd, name, target.fd, name, noReplace) == 0;
+    const bool moved = ::syscall(SYS_renameat2, fromDir, from, toDir, to, noReplace) == 0;
 #  else
-    bool moved = false;
+    const bool moved = false;
     errno = ENOSYS;
 #  endif
     // No such call (an old kernel, a seccomp filter's EPERM), or a file system without it (FAT, NFS): a look, then a
     // plain rename, which replaces a file put there between the two.
-    if (!moved && (errno == ENOSYS || errno == EINVAL || errno == ENOTSUP || errno == EPERM)) {
-      struct stat st;
-      moved = ::fstatat(target.fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT &&
-        ::renameat(entry.dirFd, name, target.fd, name) == 0;
+    if (moved || (errno != ENOSYS && errno != EINVAL && errno != ENOTSUP && errno != EPERM)) [[likely]] {
+      return moved;
     }
-    if (moved) [[likely]] {
+    struct stat st;
+    if (::fstatat(toDir, to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+      errno = EEXIST;
+      return false;
+    }
+    return errno == ENOENT && ::renameat(fromDir, from, toDir, to) == 0;
+  }
+
+  /** Renames the entry into `target` under its own name, never over one there: 1 moved, 0 already gone, -1 failed. */
+  inline int prune_move_(const PruneEntry & entry, const PruneTarget & target) noexcept {
+    const char * const name = entry.path.c_str() + entry.nameOff;
+    if (prune_rename_new_(entry.dirFd, name, target.fd, name)) [[likely]] {
       return 1;
     }
     return prune_entry_gone_(entry) ? 0
@@ -391,6 +402,16 @@ namespace fast_fs_hash {
       default: return 3;
     }
   }
+
+#  ifdef __APPLE__
+  /** Empties the ACL of the open entry. */
+  inline bool prune_drop_acl_(int fd) noexcept {
+    const acl_t none = ::acl_init(0);
+    const bool dropped = none != nullptr && ::acl_set_fd_np(fd, none, ACL_TYPE_EXTENDED) == 0;
+    ::acl_free(none);
+    return dropped;
+  }
+#  endif
 
   /** A non-directory to delete, with the bytes its removal frees (0 unless a regular file). */
   struct PruneLeaf {
@@ -533,12 +554,13 @@ namespace fast_fs_hash {
 
   /**
    * Sum the unit's regular-file bytes and raise `newestMs` to its newest folder or file mtime; with `remove` and not
-   * `dryRun`, delete it (bytes counted once unlinked): 1 removed or read whole, 0 already taken, -1 part failed. It
-   * opens from its root's folder fd, each folder below from its parent's, O_NOFOLLOW: depth bounded by the fd limit, a
-   * symlink (even swapped in midway) never followed, another file system never entered.
+   * `dryRun`, delete it (bytes counted once unlinked): 1 removed or read whole, 0 already taken, -1 part failed.
+   * `unlock` lifts the modes and ACLs that refuse the deletion, for a tree the caller itself made. It opens from its
+   * root's folder fd, each folder below from its parent's, O_NOFOLLOW: depth bounded by the fd limit, a symlink (even
+   * swapped in midway) never followed, another file system never entered.
    */
   inline int prune_walk_tree_(
-    const PruneEntry & unit, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs
+    const PruneEntry & unit, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs, bool unlock = false
   ) noexcept {
     const bool willDelete = remove && !dryRun;
     const char * const unitName = unit.path.c_str() + unit.nameOff;
@@ -556,7 +578,15 @@ namespace fast_fs_hash {
 
     // Opens `name` under `dirFd` and pushes its frame, its leaves already deleted. False when it cannot be entered.
     const auto enter = [&](int dirFd, const char * name, bool vetted) noexcept -> bool {
+      if (unlock) [[unlikely]] {
+        ::fchmodat(dirFd, name, 0700, 0);
+      }
       const int fd = ::openat(dirFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#  ifdef __APPLE__
+      if (unlock && fd >= 0) [[unlikely]] {
+        prune_drop_acl_(fd);
+      }
+#  endif
       if (fd < 0) {
         if (errno == ENOENT) {
           return true;  // already gone: nothing to delete, nothing pushed
@@ -595,7 +625,16 @@ namespace fast_fs_hash {
         return false;
       }
       for (const PruneLeaf & leaf : leaves) {
-        if (::unlinkat(fd, leaf.name.c_str(), 0) == 0) {
+        bool removed = ::unlinkat(fd, leaf.name.c_str(), 0) == 0;
+#  ifdef __APPLE__
+        if (!removed && unlock && errno == EACCES) [[unlikely]] {
+          const int leafFd = ::openat(fd, leaf.name.c_str(), O_RDONLY | O_SYMLINK | O_CLOEXEC);
+          prune_drop_acl_(leafFd);
+          ::close(leafFd);
+          removed = ::unlinkat(fd, leaf.name.c_str(), 0) == 0;
+        }
+#  endif
+        if (removed) {
           bytes += leaf.size;
         } else if (errno != ENOENT) {
           frame.ok = false;

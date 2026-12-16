@@ -43,6 +43,30 @@ export interface PruneResult {
   deletedPaths?: string[];
 }
 
+/** Options for {@link cloneTree} / {@link cloneTreeSync}. */
+export interface CloneTreeOptions {
+  /**
+   * Glob pattern(s) of names left out of a folder's copy at every depth, with all they hold (e.g. `"node_modules"`),
+   * matched as {@link CountFilesOptions.exclude}. `from` itself is never matched.
+   */
+  exclude?: string | readonly string[];
+  /**
+   * Whether a copied file shares its disk blocks with the source until one of the two is written (copy-on-write).
+   * - Unset: where the file system can (APFS, Btrfs, XFS, ReFS), else the bytes are copied.
+   * - `true`: required. The call fails with `ENOTSUP` or `EXDEV` on the first file that cannot; always on Windows and
+   *   FreeBSD, which do not tell.
+   * - `false`: never, every byte is written anew. On Windows it fails with `ENOTSUP` on a volume that may share
+   *   them unasked (ReFS, a Dev Drive).
+   */
+  copyOnWrite?: boolean;
+}
+
+/** Result of {@link cloneTree} / {@link cloneTreeSync}. */
+export interface CloneTreeResult {
+  /** Absolute paths of the sockets, pipes and devices in `from`, which are not copied, in no order. */
+  skipped: string[];
+}
+
 /** Result of {@link dirStats} / {@link dirStatsSync} where `bytes` may be turned off. */
 export interface DirStatsCounts {
   /** Total matched entries (`files + dirs + others`). */

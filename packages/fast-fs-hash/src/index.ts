@@ -23,6 +23,8 @@ import { hashesToHexArray, hashToHex } from "./functions";
 import { binding, type NativePruneArgs } from "./init-native";
 import { releaseLease, tryLease } from "./lease";
 import type {
+  CloneTreeOptions,
+  CloneTreeResult,
   CountFilesOptions,
   DirStats,
   DirStatsCounts,
@@ -63,6 +65,8 @@ const {
   countFilesSync: nativeCountFilesSync,
   dirStats: nativeDirStats,
   dirStatsSync: nativeDirStatsSync,
+  cloneTree: nativeCloneTree,
+  cloneTreeSync: nativeCloneTreeSync,
   pruneFiles: nativePruneFiles,
   pruneFilesSync: nativePruneFilesSync,
 } = binding;
@@ -79,6 +83,8 @@ export type {
 } from "./FileHashCache";
 export { FileHashCache } from "./FileHashCache";
 export type {
+  CloneTreeOptions,
+  CloneTreeResult,
   CountFilesOptions,
   DirStats,
   DirStatsCounts,
@@ -885,6 +891,51 @@ export function removeFiles(dir: string | readonly string[], options?: RemoveFil
  */
 export function removeFilesSync(dir: string | readonly string[], options?: RemoveFilesOptions): PruneResult {
   return remove(nativePruneFilesSync, dir, options);
+}
+
+/**
+ * Copy a file, a symbolic link or a folder with all it holds to `to`, which must not exist yet.
+ *
+ * - Kept: the bytes, permissions, access and modification times, symbolic links (as links, with their exact text),
+ *   hard links between names of the tree, extended attributes (macOS, Linux) and access control lists (macOS, Linux).
+ * - Not kept: the owner (the copy is the caller's), so nor the set-user-id and set-group-id bits of a file; and
+ *   macOS's locked flags.
+ * - No link is followed, `from` itself included: its target is neither read nor changed.
+ * - `to` appears at once, complete. Missing parent folders of `to` are made.
+ * - Sockets, pipes and devices are left out and listed in the result.
+ * - A mounted file system inside `from` is copied too.
+ *
+ * On any failure the promise rejects with an error as node's `fs` gives them (`code`, `path` what failed, `dest`),
+ * and nothing is left at `to`: `EEXIST` when `to` exists, a dangling link included, which is left as it is; `EINVAL`
+ * when `to` is inside `from`, or `from` is a socket, pipe or device; `EBUSY` when a file or folder of `from` was
+ * changed during its copy; `EACCES` on anything in `from` that cannot be read, or a folder of `to` that cannot be
+ * written.
+ *
+ * On APFS a folder is cloned in one system call, many times faster than `cp`. `exclude`, `copyOnWrite: false`, and a
+ * folder holding a socket, a pipe, a mount, a locked entry or an access control list take the slower copy, entry by
+ * entry on several threads.
+ *
+ * @example
+ * ```ts
+ * const { skipped } = await cloneTree("project", "backup/project", { exclude: "node_modules" });
+ * ```
+ *
+ * @param from What to copy. Resolved to an absolute path.
+ * @param to The copy's path. Resolved to an absolute path.
+ * @param options Names left out, and whether the copy may share disk blocks with the source.
+ */
+export function cloneTree(from: string, to: string, options?: CloneTreeOptions): Promise<CloneTreeResult> {
+  return nativeCloneTree(pruneDirs(from), pruneDirs(to), countGlobs(options?.exclude), options?.copyOnWrite);
+}
+
+/**
+ * Synchronous variant of {@link cloneTree}: blocks the JS thread until the copy is done, and throws its errors.
+ * @param from What to copy. Resolved to an absolute path.
+ * @param to The copy's path. Resolved to an absolute path.
+ * @param options Names left out, and whether the copy may share disk blocks with the source.
+ */
+export function cloneTreeSync(from: string, to: string, options?: CloneTreeOptions): CloneTreeResult {
+  return nativeCloneTreeSync(pruneDirs(from), pruneDirs(to), countGlobs(options?.exclude), options?.copyOnWrite);
 }
 
 /** Long enough that a build directory this stale belongs to a node you have stopped running. */

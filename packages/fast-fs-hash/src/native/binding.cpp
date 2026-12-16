@@ -11,6 +11,7 @@
 #include "find-nearest-file-binding.h"
 #include "find-nearest-project-files-binding.h"
 #include "count-files-binding.h"
+#include "clone-tree-binding.h"
 #include "git-attribute-binding.h"
 #include "git-status-binding.h"
 #include "git-untracked-binding.h"
@@ -150,6 +151,8 @@ namespace {
     exports.Set("gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitUntrackedSync));
 
     // Directory pruning: delete surplus files by count/age/size/free-space policy
+    exports.Set("cloneTree", Napi::Function::New(env, fast_fs_hash::bindCloneTree));
+    exports.Set("cloneTreeSync", Napi::Function::New(env, fast_fs_hash::bindCloneTreeSync));
     exports.Set("pruneFiles", Napi::Function::New(env, fast_fs_hash::bindPruneFiles));
     exports.Set("pruneFilesSync", Napi::Function::New(env, fast_fs_hash::bindPruneFilesSync));
 

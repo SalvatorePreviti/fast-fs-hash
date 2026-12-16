@@ -1,0 +1,730 @@
+/**
+ * cloneTree: a file, link or folder copied whole to a path that must not exist. Three ways make the copy, and the
+ * contract is one: each row over a tree runs on all of them.
+ */
+
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  mkdtempSync,
+  opendirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  truncateSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+
+import { type CloneTreeOptions, cloneTree, cloneTreeSync } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+
+import { tmpRoot } from "./_tmp-root";
+
+const ROOT = tmpRoot("clone-tree");
+const isMac = process.platform === "darwin";
+const isWindows = process.platform === "win32";
+const isRoot = process.getuid?.() === 0;
+
+/** What leads to each way of making the copy; on APFS the first is one call for the whole folder. */
+const WAYS: [way: string, options: CloneTreeOptions][] = [
+  ["as it comes", {}],
+  ["entry by entry", { exclude: "no such name" }],
+  ["by its bytes", { copyOnWrite: false }],
+];
+
+let seq = 0;
+/** Fresh empty folder for one test. */
+function freshDir(): string {
+  const dir = join(ROOT, `case-${seq++}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Removes the root, whatever modes the tests gave what is in it. */
+function wipe(): void {
+  if (!isWindows && existsSync(ROOT)) {
+    execFileSync("chmod", ["-R", "u+rwx", ROOT]);
+  }
+  rmSync(ROOT, { recursive: true, force: true });
+}
+
+beforeAll(wipe);
+afterAll(wipe);
+
+/** Writes `text` at `path` below `dir`, its folders made. */
+function put(dir: string, path: string, text: string | Uint8Array = path, mode = 0o644): string {
+  const full = join(dir, path);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, text);
+  chmodSync(full, mode);
+  return full;
+}
+
+/**
+ * All of `dir`, itself as ".": one line per entry with its kind, mode, time, names of the same file and content. An
+ * unreadable entry's content reads as its error.
+ */
+function read(dir: string): string[] {
+  const lines: string[] = [];
+  const names = new Map<bigint, string>();
+  const visit = (path: string): void => {
+    const full = join(dir, path);
+    const st = lstatSync(full, { bigint: true });
+    const mode = (st.mode & 0o7777n).toString(8);
+    const tag = `${path} ${mode} ${st.mtimeNs}`;
+    if (st.isDirectory()) {
+      let entries: string[];
+      try {
+        entries = readdirSync(full).sort();
+      } catch {
+        lines.push(`${tag} folder unreadable`);
+        return;
+      }
+      lines.push(`${tag} folder`);
+      for (const name of entries) {
+        visit(join(path, name));
+      }
+    } else if (st.isSymbolicLink()) {
+      lines.push(`${path} ${st.mtimeNs} -> ${readlinkSync(full)}`);
+    } else {
+      const first = names.get(st.ino);
+      names.set(st.ino, first ?? path);
+      let text: string;
+      try {
+        text = st.isFile() ? readFileSync(full, "base64") : "special";
+      } catch {
+        text = "unreadable";
+      }
+      lines.push(`${tag} ${st.nlink} ${first === undefined ? text : `= ${first}`}`);
+    }
+  };
+  visit(".");
+  return lines;
+}
+
+/** Every entry of the tests' folder `dir` but those of `from`: what a call made, or left, there. */
+function beside(dir: string): string[] {
+  return readdirSync(dir).sort();
+}
+
+/** The error of a call that must fail. */
+function failure(from: string, to: string, options?: CloneTreeOptions): Promise<unknown> {
+  return cloneTree(from, to, options).then(
+    () => {
+      throw new Error("the copy was made");
+    },
+    (error: unknown) => error,
+  );
+}
+
+/** All that the error of a failed copy says. */
+function says(code: string, path: string, dest: string): object {
+  return { code, syscall: "cloneTree", path, dest, message: expect.stringMatching(new RegExp(`^${code}: `)) };
+}
+
+/** Waits, in the same turn of the event loop, for the copy under way in `dir` to hold `path`. */
+function half(dir: string, path: string): void {
+  for (const end = Date.now() + 10_000; ;) {
+    const copy = readdirSync(dir).find((name) => name.startsWith(".fsh-"));
+    if (copy !== undefined && existsSync(join(dir, copy, path))) {
+      return;
+    }
+    expect(Date.now()).toBeLessThan(end);
+  }
+}
+
+describe.each(WAYS)("cloneTree %s", (_way, options) => {
+  it("copies every entry with its content, mode, time, link text and shared names", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "plain.txt");
+    put(from, "empty", "");
+    put(from, "run.sh", "#!/bin/sh\n", 0o755);
+    put(from, "read-only", "r", 0o444);
+    put(from, "ünï/日本語 😀/é.txt");
+    put(from, "big.bin", Buffer.alloc(300_001, "0123456789abcdef~"));
+    for (let i = 0; i < 60; ++i) {
+      put(from, `many/${i % 7}/${i}/x`);
+      put(from, `many/${i % 7}/${i}/y`, `${i}`);
+    }
+    mkdirSync(join(from, "hollow"));
+    chmodSync(join(from, "hollow"), 0o700);
+    if (!isWindows) {
+      linkSync(join(from, "plain.txt"), join(from, "second name"));
+      linkSync(join(from, "many/1/1/x"), join(from, "many/2/2/linked"));
+      linkSync(join(from, "many/1/1/x"), join(from, "many/3/linked"));
+      symlinkSync("plain.txt", join(from, "to-file"));
+      symlinkSync("many", join(from, "to-folder"));
+      symlinkSync("./no/such//thing", join(from, "dangling"));
+      symlinkSync(join(from, "plain.txt"), join(from, "absolute"));
+      symlinkSync("../../plain.txt", join(from, "many/1/up"));
+      symlinkSync("loop-b", join(from, "loop-a"));
+      symlinkSync("loop-a", join(from, "loop-b"));
+      symlinkSync("..", join(from, "many/root"));
+      lutimesSync(join(from, "to-file"), 1_000_000, 1_500_000_000);
+      put(from, "closed/inside");
+      chmodSync(join(from, "closed"), 0o555);
+    }
+    const before = read(from);
+    expect(before.length).toBeGreaterThan(180);
+    // the clock gave times finer than a microsecond, so a copy that rounds them shows
+    expect(before.some((line) => !/ \d+000( |$)/.test(line))).toBe(true);
+
+    expect(await cloneTree(from, join(dir, "to"), options)).toEqual({ skipped: [] });
+
+    expect(read(join(dir, "to"))).toEqual(before);
+    expect(read(from)).toEqual(before);
+    expect(beside(dir)).toEqual(["from", "to"]);
+  });
+
+  it("shares no file with the source: a write to the copy, or a name outside the tree, stays apart", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "a", "source");
+    linkSync(join(from, "a"), join(from, "b"));
+    put(from, "one", "outside");
+    linkSync(join(from, "one"), join(dir, "outside"));
+    const to = join(dir, "to");
+
+    await cloneTree(from, to, options);
+    appendFileSync(join(to, "a"), " written");
+    appendFileSync(join(to, "one"), " written");
+
+    expect(readFileSync(join(to, "b"), "utf8")).toBe("source written");
+    expect(lstatSync(join(to, "one")).nlink).toBe(1);
+    expect(readFileSync(join(from, "a"), "utf8")).toBe("source");
+    expect(readFileSync(join(dir, "outside"), "utf8")).toBe("outside");
+  });
+
+  it("copies a file or a link given as from, never what the link leads to", async () => {
+    const dir = freshDir();
+    put(dir, "file", "text", 0o640);
+    put(dir, "folder/inside");
+    put(dir, "out/keep");
+    for (const [name, target] of [
+      ["link", "file"],
+      ["folder-link", "folder"],
+      ["dangling", "gone"],
+    ] as const) {
+      symlinkSync(target, join(dir, name));
+    }
+    for (const name of ["file", "link", "folder-link", "dangling"]) {
+      const before = read(join(dir, name));
+
+      // a trailing slash would have the system follow the link
+      expect(await cloneTree(`${join(dir, name)}/`, join(dir, "out", name), options)).toEqual({ skipped: [] });
+
+      expect(read(join(dir, "out", name))).toEqual(before);
+    }
+    expect(beside(join(dir, "out"))).toEqual(["dangling", "file", "folder-link", "keep", "link"]);
+  });
+
+  it("keeps access times", async () => {
+    const dir = freshDir();
+    put(dir, "from/folder/file");
+    for (const path of ["from/folder/file", "from/folder", "from"]) {
+      lutimesSync(join(dir, path), 1_111_111_111, 1_222_222_222);
+    }
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    for (const path of ["to", "to/folder", "to/folder/file"]) {
+      const { atimeMs, mtimeMs } = lstatSync(join(dir, path));
+      expect([path, atimeMs, mtimeMs]).toEqual([path, 1_111_111_111_000, 1_222_222_222_000]);
+    }
+  });
+
+  it.skipIf(isWindows)("drops a file's set-user-id and set-group-id, and keeps a folder's own bits", async () => {
+    const dir = freshDir();
+    put(dir, "from/tool", "x", 0o6755);
+    mkdirSync(join(dir, "from/shared"));
+    chmodSync(join(dir, "from/shared"), 0o3750);
+    expect(lstatSync(join(dir, "from/tool")).mode & 0o7777).toBe(0o6755);
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    expect(lstatSync(join(dir, "to/tool")).mode & 0o7777).toBe(0o755);
+    expect(lstatSync(join(dir, "to/shared")).mode & 0o7777).toBe(0o3750);
+  });
+
+  it.skipIf(isWindows)("leaves sockets and pipes out and lists them", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "sub/file");
+    execFileSync("mkfifo", [join(from, "sub/pipe")]);
+    // a socket's path is short where it is made: it is moved into the tree
+    const short = mkdtempSync(join(tmpdir(), "fsh-"));
+    const server = createServer();
+    await new Promise<void>((resolve) => {
+      server.listen(join(short, "s"), resolve);
+    });
+    renameSync(join(short, "s"), join(from, "socket"));
+    server.close();
+    rmSync(short, { recursive: true });
+
+    const result = await cloneTree(from, join(dir, "to"), options);
+
+    expect(result.skipped.sort()).toEqual([join(from, "socket"), join(from, "sub/pipe")]);
+    expect(beside(join(dir, "to"))).toEqual(["sub"]);
+    expect(beside(join(dir, "to/sub"))).toEqual(["file"]);
+    expect(lstatSync(join(dir, "to/sub")).mtimeMs).toBe(lstatSync(join(from, "sub")).mtimeMs);
+  });
+
+  it.skipIf(isWindows || isRoot)("leaves nothing when an entry cannot be read, and names it", async () => {
+    for (const path of ["b/secret", "b/vault"]) {
+      const dir = freshDir();
+      const from = join(dir, "from");
+      for (let i = 0; i < 12; ++i) {
+        put(from, `${i}/closed/file`);
+        chmodSync(join(from, `${i}/closed`), 0o555);
+      }
+      put(from, "b/secret");
+      put(from, "b/vault/file");
+      chmodSync(join(from, path), 0);
+      const before = read(from);
+
+      const to = join(dir, "to");
+      expect(await failure(from, to, options)).toMatchObject(says("EACCES", join(from, path), to));
+
+      expect(beside(dir)).toEqual(["from"]);
+      expect(read(from)).toEqual(before);
+    }
+  });
+
+  it("refuses a to that exists, and leaves it as it is", async () => {
+    const dir = freshDir();
+    put(dir, "from/file");
+    put(dir, "file");
+    put(dir, "folder/kept");
+    mkdirSync(join(dir, "empty"));
+    symlinkSync("gone", join(dir, "dangling"));
+    const before = read(dir);
+    const cases = ["file", "folder", "empty", "dangling", "from", "."];
+    for (const name of cases) {
+      const to = join(dir, name);
+
+      expect(await failure(join(dir, "from"), to, options)).toMatchObject(says("EEXIST", to, to));
+    }
+    expect(read(dir)).toEqual(before);
+  });
+
+  it("refuses a to inside from, however it is spelled, and makes none of its folders", async () => {
+    const dir = freshDir();
+    put(dir, "from/sub/file");
+    symlinkSync(join("from", "sub"), join(dir, "way-in"));
+    const before = read(dir);
+    for (const to of ["from/copy", "from/sub/new/copy", "way-in/copy", "way-in/new/copy"]) {
+      expect(await failure(join(dir, "from"), join(dir, to), options)).toMatchObject({
+        code: "EINVAL",
+        path: join(dir, to),
+      });
+    }
+    expect(read(dir)).toEqual(before);
+  });
+
+  it("makes the missing parents of to", async () => {
+    const dir = freshDir();
+    put(dir, "from/file");
+
+    await cloneTree(join(dir, "from"), join(dir, "new/er/to"), options);
+
+    expect(beside(join(dir, "new/er"))).toEqual(["to"]);
+    expect(beside(join(dir, "new/er/to"))).toEqual(["file"]);
+  });
+
+  it.skipIf(isWindows)("copies a tree deeper than a path can be long", async () => {
+    const dir = freshDir();
+    const step = "d".repeat(200);
+    const deep = Array.from({ length: 3 }, () => step).join("/");
+    // two halves, each within the limit, then one moved into the other
+    put(dir, `from/${deep}/top`);
+    put(dir, `half/${deep}/bottom`);
+    renameSync(join(dir, "half"), join(dir, "from", deep, "half"));
+    expect(join(dir, "from", deep, "half", deep).length).toBeGreaterThan(1024);
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    renameSync(join(dir, "from", deep, "half"), join(dir, "from-half"));
+    renameSync(join(dir, "to", deep, "half"), join(dir, "to-half"));
+    expect(read(join(dir, "to-half"))).toEqual(read(join(dir, "from-half")));
+    expect(beside(join(dir, "to", deep))).toEqual(["top"]);
+  });
+
+  it.runIf(isWindows)("copies a file link, a folder link and a junction, each as its kind", async () => {
+    const dir = freshDir();
+    put(dir, "from/folder/file");
+    symlinkSync("folder\\file", join(dir, "from/file-link"), "file");
+    symlinkSync("folder", join(dir, "from/folder-link"), "dir");
+    symlinkSync(join(dir, "from/folder"), join(dir, "from/junction"), "junction");
+    const links = (root: string): [string, string, boolean][] =>
+      ["file-link", "folder-link", "junction"].map((name) => [
+        name,
+        readlinkSync(join(root, name)),
+        statSync(join(root, name)).isDirectory(),
+      ]);
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    expect(links(join(dir, "to"))).toEqual(links(join(dir, "from")));
+    expect(read(join(dir, "to"))).toEqual(read(join(dir, "from")));
+  });
+
+  it.runIf(process.platform === "linux")("copies a name that is not valid UTF-8", async () => {
+    const dir = freshDir();
+    mkdirSync(join(dir, "from"));
+    const name = Buffer.from([0x66, 0xff, 0xfe]);
+    writeFileSync(Buffer.concat([Buffer.from(join(dir, "from/")), name]), "x");
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    expect(readdirSync(join(dir, "to"), { encoding: "buffer" })).toEqual([name]);
+  });
+
+  it.runIf(isMac)("keeps extended attributes and access control lists, of files, folders and links", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "folder/file");
+    symlinkSync("file", join(from, "folder/link"));
+    put(from, "plain");
+    for (const path of ["", "folder", "folder/file", "folder/link"]) {
+      execFileSync("xattr", ["-s", "-w", "test.name", `value of ${path}`, join(from, path)]);
+    }
+    // with a list on the top folder alone one call copies the tree, with one further in it does not
+    const lists: [to: string, rights: string, paths: string[]][] = [
+      ["to-none", "none", []],
+      ["to-top", "delete", [""]],
+      ["to-inner", "delete", ["folder/file"]],
+      ["to-all", "delete,writeattr,writeextattr", ["", "folder", "folder/file"]],
+    ];
+    try {
+      for (const [name, rights, listed] of lists) {
+        for (const path of ["", "folder", "folder/file"]) {
+          execFileSync("chmod", ["-N", join(from, path)]);
+        }
+        for (const path of listed) {
+          execFileSync("chmod", ["+a", `everyone deny ${rights}`, join(from, path)]);
+        }
+        const to = join(dir, name);
+
+        await cloneTree(from, to, options);
+
+        for (const path of ["", "folder", "folder/file", "folder/link"]) {
+          const value = execFileSync("xattr", ["-s", "-p", "test.name", join(to, path)], { encoding: "utf8" });
+          expect(value).toBe(`value of ${path}\n`);
+        }
+        for (const path of ["", "folder", "folder/file", "plain"]) {
+          const list = execFileSync("ls", ["-lde", join(to, path)], { encoding: "utf8" });
+          expect([path, list.includes(`0: group:everyone deny ${rights}\n`)]).toEqual([path, listed.includes(path)]);
+        }
+        expect(read(to)).toEqual(read(from));
+      }
+      expect(beside(dir)).toEqual(["from", "to-all", "to-inner", "to-none", "to-top"]);
+    } finally {
+      execFileSync("chmod", ["-RN", dir]);
+    }
+  });
+
+  it.runIf(isMac)("copies a locked entry unlocked", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "folder/file");
+    symlinkSync("file", join(from, "folder/link"));
+    put(from, "kept/file");
+    execFileSync("xattr", ["-s", "-w", "test.name", "v", join(from, "folder/link")]);
+    const to = join(dir, "to");
+    try {
+      for (const locked of [["folder/file"], ["folder/link", "folder", "kept"]]) {
+        for (const path of locked) {
+          execFileSync("chflags", ["-h", "uchg", join(from, path)]);
+        }
+        await cloneTree(from, to, options);
+        expect(read(to)).toEqual(read(from));
+        const value = execFileSync("xattr", ["-s", "-p", "test.name", join(to, "folder/link")], { encoding: "utf8" });
+        expect(value).toBe("v\n");
+        rmSync(to, { recursive: true });
+        expect(beside(dir)).toEqual(["from"]);
+      }
+    } finally {
+      execFileSync("chflags", ["-R", "-P", "0", dir]);
+    }
+  });
+});
+
+describe("cloneTree exclude", () => {
+  it("leaves out a matching name at every depth with what it holds, and never from itself", async () => {
+    const dir = freshDir();
+    const from = join(dir, "node_modules");
+    put(from, "a/node_modules/b/file");
+    put(from, "a/keep");
+    put(from, "a/x.log");
+    put(from, "node_modules/file");
+    put(from, "x.log.txt");
+
+    await cloneTree(from, join(dir, "one"), { exclude: "node_modules" });
+    await cloneTree(from, join(dir, "two"), { exclude: ["node_modules", "*.log"] });
+
+    const files = (root: string): string[] =>
+      readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => relative(root, join(e.parentPath, e.name)).replaceAll("\\", "/"))
+        .sort();
+    expect(files(join(dir, "one"))).toEqual(["a/keep", "a/x.log", "x.log.txt"]);
+    expect(files(join(dir, "two"))).toEqual(["a/keep", "x.log.txt"]);
+  });
+});
+
+describe.runIf(isMac)("cloneTree copyOnWrite", () => {
+  /** The bytes on disk that are the file's alone: getattrlist(2), ATTR_CMNEXT_PRIVATESIZE. */
+  const privateSize = (path: string): number => {
+    const script =
+      'my $l=pack("SSLLLLL",5,0,0,0,0,0,8);my $b="\\0"x12;syscall(220,$ARGV[0],$l,$b,12,0x20)==0 or die $!;print unpack("x4q",$b)';
+    return Number(execFileSync("perl", ["-e", script, path], { encoding: "utf8" }));
+  };
+  /** A file and a folder of the system's own volume: no clone can reach this one. */
+  const ELSEWHERE = "/System/Library/CoreServices/SystemVersion.plist";
+  const ELSEWHERE_FOLDER = "/System/Library/CoreServices/SystemVersion.bundle";
+
+  it("shares the blocks unless false, for a file and for a folder", async () => {
+    const dir = freshDir();
+    put(dir, "from/file", Buffer.alloc(1 << 20, "some text"));
+    const sizes: [unknown, number, number][] = [];
+    for (const copyOnWrite of [undefined, true, false]) {
+      const to = join(dir, String(copyOnWrite));
+      await cloneTree(join(dir, "from"), to, { copyOnWrite });
+      await cloneTree(join(dir, "from/file"), `${to}-file`, { copyOnWrite });
+      expect(readFileSync(join(to, "file"))).toEqual(readFileSync(join(dir, "from/file")));
+      sizes.push([copyOnWrite, privateSize(join(to, "file")), privateSize(`${to}-file`)]);
+    }
+    expect(sizes).toEqual([
+      [undefined, 0, 0],
+      [true, 0, 0],
+      [false, 1 << 20, 1 << 20],
+    ]);
+  });
+
+  it("copies the bytes from another volume, and fails there when true, leaving nothing", async () => {
+    const dir = freshDir();
+    await cloneTree(ELSEWHERE, join(dir, "file"));
+    await cloneTree(ELSEWHERE_FOLDER, join(dir, "folder"));
+    expect(read(join(dir, "file"))).toEqual(read(ELSEWHERE));
+    expect(read(join(dir, "folder"))).toEqual(read(ELSEWHERE_FOLDER));
+
+    for (const from of [ELSEWHERE, ELSEWHERE_FOLDER]) {
+      expect(await failure(from, join(dir, "to"), { copyOnWrite: true })).toMatchObject({
+        code: "EXDEV",
+        path: expect.stringContaining(from),
+      });
+    }
+    expect(beside(dir)).toEqual(["file", "folder"]);
+  });
+});
+
+describe.skipIf(isWindows)("cloneTree while the source or the target changes", () => {
+  /** A tree whose copy by its bytes lasts long enough to be met half-made: a file of holes, read and written whole. */
+  const slow = (dir: string): string => {
+    const from = join(dir, "from");
+    put(from, "sub/big", "");
+    truncateSync(join(from, "sub/big"), 128 << 20);
+    put(from, "sub/other");
+    return from;
+  };
+
+  it("fails on a file written during its copy", async () => {
+    const dir = freshDir();
+    const from = slow(dir);
+    const copying = failure(from, join(dir, "to"), { copyOnWrite: false });
+    half(dir, "sub/big");
+    appendFileSync(join(from, "sub/big"), "more");
+
+    expect(await copying).toMatchObject({ code: "EBUSY", path: join(from, "sub/big") });
+    expect(beside(dir)).toEqual(["from"]);
+  });
+
+  it("fails on an entry deleted or swapped for a link, whose target is neither read nor written", async () => {
+    for (const swapped of [false, true]) {
+      const dir = freshDir();
+      const from = slow(dir);
+      put(dir, "outside/secret");
+      const before = read(join(dir, "outside"));
+      const copying = failure(from, join(dir, "to"), { copyOnWrite: false });
+      half(dir, "sub/big");
+      unlinkSync(join(from, "sub/other"));
+      if (swapped) {
+        symlinkSync(join(dir, "outside"), join(from, "sub/other"));
+      }
+
+      // ENOENT when the entry is gone before the copy reached it
+      expect(await copying).toMatchObject({
+        code: expect.stringMatching(swapped ? /^EBUSY$/ : /^(EBUSY|ENOENT)$/),
+        path: expect.stringContaining(join(from, "sub")),
+      });
+      expect(beside(dir)).toEqual(["from", "outside"]);
+      expect(read(join(dir, "outside"))).toEqual(before);
+    }
+  });
+
+  it("never merges into a to made meanwhile, and removes a copy whose modes and lists refuse it", async () => {
+    const dir = freshDir();
+    const from = slow(dir);
+    put(from, "sub/closed/file");
+    if (isMac) {
+      for (const path of ["sub/closed/file", "sub/closed", "sub"]) {
+        execFileSync("chmod", ["+a", "everyone deny delete,delete_child", join(from, path)]);
+      }
+    }
+    chmodSync(join(from, "sub/closed"), 0o555);
+    const to = join(dir, "to");
+    const copying = failure(from, to, { copyOnWrite: false });
+    half(dir, "sub/big");
+    mkdirSync(to);
+
+    const error = await copying;
+    if (isMac) {
+      execFileSync("chmod", ["-RN", from]);
+    }
+    expect(error).toMatchObject({ code: "EEXIST", path: to });
+    expect(beside(dir)).toEqual(["from", "to"]);
+    expect(beside(to)).toEqual([]);
+  });
+
+  it.runIf(isMac)("copies an entry that came while the folder was cloned", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    for (let i = 0; i < 1500; ++i) {
+      mkdirSync(join(from, `${i % 10}/${i}`), { recursive: true });
+    }
+    // the folder listed last is checked last: the entry comes before
+    const listedLast = (folder: string): string => {
+      const listing = opendirSync(folder);
+      let name = "";
+      for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
+        name = entry.name;
+      }
+      listing.closeSync();
+      return name;
+    };
+    const last = listedLast(from);
+    const inner = join(last, listedLast(join(from, last)));
+    const copying = cloneTree(from, join(dir, "to"));
+    half(dir, ".");
+    put(from, join(inner, "late"));
+    await copying;
+
+    expect(read(join(dir, "to"))).toEqual(read(from));
+    expect(beside(dir)).toEqual(["from", "to"]);
+  });
+});
+
+describe("cloneTree calls", () => {
+  it("answers and fails the same from the sync form", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    for (let i = 0; i < 40; ++i) {
+      put(from, `${i}/a/file`);
+    }
+    const missing = join(dir, "missing");
+    for (const [, options] of WAYS) {
+      expect(cloneTreeSync(from, join(dir, "to"), options)).toEqual({ skipped: [] });
+      expect(read(join(dir, "to"))).toEqual(read(from));
+      rmSync(join(dir, "to"), { recursive: true });
+    }
+    let thrown: unknown;
+    try {
+      cloneTreeSync(missing, join(dir, "to"));
+    } catch (error) {
+      thrown = error;
+    }
+    for (const error of [thrown, await failure(missing, join(dir, "to"))]) {
+      expect(error).toMatchObject(says("ENOENT", missing, join(dir, "to")));
+    }
+    expect(beside(dir)).toEqual(["from"]);
+  });
+
+  it.skipIf(isWindows)(
+    "refuses a from that is no file, link or folder, a parent of to that is a file, and a name too long",
+    async () => {
+      const dir = freshDir();
+      put(dir, "file");
+      const below = join(dir, "file/to");
+      const long = join(dir, "n".repeat(300));
+
+      expect(await failure("/dev/null", join(dir, "to"))).toMatchObject(says("EINVAL", "/dev/null", join(dir, "to")));
+      expect(await failure(join(dir, "file"), below)).toMatchObject(says("ENOTDIR", below, below));
+      expect(await failure(join(dir, "file"), long)).toMatchObject(says("ENAMETOOLONG", long, long));
+      expect(beside(dir)).toEqual(["file"]);
+    },
+  );
+
+  it.skipIf(isWindows || isRoot)(
+    "fails once, and leaves nothing, when many entries or the folder of to refuse",
+    async () => {
+      const dir = freshDir();
+      const from = join(dir, "from");
+      for (let i = 0; i < 60; ++i) {
+        put(from, `${i}/file`, "x", 0);
+      }
+      put(dir, "fine");
+      mkdirSync(join(dir, "closed"));
+      chmodSync(join(dir, "closed"), 0o555);
+      const closed = join(dir, "closed/to");
+      for (const [, options] of WAYS) {
+        expect(await failure(from, join(dir, "to"), options)).toMatchObject({
+          code: "EACCES",
+          path: expect.stringMatching(/\/from\/\d+\/file$/),
+        });
+        expect(await failure(join(dir, "fine"), closed, options)).toMatchObject(says("EACCES", closed, closed));
+      }
+      expect(beside(dir)).toEqual(["closed", "fine", "from"]);
+      expect(beside(join(dir, "closed"))).toEqual([]);
+    },
+  );
+
+  it("throws a TypeError for an empty path or a copyOnWrite that is no boolean", () => {
+    const dir = freshDir();
+    expect(() => cloneTree("", join(dir, "to"))).toThrow(TypeError);
+    expect(() => cloneTreeSync(dir, "")).toThrow(TypeError);
+    // @ts-expect-error: the wrong type is the case
+    expect(() => cloneTree(dir, join(dir, "../to"), { copyOnWrite: "yes" })).toThrow(TypeError);
+  });
+
+  it("copies from more calls than the pool has threads, and leaves no descriptor open", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    for (let i = 0; i < 60; ++i) {
+      put(from, `${i % 8}/${i}/file`);
+    }
+    const before = read(from);
+    const open = (): number => (isWindows ? 0 : readdirSync("/dev/fd").length);
+    const opened = open();
+
+    const calls = Array.from({ length: 40 }, (_, i) =>
+      cloneTree(from, join(dir, "to", String(i)), WAYS[i % WAYS.length][1]),
+    );
+    await Promise.all(calls);
+
+    for (let i = 0; i < calls.length; ++i) {
+      expect(read(join(dir, "to", String(i)))).toEqual(before);
+    }
+    if (!isWindows && !isRoot) {
+      chmodSync(join(from, "3/3/file"), 0);
+      for (const [, options] of WAYS) {
+        await failure(from, join(dir, "failed"), options);
+      }
+    }
+    expect(open()).toBe(opened);
+  });
+});
