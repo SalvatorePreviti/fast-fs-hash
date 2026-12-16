@@ -4,7 +4,6 @@ import {
   lstatSync,
   lutimesSync,
   mkdirSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,6 +13,7 @@ import { basename, join, relative } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import { WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
 import {
   CASE_INSENSITIVE,

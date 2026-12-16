@@ -445,7 +445,7 @@ describe("gitStatus", () => {
       "": "",
       "core.autocrlf true": "autocrlf = true",
       "core.autocrlf input": "autocrlf = input",
-      "core.eol": "eol = crlf",
+      "core.eol": "eol = crlf\nautocrlf = false",
     };
     const seen = new Set<string>();
     for (const [set, line] of Object.entries(configs)) {

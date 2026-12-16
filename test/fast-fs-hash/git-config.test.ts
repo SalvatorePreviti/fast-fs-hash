@@ -165,8 +165,9 @@ describe("gitConfigEntries", () => {
     expect(seen.refusals).toBeGreaterThan(5);
   });
 
-  it("reads each form of a line as git does, and refuses each it refuses", () => {
-    const good: Record<string, string> = {
+  // One row a form: each starts a git, slow on Windows.
+  it.each(
+    Object.entries({
       empty: "",
       "only a BOM": "\u{feff}",
       "no section": "foo = 1\n",
@@ -179,28 +180,28 @@ describe("gitConfigEntries", () => {
       "duplicates and an empty value": "[a]\nb = 1\nb =\nb\nb = 1\n",
       "a section with no name": '[ "x"]\nb = 1\n',
       "both spellings of a subsection": '[A.Bc "De"]\nK = 1\n[A.Bc]\nK = 2\n',
-    };
-    const bad: Record<string, string> = Object.fromEntries(
-      [
-        ...BAD_SECTIONS,
-        ...BAD_KEYS.map((key) => `[a]\n${key} = 1`),
-        ...BAD_VALUES.map((value) => `[a]\nb = ${value}`),
-        "[a]\nb # c",
-        "[a]\nb c",
-        "[a]\nb\r= 1",
-        "[a]\nb\r\r",
-        "\u{ef}\u{bb}[a]",
-      ].map((text) => [text, `${text}\n`]),
-    );
-    const over = (texts: Record<string, string>, answer: (dir: string) => Entries): Record<string, Entries> =>
-      Object.fromEntries(Object.entries(texts).map(([name, text]) => [name, answer(tree(text))]));
+    }),
+  )("reads a form as git does: %s", (_name, text) => {
+    const dir = tree(text);
+    const expected = gitSays(dir);
 
-    const expected = over(good, gitSays);
-    expect(Object.values(expected)).not.toContain(null);
-    expect(over(good, ask)).toEqual(expected);
-    const refused = Object.fromEntries(Object.keys(bad).map((name) => [name, null]));
-    expect(over(bad, gitSays)).toEqual(refused);
-    expect(over(bad, ask)).toEqual(refused);
+    expect(expected).not.toBeNull();
+    expect(ask(dir)).toEqual(expected);
+  });
+
+  it.each([
+    ...BAD_SECTIONS,
+    ...BAD_KEYS.map((key) => `[a]\n${key} = 1`),
+    ...BAD_VALUES.map((value) => `[a]\nb = ${value}`),
+    "[a]\nb # c",
+    "[a]\nb c",
+    "[a]\nb\r= 1",
+    "[a]\nb\r\r",
+    "\u{ef}\u{bb}[a]",
+  ])("refuses a form git refuses: %j", (text) => {
+    const dir = tree(`${text}\n`);
+
+    expect({ git: gitSays(dir), answer: ask(dir) }).toEqual({ git: null, answer: null });
   });
 
   it("gives the key as git config spells it, the value unquoted, and null for a key with no =", () => {

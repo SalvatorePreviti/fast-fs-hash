@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  renameSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -24,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { foldLoadSplits } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 

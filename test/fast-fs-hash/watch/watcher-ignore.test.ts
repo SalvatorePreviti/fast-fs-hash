@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -6,6 +6,7 @@ import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
 import { WATCH_BACKENDS } from "./_backends";
+import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
 import {
   WINDOWS,

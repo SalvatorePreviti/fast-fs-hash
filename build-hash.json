@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "906211543a9167bc344acc69a2aa2c5e478ead3458ee3388ab424fb9c105f5ad",
+      "sha256": "457a60b1fca8cc06daef2963a6ae2329d667ad542ce50c318e0689460d139048",
       "bytes": 93457,
       "lines": 2675
     },
@@ -169,9 +169,9 @@
         "lines": 79
       },
       "core/ListAhead.h": {
-        "sha256": "e03bc2f0c201b0087e10bb8d0584f5418cd7d3c0d59972e4487c0b23cb35c3c0",
-        "bytes": 7072,
-        "lines": 204
+        "sha256": "a8865fe37e43809adb1a74da5a4124485af8813a006483674bf1093f1ed4c247",
+        "bytes": 9220,
+        "lines": 264
       },
       "core/NonCopyable.h": {
         "sha256": "bc7cf8fc2a6e43292aedcf57f1363117c754e7948443cf7ab00544ba7cfbea9d",
@@ -354,9 +354,9 @@
         "lines": 66
       },
       "git-untracked-core.h": {
-        "sha256": "38d39465a9533d114f856fa6bbaa8adef24db32839144631ad6dce1cbfb66d2f",
-        "bytes": 35016,
-        "lines": 904
+        "sha256": "54b2fb8f3dbc447e254786218a95c48d4cfbef2218a493fe242d04cb0bb0f6db",
+        "bytes": 35283,
+        "lines": 910
       },
       "includes.h": {
         "sha256": "5bb6c24697e62c783910d96b03c296fbda5123900d1fc1f6e5250607dd425065",
@@ -474,9 +474,9 @@
         "lines": 369
       },
       "watch/Watcher.h": {
-        "sha256": "423718b74ff1a0bb93ff8c4a8d308f685e7ec8f2b4985f1d4b52b7145bb01a06",
-        "bytes": 74459,
-        "lines": 1605
+        "sha256": "08ea9e135e2c7a3755670383cd56368b7e9ca7e4a08fe92c054e80f631f4d602",
+        "bytes": 74614,
+        "lines": 1608
       },
       "watch/backends/FSEventsBackend.h": {
         "sha256": "f86958f51438b9156543b344969c0458c9c427a834616ae8a57ba82971f36d8c",
@@ -499,9 +499,9 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "293c98f504f08e5bfd9561dee0d1738a712fa772eba30b1fea6e2326238decb6",
-        "bytes": 92754,
-        "lines": 2302
+        "sha256": "0a2363ccea3debaac6fe82d42ca4a67f66f030d3442d2e4db7816dd07b7f0342",
+        "bytes": 99246,
+        "lines": 2447
       },
       "watch/backends/SnapshotBackendBase.h": {
         "sha256": "f768c668ee2e6bebd9a1ffb5998b6e2a901b80e2226bce3ef0c7d459e94f3393",
