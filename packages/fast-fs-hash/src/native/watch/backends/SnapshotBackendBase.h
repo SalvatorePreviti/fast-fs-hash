@@ -623,8 +623,16 @@ namespace fast_fs_hash {
       if (!present) [[unlikely]] {
         const auto known = this->known_.find(path);
         const bool isKnown = known != this->known_.end();
+        const size_t stated = this->presentRoots_.size();
         if (this->eventRootGone_(path, isKnown && known->second.isDir)) {
           return !isKnown;  // read through a root not resolving: walked again at the next check if it is back
+        }
+        FileMeta again;
+        if (
+          this->presentRoots_.size() != stated &&
+          (this->directories_ ? this->statWatchedPath_(path, again) : this->statWatchedFile_(path, again))
+        ) [[unlikely]] {
+          return this->classifyRead_(path, true, again, out, written);  // its root came back since the read
         }
         if (!isKnown) {
           return true;
@@ -790,6 +798,22 @@ namespace fast_fs_hash {
       return gone;
     }
 
+    /** A pass's read found the known entry at `path` gone, `meta` its record: whether it stays known, its root not
+     *  resolving (rootGone_). A listed file is read again once its root does, as that may be back only since the
+     *  read: its change into `out`, its new record into `meta`. */
+    bool keepGone_(const std::string & path, FileMeta & meta, std::vector<RawEvent> & out, RootsSeen & seen) {
+      if (this->rootGone_(path, meta.isDir, &seen)) {
+        return true;
+      }
+      FileMeta now;
+      if (!this->isListedMember_(path) || !poll_stat_member(path, this->directories_, now)) {
+        return false;
+      }
+      watch_emit_present(path, meta, now, out);
+      meta = now;
+      return true;
+    }
+
     /** The roots a read found not resolving (keepRoot_), walked again and diffed where they resolve at this check: one
      *  back unchanged moved nothing the presence check sees. One still gone is the presence check's (a root back
      * between this stat and the presence stat is missed: a race). On the backend's thread, at its resolutions. */
@@ -887,10 +911,11 @@ namespace fast_fs_hash {
       }
       std::vector<std::pair<std::string, FileMeta>> kept;
       watch_diff_keeping(before, fresh, out, [&](const std::string & path, const FileMeta & meta) {
-        if (!this->rootGone_(path, meta.isDir, &seen)) {
+        FileMeta record = meta;
+        if (!this->keepGone_(path, record, out, seen)) {
           return false;
         }
-        kept.emplace_back(path, meta);
+        kept.emplace_back(path, record);
         return true;
       });
       for (auto & entry : kept) {
@@ -968,27 +993,32 @@ namespace fast_fs_hash {
         }
         // A folder that became a link is what the walk meets: entered only under followSymlinks or as a root, else a
         // file the walk lists, a listed file's folder at it too.
-        bool read = false;
-        if (
-          this->treeWalks_(dir) &&
-          (this->follow_ || treeRoot || this->isListedMember_(dir) || poll_stat_dir(dir.c_str(), here, false) ||
-           (poll_stat_file(dir.c_str(), here, false) && !here.link))
-        ) {
-          read = watch_scan_root(
-            dir, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, scope, false, links, !treeRoot
-          );
-          if (!read && treeRoot) {
-            this->rootMissing_(dir, seen);
+        const auto read = [&] {
+          if (
+            this->treeWalks_(dir) &&
+            (this->follow_ || treeRoot || this->isListedMember_(dir) || poll_stat_dir(dir.c_str(), here, false) ||
+             (poll_stat_file(dir.c_str(), here, false) && !here.link))
+          ) {
+            return watch_scan_root(
+              dir, this->ignoreOrEmpty(), this->follow_, fresh, this->directories_, scope, false, links, !treeRoot
+            );
           }
-        } else if (
-          !this->follow_ && !treeRoot && poll_stat_file(dir.c_str(), here, false) && here.link && this->treeLists_(dir)
-        ) [[unlikely]] {
-          fresh[dir] = here;
-          read = true;
-        }
-        if (!read && !treeRoot) {
-          // Read through a root not resolving: that root is walked again at the next check if it is back.
-          this->rootGone_(dir, true, &seen);
+          if (
+            !this->follow_ && !treeRoot && poll_stat_file(dir.c_str(), here, false) && here.link &&
+            this->treeLists_(dir)
+          ) [[unlikely]] {
+            fresh[dir] = here;
+            return true;
+          }
+          return false;
+        };
+        if (!read()) {
+          const size_t stated = seen.size();
+          if (treeRoot) {
+            this->rootMissing_(dir, seen);
+          } else if (!this->rootGone_(dir, true, &seen) && seen.size() != stated) {
+            read();  // its root may be back only since the read; one still gone is walked again at the next check
+          }
         }
         if (!rootsBelow) [[likely]] {
           continue;
@@ -1078,7 +1108,7 @@ namespace fast_fs_hash {
         const std::string & knownPath = it->first;
         if (
           under_any_(dirs, knownPath) && !fresh.contains(knownPath) &&
-          (below.empty() || !under_any_(below, knownPath)) && !this->rootGone_(knownPath, it->second.isDir, &seen)
+          (below.empty() || !under_any_(below, knownPath)) && !this->keepGone_(knownPath, it->second, out, seen)
         ) {
           out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
           if (this->racy_) [[unlikely]] {

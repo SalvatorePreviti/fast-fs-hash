@@ -479,16 +479,19 @@ namespace fast_fs_hash {
         const bool follow = listed ? this->follow_ || this->isListedMember_(path)
                                    : this->follow_ || (rootIsTarget && path == root) || this->isListedMember_(path);
         if (!listed) {
-          struct stat st;
-          if ((follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) == 0) {
-            poll_listed_from_stat_(st, info);
+          const auto read = [&] {
+            struct stat st;
+            if ((follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) == 0) {
+              poll_listed_from_stat_(st, info);
+            }
+          };
+          read();
+          // A root not resolving is walked again at the next check if it is back; one back since the read, read again.
+          if (info.kind == PollListed::Kind::NONE && !this->rootGone_(path, false)) {
+            read();
           }
         }
         if (info.kind == PollListed::Kind::NONE) {
-          if (!listed) {
-            // Read through a root not resolving: that root is walked again at the next check if it is back.
-            this->rootGone_(path, false);
-          }
           if ((this->follow_ || this->isListedMember_(path)) && !(rootIsTarget && path == root)) {
             this->noteDangling_(path);  // a missing root is presence's
           }

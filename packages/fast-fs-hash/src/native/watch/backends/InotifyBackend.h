@@ -353,49 +353,53 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> reachedMembers;  // with files listed: those the rules let the walk meet
       WatchWalkScope scope = this->treeRoots_ ? watch_walk_scope(*this->treeRoots_, path) : WatchWalkScope();
       scope.stop = &this->walksStopped_;  // ends at cancelWalks
-      const bool started = watch_scan_root_each(
-        path,
-        this->ignoreOrEmpty(),
-        this->follow_,
-        [&](const std::string & abs, const FileMeta & meta) {
-          if (meta.link && this->members_ && this->members_->contains(abs)) [[unlikely]] {
-            return;  // a listed link is followed: read as a member, below or by its own folder's walk
-          }
-          if (listsMembers && this->members_->contains(abs)) {
-            reachedMembers.insert(abs);
-          }
-          if (!meta.isDir) {
-            // A file root, or a followed link to a file (the walk adds it to `links` right before this call), has no
-            // folder watch reporting it: its meta is read once its own watch exists, so a write in between is an event.
-            const bool own = abs == path || (links.size() != linksSeen && links.back().path == abs);
-            linksSeen = links.size();
-            if (!own) {
-              onFile(abs, meta);
-              return;
+      const auto walk = [&] {
+        return watch_scan_root_each(
+          path,
+          this->ignoreOrEmpty(),
+          this->follow_,
+          [&](const std::string & abs, const FileMeta & meta) {
+            if (meta.link && this->members_ && this->members_->contains(abs)) [[unlikely]] {
+              return;  // a listed link is followed: read as a member, below or by its own folder's walk
             }
-            this->watchPath_(abs);
-            FileMeta now;
-            if (this->statWatchedFile_(abs, now)) {
-              onFile(abs, now);
-            } else if (abs != path) {
-              this->noteDangling_(abs);  // its target went after the listing: checked with the roots until it is back
+            if (listsMembers && this->members_->contains(abs)) {
+              reachedMembers.insert(abs);
             }
-          } else if (abs == path || !shallow) {
-            this->watchPath_(abs);
-            onDir(abs);
-          } else {
-            onDir(abs);  // files mode: listed, not watched: it may be a member folder
-          }
-        },
-        true,
-        scope,
-        shallow,
-        this->follow_ ? &links : nullptr,
-        !isRoot
-      );
-      if (!started && !isRoot) {  // a root's own start is the presence check's
-        // Read through a root not resolving: that root is walked again at the next check if it is back.
-        this->rootGone_(path, true);
+            if (!meta.isDir) {
+              // A file root, or a followed link to a file (the walk adds it to `links` right before this call), has no
+              // folder watch reporting it: its meta is read once its own watch exists, so a write in between is an
+              // event.
+              const bool own = abs == path || (links.size() != linksSeen && links.back().path == abs);
+              linksSeen = links.size();
+              if (!own) {
+                onFile(abs, meta);
+                return;
+              }
+              this->watchPath_(abs);
+              FileMeta now;
+              if (this->statWatchedFile_(abs, now)) {
+                onFile(abs, now);
+              } else if (abs != path) {
+                this->noteDangling_(abs);  // its target went after the listing: checked with the roots until it is back
+              }
+            } else if (abs == path || !shallow) {
+              this->watchPath_(abs);
+              onDir(abs);
+            } else {
+              onDir(abs);  // files mode: listed, not watched: it may be a member folder
+            }
+          },
+          true,
+          scope,
+          shallow,
+          this->follow_ ? &links : nullptr,
+          !isRoot
+        );
+      };
+      // A root's own start is the presence check's. Below one not resolving: that root is walked again at the next
+      // check if it is back; below one back since the read: read again.
+      if (!walk() && !isRoot && !this->rootGone_(path, true)) {
+        walk();
       }
       if (listsMembers && !this->walksStopped_.load(std::memory_order_relaxed)) {
         // A listed file under `path` the rules hid from the walk is read as reArm_ reads it, so every walk keeps it.
