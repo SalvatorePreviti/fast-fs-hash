@@ -2,19 +2,19 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "034a3027d0873867948ad4cbe6530bf0f16fe151eba380697b20762fe7b4ef6a",
+      "sha256": "dbd9a31770fe0fff38d8364699e2f7051b68a8e1820de44874a7da8305acc0fc",
       "bytes": 94948,
       "lines": 2730
     },
     "index.d.cts": {
-      "sha256": "972832c031fdf104213c0f4a3f4010d60b335a4a5445ae268a28c84ec5e32e29",
-      "bytes": 167133,
-      "lines": 2916
+      "sha256": "32ca8282b890058d3e183329c71e45d922f10a0cbe73656e0796919ed92438f6",
+      "bytes": 167481,
+      "lines": 2921
     },
     "index.d.ts": {
-      "sha256": "972832c031fdf104213c0f4a3f4010d60b335a4a5445ae268a28c84ec5e32e29",
-      "bytes": 167133,
-      "lines": 2916
+      "sha256": "32ca8282b890058d3e183329c71e45d922f10a0cbe73656e0796919ed92438f6",
+      "bytes": 167481,
+      "lines": 2921
     },
     "index.mjs": {
       "sha256": "41d11324b20b52da3e1daaec88d4c4c14b96d0ad96ce14dd1b26a42150750c71",
@@ -47,9 +47,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "7b1e1e91f0c2aa746515168665bf3293414c4d4ce4310e205205758831adf622",
-        "bytes": 67928,
-        "lines": 1678
+        "sha256": "67b6afe3ebf4d13bea37f1d3c7b84a8156c6773c347e62012bae65288e4a2b30",
+        "bytes": 68048,
+        "lines": 1680
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
@@ -107,9 +107,9 @@
         "lines": 443
       },
       "watcher-types.ts": {
-        "sha256": "1c49d179fd9a1021474cd167b51cb681e334d2262523ad3445dc633609cdf6f1",
-        "bytes": 29866,
-        "lines": 449
+        "sha256": "554a247dc9ca02259592b339f3c4859bde86b80b43d807ed3783aacfbfdcc18a",
+        "bytes": 30086,
+        "lines": 452
       }
     },
     "native": {
@@ -439,9 +439,9 @@
         "lines": 99
       },
       "prune-files-core.h": {
-        "sha256": "ae9918e9e3936069ec956a6171c968b13d8e3e9f2837dc7f0d7e68ff92f99375",
-        "bytes": 73427,
-        "lines": 1796
+        "sha256": "d61f106e72b7c9fa8575bd433cd2325582016640c48f61e3329cc2f764b64267",
+        "bytes": 74651,
+        "lines": 1824
       },
       "stream-functions.h": {
         "sha256": "e2b2be9dafa8b01365c3f08435ffabd18d81ff6d5541a5e16ca4ab9a13adeeb3",
@@ -454,9 +454,9 @@
         "lines": 567
       },
       "watch/WatchGitIgnore.h": {
-        "sha256": "c0b5763db70ec55549d9c4e049f5d19122d5a3f410e9a036f8758ddb4012f1ad",
-        "bytes": 87793,
-        "lines": 2138
+        "sha256": "ea05af629c87ed5f3b8e5de42b0a126adf627f9956eec230a4d0eefd4441334d",
+        "bytes": 88115,
+        "lines": 2147
       },
       "watch/WatchGitState.h": {
         "sha256": "6e75476e831fbf10edcdffec981cb6d3cfaa8b6fade2fee82f9dde5adbeb358c",
