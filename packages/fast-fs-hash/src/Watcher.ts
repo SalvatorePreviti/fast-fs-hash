@@ -1366,9 +1366,10 @@ export function gitStatusSync(paths: readonly string[], options?: GitStatusOptio
  *
  * `null` where only git can tell: a path outside the work tree holding `options.root` (its top folder too), an
  * attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk, a folder a sparse
- * index collapses, an index that cannot be read, `attr.tree`, or a `core.attributesFile` starting with `~user/` or
- * `%(prefix)/`. On Windows also where no line nearer than the system attributes file decides, unless
- * `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there.
+ * index collapses, an index that cannot be read, `attr.tree`, a `core.attributesFile` starting with `~user/` or
+ * `%(prefix)/`, or an environment that sets `GIT_ATTR_SOURCE`, `GIT_CONFIG_PARAMETERS`, or an `attr`, `core`,
+ * `extensions` or `include` key by `GIT_CONFIG_COUNT`. On Windows also where no line nearer than the system attributes
+ * file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there.
  *
  * @example
  * ```ts
@@ -1387,7 +1388,9 @@ export async function gitAttribute(
   name: string,
   options?: GitStatusOptions,
 ): Promise<(string | null)[]> {
-  return nativeGitAttribute(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
+  const env = options?.env ?? process.env;
+  const states = await nativeGitAttribute(rootOf(options), paths.map(toAbsPosix), name, gitEnv(env));
+  return envAttributesDecide(env) ? states.map(() => null) : states;
 }
 
 /**
@@ -1402,22 +1405,33 @@ export function gitAttributeSync(
   name: string,
   options?: GitStatusOptions,
 ): (string | null)[] {
-  return nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
+  const env = options?.env ?? process.env;
+  const states = nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(env));
+  return envAttributesDecide(env) ? states.map(() => null) : states;
 }
 
-/** Whether env hands git config that can change which entries are untracked, or that git refuses: it is not read. */
-function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
+/** Whether env hands git config, that is not read, under a section `deciding` matches (by default those that can change
+ *  which entries are untracked), or that git refuses. */
+function envConfigDecides(
+  env: Readonly<Record<string, string | undefined>>,
+  deciding = /^(?:core|extensions|include|includeif)\./i,
+): boolean {
   const count = Number(env.GIT_CONFIG_COUNT || 0);
   if (env.GIT_CONFIG_PARAMETERS || !Number.isInteger(count) || count < 0) {
     return true;
   }
   for (let i = 0; i < count; ++i) {
     const key = env[`GIT_CONFIG_KEY_${i}`];
-    if (key === undefined || /^(?:core|extensions|include|includeif)\./i.test(key)) {
+    if (key === undefined || deciding.test(key)) {
       return true;
     }
   }
   return false;
+}
+
+/** Whether env can change which attributes a file has. */
+function envAttributesDecide(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env.GIT_ATTR_SOURCE !== undefined || envConfigDecides(env, /^(?:attr|core|extensions|include|includeif)\./i);
 }
 
 /** The native call's arguments; null when env's own config decides. */
@@ -1630,7 +1644,7 @@ function gitPlaces(env: Readonly<Record<string, string | undefined>>): NativeGit
     env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
     indexFile,
     env.GIT_NO_REPLACE_OBJECTS === undefined,
-    !envConfigDecides(env),
+    !envAttributesDecide(env),
   ];
 }
 
@@ -1657,6 +1671,9 @@ function gitDiffTreesArgs(options: GitDiffTreesOptions): NativeGitDiffTreesArgs 
   if (format < 0) {
     throw new TypeError(`gitDiffTrees: no such format: ${options.format}`);
   }
+  if (typeof (options.to ?? "") !== "string") {
+    throw new TypeError("gitDiffTrees: to must be a string");
+  }
   const filter = gitDiffFilter(options.filter ?? "");
   if (places === null || filter === null) {
     return null;
@@ -1676,20 +1693,22 @@ function gitDiffTreesArgs(options: GitDiffTreesOptions): NativeGitDiffTreesArgs 
 
 /**
  * The files that differ between two trees, or between a tree and the index, byte for byte as
- * `git diff --raw --no-abbrev -z --no-renames <from> <to>` (`--cached <from>` for the index) prints them at the top, in
- * the order of their names, without a git process. Folders equal on both sides are not read, so it costs what the
- * change costs. Git's `diff.*` config is not read: submodules are listed whatever `diff.ignoreSubmodules` says. Reads
- * the repository again at each call. Runs on the native thread pool.
+ * `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=none <from> <to>` (`--cached <from>` for the index)
+ * prints them at the top, in the order of their names, without a git process. Two trees cost what their change costs,
+ * as folders equal on both sides are not read; the index is read whole. Git's `diff.*` config is not read. Reads the
+ * repository again at each call. Runs on the native thread pool.
  *
  * `null` where only git can tell:
  * - no repository holds `root`, or its format or an extension it uses is not known;
  * - `from` or `to` is not a full object id (a branch's name, a short id), or names no commit, tag or tree;
- * - an object is missing (a partial clone) or damaged;
+ * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
  * - the repository replaces objects (`git replace`), or keeps its refs in reftables, unless `env` sets
  *   `GIT_NO_REPLACE_OBJECTS`;
- * - `env` points git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like);
+ * - `env` points git elsewhere (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like), or
+ *   `GIT_OBJECT_DIRECTORY` is a relative path;
  * - `filter` holds letters of both cases, which git's versions read apart;
- * - a name in `folders` is empty, absolute, or holds `.` or `..`;
+ * - a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart from
+ *   their accents, as git joins them;
  * - for the index: the repository is bare, or the index cannot be read;
  * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link gitAttribute} cannot tell, or names a
  *   driver.
@@ -1701,12 +1720,12 @@ function gitDiffTreesArgs(options: GitDiffTreesOptions): NativeGitDiffTreesArgs 
  * ```ts
  * const names = await gitDiffTrees({ root: "/repo", from: before, to: after, format: "name-only" });
  * if (names === null) {
- *   // ask git: `git diff --name-only -z --no-renames <before> <after>`
+ *   // ask git: `git diff --name-only -z --no-renames --ignore-submodules=none <before> <after>`
  * }
  * const changed = names?.toString().split("\0").slice(0, -1);
  * ```
  * @returns The list, empty when nothing differs, or `null` where only git can tell.
- * @throws TypeError when `format` or a letter of `filter` is none git knows.
+ * @throws TypeError when `format` or a letter of `filter` is none git knows, or `to` is no string.
  */
 export async function gitDiffTrees(options: GitDiffTreesOptions): Promise<Buffer | null> {
   const args = gitDiffTreesArgs(options);
@@ -1716,7 +1735,7 @@ export async function gitDiffTrees(options: GitDiffTreesOptions): Promise<Buffer
 /**
  * Synchronous variant of {@link gitDiffTrees}: blocks the JS thread for the reads.
  * @returns The list, or `null` where only git can tell.
- * @throws TypeError when `format` or a letter of `filter` is none git knows.
+ * @throws TypeError when `format` or a letter of `filter` is none git knows, or `to` is no string.
  */
 export function gitDiffTreesSync(options: GitDiffTreesOptions): Buffer | null {
   const args = gitDiffTreesArgs(options);
@@ -1729,13 +1748,13 @@ function gitShortIdArgs(id: string, options: GitShortIdOptions | undefined): Nat
   const env = options?.env ?? process.env;
   const places = gitPlaces(env);
   const length = options?.length;
-  const set = length === undefined ? gitConfigEnvEntries({ ...env, GIT_OBJECT_DIRECTORY: undefined }, false) : [];
+  const set = gitConfigEnvEntries({ ...env, GIT_OBJECT_DIRECTORY: undefined }, false);
   if (places === null || set === null) {
     return null;
   }
-  const abbrev = set.filter(([key]) => key === "core.abbrev").at(-1)?.[1];
-  const least = length === undefined ? 0 : Math.max(4, Math.trunc(length) || 0);
-  return [root, gitEnv(env), id, least, abbrev ?? undefined, places];
+  const abbrevs = set.filter(([key]) => key === "core.abbrev").map(([, value]) => value ?? "");
+  const least = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
+  return [root, gitEnv(env), id, least, abbrevs, places];
 }
 
 /**

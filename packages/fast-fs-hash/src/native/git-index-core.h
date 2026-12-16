@@ -12,6 +12,7 @@
 #include "watch/WatchGitState.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -43,26 +44,30 @@ namespace fast_fs_hash {
       std::string_view name;
       const uint8_t * oid;  // null when entries below it changed
       uint32_t entries;
-      uint32_t folders;  // directly below it, after it
-      uint32_t next;  // past every folder below it
+      uint32_t folders;  // directly below it
+      uint32_t first;  // the first of them in below_
+      uint32_t above;
     };
 
     static constexpr uint32_t NONE = UINT32_MAX;
 
-    /** The index at `path`, a split one's shared part in `gitDir`, each file's stamp added to `files`; false when it
-     *  cannot be read whole. */
-    bool read(const std::string & path, const std::string & gitDir, size_t oidSize, GitStampedFiles & files) {
+    /** The index at `path`, a split one's shared part in `gitDir`; false when it cannot be read whole. */
+    bool read(const std::string & path, const std::string & gitDir, size_t oidSize) {
       this->oidSize_ = oidSize;
-      files.emplace_back(path, git_stamp_(path, false));
       this->map_ = FileMap(path);
       if (this->map_.size() == 0) {
-        return !git_exists_(path);  // none yet: nothing is in it
+        if (git_exists_(path)) {
+          return false;
+        }
+#ifndef _WIN32
+        return errno == ENOENT;  // none yet: nothing is in it; git fails where it cannot look
+#else
+        return true;
+#endif
       }
-      bool split = false;
-      if (!this->parse_(this->map_, this->entries_, &split)) {
-        return false;
-      }
-      return !split || this->join_(path, gitDir, files);
+      GitIndexLink link;
+      return this->parse_(this->map_, this->entries_, &link) &&
+        (link.shared.empty() || this->join_(gitDir + "/sharedindex." + link.shared, link));
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
@@ -73,21 +78,33 @@ namespace fast_fs_hash {
 
     /** The folder `name` directly below `above`, NONE when not known. */
     uint32_t below(uint32_t above, std::string_view name) const noexcept {
-      if (above != NONE) {
-        uint32_t at = above + 1;
-        for (uint32_t left = this->folders_[above].folders; left != 0; --left) {
-          if (this->folders_[at].name == name) {
-            return at;
-          }
-          at = this->folders_[at].next;
-        }
+      if (above == NONE) {
+        return NONE;
       }
-      return NONE;
+      const uint32_t * const first = this->below_.data() + this->folders_[above].first;
+      const uint32_t * const end = first + this->folders_[above].folders;
+      const auto before = [this](uint32_t folder, std::string_view other) noexcept {
+        const std::string_view own = this->folders_[folder].name;
+        return own.size() != other.size() ? own.size() < other.size() : own < other;  // the order git writes them in
+      };
+      const uint32_t * const found = std::lower_bound(first, end, name, before);
+      return found != end && this->folders_[*found].name == name ? *found : NONE;
+    }
+
+    /** Whether the file `name` is in it, or may be in a folder a sparse index collapses. */
+    bool mayHold(std::string_view name) const noexcept {
+      const auto at = std::ranges::upper_bound(this->entries_, name, {}, &Entry::text);
+      if (at == this->entries_.begin()) {
+        return false;
+      }
+      const Entry & last = *(at - 1);  // a collapsed folder, `/` at its end, comes last before what it holds
+      return last.text() == name ? (last.mode & 0170000U) == 0100000U
+                                 : last.text().ends_with('/') && name.starts_with(last.text());
     }
 
    private:
-    /** `split`: null for a shared index, which has no folders of its own. */
-    bool parse_(const FileMap & map, std::vector<Entry> & entries, bool * split) {
+    /** `link`: null for a shared index, which has neither one nor folders of its own. */
+    bool parse_(const FileMap & map, std::vector<Entry> & entries, GitIndexLink * link) {
       const uint8_t * at = map.data();
       if (map.size() < 12 + this->oidSize_ || std::memcmp(at, "DIRC", 4) != 0) {
         return false;
@@ -154,9 +171,13 @@ namespace fast_fs_hash {
         if (size > static_cast<size_t>(end - at)) [[unlikely]] {
           return false;
         }
-        if (id == "link" && split != nullptr) {
-          *split = true;
-        } else if (id == "TREE" && split != nullptr) {
+        if (id == "link" && link != nullptr) {
+          GitIndexReader reader(at, size);
+          uint64_t left = size;
+          if (!git_read_link_(reader, left, this->oidSize_, *link)) [[unlikely]] {
+            return false;
+          }
+        } else if (id == "TREE" && link != nullptr) {
           if (!this->parseFolders_(at, at + size)) {
             this->folders_.clear();  // only the time it saves is lost
           }
@@ -185,6 +206,7 @@ namespace fast_fs_hash {
     }
 
     bool parseFolders_(const uint8_t * at, const uint8_t * end) {
+      this->folders_.clear();  // an extension named twice
       std::vector<std::pair<uint32_t, uint32_t>> open;  // each folder being read, and how many below it are left
       const auto number = [&](uint8_t stop, int64_t & value) {
         const bool negative = at != end && *at == '-';
@@ -215,7 +237,9 @@ namespace fast_fs_hash {
         if (valid && static_cast<size_t>(end - at) < this->oidSize_) {
           return false;
         }
+        uint32_t above = 0;
         if (!open.empty()) {
+          above = open.back().first;
           --open.back().second;
         }
         open.emplace_back(static_cast<uint32_t>(this->folders_.size()), static_cast<uint32_t>(folders));
@@ -224,35 +248,30 @@ namespace fast_fs_hash {
            .oid = valid ? at : nullptr,
            .entries = valid ? static_cast<uint32_t>(entries) : 0,
            .folders = static_cast<uint32_t>(folders),
-           .next = 0}
+           .first = 0,
+           .above = above}
         );
         at += valid ? this->oidSize_ : 0;
         while (!open.empty() && open.back().second == 0) {
-          this->folders_[open.back().first].next = static_cast<uint32_t>(this->folders_.size());
           open.pop_back();
         }
       } while (!open.empty());
+      uint32_t past = 0;
+      for (Folder & folder : this->folders_) {
+        past += folder.folders;
+        folder.first = past;
+      }
+      this->below_.resize(past);
+      for (auto i = static_cast<uint32_t>(this->folders_.size()); i-- > 1;) {
+        this->below_[--this->folders_[this->folders_[i].above].first] = i;
+      }
       return true;
     }
 
-    /** The shared index's entries with what this one, read as its own, deletes, replaces and adds. */
-    bool join_(const std::string & path, const std::string & gitDir, GitStampedFiles & files) {
-      GitIndexLink link;
-      {
-        GitIndexEntries own(path, this->oidSize_);
-        while (own.next()) {
-        }
-        if (!own.valid() || !git_index_link_(own, this->oidSize_, link)) {
-          return false;
-        }
-      }
-      if (link.shared.empty()) {
-        return true;
-      }
+    /** The entries of the shared index at `path` with what this one, read as its own, deletes, replaces and adds. */
+    bool join_(const std::string & path, const GitIndexLink & link) {
       std::vector<Entry> shared;
-      const std::string from = gitDir + "/sharedindex." + link.shared;
-      files.emplace_back(from, git_stamp_(from, false));
-      this->sharedMap_ = FileMap(from);
+      this->sharedMap_ = FileMap(path);
       if (!this->parse_(this->sharedMap_, shared, nullptr)) {
         return false;
       }
@@ -292,6 +311,7 @@ namespace fast_fs_hash {
     FileMap sharedMap_;
     std::vector<Entry> entries_;
     std::vector<Folder> folders_;  // each before those below it
+    std::vector<uint32_t> below_;  // the folders directly below each, together
     std::vector<std::unique_ptr<char[]>> blocks_;  // the names no file holds whole
     char * room_ = nullptr;
     size_t roomLeft_ = 0;

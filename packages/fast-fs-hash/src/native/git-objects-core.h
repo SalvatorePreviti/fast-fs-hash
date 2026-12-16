@@ -381,17 +381,15 @@ namespace fast_fs_hash {
   class GitObjectStore : NonCopyable {
    public:
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES. */
-    GitObjectStore(
-      const std::string & objects, const std::string & alternates, size_t oidSize, GitStampedFiles & files
-    ) :
+    GitObjectStore(const std::string & objects, const std::string & alternates, size_t oidSize) :
       oidSize_(oidSize), inflater_(::libdeflate_alloc_decompressor()) {
-      this->addFolder_(objects, 0, files);
+      this->addFolder_(objects, 0);
 #ifdef _WIN32
       static constexpr char SEPARATOR = ';';
 #else
       static constexpr char SEPARATOR = ':';
 #endif
-      this->addAlternates_(alternates, SEPARATOR, nullptr, 1, files);
+      this->addAlternates_(alternates, SEPARATOR, nullptr, 1);
     }
 
     ~GitObjectStore() { ::libdeflate_free_decompressor(this->inflater_); }
@@ -399,31 +397,10 @@ namespace fast_fs_hash {
     size_t oidSize() const noexcept { return this->oidSize_; }
 
     /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
-    bool read(const uint8_t * oid, GitObject & out) {
-      static constexpr uint8_t EMPTY_TREE[] = {0x4b, 0x82, 0x5d, 0xc6, 0x42, 0xcb, 0x6e, 0xb9, 0xa0, 0x60,
-                                               0xe5, 0x4b, 0xf8, 0xd6, 0x92, 0x88, 0xfb, 0xee, 0x49, 0x04};
-      static constexpr uint8_t EMPTY_TREE_SHA256[] = {0x6e, 0xf1, 0x9b, 0x41, 0x22, 0x5c, 0x53, 0x69, 0xf1, 0xc1, 0x04,
-                                                      0xd4, 0x5d, 0x8d, 0x85, 0xef, 0xa9, 0xb0, 0x57, 0xb5, 0x3b, 0x14,
-                                                      0xb4, 0xb9, 0xb9, 0x39, 0xdd, 0x74, 0xde, 0xcc, 0x53, 0x21};
-      if (std::memcmp(oid, this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256, this->oidSize_) == 0) {
-        out = GitObject{.type = GIT_OBJECT_TREE};  // git knows it without storing it
-        return true;
-      }
-      if (this->inflater_ == nullptr) [[unlikely]] {
-        return false;
-      }
-      if (!this->packsListed_) {
-        if (this->readLoose_(oid, out)) {
-          return true;  // one open, where listing the packs opens each
-        }
-        this->listPacks_();
-      }
-      if (this->readPacked_(oid, out) || this->readLoose_(oid, out)) {
-        return true;
-      }
-      this->listPacks_();  // a repack may have moved it since
-      return this->readPacked_(oid, out);
-    }
+    bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
+
+    /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
+    bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. */
     bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree) {
@@ -548,24 +525,57 @@ namespace fast_fs_hash {
     static constexpr size_t KNOWN_SLOTS = 1024;
     static constexpr size_t KNOWN_BYTES = size_t{32} << 20;
 
-    void addFolder_(const std::string & path, size_t depth, GitStampedFiles & files) {
+    // Room in which the first bytes of any deflate stream fit, even those of a block stored as it was.
+    static constexpr size_t START_ROOM = size_t{65} << 10;
+
+    /** `sizeOnly`: as readSize. */
+    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
+      static constexpr uint8_t EMPTY_TREE[] = {0x4b, 0x82, 0x5d, 0xc6, 0x42, 0xcb, 0x6e, 0xb9, 0xa0, 0x60,
+                                               0xe5, 0x4b, 0xf8, 0xd6, 0x92, 0x88, 0xfb, 0xee, 0x49, 0x04};
+      static constexpr uint8_t EMPTY_TREE_SHA256[] = {0x6e, 0xf1, 0x9b, 0x41, 0x22, 0x5c, 0x53, 0x69, 0xf1, 0xc1, 0x04,
+                                                      0xd4, 0x5d, 0x8d, 0x85, 0xef, 0xa9, 0xb0, 0x57, 0xb5, 0x3b, 0x14,
+                                                      0xb4, 0xb9, 0xb9, 0x39, 0xdd, 0x74, 0xde, 0xcc, 0x53, 0x21};
+      if (std::memcmp(oid, this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256, this->oidSize_) == 0) {
+        out = GitObject{.type = GIT_OBJECT_TREE};  // git knows it without storing it
+        return true;
+      }
+      if (this->inflater_ == nullptr) [[unlikely]] {
+        return false;
+      }
+      if (!this->packsListed_) {
+        if (this->readLoose_(oid, out, sizeOnly)) {
+          return true;  // one open, where listing the packs opens each
+        }
+        this->listPacks_();
+      }
+      if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly)) {
+        return true;
+      }
+      this->listPacks_();  // a repack may have moved it since
+      return this->readPacked_(oid, out, sizeOnly);
+    }
+
+    void addFolder_(const std::string & path, size_t depth) {
       if (std::ranges::any_of(this->folders_, [&](const Folder & folder) {
             return folder.path == path;
           })) {
         return;
       }
       this->folders_.emplace_back().path = path;
-      const std::string list = path + "/info/alternates";
       std::string lines;
-      if (git_read_file_(list, lines, false, &files.emplace_back(list, GitFileStamp()).second)) {
-        this->addAlternates_(lines, '\n', &path, depth + 1, files);
+      if (git_read_file_(path + "/info/alternates", lines)) {
+        this->addAlternates_(lines, '\n', &path, depth + 1);
       }
     }
 
     /** `from`: the folder a relative name starts at. */
-    void addAlternates_(
-      const std::string & list, char separator, const std::string * from, size_t depth, GitStampedFiles & files
-    ) {
+    void addAlternates_(const std::string & list, char separator, const std::string * from, size_t depth) {
+      if (this->folders_.size() == 1 && !list.empty()) {
+        // Real paths, as each folder's objects are counted once, however it is named.
+        if (std::string real = git_real_folder_(this->folders_[0].path); !real.empty()) {
+          this->folders_[0].path = std::move(real);
+        }
+      }
       for (size_t start = 0; start < list.size();) {
         const size_t end = std::min(list.find(separator, start), list.size());
         const std::string name = list.substr(start, end - start);
@@ -577,8 +587,10 @@ namespace fast_fs_hash {
         if (name[0] == '"' || (!absolute && from == nullptr)) {
           this->whole_ = false;  // quoted, or relative to the folder git runs in
         } else if (depth <= GIT_ALTERNATES_DEPTH) {
-          const std::string path = absolute ? name : *from + "/" + name;
-          this->addFolder_(path, depth, files);
+          const std::string path = git_real_folder_(absolute ? name : *from + "/" + name);
+          if (!path.empty()) {
+            this->addFolder_(path, depth);
+          }
         }
       }
     }
@@ -602,26 +614,39 @@ namespace fast_fs_hash {
           add(name);
         }
         std::ranges::sort(covered);
+        std::vector<std::string> indexes;
+        std::vector<std::string> packs;
         const bool listed = git_list_names_(in, [&](std::string_view name) {
-          if (name.ends_with(".idx") && !std::ranges::binary_search(covered, name)) {
-            add(name);
+          if (name.ends_with(".pack")) {
+            packs.emplace_back(name);
+          } else if (name.ends_with(".idx") && !std::ranges::binary_search(covered, name)) {
+            indexes.emplace_back(name);
           }
         });
+        std::ranges::sort(packs);
+        for (const std::string & name : indexes) {
+          if (std::ranges::binary_search(packs, name.substr(0, name.size() - 4) + ".pack")) {
+            add(name);  // git takes no index without its pack
+          }
+        }
         this->whole_ = this->whole_ && listed;
       }
     }
 
-    bool readPacked_(const uint8_t * oid, GitObject & out) {
+    bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
       for (Folder & folder : this->folders_) {
         if (folder.multi) {
           const auto [at, offset] = folder.index.offsetOf(oid);
-          if (offset != GitPack::NOT_HERE && at < folder.covered && this->readAt_(*folder.packs[at], offset, out)) {
+          if (
+            offset != GitPack::NOT_HERE && at < folder.covered &&
+            this->readAt_(*folder.packs[at], offset, out, sizeOnly)
+          ) {
             return true;
           }
         }
         for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
           const uint64_t offset = folder.packs[i]->offsetOf(oid);
-          if (offset != GitPack::NOT_HERE && this->readAt_(*folder.packs[i], offset, out)) {
+          if (offset != GitPack::NOT_HERE && this->readAt_(*folder.packs[i], offset, out, sizeOnly)) {
             return true;
           }
         }
@@ -630,7 +655,7 @@ namespace fast_fs_hash {
     }
 
     /** The object at `offset` of `pack`: its chain of deltas followed down to a whole object, then applied back up. */
-    bool readAt_(GitPack & pack, uint64_t offset, GitObject & out) {
+    bool readAt_(GitPack & pack, uint64_t offset, GitObject & out, bool sizeOnly) {
       const std::string_view view = pack.data();
       const auto * const data = reinterpret_cast<const uint8_t *>(view.data());
       const uint8_t * const end = data + view.size();
@@ -655,6 +680,11 @@ namespace fast_fs_hash {
           byte = *at++;
           size |= static_cast<uint64_t>(byte & 0x7FU) << shift;
         }
+        const bool whole = type >= GIT_OBJECT_COMMIT && type <= GIT_OBJECT_TAG;
+        if (sizeOnly && whole) {
+          out = GitObject{.size = static_cast<size_t>(size)};
+          return true;
+        }
         uint64_t base = GitPack::NOT_HERE;
         if (type == GIT_PACKED_OFS_DELTA) {
           uint64_t back = 0;
@@ -668,11 +698,17 @@ namespace fast_fs_hash {
           base = pack.offsetOf(at);
           at += this->oidSize_;
         }
+        if (!whole && base == GitPack::NOT_HERE) [[unlikely]] {
+          return false;
+        }
+        if (sizeOnly) {
+          return this->readDeltaSize_(at, end, size, out);
+        }
         // Deflate gives at most 1032 bytes for one: a size past that is no reason to take memory.
         if (size > GIT_OBJECT_MAX || size / 1032 > static_cast<uint64_t>(end - at)) [[unlikely]] {
           return false;
         }
-        if (type >= GIT_OBJECT_COMMIT && type <= GIT_OBJECT_TAG) {
+        if (whole) {
           const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(size));
           if (!bytes || !this->inflate_(at, end, bytes.get(), static_cast<size_t>(size))) [[unlikely]] {
             return false;
@@ -681,7 +717,7 @@ namespace fast_fs_hash {
           this->keep_(pack, offset, object);
           break;
         }
-        if (base == GitPack::NOT_HERE || this->deltas_.size() == GIT_CHAIN_MAX) [[unlikely]] {
+        if (this->deltas_.size() == GIT_CHAIN_MAX) [[unlikely]] {
           return false;
         }
         this->deltas_.push_back({.offset = offset, .data = at, .size = static_cast<size_t>(size)});
@@ -689,16 +725,8 @@ namespace fast_fs_hash {
       }
       for (; !this->deltas_.empty(); this->deltas_.pop_back()) {
         const Delta & delta = this->deltas_.back();
-        if (this->deltaRoom_ < delta.size) {
-          this->deltaRoom_ = 0;
-          this->delta_.reset(new (std::nothrow) uint8_t[delta.size * 2]);
-          if (!this->delta_) [[unlikely]] {
-            return false;
-          }
-          this->deltaRoom_ = delta.size * 2;
-        }
         if (
-          !this->inflate_(delta.data, end, this->delta_.get(), delta.size) ||
+          !this->makeDeltaRoom_(delta.size) || !this->inflate_(delta.data, end, this->delta_.get(), delta.size) ||
           !applyDelta_(object, this->delta_.get(), delta.size)
         ) [[unlikely]] {
           return false;
@@ -709,24 +737,56 @@ namespace fast_fs_hash {
       return true;
     }
 
+    bool makeDeltaRoom_(size_t size) {
+      if (this->deltaRoom_ < size) {
+        this->deltaRoom_ = 0;
+        this->delta_.reset(new (std::nothrow) uint8_t[size * 2]);
+        if (!this->delta_) [[unlikely]] {
+          return false;
+        }
+        this->deltaRoom_ = size * 2;
+      }
+      return true;
+    }
+
+    /** The size of what the delta of `size` bytes deflated at `from` makes, the second number of its start. */
+    bool readDeltaSize_(const uint8_t * from, const uint8_t * end, uint64_t size, GitObject & out) {
+      const size_t room = static_cast<size_t>(std::min<uint64_t>(size, START_ROOM));
+      if (!this->makeDeltaRoom_(room) || !this->inflate_(from, end, this->delta_.get(), room, room < size))
+        [[unlikely]] {
+        return false;
+      }
+      const uint8_t * at = this->delta_.get();
+      const uint8_t * const stop = at + room;
+      uint64_t base = 0;
+      uint64_t made = 0;
+      if (!nextDeltaSize_(at, stop, base) || !nextDeltaSize_(at, stop, made)) [[unlikely]] {
+        return false;
+      }
+      out = GitObject{.size = static_cast<size_t>(made)};
+      return true;
+    }
+
+    static bool nextDeltaSize_(const uint8_t *& at, const uint8_t * end, uint64_t & out) noexcept {
+      out = 0;
+      for (unsigned shift = 0; at != end && shift < 63; shift += 7) {
+        const uint8_t byte = *at++;
+        out |= static_cast<uint64_t>(byte & 0x7FU) << shift;
+        if ((byte & 0x80U) == 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     /** `object` made what `delta` makes of it (gitformat-pack(5)). */
     static bool applyDelta_(GitObject & object, const uint8_t * delta, size_t deltaSize) {
       const uint8_t * at = delta;
       const uint8_t * const end = delta + deltaSize;
-      const auto size = [&](uint64_t & out) noexcept {
-        out = 0;
-        for (unsigned shift = 0; at != end && shift < 63; shift += 7) {
-          const uint8_t byte = *at++;
-          out |= static_cast<uint64_t>(byte & 0x7FU) << shift;
-          if ((byte & 0x80U) == 0) {
-            return true;
-          }
-        }
-        return false;
-      };
       uint64_t from = 0;
       uint64_t to = 0;
-      if (!size(from) || !size(to) || from != object.size || to > GIT_OBJECT_MAX) [[unlikely]] {
+      if (!nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size || to > GIT_OBJECT_MAX)
+        [[unlikely]] {
         return false;
       }
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(to));
@@ -778,13 +838,13 @@ namespace fast_fs_hash {
       return true;
     }
 
-    bool readLoose_(const uint8_t * oid, GitObject & out) {
+    bool readLoose_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
       std::string hex;
       git_append_hex_(hex, oid, this->oidSize_);
       hex.insert(2, 1, '/');
       for (const Folder & folder : this->folders_) {
         const FileMap map((folder.path + "/").append(hex));
-        if (map.size() != 0 && this->inflateLoose_(map, out)) {
+        if (map.size() != 0 && this->inflateLoose_(map, out, sizeOnly)) {
           return true;
         }
       }
@@ -792,11 +852,12 @@ namespace fast_fs_hash {
     }
 
     /** A loose object's file: its type and size, a NUL, then its bytes, deflated as one. */
-    bool inflateLoose_(const FileMap & map, GitObject & out) {
-      if (map.size() > GIT_OBJECT_MAX) [[unlikely]] {
+    bool inflateLoose_(const FileMap & map, GitObject & out, bool sizeOnly) {
+      if (map.size() > GIT_OBJECT_MAX && !sizeOnly) [[unlikely]] {
         return false;
       }
       size_t room = std::max<size_t>(map.size() * 4, 1024);
+      room = sizeOnly ? std::min(room, START_ROOM) : room;
       for (;;) {
         const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
         if (!bytes) [[unlikely]] {
@@ -824,15 +885,17 @@ namespace fast_fs_hash {
           return false;
         }
         size_t at = TYPES[type].size();
-        size_t size = 0;
+        uint64_t held = 0;
         const size_t digits = at;
-        for (; at < head.size() && head[at] >= '0' && head[at] <= '9' && size <= GIT_OBJECT_MAX; ++at) {
-          size = (size * 10) + static_cast<size_t>(head[at] - '0');
+        for (; at < head.size() && head[at] >= '0' && head[at] <= '9' && at - digits < 18; ++at) {
+          held = (held * 10) + static_cast<uint64_t>(head[at] - '0');
         }
-        if (at == digits || at == head.size() || head[at] != '\0' || size > GIT_OBJECT_MAX) [[unlikely]] {
+        if (at == digits || at == head.size() || head[at] != '\0' || (held > GIT_OBJECT_MAX && !sizeOnly))
+          [[unlikely]] {
           return false;
         }
         ++at;
+        const auto size = static_cast<size_t>(held);
         if (whole) {
           if (got != at + size) [[unlikely]] {
             return false;
@@ -844,19 +907,27 @@ namespace fast_fs_hash {
           };
           return true;
         }
-        if (at + size <= room || size / 1032 > map.size()) [[unlikely]] {
+        if (at + size <= room) [[unlikely]] {
           return false;
+        }
+        if (sizeOnly && size > START_ROOM) {
+          out = GitObject{.size = size, .type = static_cast<uint8_t>(type + 1)};
+          return true;
+        }
+        if (size / 1032 > map.size()) [[unlikely]] {
+          return false;  // more than deflate gives for so few bytes
         }
         room = at + size;
       }
     }
 
-    /** Exactly `size` bytes from the deflate stream starting at `from`. */
-    bool inflate_(const uint8_t * from, const uint8_t * end, uint8_t * to, size_t size) noexcept {
+    /** Exactly `size` bytes from the deflate stream starting at `from`; `more`: those it starts with. */
+    bool inflate_(const uint8_t * from, const uint8_t * end, uint8_t * to, size_t size, bool more = false) noexcept {
       size_t read = 0;
-      return ::libdeflate_zlib_decompress_ex(
-               this->inflater_, from, static_cast<size_t>(end - from), to, size, &read, nullptr
-             ) == LIBDEFLATE_SUCCESS;
+      const auto result = ::libdeflate_zlib_decompress_ex(
+        this->inflater_, from, static_cast<size_t>(end - from), to, size, &read, nullptr
+      );
+      return result == LIBDEFLATE_SUCCESS || (more && result == LIBDEFLATE_INSUFFICIENT_SPACE);
     }
 
     Known & slot_(const GitPack & pack, uint64_t offset) {

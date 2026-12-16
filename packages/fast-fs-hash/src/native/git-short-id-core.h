@@ -22,7 +22,7 @@ namespace fast_fs_hash {
   struct GitShortIdOptions : GitRepositoryOptions {
     std::string id;
     uint32_t length = 0;  // the least digits asked for; 0: core.abbrev's
-    std::optional<std::string> abbrev;  // core.abbrev as the environment sets it, after every file
+    std::vector<std::string> abbrevs;  // each core.abbrev the environment sets, after every file's
   };
 
   /** core.abbrev as a count of digits into `digits`, 0 for git's own scale; false where git refuses it. */
@@ -43,7 +43,10 @@ namespace fast_fs_hash {
     if (lower == "auto") {
       return true;
     }
-    if (lower.empty() || lower.size() > 2 || lower.find_first_not_of("0123456789") != std::string::npos) {
+    if (
+      lower.empty() || lower.size() > 2 || lower[0] == '0' ||  // octal
+      lower.find_first_not_of("0123456789") != std::string::npos
+    ) {
       return false;
     }
     for (const char digit : lower) {
@@ -63,25 +66,21 @@ namespace fast_fs_hash {
       return false;
     }
     const size_t most = repository.oidSize * 2;
-    size_t digits = std::min<size_t>(options.length, most);
-    if (digits == 0) {
-      std::optional<GitConfigEntry> set;
-      if (options.abbrev) {
-        set = GitConfigEntry("core.abbrev", options.abbrev);
-      } else {
-        std::optional<std::vector<GitConfigEntry>> entries = git_config_run(options.root, false, options.env);
-        if (!entries) {
-          return false;
-        }
-        for (GitConfigEntry & entry : *entries) {
-          if (entry.first == "core.abbrev") {
-            set = std::move(entry);
-          }
-        }
+    std::optional<std::vector<GitConfigEntry>> entries = git_config_run(options.root, false, options.env);
+    if (!entries) {
+      return false;
+    }
+    for (const std::string & value : options.abbrevs) {
+      entries->emplace_back("core.abbrev", value);
+    }
+    size_t digits = 0;
+    for (const auto & [key, value] : *entries) {
+      if (key == "core.abbrev" && !git_abbrev_digits_(value, most, digits)) {
+        return false;  // git fails at each it refuses, whatever is asked
       }
-      if (set && !git_abbrev_digits_(set->second, most, digits)) {
-        return false;
-      }
+    }
+    if (options.length != 0) {
+      digits = std::min<size_t>(options.length, most);
     }
     if (digits != most) {
       digits = repository.objects->shortest(oid, digits);

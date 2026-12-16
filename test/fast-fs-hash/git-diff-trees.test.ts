@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import type { GitDiffFormat, GitDiffTreesOptions } from "fast-fs-hash";
 import { gitDiffTrees, gitDiffTreesSync, gitShortId, gitShortIdSync } from "fast-fs-hash";
@@ -110,11 +111,10 @@ function gitArgs(options: Omit<GitDiffTreesOptions, "root" | "env">): string[] {
   const { from, to, format = "raw", filter, renames, folders } = options;
   return [
     "diff",
-    `--${format}`,
+    ...(format === "raw" ? ["--raw", "--no-abbrev"] : [`--${format}`]),
     "-z",
-    "--no-abbrev",
-    "--ignore-submodules=none",
     ...(renames ? ["-M", "-l0"] : ["--no-renames"]),
+    "--ignore-submodules=none",
     ...(filter ? [`--diff-filter=${filter}`] : []),
     ...(to === undefined ? ["--cached", from] : [from, to]),
     "--",
@@ -309,6 +309,22 @@ describe("gitDiffTrees: two trees", () => {
     };
     expect(same(dir, { from: tree("100664"), to: tree("100644") })).toBe("");
     expect(same(dir, { from: tree("100664"), to: tree("100775") })).toContain("100755");
+  });
+
+  it("lists a submodule whatever its ignore setting says, as the command documented does", () => {
+    const dir = init();
+    const modules = '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n';
+    const state = (digit: string): Files =>
+      new Map([
+        [".gitmodules", [FILE, modules]],
+        ["sub", [GITLINK, digit.repeat(40)]],
+      ]);
+    const { from, to } = two(dir, [state("1"), state("2")]);
+    writeFileSync(join(dir, ".gitmodules"), modules);
+    git(dir, ["read-tree", to]);
+    expect(line(dir, "diff", "--name-only", from, to)).toBe("");
+    expect(same(dir, { from, to, format: "name-only" })).toBe("sub\n");
+    expect(same(dir, { from, format: "name-only" })).toBe("sub\n");
   });
 
   it("answers the same through the pool", async () => {
@@ -520,7 +536,59 @@ describe("gitDiffTrees: a tree and the index", () => {
     const env = { ...ENV, GIT_INDEX_FILE: join(dir, "other-index") };
     git(dir, ["read-tree", to], undefined, env);
     expect(same(dir, { from }, env)).toBe(same(dir, { from, to }));
-    expect(gitDiffTreesSync({ root: dir, env: { ...ENV, GIT_INDEX_FILE: "other-index" }, from })).toBeNull();
+  });
+
+  it("the index GIT_INDEX_FILE names from the work tree's top, wherever it is asked", () => {
+    const dir = init();
+    const { from, to } = two(dir, kinds());
+    git(dir, ["read-tree", to]);
+    mkdirSync(join(dir, "some/folder"), { recursive: true });
+    for (const name of [".git/index", "absent"]) {
+      const env = { ...ENV, GIT_INDEX_FILE: name };
+      const expected = same(dir, { from }, env);
+      expect(expected).not.toBe("");
+      expect(shown(gitDiffTreesSync({ root: join(dir, "some/folder"), env, from }))).toBe(expected);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("no index git can look for, as below a linked worktree's .git file", () => {
+    const dir = init();
+    const from = commit(dir, kinds())[0]!;
+    const worktree = join(TMP_DIR, `w${dirSeq++}`);
+    git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
+    const env = { ...ENV, GIT_INDEX_FILE: ".git/index" };
+    expect(spawnSync("git", gitArgs({ from }), { cwd: worktree, env }).status).not.toBe(0);
+    expect(gitDiffTreesSync({ root: worktree, env, from })).toBeNull();
+  });
+
+  it("folders the index knows to be unchanged, without reading them", () => {
+    const dir = init();
+    const names = ["b", "aa", "z", "ab", "a", "ccc", "a-long-name", "zz", "b0"];
+    const state = (content: string): Files => {
+      const files: Files = new Map([["m/x", [FILE, content]]]);
+      for (const name of names) {
+        files.set(`${name}/x`, [FILE, name]);
+      }
+      return files;
+    };
+    const { from, to } = two(dir, [state("1"), state("2")]);
+    const held = join(dir, ".git/objects/pack");
+    const pack = readFileSync(
+      join(
+        held,
+        readdirSync(held).find((name) => name.endsWith(".pack"))!,
+      ),
+    );
+    rmSync(held, { recursive: true });
+    mkdirSync(held);
+    git(dir, ["unpack-objects", "-q"], pack);
+    git(dir, ["read-tree", to]);
+    const expected = same(dir, { from });
+    for (const name of names) {
+      const id = line(dir, "rev-parse", `${from}:${name}`);
+      rmSync(join(dir, ".git/objects", id.slice(0, 2), id.slice(2)), { force: true });
+    }
+    expect(shown(gitDiffTreesSync({ root: dir, env: ENV, from }))).toBe(expected);
   });
 
   it("conflicts, and files only meant to be added", () => {
@@ -703,24 +771,87 @@ describe("gitDiffTrees: renames", () => {
     expect(same(dir, { from, to, renames: true })).toMatch(/ R0\d\d$/m);
   });
 
+  it.each([0, 1, 9])("leaves a file unread whose size alone excludes it, stored at level %i", (level) => {
+    const dir = init();
+    const huge = "ab".repeat(20);
+    const bytes = Buffer.concat([Buffer.from(`blob ${600 * 2 ** 20}\0`), Buffer.alloc(1 << 18, "x")]);
+    mkdirSync(join(dir, ".git/objects/ab"));
+    writeFileSync(join(dir, ".git/objects/ab", huge.slice(2)), deflateSync(bytes, { level }));
+    const tree = (name: string, content: string, ...more: string[]) => {
+      const id = git(dir, ["hash-object", "-w", "--stdin"], content).toString().trim();
+      return git(dir, ["mktree", "--missing"], [`100644 blob ${id}\t${name}`, ...more].join("\n"))
+        .toString()
+        .trim();
+    };
+    const from = tree("old", numbered(0, 200), `100644 blob ${huge}\thuge`);
+    const to = tree("new", numbered(0, 190));
+    for (const ids of [
+      { from, to },
+      { from: to, to: from },
+    ]) {
+      expect(same(dir, { ...ids, renames: true })).toMatch(/ R\d+$/m);
+    }
+  });
+
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`);
+  const crlf: Files[] = [
+    new Map([["a.txt", [FILE, lines.join("\r\n")]]]),
+    new Map([["b.txt", [FILE, lines.join("\n")]]]),
+  ];
+
   it("takes a file with CRLF line ends for what its attributes say", () => {
     const dir = init();
-    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`);
-    const states: Files[] = [
-      new Map([["a.txt", [FILE, lines.join("\r\n")]]]),
-      new Map([["b.txt", [FILE, lines.join("\n")]]]),
-    ];
-    const { from, to } = two(dir, states);
+    const { from, to } = two(dir, crlf);
     const scores = ["", "*.txt diff\n", "*.txt -diff\n", "a.txt binary\n"].map((rules) => {
       writeFileSync(join(dir, ".gitattributes"), rules);
       return /R\d+/.exec(same(dir, { from, to, renames: true }))?.[0];
     });
     expect(scores[0]).toBe(scores[1]);
     expect(scores[2]).not.toBe(scores[0]);
-    const env = { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.attributesFile", GIT_CONFIG_VALUE_0: "/x" };
-    expect(gitDiffTreesSync({ root: dir, env, from, to, renames: true })).toBeNull();
-    writeFileSync(join(dir, ".gitattributes"), "*.txt diff=mine\n");
+    for (const key of ["core.attributesFile", "attr.tree", "Attr.Tree"]) {
+      const env = { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "/x" };
+      expect(gitDiffTreesSync({ root: dir, env, from, to, renames: true }), key).toBeNull();
+    }
+    // a driver by the name git check-attr prints for an attribute set, unset or not there
+    for (const driver of ["mine", "set", "unset", "unspecified"]) {
+      writeFileSync(join(dir, ".gitattributes"), `*.txt diff=${driver}\n`);
+      expect(gitDiffTreesSync({ root: dir, env: ENV, from, to, renames: true }), driver).toBeNull();
+    }
+  });
+
+  it.runIf(gitIs(37))("tells no attribute from a folder a sparse index collapses", () => {
+    const dir = init();
+    const state = (name: string, end: string): Files =>
+      new Map([
+        ["in/x", [FILE, "x"]],
+        [`out/${name}`, [FILE, lines.join(end)]],
+      ]);
+    const { from, to } = two(dir, [state("a.txt", "\r\n"), state("b.txt", "\n")]);
+    git(dir, ["reset", "-q", "--hard"]);
+    git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
+    expect(line(dir, "ls-files", "-s", "--sparse")).toMatch(/^040000 .*\tout\/$/m);
     expect(gitDiffTreesSync({ root: dir, env: ENV, from, to, renames: true })).toBeNull();
+    git(dir, ["sparse-checkout", "disable"]);
+    expect(same(dir, { from, to, renames: true })).toMatch(/ R\d+$/m);
+  });
+
+  it("reads the attributes of the index GIT_INDEX_FILE names", () => {
+    const dir = init();
+    const { from, to } = two(dir, crlf);
+    const env = { ...ENV, GIT_INDEX_FILE: join(dir, "named") };
+    const add = (named: typeof ENV) => {
+      const id = git(dir, ["hash-object", "-w", "--stdin"], "*.txt -diff\n").toString().trim();
+      git(dir, ["update-index", "--index-info"], `100644 ${id}\t.gitattributes\n`, named);
+    };
+    git(dir, ["read-tree", to]);
+    git(dir, ["read-tree", to], undefined, env);
+    add(ENV);
+    expect(same(dir, { from, renames: true }, env)).toMatch(/ R\d+$/m);
+    expect(gitDiffTreesSync({ root: dir, env: ENV, from, renames: true })).toBeNull();
+    git(dir, ["read-tree", to]);
+    add(env);
+    expect(gitDiffTreesSync({ root: dir, env, from, renames: true })).toBeNull();
+    expect(gitDiffTreesSync({ root: dir, env, from, to, renames: true })).toBeNull();
   });
 });
 
@@ -869,6 +1000,11 @@ describe("gitDiffTrees: where only git can tell", () => {
     expect(ask()).toBeNull();
     writeFileSync(file, extended("FUTU"));
     expect(ask()).toEqual(expected);
+    const tree = bytes.indexOf("TREE");
+    const twice = bytes.subarray(tree, tree + 8 + bytes.readUInt32BE(tree + 4));
+    writeFileSync(file, Buffer.concat([bytes.subarray(0, -20), twice, bytes.subarray(-20)]));
+    expect(ask()).toEqual(expected);
+    expect(shown(expected)).toBe(shown(git(dir, gitArgs({ from: to }))));
   });
 
   it("damaged files: an answer or none, never a crash", () => {
@@ -908,12 +1044,19 @@ describe("gitDiffTrees: where only git can tell", () => {
     expect(gitDiffTreesSync({ root: dir, env: ENV, from: id, to: empty })).toBeNull();
   });
 
-  it("a filter of both cases; a letter or a format git has not is an error", () => {
+  it("a filter of both cases; a letter or a format git has not, or a side that is no text, is an error", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
     expect(gitDiffTreesSync({ ...options, filter: "Ad" })).toBeNull();
     expect(() => gitDiffTreesSync({ ...options, filter: "Q" })).toThrow(TypeError);
     expect(() => gitDiffTreesSync({ ...options, format: JSON.parse('"patch"') })).toThrow(TypeError);
+    for (const to of ["5", "{}", "false"]) {
+      expect(() => gitDiffTreesSync({ ...options, to: JSON.parse(to) }), to).toThrow(TypeError);
+    }
+    const atIndex = { ...options, from: line(dir, "rev-parse", "main") };
+    expect(gitDiffTreesSync({ ...atIndex, to: JSON.parse("null") })).toEqual(
+      gitDiffTreesSync({ ...atIndex, to: undefined }),
+    );
   });
 });
 
@@ -927,9 +1070,29 @@ describe("gitShortId", () => {
       expect(gitShortIdSync(id, { root: dir, env: ENV })).toBe(short(dir, id));
     }
     expect(await gitShortId(ids[0]!.toUpperCase(), { root: dir, env: ENV })).toBe(short(dir, ids[0]!));
-    for (const length of [1, 4, 5, 12, 40, 99]) {
-      const expected = line(dir, "rev-parse", `--short=${length}`, ids[0]!);
+    for (const length of [1, 4, 5, 12, 40, 99, 2 ** 32, Number.POSITIVE_INFINITY]) {
+      const expected = line(dir, "rev-parse", `--short=${Math.min(length, 99)}`, ids[0]!);
       expect(gitShortIdSync(ids[0]!, { root: dir, env: ENV, length })).toBe(expected);
+    }
+  });
+
+  it("counts each object once: in alternates named twice, and beside an index with no pack", () => {
+    const origin = init();
+    const blobs = Array.from({ length: 8300 }, (_, i) => `blob\ndata ${String(i).length}\n${i}\n`);
+    git(origin, ["-c", "fastimport.unpackLimit=1", "fast-import", "--quiet"], blobs.join(""));
+    const id = git(origin, ["hash-object", "--stdin"], "7").toString().trim();
+    const objects = join(origin, ".git/objects");
+    expect(short(origin, id)).toHaveLength(7);
+    const clone = init();
+    writeFileSync(join(clone, ".git/objects/info/alternates"), `${objects}\n${objects}/\n${objects}/../objects\n`);
+    expect(gitShortIdSync(id, { root: clone, env: ENV })).toBe(short(clone, id));
+    const name = readdirSync(join(objects, "pack")).find((each) => each.endsWith(".idx"))!;
+    cpSync(join(objects, "pack", name), join(objects, "pack", `pack-${"1".repeat(40)}.idx`));
+    expect(gitShortIdSync(id, { root: origin, env: ENV })).toBe(short(origin, id));
+    writeFileSync(join(objects, "info/alternates"), `${objects}\n`);
+    for (const env of [ENV, { ...ENV, GIT_OBJECT_DIRECTORY: `${objects}/../objects` }]) {
+      const expected = git(origin, ["rev-parse", "--short", id], undefined, env).toString().trim();
+      expect(gitShortIdSync(id, { root: origin, env })).toBe(expected);
     }
   });
 
@@ -988,8 +1151,25 @@ describe("gitShortId", () => {
     const id = commit(dir, history(7, 3))[0]!;
     expect(gitShortIdSync("HEAD", { root: dir, env: ENV })).toBeNull();
     expect(gitShortIdSync(id.slice(1), { root: dir, env: ENV })).toBeNull();
-    git(dir, ["config", "core.abbrev", "2"]);
-    expect(gitShortIdSync(id, { root: dir, env: ENV })).toBeNull();
-    expect(spawnSync("git", ["rev-parse", "--short", id], { cwd: dir, env: ENV }).status).not.toBe(0);
+    const refused = (env: typeof ENV) => {
+      for (const [length, arg] of [
+        [undefined, "--short"],
+        [12, "--short=12"],
+      ] as const) {
+        expect(spawnSync("git", ["rev-parse", arg, id], { cwd: dir, env }).status, arg).not.toBe(0);
+        expect(gitShortIdSync(id, { root: dir, env, length }), arg).toBeNull();
+      }
+    };
+    for (const value of ["2", "0", "08", "09", "x"]) {
+      git(dir, ["config", "core.abbrev", value]);
+      refused(ENV);
+    }
+    // one git refuses before the one that counts
+    git(dir, ["config", "core.abbrev", "10"]);
+    const file = join(dir, "global");
+    writeFileSync(file, "[core]\n\tabbrev = 2\n");
+    refused({ ...ENV, GIT_CONFIG_GLOBAL: file });
+    const keys = { GIT_CONFIG_KEY_0: "core.abbrev", GIT_CONFIG_KEY_1: "core.abbrev" };
+    refused({ ...ENV, ...keys, GIT_CONFIG_COUNT: "2", GIT_CONFIG_VALUE_0: "2", GIT_CONFIG_VALUE_1: "10" });
   });
 });

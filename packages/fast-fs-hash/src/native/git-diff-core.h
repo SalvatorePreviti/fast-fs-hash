@@ -445,7 +445,7 @@ namespace fast_fs_hash {
     }
 
     /** What the attribute `diff` makes of each file's content. */
-    std::vector<GitRenames::Content> contentsOf_(const std::vector<std::string> & names) const {
+    std::vector<GitRenames::Content> contentsOf_(const std::vector<std::string> & names) {
       using Content = GitRenames::Content;
       std::vector<Content> out(names.size(), Content::UNKNOWN);
       const GitRepository & repository = this->repository_;
@@ -456,20 +456,28 @@ namespace fast_fs_hash {
       ) {
         return out;
       }
-      std::vector<std::string> paths;
-      paths.reserve(names.size());
-      for (const std::string & name : names) {
-        paths.push_back(repository.top + "/" + name);
+      GitQueryTree tree;
+      if (
+        !tree.read(repository.top, this->options_.env) ||
+        (!this->options_.toIndex && !this->repository_.readIndex(this->options_.indexFile))
+      ) {
+        return out;
       }
-      std::vector<std::optional<std::string>> states;
-      git_attribute_run(repository.top, paths, "diff", this->options_.env, states);
-      for (size_t i = 0; i < states.size(); ++i) {
-        const std::optional<std::string> & state = states[i];
-        out[i] = !state || state->empty()       ? Content::UNKNOWN
-          : *state == GIT_ATTRIBUTE_SET         ? Content::TEXT
-          : *state == GIT_ATTRIBUTE_UNSET       ? Content::BINARY
-          : *state == GIT_ATTRIBUTE_UNSPECIFIED ? Content::AUTO
-                                                : Content::UNKNOWN;  // a driver git's config describes
+      const auto inIndex = [this](const std::string & name) {
+        return this->index_.mayHold(name);
+      };
+      GitAttributeValues values(tree, this->options_.env, inIndex, {"diff"});
+      for (size_t i = 0; i < names.size(); ++i) {
+        if (values.resolve(repository.top + "/" + names[i])) {
+          const std::string_view state = values.state(0);
+          const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
+          const bool unspecified =
+            is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !tree.system.attributesUnknown);
+          out[i] = is == GIT_ATTRIBUTE_SET.data() ? Content::TEXT
+            : is == GIT_ATTRIBUTE_UNSET.data()    ? Content::BINARY
+            : unspecified                         ? Content::AUTO
+                                                  : Content::UNKNOWN;
+        }
       }
       return out;
     }

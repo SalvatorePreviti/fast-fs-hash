@@ -24,7 +24,7 @@
 namespace fast_fs_hash {
 
   /** Whether refs/replace holds a ref, loose or packed: git then reads other objects than the ids name. */
-  inline bool git_has_replaced_(const std::string & commonDir, GitStampedFiles & files) {
+  inline bool git_has_replaced_(const std::string & commonDir) {
     static constexpr std::string_view PREFIX = "refs/replace/";
     bool held = false;
     const bool listed = git_list_names_(commonDir + "/refs/replace", [&](std::string_view name) {
@@ -33,9 +33,7 @@ namespace fast_fs_hash {
     if (held || !listed) {
       return true;
     }
-    const std::string packed = commonDir + "/packed-refs";
-    files.emplace_back(packed, git_stamp_(packed, false));
-    const FileMap map(packed);
+    const FileMap map(commonDir + "/packed-refs");
     const std::string_view text(reinterpret_cast<const char *>(map.data()), map.size());
     const auto past = [text](size_t start) noexcept {
       const size_t end = text.find('\n', start);
@@ -85,7 +83,6 @@ namespace fast_fs_hash {
     GitConfigEntries config;  // its own files'
     std::unique_ptr<GitObjectStore> objects;  // packs are named by what they hold, and listed again at a miss
     GitIndexTable index;  // empty until readIndex
-    GitStampedFiles files;  // each file behind the fields above, but packs, as it was read
 
     /** Opens the one holding options' root; false where git finds none, where only git can read it, or where it reads
      *  other objects than the ids name. */
@@ -98,7 +95,8 @@ namespace fast_fs_hash {
       const std::vector<std::string> tops = git_work_tree_tops({root});
       if (!tops.empty() && git_climbs_to_(root, tops.front(), env.acrossFilesystem)) {
         this->top = tops.front();
-        git_top_dirs_(this->top, this->files, this->gitDir, this->commonDir);
+        GitStampedFiles files;
+        git_top_dirs_(this->top, files, this->gitDir, this->commonDir);
       } else {
         this->gitDir = root;
         while (!git_is_directory_(this->gitDir, this->gitDir)) {
@@ -115,23 +113,23 @@ namespace fast_fs_hash {
       }
       if (
         !git_is_directory_(this->gitDir, this->commonDir) || !this->readFormat_(options.root, root, env) ||
-        (options.replaced && (this->reftable_ || git_has_replaced_(this->commonDir, this->files)))
+        (options.replaced && (this->reftable_ || git_has_replaced_(this->commonDir)))
       ) {
         return false;
       }
       this->objects = std::make_unique<GitObjectStore>(
-        options.objects.empty() ? this->commonDir + "/objects" : options.objects,
-        options.alternates,
-        this->oidSize,
-        this->files
+        options.objects.empty() ? this->commonDir + "/objects" : options.objects, options.alternates, this->oidSize
       );
       return true;
     }
 
-    /** Reads the index, `named` by the environment or its own; false when it has none or it cannot be read whole. */
+    /** Reads the index, `named` by the environment, from the top unless absolute, or its own; false when it has none or
+     *  it cannot be read whole. */
     bool readIndex(const std::string & named) {
-      return !this->top.empty() && !this->bare && (named.empty() || git_absolute_(named)) &&
-        this->index.read(named.empty() ? this->gitDir + "/index" : named, this->gitDir, this->oidSize, this->files);
+      const std::string path = named.empty() ? this->gitDir + "/index"
+        : git_absolute_(named)               ? named
+                                             : this->top + "/" + named;
+      return !this->top.empty() && !this->bare && this->index.read(path, this->gitDir, this->oidSize);
     }
 
     /** The id `name` gives. A full one alone: where a ref's name is to be resolved. */
@@ -140,11 +138,10 @@ namespace fast_fs_hash {
    private:
     bool readFormat_(const std::string & asked, const std::string & root, const GitEnv & env) {
       GitConfig format;
+      GitStampedFiles files;
       GitConfigEntries & entries = this->config;
       entries = GitConfigEntries{.asked = asked, .root = root, .local = true};
-      git_read_configs_(
-        env, GitSystemFiles(), std::string(), format, this->files, this->gitDir, this->commonDir, &entries
-      );
+      git_read_configs_(env, GitSystemFiles(), std::string(), format, files, this->gitDir, this->commonDir, &entries);
       if (entries.failed || (format.versioned && entries.needsVersion1 && !entries.version1)) {
         return false;
       }

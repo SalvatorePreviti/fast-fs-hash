@@ -716,6 +716,8 @@ The answer is `null` where only git can tell:
 - on Windows, no line nearer than the system attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
   looked for there;
 - `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
+- the environment sets `GIT_ATTR_SOURCE`, `GIT_CONFIG_PARAMETERS`, or an `attr`, `core`, `extensions` or `include` key by
+  `GIT_CONFIG_COUNT`;
 - git computes the attribute (`builtin_…`).
 
 ### Git untracked files
@@ -819,19 +821,20 @@ The repository's files are read even where git refuses them for their owner (`sa
 ### Git changes between two trees
 
 `gitDiffTrees(options)` lists the files that differ between two commits, or between a commit and the index, byte for byte
-as `git diff --raw --no-abbrev -z --no-renames <from> <to>` prints them, without running git. A folder equal on both
-sides is not read, so the cost is the change's, not the repository's.
+as `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=none <from> <to>` prints them, without running git.
+Two commits cost what their change costs, not the repository: a folder equal on both sides is not read. The index is read
+whole.
 
 ```ts
 import { gitDiffTrees, gitDiffTreesSync } from "fast-fs-hash";
 
 const names = await gitDiffTrees({ root: "/repo", from: before, to: after, format: "name-only" });
 if (names === null) {
-  // Ask git: `git diff --name-only -z --no-renames <before> <after>`
+  // Ask git: `git diff --name-only -z --no-renames --ignore-submodules=none <before> <after>`
 }
 const changed = names?.toString().split("\0").slice(0, -1);
 
-// As `git diff --cached --name-status -z -M -l0 --diff-filter=d <head> -- packages/a`
+// As `git diff --name-status -z -M -l0 --ignore-submodules=none --diff-filter=d --cached <head> -- packages/a`
 const staged = gitDiffTreesSync({
   root: "/repo",
   from: head,
@@ -860,11 +863,13 @@ The answer is `null`, never a part of the list, where only git can tell:
 
 - no repository holds `root`, or its format or an extension it uses is not known;
 - `from` or `to` is no full object id (a branch's name, a short id), or names no commit, tag or tree;
-- an object is missing, as in a partial clone, or damaged;
+- an object is missing, as in a partial clone, or damaged, or one to be read, or the list itself, is over 512 MB;
 - `git replace` replaced an object, or the refs are in reftables, unless `GIT_NO_REPLACE_OBJECTS` is set;
-- `env` points git elsewhere: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like;
+- `env` points git elsewhere: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like, or
+  `GIT_OBJECT_DIRECTORY` is a relative path;
 - `filter` mixes letters of both cases, which git's versions read apart;
-- a name in `folders` is empty, absolute, or holds `.` or `..`;
+- a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart from
+  their accents, as git joins them;
 - for the index: the repository is bare, or the index cannot be read;
 - with `renames`, a file with CRLF line ends whose `diff` attribute names a driver or cannot be told.
 

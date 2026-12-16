@@ -93,11 +93,13 @@ namespace fast_fs_hash {
       uint32_t record;
       bool regular;
       bool matched = false;
+      bool sized = false;
       bool read = false;
       uint32_t mode;
       const uint8_t * oid;
       std::string_view base;
       uint64_t size = 0;
+      GitObject blob;  // where finding its size read it, until its spans are made
       std::vector<Span> spans;  // by hash
     };
 
@@ -244,13 +246,16 @@ namespace fast_fs_hash {
       if (!from.regular || !to.regular) {
         return true;
       }
-      if (!this->read_(from) || !this->read_(to)) {
+      if (!this->readSize_(from) || !this->readSize_(to)) {
         return false;
       }
       const uint64_t most = std::max(from.size, to.size);
       const uint64_t apart = most - std::min(from.size, to.size);
       if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {
         return true;
+      }
+      if (!this->read_(from) || !this->read_(to)) {
+        return false;
       }
       uint64_t shared = 0;
       const Span * one = from.spans.data();
@@ -268,17 +273,24 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The file's size and spans. */
+    bool readSize_(File & file) {
+      if (!file.sized) [[unlikely]] {
+        file.sized = this->store_.readSize(file.oid, file.blob);
+        file.size = file.blob.size;
+      }
+      return file.sized;
+    }
+
+    /** The file's spans. */
     bool read_(File & file) {
       if (file.read) [[likely]] {
         return true;
       }
-      GitObject blob;
-      if (!this->store_.read(file.oid, blob) || blob.type != GIT_OBJECT_BLOB) {
+      GitObject blob = std::exchange(file.blob, GitObject());
+      if ((!blob.bytes && !this->store_.read(file.oid, blob)) || blob.type != GIT_OBJECT_BLOB) {
         return false;
       }
       file.read = true;
-      file.size = blob.size;
       bool text = false;
       if (blob.text().find("\r\n") != std::string_view::npos && !this->isText_(file, blob.text(), text)) {
         return false;

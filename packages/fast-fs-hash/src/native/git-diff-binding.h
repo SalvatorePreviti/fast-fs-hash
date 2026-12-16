@@ -1,6 +1,6 @@
 /**
  * git-diff-binding.h — gitDiffTrees(root, env, from, to, format, filter, renames, folders, places) and
- * gitShortId(root, env, id, length, abbrev, places), each → Promise<Buffer | null>, and their …Sync forms.
+ * gitShortId(root, env, id, length, abbrevs, places), each → Promise<Buffer | null>, and their …Sync forms.
  */
 
 #ifndef _FAST_FS_HASH_GIT_DIFF_BINDING_H
@@ -53,9 +53,7 @@ namespace fast_fs_hash {
     options.replaced = false;  // an id is as short whatever object git reads for it
     options.id = git_text_(info[2]);
     options.length = info[3].ToNumber().Uint32Value();
-    if (info[4].IsString()) {
-      options.abbrev = git_text_(info[4]);
-    }
+    options.abbrevs = git_status_paths_(info[4]);
   }
 
   template <typename Options, auto Run>

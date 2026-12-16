@@ -83,8 +83,9 @@ export interface GitDiffTreesOptions {
   /** A folder in the repository (relative: against the working directory): the innermost one at or above its real path.
    *  Default the working directory. */
   root?: string | undefined;
-  /** The environment git's files are found by: `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-   *  `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_NO_REPLACE_OBJECTS` as git reads them. Default `process.env`. */
+  /** The environment git's files are found by: `GIT_INDEX_FILE` (a relative one from the work tree's top),
+   *  `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_NO_REPLACE_OBJECTS` as git reads them, `GIT_OBJECT_DIRECTORY` when
+   *  absolute. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** The old side: the full id of a commit, a tag or a tree. */
   from: string;

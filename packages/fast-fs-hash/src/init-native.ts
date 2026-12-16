@@ -137,8 +137,8 @@ export type NativeGitShortIdArgs = [
   id: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
-  /** `core.abbrev` as the environment sets it; `undefined` = the config files'. */
-  abbrev: string | undefined,
+  /** Each `core.abbrev` the environment sets, after the config files'. */
+  abbrevs: readonly string[],
   places: NativeGitPlaces,
 ];
 
