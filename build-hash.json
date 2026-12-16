@@ -7,14 +7,14 @@
       "lines": 2686
     },
     "index.d.cts": {
-      "sha256": "905c98c2baacfa90cecdceac234e00305a818a7fe5f5a285b32efccb8feb481c",
-      "bytes": 161748,
-      "lines": 2838
+      "sha256": "fa2e422399c5dc9f4c70c1c53634462d1bcf84f37d537129916866131c465e94",
+      "bytes": 161851,
+      "lines": 2839
     },
     "index.d.ts": {
-      "sha256": "905c98c2baacfa90cecdceac234e00305a818a7fe5f5a285b32efccb8feb481c",
-      "bytes": 161748,
-      "lines": 2838
+      "sha256": "fa2e422399c5dc9f4c70c1c53634462d1bcf84f37d537129916866131c465e94",
+      "bytes": 161851,
+      "lines": 2839
     },
     "index.mjs": {
       "sha256": "3227a048b9f0d532f5b24626b0469224104387b2c434b255dbeb67a33e90b803",
@@ -47,9 +47,9 @@
         "lines": 478
       },
       "Watcher.ts": {
-        "sha256": "201eba6edb8cc4b5af9a08031fca3c7855e2f8775740b76b867ae32255419c98",
-        "bytes": 63687,
-        "lines": 1598
+        "sha256": "a7f20d1b7a92dedb248547925987b580239daf21032a9103bd23040a6d99c8db",
+        "bytes": 63790,
+        "lines": 1599
       },
       "XxHash128Stream.ts": {
         "sha256": "bc1f7bef3011923db96006530fa018ed7938b2eaed0a635afe6b3d772b369952",
