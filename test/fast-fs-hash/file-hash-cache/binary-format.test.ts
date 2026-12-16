@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import type { FileHashCacheSession } from "fast-fs-hash";
-import { FileHashCache } from "fast-fs-hash";
+import { digestBuffer, FileHashCache } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -293,6 +293,45 @@ describe("FileHashCache binary format [native]", () => {
         await session.write();
       });
       expect(readBodyFormat(cp)).toBe(BodyFormat.LZ4);
+    });
+
+    // x64 compilers move entries and the state buffer with aligned SSE instructions, which fault off their boundary.
+    it.each([
+      { body: "LZ4", format: BodyFormat.LZ4, compressedPayloads: [] },
+      { body: "PLAIN", format: BodyFormat.PLAIN, compressedPayloads: [incompressibleBytes(64 * 1024)] },
+    ])("entries stay 8-byte aligned and correct after payloads of any length ($body body)", async (row) => {
+      const files = ["aligned-0.txt", "aligned-1.txt"].map(fixtureFile);
+      for (const file of files) {
+        writeFileSync(file, path.basename(file));
+      }
+      const digests = files.map((f) => [f, digestBuffer(Buffer.from(path.basename(f))).toString("hex")]);
+      const opts = { version: 1, fingerprint: new Uint8Array(16).fill(7) };
+      const read = async (session: FileHashCacheSession) => {
+        const entries = [...(await session.resolve())];
+        return {
+          status: session.status,
+          misaligned: entries.filter((e) => e.contentHash.byteOffset % 8 !== 0).length,
+          digests: entries.map((e) => [e.path, e.contentHashHex]),
+          payload: session.uncompressedPayloads[0].toString(),
+        };
+      };
+
+      for (let length = 1; length <= 8; length++) {
+        const cp = cachePath("aligned");
+        const payload = "p".repeat(length);
+        await withCache(cp, files, opts, (s) =>
+          s.write({ uncompressedPayloads: [Buffer.from(payload)], compressedPayloads: row.compressedPayloads }),
+        );
+        expect(readBodyFormat(cp)).toBe(row.format);
+        expect(await withCache(cp, files, opts, read)).toEqual({ status: "upToDate", misaligned: 0, digests, payload });
+        // Another list than the disk's: its entries and payloads are carried into a new buffer.
+        expect(await withCache(cp, files.slice(1), opts, read)).toEqual({
+          status: "changed",
+          misaligned: 0,
+          digests: digests.slice(1),
+          payload,
+        });
+      }
     });
 
     it("writer selects PLAIN for an incompressible body", async () => {

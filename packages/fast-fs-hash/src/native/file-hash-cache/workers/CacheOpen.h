@@ -585,14 +585,16 @@ namespace fast_fs_hash {
       const size_t uncSectionSize = peekHdr.uncompressedSectionSize();
       const size_t uncompBodySize = peekHdr.bodySize();
 
-      // In-memory dataBuf layout mirrors disk, the body decompressed and no trailer:
-      //   [header][uncompressed section][decompressed body]
-      bodyLen = CacheHeader::SIZE + uncSectionSize + uncompBodySize;
-      if (bodyLen > CACHE_MAX_BODY_SIZE) [[unlikely]] {
+      const size_t diskPrefix = CacheHeader::SIZE + uncSectionSize;
+      if (diskPrefix + uncompBodySize > CACHE_MAX_BODY_SIZE) [[unlikely]] {
         return CacheStatus::MISSING;
       }
+      // In-memory dataBuf layout mirrors disk, the body decompressed and aligned and no trailer:
+      //   [header][uncompressed section][padding][decompressed body]
+      const size_t bodyAt =
+        CacheHeader::bodyOffset(peekHdr.uncompressedPayloadItemCount, peekHdr.uncompressedPayloadsLen);
+      bodyLen = bodyAt + uncompBodySize;
 
-      const size_t diskPrefix = CacheHeader::SIZE + uncSectionSize;
       if (diskSize < diskPrefix) [[unlikely]] {
         return CacheStatus::MISSING;
       }
@@ -624,7 +626,7 @@ namespace fast_fs_hash {
       //   LZ4   — needs extra tail room so the compressed source can sit at
       //           the end of the alloc while in-place decompression writes
       //           forward into the body region. Capacity required is
-      //           diskPrefix + max(onDiskBodyLen, uncompBodySize) +
+      //           bodyAt + max(onDiskBodyLen, uncompBodySize) +
       //           LZ4_DECOMPRESS_INPLACE_MARGIN(onDiskBodyLen) — handles
       //           the incompressible-body edge where the LZ4 frame is
       //           larger than its expanded contents.
@@ -633,7 +635,7 @@ namespace fast_fs_hash {
       if (onDiskBodyLen > 0 && bodyFormat == BodyFormat::LZ4) {
         const size_t maxBody = onDiskBodyLen > uncompBodySize ? onDiskBodyLen : uncompBodySize;
         const size_t bodyCap = maxBody + LZ4_DECOMPRESS_INPLACE_MARGIN(onDiskBodyLen);
-        const size_t needed = diskPrefix + bodyCap + CACHE_TRAILER_SIZE;
+        const size_t needed = bodyAt + bodyCap + CACHE_TRAILER_SIZE;
         allocLen = std::max(needed, allocLen);
       }
       oldBuf = OwnedBuf<>::alloc(allocLen);
@@ -660,7 +662,7 @@ namespace fast_fs_hash {
         // PLAIN: the body read into its final position. LZ4: the compressed body at the alloc's tail, decompressed
         // forward in place below, once the checksum holds.
         uint8_t * const bodyDst = bodyFormat == BodyFormat::PLAIN
-          ? oldBuf.ptr + diskPrefix
+          ? oldBuf.ptr + bodyAt
           : oldBuf.ptr + allocLen - onDiskBodyLen - CACHE_TRAILER_SIZE;
         const size_t want = onDiskBodyLen + CACHE_TRAILER_SIZE;
         const int64_t bodyRead = this->lockedFile_.pread_at_most(bodyDst, want, diskPrefix);
@@ -675,7 +677,7 @@ namespace fast_fs_hash {
         if (bodyFormat == BodyFormat::LZ4) {
           const int decompressed = LZ4_decompress_safe(
             reinterpret_cast<const char *>(bodyDst),
-            reinterpret_cast<char *>(oldBuf.ptr + diskPrefix),
+            reinterpret_cast<char *>(oldBuf.ptr + bodyAt),
             static_cast<int>(onDiskBodyLen),
             static_cast<int>(uncompBodySize)
           );

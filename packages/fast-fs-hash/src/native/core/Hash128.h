@@ -6,12 +6,9 @@
 namespace fast_fs_hash {
 
   /** 128-bit hash value: 16 bytes read and written as words through memcpy (the same loads and stores a union gave,
-   *  without reading an inactive member), aligned as a 128-bit word where one exists (the cache format embeds it). */
-#ifdef __SIZEOF_INT128__
-  struct alignas(alignof(__uint128_t)) Hash128 {
-#else
+   *  without reading an inactive member). Aligned as a u64, all that the JS buffers the cache structs embedding it are
+   *  read from promise: a 16-byte claim lets x64 compilers emit aligned SSE loads, which fault on those. */
   struct alignas(alignof(uint64_t)) Hash128 {
-#endif
     uint8_t bytes[16];
 
     FSH_FORCE_INLINE bool is_zero() const noexcept {

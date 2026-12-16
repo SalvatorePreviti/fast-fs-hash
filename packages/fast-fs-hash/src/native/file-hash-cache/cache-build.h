@@ -76,7 +76,7 @@ namespace fast_fs_hash {
   /**
    * Build a new dataBuf from encoded paths. Allocates:
    *   [header:80]
-   *   [uncompressedDir:uic×4][uncompressed bytes:uplen]
+   *   [uncompressedDir:uic×4][uncompressed bytes:uplen][padding to CacheHeader::bodyOffset]
    *   [entries:n×48][compressedDir:cic×4][pathEnds:n×4][paths][compressed bytes:cplen]
    *
    * Space is pre-allocated for both payload sections. Only fills header fields
@@ -94,9 +94,10 @@ namespace fast_fs_hash {
   ) noexcept {
     if (fileCount == 0) {
       // Even with zero files the payload sections need their space, so that the header slots match.
-      const size_t extras = (static_cast<size_t>(uncompressedItemCount) * 4) + uncompressedPayloadsLen +
-        (static_cast<size_t>(compressedItemCount) * 4) + compressedPayloadsLen;
-      auto buf = OwnedBuf<>::calloc(CacheHeader::SIZE + extras);
+      auto buf = OwnedBuf<>::calloc(
+        CacheHeader::bodyOffset(uncompressedItemCount, uncompressedPayloadsLen) +
+        (static_cast<size_t>(compressedItemCount) * 4) + compressedPayloadsLen
+      );
       if (!buf) [[unlikely]] {
         return {};
       }
@@ -123,8 +124,8 @@ namespace fast_fs_hash {
       return {};
     }
 
-    const size_t total = CacheHeader::SIZE + (static_cast<size_t>(uncompressedItemCount) * 4) +
-      uncompressedPayloadsLen + (static_cast<size_t>(fileCount) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE)) +
+    const size_t total = CacheHeader::bodyOffset(uncompressedItemCount, uncompressedPayloadsLen) +
+      (static_cast<size_t>(fileCount) * (CacheEntry::STRIDE + CacheEntry::PATH_END_SIZE)) +
       (static_cast<size_t>(compressedItemCount) * 4) + totalPathBytes + compressedPayloadsLen;
     auto * raw = static_cast<uint8_t *>(calloc(1, total));
     if (raw == nullptr) [[unlikely]] {

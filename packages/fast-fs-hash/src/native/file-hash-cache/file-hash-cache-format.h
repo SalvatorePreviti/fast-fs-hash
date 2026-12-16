@@ -24,8 +24,9 @@
  * [entries:n×48][compressedPayloadDir:m×4][pathEnds:n×4][paths:pathsLen][compressedPayloads]
  * ```
  *
- * In-memory dataBuf is the disk layout with the body decompressed and no trailer:
- * [header:80][uncompressed section][body].
+ * In-memory dataBuf is the disk layout with the body decompressed and no trailer, and up to 7 padding bytes that
+ * align the body's entries (CacheHeader::bodyOffset):
+ * [header:80][uncompressed section][padding][body].
  * No trailing data — rootPath/cachePath are passed separately.
  * Per-file state lives in the top 3 bits of CacheEntry::ino (see cache-constants.h).
  *
@@ -186,9 +187,16 @@ namespace fast_fs_hash {
         (static_cast<size_t>(this->compressedPayloadItemCount) * 4) + this->pathsLen + this->compressedPayloadsLen;
     }
 
-    /** Full dataBuf length: header + uncompressed section + body. */
+    /** Offset of the decompressed body in the in-memory dataBuf: past the header and the uncompressed payloads
+     *  section, whose length is any, rounded up to what the entries' u64 fields need. Mirrored by TS `bodyStart`. */
+    static constexpr size_t bodyOffset(size_t uncompressedItemCount, size_t uncompressedPayloadsLen) noexcept {
+      constexpr size_t MASK = alignof(CacheEntry) - 1;
+      return (SIZE + (uncompressedItemCount * 4) + uncompressedPayloadsLen + MASK) & ~MASK;
+    }
+
+    /** Full dataBuf length: header + uncompressed section + padding + body. */
     FSH_FORCE_INLINE size_t totalSize() const noexcept {
-      return SIZE + this->uncompressedSectionSize() + this->bodySize();
+      return bodyOffset(this->uncompressedPayloadItemCount, this->uncompressedPayloadsLen) + this->bodySize();
     }
 
     /** Validate header fields are within safe limits. Accepts any known
@@ -223,7 +231,7 @@ namespace fast_fs_hash {
   };
   static constexpr size_t CACHE_TRAILER_SIZE = 24;
   static_assert(sizeof(CacheTrailer) == CACHE_TRAILER_SIZE);
-  static_assert(CacheHeader::SIZE % 16 == 0, "header must be 16-byte aligned for CacheEntry u64/Hash128 fields");
+  static_assert(alignof(CacheHeader) <= 8 && alignof(CacheEntry) == 8, "TS bodyStart aligns the entries to 8 bytes");
   static_assert(offsetof(CacheHeader, magic) == 0);
   static_assert(offsetof(CacheHeader, version) == 4);
   static_assert(offsetof(CacheHeader, fileCount) == 8);
@@ -290,10 +298,11 @@ namespace fast_fs_hash {
   static_assert(offsetof(CacheStateBuf, racySinceNs) == 96);
   static_assert(offsetof(CacheStateBuf, racyWrittenNs) == 104);
   static_assert(CacheStateBuf::HEADER_SIZE == 112);
+  static_assert(alignof(CacheStateBuf) <= 8, "JS allocates it in Node's Buffer pool, whose slices are 8-byte aligned");
 
   // Bump on any state-buffer / on-disk layout change so a stale native binary
   // paired with newer JS fails the load-time guard instead of misreading fields.
-  static constexpr uint32_t CACHE_ABI_VERSION = 4;
+  static constexpr uint32_t CACHE_ABI_VERSION = 5;
 
   // STALE vs STALE_VERSION: both keep the on-disk buffer readable so callers
   // can migrate payloads. STALE = fingerprint differs (same version);
@@ -341,21 +350,15 @@ namespace fast_fs_hash {
     return buf + CacheHeader::SIZE + (uncompressedItemCount * 4);
   }
 
-  /** Offset of the decompressed body start within the in-memory dataBuf:
-   *  past header and past the uncompressed payloads section. */
-  FSH_FORCE_INLINE size_t bodyOffset(size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
-    return CacheHeader::SIZE + (uncompressedItemCount * 4) + uncompressedPayloadsLen;
-  }
-
   // - Body accessors (inside the LZ4-decompressed body)
 
   FSH_FORCE_INLINE uint8_t * bodyOf(uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {
-    return buf + bodyOffset(uncompressedItemCount, uncompressedPayloadsLen);
+    return buf + CacheHeader::bodyOffset(uncompressedItemCount, uncompressedPayloadsLen);
   }
   FSH_FORCE_INLINE const uint8_t * bodyOf(
     const uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen
   ) {
-    return buf + bodyOffset(uncompressedItemCount, uncompressedPayloadsLen);
+    return buf + CacheHeader::bodyOffset(uncompressedItemCount, uncompressedPayloadsLen);
   }
 
   FSH_FORCE_INLINE CacheEntry * entriesOf(uint8_t * buf, size_t uncompressedItemCount, size_t uncompressedPayloadsLen) {

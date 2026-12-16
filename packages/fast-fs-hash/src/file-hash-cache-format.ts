@@ -25,7 +25,7 @@
  * [compressed payload bytes]
  * ```
  *
- * In-memory dataBuf is the disk layout with the body decompressed and no trailer.
+ * In-memory dataBuf is the disk layout with the body decompressed, starting at the next multiple of 8, and no trailer.
  *
  * ### CacheStateBuf
  *
@@ -114,7 +114,7 @@ export const STATE_HEADER_SIZE = 112;
 
 /** Must match the native `CACHE_ABI_VERSION`; asserted at load so a stale binary
  *  can't silently misread the layout. Bump alongside any layout change here. */
-export const CACHE_ABI_VERSION = 4;
+export const CACHE_ABI_VERSION = 5;
 
 /** State byte 0: fingerprint (16 bytes, JS→C++). */
 export const S_FINGERPRINT = 0;
