@@ -718,7 +718,7 @@ describe.runIf(isMac)("cloneTree copyOnWrite", () => {
   const privateSize = (path: string): number => {
     const script =
       'my $l=pack("SSLLLLL",5,0,0,0,0,0,8);my $b="\\0"x12;syscall(220,$ARGV[0],$l,$b,12,0x20)==0 or die $!;print unpack("x4q",$b)';
-    return Number(execFileSync("perl", ["-e", script, path], { encoding: "utf8" }));
+    return Number(execFileSync("/usr/bin/perl", ["-e", script, path], { encoding: "utf8" }));
   };
   /** A file and a folder of the system's own volume: no clone can reach this one. */
   const ELSEWHERE = "/System/Library/CoreServices/SystemVersion.plist";

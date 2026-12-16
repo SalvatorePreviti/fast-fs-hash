@@ -147,24 +147,24 @@ jobs:
             os: ubuntu-24.04
             use-docker: true
             docker-image: quay.io/pypa/manylinux_2_28_x86_64
-            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)"
+            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake) && useradd node"
           - target: linux-arm64-gnu
             os: ubuntu-24.04-arm
             use-docker: true
             docker-image: quay.io/pypa/manylinux_2_28_aarch64
-            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake)"
+            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake) && useradd node"
 
           #  - Linux musl (build + test in Docker/Alpine on the matching-arch native runner)
           - target: linux-x64-musl
             os: ubuntu-24.04
             use-docker: true
             docker-image: node:22-alpine
-            docker-setup: apk add --no-cache cmake make g++
+            docker-setup: apk add --no-cache cmake make g++ git coreutils
           - target: linux-arm64-musl
             os: ubuntu-24.04-arm
             use-docker: true
             docker-image: node:22-alpine
-            docker-setup: apk add --no-cache cmake make g++
+            docker-setup: apk add --no-cache cmake make g++ git coreutils
 
     steps:
       - uses: actions/checkout@v7
@@ -246,6 +246,7 @@ jobs:
       #    the glibc host, so it's built AND tested inside Alpine — same as the
       #    glibc targets test from the build tree. Runs on the matching-arch native
       #    runner, so the container is the host arch (no QEMU emulation).
+      #    The tests run as the user node: no file mode stops root.
       - name: Build & test native addon (Docker)
         if: ${{ matrix.use-docker }}
         run: |
@@ -255,8 +256,9 @@ jobs:
             npm ci &&
             npm run build:native &&
             npm run build:ts fast-fs-hash &&
-            FAST_FS_HASH_NO_NATIVE=fatal npm run test:ffh -- --reporter=verbose &&
-            FAST_FS_HASH_NO_NATIVE=fatal npm run bench:ffh:ci
+            export FAST_FS_HASH_NO_NATIVE=fatal &&
+            chown -R node . &&
+            su node -c 'npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci'
           "
 
       #  - Print binary sizes (baseline + x64 variants)
@@ -328,6 +330,11 @@ jobs:
           sudo env IGNORE_OSVERSION=yes pkg update -f
           sudo env IGNORE_OSVERSION=yes pkg install -y cmake node22 npm-node22 git
           npm ci
+          # vite-plus has no FreeBSD binary, so the rolldown bundled in it loads rolldown's own: give it its version.
+          version=$(sed -nE 's/.*version = "([0-9.]+)".*/\1/p' node_modules/vite/dist/rolldown/shared/binding-*.mjs | head -1)
+          binding=@rolldown/binding-freebsd-${{ matrix.arch }}
+          mkdir -p node_modules/vite/node_modules/$binding
+          tar -xzf "/tmp/$(npm pack --silent --pack-destination /tmp "$binding@$version")" --strip-components=1 -C node_modules/vite/node_modules/$binding
           npm run build:native
           ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
           ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci' || 'echo "Cross-build only — skipping tests"' }}
