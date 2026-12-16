@@ -160,6 +160,7 @@ namespace fast_fs_hash {
     size_t runPackedPathsSize_ = 0;
     size_t workBatch_ = 0;
     uint32_t writerFc_ = 0;
+    size_t workNeeded_ = 0;
     bool writeSuccess_ = false;
     double resultStat_[2] = {0, 0};
     /** Root directory fd shared by all hash workers. Opened once per CacheWriter
@@ -175,7 +176,7 @@ namespace fast_fs_hash {
     struct Job : ForkJob<Job, MAX_CACHE_IO_THREADS> {
       CacheWriter * owner;
       void forkWork() const noexcept {
-        ThreadPool::long_list(this->owner->writerFc_);
+        ThreadPool::long_list(this->owner->workNeeded_);
         hashProc_(this->owner);
       }
       void forkDone() const noexcept { onHashDone_(this->owner); }
@@ -224,15 +225,15 @@ namespace fast_fs_hash {
       const uint32_t uncCount = hdr->uncompressedPayloadItemCount;
       const uint32_t uncLen = hdr->uncompressedPayloadsLen;
 
-      // Count entries that still need stat/hash. workNeeded only sizes the pool,
-      // and compute_threads saturates at MAX_CACHE_IO_THREADS once work reaches
-      // MAX_CACHE_IO_THREADS * kMinPerThread — so stop counting there (a full
-      // sweep is only needed to distinguish "0 work" for the clean-rewrite path).
+      // Count entries that still need stat/hash, up to what compute_threads and
+      // long_list tell apart (a full sweep is only needed to distinguish "0 work"
+      // for the clean-rewrite path).
       constexpr int kMinPerThread = 4;
-      size_t workNeeded = 0;
+      size_t & workNeeded = this->workNeeded_;
       if (fileCount > 0) {
         const CacheEntry * ents = entriesOf(dbuf, uncCount, uncLen);
-        const size_t saturate = static_cast<size_t>(MAX_CACHE_IO_THREADS) * kMinPerThread;
+        constexpr size_t saturate =
+          std::max(static_cast<size_t>(MAX_CACHE_IO_THREADS) * kMinPerThread, ThreadPool::LONG_LIST_FILES);
         for (uint32_t i = 0; i < fileCount; ++i) {
           if (((ents[i].ino & INO_STATE_MASK) != CACHE_S_DONE) && (++workNeeded >= saturate)) {
             break;

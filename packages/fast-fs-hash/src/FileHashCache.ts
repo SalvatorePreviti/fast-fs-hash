@@ -515,6 +515,9 @@ export class FileHashCache {
   /**
    * Wait until the cache file is no longer exclusively locked by another process.
    *
+   * Each wait holds a native thread, of 32 at most: 32 at once hold up every other asynchronous call, the write of a
+   * session of this process that has the lock included.
+   *
    * @param cachePath Path to the cache file to wait on.
    * @param lockTimeoutMs Maximum time to wait in ms. `-1` = block until unlocked, `0` = check, `>0` = timeout.
    * @param signal Optional AbortSignal to cancel the wait.

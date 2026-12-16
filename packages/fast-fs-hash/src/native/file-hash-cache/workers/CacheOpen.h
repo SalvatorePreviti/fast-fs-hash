@@ -251,7 +251,10 @@ namespace fast_fs_hash {
 
     struct Job : ForkJob<Job, MAX_CACHE_IO_THREADS> {
       CacheOpen * owner;
-      void forkWork() const noexcept { this->owner->processStat_(); }
+      void forkWork() const noexcept {
+        ThreadPool::long_list(this->owner->dirJobs_.size() + this->owner->entryQueueIdx_.size());
+        this->owner->processStat_();
+      }
       void forkDone() const noexcept { onStatDone_(this->owner); }
     };
     mutable Job job_;

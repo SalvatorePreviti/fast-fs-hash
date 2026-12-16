@@ -139,18 +139,6 @@ describe("Worker Threads", () => {
     }
   });
 
-  // - Cross-thread FileHashCache lock serialization
-  //
-  // Regression test for the worker_threads correctness bug:
-  //   POSIX fcntl byte-range locks are PER-PROCESS — two threads in the same
-  //   process can both "acquire" the lock simultaneously and corrupt the cache.
-  //   We use flock(2) on POSIX (and LockFileEx on Windows), both of which are
-  //   per-OFD / per-handle, so two open() calls in the same process get
-  //   independent OFDs and serialize correctly.
-  //
-  // This test would have silently passed against the old fcntl impl while
-  // racing both holders into the same critical section.
-
   // Each worker's pool is its own, so it starts with no thread: the first call has the one the next would wait for.
   describe("a call made while another keeps its thread", () => {
     const start = (mode: string, data: Record<string, unknown>) =>
@@ -216,6 +204,18 @@ describe("Worker Threads", () => {
       10_000,
     );
   });
+
+  // - Cross-thread FileHashCache lock serialization
+  //
+  // Regression test for the worker_threads correctness bug:
+  //   POSIX fcntl byte-range locks are PER-PROCESS — two threads in the same
+  //   process can both "acquire" the lock simultaneously and corrupt the cache.
+  //   We use flock(2) on POSIX (and LockFileEx on Windows), both of which are
+  //   per-OFD / per-handle, so two open() calls in the same process get
+  //   independent OFDs and serialize correctly.
+  //
+  // This test would have silently passed against the old fcntl impl while
+  // racing both holders into the same critical section.
 
   describe("FileHashCache lock serialization across threads", () => {
     function lockInWorker(cachePath: string, files: string[], rootPath: string) {

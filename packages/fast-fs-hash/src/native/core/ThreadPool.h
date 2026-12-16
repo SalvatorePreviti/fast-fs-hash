@@ -29,12 +29,14 @@ namespace fast_fs_hash {
    * Wakeup signaling uses an idle_count_ to avoid wasted semaphore posts:
    * only threads that are actually blocked in wait_for_ms() are woken.
    *
-   * Short tasks share one thread. A task that will keep its thread says so (long_task), and the pool then has
-   * one thread more than those, so nothing queued waits for it until the cap is reached.
+   * Short tasks share one thread; one that will keep its thread says so (long_task), and the pool has a thread
+   * more than those, up to the cap. Of walks only MAX_LONG_WALKS count; a lock wait goes past the cap.
    */
   class ThreadPool : NonCopyable {
    public:
     static constexpr int MAX_WORKERS = 32;
+    // A shorter list ends before a thread started beside it helps: bursts of 9 files took 4 times the CPU, no faster.
+    static constexpr size_t LONG_LIST_FILES = 256;
     static constexpr size_t THREAD_STACK_SIZE = 256 * 1024;
     static constexpr int DEFAULT_IDLE_TIMEOUT_MS = 15000;
 
@@ -239,8 +241,8 @@ namespace fast_fs_hash {
       return worker == nullptr ? nullptr : worker->pool;
     }
 
-    /** Called by a running task once it knows it will keep its thread (a large file). Does nothing
-     *  on a thread no pool owns, nor the second time in one task. */
+    /** Called by a running task once it knows it will keep its thread (a large file). Does nothing on a thread no pool
+     *  owns. Of these calls in one task, the last decides what it counts as. */
     static void long_task() noexcept { keep_thread_(&ThreadPool::long_count_); }
 
     /** long_task() for a task about to wait for a lock: it needs no CPU, so the pool may have a thread past its cap
@@ -301,8 +303,6 @@ namespace fast_fs_hash {
     // Folders are read one at a time in the macOS kernel: on an M4 Max a burst of countFiles takes 0.4 to 0.7 of one
     // thread's time on three, and twice that time on sixteen at 20 times the CPU.
     static constexpr int MAX_LONG_WALKS = 2;
-    // A shorter list ends before a thread started beside it helps: bursts of 9 files took 4 times the CPU, no faster.
-    static constexpr size_t LONG_LIST_FILES = 256;
 
     static constexpr int SPIN_BEFORE_WAIT = 32;
 
@@ -456,10 +456,11 @@ namespace fast_fs_hash {
 
     static void keep_thread_(std::atomic<int> ThreadPool::* count) noexcept {
       Worker * worker = current_();
-      if (worker == nullptr || worker->counted != nullptr) {
+      if (worker == nullptr || worker->counted == &(worker->pool->*count)) {
         return;
       }
       ThreadPool & pool = *worker->pool;
+      worker->uncount();
       worker->counted = &(pool.*count);
       worker->counted->fetch_add(1, std::memory_order_relaxed);
       // Under the queue's lock: a task pushed before this is seen here, one pushed after sees the count.
