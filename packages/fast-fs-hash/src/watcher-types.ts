@@ -37,6 +37,22 @@ export interface GitStatusOptions {
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
+/** Options for {@link gitTracked} / {@link gitTrackedSync}. */
+export interface GitTrackedOptions extends GitStatusOptions {
+  /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at
+   *  or above its real path. Default the working directory. */
+  root?: string | undefined;
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated), as the index spells them.
+   *  A name that is a tracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
+   *  everything. */
+  folders?: readonly string[] | undefined;
+  /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
+  stage?: boolean | undefined;
+}
+
 /** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */
 export interface GitUntrackedOptions extends GitStatusOptions {
   /** A folder in the work tree to list (relative: against the working directory): the innermost one holding a `.git` at

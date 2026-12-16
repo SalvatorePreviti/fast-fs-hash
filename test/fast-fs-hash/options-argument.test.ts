@@ -6,6 +6,8 @@ import {
   gitConfigEntriesSync,
   gitStatus,
   gitStatusSync,
+  gitTracked,
+  gitTrackedSync,
   gitUntracked,
   gitUntrackedSync,
   Watcher,
@@ -31,6 +33,8 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => gitStatusSync(["a"], path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => gitTrackedSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     expect(() => gitUntrackedSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => new Watcher(path)).toThrow(TypeError);
@@ -42,6 +46,8 @@ describe("a call whose options name the path", () => {
     await expect(gitConfigEntries(path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(gitStatus(["a"], path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(gitTracked(path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(gitUntracked(path)).rejects.toThrow(TypeError);
   });

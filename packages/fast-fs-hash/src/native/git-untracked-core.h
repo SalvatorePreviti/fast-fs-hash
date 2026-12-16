@@ -157,6 +157,29 @@ namespace fast_fs_hash {
 #endif
   };
 
+  /** A folder asked for, its trailing `/` dropped, as git would match it; false when it is no name from the top. */
+  inline bool git_folder_name_(std::string & folder, GitNameComposer & composer) {
+    while (folder.ends_with('/') && folder.size() > 1) {
+      folder.pop_back();
+    }
+    const std::string framed = "/" + folder + "/";
+    return folder.find('\0') == std::string::npos && framed.find("//") == std::string::npos &&
+      framed.find("/./") == std::string::npos && framed.find("/../") == std::string::npos && composer.compose(folder);
+  }
+
+  /** Whether `top`, holding the `.git` of `gitDir`, is its work tree's top: not where it is bare or core.worktree puts
+   *  the work tree elsewhere. */
+  inline bool git_tops_work_tree_(
+    const std::string & top, const std::string & gitDir, const std::string & commonDir, const GitConfig & config
+  ) {
+    if (commonDir != gitDir && !config.worktreeConfig) {
+      return true;  // a linked worktree's, which neither decides
+    }
+    const std::string & worktree = config.worktree;
+    return !config.bare &&
+      (worktree.empty() || git_realpath_(git_absolute_(worktree) ? worktree : gitDir + "/" + worktree) == top);
+  }
+
   /** One folder's entries, as ListAhead's threads read them. */
   struct GitUntrackedListing : ListAheadSlot {
 #ifdef __linux__
@@ -478,17 +501,8 @@ namespace fast_fs_hash {
       GitConfig config;
       const GitEnv & env = this->options_.env;
       git_read_configs_(env, git_system_files_(env), git_xdg_dir_(env), config, files, this->gitDir_, commonDir);
-      if (commonDir == this->gitDir_ || config.worktreeConfig) {  // else a linked worktree's, which neither decides
-        if (config.bare) {
-          return false;
-        }
-        const std::string & worktree = config.worktree;
-        if (
-          !worktree.empty() &&
-          git_realpath_(git_absolute_(worktree) ? worktree : this->gitDir_ + "/" + worktree) != this->top_
-        ) {
-          return false;
-        }
+      if (!git_tops_work_tree_(this->top_, this->gitDir_, commonDir, config)) {
+        return false;
       }
       this->fold_ = config.ignoreCase == 1;
       this->precompose_ = config.precomposeUnicode;
@@ -502,15 +516,7 @@ namespace fast_fs_hash {
       GitNameComposer composer(this->precompose_);
       for (std::string folder : this->options_.folders) {
         const bool slashed = folder.ends_with('/');
-        while (folder.ends_with('/') && folder.size() > 1) {
-          folder.pop_back();
-        }
-        const std::string framed = "/" + folder + "/";
-        if (
-          folder.find('\0') != std::string::npos || framed.find("//") != std::string::npos ||
-          framed.find("/./") != std::string::npos || framed.find("/../") != std::string::npos ||
-          !composer.compose(folder)
-        ) {
+        if (!git_folder_name_(folder, composer)) {
           return false;
         }
         if (slashed) {
@@ -902,7 +908,7 @@ namespace fast_fs_hash {
   };
 
   /** options' answer into `out`; false where only git can tell. */
-  inline bool git_untracked_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
+  inline bool git_list_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
     return GitUntrackedWalk(options, pool).run(out);
   }
 

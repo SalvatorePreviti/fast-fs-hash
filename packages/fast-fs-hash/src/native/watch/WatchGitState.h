@@ -331,7 +331,7 @@ namespace fast_fs_hash {
   }
 
   /** The extensions after the last entry of `entries` read for a `link` one into `link`: false when malformed;
-   *  `link.shared` empty when the index is not split. */
+   *  `link.shared` empty when the index is not split. False too for one git may not skip that this does not know. */
   inline bool git_index_link_(GitIndexEntries & entries, size_t oidSize, GitIndexLink & link) {
     link.shared.clear();
     GitIndexReader & reader = entries.reader();
@@ -341,6 +341,10 @@ namespace fast_fs_hash {
         return false;
       }
       const bool isLink = std::memcmp(reader.at(), "link", 4) == 0;
+      const bool optional = reader.at()[0] >= 'A' && reader.at()[0] <= 'Z';
+      if (!isLink && !optional && std::memcmp(reader.at(), "sdir", 4) != 0) [[unlikely]] {
+        return false;
+      }
       uint64_t left = git_be32_(reader.at() + 4);
       reader.advance(8);
       if (isLink) [[unlikely]] {

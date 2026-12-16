@@ -14,8 +14,8 @@
 #include "clone-tree-binding.h"
 #include "git-attribute-binding.h"
 #include "git-config-binding.h"
+#include "git-list-binding.h"
 #include "git-status-binding.h"
-#include "git-untracked-binding.h"
 #include "normalize-paths-binding.h"
 #include "prune-files-binding.h"
 #include "InstanceHashWorker_impl.h"  // IWYU pragma: keep
@@ -147,9 +147,17 @@ namespace {
     exports.Set("gitAttribute", Napi::Function::New(env, fast_fs_hash::bindGitAttribute));
     exports.Set("gitAttributeSync", Napi::Function::New(env, fast_fs_hash::bindGitAttributeSync));
 
-    // A work tree's untracked or ignored entries as git ls-files --others lists them, no git process
-    exports.Set("gitUntracked", Napi::Function::New(env, fast_fs_hash::bindGitUntracked));
-    exports.Set("gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitUntrackedSync));
+    // A work tree's tracked files, and its untracked or ignored entries, as git ls-files lists them, no git process
+    exports.Set("gitTracked", Napi::Function::New(env, fast_fs_hash::bindGitList<fast_fs_hash::git_tracked_options_>));
+    exports.Set(
+      "gitTrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitListSync<fast_fs_hash::git_tracked_options_>)
+    );
+    exports.Set(
+      "gitUntracked", Napi::Function::New(env, fast_fs_hash::bindGitList<fast_fs_hash::git_untracked_options_>)
+    );
+    exports.Set(
+      "gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitListSync<fast_fs_hash::git_untracked_options_>)
+    );
 
     // Git's config, every entry, no git process
     exports.Set("gitConfigEntries", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntries));

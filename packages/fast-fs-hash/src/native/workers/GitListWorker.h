@@ -1,13 +1,14 @@
 /**
- * GitUntrackedWorker: gitUntracked on a pool thread, which other pool threads list ahead of. Resolves with the list,
- * or null where only git can tell.
+ * GitListWorker: gitTracked or gitUntracked, as Options' git_list_run tells, on a pool thread, which other pool threads
+ * list ahead of. Resolves with the list, or null where only git can tell.
  */
 
-#ifndef _FAST_FS_HASH_GIT_UNTRACKED_WORKER_H
-#define _FAST_FS_HASH_GIT_UNTRACKED_WORKER_H
+#ifndef _FAST_FS_HASH_GIT_LIST_WORKER_H
+#define _FAST_FS_HASH_GIT_LIST_WORKER_H
 
 #include "../core/AddonWorker.h"
 #include "../core/ThreadPool.h"
+#include "../git-tracked-core.h"
 #include "../git-untracked-core.h"
 
 #include <string>
@@ -15,14 +16,15 @@
 
 namespace fast_fs_hash {
 
-  class GitUntrackedWorker final : public AddonWorker {
+  template <typename Options>
+  class GitListWorker final : public AddonWorker {
    public:
-    GitUntrackedWorker(Napi::Env env, Napi::Promise::Deferred deferred, GitUntrackedOptions options) :
+    GitListWorker(Napi::Env env, Napi::Promise::Deferred deferred, Options options) :
       AddonWorker(env, deferred, /* pWalk */ true), options_(std::move(options)) {}
 
    protected:
     void Execute() override {
-      this->told_ = git_untracked_run(this->options_, ThreadPool::current(), this->list_);
+      this->told_ = git_list_run(this->options_, ThreadPool::current(), this->list_);
       this->signal();
     }
 
@@ -34,7 +36,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    GitUntrackedOptions options_;
+    Options options_;
     std::string list_;
     bool told_ = false;
   };

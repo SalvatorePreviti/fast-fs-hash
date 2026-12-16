@@ -10,6 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
+  NativeGitTrackedArgs,
   NativeGitUntrackedArgs,
   WatchNativeBatch,
   WatchNativeConfig,
@@ -25,6 +26,7 @@ import type {
   GitConfigEntry,
   GitConfigOptions,
   GitStatusOptions,
+  GitTrackedOptions,
   GitUntrackedOptions,
   WatchBackend,
   WatchBackendName,
@@ -74,6 +76,8 @@ const {
   gitConfigEntriesSync: nativeGitConfigEntriesSync,
   gitStatus: nativeGitStatus,
   gitStatusSync: nativeGitStatusSync,
+  gitTracked: nativeGitTracked,
+  gitTrackedSync: nativeGitTrackedSync,
   gitUntracked: nativeGitUntracked,
   gitUntrackedSync: nativeGitUntrackedSync,
 } = binding;
@@ -1395,7 +1399,7 @@ export function gitAttributeSync(
   return nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
 
-/** Whether env hands git config that can change which entries are untracked, or that git refuses: it is not read. */
+/** Whether env hands git config that can change which entries it lists, or that git refuses: it is not read. */
 function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
   const count = Number(env.GIT_CONFIG_COUNT || 0);
   if (env.GIT_CONFIG_PARAMETERS || !Number.isInteger(count) || count < 0) {
@@ -1470,6 +1474,64 @@ export async function gitUntracked(options?: GitUntrackedOptions): Promise<Buffe
 export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
   const args = gitUntrackedArgs(options);
   return args && nativeGitUntrackedSync(...args);
+}
+
+/** The native call's arguments; null when env's own config decides. */
+function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs | null {
+  const root = rootOf(options);
+  const env = options?.env ?? process.env;
+  if (envConfigDecides(env)) {
+    return null;
+  }
+  const indexFile = options?.indexFile;
+  return [
+    root,
+    gitEnv(env),
+    indexFile === undefined ? undefined : toAbsPosix(indexFile),
+    options?.folders,
+    options?.stage ?? false,
+  ];
+}
+
+/**
+ * The files in the index of the work tree holding `options.root`, byte for byte as `git ls-files -z` (with `stage`,
+ * `git ls-files -s -z`) prints them at its top, without a git process: names from the top in byte order, each ended by
+ * a NUL, an unmerged one once per stage, a submodule as one name. Reads the index again at each call, never the files.
+ * Runs on the native thread pool.
+ *
+ * `null` where git would fail or only git can tell:
+ * - no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere, or `root` lies in
+ *   the `.git` folder or a bare repository;
+ * - the index cannot be read, is split or sparse, or is of a version or holds an extension this does not know;
+ * - git's config is one {@link gitConfigEntries} answers `null` for because of its files or the repository's format;
+ * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+ *   `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+ * - a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
+ *
+ * `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` in `env` are not read: `root` and `indexFile` name what to list.
+ *
+ * @example
+ * ```ts
+ * const list = await gitTracked({ root: "/repo" });
+ * if (list === null) {
+ *   // ask git: `git ls-files -z`
+ * }
+ * const names = list?.toString().split("\0").slice(0, -1);
+ * ```
+ * @returns The list, empty when the index holds nothing or there is none yet, or `null`.
+ */
+export async function gitTracked(options?: GitTrackedOptions): Promise<Buffer | null> {
+  const args = gitTrackedArgs(options);
+  return args && nativeGitTracked(...args);
+}
+
+/**
+ * Synchronous variant of {@link gitTracked}: blocks the JS thread for the read.
+ * @returns The list, or `null` where git would fail or only git can tell.
+ */
+export function gitTrackedSync(options?: GitTrackedOptions): Buffer | null {
+  const args = gitTrackedArgs(options);
+  return args && nativeGitTrackedSync(...args);
 }
 
 /** Variables that make git read another repository or file than the ones found here. */

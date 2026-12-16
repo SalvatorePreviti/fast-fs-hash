@@ -70,6 +70,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
 | **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
 | **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
+| **Tracked files, no git process**             | [`gitTracked`](#git-tracked-files)                                                                                     |
 | **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
@@ -94,7 +95,7 @@ Every export, grouped by the job it does. Each links to its section.
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
+`gitAttributeSync`, `gitTrackedSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
 
 ---
 
@@ -715,6 +716,41 @@ The answer is `null` where only git can tell:
   looked for there;
 - `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
 - git computes the attribute (`builtin_…`).
+
+### Git tracked files
+
+`gitTracked(options?)` lists the files in a work tree's index, byte for byte as `git ls-files -z` prints them at its
+top, without running git: one read of the index, again at each call.
+
+```ts
+import { gitTracked, gitTrackedSync } from "fast-fs-hash";
+
+const list = await gitTracked({ root: "/repo" });
+const names = list?.toString().split("\0").slice(0, -1); // e.g. ["package.json", "src/index.ts"]
+const staged = gitTrackedSync({ root: "/repo", stage: true, folders: ["src"] }); // "100644 <id> 0\tsrc/index.ts\0"
+```
+
+The answer is a `Buffer`: names from the top in byte order, each ended by a NUL, an unmerged file once per stage, a
+submodule as one name. It is empty when the index holds nothing, or there is none yet.
+
+| Option      | Default               | Meaning                                                                                                                                                  |
+| ----------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`      | the working directory | a folder in the work tree, symlinks followed                                                                                                             |
+| `env`       | `process.env`         | the environment git's config is found by; its `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are not read                                               |
+| `indexFile` | the work tree's own   | the index to read, as `GIT_INDEX_FILE` names one                                                                                                         |
+| `folders`   | everything            | literal names from the top, as the index spells them: only entries at or under one are listed; one ending in `/` is a folder's alone; `[]` lists nothing |
+| `stage`     | `false`               | `-s`: each name after its entry's mode, object id and stage                                                                                              |
+
+It is `null` where git would fail or only git can tell:
+
+- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere, or `root` lies in the
+  `.git` folder or a bare repository;
+- the index cannot be read, is split or sparse, or is of a version or holds an extension this library does not know;
+- git's config is one [`gitConfigEntries`](#git-config-entries) answers `null` for because of its files or the
+  repository's format;
+- `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+  `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+- a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
 
 ### Git untracked files
 
