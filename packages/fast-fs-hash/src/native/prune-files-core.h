@@ -1046,8 +1046,7 @@ namespace fast_fs_hash {
     if (prune_held_by_delete_(from)) {
       return 0;
     }
-    return prune_entry_gone_(entry) ? 0
-                                    : -1;  // not the rename's error: a target folder removed meanwhile gives it too
+    return prune_entry_gone_(entry) ? 0 : -1;  // not the rename's error: a target folder removed meanwhile gives it too
   }
 
   /** Win32 counterpart of the POSIX prune_walk_tree_, on handles: a reparse point is never entered, only removed as

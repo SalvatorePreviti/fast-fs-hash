@@ -201,7 +201,7 @@ describe("pruneFiles moveTo", () => {
 
     expect([r1!.deleted + r2!.deleted, r1!.errors, r2!.errors, tree(dir)]).toEqual([200, 0, 0, {}]);
     const arrived = targets.flatMap((moveTo) => Object.entries(tree(moveTo)));
-    expect(arrived.sort()).toEqual(names.map((n) => [n, n]).sort());
+    expect(arrived.map(([name, text]) => `${name} ${text}`).sort()).toEqual(names.map((n) => `${n} ${n}`).sort());
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
