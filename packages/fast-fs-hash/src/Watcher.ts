@@ -6,7 +6,7 @@
  * @module
  */
 
-import { writeFile } from "node:fs/promises";
+import { promises } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
@@ -960,7 +960,7 @@ export class Watcher {
     if (path === undefined) {
       return bytes;
     }
-    await writeFile(path, bytes);
+    await promises.writeFile(path, bytes);
   }
 
   /**
