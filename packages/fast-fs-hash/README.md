@@ -667,7 +667,8 @@ const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 | `"modified"`  | other content, another type, or (with `core.fileMode`) another executable bit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `"deleted"`   | in the index, gone from disk (a folder there now, or behind a folder that is now a symlink, too)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `"untracked"` | not in the index, ignored or not (`GitIgnore` tells which)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `"untracked"` | not in the index, ignored or not (`ignored: true` tells them apart)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `"ignored"`   | with `ignored: true`: not in the index, left out by git's ignore rules                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `"tracked"`   | anything but a file (a folder, a symlink, a FIFO or socket) or a path gone, with index entries below it, as `git ls-files` lists them (under `core.ignoreCase` names fold, as for a file); a file there answers as a file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, in a `.git` folder, not in the index and behind a symlinked folder, a folder with no entry below, on neither disk nor index, an unreadable index or file, a FIFO or socket with no entry below, a non-ASCII name not in the index under `core.precomposeUnicode`, or a changed-looking file whose own attributes may have git convert it first: a named `filter`, its driver configured or not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf` (every such file where only git can read the attributes: `attr.tree`, a `core.attributesFile` under `~user/` or `%(prefix)/`, a `.gitattributes` in the index and not on disk). A filter line for other files leaves a file its answer |
@@ -676,6 +677,23 @@ const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 `GIT_CEILING_DIRECTORIES` lets git look; default the working directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
 for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink still a symlink there
 answers `"unknown"`.
+
+With `options.ignored`, an untracked file the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave out
+answers `"ignored"`, as `git status --ignored` marks it, in one call that reads the index and each ignore file once:
+
+```ts
+await gitStatus(["/repo/notes.txt", "/repo/dist/app.js"], { root: "/repo", ignored: true });
+// e.g. ["untracked", "ignored"]
+```
+
+A file below an ignored folder is ignored too, and a tracked one keeps its own state, whatever the rules say. An untracked
+file answers `"unknown"` where only git can tell its rules:
+
+- a `.gitignore` above it is marked skip-worktree, or `core.excludesFile` starts with `~user/` or `%(prefix)/`;
+- `env` sets `GIT_CONFIG_PARAMETERS`, or a `core.`, `extensions.` or `include` key by `GIT_CONFIG_COUNT`;
+- its name is not ASCII under `core.precomposeUnicode`;
+- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, git refuses
+  its config, or not every git knows its format or an extension.
 
 ### Git attributes of named files
 
@@ -693,7 +711,7 @@ const [eol] = gitAttributeSync(["/repo/src/a.ts"], "eol", { root: "/repo" });
 
 It reads, at each call, every file git does: `info/attributes`, the `.gitattributes` from the path's folder up to the
 top, `core.attributesFile` and the system file, with their `[attr]` macros. A path need not exist. The options are
-`gitStatus`'s. A `name` that is no attribute name is a `TypeError`.
+`gitStatus`'s `root` and `env`. A `name` that is no attribute name is a `TypeError`.
 
 The answer is `null` where only git can tell:
 
@@ -767,8 +785,8 @@ const own = gitConfigEntriesSync({ root: "/repo", local: true });
   the last one is the one git takes for a single value.
 - A key has its section and its name in lower case and its subsection as written. The value is unquoted, and `null` for a
   key written with no `=`, which git takes for true.
-- The options are `gitStatus`'s, and `local`: `true`, only the repository's own file and what it includes, as
-  `git config --local --includes --list`, the fastest; `"worktree"`, then those of the work tree's `config.worktree`
+- The options are `gitStatus`'s `root` and `env`, and `local`: `true`, only the repository's own file and what it
+  includes, as `git config --local --includes --list`, the fastest; `"worktree"`, then those of the work tree's `config.worktree`
   too, where git reads it. `root` is taken by its real path, as git does: below a link, the work tree is
   the one the link leads into.
 

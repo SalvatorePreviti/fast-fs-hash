@@ -94,6 +94,9 @@ export interface WatchNativeConfig {
   snapshotKey: string;
 }
 
+/** One gitStatus call's arguments, positional: `root` and the paths absolute, `/`-separated. */
+export type NativeGitStatusArgs = [root: string, paths: readonly string[], env: WatchNativeGitEnv, ignored: boolean];
+
 /** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
 export type NativeGitUntrackedArgs = [
   root: string,
@@ -401,9 +404,9 @@ export interface BindingExportNative {
   ): boolean;
   /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
   ignoreClear(this: void, handle: WatchNativeIgnoreHandle): void;
-  /** Each path's status code (an index into GIT_STATUS_NAMES); `root` and the paths absolute, `/`-separated. */
-  gitStatus(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Promise<Uint8Array>;
-  gitStatusSync(this: void, root: string, paths: readonly string[], env: WatchNativeGitEnv): Uint8Array;
+  /** Each path's status code (an index into GIT_STATUS_NAMES). */
+  gitStatus(this: void, ...args: NativeGitStatusArgs): Promise<Uint8Array>;
+  gitStatusSync(this: void, ...args: NativeGitStatusArgs): Uint8Array;
   /** The attribute `name`'s state for each path, null where only git can tell; `root` and the paths as gitStatus. */
   gitAttribute(
     this: void,

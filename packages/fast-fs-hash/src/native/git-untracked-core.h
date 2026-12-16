@@ -473,23 +473,11 @@ namespace fast_fs_hash {
       GitStampedFiles files;
       std::string commonDir;
       git_top_dirs_(this->top_, files, this->gitDir_, commonDir);
-      if (!git_is_directory_(this->gitDir_, commonDir)) {
-        return false;  // git looks further up, or stops
-      }
       GitConfig config;
       const GitEnv & env = this->options_.env;
       git_read_configs_(env, git_system_files_(env), git_xdg_dir_(env), config, files, this->gitDir_, commonDir);
-      if (commonDir == this->gitDir_ || config.worktreeConfig) {  // else a linked worktree's, which neither decides
-        if (config.bare) {
-          return false;
-        }
-        const std::string & worktree = config.worktree;
-        if (
-          !worktree.empty() &&
-          git_realpath_(git_absolute_(worktree) ? worktree : this->gitDir_ + "/" + worktree) != this->top_
-        ) {
-          return false;
-        }
+      if (!git_is_work_tree_(this->top_, this->gitDir_, commonDir, config)) {
+        return false;
       }
       this->fold_ = config.ignoreCase == 1;
       this->precompose_ = config.precomposeUnicode;
