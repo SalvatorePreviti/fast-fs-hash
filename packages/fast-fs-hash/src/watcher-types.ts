@@ -1,7 +1,8 @@
 /**
  * A file's state against its work tree's git index, as `git diff` (the work tree against the index) and
  * `git ls-files --others` tell it:
- * - `"clean"`: its content and mode are the index's (an assume-unchanged or skip-worktree entry too).
+ * - `"clean"`: its content and mode are the index's, or git does not compare it: marked assume-unchanged, or
+ *   skip-worktree but, in a sparse checkout, for a file that is on disk.
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
  * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
@@ -73,9 +74,10 @@ export interface GitTrackedOptions extends GitTreeOptions {
   folders?: readonly string[] | undefined;
   /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
   stage?: boolean | undefined;
-  /** Only the entries git status does not compare with the disk: marked assume-unchanged or skip-worktree, which
-   *  `git ls-files -v` tags with a lower-case letter or `S`. Default `false`. */
-  hidden?: boolean | undefined;
+  /** Only the entries git status compares with nothing on disk, which `git ls-files -v` tags with a lower-case letter
+   *  or `S`: marked assume-unchanged, or skip-worktree but, in a sparse checkout, for a file that is on disk (each one
+   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true). Default `false`. */
+  unchecked?: boolean | undefined;
 }
 
 /** Options for {@link gitUntracked} / {@link gitUntrackedSync}. */

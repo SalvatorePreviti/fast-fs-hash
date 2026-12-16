@@ -106,7 +106,7 @@ export type NativeGitTrackedArgs = [
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
   stage: boolean,
-  hidden: boolean,
+  unchecked: boolean,
 ];
 
 /** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */

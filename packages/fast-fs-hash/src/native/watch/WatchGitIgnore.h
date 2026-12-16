@@ -440,6 +440,8 @@ namespace fast_fs_hash {
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
     bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
+    bool sparseCheckout = false;  // core.sparseCheckout
+    bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
   };
 
   /** The file core.excludesFile or core.attributesFile names (`value` as written, null when unset) for the tree at
@@ -973,7 +975,7 @@ namespace fast_fs_hash {
       scope.refuse();
       return;
     }
-    enum class Section : uint8_t { OTHER, ATTR, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
+    enum class Section : uint8_t { OTHER, ATTR, SPARSE, CORE, EXTENSIONS, INCLUDE, INCLUDE_IF, REMOTE };
     Section section = Section::OTHER;
     std::string condition;  // Section::INCLUDE_IF's subsection
     std::string prefix;  // the section's part of an entry's key
@@ -1039,6 +1041,8 @@ namespace fast_fs_hash {
           section = Section::CORE;
         } else if (!sub && name == "attr") {
           section = Section::ATTR;
+        } else if (!sub && name == "sparse") {
+          section = Section::SPARSE;
         } else if (!sub && name == "extensions" && role == GitConfigRole::REPOSITORY) {
           section = Section::EXTENSIONS;
         } else if (!sub && name == "include") {
@@ -1158,6 +1162,10 @@ namespace fast_fs_hash {
           config.attributesFile = std::move(value);
         } else if (section == Section::ATTR && key == "tree") {
           config.attrTree = true;
+        } else if (section == Section::CORE && key == "sparsecheckout") {
+          config.sparseCheckout = git_config_bool_(value, bare);
+        } else if (section == Section::SPARSE && key == "expectfilesoutsideofpatterns") {
+          config.sparseExpectsFiles = git_config_bool_(value, bare);
         } else if (section == Section::CORE && key == "repositoryformatversion" && role == GitConfigRole::REPOSITORY) {
           config.versioned = true;
         } else if (section == Section::EXTENSIONS && key == "objectformat" && !bare) {
