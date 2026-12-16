@@ -14,6 +14,7 @@
 #include "watch/WatchGitState.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -423,11 +424,7 @@ namespace fast_fs_hash {
       );
     };
 
-    GitConversions conversions(tree, env, [&](const std::string & name) {
-      return std::ranges::any_of(range(name), [](const GitStatusEntry & named) {
-        return (named.entry.mode() >> 12) == GIT_MODE_TYPE_FILE;
-      });
-    });
+    std::optional<GitConversions> conversions;  // once a file's content must tell
 
     GitStatusFolders folders(top);
     std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
@@ -513,21 +510,26 @@ namespace fast_fs_hash {
         changed = changed || (config.trustCtime && (entry.field(0) != st.ctimeSec || entry.field(1) != st.ctimeNsec)) ||
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
+      const uint32_t indexedSize = entry.field(9);
+      const bool resized = indexedSize != static_cast<uint32_t>(st.size);
+      if (!changed && !resized && indexSec > entry.field(2)) {
+        out[i] = GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
+        continue;
+      }
+      if (!st.link && !conversions) {
+        conversions.emplace(tree, env, [&](const std::string & name) {
+          return std::ranges::any_of(range(name), [](const GitStatusEntry & named) {
+            return (named.entry.mode() >> 12) == GIT_MODE_TYPE_FILE;
+          });
+        });
+      }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
-      const uint8_t level = st.link ? GIT_CONVERTS_NONE : conversions.of(path);
+      const uint8_t level = st.link ? GIT_CONVERTS_NONE : conversions->of(path);
       if (level == GIT_CONVERTS_MORE) {
         continue;  // the content git compares is what a filter or an encoding makes of it: unknown
       }
-      const uint32_t indexedSize = entry.field(9);
-      if (indexedSize != static_cast<uint32_t>(st.size)) {
-        if (indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
-          out[i] = GIT_STATUS_MODIFIED;
-          continue;
-        }
-        changed = true;
-      }
-      if (!changed && indexSec > entry.field(2)) {
-        out[i] = GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
+      if (resized && indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
+        out[i] = GIT_STATUS_MODIFIED;
         continue;
       }
       uint8_t oid[32];

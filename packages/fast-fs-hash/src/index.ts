@@ -108,6 +108,8 @@ export {
   getWatchEventsSince,
   gitAttribute,
   gitAttributeSync,
+  gitConfigEntries,
+  gitConfigEntriesSync,
   gitStatus,
   gitStatusSync,
   gitUntracked,
@@ -118,6 +120,8 @@ export {
   writeWatchSnapshot,
 } from "./Watcher";
 export type {
+  GitConfigEntry,
+  GitConfigOptions,
   GitFileStatus,
   GitIgnoreOptions,
   GitStatusOptions,

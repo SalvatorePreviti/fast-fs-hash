@@ -276,38 +276,6 @@ namespace fast_fs_hash {
     }
   };
 
-  /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref). */
-  inline bool git_is_head_(const std::string & head) {
-#ifndef _WIN32
-    char target[6] = {};
-    if (::readlink(head.c_str(), target, 5) >= 0) {
-      return std::strcmp(target, "refs/") == 0;
-    }
-#endif
-    std::string text;
-    if (!git_read_file_(head, text, false, nullptr)) {
-      return false;
-    }
-    if (text.starts_with("ref:")) {
-      const size_t ref = text.find_first_not_of(" \t\n\r", 4);
-      return ref != std::string::npos && text.compare(ref, 5, "refs/") == 0;
-    }
-    return text.size() >= 40 && text.find_first_not_of("0123456789abcdefABCDEF") >= 40;
-  }
-
-  /** Whether git takes `gitDir` for a git directory (setup.c is_git_directory): a HEAD, and the common directory's
-   *  objects and refs. */
-  inline bool git_is_directory_(const std::string & gitDir, const std::string & commonDir) {
-    if (!git_is_head_(gitDir + "/HEAD")) {
-      return false;
-    }
-#ifndef _WIN32
-    return ::access((commonDir + "/objects").c_str(), X_OK) == 0 && ::access((commonDir + "/refs").c_str(), X_OK) == 0;
-#else
-    return git_exists_(commonDir + "/objects") && git_exists_(commonDir + "/refs");
-#endif
-  }
-
   /** Names that are one where the repository folds case. */
   using GitNameSet = std::unordered_set<std::string, GitStatusNameHash, GitStatusNameEqual>;
 

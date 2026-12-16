@@ -382,6 +382,35 @@ describe("gitUntracked", () => {
   if (!isWindows) {
     untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);
   }
+  const unversioned = (text: string) => (top: string) => {
+    git(top, ["config", "--unset", "core.repositoryformatversion"]);
+    configure(text)(top);
+  };
+  it.each<[string, (top: string) => void]>([
+    ["core.bare with no core.repositoryformatversion", unversioned("[core]\n\tbare = true\n")],
+    ["core.worktree with no core.repositoryformatversion", unversioned("[core]\n\tworktree = ../a\n")],
+    [
+      "core.bare in a file the config includes",
+      (top) => {
+        writeFileSync(join(top, ".git", "more"), "[core]\n\tbare = true\n");
+        configure("[include]\n\tpath = more\n")(top);
+      },
+    ],
+    [
+      "core.worktree in a file the config includes",
+      (top) => {
+        writeFileSync(join(top, ".git", "more"), "[core]\n\tworktree = ../a\n");
+        configure("[include]\n\tpath = more\n")(top);
+      },
+    ],
+  ])("lists what git lists, which does not count %s", (_name, change) => {
+    const top = copy("commit");
+    change(top);
+    const list = split(gitUntrackedSync({ root: top, env: ENV }));
+    expect(list).toEqual(listed(top));
+    expect(list).toContain("a/new.txt");
+  });
+
   it.each(untellable)("answers null: %s", async (_name, change, set = {}) => {
     const top = copy("commit");
     const options = { env: ENV, ...set, root: top };

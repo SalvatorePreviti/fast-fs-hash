@@ -55,6 +55,10 @@ namespace fast_fs_hash {
     "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"
   };
 
+  /** Where a bracket range is cut in two, each the last byte of its part: about the capitals, as wildmatch folds a
+   *  range's two ends where git folds the character only, and below 0x80, which a signed char sorts first. */
+  inline constexpr std::array<unsigned char, 3> IGNORE_RANGE_ENDS{'@', 'Z', 0x7f};
+
   /** One gitignore(5) pattern, parsed. */
   struct IgnorePattern {
     std::string glob;  // matched against the path relative to the rules' base folder
@@ -64,19 +68,16 @@ namespace fast_fs_hash {
     bool dirOnly = false;  // a trailing `/`: matches folders only
     bool anchored = false;  // a `/` before the end: matched against the whole relative path, else its last name
 
-    /** Reads the glob of a gitignore or gitattributes pattern, its `!` and trailing `/` taken off: a `**` not between
-     *  slashes is a plain `*`. False when it never matches: empty, or brackets no character matches. */
-    bool parse(std::string_view text) {
+    /** A git pattern as wildmatch reads it onto `norm`, rewritten where the two read it apart: a `**` not between
+     *  slashes is a plain `*`. False when it never matches: brackets no character matches. */
+    static bool normalize(std::string_view text, std::string & norm) {
       const size_t n = text.size();
-      if (n == 0) {
-        return false;
-      }
-      std::string norm;
       norm.reserve(n);
       for (size_t i = 0; i < n;) {
         const char cur = text[i];
         if (cur == '\\' && i + 1 < n) {
-          norm.append(text, i, 2);
+          const bool capital = text[i + 1] >= 'A' && text[i + 1] <= 'Z';  // git folds none escaped, wildmatch does
+          norm.append(capital ? "[" : "").append(text, i, 2).append(capital ? "]" : "");
           i += 2;
         } else if (cur == '*') {
           size_t j = i;
@@ -96,6 +97,16 @@ namespace fast_fs_hash {
           norm.push_back(cur);
           ++i;
         }
+      }
+      return true;
+    }
+
+    /** Reads the glob of a gitignore or gitattributes pattern, its `!` and trailing `/` taken off. False when it never
+     *  matches. */
+    bool parse(std::string_view text) {
+      std::string norm;
+      if (text.empty() || !normalize(text, norm)) {
+        return false;
       }
       this->anchored = text.find('/') != std::string_view::npos;  // git counts one in brackets too
       if (norm[0] == '/') {
@@ -155,9 +166,9 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** The bracket expression starting `text` onto `out`, rewritten where wildmatch and git read it apart: no `/`
-     *  among its members (git never matches one), a reversed range as its first character, one across 0x80 in two. Its
-     *  length in `text`; 0 when nothing matches it: unclosed, an unknown class, or left with no member. */
+    /** The bracket expression starting `text` onto `out` as normalize does: no `/` among its members (git never matches
+     *  one), a reversed range its first character, the others cut at IGNORE_RANGE_ENDS. Its length in `text`; 0 when
+     *  nothing matches it: unclosed, an unknown class, or left with no member. */
     static size_t bracket_(std::string_view text, std::string & out) {
       const size_t n = text.size();
       const bool negated = n > 1 && (text[1] == '!' || text[1] == '^');
@@ -171,11 +182,8 @@ namespace fast_fs_hash {
         member = i < n ? text[i] : '\0';
         return i++ < n;
       };
-      const auto range = [&](char from, char to) {
-        out.append({'\\', from});
-        if (to != from) {
-          out.append({'-', '\\', to});
-        }
+      const auto range = [&](unsigned char from, unsigned char to) {
+        out.append({'\\', static_cast<char>(from), '-', '\\', static_cast<char>(to)});
       };
       while (i >= n || text[i] != ']' || i == first) {
         if (text.substr(std::min(i, n)).starts_with("[:")) {
@@ -189,18 +197,27 @@ namespace fast_fs_hash {
             continue;
           }
         }
-        char low;
-        char high;
-        if (!take(low)) {
+        char from;
+        char last;
+        if (!take(from)) {
           return 0;
         }
-        high = low;
+        bool single = true;  // git folds a range, `A-A` too, and no lone member
+        last = from;
         if (i + 1 < n && text[i] == '-' && text[i + 1] != ']') {
           ++i;
-          if (!take(high)) {
+          if (!take(last)) {
             return 0;
           }
-          high = static_cast<unsigned char>(high) < static_cast<unsigned char>(low) ? low : high;
+          single = static_cast<unsigned char>(last) < static_cast<unsigned char>(from);
+        }
+        auto low = static_cast<unsigned char>(from);
+        const auto high = static_cast<unsigned char>(last);
+        if (single) {
+          if (low != '/') {
+            out.append({'\\', from});
+          }
+          continue;
         }
         if (low == '/') {
           if (high == '/') {
@@ -208,9 +225,11 @@ namespace fast_fs_hash {
           }
           ++low;
         }
-        if (static_cast<unsigned char>(low) < 0x80 && static_cast<unsigned char>(high) >= 0x80) {
-          range(low, '\x7f');  // wildmatch's char may be signed, where 0x80 sorts below it
-          low = '\x80';
+        for (const unsigned char end : IGNORE_RANGE_ENDS) {
+          if (low <= end && end < high) {
+            range(low, end);
+            low = end + 1;
+          }
         }
         range(low, high);
       }
@@ -225,6 +244,16 @@ namespace fast_fs_hash {
       return i + 1;
     }
   };
+
+  /** Whether git's wildmatch of `pattern` takes the whole of `text`, a `*` crossing no `/`; `fold`: ignoring ASCII
+   *  case. */
+  inline bool watch_git_match(std::string_view pattern, const char * text, bool fold = false) {
+    std::string norm;
+    // wildmatch's flags are int macros
+    // NOLINTNEXTLINE(bugprone-signed-bitwise)
+    const int flags = fold ? WATCH_GLOB_FLAGS | WM_CASEFOLD : WATCH_GLOB_FLAGS;
+    return IgnorePattern::normalize(pattern, norm) && ::wildmatch(norm.c_str(), text, flags) == WM_MATCH;
+  }
 
   /** One source's gitignore(5) lines, the last match deciding, each path matched relative to the rules' base folder. */
   struct IgnoreRules {

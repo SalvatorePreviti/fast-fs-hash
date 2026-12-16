@@ -136,7 +136,7 @@ int wildmatch(const char *pattern, const char *string, int flags)
                 }
             } else if (c == '/') {
                 if (wild) {
-                    slash = strchr(stringstart, '/');
+                    slash = strchr(string, '/');
                     if (!slash) {
                         return WM_NOMATCH;
                     }
