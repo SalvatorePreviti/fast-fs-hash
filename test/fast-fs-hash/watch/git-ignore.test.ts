@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -425,6 +426,22 @@ describe("GitIgnore", () => {
       "keep/BUILD-1.ZIP",
       "keep/a/SUB/X.TXT",
     ]);
+  });
+
+  it("matches the names around a '**' each with a part of the path of its own, as git does", () => {
+    const dir = tree({
+      ".git/objects/": "",
+      ".git/refs/": "",
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".gitignore": "a/c/**/c/d\n",
+    });
+    const rels = ["a/c/d", "a/c/c/d", "a/c/x/c/d"];
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+    const said = spawnSync("git", ["check-ignore", "--no-index", ...rels], { cwd: dir, env, encoding: "utf8" });
+    const ignored = said.stdout.trim().split("\n");
+
+    expect(ignored).toEqual(["a/c/c/d", "a/c/x/c/d"]);
+    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual(ignored);
   });
 
   it("reads brackets as git does: a reversed range is its first character, a '/' no member, an unclosed one never matches", () => {

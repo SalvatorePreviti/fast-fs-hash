@@ -183,6 +183,7 @@ describe("gitAttribute", () => {
   it.each([false, true])("matches a pattern as git does, brackets and stars too, core.ignoreCase %s", (ignoreCase) => {
     const patterns = [
       ..."a A *.b a* *b /a a/b /a/b a/ ** /** a/** **/b **/a/b a/**/b a/**b **a *** ?".split(" "),
+      ..."a/b/**/b/b a/**/b/**/b **/a/**/a/b a/x/**/x/b".split(" "), // no part of a path twice
       ..."a? [ab] [!a] [^a] [a-c] [c-a] [b-a]b [A] [a/b] [/] [!/] x[/]b [/-9] [.-9] [--9] [a-] [!-a] []a] [!]a]".split(
         " ",
       ),

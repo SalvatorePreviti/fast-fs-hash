@@ -763,24 +763,41 @@ const own = gitConfigEntriesSync({ root: "/repo", local: true });
 - A key has its section and its name in lower case and its subsection as written. The value is unquoted, and `null` for a
   key written with no `=`, which git takes for true.
 - The options are `gitStatus`'s, and `local`: only the repository's own file and what it includes, as
-  `git config --local --includes --list`.
+  `git config --local --includes --list`. `root` is taken by its real path, as git does: below a link, the work tree is
+  the one the link leads into.
 
 The answer is `null`, never a part of the list, where git would fail or only git can tell:
 
 - git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest past
   git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
-- no work tree holds `root`, or `root` is in a bare repository or in the `.git` folder; with `local`, the repository has
-  no config file;
-- only some versions of git know the repository's format, one of its extensions or an `includeIf` condition;
-- an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or an `onbranch:` condition meets a
-  reftable repository;
-- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is set, or without `local`
-  `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts); a `GIT_CONFIG_COUNT` entry is one git
-  refuses, includes a file or sets a remote's URL; or the environment names a home or a config file by a relative path;
-- the system's file cannot be found, as no `git` is on `PATH` or on Windows, where it is not looked for, unless
-  `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set.
+- a key or a value is not valid UTF-8, which a string cannot hold;
+- `root` is no folder, no work tree holds its real path, or that lies in a bare repository, in the `.git` folder or
+  below a `.git` that is no valid git directory; with `local`, the repository has no config file;
+- the work tree's top is on another file system than `root` (but on Windows) and `GIT_DISCOVERY_ACROSS_FILESYSTEM` is
+  not true;
+- the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder (git
+  itself takes an absolute one whose last folder alone is missing);
+- only some versions of git know the repository's format, one of its extensions (even where no
+  `core.repositoryformatversion` makes git read them) or an `includeIf` condition; or a number in one of these has a
+  unit or another base;
+- an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or such a condition starts from a home
+  that does not resolve;
+- a `gitdir:` condition matches only the spelling `root` or a linked `.git` gives the git directory, not its real path:
+  git takes the spelling from the `PWD` it is started with;
+- an `onbranch:` condition meets a reftable repository, a `HEAD` that is a symlink, or a branch that names another ref
+  or holds no object id;
+- a remote's `url` has no value, or stands in a file an `includeIf` includes, where a `hasconfig:` condition asks for
+  the URLs;
+- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is
+  set, `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM`
+  is no boolean;
+- a `GIT_CONFIG_COUNT` entry is one git refuses, includes a file or sets a remote's URL, or the environment names a home
+  or a config file by a relative path;
+- the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on
+  `PATH`, the first one is a script or lies in `/nix/store`, or on Windows, where it is not looked for.
 
-The repository's files are read even where git refuses them for their owner (`safe.directory`).
+The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with another
+`sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
 
 ### Dispose
 

@@ -49,6 +49,8 @@ export interface WatchNativeGitEnv {
   noSystem: string;
   /** GIT_ATTR_NOSYSTEM, a git boolean; empty when unset. */
   attrNoSystem: string;
+  /** GIT_DISCOVERY_ACROSS_FILESYSTEM, a git boolean; empty when unset. */
+  acrossFilesystem: string;
   /** PATH: the git whose system files are read. */
   path: string;
   /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */

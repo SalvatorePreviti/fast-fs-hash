@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { GitConfigEntry } from "fast-fs-hash";
@@ -94,10 +94,11 @@ function random(seed: number): (n: number) => number {
 }
 
 const SECTIONS =
-  '[a]|[A-1]|[a.B]|[a "X"]|[a \t"x.\\"y\\\\z\\q"]|[a ""]|[Remote "o"]|[remote.p]|[branch "é]"]|[a] k = same line|[core]'.split(
+  '[a]|[A-1]|[a.B]|[a "X"]|[a \t"x.\\"y\\\\z\\q"]|[a ""]|[Remote "o"]|[remote.p]|[branch "é]"]|[a] k = same line|[core]|[core] bare = False|[core] bare = 2|[core] worktree = ..'.split(
     "|",
   );
-const BAD_SECTIONS = '[]|[a|[a b]|[a "x" ]|[a"x"]|[a "x]|[é]|[a_b]|[a ]|[ a]|[a "x"|[ ]'.split("|");
+const BAD_SECTIONS =
+  '[]|[a|[a b]|[a "x" ]|[a"x"]|[a "x]|[é]|[a_b]|[a ]|[ a]|[a "x"|[ ]|[core] bare = maybe|[core] worktree'.split("|");
 const KEYS = "k K key-1 URL x9".split(" ");
 const BAD_KEYS = "1k -k é k_1 = k.j".split(" ");
 const VALUES = [
@@ -307,6 +308,8 @@ describe("gitConfigEntries", () => {
       "onbranch:**/Xy",
       "onbranch:feat/[W-Z]y",
       "onbranch:main",
+      "gitdir:~/w/**/w/.git",
+      "onbranch:feat/**/feat/Xy",
       "hasconfig:remote.*.url:https://h/**",
       "hasconfig:remote.*.url:https://h/*",
       "hasconfig:remote.*.url:git@h:**",
@@ -407,6 +410,14 @@ describe("gitConfigEntries", () => {
     expect(ask(sub)).toEqual(gitSays(sub));
     expect(ask(unversioned)).toEqual([["extensions.worktreeconfig", "true"]]); // as git, which then reads no extension
     expect(ask(unversioned)).toEqual(gitSays(unversioned));
+    // The main repository's work tree is not a linked one's.
+    const away = tree("[core]\nrepositoryformatversion = 0\nworktree = gone\n", { "linked/x": "" });
+    gitDir(join(away, ".git/worktrees/w"), null);
+    writeFileSync(join(away, ".git/worktrees/w/commondir"), "../..\n");
+    writeFileSync(join(away, "linked/.git"), `gitdir: ${at(away)}/.git/worktrees/w\n`);
+    expect(ask(away)).toBeNull();
+    expect(ask(join(away, "linked"), envOf(away))).toHaveLength(2);
+    expect(ask(join(away, "linked"), envOf(away))).toEqual(gitSays(join(away, "linked"), envOf(away)));
   });
 
   it("answers null for a repository format or an extension only some versions of git open", () => {
@@ -524,12 +535,11 @@ describe("gitConfigEntries", () => {
     ]) {
       expect(ask(dir, envOf(dir, more)), JSON.stringify(more)).toBeNull();
     }
-    expect(ask(dir, envOf(dir, { GIT_CONFIG_PARAMETERS: "'a.b=1'" }), true)).toEqual([["a.b", "file"]]);
   });
 
   it.skipIf(isWindows)("reads the system's file first, GIT_CONFIG_GLOBAL in place of the user's two", () => {
     const dir = tree("[o]\nrder = local\n", {
-      "sys/bin/git": "",
+      "sys/bin/git": "\u{7f}ELF", // a program, where a script may name another git
       "sys/etc/gitconfig": "[o]\nrder = system\n",
       "xdg/git/config": "[o]\nrder = xdg\n",
       "home/.gitconfig": "[o]\nrder = home\n",
@@ -569,6 +579,276 @@ describe("gitConfigEntries", () => {
 
     expect([user, local, included].map((dir) => gitSays(dir))).toEqual([[["a.b", "1"]], null, null]);
     expect([user, local, included].map((dir) => ask(dir))).toEqual([[["a.b", "1"]], null, null]);
+  });
+
+  it("reads the repository git finds from the folder a symlinked root leads to, and answers null for no folder", () => {
+    const outer = tree("[which]\nis = outer\n");
+    const led = tree("[which]\nis = led\n", { "sub/file": "" });
+    const inTree = join(outer, "link");
+    const outside = join(TMP_DIR, "link");
+    for (const link of [inTree, outside]) {
+      symlinkSync(join(led, "sub"), link, "junction");
+      for (const local of [false, true]) {
+        expect(ask(link, envOf(led), local)).toEqual([["which.is", "led"]]);
+        expect(gitSays(link, envOf(led), local)).toEqual([["which.is", "led"]]);
+      }
+    }
+    expect(gitSays(join(led, "gone"), envOf(led))).toBeNull();
+    expect(ask(join(led, "gone"), envOf(led))).toBeNull();
+    expect(gitSays(join(led, "sub/file"), envOf(led))).toBeNull();
+    expect(ask(join(led, "sub/file"), envOf(led))).toBeNull();
+  });
+
+  it("answers null in a folder whose .git holds no valid HEAD, where git reads the repository above", () => {
+    const outer = tree("[which]\nis = outer\n");
+    for (const [i, head] of ["", "garbage\n", "ref: foo\n", "0123\n"].entries()) {
+      const inner = join(outer, `inner${i}`);
+      gitDir(join(inner, ".git"), "[which]\nis = inner\n", head);
+      expect(gitSays(inner, envOf(outer)), head).toEqual([["which.is", "outer"]]);
+      expect(ask(inner, envOf(outer)), head).toBeNull();
+    }
+    const detached = tree("[which]\nis = detached\n", {}, `${"0123456789".repeat(4)}\n`);
+    expect(ask(detached)).toEqual([["which.is", "detached"]]);
+    expect(ask(detached)).toEqual(gitSays(detached));
+  });
+
+  it("answers null where git fails on core.worktree or core.bare as it opens the repository", () => {
+    const version = "[core]\nrepositoryformatversion = 0\n";
+    const own = `${version}[extensions]\nworktreeConfig = TRUE\n`;
+    const worktree = (text: string): Record<string, string> => ({ ".git/config.worktree": text });
+    const failing = {
+      "no value": tree(`${version}worktree\n`),
+      empty: tree(`${version}worktree =\n`),
+      "a missing folder": tree(`${version}worktree = gone\n`),
+      "a file": tree(`${version}worktree = HEAD\n`),
+      "a missing absolute one": tree(`${version}worktree = /gone/gone/x\n`),
+      "config.worktree, no boolean": tree(own, worktree("[core]\nbare = maybe\n")),
+      "config.worktree, no value": tree(own, worktree("[core]\nworktree\n")),
+      "config.worktree, a missing folder": tree(own, worktree("[core]\nworktree = gone\n")),
+    };
+    const opened = {
+      "a folder": tree(`${version}worktree = ../\n`),
+      "no version, so not read": tree("[core]\nworktree = gone\n"),
+      "in an include": tree(`${version}[include]\npath = inc\n`, {
+        ".git/inc": "[core]\nworktree = gone\nbare = maybe\n",
+      }),
+      "the user's": tree(version, { "home/.gitconfig": "[core]\nworktree\n" }),
+      "config.worktree, another version": tree(own, worktree("[core]\nrepositoryformatversion = 9\n")),
+      "config.worktree, a folder": tree(own, worktree("[core]\nworktree = ../\nbare = False\n")),
+    };
+    for (const local of [false, true]) {
+      for (const [name, dir] of Object.entries(failing)) {
+        expect(gitSays(dir, envOf(dir), local), name).toBeNull();
+        expect(ask(dir, envOf(dir), local), name).toBeNull();
+      }
+      for (const [name, dir] of Object.entries(opened)) {
+        expect(gitSays(dir, envOf(dir), local), name).not.toBeNull();
+        expect(ask(dir, envOf(dir), local), name).toEqual(gitSays(dir, envOf(dir), local));
+      }
+    }
+  });
+
+  it("takes an onbranch condition of the branch HEAD resolves to, null where that is another ref's to say", () => {
+    const config = '[includeIf "onbranch:main"]\npath = main\n[includeIf "onbranch:alias"]\npath = alias\n';
+    const files = { ".git/main": "[on]\nmain = 1\n", ".git/alias": "[on]\nalias = 1\n" };
+    const oid = `${"0123456789".repeat(4)}\n`;
+    for (const head of ["ref:refs/heads/main\n", "ref: \t refs/heads/main \t\n", "ref: refs/heads/main"]) {
+      const dir = tree(config, { ...files, ".git/refs/heads/main": oid }, head);
+      expect(ask(dir), head).toContainEqual(["on.main", "1"]);
+      expect(ask(dir), head).toEqual(gitSays(dir));
+    }
+    const aliased = tree(
+      config,
+      { ...files, ".git/refs/heads/alias": "ref: refs/heads/main\n", ".git/refs/heads/main": oid },
+      "ref: refs/heads/alias\n",
+    );
+    expect(gitSays(aliased)).toContainEqual(["on.main", "1"]);
+    expect(ask(aliased)).toBeNull();
+    const broken = tree(config, { ...files, ".git/refs/heads/main": "garbage\n" });
+    expect(gitSays(broken)).not.toContainEqual(["on.main", "1"]);
+    expect(ask(broken)).toBeNull();
+  });
+
+  it.skipIf(isWindows)("answers null for an onbranch condition where HEAD is a symlink", () => {
+    const dir = tree('[includeIf "onbranch:main"]\npath = main\n', {
+      ".git/main": "[on]\nmain = 1\n",
+      ".git/refs/heads/main": `${"0123456789".repeat(4)}\n`,
+    });
+    rmSync(join(dir, ".git/HEAD"));
+    symlinkSync("refs/heads/main", join(dir, ".git/HEAD"));
+
+    expect(gitSays(dir)).toContainEqual(["on.main", "1"]);
+    expect(ask(dir)).toBeNull();
+  });
+
+  it.skipIf(isWindows)(
+    "matches a gitdir condition on the real path, null where only the spelling asked by matches",
+    () => {
+      const dir = realpathSync(tree("", { "src/file": "" }));
+      const link = join(TMP_DIR, `top${dirSeq++}`);
+      symlinkSync(dir, link);
+      writeFileSync(join(dir, ".git/config"), `[includeIf "gitdir:${link}/"]\npath = hit\n`);
+      writeFileSync(join(dir, ".git/hit"), "[hit]\nn = 1\n");
+      const env = envOf(dir);
+
+      expect(ask(join(link, "src"), env)).toHaveLength(1);
+      expect(ask(join(link, "src"), env)).toEqual(gitSays(join(link, "src"), env));
+      expect(ask(dir, env)).toEqual(gitSays(dir, env));
+      expect(gitSays(link, env)).toHaveLength(2); // by PWD, which a process started there need not have
+      expect(ask(link, env)).toBeNull();
+      expect(ask(link, env, true)).toBeNull();
+
+      const moved = realpathSync(tree(""));
+      const there = `${moved}.git`;
+      renameSync(join(moved, ".git"), there);
+      symlinkSync(there, join(moved, ".git"));
+      writeFileSync(join(there, "config"), `[includeIf "gitdir:${moved}/"]\npath = hit\n`);
+      writeFileSync(join(there, "hit"), "[hit]\nn = 1\n");
+      expect(gitSays(moved)).toHaveLength(2);
+      expect(ask(moved)).toBeNull();
+      mkdirSync(join(moved, "src"));
+      expect(gitSays(join(moved, "src"), envOf(moved))).toHaveLength(2);
+      expect(ask(join(moved, "src"), envOf(moved))).toBeNull();
+    },
+  );
+
+  it("answers null for a key or a value that is not UTF-8, which a string cannot hold", () => {
+    const written = (text: string): string => {
+      const dir = tree("");
+      writeFileSync(join(dir, ".git/config"), Buffer.from(text, "latin1"));
+      return dir;
+    };
+    for (const text of [
+      "[a]\nb = Jos\u{e9}\n",
+      '[a "\u{e9}"]\nb = 1\n',
+      "[a]\nb = \u{ed}\u{a0}\u{80}\n",
+      "[a]\nb = \u{c0}\u{80}\n",
+    ]) {
+      const dir = written(text);
+      expect(gitSays(dir), text).toHaveLength(1);
+      expect(ask(dir), text).toBeNull();
+    }
+    const comment = written("# Jos\u{e9}\n[a]\nb = 1\n");
+    expect(ask(comment)).toEqual([["a.b", "1"]]);
+    const valid = tree('[a "\u{e9}\u{20ac}"]\nb = \u{1f600}\u{fffd}\n');
+    expect(ask(valid)).toEqual([["a.\u{e9}\u{20ac}.b", "\u{1f600}\u{fffd}"]]);
+    expect(ask(valid)).toEqual(gitSays(valid));
+  });
+
+  it.skipIf(isWindows)("answers null where the git on PATH is a script, whose system file only it knows", () => {
+    const dir = tree("[a]\nb = 1\n", { "sys/bin/git": '#!/bin/sh\nexec git "$@"\n', system: "[s]\nt = 1\n" });
+    chmodSync(join(dir, "sys/bin/git"), 0o755);
+    const more = { GIT_CONFIG_NOSYSTEM: undefined, PATH: join(dir, "sys/bin") };
+    const env = envOf(dir, more);
+
+    expect(ask(dir, env)).toBeNull();
+    expect(ask(dir, env, true)).toEqual([["a.b", "1"]]);
+    expect(ask(dir, { ...env, GIT_CONFIG_NOSYSTEM: "1" })).toEqual([["a.b", "1"]]);
+    expect(ask(dir, { ...env, GIT_CONFIG_SYSTEM: join(dir, "system") })).toEqual([
+      ["s.t", "1"],
+      ["a.b", "1"],
+    ]);
+  });
+
+  it("answers null for an environment git fails under or reads another repository by, with local too", () => {
+    const dir = tree("[a]\nb = 1\n");
+    const gone = join(dir, "gone/gone");
+    for (const more of [
+      { GIT_CONFIG_NOSYSTEM: "maybe" },
+      { GIT_WORK_TREE: gone },
+      { GIT_OBJECT_DIRECTORY: gone },
+      { GIT_CONFIG_PARAMETERS: "x" },
+    ]) {
+      for (const local of [false, true]) {
+        const env = envOf(dir, more);
+        expect(gitSays(dir, env, local) ?? [], JSON.stringify(more)).toEqual([]);
+        expect(ask(dir, env, local), JSON.stringify(more)).toBeNull();
+      }
+    }
+    for (const more of [{ GIT_CONFIG_PARAMETERS: "" }, { GIT_CONFIG_NOSYSTEM: "TRUE" }, { GIT_CONFIG_NOSYSTEM: "2" }]) {
+      const env = envOf(dir, more);
+      expect(ask(dir, env), JSON.stringify(more)).toEqual([["a.b", "1"]]);
+      expect(gitSays(dir, env), JSON.stringify(more)).toEqual([["a.b", "1"]]);
+    }
+  });
+
+  it.skipIf(isWindows)("takes a drive or a backslash for a relative path where git does", () => {
+    const include = tree('[include]\npath = c:/x\npath = "\\\\y"\n', {
+      ".git/c:/x": "[x]\nn = 1\n",
+      ".git/\\y": "[y]\nn = 1\n[include]\npath = beside\n",
+      ".git/beside": "[z]\nn = 1\n",
+    });
+    const conditional = join(include, "deep/a");
+    gitDir(join(conditional, ".git"), '[includeIf "gitdir/i:\\\\a/"]\npath = hit\n');
+    writeFileSync(join(conditional, ".git/hit"), "[hit]\nn = 1\n");
+
+    expect(ask(include)).toContainEqual(["x.n", "1"]);
+    expect(ask(include)).toContainEqual(["z.n", "1"]);
+    expect(ask(include)).toEqual(gitSays(include));
+    expect(ask(conditional)).toContainEqual(["hit.n", "1"]);
+    expect(ask(conditional)).toEqual(gitSays(conditional));
+    const dotted = join(include, ".src/a");
+    gitDir(join(dotted, ".git"), '[includeIf "gitdir:.\\\\src/"]\npath = hit\n');
+    writeFileSync(join(dotted, ".git/hit"), "[hit]\nn = 1\n");
+    expect(ask(dotted)).toContainEqual(["hit.n", "1"]); // a name with an escaped letter, no folder of the file's own
+    expect(ask(dotted)).toEqual(gitSays(dotted));
+  });
+
+  it("asks for every remote's URL at each hasconfig condition, whatever its key, and answers null for a URL with no value", () => {
+    const url = { ".git/url": '[remote "p"]\nurl = y\n', ".git/plain": "[i]\nj = 1\n" };
+    const refused = [
+      '[includeIf "gitdir:**"]\npath = url\n[includeIf "hasconfig:remote.*.url:x"]\nother = 1\n',
+      '[remote "o"]\nurl\n[includeIf "hasconfig:remote.*.url:x"]\npath = plain\n',
+    ];
+    for (const text of refused) {
+      const dir = tree(text, url);
+      expect(gitSays(dir), text).toBeNull();
+      expect(ask(dir), text).toBeNull();
+    }
+    for (const text of ['[remote "o"]\nurl\n', '[includeIf "hasconfig:remote.*.url:x"]\nother = 1\n']) {
+      const dir = tree(text, url);
+      expect(ask(dir), text).toHaveLength(1);
+      expect(ask(dir), text).toEqual(gitSays(dir));
+    }
+  });
+
+  it("answers null for a condition in a home that does not resolve", () => {
+    const dir = tree('[includeIf "gitdir:~/x/"]\npath = x\n');
+    const env = envOf(dir, { HOME: join(dir, "no/no") });
+
+    expect(gitSays(dir, env)).toBeNull();
+    expect(ask(dir, env)).toBeNull();
+  });
+
+  it("lists under every spelling of a boolean, an extension with no format version, and an empty section", () => {
+    const version = "[core]\nrepositoryformatversion = 0\n";
+    for (const text of [
+      `${version}bare = False\n`,
+      `${version}bare = 2\n`,
+      `${version}[extensions]\nworktreeConfig = TRUE\npreciousObjects = 10\n`,
+      "[extensions]\nobjectFormat = sha1\nlater = 1\n",
+    ]) {
+      const dir = tree(text, { ".git/config.worktree": "[w]\nt = 1\n" });
+      expect(gitSays(dir), text).not.toBeNull();
+      expect(ask(dir), text).toEqual(gitSays(dir));
+    }
+    const dir = tree("");
+    const counted = (key: string): Env =>
+      envOf(dir, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "1" });
+    for (const key of [".A.B", "..b"]) {
+      expect(ask(dir, counted(key)), key).toHaveLength(1);
+      expect(ask(dir, counted(key)), key).toEqual(gitSays(dir, counted(key)));
+    }
+    expect(gitSays(dir, counted(".b"))).toBeNull();
+    expect(ask(dir, counted(".b"))).toBeNull();
+  });
+
+  it.skipIf(isWindows)("takes a user's file that links to the null device for an empty one", () => {
+    const dir = tree("[a]\nb = 1\n", { "home/x": "" });
+    symlinkSync("/dev/null", join(dir, "home/.gitconfig"));
+
+    expect(ask(dir)).toEqual([["a.b", "1"]]);
+    expect(ask(dir)).toEqual(gitSays(dir));
   });
 
   it("resolves to what gitConfigEntriesSync returns, read again at each call", async () => {

@@ -28,6 +28,7 @@ addon target from `CMakeLists.txt`, like `deps/lz4/lz4.c`.
 
 ## Updating
 
-Re-copy `wildmatch.c`, `wildmatch.h`, and `LICENSE` from the upstream repo. The
-matcher is intentionally kept verbatim (no local modifications) so upstream
-fixes apply cleanly.
+Re-copy `wildmatch.c`, `wildmatch.h`, and `LICENSE` from the upstream repo, then
+redo the one local change: `**/` looks for its next `/` from where the match has
+come to (`strchr(string, '/')`), where upstream starts again at the beginning
+(`strchr(stringstart, '/')`) and lets `a/c/**/c/d` match `a/c/d`, as git does not.

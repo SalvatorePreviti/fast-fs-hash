@@ -264,6 +264,7 @@ function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeG
     configSystem: env.GIT_CONFIG_SYSTEM ?? null,
     noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
     attrNoSystem: env.GIT_ATTR_NOSYSTEM ?? "",
+    acrossFilesystem: env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "",
     path: env.PATH ?? "",
     developerDir: env.DEVELOPER_DIR ?? "",
   };
@@ -1466,7 +1467,17 @@ export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
 }
 
 /** Variables that make git read another repository or file than the ones found here. */
-const GIT_CONFIG_ELSEWHERE = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_CONFIG"];
+const GIT_CONFIG_ELSEWHERE = [
+  "GIT_DIR",
+  "GIT_COMMON_DIR",
+  "GIT_WORK_TREE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_CONFIG",
+];
+
+/** A git boolean, but for a number with a unit or in another base; git fails on no boolean. */
+const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
 
 /** The entries of GIT_CONFIG_COUNT, which git lists last; null where git fails or only git can tell: one may include a
  *  file, or be a URL a file's `hasconfig:` condition asks for. */
@@ -1477,20 +1488,22 @@ function gitConfigEnvEntries(
   const count = env.GIT_CONFIG_COUNT ?? "";
   if (
     GIT_CONFIG_ELSEWHERE.some((name) => env[name] !== undefined) ||
-    (!local && env.GIT_CONFIG_PARAMETERS !== undefined) ||
+    env.GIT_CONFIG_PARAMETERS ||
+    !GIT_BOOLEAN.test(env.GIT_CONFIG_NOSYSTEM ?? "") ||
     !/^\d*$/.test(count)
   ) {
     return null;
   }
   const entries: GitConfigEntry[] = [];
   for (let i = 0; i < Number(count); ++i) {
-    const key = /^([a-z\d-]+)(\.[^\n]*)?\.([a-z][a-z\d-]*)$/i.exec(env[`GIT_CONFIG_KEY_${i}`] ?? "");
+    const key = /^([a-z\d-]*)(\.[^\n]*)?\.([a-z][a-z\d-]*)$/i.exec(env[`GIT_CONFIG_KEY_${i}`] ?? "");
     const value = env[`GIT_CONFIG_VALUE_${i}`];
-    if (key === null || value === undefined) {
+    if (key === null || value === undefined || (key[1] === "" && key[2] === undefined)) {
       return null;
     }
     const name = `${key[1]!.toLowerCase()}${key[2] ?? ""}.${key[3]!.toLowerCase()}`;
-    if (/^include(?:if)?\.|^remote\..*\.url$/.test(name)) {
+    // Node reads a byte that is not UTF-8 as U+FFFD
+    if (/^include(?:if)?\.|^remote\..*\.url$/.test(name) || (name + value).includes("\u{fffd}")) {
       return null;
     }
     entries.push([name, value]);
@@ -1506,20 +1519,36 @@ function gitConfigEnvEntries(
  * files again at each call. Runs on the native thread pool.
  *
  * `null`, never a part of the list, where git would fail or only git can tell:
- * - a file that git cannot parse, or cannot read (git skips one of the user's own that it may not read), an include
- *   nested past git's limit of 10, or a file holding a NUL character: any of the files, with `local` too;
- * - no work tree holds `root`, or it lies in a bare repository or in the `.git` folder;
- * - `local`, and the repository has no config file;
- * - a repository format, an extension or an `includeIf` condition that only some versions of git know;
- * - an include path or a `gitdir:` condition starting with `~user/` or `%(prefix)/`, an `onbranch:` condition in a
- *   repository whose refs are a reftable;
- * - `env` sets `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG`, a `GIT_CONFIG_COUNT` entry
- *   that git refuses, that includes a file or that sets a remote's URL, or (but with `local`) `GIT_CONFIG_PARAMETERS`,
- *   as `git -c` does for the processes it starts; or it names a config file or a home by a relative path;
- * - the system's file cannot be found, as no `git` is on `PATH` or on Windows, where it is not looked for, unless
- *   `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set.
+ * - git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest
+ *   past git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
+ * - a key or a value is not valid UTF-8, which a string cannot hold;
+ * - `root` is no folder, no work tree holds its real path, or that lies in a bare repository, in the `.git` folder or
+ *   below a `.git` that is no valid git directory; with `local`, the repository has no config file;
+ * - the work tree's top is on another file system than `root` (but on Windows) and `GIT_DISCOVERY_ACROSS_FILESYSTEM` is
+ *   not true;
+ * - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder
+ *   (git itself takes an absolute one whose last folder alone is missing);
+ * - only some versions of git know the repository's format, one of its extensions (even where no
+ *   `core.repositoryformatversion` makes git read them) or an `includeIf` condition; or a number in one of these has a
+ *   unit or another base;
+ * - an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or such a condition starts from a
+ *   home that does not resolve;
+ * - a `gitdir:` condition matches only the spelling `root` or a linked `.git` gives the git directory, not its real
+ *   path: git takes the spelling from the `PWD` it is started with;
+ * - an `onbranch:` condition meets a reftable repository, a `HEAD` that is a symlink, or a branch that names another
+ *   ref or holds no object id;
+ * - a remote's `url` has no value, or stands in a file an `includeIf` includes, where a `hasconfig:` condition asks for
+ *   the URLs;
+ * - `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is
+ *   set, `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or
+ *   `GIT_CONFIG_NOSYSTEM` is no boolean;
+ * - a `GIT_CONFIG_COUNT` entry is one git refuses, includes a file or sets a remote's URL, or the environment names a
+ *   home or a config file by a relative path;
+ * - the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on
+ *   `PATH`, the first one is a script or lies in `/nix/store`, or on Windows, where it is not looked for.
  *
- * The repository's files are read even where git refuses them for their owner (`safe.directory`).
+ * The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with
+ * another `sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
  *
  * @example
  * ```ts

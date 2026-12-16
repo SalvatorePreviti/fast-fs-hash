@@ -59,6 +59,9 @@ export interface GitUntrackedOptions extends GitStatusOptions {
 
 /** Options for {@link gitConfigEntries} / {@link gitConfigEntriesSync}. */
 export interface GitConfigOptions extends GitStatusOptions {
+  /** A folder in the work tree (relative: against the working directory): the innermost one holding a `.git` at or
+   *  above its real path. Default the working directory. */
+  root?: string | undefined;
   /** Only the entries of the repository's own config file (a linked worktree's main repository's) and of the files it
    *  includes, as `git config --local --includes`. Default false: the system's and the user's files too. */
   local?: boolean | undefined;
